@@ -162,12 +162,21 @@ func (g *r4PreparedCIGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(body)
 	}
 	repoPrefix := "/repos/" + r4PreparedCIFull
+	permissions := map[string]string{"contents": "read", "actions": "read", "checks": "read", "pull_requests": "read"}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == repoPrefix+"/installation":
-		writeJSON(http.StatusOK, map[string]any{
-			"id": 1, "app_slug": "r4p-ci",
-			"permissions": map[string]string{"contents": "read", "actions": "read", "checks": "read", "pull_requests": "read"},
-		})
+		writeJSON(http.StatusOK, map[string]any{"id": 1, "app_slug": "r4p-ci", "permissions": permissions})
+	// The CI reconcile's check of the App's installations (cireconcile's checkApp) finds the
+	// installation on the project's default repository, so it logs nothing, and it does not read
+	// them again for an hour; a check that cannot read them logs at every pass.
+	case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
+		installations := []any{}
+		if r.URL.Query().Get("page") == "1" {
+			installations = append(installations, map[string]any{"id": 1, "app_slug": "r4p-ci", "permissions": permissions, "account": map[string]any{"login": r4PreparedCIOwner}})
+		}
+		writeJSON(http.StatusOK, installations)
+	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
+		writeJSON(http.StatusOK, map[string]any{"total_count": 1, "repositories": []any{map[string]any{"full_name": r4PreparedCIFull}}})
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/app/installations/") && strings.HasSuffix(r.URL.Path, "/access_tokens"):
 		writeJSON(http.StatusCreated, map[string]any{
 			"token": "ghs_r4p_ci", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
@@ -341,9 +350,10 @@ func r4PreparedAwaitCIRow(t *testing.T, s *r4PreparedStack, runID int64) {
 }
 
 // r4PreparedObserveCI adds to obs, under prefix, every spec_check_run_reads row of the repository,
-// the project's results read, every recorded GitHub read attempt and every read /healthz reports,
-// and answers each run's stored reason by run id.
-func r4PreparedObserveCI(t *testing.T, obs *r4Observation, prefix string, s *r4PreparedStack) map[int64]map[string]any {
+// the project's results read, every recorded GitHub read attempt, every read /healthz reports and
+// the CI-results read's lines of s's process past its first skip, and answers each run's stored
+// reason by run id and how many such lines the process has written.
+func r4PreparedObserveCI(t *testing.T, obs *r4Observation, prefix string, s *r4PreparedStack, skip int) (map[int64]map[string]any, int) {
 	t.Helper()
 	rows := r4PreparedObserveRows(t, obs, prefix+"spec_check_run_reads", []string{"repository", "run_id", "attempt"}, s, `
 		select row_to_json(r)::text from (
@@ -369,6 +379,14 @@ func r4PreparedObserveCI(t *testing.T, obs *r4Observation, prefix string, s *r4P
 		r4PreparedObserveRow(obs, prefix+"github_read_attempts", "read="+read, map[string]any{
 			"at": at.UTC().Format(time.RFC3339Nano), "succeeded": succeeded, "cause": cause,
 		})
+		// The leased reconcile's next pass rewrites the attempt row before the source catalog is
+		// read, so the stored at is recorded as it was read here.
+		attempt := map[string]any{"read": read, "at": at.UTC().Format(time.RFC3339Nano)}
+		r4PreparedRememberSource(obs, "table:"+prefix+"github_read_attempts[read="+read+"].at", r4PreparedSource{
+			Value:  attempt["at"],
+			Source: r4PreparedSourceCatalog{"github_read_attempts": {attempt}}.identity("github_read_attempts", attempt) + ".at",
+			Clock:  true,
+		})
 	}
 	attempts.Close()
 	health := s.Process.readHealthz(t, context.Background())
@@ -380,7 +398,20 @@ func r4PreparedObserveCI(t *testing.T, obs *r4Observation, prefix string, s *r4P
 		}
 		r4PreparedObserveRow(obs, prefix+"healthz_reads", "read="+read, map[string]any{"state": entry.State, "cause": cause})
 	}
-	return byRun
+	lines := r4PreparedProducerLines(s.Process.Output.String(), r4PreparedCILogged)
+	r4PreparedObserveLog(obs, prefix+"ci-log", lines[skip:])
+	return byRun, len(lines)
+}
+
+// r4PreparedCILogged reports whether a line is one a CI-results read writes: the intake's line for
+// each run it records or refuses (delivery's readCIResultsRun), the failure lines of the intake and
+// of the CI reconcile (its check of the App's installations, its listings and reads of CI-results
+// runs: cireconcile's apps.go and ciresults.go), and a GitHub read's own failure lines. A refused
+// read the CI reconcile makes logs nothing but its pass's counts.
+func r4PreparedCILogged(level, msg string) bool {
+	return msg == "dispatch delivery: read a CI-results run" ||
+		r4PreparedFailureLevel(level) && (strings.HasPrefix(msg, "ci reconcile ") || strings.HasPrefix(msg, "dispatch delivery: ")) ||
+		r4PreparedGitHubReadLogged(level, msg)
 }
 
 // r4PreparedObserveCIReads adds the stand-in's run fetches and artifact downloads per run since
@@ -441,12 +472,16 @@ func r4PreparedCIRefusalSpecs(kind string) []r4PreparedCIRunSpec {
 // restart starts, or one webhook envelope each through the shared intake. The intake reads
 // envelopes concurrently, so each is published once the one before it is recorded, and every
 // program records the runs, and lists them in its results, in one order. On the webhook entry it
-// adds to obs, under prefix, the intake's deliveries and redeliveries.
+// adds to obs, under prefix, the intake's deliveries and redeliveries, and on the leased entry's
+// restart the CI-results read's lines of the process it replaces.
 func r4PreparedCIDrive(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamContext, entry string, specs []r4PreparedCIRunSpec, seq int, obs *r4Observation, prefix string) {
 	t.Helper()
 	if entry == "leased" {
 		passes := len(ciReconcilePasses(s.Process.Output.String()))
 		if seq == 1 {
+			if obs != nil {
+				r4PreparedObserveLog(obs, prefix+"boot|ci-log", r4PreparedProducerLines(s.Process.Output.String(), r4PreparedCILogged))
+			}
 			s.restart(t, nil)
 			passes = 0
 		}
@@ -496,7 +531,7 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 		}
 		before := r4PreparedCIReadCounts(gh, specs)
 		r4PreparedCIDrive(t, s, js, entry, specs, 1, obs, "")
-		rows := r4PreparedObserveCI(t, obs, "", s)
+		rows, logged := r4PreparedObserveCI(t, obs, "", s, 0)
 		r4PreparedObserveCIReads(obs, "", gh, specs, before)
 		for _, spec := range specs {
 			row := rows[spec.runID]
@@ -509,7 +544,7 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 			// The key is read again: the recorded refusal is neither overwritten nor fetched anew.
 			again := r4PreparedCIReadCounts(gh, specs)
 			r4PreparedCIDrive(t, s, js, entry, specs, 2, obs, "repeat|")
-			repeated := r4PreparedObserveCI(t, obs, "repeat|", s)
+			repeated, _ := r4PreparedObserveCI(t, obs, "repeat|", s, logged)
 			if !reflect.DeepEqual(rows, repeated) {
 				t.Errorf("%s ci-refusal/%s/%s: repeating the run changed its stored row", role.Name, entry, kind)
 			}
@@ -575,10 +610,11 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 			t.Fatal(err)
 		}
 		r4PreparedCIDrive(t, s, js, entry, specs, 1, nil, "")
-		first := r4PreparedObserveCI(t, r4PreparedNewObservation(role.Name+"-first"), "", s)
+		// The repeat's lines are those past the first record's, which the first observation takes.
+		first, logged := r4PreparedObserveCI(t, r4PreparedNewObservation(role.Name+"-first"), "", s, 0)
 		before := r4PreparedCIReadCounts(gh, specs)
 		r4PreparedCIDrive(t, s, js, entry, specs, 2, obs, "")
-		rows := r4PreparedObserveCI(t, obs, "", s)
+		rows, _ := r4PreparedObserveCI(t, obs, "", s, logged)
 		r4PreparedObserveCIReads(obs, "", gh, specs, before)
 		if !reflect.DeepEqual(first, rows) {
 			t.Errorf("%s historical CI refusal: repeat changed its stored row", role.Name)
@@ -605,7 +641,7 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 	hObs := r4PreparedNewObservation(roles.Head.Name)
 	before := r4PreparedCIReadCounts(gh, specs)
 	r4PreparedCIDrive(t, head, js, entry, specs, 3, hObs, "")
-	headRows := r4PreparedObserveCI(t, hObs, "", head)
+	headRows, _ := r4PreparedObserveCI(t, hObs, "", head, 0)
 	if !reflect.DeepEqual(rows, headRows) {
 		t.Error("H historical CI refusal: reading B's row changed it")
 	}
