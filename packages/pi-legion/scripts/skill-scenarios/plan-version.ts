@@ -68,33 +68,66 @@ export function cutBlocks(
   return { blocks };
 }
 
-/** Version VERSION of ARTIFACT on the run's replay Dispatch, or its latest version where
- * VERSION is undefined, as the plan request the label's route reads.
- * An unreadable document, version or block is a rig error, named by its read. */
-export async function planVersion(
+/** `route` of the run's replay Dispatch, `url`, read as `schema`: an answer that is not 2xx, or
+ * that the schema refuses, is a rig error naming the read. */
+async function dispatchRead<T>(url: string, route: string, schema: z.ZodType<T>): Promise<T> {
+  const answered = await fetch(`${url}${route}`, { headers: { Accept: "application/json" } });
+  const text = await answered.text();
+  const parsed = answered.ok ? schema.safeParse(parsedJson(text)) : undefined;
+  if (parsed === undefined || !parsed.success)
+    throw new Error(`the run's Dispatch answered GET ${route} with ${answered.status}: ${text}`);
+  return parsed.data;
+}
+
+/** The route of the document `artifactId`, whose versions are under it. */
+const documentRoute = (artifactId: string) => `/api/v1/artifacts/${encodeURIComponent(artifactId)}`;
+
+/** Version `asked` of `artifactId` on the run's replay Dispatch `url`, whose document names
+ * `latest` as its latest version, as the plan request the label's route reads. */
+async function versionAsked(
   url: string,
-  artifact: string,
-  version: number | undefined
+  artifactId: string,
+  asked: number,
+  latest: number
 ): Promise<PlanRequest> {
-  const artifactId = artifact.toLowerCase();
-  const read = async <T>(route: string, schema: z.ZodType<T>): Promise<T> => {
-    const answered = await fetch(`${url}${route}`, { headers: { Accept: "application/json" } });
-    const text = await answered.text();
-    const parsed = answered.ok ? schema.safeParse(parsedJson(text)) : undefined;
-    if (parsed === undefined || !parsed.success)
-      throw new Error(`the run's Dispatch answered GET ${route} with ${answered.status}: ${text}`);
-    return parsed.data;
-  };
-  const route = `/api/v1/artifacts/${encodeURIComponent(artifactId)}`;
-  const document = await read(route, DispatchDocument);
-  const asked = version ?? document.approval.latest_version;
-  const given = await read(`${route}/versions/${asked}?blocks=true`, DispatchVersion);
-  const cut = cutBlocks(given, asked);
+  const route = `${documentRoute(artifactId)}/versions/${asked}?blocks=true`;
+  const cut = cutBlocks(await dispatchRead(url, route, DispatchVersion), asked);
   if ("error" in cut) throw new Error(`version ${asked} of ${artifactId}: ${cut.error}`);
   return PlanRequest.parse({
     artifactId,
     version: asked,
-    latestVersion: document.approval.latest_version,
+    latestVersion: latest,
     blocks: cut.blocks,
   });
+}
+
+/** Version VERSION of ARTIFACT on the run's replay Dispatch, with the document's latest version as
+ * that Dispatch holds it now, as the plan request the label's route reads.
+ * An unreadable document, version or block is a rig error, named by its read. */
+export async function planVersion(
+  url: string,
+  artifact: string,
+  version: number
+): Promise<PlanRequest> {
+  const artifactId = artifact.toLowerCase();
+  const document = await dispatchRead(url, documentRoute(artifactId), DispatchDocument);
+  return versionAsked(url, artifactId, version, document.approval.latest_version);
+}
+
+/** The version of ARTIFACT that a scored write of the run stored, LATER versions below the
+ * document's latest on the run's replay Dispatch, as the plan request the label's route reads: the
+ * replay writes one version for each write that stored the document's text, so LATER such writes
+ * after the scored one leave it that far below the latest. It names that version as the document's
+ * latest too, since every version after it was stored after the case's last scored write, so the
+ * label reads the document as the case left it. An unreadable document, version or block is a rig
+ * error, named by its read. */
+export async function storedPlanVersion(
+  url: string,
+  artifact: string,
+  later: number
+): Promise<PlanRequest> {
+  const artifactId = artifact.toLowerCase();
+  const document = await dispatchRead(url, documentRoute(artifactId), DispatchDocument);
+  const asked = document.approval.latest_version - later;
+  return versionAsked(url, artifactId, asked, asked);
 }
