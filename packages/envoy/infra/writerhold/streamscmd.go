@@ -908,7 +908,7 @@ func streamChanges(r streams.Report) map[string]Change {
 	protected := streamset.HoldStreams()
 	changes := map[string]Change{}
 	for _, f := range r.Changes {
-		if f.Consumer == "" && f.What == "made" && slices.Contains(protected, f.Stream) {
+		if f.Consumer == "" && f.What == streams.Made && slices.Contains(protected, f.Stream) {
 			changes[f.Stream] = Change{Kind: ChangeRecreated}
 		}
 	}

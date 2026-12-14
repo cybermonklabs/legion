@@ -27,10 +27,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -256,42 +258,29 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 			}
 			continue
 		}
-		missing := !present[stream.Name]
-		if missing && stream.Copied {
+		before, unknown := readStream(ctx, conn, stream, present)
+		if unknown != "" {
+			report.Unknown = append(report.Unknown, unknown)
+			return report, nil
+		}
+		if before.missing && stream.Copied {
 			report.Failures = append(report.Failures, missingFinding(stream))
 			continue
 		}
-		var raise []streamset.Difference
-		if !missing {
-			info, unknown := presentInfo(ctx, conn, stream.Name)
-			if unknown != "" {
-				report.Unknown = append(report.Unknown, unknown)
+		for _, difference := range before.drift {
+			if !difference.Raise {
+				report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: difference.String() + ": streams update does not change this setting"})
 				return report, nil
 			}
-			for _, difference := range streamset.Drift(stream, info) {
-				if !difference.Raise {
-					report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: difference.String() + ": streams update does not change this setting"})
-					return report, nil
-				}
-				raise = append(raise, difference)
-			}
-			if len(raise) == 0 {
-				continue
-			}
+		}
+		if !before.missing && len(before.drift) == 0 {
+			continue
 		}
 		if err := streamset.Ensure(ctx, conn, js, stream); err != nil {
-			var again *reread
-			if answered(err) {
-				again = readAgain(ctx, conn, stream, reading{missing: missing, drift: differences(raise)})
-			}
-			report.stop(stream.Name, err, again)
+			report.stop(stream.Name, err, &write{before: before, read: func() (reading, string) { return readAgain(ctx, conn, stream) }})
 			return report, nil
 		}
-		what := "made"
-		if !missing {
-			what = "raised: " + differences(raise)
-		}
-		report.Changes = append(report.Changes, Finding{Stream: stream.Name, What: what})
+		report.Changes = append(report.Changes, changeFrom(stream.Name, before, reading{}))
 	}
 	return report, nil
 }
@@ -313,44 +302,82 @@ func applyRow(ctx context.Context, conn *nats.Conn, row topology.Store, report *
 }
 
 // reading is how update reads a stream: missing from the account's stream names, or present with
-// drift, its differences from the declared stream (differences of streamset.Drift).
+// drift, its differences from the declared stream (streamset.Drift).
 type reading struct {
 	missing bool
-	drift   string
+	drift   []streamset.Difference
 }
 
-// reread is a stream as update read it before streamset.Ensure's write (before) and once more
-// after Ensure's error (now), or unread, naming why that second read failed.
-type reread struct {
-	before, now reading
-	unread      string
+// same reports whether r and other read the stream alike.
+func (r reading) same(other reading) bool {
+	return r.missing == other.missing && slices.Equal(r.drift, other.drift)
 }
 
-// readAgain reads stream once more as update read it before its write (before).
-func readAgain(ctx context.Context, conn *nats.Conn, stream streamset.Stream, before reading) *reread {
-	again := &reread{before: before}
-	present, unknown := presentStreams(ctx, conn)
-	if unknown != "" {
-		again.unread = unknown
-		return again
-	}
+// readStream reads stream as update reads it: missing when present, the account's stream names
+// (presentStreams), does not hold it, and otherwise its drift, from its info (presentInfo); unknown
+// names why a read failed.
+func readStream(ctx context.Context, conn *nats.Conn, stream streamset.Stream, present map[string]bool) (reading, string) {
 	if !present[stream.Name] {
-		again.now = reading{missing: true}
-		return again
+		return reading{missing: true}, ""
 	}
 	info, unknown := presentInfo(ctx, conn, stream.Name)
 	if unknown != "" {
-		again.unread = unknown
-		return again
+		return reading{}, unknown
 	}
-	again.now = reading{drift: differences(streamset.Drift(stream, info))}
-	return again
+	return reading{drift: streamset.Drift(stream, info)}, ""
 }
+
+// readAgain reads stream once more as update read it before its write: the account's stream names,
+// then readStream.
+func readAgain(ctx context.Context, conn *nats.Conn, stream streamset.Stream) (reading, string) {
+	present, unknown := presentStreams(ctx, conn)
+	if unknown != "" {
+		return reading{}, unknown
+	}
+	return readStream(ctx, conn, stream, present)
+}
+
+// Made is the finding of a stream update made, which the writer hold's postcheck reads as the
+// stream recreated.
+const Made = "made"
+
+// changeFrom is the change a write made to stream, read as before ahead of it and as now after it:
+// Made for a stream that was missing, and for one that was present, "raised: " each difference
+// before held that now no longer holds.
+func changeFrom(stream string, before, now reading) Finding {
+	if before.missing {
+		return Finding{Stream: stream, What: Made}
+	}
+	var raised []streamset.Difference
+	for _, difference := range before.drift {
+		if !slices.Contains(now.drift, difference) {
+			raised = append(raised, difference)
+		}
+	}
+	return Finding{Stream: stream, What: "raised: " + differences(raised)}
+}
+
+// write is a write streamset.Ensure sent: the stream as update read it before (before), and read,
+// which reads it again the same way (readAgain).
+type write struct {
+	before reading
+	read   func() (reading, string)
+}
+
+// PlacementCode is JetStream's error code for a stream it cannot place (nats-server's
+// JSClusterNoPeersErrF, "no suitable peers for placement"), which it answers to the create or the
+// raise itself, never to a read after it.
+const PlacementCode = 10005
 
 // answered reports whether err holds the hub's own answer refusing a request (*nats.APIError from
 // streamset.Ensure, *reconcile.APIError from Apply) or Apply's refusal of a difference
-// (*reconcile.Refusal).
+// (*reconcile.Refusal), and no request that drew no answer: bus joins an update that drew none
+// with the answer to the read after it, and bus's own test of that (a timeout, a deadline or a
+// request lost with its connection) reads it here.
 func answered(err error) bool {
+	if errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrRequestLostWithConnection) {
+		return false
+	}
 	var legacy *nats.APIError
 	var answer *reconcile.APIError
 	var refusal *reconcile.Refusal
@@ -358,30 +385,35 @@ func answered(err error) bool {
 }
 
 // stop adds err, an error that stopped update on stream, to r. It is a failure only when the write
-// made nothing: err is answered, and, for streamset.Ensure's error, again reads the stream as
-// update read it before the write. Ensure's error can hold the answer to a read made after its
-// write landed (bus waits for a new stream's leader and its copies, and wraps that read's answer),
-// so a stream that reads otherwise now was changed: stop records the change, "made" for a stream
-// that was missing, and the stop is UNKNOWN. An error that is not answered, such as a request that
-// drew no answer, and a stream that cannot be read again are UNKNOWN, since a write whose answer
-// was lost may have landed. Apply's errors are its own writes' answers and reads before them, so
-// applyRow reads nothing again (again is nil).
-func (r *Report) stop(stream string, err error, again *reread) {
-	switch {
-	case !answered(err):
+// made nothing that streamset.Drift reads: err is answered, and it is Apply's (w is nil: Apply's
+// errors are its write's own answer or a read before it), a placement refusal (PlacementCode), or
+// a streamset.Ensure error after which w reads the stream as before. Ensure's error can hold the
+// answer to a read made after its write landed (bus waits for a new stream's leader and its
+// copies, and wraps that read's answer), so a stream that reads otherwise now was changed: stop
+// records the change (changeFrom) and the stop is UNKNOWN. A stream gone after its write, one that
+// cannot be read again and an error that is not answered are UNKNOWN, since a write whose answer
+// was lost may have landed.
+func (r *Report) stop(stream string, err error, w *write) {
+	if !answered(err) {
 		r.Unknown = append(r.Unknown, stream+": "+err.Error())
-	case again == nil || (again.unread == "" && again.now == again.before):
+		return
+	}
+	var refused *nats.APIError
+	if w == nil || (errors.As(err, &refused) && refused.ErrorCode == PlacementCode) {
 		r.Failures = append(r.Failures, Finding{Stream: stream, What: err.Error(), Err: err})
-	case again.unread != "":
-		r.Unknown = append(r.Unknown, stream+": "+err.Error()+"; reading it again: "+again.unread)
+		return
+	}
+	now, unread := w.read()
+	switch {
+	case unread != "":
+		r.Unknown = append(r.Unknown, stream+": "+err.Error()+"; reading it again: "+unread)
+	case now.same(w.before):
+		r.Failures = append(r.Failures, Finding{Stream: stream, What: err.Error(), Err: err})
+	case now.missing:
+		r.Unknown = append(r.Unknown, stream+": "+err.Error()+"; read again, it is missing")
 	default:
-		switch {
-		case again.before.missing && !again.now.missing:
-			r.Changes = append(r.Changes, Finding{Stream: stream, What: "made"})
-		case !again.before.missing && !again.now.missing:
-			r.Changes = append(r.Changes, Finding{Stream: stream, What: "raised: " + again.before.drift})
-		}
-		r.Unknown = append(r.Unknown, stream+": "+err.Error()+"; read again it is changed, so the write landed")
+		r.Changes = append(r.Changes, changeFrom(stream, w.before, now))
+		r.Unknown = append(r.Unknown, stream+": "+err.Error()+"; read again, it is changed, so the write landed")
 	}
 }
 

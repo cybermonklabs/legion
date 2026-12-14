@@ -11,13 +11,14 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
-// placementCode is JetStream's error code for a stream it cannot place (nats-server's
-// JSClusterNoPeersErrF, "no suitable peers for placement"): too few peers for its copies, or a peer
-// the meta leader still holds offline, as one is for a while after a hold's restart.
-const placementCode = 10005
+// placementCode is JetStream's error code for a stream it cannot place (streams.PlacementCode): too
+// few peers for its copies, or a peer the meta leader still holds offline, as one is for a while
+// after a hold's restart.
+const placementCode = streams.PlacementCode
 
 // PlacementRefused reports whether err is JetStream's refusal to place a stream (placementCode),
 // read by its code in nats.go's two API errors, jsm.go's, or the API error of the topology
