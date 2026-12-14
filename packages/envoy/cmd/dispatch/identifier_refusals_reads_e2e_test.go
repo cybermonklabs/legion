@@ -208,9 +208,9 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 	path = actRowAppendQueryParam(path, "session", session)
 	req := identifierBuiltRequest{Method: entry.Method, Path: path, SideTokens: tokens}
 	if entry.Method == http.MethodHead {
-		// A HEAD reads its own as_of and sends none of it: only that value's encoded width reaches
-		// the HEAD, through its Content-Length.
-		req.HeadVolatileTimestamps = sortedMapKeys(identifierMappedClockPaths(http.MethodGet, path), nil)
+		// A HEAD reads its own as_of and sends none of it: only that value's encoding reaches the
+		// HEAD, through its Content-Length.
+		req.HeadVolatileTimestamps = sortedMapKeys(identifierMappedClockPaths(http.MethodHead, path), nil)
 	}
 	return req
 }
@@ -315,8 +315,8 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 		HeadVolatileTimestamps: dirty.HeadVolatileTimestamps, Clocks: dirtyClocks,
 	}
 	if entry.Method == http.MethodHead {
-		cleanObs.PairedGET = stack.sendPairedGET(t, stack.Role+" "+entry.ID+" ("+form+" clean)", clean, cleanAnswer, cleanWindow)
-		dirtyObs.PairedGET = stack.sendPairedGET(t, stack.Role+" "+entry.ID+" ("+form+" cr)", dirty, dirtyAnswer, dirtyWindow)
+		cleanObs.PairedGET = stack.sendPairedGETWitnessed(t, stack.Role+" "+entry.ID+" ("+form+" clean)", clean, cleanAnswer, cleanWindow, cleanClocks)
+		dirtyObs.PairedGET = stack.sendPairedGETWitnessed(t, stack.Role+" "+entry.ID+" ("+form+" cr)", dirty, dirtyAnswer, dirtyWindow, dirtyClocks)
 	}
 	capture := actRowReadCapture{
 		entry:    entry,

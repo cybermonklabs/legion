@@ -913,16 +913,14 @@ func identifierHeadLengths(head, get identifierObservedAnswer, cfg identifierCom
 		return nil, "", fmt.Errorf("decode paired GET: %w", err)
 	}
 	lengths := []int{len(get.Body)}
-	var native []string
+	var bound []string
 	seen := map[string]bool{}
 	for _, path := range head.HeadVolatileTimestamps {
 		if seen[path] {
 			return nil, "", fmt.Errorf("duplicate volatile timestamp path %s", path)
 		}
 		seen[path] = true
-		// The HEAD generated its own value of a mapped clock path and sent none of it, so no witness
-		// reaches that value: only its encoded width does, through the HEAD's Content-Length.
-		clock, mapped := get.Clocks[path]
+		getClock, mapped := get.Clocks[path]
 		if !mapped || cfg.ImmutablePaths[path] {
 			return nil, "", fmt.Errorf("%s is not a mapped clock value of the paired GET", path)
 		}
@@ -934,12 +932,27 @@ func identifierHeadLengths(head, get identifierObservedAnswer, cfg identifierCom
 		if !isString {
 			return nil, "", fmt.Errorf("%s must name a paired GET timestamp string", path)
 		}
-		if err := identifierClockValueError(raw, clock.identifierMappedClock, clock.Witness); err != nil {
+		if err := identifierClockValueError(raw, getClock.identifierMappedClock, getClock.Witness); err != nil {
 			return nil, "", fmt.Errorf("%s paired GET: %w", path, err)
 		}
-		stamp, _ := time.Parse(time.RFC3339Nano, raw)
-		widths := identifierNativeWidths(stamp, clock.Precision)
-		native = append(native, fmt.Sprintf("%s:%v", path, widths))
+		// The HEAD generated its own value and sent none of it, so only that value's encoding reaches
+		// the HEAD, through its Content-Length: any instant of the HEAD's own witness may be it.
+		headClock, witnessed := head.Clocks[path]
+		if !witnessed || headClock.Witness == nil {
+			return nil, "", fmt.Errorf("%s: the HEAD has no witness of the value it generated", path)
+		}
+		if headClock.Clock != getClock.Clock || headClock.Precision != getClock.Precision || headClock.Encoder != getClock.Encoder {
+			return nil, "", fmt.Errorf("%s: the HEAD and its paired GET name different producers", path)
+		}
+		if err := headClock.Witness.check(headClock.Clock); err != nil {
+			return nil, "", fmt.Errorf("%s HEAD: %w", path, err)
+		}
+		start, end := headClock.Witness.Before.Wall, headClock.Witness.After.Wall
+		widths, err := identifierWindowWidths(start, end, headClock.Precision, headClock.Encoder)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s HEAD: %w", path, err)
+		}
+		bound = append(bound, fmt.Sprintf("%s:%v in [%s, %s]", path, widths, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)))
 		next := map[int]bool{}
 		for _, length := range lengths {
 			for _, width := range widths {
@@ -952,20 +965,34 @@ func identifierHeadLengths(head, get identifierObservedAnswer, cfg identifierCom
 		}
 		slices.Sort(lengths)
 	}
-	return lengths, fmt.Sprintf("paths=%v native-widths=%v", head.HeadVolatileTimestamps, native), nil
+	return lengths, fmt.Sprintf("paths=%v head-witnessed-widths=%v", head.HeadVolatileTimestamps, bound), nil
 }
 
-// identifierNativeWidths is every byte length the producers' RFC3339Nano encoding in UTC gives a
-// value of precision on stamp's date. The encoder trims trailing zeros and drops the point when
-// none remain, so the position of the value's last nonzero digit, from none to precision's, sets
-// its width.
-func identifierNativeWidths(stamp time.Time, precision time.Duration) []int {
-	second := stamp.UTC().Truncate(time.Second)
-	widths := []int{len(second.Format(time.RFC3339Nano))}
-	for step := time.Second / 10; step > 0 && step >= precision; step /= 10 {
-		widths = append(widths, len(second.Add(step).Format(time.RFC3339Nano)))
+// identifierWindowWidths is the byte length of every encoding encoder gives an instant at
+// precision inside [start, end]. The producers' encoders drop trailing zeros, and the point with
+// the last of them, so an instant's width is set by the position of its last nonzero fractional
+// digit: for each position it is enough to find the first instant in the window whose last
+// nonzero digit is there.
+func identifierWindowWidths(start, end time.Time, precision time.Duration, encoder identifierClockEncoder) ([]int, error) {
+	var widths []int
+	for step := time.Second; step > 0 && step >= precision; step /= 10 {
+		at := start.Truncate(step)
+		if at.Before(start) {
+			at = at.Add(step)
+		}
+		if step < time.Second && at.Truncate(10*step).Equal(at) {
+			at = at.Add(step)
+		}
+		if at.After(end) {
+			continue
+		}
+		encoded, err := encoder.encode(at)
+		if err != nil {
+			return nil, err
+		}
+		widths = append(widths, len(encoded))
 	}
-	return widths
+	return widths, nil
 }
 
 func identifierJSONPathValue(value any, path string) (any, bool) {
@@ -1737,13 +1764,39 @@ const (
 const identifierDefaultDeliveryWindow = 7 * 24 * time.Hour
 
 // identifierMappedClock is one value of the closed map (identifierMappedClockPaths): its producer,
-// the clock that producer samples, the precision of its native RFC3339Nano encoding in UTC, and
-// what the producer adds to its sample before it emits it.
+// the clock that producer samples, the precision and encoder of its value, and what the producer
+// adds to its sample before it emits it.
 type identifierMappedClock struct {
-	Clock     identifierClock `json:"clock"`
-	Producer  string          `json:"producer"`
-	Precision time.Duration   `json:"precision_ns"`
-	Offset    time.Duration   `json:"offset_ns"`
+	Clock     identifierClock        `json:"clock"`
+	Producer  string                 `json:"producer"`
+	Precision time.Duration          `json:"precision_ns"`
+	Encoder   identifierClockEncoder `json:"encoder"`
+	Offset    time.Duration          `json:"offset_ns"`
+}
+
+// identifierClockEncoder is how a producer writes its clock value into its answer.
+type identifierClockEncoder string
+
+const (
+	// identifierEncoderJSONTime is encoding/json's time.Time encoding (RFC3339Nano) of a value the
+	// producer holds in UTC: delivery's time.Now().UTC() and the as_of the store scans in UTC.
+	identifierEncoderJSONTime identifierClockEncoder = "encoding/json time.Time in UTC"
+	// identifierEncoderTimestampValue is api/asks.go's timestampValue.
+	identifierEncoderTimestampValue identifierClockEncoder = "api/asks.go timestampValue"
+)
+
+func (e identifierClockEncoder) encode(at time.Time) (string, error) {
+	switch e {
+	case identifierEncoderJSONTime:
+		encoded, err := json.Marshal(at.UTC())
+		if err != nil {
+			return "", err
+		}
+		return strings.Trim(string(encoded), `"`), nil
+	case identifierEncoderTimestampValue:
+		return at.UTC().Format(time.RFC3339Nano), nil
+	}
+	return "", fmt.Errorf("unknown clock encoder %q", e)
 }
 
 // identifierClockValue is one side's mapped clock value with that side's witness, nil where the
@@ -1819,11 +1872,23 @@ type identifierDatabaseInstance struct {
 	Database         string `json:"database"`
 }
 
-// identifierMappedClockPaths is Verification v11's closed map of the clock values a request's
-// answer carries that no stored column holds: the process-clock samples of the HTTP delivery
-// reads and the database-clock as_of of three reads, by their producers at this head. Any other
-// route, branch or path is not in it, however its value looks.
+// identifierMappedClockPaths is the closed map of the clock values a request generates that no
+// stored column holds: Verification v11's process-clock samples of the HTTP delivery reads and
+// database-clock as_of of three reads, by their producers at this head, and the as_of the HEAD
+// form of those three reads generates and sends none of. Any other route, branch or path is not
+// in it, however its value looks.
 func identifierMappedClockPaths(method, target string) map[string]identifierMappedClock {
+	if method == http.MethodHead {
+		// The same mounted handler serves the HEAD, so it reads an as_of of its own.
+		paths := map[string]identifierMappedClock{}
+		for path, clock := range identifierMappedClockPaths(http.MethodGet, target) {
+			if clock.Clock == identifierClockDatabase {
+				clock.Producer = "HEAD form of " + clock.Producer
+				paths[path] = clock
+			}
+		}
+		return paths
+	}
 	if method != http.MethodGet {
 		return nil
 	}
@@ -1833,10 +1898,10 @@ func identifierMappedClockPaths(method, target string) map[string]identifierMapp
 	}
 	query := parsed.Query()
 	process := func(producer string, offset time.Duration) identifierMappedClock {
-		return identifierMappedClock{Clock: identifierClockProcess, Producer: producer, Precision: time.Nanosecond, Offset: offset}
+		return identifierMappedClock{Clock: identifierClockProcess, Producer: producer, Precision: time.Nanosecond, Encoder: identifierEncoderJSONTime, Offset: offset}
 	}
-	database := func(producer string) identifierMappedClock {
-		return identifierMappedClock{Clock: identifierClockDatabase, Producer: producer, Precision: time.Microsecond}
+	database := func(producer string, encoder identifierClockEncoder) identifierMappedClock {
+		return identifierMappedClock{Clock: identifierClockDatabase, Producer: producer, Precision: time.Microsecond, Encoder: encoder}
 	}
 	paths := map[string]identifierMappedClock{}
 	// An explicit to, and a from derived from one, stay exact: parseDeliveryWindow emits its own
@@ -1868,11 +1933,11 @@ func identifierMappedClockPaths(method, target string) map[string]identifierMapp
 		}
 		switch parsed.Path {
 		case "/api/v1/me/replies":
-			paths["$.as_of"] = database("api/replies.go (*server).readMyReplies: select now() of its read-only repeatable-read transaction")
+			paths["$.as_of"] = database("api/replies.go (*server).readMyReplies: select now() of its read-only repeatable-read transaction", identifierEncoderJSONTime)
 		case "/api/v2/me/threads":
-			paths["$.as_of"] = database("api/v2_logs.go (*server).listMyThreadsV2: the AsOf of its own request's readMyReplies, select now()")
+			paths["$.as_of"] = database("api/v2_logs.go (*server).listMyThreadsV2: the AsOf of its own request's readMyReplies, select now()", identifierEncoderJSONTime)
 		default:
-			paths["$.as_of"] = database("api/v2_asks.go (*server).listAsksV2: select statement_timestamp() in its read transaction, through timestampValue")
+			paths["$.as_of"] = database("api/v2_asks.go (*server).listAsksV2: select statement_timestamp() in its read transaction", identifierEncoderTimestampValue)
 		}
 	}
 	return paths
@@ -1892,9 +1957,11 @@ func identifierWitnessedClocks(mapped map[string]identifierMappedClock, witness 
 }
 
 // identifierWitnessedClockConfig is cfg with a witnessed binding at each path either answer names
-// as a mapped clock value, in place of any other binding of that path.
+// as a mapped clock value, in place of any other binding of that path. A HEAD sends none of the
+// values it generates; identifierHeadLengths binds them through its Content-Length.
 func identifierWitnessedClockConfig(left, right identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) identifierComparisonConfig {
-	if len(left.Clocks) == 0 && len(right.Clocks) == 0 {
+	if strings.EqualFold(left.Method, http.MethodHead) || strings.EqualFold(right.Method, http.MethodHead) ||
+		len(left.Clocks) == 0 && len(right.Clocks) == 0 {
 		return cfg
 	}
 	paths := make(map[string]identifierTimestampBinding, len(cfg.TimestampPaths)+len(left.Clocks)+len(right.Clocks))
@@ -1963,8 +2030,12 @@ func identifierClockValueError(raw string, mapped identifierMappedClock, w *iden
 	if !strings.HasSuffix(raw, "Z") {
 		return fmt.Errorf("mapped clock value %s is not UTC", raw)
 	}
-	if raw != at.UTC().Format(time.RFC3339Nano) {
-		return fmt.Errorf("mapped clock value %s is not in its native RFC3339Nano encoding", raw)
+	want, err := mapped.Encoder.encode(at)
+	if err != nil {
+		return fmt.Errorf("mapped clock value %s: %w", raw, err)
+	}
+	if raw != want {
+		return fmt.Errorf("mapped clock value %s is not in its producer's encoding (%s)", raw, mapped.Encoder)
 	}
 	if mapped.Precision <= 0 {
 		return fmt.Errorf("mapped clock value names no native precision")
@@ -2377,20 +2448,35 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 			})
 		}
 	})
-	t.Run("head-as-of-length-differs-from-its-paired-get-only-by-a-native-width", func(t *testing.T) {
-		if got := identifierNativeWidths(leftDB, time.Microsecond); !slices.Equal(got, []int{20, 22, 23, 24, 25, 26, 27}) {
-			t.Fatalf("a microsecond RFC3339Nano value in UTC has widths %v, want none or one to six fractional digits", got)
+	t.Run("head-as-of-length-follows-the-encodings-its-own-witness-allows", func(t *testing.T) {
+		second := start.Truncate(time.Second)
+		for _, encoder := range []identifierClockEncoder{identifierEncoderJSONTime, identifierEncoderTimestampValue} {
+			for _, window := range []struct {
+				start, end time.Time
+				want       []int
+			}{
+				{second, second.Add(time.Second), []int{20, 22, 23, 24, 25, 26, 27}},
+				{second.Add(-time.Microsecond), second, []int{20, 27}},
+				{leftDB, leftDB.Add(3 * time.Microsecond), []int{27}},
+			} {
+				got, err := identifierWindowWidths(window.start, window.end, time.Microsecond, encoder)
+				if err != nil || !slices.Equal(got, window.want) {
+					t.Fatalf("%s: microsecond instants in [%s, %s] encode to widths %v (err=%v), want %v",
+						encoder, stamp(window.start), stamp(window.end), got, err, window.want)
+				}
+			}
 		}
 		withLength := func(obs identifierObservedAnswer) identifierObservedAnswer {
 			obs.Header = obs.Header.Clone()
 			obs.Header.Set("Content-Length", strconv.Itoa(len(obs.Body)))
 			return obs
 		}
-		head := func(get identifierObservedAnswer, length int, declared bool) identifierObservedAnswer {
-			obs := identifierObservedAnswer{Method: http.MethodHead, Status: get.Status, Header: get.Header.Clone(), PairedGET: &get}
+		head := func(get identifierObservedAnswer, length int, witness *identifierClockWitness) identifierObservedAnswer {
+			obs := identifierObservedAnswer{Method: http.MethodHead, Status: get.Status, Header: get.Header.Clone(), PairedGET: &get,
+				HeadVolatileTimestamps: []string{"$.as_of"}}
 			obs.Header.Set("Content-Length", strconv.Itoa(length))
-			if declared {
-				obs.HeadVolatileTimestamps = []string{"$.as_of"}
+			if witness != nil {
+				obs.Clocks = identifierWitnessedClocks(identifierMappedClockPaths(http.MethodHead, asks), witness)
 			}
 			return obs
 		}
@@ -2400,26 +2486,51 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 				t.Fatalf("want a failure because of %q, got equal=%t: %v", reason, result.Equal, result.Differences)
 			}
 		}
+		// Each HEAD ran just before its paired GET, so its own window is earlier than the GET's and
+		// holds no whole second, tenth or hundredth: its as_of could only have been 24 to 27 bytes.
+		leftHeadWitness := func() *identifierClockWitness { return databaseWitness(leftPID, leftDB.Add(-10*time.Millisecond)) }
+		rightHeadWitness := databaseWitness(rightPID, rightDB.Add(-10*time.Millisecond))
 		leftGET := withLength(databaseLeft(stamp(leftDB.Add(2*time.Millisecond)), nil))
 		rightGET := withLength(databaseRight)
 		width := len(stamp(leftDB.Add(2 * time.Millisecond)))
-		rightHead := head(rightGET, len(rightGET.Body)-width+20, true)
+		rightHead := head(rightGET, len(rightGET.Body)-width+24, rightHeadWitness)
 
-		result := compare(head(leftGET, len(leftGET.Body)-1, true), rightHead)
+		result := compare(head(leftGET, len(leftGET.Body)-width+25, leftHeadWitness()), rightHead)
 		if !result.Equal {
-			t.Fatalf("HEAD lengths that differ from their paired GETs by native as_of widths did not compare: %v", result.Differences)
+			t.Fatalf("HEAD lengths inside the encodings their own witnesses allow did not compare: %v", result.Differences)
 		}
 		if !slices.ContainsFunc(result.Bindings, func(b identifierBindingRecord) bool {
-			return b.Kind == "derived-head-content-length" && strings.Contains(b.Source, "native-widths=[$.as_of:[20 22 23 24 25 26 27]]")
+			return b.Kind == "derived-head-content-length" && strings.Contains(b.Source, "head-witnessed-widths=[$.as_of:[24 25 26 27] in [")
 		}) {
-			t.Fatalf("the HEAD length audit does not name the native widths: %+v", result.Bindings)
+			t.Fatalf("the HEAD length audit does not name the widths of the HEAD's own window: %+v", result.Bindings)
 		}
-		t.Run("width-outside-the-native-set", func(t *testing.T) {
-			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-width+21, true), rightHead), "outside allowed lengths")
-			failsBecause(t, compare(head(leftGET, len(leftGET.Body)+1, true), rightHead), "outside allowed lengths")
+		t.Run("window-whose-encodings-exclude-the-head-length", func(t *testing.T) {
+			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-width+20, leftHeadWitness()), rightHead), "outside allowed lengths")
+			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-width+23, leftHeadWitness()), rightHead), "outside allowed lengths")
+		})
+		t.Run("window-narrow-enough-for-one-width-allows-only-it", func(t *testing.T) {
+			narrow := func() *identifierClockWitness {
+				witness := databaseWitness(leftPID, leftDB)
+				witness.After = database(leftDB.Add(3 * time.Microsecond))
+				return witness
+			}
+			if result := compare(head(leftGET, len(leftGET.Body), narrow()), rightHead); !result.Equal {
+				t.Fatalf("the one width a narrow HEAD window allows did not compare: %v", result.Differences)
+			}
+			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-1, narrow()), rightHead), "outside allowed lengths")
+		})
+		t.Run("head-with-no-witness", func(t *testing.T) {
+			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-width+25, nil), rightHead), "the HEAD has no witness")
+		})
+		t.Run("head-witness-of-another-instance", func(t *testing.T) {
+			other := leftHeadWitness()
+			other.After.Instance.SystemIdentifier = "7400000000000000002"
+			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-width+25, other), rightHead), "instance identity")
 		})
 		t.Run("undeclared-width-difference", func(t *testing.T) {
-			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-1, false), rightHead), "outside allowed lengths")
+			undeclared := head(leftGET, len(leftGET.Body)-width+25, leftHeadWitness())
+			undeclared.HeadVolatileTimestamps = nil
+			failsBecause(t, compare(undeclared, rightHead), "outside allowed lengths")
 		})
 		unmapped := leftGET
 		unmapped.Clocks = nil
@@ -2437,7 +2548,7 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 				"$.as_of": {SourceColumn: "request-time", LeftExpected: at, RightExpected: at, Preexisting: true}}},
 		} {
 			t.Run(control.name, func(t *testing.T) {
-				result := compareIdentifierAnswers(head(unmapped, len(unmapped.Body)-1, true), head(unmapped, len(unmapped.Body), true),
+				result := compareIdentifierAnswers(head(unmapped, len(unmapped.Body)-1, leftHeadWitness()), head(unmapped, len(unmapped.Body), leftHeadWitness()),
 					identifierComparisonConfig{Mode: compareBToH, TimestampPaths: control.bindings})
 				failsBecause(t, result, "not a mapped clock value of the paired GET")
 			})
@@ -2448,10 +2559,10 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 				return withLength(get)
 			}
 			left, right := refusal(leftGET), refusal(rightGET)
-			if result := compare(head(left, len(left.Body), true), head(right, len(right.Body), true)); !result.Equal {
+			if result := compare(head(left, len(left.Body), leftHeadWitness()), head(right, len(right.Body), rightHeadWitness)); !result.Equal {
 				t.Fatalf("an exact HEAD of a refusal with no as_of did not compare: %v", result.Differences)
 			}
-			failsBecause(t, compare(head(left, len(left.Body)-1, true), head(right, len(right.Body), true)), "outside allowed lengths")
+			failsBecause(t, compare(head(left, len(left.Body)-1, leftHeadWitness()), head(right, len(right.Body), rightHeadWitness)), "outside allowed lengths")
 		})
 	})
 }
