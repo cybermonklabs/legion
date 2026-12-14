@@ -20,9 +20,13 @@
 #     [ISSUER_BIN=<dev-oidc-issuer>] \
 #     [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
 #     [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
+#     [IDENTIFIER_REFUSALS_SHARD=<proof shard; needs IDENTIFIER_REFUSALS_EVIDENCE_DIR>] \
 #     [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
 #     [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
 #     [IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=<absolute empty dir>] \
+#     bash scripts/e2e/dispatch-identifier-refusals.sh
+#
+#   IDENTIFIER_REFUSALS_UNION=<dir holding every shard's evidence directory, record or artifacts.tar.gz> \
 #     bash scripts/e2e/dispatch-identifier-refusals.sh
 #
 # Modes:
@@ -31,6 +35,14 @@
 #   - PRODUCTION_MODE=1: runs unmodified current P labelled P; requires explicit historical
 #     native seed commits (B b5d250267c3126086841c5cf2901874bfeb7a212,
 #     W 6cece6d2631cdcae657df24b08c873a9acc6e08d), used only as isolated fixture writers.
+#   - IDENTIFIER_REFUSALS_SHARD=<shard>: in any mode above, the proof run of one shard of the fixed
+#     list identifier_shards (TestIdentifierRefusalsLive runs only the units the shard holds and
+#     writes its record to the evidence directory). One process cannot run every case inside a build
+#     Job's limit, so the proof is every shard at one head and input set, then the union.
+#   - IDENTIFIER_REFUSALS_UNION=<dir>: builds nothing; TestIdentifierRefusalsShardUnion checks the
+#     shard records under <dir> (and inside each *.tar.gz there): one passed record per shard, one
+#     head, tested main and input set, and every unit inventory/every-entry-ran requires run in
+#     exactly one shard.
 #
 # IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY records every unexplained W-to-B difference and every
 # case's compared/not-compared status there (evidence only; verdicts and B-to-H are unchanged) and
@@ -49,6 +61,10 @@ compat_list_version="w-to-b-compatibility-list-md@v1"
 default_warning_commit="6cece6d2631cdcae657df24b08c873a9acc6e08d"
 prestage_seed_commit="02efb736c39624d5fc8333c724dfe20a36082655"
 apihost_harness_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt"
+# The proof's fixed shards, in the order of identifierShardRules
+# (packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go, which holds this line to it).
+identifier_shards=(r01-post r01-other r02-head r02-get r02-post r02-put r02-delete-patch r03-on r4-native main-control)
+shard_record_name="identifier-refusals-shard-record.json"
 
 begin() {
   check=$1
@@ -95,6 +111,8 @@ go_test_timeout=${IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT:-}
 evidence_dir=${IDENTIFIER_REFUSALS_EVIDENCE_DIR:-}
 difference_inventory=${IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY:-}
 unset IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY
+shard=${IDENTIFIER_REFUSALS_SHARD:-}
+union_dir=${IDENTIFIER_REFUSALS_UNION:-}
 rt_second_root=${RT_SECOND_ROOT:-}
 
 mapfile -t inherited < <(compgen -e)
@@ -113,6 +131,33 @@ skipped=''
 passed_count=0
 build_seconds=0
 test_seconds=0
+run_name="dispatch identifier refusals e2e${shard:+ shard $shard}"
+[ -z "$union_dir" ] || run_name="dispatch identifier refusals union"
+
+# stamp_record writes the wrapper's verdict into the run's shard record. The test writes the record
+# before the wrapper reads its log for FAIL and SKIP lines, so the union counts a record the
+# wrapper did not stamp pass as a failed shard.
+stamp_record() {
+  local record="${evidence_dir:-$work/evidence}/$shard_record_name" verdict=fail
+  if [ -n "$union_dir" ] || [ ! -f "$record" ]; then
+    return 0
+  fi
+  if run_passed "$1"; then
+    verdict=pass
+  fi
+  python3 - "$record" "$verdict" <<'PY'
+import json, sys
+
+path, verdict = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as f:
+    record = json.load(f)
+record["wrapper_verdict"] = verdict
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(record, f, separators=(",", ":"))
+    f.write("\n")
+PY
+  echo "   shard record $record: wrapper_verdict=$verdict"
+}
 
 cleanup() {
   local rc=$1
@@ -133,15 +178,18 @@ cleanup() {
       cp -f "$difference_inventory"/*.json* "$inventory_copy"/
       echo "   difference inventory copied to $inventory_copy"
     fi
+    stamp_record "$rc"
     if run_passed "$rc"; then
       rm -rf "$work"
     else
       rm -rf "${work:?}/bin" "${work:?}/trees"
     fi
   fi
+  local detail="$passed_count subtests passed"
+  [ -z "$union_dir" ] || detail="every shard's record passed the union check"
   run_verdict "$rc" \
-    "dispatch identifier refusals e2e: PASS in $((SECONDS - started))s (build=${build_seconds}s test=${test_seconds}s): $passed_count subtests passed" \
-    "dispatch identifier refusals e2e: FAIL at $check after $((SECONDS - started))s (build=${build_seconds}s test=${test_seconds}s)${failed:+, failing: $failed}${skipped:+, skipped: $skipped}${work:+ (logs: $work)}"
+    "$run_name: PASS in $((SECONDS - started))s (build=${build_seconds}s test=${test_seconds}s): $detail" \
+    "$run_name: FAIL at $check after $((SECONDS - started))s (build=${build_seconds}s test=${test_seconds}s)${failed:+, failing: $failed}${skipped:+, skipped: $skipped}${work:+ (logs: $work)}"
 }
 trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
@@ -158,6 +206,70 @@ abs_path() {
 file_sha256() {
   sha256sum "$1" | awk '{print $1}'
 }
+
+check_go_test_timeout() {
+  if ! [[ $1 =~ ^([0-9]+(h|m|s|ms))+$ ]] || ! [[ $1 =~ [1-9] ]]; then
+    fail "IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT '$1' must be a positive Go duration (e.g. 2h, 90m, 7200s)"
+  fi
+}
+
+is_shard() {
+  local name
+  for name in "${identifier_shards[@]}"; do
+    [ "$name" = "$1" ] && return 0
+  done
+  return 1
+}
+
+# The union builds nothing and needs no database: it reads the records the shards wrote.
+if [ -n "$union_dir" ]; then
+  begin union
+  [ -z "$shard" ] || fail "IDENTIFIER_REFUSALS_UNION and IDENTIFIER_REFUSALS_SHARD cannot be set together: the union checks the shards that ran"
+  [ -z "$dev_selector" ] || fail "IDENTIFIER_REFUSALS_UNION and IDENTIFIER_REFUSALS_GO_TEST_RUN cannot be set together"
+  [ -d "$union_dir" ] || fail "IDENTIFIER_REFUSALS_UNION '$union_dir' is not a directory"
+  for tool in go git tar; do
+    command -v "$tool" >/dev/null || fail "$tool is not on PATH"
+  done
+  go_test_timeout=${go_test_timeout:-30m}
+  check_go_test_timeout "$go_test_timeout"
+  union_head=$(git -C "$root" rev-parse HEAD 2>/dev/null) || fail "cannot read HEAD commit of $root"
+  is_full_sha "$union_head" || fail "checkout HEAD '$union_head' is not a 40-char commit SHA"
+  work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-identifier-refusals-union.XXXXXXXX")
+  mkdir -p "$work/tmp" "$work/archives"
+  union_dirs="$(cd "$union_dir" && pwd)"
+  mapfile -t archives < <(find "$union_dir" -type f -name '*.tar.gz' | LC_ALL=C sort)
+  for i in "${!archives[@]}"; do
+    mkdir -p "$work/archives/$i"
+    tar -xzf "${archives[$i]}" -C "$work/archives/$i" || fail "cannot extract ${archives[$i]}"
+    note "extracted ${archives[$i]} into $work/archives/$i"
+  done
+  [ "${#archives[@]}" -eq 0 ] || union_dirs+=":$work/archives"
+  note "head=$union_head records under $union_dir; shards: ${identifier_shards[*]}"
+  # The union also holds the shard rules to this head's registry and its own check to records with
+  # one fault each; neither needs a stack.
+  tests=(TestIdentifierRefusalsShardUnion TestIdentifierRefusalsShardAssignment TestIdentifierRefusalsShardUnionNamesEachFault)
+  test_start=$SECONDS
+  log=$work/go-test.log
+  status=0
+  (
+    IDENTIFIER_REFUSALS_E2E_UNION_DIRS="$union_dirs" \
+      IDENTIFIER_REFUSALS_E2E_UNION_HEAD="$union_head" \
+      TMPDIR="$work/tmp" \
+      go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout "$go_test_timeout" \
+      -run '^(TestIdentifierRefusalsShardUnion|TestIdentifierRefusalsShardAssignment|TestIdentifierRefusalsShardUnionNamesEachFault)$' ./cmd/dispatch
+  ) 2>&1 | tee "$log" || status=$?
+  test_seconds=$((SECONDS - test_start))
+  failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
+  skipped=$(sed -n 's/^ *--- SKIP: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
+  [ -z "$failed" ] || fail "the union check failed (go test exited $status)"
+  [ -z "$skipped" ] || fail "tests were skipped, so they proved nothing"
+  missing=$(go_tests_passed "$log" "${tests[@]}") ||
+    fail "$missing printed no --- PASS line (go test exited $status)"
+  [ "$status" -eq 0 ] || fail "go test exited $status with no test failed"
+  pass
+  run_end
+  exit 0
+fi
 
 begin prerequisites
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
@@ -191,8 +303,15 @@ if [ -z "$go_test_timeout" ]; then
     *)            fail "unknown mode $mode" ;;
   esac
 fi
-if ! [[ $go_test_timeout =~ ^([0-9]+(h|m|s|ms))+$ ]] || ! [[ $go_test_timeout =~ [1-9] ]]; then
-  fail "IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT '$go_test_timeout' must be a positive Go duration (e.g. 2h, 90m, 7200s)"
+check_go_test_timeout "$go_test_timeout"
+
+if [ -n "$shard" ]; then
+  [ -z "$dev_selector" ] ||
+    fail "IDENTIFIER_REFUSALS_SHARD and IDENTIFIER_REFUSALS_GO_TEST_RUN cannot be set together: a shard is a proof run, and the selector makes a run no proof"
+  is_shard "$shard" || fail "IDENTIFIER_REFUSALS_SHARD '$shard' is not a shard; the shards are: ${identifier_shards[*]}"
+  [ -n "$evidence_dir" ] ||
+    fail "IDENTIFIER_REFUSALS_SHARD needs IDENTIFIER_REFUSALS_EVIDENCE_DIR: the union reads the shard's record from there"
+  note "proof shard $shard of ${#identifier_shards[@]} (${identifier_shards[*]}): the proof is every shard at this head and these inputs, then IDENTIFIER_REFUSALS_UNION"
 fi
 
 if [ -n "$dev_selector" ]; then
@@ -302,7 +421,17 @@ if [ "$mode" = "production" ]; then
     fail "HISTORICAL_WARNING_SEED_COMMIT is required as a full 40-char commit SHA in production mode (historical W: 6cece6d2631cdcae657df24b08c873a9acc6e08d)"
 fi
 
-note "mode=$mode database_host=$db_host checkout_head=$checkout_head compat_list=$compat_list_version go_test_timeout=$go_test_timeout difference_inventory=${difference_inventory:-off}"
+# The head the run stands for, which every shard of one proof shares: a --pr-base checkout is a
+# merge whose first parent is the tested main and whose second is the pushed head, and each Job
+# makes a merge commit of its own. Its tree is the same in every Job.
+head_commit=$checkout_head
+if [ -n "$incorporated_main" ] && [ "$(git -C "$root" rev-parse -q --verify "HEAD^1" 2>/dev/null)" = "$incorporated_main" ] &&
+  merged_head=$(git -C "$root" rev-parse -q --verify "HEAD^2" 2>/dev/null); then
+  head_commit=$merged_head
+fi
+checkout_tree=$(git -C "$root" rev-parse "HEAD^{tree}") || fail "cannot read the tree of $root's HEAD"
+
+note "mode=$mode database_host=$db_host checkout_head=$checkout_head head=$head_commit shard=${shard:-none} compat_list=$compat_list_version go_test_timeout=$go_test_timeout difference_inventory=${difference_inventory:-off}"
 pass
 
 begin build
@@ -722,6 +851,7 @@ build_seconds=$((SECONDS - build_start))
 manifest="$work/manifest.json"
 python3 - "$manifest" \
   "$mode" "$compat_list_version" "$checkout_head" "$incorporated_main" "$dev_selector" "$base_equals_head_dev_mode" \
+  "$shard" "$head_commit" "$checkout_tree" \
   "$warning_commit" "$warning_bin" "$warning_listener_bin" "$warning_cli" "$w_archive_sha" "$warning_apihost_bin" "$w_apihost_src_sha" "$w_apihost_rev" \
   "$base_commit" "$base_bin" "$base_listener_bin" "$base_cli" "$b_archive_sha" "$base_apihost_bin" "$b_apihost_src_sha" "$b_apihost_rev" \
   "$dispatch_commit" "$dispatch_bin" "$listener_bin" "$dispatch_cli" "$h_archive_sha" "$apihost_bin" "$h_apihost_src_sha" "$h_apihost_rev" \
@@ -744,6 +874,7 @@ def sha(path):
     return h.hexdigest()
 
 (out, mode, compat, head, inc_main, dev_sel, base_eq_head,
+ shard, head_commit, checkout_tree,
  w_c, w_d, w_l, w_cli, w_arch, w_ah, w_ah_src, w_ah_rev,
  b_c, b_d, b_l, b_cli, b_arch, b_ah, b_ah_src, b_ah_rev,
  h_c, h_d, h_l, h_cli, h_arch, h_ah, h_ah_src, h_ah_rev,
@@ -840,7 +971,10 @@ doc = {
     "base_equals_head_dev_mode": base_eq_head == "true",
     "w_to_b_compatibility_list": compat,
     "checkout_head": head,
+    "head_commit": head_commit,
+    "checkout_tree": checkout_tree,
     "incorporated_main": inc_main,
+    "shard": shard or None,
     "build_seconds": int(build_s),
     "go_test_timeout": go_timeout,
     "difference_inventory": diff_inventory or None,
@@ -874,6 +1008,8 @@ if [ -n "$dev_selector" ]; then
 else
   run="^TestIdentifierRefusalsLive\$"
 fi
+# A record left from an earlier run would take this run's verdict.
+[ -z "$evidence_dir" ] || rm -f "$evidence_dir/$shard_record_name"
 
 (
   export_test_database_url() {
@@ -912,6 +1048,7 @@ fi
     IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR="${evidence_dir:-$work/evidence}" \
     IDENTIFIER_REFUSALS_E2E_MANIFEST="$manifest" \
     IDENTIFIER_REFUSALS_E2E_DEV_SELECTOR="$dev_selector" \
+    IDENTIFIER_REFUSALS_E2E_SHARD="$shard" \
     IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY="$difference_inventory" \
     TMPDIR="$work/tmp" \
     go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout "$go_test_timeout" -run "$run" ./cmd/dispatch
