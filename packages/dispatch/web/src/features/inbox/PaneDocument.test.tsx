@@ -332,6 +332,72 @@ test("bringing the mark into view moves no focus", async () => {
   }
 });
 
+/** The document where the comment's block stands before any heading, as the editor draws it: the
+ *  block has no section, so the column opens at the document's start. */
+const HEADINGLESS_DOCUMENT =
+  '<p data-block-id="budget">Each lease gets <span data-id="mark-1">three attempts</span>.</p>' +
+  '<h2 data-block-id="rollout">Rollout</h2>';
+
+/** Where the item before left the column, where the comment's mark stands down that document,
+ *  inside the column's first screen, and where the browser's find moves the column, the mark
+ *  still in view there, in pixels. */
+const LEFT_AT = 700;
+const START_MARK_AT = 160;
+const FOUND_AT = 120;
+
+// happy-dom lays nothing out, so the column's box and the mark's are the ones stated, the mark's
+// moved by the column's scroll. The row is on the fake clock from its first render, so the
+// placement's quiet (`pane-placement.ts`) is a timer only the row moves, and the drawing after the
+// move still finds the placement on.
+test("a column opened at the start of the document keeps a move it did not make when the document draws again", async () => {
+  jest.useFakeTimers();
+  let markReads = 0;
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scrolled =
+      document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]')?.scrollTop ?? 0;
+    if (this.matches('[data-testid="inbox-pane-scroller"]')) {
+      return new DOMRect(0, 0, 400, COLUMN_HEIGHT);
+    }
+    if (this.matches('[data-id="mark-1"]')) {
+      markReads += 1;
+      return new DOMRect(0, START_MARK_AT - scrolled, 120, MARK_HEIGHT);
+    }
+    return real.call(this);
+  });
+  const { runtime, view } = renderPane(issueThread(), drawDocument([], HEADINGLESS_DOCUMENT));
+  try {
+    const column = screen.getByTestId("inbox-pane-scroller");
+    // The column is one scroller that outlives each row: it stands where the item before left it.
+    column.scrollTop = LEFT_AT;
+    await tick(DOCUMENT_SETTLE_MS);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() => expect(column.scrollTop).toBe(0));
+    // The browser's find bringing the document's foot into view, or a script's `scrollIntoView`:
+    // it moves the column's scroll and nothing else - no press, wheel, touch or key in the
+    // column, and none of the page's own place-keeping.
+    column.scrollTop = FOUND_AT;
+    const heading = view.container.querySelector('[data-block-id="rollout"]');
+    if (heading === null) throw new Error("the document drew no heading");
+    // The editor draws a block further down. The pass that answers it measures the mark only
+    // while the placement may still write the column (`bringMarkIntoView`), so a mark measured
+    // again says that pass was placed.
+    const measured = markReads;
+    await act(async () => {
+      heading.insertAdjacentHTML("afterend", '<p data-block-id="canary">One pod first.</p>');
+    });
+    expect(markReads).toBeGreaterThan(measured);
+    expect(column.scrollTop, "the column stays where the find moved it").toBe(FOUND_AT);
+  } finally {
+    realClock();
+    view.unmount();
+    rect.mockRestore();
+  }
+});
+
 /** The document where a fold of `plan` hides its section, as the editor draws it: each hidden
  *  block carries the fold's attribute, the section's heading `rollout` stands inside a hidden
  *  quote, and `budget`, the block the column is opened at, inside a hidden list. */
