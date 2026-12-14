@@ -16,9 +16,10 @@ func EngineSpelling(t *testing.T, name string) string {
 // EngineRowSpelling is the engine writer's spelling of one of the documents refs' kept-version rows
 // store as the switch's write, by its name in refs/testdata/engine-spelled-rows.json, "corpus
 // <file>". The engine writer's TestWriteEngineSpellings (pmdoc's version_read_test.go at
-// ee75970a9b78406d95aeed99caac7bc55cf3a2b4) writes that file at the switch's head
+// ee75970a9b78406d95aeed99caac7bc55cf3a2b4) writes that file's JSON at the switch's head
 // bae678444b3bae5c58ffe899e1e2f0f544bdbfa0, over a directory of those documents: the head whose
-// run of it reproduces pmdoc's engine-spelled-versions.json byte for byte.
+// run of it reproduces pmdoc's engine-spelled-versions.json byte for byte. The file holds that
+// JSON as Biome formats it, since refs' testdata is not among the paths Biome leaves alone.
 func EngineRowSpelling(t *testing.T, name string) string {
 	t.Helper()
 	return spellingIn(t, "../refs/testdata/engine-spelled-rows.json", name)
