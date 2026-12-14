@@ -27,13 +27,12 @@ import (
 
 // conditionalQuestionMapServer is a test server with an untraced identity pool, a traced store
 // pool, and a wire-level SentStatements recorder so each question-map poll records its exact
-// statements and verifies the revision-table and conditional-read invariants.
+// statements, a batch's included, and verifies the revision-table and conditional-read invariants.
 type conditionalQuestionMapServer struct {
 	handler  http.Handler
 	database *store.Store
 	served   *server
 	sent     *storetest.SentStatements
-	counter  *roundTrips
 	seal     questionMapETagSeal
 }
 
@@ -44,9 +43,8 @@ func newConditionalQuestionMapServer(t *testing.T, opts testServerOptions) condi
 		database = storetest.Open(t)
 	}
 	sent := &storetest.SentStatements{}
-	counter := &roundTrips{}
 	recorded := storetest.SentStore(t, database, sent)
-	traced := &store.Store{Pool: storetest.Traced(t, recorded.Pool, counter, nil)}
+	traced := &store.Store{Pool: storetest.Traced(t, recorded.Pool, &questionMapTracer{}, nil)}
 	opts.store = traced
 	if opts.identity == nil {
 		opts.identity = headerIdentity(database)
@@ -57,7 +55,6 @@ func newConditionalQuestionMapServer(t *testing.T, opts testServerOptions) condi
 		database: database,
 		served:   served,
 		sent:     sent,
-		counter:  counter,
 		seal:     newQuestionMapETagSeal(deps.QuestionMapETagKeys),
 	}
 }
@@ -70,35 +67,11 @@ func (s conditionalQuestionMapServer) poll(t *testing.T, login, kind, id string,
 func (s conditionalQuestionMapServer) pollPath(t *testing.T, login, target string, ifNoneMatch ...string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
 	t.Helper()
 	before := len(s.sent.Statements())
-	s.counter.take()
-	ctx := context.WithValue(context.Background(), countedRead{}, true)
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if login != "" {
-		req.Header.Set("X-Dispatch-User", login)
-	}
-	for _, value := range ifNoneMatch {
-		req.Header.Add("If-None-Match", value)
-	}
-	rec := httptest.NewRecorder()
-	s.handler.ServeHTTP(rec, req)
-	traced := s.counter.take()
-	if blind := s.sent.Blind(); len(blind) != 0 {
-		t.Fatalf("SentStatements blind: %q", blind)
-	}
-	recorded := s.sent.Statements()[before:]
-	matched := make([]bool, len(recorded))
+	rec, read := countedMapRequest(context.Background(), s.handler, login, target, ifNoneMatch...)
 	var statements []storetest.SentStatement
-	for _, sql := range traced {
-		if transactionControl(sql) {
-			continue
-		}
-		for i, stmt := range recorded {
-			if matched[i] || stmt.SQL != sql {
-				continue
-			}
-			matched[i] = true
-			statements = append(statements, stmt)
-			break
+	for _, statement := range ranStatements(t, s.sent, before, read) {
+		if !transactionControl(statement.SQL) {
+			statements = append(statements, statement)
 		}
 	}
 	return rec, statements

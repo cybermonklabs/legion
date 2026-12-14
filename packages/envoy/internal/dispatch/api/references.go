@@ -708,52 +708,63 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 //
 // A document is its own scope, and its map's own statement is sent on the pool alone: a map that
 // holds no copy is read in that one statement, with no transaction. A map that holds one is read
-// again, both statements in one read-only repeatable-read transaction, since the copy's ask is
-// read in a statement of its own. Any other source reads its scope and its map, and their copies,
-// in one such transaction.
+// again in a read-only repeatable-read snapshot (store.ReadSnapshot), since the copy's ask is read
+// in a statement of its own: the snapshot's BEGIN goes with the map's second read, and its COMMIT
+// with the copy's statement. Any other source reads its scope and its map, and their copies, in
+// one such snapshot, in three round trips: the BEGIN with the scope (refs.QueueScopeOf), the map
+// once the scope has named its document, and the copies with the COMMIT, or the COMMIT alone where
+// the map holds none. Each waits for the one before, so no COMMIT is sent before the read knows it
+// is the last, and the snapshot is the one every statement of the read is answered from.
 func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
 	hooks := s.questionMapHooks
-	var scope refs.ScopeMeta
+	var (
+		scope   refs.ScopeMeta
+		mapMeta refs.QuestionMapMeta
+	)
+	first := &pgx.Batch{}
 	if kind == "artifact" {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
 		}
 		scope.Document = parsed.String()
-		mapMeta, err := refs.QuestionMap(ctx, s.deps.Store.Pool, who, scope.Document, s.questionBlocksCache)
-		if err != nil || !mapMeta.HasPendingCopies() {
+		if mapMeta, err = refs.QuestionMap(ctx, s.deps.Store.Pool, who, scope.Document, s.questionBlocksCache); err != nil || !mapMeta.HasPendingCopies() {
 			return scope, mapMeta, err
 		}
 		if hooks != nil && hooks.beforeCopySnapshot != nil {
 			hooks.beforeCopySnapshot()
 		}
+		refs.QueueQuestionMap(ctx, first, who, scope.Document, s.questionBlocksCache, &mapMeta)
+	} else if !refs.QueueScopeOf(first, who, kind, id, &scope) && scope.Document == "" {
+		return scope, refs.QuestionMapMeta{}, nil
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	snapshot, err := s.deps.Store.Pool.ReadSnapshot(ctx, first)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer snapshot.Rollback(ctx)
 	if kind != "artifact" {
-		if scope, err = refs.ScopeOf(ctx, tx, who, kind, id); err != nil || scope.Document == "" {
-			return scope, refs.QuestionMapMeta{}, err
+		if scope.Document == "" {
+			return scope, refs.QuestionMapMeta{}, nil
 		}
 		if hooks != nil && hooks.afterScope != nil {
 			hooks.afterScope()
 		}
+		if mapMeta, err = refs.QuestionMap(ctx, snapshot, who, scope.Document, s.questionBlocksCache); err != nil {
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		}
 	}
-	mapMeta, err := refs.QuestionMap(ctx, tx, who, scope.Document, s.questionBlocksCache)
-	if err != nil {
-		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
-	}
+	last := &pgx.Batch{}
 	if mapMeta.HasPendingCopies() {
 		if hooks != nil && hooks.beforeCopy != nil {
 			hooks.beforeCopy()
 		}
-		if mapMeta, err = refs.QuestionMapCopies(ctx, tx, who, mapMeta); err != nil {
-			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
-		}
+		refs.QueueQuestionMapCopies(last, who, &mapMeta)
 	}
-	return scope, mapMeta, tx.Commit(ctx)
+	if err := snapshot.Commit(ctx, last); err != nil {
+		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+	}
+	return scope, mapMeta, nil
 }
 
 // questionMapTag is the state the ETag of a 200 seals for the map mapMeta of scope's document,

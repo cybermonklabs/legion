@@ -148,9 +148,48 @@ func AskScopeOf(ask model.Ask, spec string) string {
 // scopeOf is ScopeOf for who, or for no person at all where who is nil: the index-time resolver's
 // read (Reader.scope), which answers no reader.
 func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id string) (ScopeMeta, error) {
+	statement, scope, read := scopeStatementOf(who, kind, id)
+	if !read {
+		return scope, nil
+	}
+	return statement.scan(q.QueryRow(ctx, statement.sql, statement.args...))
+}
+
+// QueueScopeOf is ScopeOf's batched half: it queues ScopeOf's statement in b and reads its row into
+// scope as b answers, for a caller that reads a source's scope in the round trip of other
+// statements, as the question-map route sends it with its snapshot's BEGIN (api's
+// readSourceQuestionMap). Where ScopeOf sends no statement - for a document version, which is its
+// own scope, a kind it does not read, and an id that is no uuid - it queues nothing, sets scope to
+// what ScopeOf answers, and answers false.
+func QueueScopeOf(b *pgx.Batch, who model.Actor, kind, id string, scope *ScopeMeta) bool {
+	statement, known, read := scopeStatementOf(&who, kind, id)
+	if !read {
+		*scope = known
+		return false
+	}
+	b.Queue(statement.sql, statement.args...).QueryRow(func(row pgx.Row) error {
+		var err error
+		*scope, err = statement.scan(row)
+		return err
+	})
+	return true
+}
+
+// scopeStatement is the one statement a source's scope is read with and the read of its row, which
+// ScopeOf and QueueScopeOf share, so a scope read on its own and one read in a batch cannot drift.
+// scan answers a source no row holds as one on no document, and wraps any other error.
+type scopeStatement struct {
+	sql  string
+	args []any
+	scan func(pgx.Row) (ScopeMeta, error)
+}
+
+// scopeStatementOf is the scope statement of the source of kind and id for who, or for no person
+// where who is nil, and true; or, where no statement is read, the source's scope and false.
+func scopeStatementOf(who *model.Actor, kind, id string) (scopeStatement, ScopeMeta, bool) {
 	id, ok := canonicalUUID(id)
 	if !ok {
-		return ScopeMeta{}, nil
+		return scopeStatement{}, ScopeMeta{}, false
 	}
 	// Each statement is built before the call that sends it: the predicates append the acting
 	// credential to args as they render, and Go does not order the read of args.values among
@@ -160,7 +199,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	var query string
 	switch kind {
 	case "artifact":
-		return ScopeMeta{Document: id}, nil
+		return scopeStatement{}, ScopeMeta{Document: id}, false
 	case "ask":
 		query = `
 			select (` + askScope + `)::text,
@@ -171,7 +210,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 			left join artifacts s on s.id = ` + askScope + `
 			where k.id = ` + key + args.andVisible(who, "ask", `k.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
 	case "comment":
-		return commentScope(ctx, q, who, id)
+		return commentScopeStatement(who, id), ScopeMeta{}, true
 	case "message":
 		query = `
 			select s.id::text,
@@ -181,13 +220,18 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 			from messages m ` + messageScopeJoin + `
 			where m.id = ` + key + args.andVisible(who, "message", `m.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
 	default:
-		return ScopeMeta{}, nil
+		return scopeStatement{}, ScopeMeta{}, false
 	}
+	return scopeStatement{sql: query, args: args.values, scan: scanSourceScope}, ScopeMeta{}, true
+}
+
+// scanSourceScope reads the row of an ask's or a message's scope statement.
+func scanSourceScope(row pgx.Row) (ScopeMeta, error) {
 	var (
 		doc, ownerIssue, ownerArtifact *string
 		ownerRev                       int64
 	)
-	err := q.QueryRow(ctx, query, args.values...).Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev)
+	err := row.Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ScopeMeta{}, nil
 	}
@@ -219,6 +263,13 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 // The same statement reads the starting comment's owner with its revision, and whether the walk
 // read a comment or an ask of another owner (ScopeMeta.CrossedOwner).
 func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
+	statement := commentScopeStatement(who, id)
+	return statement.scan(q.QueryRow(ctx, statement.sql, statement.args...))
+}
+
+// commentScopeStatement is commentScope's one statement for the comment id, and the read of its
+// row.
+func commentScopeStatement(who *model.Actor, id string) scopeStatement {
 	var args queryArgs
 	key := args.param(id)
 	ownVisible := args.visible(who, "artifact", `own.ref_key`)
@@ -273,21 +324,23 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 		       )
 		from start_row s
 		cross join resolved r`
-	var (
-		doc, ownerIssue, ownerArtifact *string
-		ownerRev                       int64
-		crossedOwner                   bool
-	)
-	err := q.QueryRow(ctx, query, args.values...).Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev, &crossedOwner)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ScopeMeta{}, nil
-	}
-	if err != nil {
-		return ScopeMeta{}, fmt.Errorf("read the scope of comment %s: %w", id, err)
-	}
-	meta := scopeMetaOf(doc, ownerIssue, ownerArtifact, ownerRev)
-	meta.CrossedOwner = crossedOwner
-	return meta, nil
+	return scopeStatement{sql: query, args: args.values, scan: func(row pgx.Row) (ScopeMeta, error) {
+		var (
+			doc, ownerIssue, ownerArtifact *string
+			ownerRev                       int64
+			crossedOwner                   bool
+		)
+		err := row.Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev, &crossedOwner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ScopeMeta{}, nil
+		}
+		if err != nil {
+			return ScopeMeta{}, fmt.Errorf("read the scope of comment %s: %w", id, err)
+		}
+		meta := scopeMetaOf(doc, ownerIssue, ownerArtifact, ownerRev)
+		meta.CrossedOwner = crossedOwner
+		return meta, nil
+	}}
 }
 
 func scopeStep(own, parent, spec *string) (scope, next string, resolved bool) {
