@@ -842,7 +842,8 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // A ready or idle worker waits for its next task to relaunch, so refusing its calls would hold
 // its phase reminder and idle release on a relaunch that has not begun. A working claim needs
 // its grants to push before the relaunch held for its turn's end. The controller has its own
-// rule because its relaunch does not wait for a task (staleController).
+// rule because its relaunch out of a turn does not wait for a task (staleController). A claim on
+// a contract this daemon serves (PluginFloor) is not stale at all.
 //
 // A failed plan read establishes no relaunch to wait for, so it refuses nothing. A caller that
 // hung up says nothing of the store; only a failed read under a live context is logged.
@@ -850,7 +851,7 @@ func (s *server) staleClaim(ctx context.Context, c supervise.Claim) (int, bool) 
 	if c.State == supervise.StateReady || c.State == supervise.StateIdle || c.State == supervise.StateWorking {
 		return c.PluginContract, false
 	}
-	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
+	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, PluginFloor(), DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin",

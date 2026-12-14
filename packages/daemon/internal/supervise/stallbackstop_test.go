@@ -531,7 +531,7 @@ func TestTheBackstopTellsTheOwnerOfAReplacementThePacingParkedOnce(t *testing.T)
 		t.Fatalf("the backstop reported %+v over a replacement the pacing parked, want the one end it made, %+v", stops, want)
 	}
 
-	h.clock.Advance(wakeInterval + wakePart)
+	h.clock.Advance(wakeInterval)
 	stalled.Wait()
 
 	h.wantStarts(secondToken, 1)

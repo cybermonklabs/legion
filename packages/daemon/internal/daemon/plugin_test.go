@@ -63,6 +63,7 @@ func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*superv
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     contract,
+		PluginFloor:        contract,
 		PluginRelaunchable: relaunchable,
 		Started:            time.Now(),
 	}
@@ -894,7 +895,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 	}
 	issue := cfg.Project + "-1"
 	c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateIdle)
-	c.PluginContract, c.Locator = api.DaemonAPIVersion()-1, pluginTestLocator(c.Token)
+	c.PluginContract, c.Locator = api.PluginFloor()-1, pluginTestLocator(c.Token)
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{c}})
 	st, err := store.Open(context.Background(), cfg.PostgresDSN)
 	if err != nil {
@@ -911,6 +912,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		PluginFloor:    api.PluginFloor(),
 		Worker:         store.ForConcurrentWorker,
 	}
 	listener, err := stream.Listen(supervising, "tcp://127.0.0.1:0",

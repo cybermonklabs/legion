@@ -91,6 +91,7 @@ func TestAStoppedTasksReplacingVersionReplacesItsDeliveredStartAtRelaunch(t *tes
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: time.Second,
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 1,
+		PluginFloor:    1,
 	}
 	deps.StepStands = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 		var stands bool

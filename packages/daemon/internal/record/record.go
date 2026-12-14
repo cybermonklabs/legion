@@ -5265,10 +5265,8 @@ type Store interface {
 	// only while OutboxLeased still finds it, so a dropped row is delivered only when the drop lands
 	// during its publish, a duplicate the fresh catch-up follows. A dropped catch-up's decisions are
 	// released with its row and named again by the fresh catch-up, written in the same transaction as
-	// the drop: only a published catch-up forgets them. It answers the ids of the rows it dropped,
-	// so that a caller whose wake pacing holds one of them gives up that row's place in its queue
-	// (the daemon's projectRecords.DropCatchUps).
-	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
+	// the drop: only a published catch-up forgets them.
+	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) error
 	// DropStatusWrites deletes every Dispatch status write of issue the outbox still holds, a row
 	// the runner has leased included; one mid-attempt can still reach Dispatch, and its finish then
 	// finds nothing to delete.
@@ -5402,8 +5400,7 @@ type RoleRun struct {
 // bound. It is read from created_at because a row the outbox runs again in place keeps it, where
 // next_at moves with every backoff. It is read in the store's clock because created_at is the
 // database's now() at the start of the transaction that wrote the row, and subtracting it from
-// the daemon's clock would read the skew between the two clocks as age (the same reason
-// Notice.PacedFrom gives).
+// the daemon's clock would read the skew between the two clocks as age.
 type QueuedSupervise struct {
 	ID       int64
 	Request  SuperviseRequest

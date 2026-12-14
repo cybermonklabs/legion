@@ -1136,9 +1136,9 @@ func wantNeverRetiredUnsent(h *harness, doubt string, before int) {
 //     row "suspendAtTimeout".
 //   - interrupted from replaceNow (repoint.go), the first step of replaceProcess: for a stale
 //     address (repoint), row "replaceNow: a stale address"; for a stale plugin (relaunchMarked,
-//     from relaunchStale), from refreshPlugin, row "replaceNow: the controller's stale plugin",
-//     the controller's since refreshPlugin holds a worker's relaunch for its turn's end
-//     (holdStaleRelaunch), and from staleRegistration, row "replaceNow: a stale re-registration",
+//     from relaunchStale), from refreshPlugin no row, since refreshPlugin holds the relaunch of
+//     every claim in a turn, the controller's included, for its turn's end (holdStaleRelaunch),
+//     and from staleRegistration, row "replaceNow: a stale re-registration",
 //     the recorded session registering again in the turn on an older contract (reregister), whose
 //     task, once the turn is over, raises the claim's relaunch and goes to the relaunched process
 //     (sendPending, StaleTask), while register's call answers a process still coming up, in no
@@ -1282,13 +1282,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			refuseTheTakeBack(h, s, doubt, func() error {
 				return h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.StaleAddress, At: h.clock.Now()}})
 			})
-			return h, doubt
-		}},
-		{name: "replaceNow: the controller's stale plugin", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, controllerClaim())
-			doubt := h.workingOnATask(controllerStart)
-			h.m.deps.PluginContract = 25 // the daemon speaks a later contract than the process does
-			refuseTheTakeBack(h, s, doubt, func() error { return h.handle(StalePlugin{Claim: h.token}) })
 			return h, doubt
 		}},
 		{name: "replaceNow: a stale re-registration", drive: func(t *testing.T) (*harness, string) {

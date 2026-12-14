@@ -218,6 +218,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     api.DaemonAPIVersion(),
+		PluginFloor:        api.PluginFloor(),
 		PluginRelaunchable: true,
 		Worker:             store.ForConcurrentWorker,
 		SessionLost: func(c supervise.Claim, cause supervise.SessionLoss, detail string) {

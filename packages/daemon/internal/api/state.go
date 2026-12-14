@@ -2554,30 +2554,23 @@ type WakeWaiting struct {
 	DueAt time.Time          `json:"dueAt"`
 }
 
-// WakesWaitingOf is every wake a claim waits on, from both of the places one can wait, in claim
-// order: held are the wakes the daemon's machines hold in memory, each as its machine last
-// published it (supervise.Machine.WaitingWake) — the launches and the refresh relaunches the
-// pacing holds, and the launches held out of it for their claims' failed launches — and queued
-// are the wakes that wait on a durable row, which the caller composes from the store — today the
-// paced catch-ups (daemon's pacedCatchUps). The two are merged here rather than at either source
-// so that one read of the state is one ordered list, whichever lane is holding a wave back: an
-// operator or a controller asking whether a wave is still running must not have to know which
-// lane each wake of it is in. Each claim's view names its own claim's wake from this list
+// WakesWaitingOf is every wake a claim waits on, in claim order: the wakes the daemon's machines
+// hold in memory, each as its machine last published it (supervise.Machine.WaitingWake) — the
+// launches and the refresh relaunches the pacing holds, and the launches held out of it for their
+// claims' failed launches. Each claim's view names its own claim's wake from this list
 // (ClaimWakes), and the state's `wakesWaiting` is the part of it the pacing holds (PacedWakes).
 //
 // The machines are read as the operator's claim listing and the capability report read theirs: a
 // reader of every claim never waits on the decision in flight, and reading the wake from the
 // published view rather than from a claim's stored state leaves what every other reader of that
-// state makes of it untouched. Outside a wave nothing waits, so nothing is allocated while both
-// sides are empty; the state's own marshalling is what keeps the empty list an array on the wire
-// (State.MarshalJSON). The sort is stable, so two wakes of one claim — a row and a machine's, or
-// two rows — keep the order their sources gave them.
-func WakesWaitingOf(held []supervise.WaitingWake, queued []WakeWaiting) []WakeWaiting {
+// state makes of it untouched. Outside a wave nothing waits, so nothing is allocated; the state's
+// own marshalling is what keeps the empty list an array on the wire (State.MarshalJSON). The sort
+// is stable, so two wakes of one claim keep the order the machines gave them.
+func WakesWaitingOf(held []supervise.WaitingWake) []WakeWaiting {
 	var wakes []WakeWaiting
 	for _, w := range held {
 		wakes = append(wakes, WakeWaiting{Claim: w.Claim, Issue: w.Issue, Role: w.Role, Kind: w.Kind, DueAt: w.At})
 	}
-	wakes = append(wakes, queued...)
 	slices.SortStableFunc(wakes, func(a, b WakeWaiting) int { return cmp.Compare(a.Claim, b.Claim) })
 	return wakes
 }

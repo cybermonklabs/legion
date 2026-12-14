@@ -217,6 +217,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		PluginFloor:    api.PluginFloor(),
 		// Each goroutine a machine starts — a timer's firing, a prompt's send — takes a mark of its
 		// own, as the daemon gives it (daemon.go's supervise.Deps). A restart copies these Deps
 		// onto a supervisor built on the rig's own mark (restart), where a machine without it would
@@ -839,14 +840,14 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	// deployment's own release leaves running until each pod is replaced, and had not said it is
 	// ready when this daemon started over it.
 	registered := rig.claimOf(fleetIssueB, claim.RolePlanner)
-	registered.State, registered.PluginContract = supervise.StateRegistered, api.DaemonAPIVersion()-1
+	registered.State, registered.PluginContract = supervise.StateRegistered, api.PluginFloor()-1
 	if err := rig.sup.store.PutClaim(rig.ctx, registered); err != nil {
 		t.Fatalf("record the planner registered on the previous contract: %v", err)
 	}
 	rig = rig.restart()
-	if c := rig.claimOf(fleetIssueB, claim.RolePlanner); c.State != supervise.StateRegistered || c.PluginContract != api.DaemonAPIVersion()-1 {
+	if c := rig.claimOf(fleetIssueB, claim.RolePlanner); c.State != supervise.StateRegistered || c.PluginContract != api.PluginFloor()-1 {
 		t.Fatalf("the planner is %s at contract %d after the restart, want registered at %d: this case proves nothing",
-			c.State, c.PluginContract, api.DaemonAPIVersion()-1)
+			c.State, c.PluginContract, api.PluginFloor()-1)
 	}
 
 	status, body := rig.complete(fleetIssueB, claim.RolePlanner, "planned")

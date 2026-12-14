@@ -16,6 +16,16 @@ func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
 // release replaced no pod, and a floor raised above it replaces every such pod. It never moves.
 const DaemonAPIFirstFloor = 293
 
+// PluginFloor is the oldest plugin contract this daemon still serves a session on: a session whose
+// plugin speaks a contract at or above it, and not above DaemonAPIVersion, is served as it is, and
+// one outside that range is relaunched onto the current plugin (supervise.ServesPlugin), so an
+// entry that adds to the contract relaunches no session. A change raises it the way it raises
+// DaemonAPIFloor, by naming its own entry here, when the daemon can no longer serve a plugin
+// older than that entry. It names the entry that made staleness a floor: before that entry every
+// contract but the daemon's own was stale, so no older plugin was ever served under this rule. It
+// is never below ServingFloor, the oldest contract the daemon shapes an answer for.
+func PluginFloor() int { return entryNumber(pluginServingFloorContract) }
+
 // This file is the history of DaemonAPIVersion (contracts.go), the contract this daemon speaks
 // with the Legion plugin (@sjawhar/pi-legion): the claim, credential, workflow, controller and
 // state shapes the plugin's client parses

@@ -18,15 +18,15 @@ import (
 var liveStates = []ClaimState{StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
 
 // NewMachine refuses to build over a Deps whose bounds are not set: every limit, every timeout's
-// interval count, and the daemon's own plugin contract must be at least 1 — 0 is also a claim's
-// "none recorded" value, and a daemon that compared every claim against it would call every one
-// stale.
+// interval count, and the daemon's own plugin contract and floor must be at least 1 — 0 is also a
+// claim's "none recorded" value, and a daemon that compared every claim against it would call
+// every one stale, or serve every one under a floor of 0.
 func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 	base := func() Deps {
 		h := newBareHarness(t)
 		return h.deps
 	}
-	for _, field := range []string{"Limits.LaunchFailures", "Limits.PromptFailures", "Limits.PromptRetires", "Timeouts.RegistrationIntervals", "PluginContract"} {
+	for _, field := range []string{"Limits.LaunchFailures", "Limits.PromptFailures", "Limits.PromptRetires", "Timeouts.RegistrationIntervals", "PluginContract", "PluginFloor"} {
 		t.Run(field, func(t *testing.T) {
 			deps := base()
 			switch field {
@@ -40,6 +40,8 @@ func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 				deps.Timeouts.RegistrationIntervals = 0
 			case "PluginContract":
 				deps.PluginContract = 0
+			case "PluginFloor":
+				deps.PluginFloor = 0
 			}
 			if _, err := NewMachine(context.Background(), deps, fixture(StateQueued)); err == nil || !strings.Contains(err.Error(), field) {
 				t.Fatalf("new machine over a zero %s = %v, want a refusal naming it", field, err)

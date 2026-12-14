@@ -745,10 +745,11 @@ var stallLimitVariables = []string{
 
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,
 // with Contract already api.DaemonAPIVersion, iff the launch runs on Oh My Pi, the runtime is
-// Kubernetes, and either c has registered a session whose recorded contract differs from this
-// daemon's, or c's launch follows a forget whose resume the runtime refused in a kept pod that
-// cannot show its Oh My Pi takes --resume-in-cwd (supervise.SessionLossResumeDirectoryUnknown) —
-// never for another launch that is not replacing a process on another plugin contract, and never
+// Kubernetes, and either c has registered a session on a plugin contract this daemon does not
+// serve (supervise.ServesPlugin, api.PluginFloor), or c's launch follows a forget whose resume
+// the runtime refused in a kept pod that cannot show its Oh My Pi takes --resume-in-cwd
+// (supervise.SessionLossResumeDirectoryUnknown) — never for another launch that is not replacing
+// a process on a plugin contract this daemon does not serve, and never
 // when the daemon knows no pair (s.plugins nil, the degraded mode). A fresh copy, so a caller
 // mutating one launch's spec never reaches another's.
 //
@@ -770,7 +771,8 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 	if runtime.Of(backend) == runtime.BackendClaude || s.runtimeName != "kubernetes" || s.plugins == nil {
 		return nil
 	}
-	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
+	if (c.Session == "" || supervise.ServesPlugin(c.PluginContract, api.PluginFloor(), api.DaemonAPIVersion())) &&
+		c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
 		return nil
 	}
 	install := *s.plugins

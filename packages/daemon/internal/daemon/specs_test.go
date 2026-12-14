@@ -262,7 +262,7 @@ func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *tes
 	noInstall := func(ctx context.Context, c supervise.Claim) (bool, error) {
 		return noPluginInstall(ctx, cfg, backends, c)
 	}
-	older := api.DaemonAPIVersion() - 1
+	older := api.PluginFloor() - 1
 	claimOf := func(role claim.Role, contract int, round string) supervise.Claim {
 		return supervise.Claim{Issue: "LEGION-43", Role: role, PluginContract: contract, UpdateRound: round}
 	}
@@ -280,7 +280,7 @@ func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *tes
 		{"the checker on an older contract", claimOf("checker", older, ""), true, true, 0},
 	} {
 		reads = nil
-		if got, err := supervise.RelaunchReplacesStalePlugin(call, tc.claim, api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
+		if got, err := supervise.RelaunchReplacesStalePlugin(call, tc.claim, api.PluginFloor(), api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
 			t.Errorf("%s: refused = %t, %v; want %t", tc.name, got, err, tc.refused)
 		}
 		if len(reads) != tc.reads {

@@ -44,7 +44,8 @@ import (
 )
 
 // staleContract is the plugin contract a claim of the release before this daemon's records, and
-// refreshContract the one this daemon speaks: the comparison the lane acts on (refreshPlugin).
+// refreshContract the one this daemon speaks and the floor it serves from, so a claim at
+// staleContract is below the floor: the comparison the lane acts on (refreshPlugin).
 const (
 	staleContract   = PodUpdateContract
 	refreshContract = PodUpdateContract + 1
@@ -64,13 +65,12 @@ const (
 // that walks a relaunched claim back to ready has its registration accepted rather than refused
 // for a contract this harness gives it no way to speak.
 //
-// rate is the pace it is parked at, which decides when the turn comes: one interval of that
-// rate and the jitter's half-interval after the burst is spent (pacedDeps). Every test here
-// takes the rate these tests chose (wakeRate) but one, which needs its turn to fall inside another
-// bound of the claim's (refreshWakeRate).
+// It parks at the rate these tests chose (wakeRate), so the turn comes one interval of it after
+// the burst is spent (pacedDeps), inside the stop deadline a held suspension is bounded by
+// (testStop, holdSuspension).
 func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
-	return refreshParkedAt(t, wakeRate, StateReady)
+	return refreshParkedAt(t, StateReady)
 }
 
 // refreshParkedIdle is that same window over a claim whose turn has ended, which is the state a
@@ -78,20 +78,14 @@ func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 // reaches.
 func refreshParkedIdle(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
-	return refreshParkedAt(t, wakeRate, StateIdle)
+	return refreshParkedAt(t, StateIdle)
 }
 
-// refreshWakeRate is twice the rate these tests chose, which puts the turn of a second wake 7.5s
-// out rather than 11.25s: inside the stop deadline a held suspension is bounded by (testStop,
-// holdSuspension), so a test of what the turn does to that hold reads the turn rather than the
-// deadline that would otherwise have run first.
-const refreshWakeRate = 2 * wakeRate
-
-func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWaiting) {
+func refreshParkedAt(t *testing.T, state ClaimState) (*harness, WakeWaiting) {
 	t.Helper()
-	h := pacedHarness(t, rate)
+	h := pacedHarness(t, wakeRate)
 	h.reach(state)
-	h.m.deps.PluginContract = refreshContract
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = refreshContract, refreshContract
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
@@ -121,7 +115,7 @@ func TestTheRefreshLanesRelaunchWaitsUnderTheLanesOwnWakeKind(t *testing.T) {
 	if got := h.claim(); got.PluginRelaunchFor != refreshContract {
 		t.Fatalf("the claim after the refresh that ran is marked for %d, want %d", got.PluginRelaunchFor, refreshContract)
 	}
-	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
+	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "waitedFor="+wakeInterval.String())
 }
 
 // The other caller of relaunchStale keeps the launch kind. A registration whose contract still
@@ -133,7 +127,7 @@ func TestTheRefreshLanesRelaunchWaitsUnderTheLanesOwnWakeKind(t *testing.T) {
 func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
-	h.m.deps.PluginContract = refreshContract
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = refreshContract, refreshContract
 	h.m.deps.PluginRelaunchable = true
 	replaced := h.locator()
 
@@ -155,7 +149,7 @@ func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 	if lines := h.logs.lines("supervise: wake ran", "kind=plugin-refresh"); len(lines) != 0 {
 		t.Fatalf("logged %v, want no refresh wake: this relaunch is the claim's own launch", lines)
 	}
-	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
+	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+wakeInterval.String())
 }
 
 // A suspension held over a claim whose refresh waits is ended at that wake's turn, as one held
@@ -164,11 +158,11 @@ func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 // resume brings it up on this daemon's plugin by itself, which is the whole of what the refresh
 // was for, so nothing of the lane is owed afterwards.
 //
-// The pace is twice the shipped one so that the turn comes before the hold's own stop deadline
-// (refreshWakeRate, testStop): that deadline would suspend the claim by itself a few seconds
-// later, and a test that let it fire would read the same claim whatever the turn did.
+// The turn comes before the hold's own stop deadline (testStop): that deadline would suspend the
+// claim by itself a few seconds later, and a test that let it fire would read the same claim
+// whatever the turn did.
 func TestASuspensionHeldOverTheRefreshsRelaunchEndsAtItsTurn(t *testing.T) {
-	h, waiting := refreshParkedAt(t, refreshWakeRate, StateReady)
+	h, waiting := refreshParked(t)
 	stale := h.locator()
 	// A turn of the agent's own is what makes the suspension one the machine holds rather than
 	// one it runs where it arrives (holdSuspension).
@@ -279,7 +273,7 @@ func TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow(t *testing.T)
 	replaced := h.locator()
 
 	// The task arrives part of the way into the wait, as a person's does.
-	h.advance(wakePart)
+	h.advance(wakeInterval / 2)
 	h.must(RequestDeliver{Claim: h.token, Task: task})
 
 	h.wantPrompts(0)
@@ -295,7 +289,7 @@ func TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow(t *testing.T)
 	if p := h.pending(); p.Task != task || !p.DeliveredAt.IsZero() {
 		t.Fatalf("the task is %+v, want %q queued unread: it goes to the process this relaunch starts", p, task)
 	}
-	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
+	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "waitedFor="+(wakeInterval/2).String(), "paced=false")
 
 	h.relaunched()
 
@@ -644,7 +638,7 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndItsTaskRelaunch
 	const next = "review the pull request"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateIdle)
-	h.m.deps.PluginContract = refreshContract
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = refreshContract, refreshContract
 	h.m.deps.PluginRelaunchable = true
 	kept := h.locator()
 
@@ -696,7 +690,7 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndItsTaskRelaunch
 func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
-	h.m.deps.PluginContract = refreshContract
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = refreshContract, refreshContract
 	kept := h.locator()
 
 	// The task is sent and the agent acknowledges it, which is what arms the bound the park

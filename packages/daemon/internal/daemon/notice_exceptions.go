@@ -209,12 +209,6 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	switch {
 	case published == nil:
 		r.noticePublished(row, payload, tree.phaseRead, architect)
-		// The architect has the catch-up and reads its whole context from it, so this attempt is
-		// the wake the pacing held the row for, and the line it writes is written here: once for
-		// the row, whatever the attempts before it met (wakeRan).
-		if !payload.PacedAt.IsZero() {
-			r.wakeRan(row, payload)
-		}
 		// The decisions the catch-up named and this row claims are told: the telling is recorded
 		// under the key it went out on, before anything forgets them, and the settle after this
 		// run forgets them, but for a kept approval that a text published under the key withheld,
@@ -227,14 +221,6 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		// The notice went out under the key of the row it copies, or of this row (Notice.Published).
 		// The copy takes over this row's claims on the decisions it names (claims).
 		source := cmp.Or(payload.ResendOf, row.ID)
-		// Nothing woke the architect here — its session never took the notice — so the wake this
-		// row is waits for the copy, and the copy carries the account the pacing gave this row to
-		// write that one line with (record.Notice.WithPacingOf). The publish strips it again
-		// (Notice.Published), and the copy's own next_at stays the re-send delay: the reservation
-		// is spent, and what is carried over is the account of it the line reports. Without this
-		// the copy publishes and no "supervise: wake ran" is written at all, so the operator's
-		// own check neither counts that wake nor builds its window (scripts/wake-windows.py).
-		notice = notice.WithPacingOf(payload)
 		reported := reportedNotice{issue: row.Issue, notice: notice, row: source, architect: architect, claims: row.ID}
 		if err := r.reholdNotice(ctx, reported, notDelivered.Reason, notDelivered.Holder); err != nil {
 			return fmt.Errorf("re-hold the notice for %s that its architect %s did not take: %w", row.Issue, architect, err)
@@ -753,15 +739,6 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 // go in the order they were written, ahead of the ones behind them. The waiting notices and their
 // trees are one repeatable read, each tree read once; the fence is not read, since a release only
 // makes a notice due and its send still passes the fence.
-//
-// A catch-up the wake pacing still holds to its turn is left where it stands: its wait is not the
-// architect being away — the architect is running, which is why a start wrote a catch-up instead
-// of launching one — but the turn the operator's rate gave this wake, and a ready that pulled it
-// forward would let a whole restart's worth of catch-ups out in the minute the first architect
-// reported ready, which is the wave the pacing exists to spread. What is held back is the row
-// whose reserved moment is still ahead of now (record.Notice.PacedAt), not every row the pacing
-// ever marked: a catch-up whose turn came and whose attempt then failed waits on a backoff of its
-// own, and that wait is one a ready releases like any other, since the pacing has had its say.
 func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) error {
 	now := r.now()
 	released := []record.OutboxRow{}
@@ -777,7 +754,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 				return fmt.Errorf("decode waiting notice row %d: %w", row.ID, err)
 			}
 			notice, ok := payload.(record.Notice)
-			if !ok || notice.PacedAt.After(now) {
+			if !ok {
 				continue
 			}
 			issue, route, err := r.readNoticeRoute(ctx, tx, row.Issue, routes)

@@ -64,8 +64,9 @@ func (r *priorityWakeRig) open() {
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.st, Specs: outboxSpecs{}, Clock: r.clock, Log: log,
 		Limits:         supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 3},
 		PluginContract: 24,
+		PluginFloor:    24,
 		Timeouts:       supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		WakePace:       wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), r.clock),
+		WakePace:       wakePaceOf(wakepace.New(testWakeRate, testWakeBurst), r.clock),
 	}
 	r.sup = sup
 	r.t.Cleanup(sup.stop)

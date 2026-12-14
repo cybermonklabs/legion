@@ -3683,7 +3683,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 // boot intervals end with the registration, but not the deadline: it is armed again at its base
 // bound, and only the agent's ready ends it. A registration whose answer never reached its agent
 // leaves a claim no ready will ever come for, and from here that looks exactly like an agent slow
-// to boot. A registration whose plugin still differs from the daemon's is relaunched at once and
+// to boot. A registration on a plugin contract this daemon does not serve is relaunched at once and
 // refused (staleRegistration): the agent that just registered is not the one that relaunch starts.
 //
 // The registering process's pod is one an agent of the claim registered a session in, so it goes
@@ -3703,7 +3703,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.AgentResumeGeneration = 0
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
 	m.claim.PluginContract = r.PluginContract
-	if r.PluginContract == m.deps.PluginContract {
+	if m.servesPlugin(r.PluginContract) {
 		m.claim.PluginRelaunchFor = 0
 	}
 	m.claim.State = StateRegistered
@@ -3726,8 +3726,8 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 // it: one the claim recorded before the daemon held sessions is the claim's, unless another claim
 // recorded it too, when it is held for neither (the claim_sessions migration). It writes the file
 // alone, since the session is the one register recorded with a file at this launch's first
-// registration. A registration whose plugin still differs from the daemon's is relaunched at once
-// and refused the same way register's is (staleRegistration).
+// registration. A registration on a plugin contract this daemon does not serve is relaunched at
+// once and refused the same way register's is (staleRegistration).
 func reregister(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
 	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
@@ -3739,7 +3739,7 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.SessionFile = r.SessionFile
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
 	m.claim.PluginContract = r.PluginContract
-	if r.PluginContract == m.deps.PluginContract {
+	if m.servesPlugin(r.PluginContract) {
 		m.claim.PluginRelaunchFor = 0
 	}
 	if err := m.persist(ctx); err != nil {
