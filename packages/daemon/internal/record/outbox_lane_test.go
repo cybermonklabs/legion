@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -223,5 +224,73 @@ func TestEachGenericOutboxWriterStoresEveryLane(t *testing.T) {
 				t.Errorf("writer %d, %s: lane = %v, want %q", writer, tc.kind, lane, tc.lane)
 			}
 		}
+	}
+}
+
+func TestGenericOutboxWritersRefuseKindsWithoutALane(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	for writer := range 3 {
+		row := OutboxRow{Kind: "probe_unknown_kind", Issue: fmt.Sprintf("LEGION-%d", 1200+writer), Payload: []byte(`{}`), NextAt: time.Now()}
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			switch writer {
+			case 0:
+				err = records.Enqueue(ctx, tx, row)
+			case 1:
+				row.CreatedAt = time.Now()
+				err = records.Enqueue(ctx, tx, row)
+			case 2:
+				_, err = records.EnqueueID(ctx, tx, row)
+			}
+			if err == nil {
+				t.Errorf("writer %d accepted a kind with no lane", writer)
+			}
+		})
+	}
+	var count int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where kind = 'probe_unknown_kind'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unknown rows = %d, %v; want none", count, err)
+	}
+}
+
+// Not parallel: temporarily removes one kind from the shared lane table.
+func TestOutboxUpsertsRefuseKindsWithoutALane(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Now().UTC()
+	cases := []struct {
+		kind  OutboxKind
+		write func(pgx.Tx) error
+	}{
+		{OutboxKindGatedStepsPublish, func(tx pgx.Tx) error {
+			return records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepSpec}}, now)
+		}},
+		{OutboxKindProjectControllerPublish, func(tx pgx.Tx) error {
+			return records.EnqueueProjectController(ctx, tx, "LEGION", now)
+		}},
+		{OutboxKindDesignGatesPublish, func(tx pgx.Tx) error {
+			return records.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: "LEGION-1204", Gates: []DesignGateDocument{{Step: DesignStepSpec, ArtifactID: "artifact-spec"}}}, now)
+		}},
+	}
+	for _, tc := range cases {
+		func() {
+			lane := LaneOf(tc.kind)
+			original := laneKinds[lane]
+			laneKinds[lane] = slices.DeleteFunc(slices.Clone(original), func(kind OutboxKind) bool { return kind == tc.kind })
+			defer func() { laneKinds[lane] = original }()
+			inTx(t, st, func(tx pgx.Tx) {
+				if err := tc.write(tx); err == nil {
+					t.Errorf("%s upsert accepted a kind with no lane", tc.kind)
+				}
+			})
+			var count int
+			if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1`, string(tc.kind)).Scan(&count); err != nil || count != 0 {
+				t.Errorf("%s rows = %d, %v; want none", tc.kind, count, err)
+			}
+		}()
 	}
 }

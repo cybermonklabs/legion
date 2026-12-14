@@ -62,8 +62,8 @@ func declineUnreadablePod(t *testing.T, st *store.Store, pod string, at time.Tim
 		At: at, Role: legionclaim.RoleArchitect, Reason: pods.DeclineWorkspaceNoReader, PodUID: pod,
 		NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
 			Evidence:   []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}},
+			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Lane: string(record.LaneOf(architect.Kind)), Payload: architect.Payload},
+			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Lane: string(record.LaneOf(controller.Kind)), Payload: controller.Payload}},
 	}); err != nil {
 		t.Fatalf("decline the close of %s's pod %s: %v", podReleaseIssue, pod, err)
 	}
