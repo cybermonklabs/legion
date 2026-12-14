@@ -39,6 +39,7 @@ go_test(
         "entries_test.go",
         "fact_test.go",
         "groups_test.go",
+        "lost_test.go",
         "moves_test.go",
         "owner_step_test.go",
         "report_test.go",
