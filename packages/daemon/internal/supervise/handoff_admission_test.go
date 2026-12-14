@@ -21,8 +21,8 @@ import (
 // not come within its wait (stream's Conn.Prompt).
 var unansweredPrompt = fmt.Errorf("worker-stream: prompt: %w: %w", runtime.ErrPromptUnanswered, runtime.ErrNoAnswer)
 
-// The send of a phase task is still minting the role's identity when the compaction is taken, and
-// the adoption of the working copy that follows runs out its wait: no prompt frame was written.
+// The send of a next change's task is still reading the issue's mark of its start at the branch
+// when the compaction is taken, and the read fails: no prompt frame was written.
 // The task is not sent, so it stays owed and unconfirmed (refused): an unrelated turn under the
 // compaction is not taken for its own, since no prompt of it exists, and the operator's suspension
 // that follows keeps the task as it keeps any owed task. Kept as a prompt the handoff held, the
@@ -76,10 +76,10 @@ func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurnAndA
 	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
 	h.wantState(StateSuspended)
 
-	if p := h.claim().Pending; p == nil || p.Task != "the task" || !p.ConfirmedAt.IsZero() {
+	if p := h.claim().Pending; p == nil || p.Task != "implement the next change" || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the operator's suspension the claim holds %+v, want the task still owed and unconfirmed", p)
 	}
-	if stored := h.store.load(h.token).Pending; stored == nil || stored.Task != "the task" || !stored.ConfirmedAt.IsZero() {
+	if stored := h.store.load(h.token).Pending; stored == nil || stored.Task != "implement the next change" || !stored.ConfirmedAt.IsZero() {
 		t.Fatalf("after the operator's suspension the store holds %+v, want the task still owed and unconfirmed", stored)
 	}
 	h.wantPrompts(0)
