@@ -44,8 +44,13 @@ import type { ParseContext } from "micromark-util-types";
 import type { Processor } from "unified";
 import { blockNestingRefusal } from "./block-nesting.js";
 import { type BlockSchema, typedBlockRefusal, unsupportedDirectiveReason } from "./block-schema.js";
+import { unopenedOpenings } from "./directive-container.js";
 import { afterElementWeight, elementCountExtension } from "./element-stop.js";
-import { firstRefusedParagraphLine, TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
+import {
+  firstRefusedParagraphLine,
+  MALFORMED_OPENING,
+  TYPED_BLOCK_OPENING,
+} from "./paragraph-lines.js";
 import {
   firstRefusedTypedDefinition,
   typedNestingBoundRefusal,
@@ -77,9 +82,6 @@ export function readRefusal(message: string, kind: string): Error {
 export const BLOCK_HTML_REFUSAL = "block HTML is not accepted by Proof";
 
 const DEFINITION_REFUSAL = "unsupported markdown block LinkReferenceDefinition";
-
-const MALFORMED_OPENING =
-  "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
 
 const NESTED_DEFINITION_REFUSAL =
   "a footnote definition inside another footnote definition, where the browser editor reads a line of = or - continuing the inner one's paragraph as a heading's underline";
@@ -345,7 +347,13 @@ export function remarkServerRefusals(
       // unsupportedDirectiveReason, the typed opening and the block parser's reading refuse only a
       // line that opens with `:`, so markdown with no `:` has no paragraph line to refuse.
       const paragraph = source.includes(":")
-        ? firstRefusedParagraphLine(tree, source, unsupportedDirectiveReason)
+        ? firstRefusedParagraphLine(
+            tree,
+            source,
+            unsupportedDirectiveReason,
+            undefined,
+            unopenedOpenings(parses.get(tree))
+          )
         : undefined;
       let paragraphOffset = Infinity;
       if (paragraph !== undefined) {
