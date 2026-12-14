@@ -28,7 +28,6 @@ func TestHeldReportsRequireProofWhereTheProjectRecordsProvenSessions(t *testing.
 	for _, source := range []string{"message issue", "session history", "listener registration", "published role"} {
 		t.Run(source, func(t *testing.T) {
 			rig := newBrokerTokenRig(t)
-			createAdviceProject(t, rig.handler, brokerTestProject)
 			issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Held report authority", "before")
 			seedExec(t, rig.database, "an unrelated project requiring proof", `update projects set proven_sessions = true where key = 'TEST'`)
 			id := uuid.NewString()
@@ -155,7 +154,7 @@ func TestSettlingAnAttemptClearsItsHoldWithoutDerivingTheSessionCount(t *testing
 				}
 				wantCleared = outcome == "sender failure"
 			case "mode superseded":
-				strandStoredAttempt(t, world.database, "message_deliveries", "message_id", world.message.ID, "10 minutes", "10 minutes")
+				strandStoredAttempt(t, world.database, "message_deliveries", "message_id", world.message.ID, "'10 minutes'", "'10 minutes'")
 				response := dispatchRequest(t, world.handler, http.MethodPost, "/api/v1/messages/"+world.message.ID+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
 				if response.Code != http.StatusCreated {
 					t.Fatalf("mode change: %d %s", response.Code, response.Body.String())
