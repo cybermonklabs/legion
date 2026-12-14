@@ -115,6 +115,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   recordDeploy: (client) =>
     client.recordDeploy({ repo: "acme/widgets", program: "worker", commit: "1".repeat(40) }),
   deploys: (client) => client.deploys("acme/widgets"),
+  mergeBotShadow: (client) => client.mergeBotShadow("acme/widgets", "2026-12-07"),
   issueCoverage: (client) => client.issueCoverage("DSP-1"),
   editAsk: (client) => client.editAsk("ask-1", { question: "Which one?", actor } as never),
   comment: (client) => client.comment("DSP-1", { body: "Shipped.", actor }),
@@ -141,6 +142,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   artifact: (client) => client.artifact("DSP-1", file),
   getArtifact: (client) => client.getArtifact("artifact-1", AT),
+  deleteArtifact: (client) => client.deleteArtifact("artifact-1", actor),
+  restoreArtifact: (client) => client.restoreArtifact("artifact-1", actor),
   docRead: (client) => client.docRead("artifact-1", undefined, AT),
   docReadWithBlocks: (client) => client.docReadWithBlocks("artifact-1", AT),
   specForm: (client) => client.specForm("artifact-1", 2),
@@ -152,6 +155,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.docEdit("artifact-1", { ops: [{ op: "delete", find: "old" }], actor } as never),
   nameArtifactVersion: (client) =>
     client.nameArtifactVersion("artifact-1", { name: "v1", actor } as never),
+  renameArtifact: (client) => client.renameArtifact("artifact-1", { name: "Notes.md", actor }),
   getArtifactEvents: (client) => client.getArtifactEvents("artifact-1", 0, 200, AT),
   getArtifactReferences: (client) => client.getArtifactReferences("artifact-1"),
   getAsk: (client) => client.getAsk("ask-1", AT),
@@ -159,9 +163,13 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   unfollowAsk: (client) => client.unfollowAsk("ask-1", "session-1", actor),
   followCommentThread: (client) => client.followCommentThread("comment-1", "session-1", actor),
   unfollowCommentThread: (client) => client.unfollowCommentThread("comment-1", "session-1", actor),
+  listCommentThreadFollowers: (client) => client.listCommentThreadFollowers("comment-1"),
   getComment: (client) => client.getComment("comment-1", AT),
   commentBlocks: (client) => client.commentBlocks("comment-1"),
   resolveComment: (client) => client.resolveComment("comment-1", actor),
+  reopenComment: (client) => client.reopenComment("comment-1", actor),
+  acceptSuggestion: (client) => client.acceptSuggestion("comment-1", actor),
+  rejectSuggestion: (client) => client.rejectSuggestion("comment-1", actor),
   editComment: (client) => client.editComment("comment-1", { body: "Corrected.", actor }),
   deleteComment: (client) => client.deleteComment("comment-1", actor),
   commentHistory: (client) => client.commentHistory("comment-1", AT),
@@ -206,6 +214,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       actor,
     }),
   listSteps: (client) => client.listSteps("DSP-1"),
+  listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
   listProjectPlans: (client) =>
     client.listProjectPlans("DSP", {
       since: "2026-11-01T00:00:00Z",

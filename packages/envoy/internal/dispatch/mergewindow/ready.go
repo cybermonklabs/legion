@@ -9,15 +9,16 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// queuePlaceUnread is whether pr's queue place was not read at Head. The loader marks UnreadQueue
-// while a queued row's queue_head differs from Head; a QueueHead that is not "" and differs from
-// Head is unread on its own too, so a snapshot that carries it without that mark is still unread.
-func queuePlaceUnread(pr PullRequest) bool {
+// QueuePlaceUnread is whether pr's queue place was not read at Head: it may be in the merge queue
+// though no read says so. The loader marks UnreadQueue while a queued row's queue_head differs
+// from Head; a QueueHead that is not "" and differs from Head is unread on its own too, so a
+// snapshot that carries it without that mark is still unread.
+func QueuePlaceUnread(pr PullRequest) bool {
 	return slices.Contains(pr.Unread, UnreadQueue) || pr.QueueHead != "" && pr.QueueHead != pr.Head
 }
 
 func queuedAndRead(pr PullRequest) bool {
-	return pr.Queued && !queuePlaceUnread(pr)
+	return pr.Queued && !QueuePlaceUnread(pr)
 }
 
 // Ready applies the spec's rule of a ready pull request with required, the repository's required
@@ -27,7 +28,7 @@ func queuedAndRead(pr PullRequest) bool {
 // work lands, but only while its queue place was read: a queue place that was not read is never
 // that basis. Otherwise a draft is not ready, and a state fact that was not read at the head
 // answers Unread rather than a verdict. A pull request GitHub answered CONFLICTING at its head and
-// base (Conflicting) is then not ready, whatever its approval, so it holds nothing.
+// base (MergeableConflicting) is then not ready, whatever its approval, so it holds nothing.
 //
 // In review mode a reviews fact that was not read then answers Unread. An approval counts only
 // with a ready Approval.Proof: the evaluator proves that every commit since it merges the base,
@@ -41,33 +42,33 @@ func queuedAndRead(pr PullRequest) bool {
 // check's writer posts the check at the resulting head.
 //
 // With an approval, in either mode, a checks fact must have been read at Head, since a view of an
-// older head says nothing of it, and every name of required but CheckRunName and, in check mode,
-// the approval check must have passed there (requiredChecksRefusal). A pull request not ready by
-// its approval, a draft and a conflicting one included, answers Unread while its queue place was
-// not read, since it may be queued.
+// older head says nothing of it, and every name of required but CheckRunName, BotCheckRunName and,
+// in check mode, the approval check must have passed there (requiredChecksRefusal). A pull request
+// not ready by its approval, a draft and a conflicting one included, answers Unread while its
+// queue place was not read, since it may be queued.
 func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
 	if queuedAndRead(pr) {
 		return Readiness{Ready: true, Basis: "queued"}
 	}
 	var readiness Readiness
 	if !pr.Draft {
-		readiness = approvalReadiness(pr, required, approval)
+		readiness = ApprovalReadiness(pr, required, approval)
 	}
-	if !readiness.Ready && readiness.Unread == "" && queuePlaceUnread(pr) {
-		return Readiness{Unread: fmt.Sprintf("the queue of #%d", pr.Number)}
+	if !readiness.Ready && readiness.Unread == "" && QueuePlaceUnread(pr) {
+		return Readiness{Unread: fmt.Sprintf("the queue of #%d", pr.Number), Fact: UnreadQueue}
 	}
 	return readiness
 }
 
-// approvalReadiness is Ready's rule for a pull request that is not ready by its queue place: the
-// head's state and GitHub's conflict answer, then the approval of the repository's mode (review
-// mode's reviewApproval, check mode's checkApproval), then the checks at Head.
-func approvalReadiness(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
+// ApprovalReadiness is Ready's rule without its queued basis, which the merge bot also uses:
+// the head's state and GitHub's conflict answer, the approval of the repository's mode, then
+// the checks at Head. Fact identifies an unread fact and Failed a required check that did not pass.
+func ApprovalReadiness(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
-		return Readiness{Unread: fmt.Sprintf("the state of #%d at %s", pr.Number, short)}
+		return Readiness{Unread: fmt.Sprintf("the state of #%d at %s", pr.Number, short), Fact: UnreadState}
 	}
-	if pr.Conflicting {
+	if pr.Mergeable == MergeableConflicting {
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
 	}
 	var approved Readiness
@@ -81,10 +82,10 @@ func approvalReadiness(pr PullRequest, required []string, approval ApprovalCheck
 		return approved
 	}
 	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
-		return Readiness{Unread: fmt.Sprintf("the checks of #%d at %s", pr.Number, short)}
+		return Readiness{Unread: fmt.Sprintf("the checks of #%d at %s", pr.Number, short), Fact: UnreadChecks}
 	}
-	if refusal := requiredChecksRefusal(pr, required, approvalCheck); refusal != "" {
-		return Readiness{Reason: refusal + " at " + short}
+	if name, refusal := requiredChecksRefusal(pr, required, approvalCheck); refusal != "" {
+		return Readiness{Reason: refusal + " at " + short, Failed: name}
 	}
 	return approved
 }
@@ -95,7 +96,7 @@ func approvalReadiness(pr PullRequest, required []string, approval ApprovalCheck
 // why an approval of an earlier head counts.
 func reviewApproval(pr PullRequest) Readiness {
 	if slices.Contains(pr.Unread, UnreadReviews) {
-		return Readiness{Unread: fmt.Sprintf("the reviews of #%d", pr.Number)}
+		return Readiness{Unread: fmt.Sprintf("the reviews of #%d", pr.Number), Fact: UnreadReviews}
 	}
 	var approved, reason, unread string
 	var since time.Time
@@ -118,7 +119,7 @@ func reviewApproval(pr PullRequest) Readiness {
 	}
 	if approved == "" {
 		if unread != "" {
-			return Readiness{Unread: unread}
+			return Readiness{Unread: unread, Fact: UnreadCarry}
 		}
 		return Readiness{Reason: reason}
 	}
@@ -137,7 +138,7 @@ func reviewApproval(pr PullRequest) Readiness {
 // for any other.
 func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readiness {
 	if slices.Contains(pr.Unread, UnreadApprovalCheck) {
-		return Readiness{Unread: fmt.Sprintf("the approval check of #%d at %s", pr.Number, short)}
+		return Readiness{Unread: fmt.Sprintf("the approval check of #%d at %s", pr.Number, short), Fact: UnreadApprovalCheck}
 	}
 	run := pr.ApprovalCheck
 	if run == nil || run.Head != pr.Head || run.AppID != approval.AppID {
@@ -157,15 +158,15 @@ func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readine
 // pr's ChecksHead, and how it stands there: failed, still running, or with no passing run, which
 // is a name with no run there at all or one whose run concluded without passing. Each required
 // check's own result counts, not the end of all the head's checks: a check that is not required
-// holds nothing, also while it runs. CheckRunName, the window's own check run, is never one of
-// them, and neither is approvalCheck, the approval check's name in check mode ("" in review
-// mode): checkApproval reads that check by its App, while the CI record keys runs by name alone.
-// It answers "" when each one passed.
-func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck string) string {
+// holds nothing, also while it runs. The window's and bot's own check runs never hold readiness.
+// Neither does approvalCheck, the approval check's name in check mode ("" in review mode):
+// checkApproval reads that check by its App, while the CI record keys runs by name alone.
+// It answers two empty strings when each required check passed.
+func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck string) (string, string) {
 	for _, name := range required {
 		var stands string
 		switch {
-		case name == CheckRunName, approvalCheck != "" && name == approvalCheck:
+		case name == CheckRunName, name == BotCheckRunName, approvalCheck != "" && name == approvalCheck:
 			continue
 		case slices.Contains(pr.FailedChecks, name):
 			stands = "failed"
@@ -176,7 +177,7 @@ func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck stri
 		default:
 			stands = "has no passing run"
 		}
-		return "the required check " + name + " " + stands
+		return name, "the required check " + name + " " + stands
 	}
-	return ""
+	return "", ""
 }

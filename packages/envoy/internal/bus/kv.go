@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"reflect"
+	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -615,8 +619,9 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // ErrRequestLostWithConnection rather than waiting out ctx. nats.go's KV calls wait on its
 // shared response subscription until its own MaxWait and fail no request its connection drops
 // (it fails only the pending flushes, and only ForceReconnect and a close clear the requests),
-// while the server dropped the request or its answer with that connection, so no answer will
-// come; the caller sends it again on the connection that came back. A close, and so the
+// and the server holds the old connection's subscriptions, the answer's route among them, until
+// it reads that connection's close, so the caller cannot tell whether an answer will come; the
+// caller sends it again on the connection that came back. A close, and so the
 // replacement that follows one, and a ForceReconnect are the exception: they clear the requests,
 // and nats.go fails the waiting call itself before it runs the callback the watch hears, with
 // nats.ErrConnectionClosed after a close and nats.ErrDisconnected after a ForceReconnect, which
@@ -633,9 +638,15 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // connection is not answered either, unless its answer is ready when the loss is seen: the server
 // may have taken it before its answer was lost. A call nats.go failed with
 // nats.ErrConnectionClosed or nats.ErrDisconnected is answered, and the server may have taken it
-// too. The one difference is a ctx that can never end: Bounded runs call in the caller's goroutine
+// too. Two things differ. A ctx that can never end: Bounded runs call in the caller's goroutine
 // then, with no wait for the connection, and BoundedOn waits for it from another, since the
-// connection can still end the wait.
+// connection can still end the wait. And an answer that is ctx's end alone, once ctx has ended,
+// is ctx's end rather than an answer (endedOnly): answered is false, with ctx's error, as when
+// the wait saw ctx end first. A call handed ctx, such as a read from the stream's leader
+// (ReadFromLeader, GetFromLeader), ends with that error at the moment ctx ends, so which of the
+// two the wait sees first is chance, and its caller's refusal reads the same either way. An
+// answer that carries another cause beside ctx's error, such as `bus: NATS is reconnecting:
+// context deadline exceeded`, is answered as before.
 //
 // The watch is the one of the client that owns the connection kv was opened on (watchConnection);
 // a handle whose connection no client serves with - one a test opened on its own, or one its
@@ -672,7 +683,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 			return zero, false, endedUnsent(ctx, conn)
 		}
 	}
-	return boundedBeside(ctx, func() connWatch {
+	return boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, func() connWatch {
 		// A connection no client serves with gets the zero watch, which follows none.
 		watch, _ := watchOwnedConnection(conn)
 		return watch
@@ -683,7 +694,8 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // as the call starts, from a caller that holds the client rather than a handle opened on that
 // connection: a call that reaches its bucket through a handle it opens itself (roles.Buckets opens
 // its handle inside the read it bounds), or any other JetStream call. A client with no connection
-// is waited for as Bounded waits.
+// is waited for as Bounded waits. A panic in call reaches the caller as one in Bounded's call
+// does, its stack logged to client's logger.
 //
 // call starts only once client's connection can take it. A call made while nats.go reconnects that
 // connection waits for it within ctx (Client.ensureConnWithContext), as BoundedOn's does, and a ctx
@@ -719,7 +731,7 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 			return zero, false, err
 		}
 	}
-	return boundedBeside(ctx, client.watchConnection, call)
+	return boundedBeside(ctx, client.log, client.watchConnection, call)
 }
 
 // boundedBeside is the wait of BoundedOn and BoundedOnConnection: call starts at once on a
@@ -730,45 +742,46 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // that are ready, so the answer is read once more before either ends the wait. ctx wins over a
 // loss seen at the same moment, and the abandoned call runs on to its own end, as Bounded's does.
 // A watch on no connection follows none, and call is then waited for as Bounded waits.
-func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func() (T, error)) (T, bool, error) {
+//
+// An answer that is ctx's end alone, once ctx has ended, is no answer (answerOrEnd, endedOnly): it
+// is the answer of a call handed ctx, which ends with ctx's error at the moment the wait's own
+// case for ctx's end becomes ready, so the select can take either. The wait answers false with
+// ctx's error for both, as when it sees ctx end first, so its caller's refusal reads the same
+// either way (store.Registry's claim read from the stream's leader, roleClaimToWrite). An answer
+// that carries a cause or a class of its own beside ctx's error is an answer, as any other is.
+//
+// call runs as Bounded's does (startBounded), so a panic in it reaches the caller as one in
+// Bounded's call does, its stack logged to log's logger.
+func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch func() connWatch, call func() (T, error)) (T, bool, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, false, err
 	}
-	type answer struct {
-		value T
-		err   error
-	}
-	answers := make(chan answer, 1)
 	watches := make(chan connWatch, 1)
 	go func() { watches <- watch() }()
-	go func() {
-		value, err := call()
-		answers <- answer{value: value, err: err}
-	}()
+	run := startBounded(call)
 	// lost stays nil, and so never ready, until the watch is taken on a connection.
 	var lost <-chan struct{}
 	stop := func() {}
 	defer func() { stop() }()
-	// ready is call's answer when it is already in answers, which a select over ctx's end or the
-	// loss can choose ahead of it.
-	ready := func() (answer, bool) {
-		select {
-		case got := <-answers:
-			return got, true
-		default:
-			return answer{}, false
+	// answerOrEnd is call's answer; ctx's end for an answer that is ctx's end alone (endedOnly);
+	// or, for a panic of call's, a panic again in the caller (boundedAnswer.raise).
+	answerOrEnd := func(got boundedAnswer[T]) (T, bool, error) {
+		got.raise(log)
+		if ended := ctx.Err(); ended != nil && endedOnly(got.err, ended) {
+			return zero, false, ended
 		}
+		return got.value, true, got.err
 	}
 	for {
 		select {
-		case got := <-answers:
-			return got.value, true, got.err
+		case got := <-run.answers:
+			return answerOrEnd(got)
 		case <-ctx.Done():
-			if got, ok := ready(); ok {
-				return got.value, true, got.err
+			if got, ok := run.ready(); ok {
+				return answerOrEnd(got)
 			}
-			return zero, false, ctx.Err()
+			return zero, false, run.leave(log, ctx.Err())
 		case taken := <-watches:
 			if taken.conn == nil {
 				continue
@@ -777,16 +790,37 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			bounded, stop = taken.bound(ctx)
 			lost = bounded.Done()
 		case <-lost:
-			if got, ok := ready(); ok {
-				return got.value, true, got.err
+			if got, ok := run.ready(); ok {
+				return answerOrEnd(got)
 			}
 			// bounded ends with ctx too, and ctx wins over a loss seen at the same moment.
-			if err := ctx.Err(); err != nil {
-				return zero, false, err
+			err := ctx.Err()
+			if err == nil {
+				err = fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection)
 			}
-			return zero, false, fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection)
+			return zero, false, run.leave(log, err)
 		}
 	}
+}
+
+// wordsOnly is the type of fmt.Errorf's error for a format with one %w: an error that adds words
+// to the one error it wraps, and no cause, class or type of its own.
+var wordsOnly = reflect.TypeOf(fmt.Errorf("%w", context.Canceled))
+
+// endedOnly reports whether err is ended, the error a ctx ended with, and nothing else: ended
+// itself, or ended under words alone (wordsOnly), such as the leader read's `read key <key> of KV
+// bucket <bucket> from its stream's leader: context deadline exceeded`. An error that carries
+// anything beside ended is not: another cause (fmt.Errorf with two %w, errors.Join,
+// reconnectingSend, reconnectWaitEnded's ErrReconnecting beside ctx's error), a type a caller can
+// read with errors.As, or an end at another error.
+func endedOnly(err, ended error) bool {
+	for err != ended {
+		if reflect.TypeOf(err) != wordsOnly {
+			return false
+		}
+		err = errors.Unwrap(err)
+	}
+	return true
 }
 
 // RequestOnConnection makes request, a JetStream request on client's connection that waits on the
@@ -1432,6 +1466,13 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // caller: the role claim reaper passes its own loop's ctx, which the listener's shutdown ends
 // under a pass in flight or a wait (store.StartRoleClaimReaper).
 // An answer ready when ctx ends wins over ctx's error.
+//
+// A panic in call while the wait runs reaches the caller as a panic of its own, with the value
+// call panicked with, so a caller that recovers panics recovers it: the wait logs the stack of
+// call's goroutine once at ERROR, to the logger of the client that owns conn (loggerOwning), since
+// the caller's own trace does not show it, then panics again (startBounded). A panic once the wait
+// has ended without call's answer has no caller left to reach and ends the process from call's
+// goroutine. Under a ctx that can never end, call's panic is already the caller's.
 func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)) (value T, answered bool, err error) {
 	if ctx.Done() == nil {
 		value, err = call()
@@ -1443,27 +1484,105 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 	if ctx.Err() != nil {
 		return value, false, endedUnsent(ctx, conn)
 	}
-	type answer struct {
-		value T
-		err   error
-	}
-	answers := make(chan answer, 1)
-	go func() {
-		value, err := call()
-		answers <- answer{value: value, err: err}
-	}()
+	log := func() *slog.Logger { return loggerOwning(conn) }
+	run := startBounded(call)
 	select {
-	case got := <-answers:
+	case got := <-run.answers:
+		got.raise(log)
 		return got.value, true, got.err
 	case <-ctx.Done():
 		// The first select can choose ctx.Done even when the answer is ready.
-		select {
-		case got := <-answers:
+		if got, ok := run.ready(); ok {
+			got.raise(log)
 			return got.value, true, got.err
-		default:
-			return value, false, ctx.Err()
 		}
+		return value, false, run.leave(log, ctx.Err())
 	}
+}
+
+// boundedRun is call running on a goroutine of its own for a wait that can end before call
+// answers (Bounded, boundedBeside). A panic there would end the process with no caller able to
+// recover it, so the goroutine recovers it and hands it to the wait as call's answer, which the
+// wait raises in the caller (boundedAnswer.raise). Once the wait has left without call's answer
+// (leave), no caller is left to reach, and the goroutine panics again with what call panicked
+// with, as if it had never recovered it.
+type boundedRun[T any] struct {
+	answers chan boundedAnswer[T]
+	// left is set, under mu, once the wait has left without call's answer.
+	mu   sync.Mutex
+	left bool
+}
+
+// boundedAnswer is call's answer: the value and error it returned, or what it panicked with
+// (panicked, nil for an answer call returned) and the stack of its goroutine at the panic.
+type boundedAnswer[T any] struct {
+	value    T
+	err      error
+	panicked any
+	stack    []byte
+}
+
+// startBounded starts call on a goroutine of its own.
+func startBounded[T any](call func() (T, error)) *boundedRun[T] {
+	run := &boundedRun[T]{answers: make(chan boundedAnswer[T], 1)}
+	go func() {
+		defer func() {
+			panicked := recover()
+			if panicked == nil {
+				return
+			}
+			stack := debug.Stack()
+			run.mu.Lock()
+			gone := run.left
+			if !gone {
+				run.answers <- boundedAnswer[T]{panicked: panicked, stack: stack}
+			}
+			run.mu.Unlock()
+			if gone {
+				panic(panicked)
+			}
+		}()
+		value, err := call()
+		run.answers <- boundedAnswer[T]{value: value, err: err}
+	}()
+	return run
+}
+
+// ready is call's answer when it is already in answers, which a select over ctx's end or a loss
+// can choose ahead of it.
+func (run *boundedRun[T]) ready() (boundedAnswer[T], bool) {
+	select {
+	case got := <-run.answers:
+		return got, true
+	default:
+		return boundedAnswer[T]{}, false
+	}
+}
+
+// leave ends the wait without call's answer and returns err. A panic of call's in the moment
+// between the wait's last look for an answer (ready) and leave is in answers already, since left
+// was not yet set, and is raised here; a panic after leave is call's goroutine's own.
+func (run *boundedRun[T]) leave(log func() *slog.Logger, err error) error {
+	run.mu.Lock()
+	run.left = true
+	run.mu.Unlock()
+	if got, ok := run.ready(); ok {
+		got.raise(log)
+	}
+	return err
+}
+
+// raise panics again, in the caller, with what call panicked with, once the stack of call's
+// goroutine is logged at ERROR to log's logger, since the caller's own trace does not show it. An
+// answer call returned raises nothing.
+func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
+	if got.panicked == nil {
+		return
+	}
+	log().Error("envoy nats a bounded call panicked",
+		slog.String("panic", fmt.Sprint(got.panicked)),
+		slog.String("stack", string(got.stack)))
+	panic(got.panicked)
 }
 
 // StreamState is what one STREAM.INFO read says about the stream behind a KV bucket: its name, the

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 )
 
 // ghHelpKeep answers gh's help of a command path (ghroute.ReadHelp) from a copy kept the last
@@ -41,10 +42,12 @@ import (
 // In an issue pod every role runs as one user, so those checks keep out no other role; the volume
 // does: role-init binds it back inside the role's own mount namespace alone
 // (leakguard.RoleStateBase), so no other role of the pod sees it. A tmux pane has no role volume
-// and keeps its copies in $XDG_STATE_HOME/legion-gh/help; one user runs every role there, so there
-// another role is not kept out. Where the volume is there, no copy under $XDG_STATE_HOME is read.
+// and keeps its copies in `<state home>/legion-gh/help`, where the state home is XDG_STATE_HOME
+// where it is absolute, else `.local/state` under HOME (xdgstate.StateHome); one user runs every
+// role there, so there another role is not kept out. Where the volume is there, no copy under the
+// state home is read.
 // With no GH_CONFIG_DIR, a gh path that is not absolute or whose links end at a file not named gh,
-// or neither a role volume nor an XDG_STATE_HOME, nothing is kept and every help is read from gh.
+// or neither a role volume nor a state home, nothing is kept and every help is read from gh.
 type ghHelpKeep struct {
 	// fresh is gh's own answer for a path: ghroute.ReadHelp of the gh the keep is for, under the
 	// context the keep was made with.
@@ -113,11 +116,11 @@ var ghPrintingVariables = map[string]bool{"CLICOLOR": true, "CLICOLOR_FORCE": tr
 // under the name gh is not told apart.
 //
 // roleState is the role's own state volume, ghRoleStateBase (runGh): the copies are kept under it
-// where it is a directory this user can write, and under env's XDG_STATE_HOME where it is not, as
-// in a tmux pane.
+// where it is a directory this user can write, and under env's state home (xdgstate.StateHome)
+// where it is not, as in a tmux pane.
 func newGhHelpKeep(ctx context.Context, gh, roleState string, env map[string]string, helpEnv []string) *ghHelpKeep {
 	keep := &ghHelpKeep{fresh: func(path []string) (string, error) { return ghroute.ReadHelp(ctx, gh, helpEnv, path) }, uid: os.Getuid()}
-	state, config := env["XDG_STATE_HOME"], env["GH_CONFIG_DIR"]
+	state, config := xdgstate.StateHome(func(name string) string { return env[name] }), env["GH_CONFIG_DIR"]
 	if base := leakguard.WritableRoleState(roleState); base != "" {
 		state = base
 	}

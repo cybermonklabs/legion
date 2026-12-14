@@ -237,13 +237,14 @@ func keptRewrite(t *testing.T) string {
 // stand-in's rules before its defaults, and the model the provider says served each reply (""
 // is the deployment the request names, as the stand-in answers; else servedAs).
 type rewriteRigOptions struct {
-	clock      clock.Clock
-	settle     time.Duration
-	deployment string
-	pace       *modelpace.Caller
-	timeout    time.Duration
-	rules      []modeltest.Rule
-	served     string
+	clock       clock.Clock
+	settle      time.Duration
+	deployment  string
+	pace        *modelpace.Caller
+	timeout     time.Duration
+	rules       []modeltest.Rule
+	served      string
+	defineBound time.Duration
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -275,6 +276,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
+		defineBound: options.defineBound,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -1177,6 +1179,183 @@ func TestARewriteRefusesWhatItDoesNotRewrite(t *testing.T) {
 	}
 }
 
+// askAt opens the rig's question at path as the writer session, with extra's fields beside its
+// question, options and actor, and answers its id.
+func (rig *rewriteRig) askAt(path string, extra map[string]any) string {
+	rig.t.Helper()
+	body := map[string]any{
+		"question": rewriteQuestion,
+		"options": []map[string]string{
+			{"label": "Ship it", "description": "Release it today."}, {"label": "Do not file", "description": "Wait."},
+		},
+		"actor": map[string]any{"kind": "session", "id": askWriter},
+	}
+	for key, value := range extra {
+		body[key] = value
+	}
+	response := agentRequest(rig.t, rig.handler, http.MethodPost, path, body, "agent-token")
+	if response.Code != http.StatusCreated {
+		rig.t.Fatalf("the writer's ask at %s: %d %s", path, response.Code, response.Body.String())
+	}
+	return decodeBody[struct {
+		ID string `json:"id"`
+	}](rig.t, response).ID
+}
+
+// deletedAskSubject is an ask whose document a test deletes: what it is, the document, and the ask.
+type deletedAskSubject struct{ name, document, ask string }
+
+// asksOfDeletableDocuments are two asks of documents a delete can mark: the decision block of
+// rollout.md, an issue's document, which the delete withdraws, and a question of brief.md, a
+// document of the rig's project, whose owner the delete marks.
+func (rig *rewriteRig) asksOfDeletableDocuments() []deletedAskSubject {
+	rig.t.Helper()
+	block := rig.uploadBlock(rewriteDocument("Wait."))
+	rollout, _ := rig.blockDocument(block)
+	brief := uploadDocument(rig.t, rig.handler, "/api/v1/projects/RWD", "brief.md", "# Brief\n\nThe store holds the held texts.\n").Artifact
+	return []deletedAskSubject{
+		{"the decision block of an issue's document", rollout, block},
+		{"a question of a project's document", brief.ID, rig.askAt("/api/v1/artifacts/"+brief.ID+"/asks", nil)},
+	}
+}
+
+// A Rewrite refused for a deleted document is recorded, as every request for an ask that exists
+// is: the Rewrite of the decision block of a deleted issue document, and of a question of a
+// deleted project document, each answers 410 ARTIFACT_DELETED naming who deleted the document and
+// when, starts no run, and writes one rewrite_requested row.
+func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	for _, subject := range rig.asksOfDeletableDocuments() {
+		removedDocument(t, rig.handler, subject.document)
+		requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
+		before := countRows(t, rig.database, requested)
+		requireDeletedAnswer(t, "a Rewrite of "+subject.name+", deleted",
+			dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+subject.ask+"/rewrites", nil, "alice"))
+		if after := countRows(t, rig.database, requested); after != before+1 {
+			t.Errorf("the refused Rewrite of %s moved the rewrite_requested rows from %d to %d, want one more", subject.name, before, after)
+		}
+		if runs := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, subject.ask); runs != 0 {
+			t.Errorf("the refused Rewrite of %s started %d runs, want none", subject.name, runs)
+		}
+	}
+}
+
+// A Rewrite of an issue ask anchored to a deleted document is refused at both API versions.
+// It names who deleted the document and when, records the request, and starts no run or model call.
+// Restoring the document lets the same Rewrite run.
+func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRig(t, []string{"steer"})
+			notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+			ask := rig.askAt("/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+				"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
+			})
+			removedDocument(t, rig.handler, notes.ID)
+			requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
+			before, calls := countRows(t, rig.database, requested), len(rig.stand.Requests())
+			path := "/api/" + version + "/asks/" + ask + "/rewrites"
+			requireDeletedAnswer(t, "a Rewrite of an ask anchored to a deleted document at "+version,
+				dispatchRequest(t, rig.handler, http.MethodPost, path, nil, "alice"))
+			if after := countRows(t, rig.database, requested); after != before+1 {
+				t.Errorf("the refused Rewrite moved the rewrite_requested rows from %d to %d, want one more", before, after)
+			}
+			if runs := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, ask); runs != 0 {
+				t.Errorf("the refused Rewrite started %d runs, want none", runs)
+			}
+			if after := len(rig.stand.Requests()); after != calls {
+				t.Errorf("the refused Rewrite made %d model calls, want none", after-calls)
+			}
+			restoredDocument(t, rig.handler, notes.ID)
+			accepted := dispatchRequest(t, rig.handler, http.MethodPost, path, nil, "alice")
+			if accepted.Code != http.StatusAccepted {
+				t.Fatalf("the Rewrite after restore: %d %s, want 202", accepted.Code, accepted.Body.String())
+			}
+			rig.waitRewrite(ask, model.RewriteRewritten)
+		})
+	}
+}
+
+// A Rewrite whose document is deleted while its model call runs fails with the delete's 410 as
+// its reason (askRewriteRefusal), so the person reads why it was not written rather than
+// Dispatch's own failure: the decision block of an issue's document, which the delete withdraws,
+// a question of a project's document, whose owner the delete marks, and an issue ask anchored to
+// a document. Each run fails with the words GET /api/v1/artifacts/{id} answers the deleted
+// document with, and the ask keeps its wording.
+func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
+		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: 2 * time.Second},
+	})
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	anchored := rig.askAt("/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
+	})
+	subjects := append(rig.asksOfDeletableDocuments(),
+		deletedAskSubject{"an issue ask anchored to a document", notes.ID, anchored})
+	for _, subject := range subjects {
+		calls := len(rig.rewriteRequests())
+		original := rig.question(subject.ask)
+		rig.rewrite(subject.ask)
+		pollUntil(t, 10*time.Second, "the model call of the Rewrite of "+subject.name, func() bool { return len(rig.rewriteRequests()) > calls })
+		removedDocument(t, rig.handler, subject.document)
+		read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+subject.document, nil, "alice")
+		requireDeletedAnswer(t, "the read of the document of "+subject.name, read)
+		words := decodeBody[refusalAnswer](t, read).Error
+		if reason := rig.waitRewrite(subject.ask, model.RewriteFailed); reason != words {
+			t.Errorf("the Rewrite of %s, whose document was deleted during its run, failed with %q, want the delete's %q", subject.name, reason, words)
+		}
+		if question := rig.question(subject.ask); question != original {
+			t.Errorf("%s asks %q after its failed Rewrite, want %q", subject.name, question, original)
+		}
+	}
+}
+
+// A Define of words in a deleted document is refused 410 ARTIFACT_DELETED, naming who deleted the
+// document and when, at /api/v1 and /api/v2, before any model call and with no definition stored
+// (defineSubject): the document named by its id, and an ask whose record reads the document - the
+// decision block it holds, a question of the issue anchored to its words, and a question of a
+// project document, its owner. Each is defined once the document is restored.
+func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	anchored := rig.askAt("/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
+	})
+	// Each row is a Define's body, beside what it defines words of and the document it reads.
+	type defineRow struct {
+		name, document string
+		body           map[string]any
+	}
+	rows := []defineRow{
+		{"the document named by its id", notes.ID, map[string]any{"document": notes.ID, "words": []string{"store"}}},
+		{"a question anchored to the document's words", notes.ID, map[string]any{"ask_id": anchored, "words": []string{"store"}}},
+	}
+	for _, subject := range rig.asksOfDeletableDocuments() {
+		rows = append(rows, defineRow{subject.name, subject.document, map[string]any{"ask_id": subject.ask, "words": []string{"store"}}})
+	}
+	for _, row := range rows {
+		removedDocument(t, rig.handler, row.document)
+		calls, definitions := len(rig.stand.Requests()), countRows(t, rig.database, `select count(*) from definitions`)
+		for _, version := range []string{"v1", "v2"} {
+			requireDeletedAnswer(t, "a Define at /api/"+version+" of "+row.name+", deleted",
+				dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/definitions", row.body, "alice"))
+		}
+		if after := len(rig.stand.Requests()); after != calls {
+			t.Errorf("the refused Defines of %s made %d model calls, want none", row.name, after-calls)
+		}
+		if after := countRows(t, rig.database, `select count(*) from definitions`); after != definitions {
+			t.Errorf("the refused Defines of %s moved the definitions from %d to %d", row.name, definitions, after)
+		}
+		restoredDocument(t, rig.handler, row.document)
+		rig.define("alice", row.body)
+	}
+}
+
 // A Rewrite decides on the ask as it stands under the ask's owner's lock: an answer that commits
 // while the request waits for that lock refuses it 409 ASK_NOT_OPEN, and it starts no run. The test
 // holds the issue's owner lock as an answer's write does and commits the answer while the request
@@ -1592,83 +1771,96 @@ func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
 	}
 }
 
-// A Define whose write the database holds past defineBound ends at that bound on the server's
+// A Define whose write the database holds past its bound ends at that bound on the server's
 // clock, while the database still holds the write: the keyed request answers 500 once the clock
 // reaches the bound, far short of the keyed layer's own (contracts.IdempotencyRunLimit, ten
 // minutes), and the definition and its Define use never commit, once the hold has ended too. The
-// server runs on a fake clock the test moves to the bound. A trigger on definitions makes each
-// insert wait for an advisory lock the test holds and nothing else takes, so the backend that
-// waits behind the test's lock is the Define's insert, and the test lets it go only after the
-// answer.
+// bound is DefineBound, or the shorter one a test process sets (Deps.DefineBound,
+// DISPATCH_TEST_DEFINE_BOUND), and the Define is armed at the one in force. The server runs on a
+// fake clock the test moves to the bound. A trigger on definitions makes each insert wait for an
+// advisory lock the test holds and nothing else takes, so the backend that waits behind the
+// test's lock is the Define's insert, and the test lets it go only after the answer.
 func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(fakeClockEpoch)
-	rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake})
-	askID := rig.ask(rewriteQuestion + " The store holds it.")
-	ctx := context.Background()
-	if _, err := rig.database.Pool.Exec(ctx, `
-		create function hold_definition() returns trigger language plpgsql as $$
-		begin perform pg_advisory_xact_lock_shared(hashtext('a held definition')); return new; end $$;
-		create trigger hold_definition before insert on definitions
-			for each row execute function hold_definition()`); err != nil {
-		t.Fatalf("hold each definition's insert: %v", err)
-	}
-	holder, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('a held definition'))`); err != nil {
-		t.Fatalf("take the lock each definition's insert waits for: %v", err)
-	}
-	request := newDispatchRequest(t, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
-	request.Header.Set(contracts.IdempotencyKeyHeader, "define-held")
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		rig.handler.ServeHTTP(response, request)
-		answered <- response
-	}()
-	// waiter is the backend that waits behind the held lock: only the trigger takes it, so it is
-	// the Define's insert.
-	var waiter int32
-	var early *httptest.ResponseRecorder
-	testwait.Until(t, "the Define's insert to wait for the held lock, or the Define to answer", func() (string, bool) {
-		select {
-		case early = <-answered:
-			return "the Define answered", true
-		default:
-		}
-		if err := holder.QueryRow(ctx, `
-			select coalesce(min(pid), 0) from pg_locks
-			where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
-			  and database = (select oid from pg_database where datname = current_database())`).Scan(&waiter); err != nil {
-			t.Fatalf("read the backends behind the held lock: %v", err)
-		}
-		return fmt.Sprintf("backend %d waits behind the held lock (0 for none)", waiter), waiter != 0
-	})
-	if early != nil {
-		t.Fatalf("the Define answered %d %s before its insert waited for the held lock", early.Code, early.Body.String())
-	}
-	bound := fakeClockEpoch.Add(defineBound)
-	fake.AwaitArmedAt(t, "the Define's own bound", bound)
-	fake.Set(bound)
-	response := testwait.Receive(t, "the held Define's answer at its bound", answered)
-	if response.Code != http.StatusInternalServerError {
-		t.Fatalf("the held Define answered %d %s at its bound, want 500", response.Code, response.Body.String())
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("let the held insert go: %v", err)
-	}
-	testwait.Until(t, "the session of the insert let go to end", func() (int64, bool) {
-		running := countRows(t, rig.database, `
-			select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, waiter)
-		return running, running == 0
-	})
-	definitions := countRows(t, rig.database, `select count(*) from definitions`)
-	uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
-	if definitions != 0 || uses != 0 {
-		t.Fatalf("the Define its bound ended left %d definitions and %d uses, want none", definitions, uses)
+	for _, limit := range []struct {
+		name string
+		set  time.Duration
+		want time.Duration
+	}{
+		{name: "its own bound", want: DefineBound},
+		{name: "a test process's shorter bound", set: 10 * time.Second, want: 10 * time.Second},
+	} {
+		t.Run(limit.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(fakeClockEpoch)
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake, defineBound: limit.set})
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			ctx := context.Background()
+			if _, err := rig.database.Pool.Exec(ctx, `
+				create function hold_definition() returns trigger language plpgsql as $$
+				begin perform pg_advisory_xact_lock_shared(hashtext('a held definition')); return new; end $$;
+				create trigger hold_definition before insert on definitions
+					for each row execute function hold_definition()`); err != nil {
+				t.Fatalf("hold each definition's insert: %v", err)
+			}
+			holder, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('a held definition'))`); err != nil {
+				t.Fatalf("take the lock each definition's insert waits for: %v", err)
+			}
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+			request.Header.Set(contracts.IdempotencyKeyHeader, "define-held")
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				answered <- response
+			}()
+			// waiter is the backend that waits behind the held lock: only the trigger takes it, so
+			// it is the Define's insert.
+			var waiter int32
+			var early *httptest.ResponseRecorder
+			testwait.Until(t, "the Define's insert to wait for the held lock, or the Define to answer", func() (string, bool) {
+				select {
+				case early = <-answered:
+					return "the Define answered", true
+				default:
+				}
+				if err := holder.QueryRow(ctx, `
+					select coalesce(min(pid), 0) from pg_locks
+					where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+					  and database = (select oid from pg_database where datname = current_database())`).Scan(&waiter); err != nil {
+					t.Fatalf("read the backends behind the held lock: %v", err)
+				}
+				return fmt.Sprintf("backend %d waits behind the held lock (0 for none)", waiter), waiter != 0
+			})
+			if early != nil {
+				t.Fatalf("the Define answered %d %s before its insert waited for the held lock", early.Code, early.Body.String())
+			}
+			bound := fakeClockEpoch.Add(limit.want)
+			fake.AwaitArmedAt(t, "the Define's bound", bound)
+			fake.Set(bound)
+			response := testwait.Receive(t, "the held Define's answer at its bound", answered)
+			if response.Code != http.StatusInternalServerError {
+				t.Fatalf("the held Define answered %d %s at its bound, want 500", response.Code, response.Body.String())
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("let the held insert go: %v", err)
+			}
+			testwait.Until(t, "the session of the insert let go to end", func() (int64, bool) {
+				running := countRows(t, rig.database, `
+					select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, waiter)
+				return running, running == 0
+			})
+			definitions := countRows(t, rig.database, `select count(*) from definitions`)
+			uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
+			if definitions != 0 || uses != 0 {
+				t.Fatalf("the Define its bound ended left %d definitions and %d uses, want none", definitions, uses)
+			}
+		})
 	}
 }
 

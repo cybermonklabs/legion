@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The inventory tests over this repository's own tree: every job of ci.yaml is either a set of
 # Bazel targets or a job that runs on every change, and each input that decides what a job runs is
-# an input of those targets in the Bazel graph.
+# an input of those targets in the Bazel graph, but .bazelrc: an option line of it decides what
+# every job runs and is in no test's data, so bazel-shards plan runs every unit whole on a pull
+# request that changes one, and bazel-test hashes its option lines into every test's key.
 #
 # Cases (each prints one PASS or FAIL line, and the problems it found):
 #   every-job-has-a-class      Each job of ci.yaml is in one class of ci-ok's, as
@@ -11,7 +13,6 @@
 #                              .github/ci/configurations.json (read through
 #                              bazel_patterns.configured_units).
 #                              A policy-only native fallback needs no execution unit.
-#                              (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
 #                              Each config a
 #                              bazel-test step of a unit names among its flags (--config=<x>) is
 #                              a config of .bazelrc, and each config of .bazelrc but ci is named
@@ -65,7 +66,7 @@
 #                              no node_modules and reads none of them. bazel-diff's
 #                              answers (bazel/testdata/f1) for a go.sum change and a
 #                              MODULE.bazel.lock change name each Go test target that reads them.
-#   pin-inputs                 .bazelversion and .bazelrc are inputs of every test target,
+#   pin-inputs                 .bazelversion is an input of every test target,
 #                              .bun-version of every Bun test target; each of the pins only shell
 #                              steps read is an input of a target of the units of each job whose
 #                              step files name it (its _steps target among them, which starts it
@@ -344,6 +345,9 @@ TOKEN = re.compile(r"[A-Za-z0-9_.@%+/-]+")
 OWN_DIRECTORY = re.compile(
     r"\$\{\{\s*github\.action_path\s*\}\}|\$\{GITHUB_ACTION_PATH\}|\$GITHUB_ACTION_PATH\b|\$\{script_dir\}|\$script_dir\b"
 )
+# A path under a directory outside the checkout: the runner's home (setup-bazel writes
+# $HOME/.bazelrc, which is not the checkout's .bazelrc), its temporary directories.
+OUTSIDE_CHECKOUT = re.compile(r"(?:\$\{?(?:HOME|RUNNER_TEMP|TMPDIR|TEST_TMPDIR)\}?|~)/[A-Za-z0-9_.@%+/-]*")
 
 
 def named_paths(text, directory=None, working_dir=None):
@@ -354,9 +358,10 @@ def named_paths(text, directory=None, working_dir=None):
     packages/envoy/internal/dispatch/pmdoc names packages/envoy/internal/dispatch/pmdoc/gen/differential.sh).
     Any other path-like word names the longest end of it, cut at a slash, that git tracks (so
     ../../.github/scripts/x.py names .github/scripts/x.py), and a tracked dot-file at the root
-    named alone names itself."""
+    named alone names itself; a path under a directory outside the checkout names nothing."""
     if directory is not None:
         text = OWN_DIRECTORY.sub(lambda _: directory, text)
+    text = OUTSIDE_CHECKOUT.sub(" ", text)
     tracked_files = tracked()
     found = set()
     for match in TOKEN.finditer(text):
@@ -492,6 +497,12 @@ def job_steps(job):
 # to one), not a step file: a step that runs a harness or a bun test runs that target.
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$")
 
+# A file a step file reads whose effect reaches every test's key another way, with that step file:
+# bazel-test hashes .bazelrc's option lines into LEGION_TEST_RUNTIME_ID, which every test of the ci
+# config holds through --test_env, and bazel-shards plan runs every unit whole on a pull request
+# that changes one. Declaring it in each _steps target would re-run every job on a comment edit.
+KEYED_ELSEWHERE = {".bazelrc": ".github/actions/bazel-test/action.yml"}
+
 
 @cache
 def step_files(name):
@@ -538,7 +549,8 @@ def step_files(name):
     while queue:
         path = queue.pop()
         for named in named_paths(code_text(path, dockerfile), os.path.dirname(path)):
-            add(named, f"{path} names it")
+            if KEYED_ELSEWHERE.get(named) != path:
+                add(named, f"{path} names it")
         if path.endswith(("action.yml", "action.yaml")):
             for step in (load(path).get("runs") or {}).get("steps") or []:
                 uses = step.get("uses") if isinstance(step, dict) else None
@@ -765,7 +777,7 @@ def pin_inputs():
     _, _, modelled = ci_context()
     units_by_job = ci_units()
     native = ci_native()
-    held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
+    held_by([".bazelversion"], "tests(//...)", "every test target")
     if bun_targets() is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
     # Each pin's holders among the targets of every unit of the jobs that read it, in one query a
@@ -815,7 +827,12 @@ def every_test_target_in_a_unit():
     if not expressions:
         problems.append(".github/ci/configurations.json names no configured population")
         return
-    unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
+    # A with_tools_test (bazel/tools/defs.bzl), an sh_test whose one src is with-tools.sh, runs the
+    # test in its data, which is tagged manual so that no wildcard runs it alone: a unit that holds
+    # the wrapper holds that test. No other test in a held test's data counts as held.
+    held = " + ".join(expressions)
+    wrappers = r'attr(srcs, "^\[//bazel/tools:with-tools\.sh\]$", $held)'
+    unheld, error = query(f"let held = {held} in tests(//...) except ($held + tests(labels(data, {wrappers})))")
     if unheld is None:
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return

@@ -24,17 +24,20 @@ var approvalReaderFixtures = filepath.Join("..", "..", "..", "..", "contracts", 
 
 // The values two runs of the same writes answer apart, which the fixtures hold normalized:
 // every UUID, every RFC 3339 time, and the event ids and sequences (a number of an "id",
-// "opened_event_id" or "seq" member).
+// "opened_event_id" or "seq" member, and each number of an "event_ids" array, the events a
+// write's recipients name).
 var (
-	readerUUIDPattern    = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	readerTimePattern    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
-	readerCounterPattern = regexp.MustCompile(`"(id|opened_event_id|seq)":(\d+)`)
+	readerUUIDPattern     = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	readerTimePattern     = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
+	readerCounterPattern  = regexp.MustCompile(`"(id|opened_event_id|seq)":(\d+)`)
+	readerEventIDsPattern = regexp.MustCompile(`"event_ids":\[([0-9,]+)\]`)
 )
 
-// readerNumbering is the numbering the number of a counter member is ranked in. An event's "id"
-// and an ask's "opened_event_id", the id of the event that opened the ask, are one numbering, the
-// event ids, so one event's id is replaced by one placeholder whichever member names it; "seq",
-// an event's and an approval's sequence, is the other.
+// readerNumbering is the numbering the number of a counter member is ranked in. An event's "id",
+// an ask's "opened_event_id", the id of the event that opened the ask, and each number of a
+// write's "event_ids" are one numbering, the event ids, so one event's id is replaced by one
+// placeholder whichever member names it; "seq", an event's and an approval's sequence, is the
+// other.
 func readerNumbering(member []byte) string {
 	if string(member) == "seq" {
 		return "seq"
@@ -45,10 +48,10 @@ func readerNumbering(member []byte) string {
 // readerNormalizer replaces those values across one capture, the same value with the same
 // placeholder in every answer of it: the n-th UUID to first appear with
 // 00000000-0000-4000-8000-<n, 12 digits>, the n-th earliest instant with 2000-01-01T00:00:00Z plus
-// n seconds, the n-th smallest event id, of an "id" or an "opened_event_id" alike, with n, and
-// separately the n-th smallest sequence with n. So a placeholder is still a value of its kind that
-// every reader parses, two answers that named one value still name one, and times, event ids and
-// sequences keep their order.
+// n seconds, the n-th smallest event id, of an "id", an "opened_event_id" or an "event_ids" alike,
+// with n, and separately the n-th smallest sequence with n. So a placeholder is still a value of
+// its kind that every reader parses, two answers that named one value still name one, and times,
+// event ids and sequences keep their order.
 type readerNormalizer struct {
 	ids      map[string]string
 	times    map[string]string
@@ -62,6 +65,12 @@ func newReaderNormalizer(t *testing.T, answers [][]byte) readerNormalizer {
 	normalizer := readerNormalizer{ids: map[string]string{}, times: map[string]string{}, counters: map[string]map[string]string{}}
 	instants := map[string]int64{}
 	counted := map[string]map[int64]bool{}
+	count := func(numbering string, value int64) {
+		if counted[numbering] == nil {
+			counted[numbering] = map[int64]bool{}
+		}
+		counted[numbering][value] = true
+	}
 	for _, answer := range answers {
 		for _, id := range readerUUIDPattern.FindAll(answer, -1) {
 			if _, seen := normalizer.ids[string(id)]; !seen {
@@ -80,11 +89,16 @@ func newReaderNormalizer(t *testing.T, answers [][]byte) readerNormalizer {
 			if err != nil {
 				t.Fatalf("read the %s %q of an answer: %v", match[1], match[2], err)
 			}
-			numbering := readerNumbering(match[1])
-			if counted[numbering] == nil {
-				counted[numbering] = map[int64]bool{}
+			count(readerNumbering(match[1]), value)
+		}
+		for _, match := range readerEventIDsPattern.FindAllSubmatch(answer, -1) {
+			for _, id := range bytes.Split(match[1], []byte(",")) {
+				value, err := strconv.ParseInt(string(id), 10, 64)
+				if err != nil {
+					t.Fatalf("read the event id %q of an answer's event_ids: %v", id, err)
+				}
+				count(readerNumbering([]byte("id")), value)
 			}
-			counted[numbering][value] = true
 		}
 	}
 	ranks := map[int64]int{}
@@ -113,9 +127,16 @@ func newReaderNormalizer(t *testing.T, answers [][]byte) readerNormalizer {
 func (n readerNormalizer) apply(answer []byte) []byte {
 	answer = readerUUIDPattern.ReplaceAllFunc(answer, func(id []byte) []byte { return []byte(n.ids[string(id)]) })
 	answer = readerTimePattern.ReplaceAllFunc(answer, func(text []byte) []byte { return []byte(n.times[string(text)]) })
-	return readerCounterPattern.ReplaceAllFunc(answer, func(match []byte) []byte {
+	answer = readerCounterPattern.ReplaceAllFunc(answer, func(match []byte) []byte {
 		parts := readerCounterPattern.FindSubmatch(match)
 		return []byte(`"` + string(parts[1]) + `":` + n.counters[readerNumbering(parts[1])][string(parts[2])])
+	})
+	return readerEventIDsPattern.ReplaceAllFunc(answer, func(match []byte) []byte {
+		ids := bytes.Split(readerEventIDsPattern.FindSubmatch(match)[1], []byte(","))
+		for index, id := range ids {
+			ids[index] = []byte(n.counters[readerNumbering([]byte("id"))][string(id)])
+		}
+		return slices.Concat([]byte(`"event_ids":[`), bytes.Join(ids, []byte(",")), []byte("]"))
 	})
 }
 

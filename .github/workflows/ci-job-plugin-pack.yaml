@@ -4,8 +4,7 @@ name: CI job plugin-pack
 # `.github/workflows/ci.yaml#step-models-chain`, in one file.
 # ci.yaml's job of each id calls this file and passes its own id as `job`. Each caller keeps
 # `needs: changes` and the whole `if:` that decides whether its steps run. So the `if:` each job
-# here carries only picks the job named for the caller
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file). The two share a file because ci.yaml may
+# here carries only picks the job named for the caller. The two share a file because ci.yaml may
 # call no more reusable workflows (.github/scripts/check-workflow-files.sh, rule 5). They are also
 # the nearest pair: both run named tests of packages/daemon's internal/daemon on the real Oh My
 # Pi, off the same go-daemon cache family.
@@ -15,7 +14,6 @@ name: CI job plugin-pack
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # What the plugin-pack job runs is the three tests of internal/daemon that
 # packages/daemon/internal/daemon/test_groups.bzl's PLUGIN_PACK names. A fourth test of that package
@@ -65,6 +63,14 @@ on:
       LEGION_CACHE_REGION:
         required: false
       LEGION_CACHE_WRITER_ROLE:
+        required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
     inputs:
       job:
@@ -131,10 +137,13 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: plugin-pack
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
 
       # The three tests, by name, in //packages/daemon/internal/daemon:daemon_plugin_pack_test
@@ -177,13 +186,10 @@ jobs:
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
   # -run. So internal/daemon's untagged tests run in "Test internal/daemon under the race
   # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
-  # daemon-go
-  # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
+  # daemon-go.
   step-models-chain:
     if: inputs.job == 'step-models-chain'
-    # ubuntu-24.04, not arm64: the pinned Oh My Pi this job installs is built for linux-x64 alone
-    # (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs,
-    # "Runners").
+    # ubuntu-24.04, not arm64: the pinned Oh My Pi this job installs is built for linux-x64 alone.
     runs-on: ubuntu-24.04
     # The step's own -timeout is 40 minutes. So a hung chain prints the goroutine dump that names
     # the pane it waited for before the runner cancels the job. Around it are the Bun install, the
@@ -194,7 +200,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         env:
           POSTGRES_PASSWORD: ci
         ports:
@@ -245,7 +251,7 @@ jobs:
       # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
       # the objects of the packages that binary imports, which the fill's build of every package's
       # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -294,10 +300,13 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: step-models-chain
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
 
       # The e2e-tagged tests of internal/daemon in

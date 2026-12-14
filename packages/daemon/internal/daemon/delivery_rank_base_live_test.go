@@ -3,16 +3,10 @@
 package daemon
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/cgi"
@@ -31,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -174,7 +169,7 @@ github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
-	env := archivedDaemonEnv(home, p.baseLegion, wrapper, proxy, ca)
+	env := archivedDaemonEnv(home, r.cfg.StateDir, p.baseLegion, wrapper, proxy, ca)
 	cmd := exec.Command(p.baseLegion, "start", "--config", cfg)
 	cmd.Dir = home
 	cmd.Env = env
@@ -229,12 +224,13 @@ github_apps:
 	return stop
 }
 
-// archivedDaemonEnv is the environment an archived `legion` runs in under home: its own directory
-// first on PATH, the OMP stand-in's wrapper, the held listen socket as fd 3, a tmux server of
-// home's own, every HTTPS request through the loopback GitHub's CONNECT proxy, and the proxy's
-// certificate authority trusted.
-func archivedDaemonEnv(home, legion, wrapper, proxy, ca string) []string {
-	path := filepath.Dir(legion) + string(os.PathListSeparator) + os.Getenv("PATH")
+// archivedDaemonEnv is the environment an archived `legion` runs in under home: the configured
+// state's launcher directory first on PATH, then the binary's directory and the existing tool
+// path, the OMP stand-in's wrapper, the held listen socket as fd 3, a tmux server of home's own,
+// every HTTPS request through the loopback GitHub's CONNECT proxy, and the proxy's certificate
+// authority trusted.
+func archivedDaemonEnv(home, stateDir, legion, wrapper, proxy, ca string) []string {
+	path := strings.Join([]string{workerbin.LauncherDir(stateDir), filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator))
 	return append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+os.Getenv("LEGION_GH_PATH"), "LEGION_OMP_PATH="+wrapper,
 		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
 		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
@@ -256,7 +252,10 @@ func stopLegion(cmd *exec.Cmd, exited <-chan struct{}) {
 // standinOMP is the `omp` an archived executable's tmux runtime launches under home: the
 // repository's OMP stand-in (built at standin), declaring contract, the daemon API contract of
 // the executable, behind the installed plugin manifests and loaded-extension markers the boot's
-// probe checks. It answers the wrapper's path and the stand-in's stderr log beside it.
+// probe checks. It answers `--version` as the fork's 18.18.6 line does and `--help` with the
+// --resume-in-cwd line the tmux boot gate reads (checkPaneResumeInCWD), and every pane's resume
+// carries that flag, which the stand-in ignores. It answers the wrapper's path and the
+// stand-in's stderr log beside it.
 func standinOMP(t *testing.T, home, contract, standin string) (string, string) {
 	t.Helper()
 	// The boot probe checks installed plugin package manifests and the loaded-extension markers.
@@ -275,6 +274,16 @@ func standinOMP(t *testing.T, home, contract, standin string) (string, string) {
 	wrapper := filepath.Join(t.TempDir(), "omp")
 	standinLog := filepath.Join(home, "omp-standin.log")
 	if err := testexec.WriteFile(wrapper, []byte(`#!/bin/sh
+case "$1" in
+--version)
+  echo omp/18.18.6
+  exit 0
+  ;;
+--help)
+  printf '%s\n' '      --resume-in-cwd  Resume in the current working directory'
+  exit 0
+  ;;
+esac
 if [ "$1" = models ]; then
   printf '%s\n' LEGION_PLUGIN_LOADED=yes "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" LEGION_PLUGIN_ENVOY_INTERFACE=1 LEGION_ENVOY_INTERFACE=1 "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" LEGION_PROMPT_AGENTS=resolved LEGION_AGENT_MODELS=resolved LEGION_PROMPT_SKILLS=resolved >&2
   exit 0
@@ -293,16 +302,8 @@ exec `+shellQuote(standin)+` "$@" 2>>`+shellQuote(standinLog)+`
 // additional API records. It answers the CONNECT proxy's URL and the certificate's file.
 func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.ResponseWriter, *http.Request) bool) (string, string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"api.github.com", "github.com"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca := rankWriteFile(t, "github-fixture.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	cert, pem := githubFixtureCert(t)
+	ca := rankWriteFile(t, "github-fixture.pem", string(pem))
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +361,7 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 			http.Error(w, "fixture does not serve "+r.URL.Path, http.StatusNotFound)
 		}
 	}))
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -368,25 +369,7 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 			http.Error(w, "only the fixture GitHub address is available", http.StatusBadGateway)
 			return
 		}
-		upstream, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
-		if err != nil {
-			http.Error(w, "fixture GitHub did not answer", http.StatusBadGateway)
-			return
-		}
-		defer upstream.Close()
-		downstream, rw, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			return
-		}
-		defer downstream.Close()
-		if _, err = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || rw.Flush() != nil {
-			return
-		}
-		done := make(chan struct{})
-		go func() { _, _ = io.Copy(upstream, rw); _ = upstream.Close(); close(done) }()
-		_, _ = io.Copy(downstream, upstream)
-		_ = downstream.Close()
-		<-done
+		relayConnect(w, server.Listener.Addr().String(), "fixture GitHub did not answer")
 	}))
 	t.Cleanup(proxy.Close)
 	return proxy.URL, ca

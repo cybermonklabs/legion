@@ -20,11 +20,22 @@ the module's directory (written by bazel/tree-aggregates.sh), which lists the `g
 package under it outside a Go module of its own below it. A package whose rules are written by hand
 under such a directory calls all_files().
 
-go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion and .bazelrc) in its
-data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
-directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
-finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
-either reaches every Go test.
+go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion) in its data. rules_go
+puts no source of the package in a test's runfiles, and a test runs in its package's directory of
+them, so a test that reads a file beside it (its own sources, a fixture, an extract) finds it there
+only through data. Bazel reads the pin as no label, so this is how a change to it reaches every Go
+test, and its runfile is where a test that runs in the checkout finds the checkout
+(packages/envoy/testcheckout).
+
+go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs.
+A target that names tools is a with_tools_test of that name, which runs the go_test `<name>_inner`
+with them: the wrapper holds the tools' data and env and the target's tags, and runs as the target
+(its args, env, env_inherit, flaky, shard_count, size, timeout). `<name>_inner` holds everything
+else and keeps those run attributes too, so it reads as the go_test the target is without tools;
+its one tag is manual, so no wildcard runs it on its own. A go_test_part whose `of` is such a
+target reads its base from `<of>_inner` and its tags from `of`. When data is omitted, a part takes
+the data of its base; an explicit data list replaces it, with all_files and bazel_pins added. Tool
+activation is per target: a part runs only the tools it names.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -36,6 +47,7 @@ load(
     _go_test = "go_test",
 )
 load("//bazel/sh:defs.bzl", "step_test", "test_tags")
+load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -76,14 +88,49 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
-def go_test(name, data = [], tags = [], **kwargs):
-    all_files()
-    _go_test(
+def _wrapped(name):
+    """The name of the go_test that the target name runs through with_tools_test."""
+    return name + "_inner"
+
+# The attributes of how a test runs, which the with_tools_test of a target that names tools takes.
+# The wrapped go_test keeps them as well: `bazel test` of it alone runs as the target does without
+# tools, go_test_part reads a base from it, and readers of the args of go_test rules
+# (.github/scripts/go_name_lists.py) read them there. Bazel passes a target's args to that target's
+# executable only, so the wrapped binary runs with the wrapper's args, given once.
+_RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
+
+# go test passes -test.paniconexit0 to each test binary and rules_go's go_test does not, so a test
+# that calls os.Exit(0) before its tests end would pass. It comes first, as go test puts it, since
+# Go stops reading flags at the first argument that is not one.
+_PANIC_ON_EXIT0 = ["-test.paniconexit0"]
+
+def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
+    """Declares the go_test _wrapped(name), tagged manual alone, and the test name: the
+    with_tools_test that runs it with tools, the tags and the run attributes of kwargs."""
+    _go_test(name = _wrapped(name), data = data, tags = ["manual"], **kwargs)
+    run = {attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
+
+    # rules_go's go_test sets GO_TEST_RUN_FROM_BAZEL in its own run environment, which Bazel reads
+    # only where it runs that go_test itself; without it the binary stays in the runfiles root
+    # instead of changing to its package's directory, where its tests read their files.
+    run["env"] = dict(run.get("env", {}), GO_TEST_RUN_FROM_BAZEL = "1")
+    with_tools_test(
         name = name,
-        data = data + [":all_files", "//:bazel_pins"],
-        tags = test_tags(tags),
-        **kwargs
+        test = ":" + _wrapped(name),
+        tools = tools,
+        tags = tags,
+        cacheable = cacheable,
+        **run
     )
+
+def go_test(name, data = [], tags = [], tools = [], cacheable = False, **kwargs):
+    all_files()
+    kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
+    data = merge_data(data, [":all_files", "//:bazel_pins"])
+    if tools:
+        _go_test_with_tools(name, data, tags, tools, cacheable, kwargs)
+    else:
+        _go_test(name = name, data = data, tags = test_tags(tags, cacheable = cacheable), **kwargs)
 
 def anchored(names):
     """The `-test.run` or `-test.skip` pattern that takes exactly the top-level tests names, as
@@ -92,40 +139,53 @@ def anchored(names):
 
 # The attributes a part takes from `of` unless the part gives its own: what its tests read and
 # need from the runner (env, the variables it inherits, x_defs stamps) and how long and where they
-# may run (size, timeout, tags). A part's tests are some of `of`'s, so each holds for them as it
-# holds for `of`.
-_PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout", "tags"]
+# may run (size, timeout, and tags). A part's tests are some of `of`'s, so each holds for them as
+# it holds for `of`.
+_PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"]
 
-def go_test_part(name, of, args, data = None, **kwargs):
+def _part_base(name, of):
+    """The go_test of `of`, and the tags `of` runs with: where `of` names tools, `of` is a
+    with_tools_test, and its wrapped go_test _wrapped(of) holds every attribute but the tags."""
+    base = native.existing_rule(of)
+    if base and base["kind"] == "go_test":
+        return base, base.get("tags", [])
+    wrapped = native.existing_rule(_wrapped(of))
+    if not base or not wrapped or wrapped["kind"] != "go_test":
+        fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
+    return wrapped, base.get("tags", [])
+
+def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **kwargs):
     """A second go_test of the go_test `of` written before it in this package: the same sources,
     dependencies and embedded library, with its own args (a `-test.run` of the tests it takes).
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
     lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
 
-    The part reads what `of` reads: `of`'s data, unless `data` names the part's own (the package's
-    all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,
-    size, timeout and tags, unless the part gives its own."""
-    base = native.existing_rule(of)
-    if not base:
-        fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
+    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags unless
+    it gives its own. When data is omitted, it takes the data of `of`'s go_test; explicit data
+    replaces it, with all_files and //:bazel_pins added. Tools are per target: a part that names
+    tools is a with_tools_test, as a go_test that names them is."""
+    base, base_tags = _part_base(name, of)
+    tags = kwargs.pop("tags", None)
+    if tags == None:
+        # Opting out is per target, not inherited from `of`: a cacheable part discards its
+        # inherited protection, but keeps an external tag supplied on this part itself.
+        tags = [tag for tag in base_tags if not (cacheable and tag == "external")]
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
-    kwargs["tags"] = test_tags(kwargs.get("tags", []))
     common = dict(
-        name = name,
         srcs = base["srcs"],
         embed = base.get("embed", []),
         embedsrcs = base.get("embedsrcs", []),
         deps = base.get("deps", []),
-        args = args,
+        args = _PANIC_ON_EXIT0 + args,
         **kwargs
     )
-    if data == None:
-        # `of`'s data already holds the package's all_files and //:bazel_pins.
-        _go_test(data = base["data"], **common)
+    part_data = base["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
+    if tools:
+        _go_test_with_tools(name, part_data, tags, tools, cacheable, common)
     else:
-        go_test(data = data, **common)
+        _go_test(name = name, data = part_data, tags = test_tags(tags, cacheable = cacheable), **common)
 
 def go_vet_darwin(name, data = [], tags = []):
     """The darwin vet of the Go module whose root is this package.

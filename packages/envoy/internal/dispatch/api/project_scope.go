@@ -229,12 +229,13 @@ func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request)
 
 // issueProject reads the project of the issue key and whether that project is private, in one
 // statement. An empty project with no error means that no issue has the key (scanProjectKey). It
-// serves the pre-handler check of an issue's address (projectOfIssue), the results routes' check
-// of a check's issue (checkIssueProject), a status change's check of its named issue under its
-// locks (planStatusChangeUnderLocks), and the reads under the locks of a parent
-// (validateIssueParent) and of a blocked_by target (writeBlockedBy). A write check that needs more
-// of the issue's row reads the project and its visibility in a statement of its own, as a
-// create's read of its parent under its locks does (readCreateParent).
+// serves the pre-handler check of an issue's address (projectOfIssue), the subscriber routes' hold
+// of their issue to the projects the caller sees (requireSeenIssue), the results routes' check of
+// a check's issue (checkIssueProject), a status change's check of its named issue under its locks
+// (planStatusChangeUnderLocks), and the reads under the locks of a parent (validateIssueParent)
+// and of a blocked_by target (writeBlockedBy). A write check that needs more of the issue's row
+// reads the project and its visibility in a statement of its own, as a create's read of its
+// parent under its locks does (readCreateParent).
 func issueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
@@ -509,8 +510,11 @@ func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) ht
 	if !addressesOneSession(route) {
 		return handler
 	}
+	// The closure holds this copy rather than the parameter, which, held, would be moved to the
+	// heap on every call, for the routes returned unwrapped above too.
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.refusesAnotherSession(w, r, route, r.PathValue(route.SessionPath)) {
+		if s.refusesAnotherSession(w, r, mounted, r.PathValue(mounted.SessionPath)) {
 			return
 		}
 		handler(w, r)

@@ -4,8 +4,8 @@
 # A workflow file above GitHub's cap of 500 KB starts no run at all, and it fails silently: the run
 # appears with no jobs in it, no annotation and no error, so the change that crossed the cap reads
 # as a change that had nothing to do. So the limit held here is 64,000 bytes, far below the cap: a
-# workflow file is a list of jobs, and filter data, inline shell and prose belong in a file of their
-# own that a job reads, where a reviewer can read them too.
+# workflow file is a list of jobs: filter data and inline shell belong in a file of their own that a
+# job reads, and a comment stays short and beside its step.
 #
 # What it refuses, reporting every fault of every file in one run:
 #
@@ -24,8 +24,7 @@
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
 #      repository's workflow as one call. That limit keeps four below GitHub's cap for a surprise;
 #      a job split in two calls the file it was split from, and a new job calls the file of a job
-#      like it
-#      (.github/ci-notes/ci.md#two-jobs-that-call-one-file);
+#      like it;
 #   6. a job whose `env:`, or one of whose steps' `env:`, sets JOB_TIMEOUT_MINUTES to anything but
 #      the job's timeout-minutes (GitHub's default of 360 where the job sets none), and a step whose
 #      `env:` sets STEP_TIMEOUT_MINUTES to anything but that step's own timeout-minutes.
@@ -120,7 +119,7 @@
 #
 # Rules 12 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
 # whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a change
-# touched. Rules 12, 13, 14, 16 and 17 hold the router: ci.yaml where it holds its `changes` job,
+# touched. Rules 12, 13, 14 and 16 hold the router: ci.yaml where it holds its `changes` job,
 # and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
 # to none of them.
 #  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
@@ -134,17 +133,19 @@
 #      (a composite action's restore counts), a restore of a family no save writes, a fill's
 #      own restore of the wrong shape, a path under runner.temp, github.workspace or ~ of a
 #      family a bare job saves and a `container:` job restores, which the container sees
-#      elsewhere, and a save of the Bazel disk cache outside the fill workflows whose condition
-#      admits more than a pull request from this repository;
+#      elsewhere, and an actions/cache step of any workflow or local action that saves, restores
+#      or looks up the Bazel disk cache, by its key's family or its path, as written or as an
+#      input's default or a call's inputs make them;
 #  15. a workflow other than ci.yaml that runs on merge_group;
 #  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified, no
 #      old class list in the env, the report step last in every job but `changes` and the
-#      CI_OK_EXEMPT ones, the required checks' names and `if:`s, the reconcile step's `if:`,
-#      `ref_is_main` and its ref step, ci-ok's `needs:`, and an `always()` call in the job-level
-#      `if:` of a job that can carry ci-ok, which is true on a cancelled run too (step conditions
-#      are not read);
-#  17. ci-caches.yaml's browser-binaries fill and dispatch-browser.yaml's binaries job running
-#      the texts of the table BINARIES_FILLS, in its directory, on the same Go;
+#      CI_OK_EXEMPT ones, and no report step and no `ci-ok-changes` in a call of a file
+#      UNREPORTED_CALLS names (ci-image-build.yaml), the required checks' names and `if:`s, the
+#      reconcile step's `if:`, `ref_is_main` and its ref step, ci-ok's `needs:`, and an
+#      `always()` call in the job-level `if:` of a job that can carry ci-ok, which is true on a
+#      cancelled run too (step conditions are not read);
+#  17. retired: Bazel builds the Go binaries the browser suite runs
+#      (//packages/envoy:dispatch_e2e_binaries), so no fill job repeats a workflow job's build;
 #  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
 #      REPORT_FORMS;
 #  19. ci-results.yaml and ci-results-push.yaml, and the program checks of .dispatch/spec, off the
@@ -953,8 +954,8 @@ router = os.path.join(WORKFLOWS, "ci.yaml")
 print(
     f"{router} and the workflows it calls gate no job or step on a push, skip every job on a "
     f"re-run attempt of a merge-group run, restore only what a fill saves under the same key and "
-    f"paths, keep the job shapes ci-ok's accounting reads and run the browser-binaries fill's "
-    f"texts; no other workflow runs on a merge group; " + "; ".join(router_report)
+    f"paths, and keep the job shapes ci-ok's accounting reads; no other workflow runs on a merge "
+    f"group; " + "; ".join(router_report)
     + "; and the results workflows hold rule 19"
 )
 PY

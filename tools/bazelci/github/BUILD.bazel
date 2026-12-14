@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "github.go",
         "jobs.go",
-        "member.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/github",
     visibility = ["//visibility:public"],

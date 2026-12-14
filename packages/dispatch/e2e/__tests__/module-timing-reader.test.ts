@@ -171,6 +171,54 @@ describe("evidence of one real run", () => {
   );
 
   test(
+    "the reader compares total CPU exactly and preserves user and system counters",
+    () => {
+      const first = observed.records[0];
+      if (!first) throw new Error("No resource snapshot to change");
+      const max = Number.MAX_SAFE_INTEGER;
+      for (const [entryUserUs, entrySystemUs, exitUserUs, exitSystemUs, accepted] of [
+        [2_900_000, 150_000, 2_980_000, 140_000, true],
+        [150_000, 2_900_000, 140_000, 2_980_000, true],
+        [2_900_000, 150_000, 2_910_000, 140_000, true],
+        [2_900_000, 150_000, 2_900_000, 140_000, false],
+        [max, max, max, max, true],
+        [max, max - 1, max - 1, max, true],
+        [max - 1, max - 1, max, max - 1, true],
+        [max, max - 1, max - 1, max - 1, false],
+        [max - 1, max, max - 1, max - 1, false],
+      ] as const) {
+        const entryResources = {
+          ...first.entryResources,
+          cpuUserUs: entryUserUs,
+          cpuSystemUs: entrySystemUs,
+        };
+        const records = [
+          {
+            ...first,
+            entryResources,
+            exitResources: {
+              ...first.exitResources,
+              cpuUserUs: exitUserUs,
+              cpuSystemUs: exitSystemUs,
+            },
+          },
+          ...observed.records.slice(1),
+        ];
+        const observations = observed.observations.map((item) =>
+          item.event === "span-start" && item.pid === first.pid && item.spanId === first.spanId
+            ? { ...item, entryResources }
+            : item
+        );
+        const log = evidence(observed, records, observations);
+        if (accepted)
+          expect(readModuleTimingRecords(log)).toEqual([{ ...observed, records, observations }]);
+        else expect(() => readModuleTimingRecords(log)).toThrow("decreasing CPU counters");
+      }
+    },
+    rowLimit()
+  );
+
+  test(
     "the reader refuses missing, invalid, decreasing, misplaced or inconsistent resource evidence",
     () => {
       const first = observed.records[0];
@@ -223,6 +271,8 @@ describe("evidence of one real run", () => {
           {
             entryResources: {
               ...first.entryResources,
+              cpuUserUs: first.exitResources.cpuUserUs,
+              cpuSystemUs: first.exitResources.cpuSystemUs,
               [counter]: first.exitResources[counter] + 1,
             },
           },

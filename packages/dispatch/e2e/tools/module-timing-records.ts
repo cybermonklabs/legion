@@ -370,8 +370,11 @@ function readRecord(
     "resource snapshot placement"
   );
   // CPU counts every thread of the process, so no wall-time ceiling applies to its delta.
+  // gVisor can move time between user and system; only their total must not decrease.
+  // Each part is a safe integer, but their sum may exceed Number.MAX_SAFE_INTEGER.
   requireField(
-    exit.cpuUserUs >= entry.cpuUserUs && exit.cpuSystemUs >= entry.cpuSystemUs,
+    BigInt(exit.cpuUserUs) + BigInt(exit.cpuSystemUs) >=
+      BigInt(entry.cpuUserUs) + BigInt(entry.cpuSystemUs),
     "decreasing CPU counters"
   );
   // An event loop that has started cannot become unknown again.

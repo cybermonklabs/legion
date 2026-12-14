@@ -68,7 +68,7 @@ func (m *Machine) refused() error {
 
 // withheld is the answer of a claim write the machine does not send to the store, nil for one it
 // sends: the refusal the decision met (refused), and, in the window after a read of the row that
-// landed (writesWait), errWritesWait. The rule owes that one (SortClaimWriteFailure), so the
+// landed (writesWait), errWritesWait. The policy owes that one (fault.ClaimWrite), so the
 // decision goes on over memory as it stands, and the first decision after the window makes the
 // write (repair). Every claim write asks it first: the writes through writeClaim, revive's
 // admission and ReleaseNames' release.
@@ -116,8 +116,8 @@ func asksAnEnd(ev Event) bool {
 	return false
 }
 
-// writeClaim is write for a claim write (SortClaimWriteFailure names them): a write withheld
-// answers is not made, and every other is made as write makes it.
+// writeClaim is write for a claim write. It skips a write that withheld answers and makes every
+// other write as write does.
 func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) error) error {
 	if err := m.withheld(); err != nil {
 		return err
@@ -188,13 +188,13 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 }
 
 // reread reads the claim and its pending delivery from the store (Store.ReadClaim), once, under
-// the claim-write bound (bounded), after a refused claim write: settleRefusal's read, and each try
-// of it again while it is owed (awaitRead). store is the refused write's store call, which each
-// line names.
+// the claim-write bound (bounded), after a refused write, and at each retry while the read is owed
+// (awaitRead). store identifies the read in the log.
 //
-// A read that lands builds the machine again over the row it read (rebuild), and opens a window:
-// until a probe interval from now no claim write reaches the store (Machine.writesWaitUntil,
-// withheld). So a claim whose every write is refused tries one write in each probe interval, and a
+// A read that lands builds the machine again over the row it read (rebuild). After a refused
+// write it also opens a window: until a probe interval from now no claim write reaches the store
+// (Machine.writesWaitUntil, withheld). A claim whose every write is refused thus tries one write
+// in each probe interval, and a
 // launch in the window starts no process, since a launch's first step is its launching write and
 // the launch ends where that write fails (writeTry). No launch is dropped for it: one whose
 // launching write the window held is tried again at the probe interval, a request's whose admission
@@ -222,8 +222,15 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	}
 	owed, dropped := m.rereadOwed != "", m.rereadDropped
 	m.rereadOwed, m.rereadDropped = "", nil
+	advance := m.rereadWork(&row)
 	m.rebuild(ctx, row)
 	m.writesWaitUntil = m.deps.Clock.Now().Add(probe)
+	m.workAdvance = advance
+	if len(advance.IDs) > 0 {
+		// The refused write's window applies to the retained loss too. Its end makes the
+		// pending invalidation, rather than trying a second write during this rebuild.
+		m.oweWrite("WorkRevision", errWorkRevisionPending)
+	}
 	attrs := []any{"store", store, "state", row.State, "generation", row.Generation, "delivery", pendingID(row.Pending),
 		"writesWaitUntil", m.writesWaitUntil}
 	if owed {
@@ -280,10 +287,11 @@ func (m *Machine) rereadWait() error {
 // send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
 // outcome of another generation or of another delivery than the rebuilt claim's pending one is
 // stale, and so is one of that delivery where the row holds its result (Delivery.Ran), which made
-// the outcome moot; one of that delivery at its generation with no result recorded is taken, and
-// it settles the confirmation the rebuild leaves in doubt as before a rebuild
-// (Machine.restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a refusal
-// takes the confirmation back.
+// the outcome moot, and the refusal of a send that wrote no prompt because an answer reached it
+// first (errSendAnswered); any other outcome of that delivery at its generation with no result
+// recorded is taken, and it settles the confirmation the rebuild leaves in doubt as before a
+// rebuild (Machine.restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a
+// refusal takes the confirmation back.
 //
 // The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
 // of and the record of a logged join stay in their fields: unlock gives them back against the claim
@@ -337,6 +345,8 @@ func (m *Machine) giveBackHeld() {
 //     there by unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.
+//   - bootRelaunchOwed: whether the boot's relaunch of a launch it released is still to be
+//     decided, which the row read again does not hold; that relaunch's decision clears it.
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and

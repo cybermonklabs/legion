@@ -28,9 +28,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	recordpkg "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -129,7 +131,17 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		}, "omp_invocation is not set"},
 		{"a provider key that cannot be resolved", func(c *config.Config, o *overrides) {
 			c.ProviderKeys = []config.ProviderKey{{Env: "ABSENT_ENV", Secret: "ABSENT_KEY"}}
-			o.environ = []string{"PATH=" + t.TempDir()}
+			// The launcher directory first, as every daemon PATH has it, and then a directory of
+			// the row's own holding a tmux and no `secrets` command: the refusal under test is the
+			// one a PATH with no `secrets` command makes. The boot resolves tmux on this PATH
+			// before it reaches the provider keys (readTmux), and this configuration names no
+			// project, so tmux is the one tool it resolves. The tmux is a stand-in, not the
+			// machine's named by LEGION_TMUX_PATH: the boot only finds it and nothing before the
+			// refusal runs it, so the row needs no tmux of the machine's and runs wherever the
+			// other rows do.
+			bin := t.TempDir()
+			executable(t, bin, "tmux")
+			o.environ = []string{"PATH=" + workerbin.LauncherDir(c.StateDir) + string(filepath.ListSeparator) + bin}
 		}, "provider_keys.ABSENT_ENV: the secrets command is not on PATH, so the secretsd key it names cannot be read"},
 		{"a plan guidance file that does not exist", func(c *config.Config, _ *overrides) {
 			c.PlanGuidancePath = filepath.Join(c.StateDir, "absent-guidance.md")
@@ -139,6 +151,9 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 			cfg := testConfig(t)
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			testCase.change(&cfg, &o)
+			// The boot's own PATH comes first and each row's entries after it, so a row that
+			// sets none still boots past the launcher-directory test (tmuxBootEnviron).
+			o.environ = tmuxBootEnviron(cfg.StateDir, o.environ...)
 			want := strings.NewReplacer("{state}", cfg.StateDir, "{seed}", cfg.NatsNkeySeedFile).Replace(testCase.want)
 
 			// A refusal returns before boot. A row whose refusal is missing would otherwise run
@@ -319,7 +334,7 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 			cfg.NatsNkeySeedFile = tc.key
 			rt := fake.NewRuntime()
 			o := fakeRuntime(rt, &built{})
-			o.environ = tc.environ
+			o.environ = tmuxBootEnviron(cfg.StateDir, tc.environ...)
 			d := startDaemon(t, cfg, o)
 
 			root := lastLaunch(t, rt, d.spawn(architect()))
@@ -435,7 +450,8 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 // wall clock, or at when set, so a deadline the daemon names as a time is armed as an exact wait
 // from at; advance moves at, so a lease or a backoff the daemon measured from it lapses. A timer
 // armed for a moment (At) keeps that moment, which fireAt fires it by; fire matches it by the wait
-// from the clock's time at the arm.
+// from the clock's time at the arm. A machine tells it each timer's kind (supervise.KindClock),
+// which fireKind fires it by: two kinds can be armed for one wait or one moment.
 type heldClock struct {
 	mu     sync.Mutex
 	at     time.Time
@@ -447,8 +463,10 @@ type heldTimer struct {
 	after time.Duration
 	// moment is the time an At timer was armed for, zero for an AfterFunc one.
 	moment time.Time
-	f      func()
-	done   bool
+	// kind is the kind of a machine's timer (supervise.KindClock), "" for any other timer.
+	kind supervise.TimerKind
+	f    func()
+	done bool
 }
 
 func (c *heldClock) Now() time.Time {
@@ -495,17 +513,25 @@ func (c *heldClock) armed(after time.Duration) (live, total int) {
 func (c *heldClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
 func (c *heldClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
+	return c.AfterFuncKind("", d, f)
+}
+
+func (c *heldClock) AfterFuncKind(kind supervise.TimerKind, d time.Duration, f func()) supervise.Cancel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	timer := &heldTimer{clock: c, after: d, f: f}
+	timer := &heldTimer{clock: c, after: d, kind: kind, f: f}
 	c.timers = append(c.timers, timer)
 	return timer
 }
 
 func (c *heldClock) At(at time.Time, f func()) supervise.Cancel {
+	return c.AtKind("", at, f)
+}
+
+func (c *heldClock) AtKind(kind supervise.TimerKind, at time.Time, f func()) supervise.Cancel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	timer := &heldTimer{clock: c, after: max(0, at.Sub(c.nowLocked())), moment: at, f: f}
+	timer := &heldTimer{clock: c, after: max(0, at.Sub(c.nowLocked())), moment: at, kind: kind, f: f}
 	c.timers = append(c.timers, timer)
 	return timer
 }
@@ -530,6 +556,24 @@ func (c *heldClock) fire(after time.Duration) int {
 // the arm made of it.
 func (c *heldClock) fireAt(at time.Time) int {
 	return c.run(func(timer *heldTimer) bool { return !timer.moment.IsZero() && timer.moment.Equal(at) })
+}
+
+// liveOfKind counts the timers of kind that have neither fired nor been stopped.
+func (c *heldClock) liveOfKind(kind supervise.TimerKind) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	live := 0
+	for _, timer := range c.timers {
+		if !timer.done && timer.kind == kind {
+			live++
+		}
+	}
+	return live
+}
+
+// fireKind is fire for the timers of kind, whatever wait or moment they were armed for.
+func (c *heldClock) fireKind(kind supervise.TimerKind) int {
+	return c.run(func(timer *heldTimer) bool { return timer.kind == kind })
 }
 
 // run runs, once each, every timer due matches that has neither fired nor been stopped, and
@@ -1090,7 +1134,7 @@ func TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune(t *testing.T) 
 		t.Fatal(err)
 	}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.environ = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+	o.environ = tmuxBootEnviron(cfg.StateDir, "PATH="+workerbin.LauncherDir(cfg.StateDir)+string(filepath.ListSeparator)+bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	writeFile(t, filepath.Join(cfg.StateDir, "secrets", "left-by-a-crash"))
 
 	startDaemon(t, cfg, o)
@@ -1115,7 +1159,7 @@ func TestPrepareWritesTheDispatchTokenFileAndBootPruneKeepsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := prepare(cfg, quietLogger(), fakeRuntime(fake.NewRuntime(), &built{})); err != nil {
+	if _, err := prepare(cfg, quietLogger(), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
 	want := filepath.Join(cfg.StateDir, "secrets", "dispatch-token")
@@ -1341,6 +1385,10 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		// no turn because the agent was busy carries both, and neither is dropped for the other.
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}},
+		// The bridge's turn report number orders the result against the claim's reports; a result
+		// that loses it ends or counts the provider-error run as though it named none.
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7}},
 		{stream.LateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
 			Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
@@ -1363,11 +1411,12 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 			t.Errorf("superviseEvent(%#v) = %#v, %v; want %#v", testCase.in, got, err, testCase.want)
 		}
 	}
-	// The pump takes two events itself and maps neither (pump). A Drained is no agent fact, and the
-	// pump puts it behind the claim's events. A FinalTotals is what a launch counted, which no
-	// machine decides on.
-	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+2 || !slices.Contains(sealed, "Drained") || !slices.Contains(sealed, "FinalTotals") {
-		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps Drained and FinalTotals — map the new one", len(sealed), sealed, len(mapped))
+	// The pump takes three events itself and maps none (pump). A Drained and a Passed are no agent
+	// fact: the pump puts a Drained behind the claim's events and closes a Passed. A FinalTotals is
+	// what a launch counted, which no machine decides on.
+	kept := []string{"Drained", "FinalTotals", "Passed"}
+	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+len(kept) || slices.ContainsFunc(kept, func(name string) bool { return !slices.Contains(sealed, name) }) {
+		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps %v — map the new one", len(sealed), sealed, len(mapped), kept)
 	}
 }
 
@@ -1503,6 +1552,125 @@ func TestRunRelaunchesAStaleAddressChargingNothing(t *testing.T) {
 	}
 	if c := d.claim(token); c.Budgets.LaunchFailures != 0 {
 		t.Errorf("the stale address was charged: %+v", c.Budgets)
+	}
+}
+
+// Every architect's addressing joins the models a role of its plan can name (ModelsFragment): the
+// deployment's listed models, each in the file's order, or the fragment of a deployment that lists
+// none. The fragment follows the rest of the addressing; a root architect's addressing then ends
+// with its design gate's line, then the project's production check, and a sub-architect's with the
+// production check alone. No other launch is told the models.
+func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
+	addressing := func(models []string, issue string, role claim.Role) string {
+		t.Helper()
+		token, err := claim.NewToken("s1", issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, models: models,
+			designSteps: config.DesignGateRootIssues.Steps(), appOwners: noAppOwners}
+		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
+		if err != nil {
+			t.Fatalf("the %s's spawn spec on %s: %v", role, issue, err)
+		}
+		return spec.Prompt.Addressing
+	}
+
+	root := addressing([]string{"m-one", "m-two"}, "S1-1", claim.RoleArchitect)
+	if want := " " + ModelsFragment([]string{"m-one", "m-two"}) + " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, want) {
+		t.Errorf("the root architect's addressing = %q, want it to end with %q: the models, then the design gate's line and the production check", root, want)
+	}
+	reversed := addressing([]string{"m-two", "m-one"}, "S1-2", claim.RoleArchitect)
+	if want := " " + ModelsFragment([]string{"m-two", "m-one"}) + " " + ProductionCheckFragment(""); !strings.HasSuffix(reversed, want) {
+		t.Errorf("a sub-architect's addressing under models [m-two m-one] = %q, want it to end with %q", reversed, want)
+	}
+	if two, one := strings.Index(reversed, "m-two"), strings.Index(reversed, "m-one"); two < 0 || one < two {
+		t.Errorf("a sub-architect's addressing under models [m-two m-one] = %q, want both models in the file's order", reversed)
+	}
+	if unlisted := addressing(nil, "S1-2", claim.RoleArchitect); !strings.Contains(unlisted, ModelsFragment(nil)) {
+		t.Errorf("an architect's addressing under a deployment that lists no model = %q, want it to hold %q", unlisted, ModelsFragment(nil))
+	}
+	tester := addressing([]string{"m-one", "m-two"}, "S1-2", claim.RoleTester)
+	if strings.Contains(tester, "m-one") || strings.Contains(tester, "m-two") || strings.Contains(tester, ModelsFragment(nil)) {
+		t.Errorf("a tester's addressing = %q, want no sentence of the models", tester)
+	}
+}
+
+// Every architect is told, in its addressing, each role the deployment defines with the type of
+// its step and, where the settings give one, the model its agent starts with. An architect under
+// another deployment is told that deployment's roles and none of these, one under a deployment
+// that defines no role is told none of them, and no other launch is told the deployment's roles.
+// A root architect's addressing still ends with its design gate's line, then the project's
+// production check (ProductionCheckFragment), which every architect is told last. The test holds
+// the values the settings give, not the words that carry them.
+func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployed := []config.Role{
+		{Name: "checker", Type: "testing", PromptFile: "/etc/legion/checker.md", Model: "checker-model"},
+		{Name: "audit", Type: "security", PromptFile: "/etc/legion/audit.md"},
+	}
+	other := []config.Role{{Name: "critic", Type: "review", PromptFile: "/etc/legion/critic.md", Model: "critic-model"}}
+	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
+	addressing := func(roles []config.Role, issue string, role claim.Role) string {
+		t.Helper()
+		token, err := claim.NewToken("s1", issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, roles: roles,
+			designSteps: config.DesignGateRootIssues.Steps()}
+		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
+		if err != nil {
+			t.Fatalf("the %s's spawn spec on %s: %v", role, issue, err)
+		}
+		return spec.Prompt.Addressing
+	}
+	pair := func(role config.Role) string { return string(role.Name) + " (" + string(role.Type) + ")" }
+	every := slices.Concat(deployed, other)
+
+	for _, tc := range []struct {
+		name  string
+		roles []config.Role
+		issue string
+	}{
+		{"the root architect", deployed, "S1-1"},
+		{"a sub-architect", deployed, "S1-2"},
+		{"a sub-architect under another deployment", other, "S1-2"},
+		{"a sub-architect under a deployment that defines no role", nil, "S1-2"},
+	} {
+		got := addressing(tc.roles, tc.issue, claim.RoleArchitect)
+		for _, role := range every {
+			defined := slices.ContainsFunc(tc.roles, func(r config.Role) bool { return r.Name == role.Name })
+			if named := strings.Contains(got, pair(role)); named != defined {
+				t.Errorf("%s's addressing = %q: names %q %v, want %v", tc.name, got, pair(role), named, defined)
+			}
+			if role.Model == "" {
+				continue
+			}
+			if named := strings.Contains(got, role.Model); named != defined {
+				t.Errorf("%s's addressing = %q: names the model %q %v, want %v", tc.name, got, role.Model, named, defined)
+			}
+		}
+	}
+	root := addressing(deployed, "S1-1", claim.RoleArchitect)
+	if check := " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, check) {
+		t.Errorf("the root architect's addressing = %q, want it to end with %q", root, check)
+	}
+	tester := addressing(deployed, "S1-2", claim.RoleTester)
+	for _, role := range deployed {
+		if strings.Contains(tester, pair(role)) {
+			t.Errorf("a tester's addressing = %q, want no role of the deployment named, %q among them", tester, pair(role))
+		}
 	}
 }
 

@@ -138,7 +138,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
-	natsClient := startDispatchStream(t, []string{natsURL}, nil)
+	natsClient := connectDispatchPublisher(t, natsURL, natsURL)
 
 	// A core reset set from the start keeps every caller from waiting for the rate reading's first
 	// read (serverRateGitHub.serve), and that read closes coreResetReady once.

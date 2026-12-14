@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -184,7 +185,7 @@ func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) erro
 func (d *postingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("postingDispatch releases no claim")
 }
-func (d *postingDispatch) PostMessage(_ context.Context, key, body string) error {
+func (d *postingDispatch) PostMessage(_ context.Context, key, body, _ string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.posted == nil {
@@ -294,7 +295,7 @@ func (d *laneBoard) HandOver(context.Context, dispatch.Issue, string) error {
 func (d *laneBoard) ReleaseClaim(context.Context, string) error {
 	return errors.New("laneBoard releases no claim")
 }
-func (d *laneBoard) PostMessage(context.Context, string, string) error { return nil }
+func (d *laneBoard) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *laneBoard) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
@@ -482,11 +483,12 @@ func startLaneTree(t *testing.T, log *slog.Logger) *laneTree {
 	tree.runner = &outbox{
 		pool: tree.pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, tokens: outboxTokens{}, project: "legion",
 		stateDir: t.TempDir(), dispatch: tree.client, notices: tree.publisher, log: log,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			tree.provisions.Add(1)
-			return workspace.Workspace{}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				tree.provisions.Add(1)
+				return workspace.Workspace{}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	tree.records = wakingRecords(tree.runner)
 	runLanes(t, tree.runner, tree.clock, tree.spawn.gate.open)
@@ -928,7 +930,7 @@ func TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger()}
 	runLanes(t, runner, clock)
 
-	backoff := record.RetryBackoff(0)
+	backoff := fault.Backoff(0)
 	testwait.Eventually(t, "the older row failed and its lane armed its backoff", func() bool {
 		live, _ := clock.armed(backoff)
 		return live == 1
@@ -967,7 +969,7 @@ func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff
 	commitRows(t, pool, runner.records, "older", mustOutboxRow(t, "LEGION-2", notice, clock.Now()))
 	testwait.Eventually(t, "the older notice reached the publisher", func() bool { return publisher.gate.entries() == 1 })
 	commitRows(t, pool, runner.records, "newer", mustOutboxRow(t, "LEGION-3", notice, clock.Now()))
-	backoff := record.RetryBackoff(0)
+	backoff := fault.Backoff(0)
 	testwait.Eventually(t, "the newer notice waited and its lane armed the backoff", func() bool {
 		live, _ := clock.armed(backoff)
 		return live == 1
@@ -1201,9 +1203,9 @@ func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.
 	released.Do(func() { close(release) })
 	<-done
 	retried := rowStateOf(t, pool, id)
-	if retried.leaseToken != "" || retried.attempts != 1 || !retried.nextAt.Equal(clock.Now().Add(record.RetryBackoff(0))) {
+	if retried.leaseToken != "" || retried.attempts != 1 || !retried.nextAt.Equal(clock.Now().Add(fault.Backoff(0))) {
 		t.Fatalf("after Run returned the row is leased %q with %d attempts, due %v; want it retried unleased on its first backoff, due %v",
-			retried.leaseToken, retried.attempts, retried.nextAt, clock.Now().Add(record.RetryBackoff(0)))
+			retried.leaseToken, retried.attempts, retried.nextAt, clock.Now().Add(fault.Backoff(0)))
 	}
 	if got := client.count(); got != 1 {
 		t.Fatalf("status writes = %d, want the one the stop interrupted", got)

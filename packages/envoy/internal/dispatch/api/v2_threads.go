@@ -28,20 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The authorities of the thread rows (authorities_v2.go): the comment states a
-// person decides need the person scope, and a resolve, which any caller may make, none.
-var (
-	commentOpenAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "open", Scopes: routeScopeSet{model.ScopePerson},
-	}
-	commentAcceptedAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "accepted", Scopes: routeScopeSet{model.ScopePerson},
-	}
-	commentRejectedAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "rejected", Scopes: routeScopeSet{model.ScopePerson},
-	}
-)
-
 // The refusals of a missing object a thread route's path names (dispatch://INFRA-4071/spec R7).
 var (
 	commentMissingRefusal   = apicode.Refusal{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}
@@ -161,9 +147,12 @@ type commentReadV2 struct {
 }
 
 // commentStateInput is the open, the accepted and the rejected arm of PUT
-// /api/v2/comments/{id}/state: the state alone, which a person moves the comment to.
+// /api/v2/comments/{id}/state: the state the comment moves to, and, for a bearer that names its
+// own session, who moves it (correctionActor). A person's own credential names them and carries
+// no actor at all.
 type commentStateInput struct {
-	State string `json:"state"`
+	State string       `json:"state"`
+	Actor *model.Actor `json:"actor,omitempty"`
 }
 
 // resolveCommentStateInput is the resolved arm of PUT /api/v2/comments/{id}/state, which any
@@ -586,9 +575,11 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 	case commentStateInput:
 		state = body.State
-		actor, ok = s.actingPerson(w, r)
+		actor, ok = s.correctionActor(w, r, body.Actor)
 		unchanged = func(current string, setter putSetter) bool {
-			return putChangesNothing(body, commentStateInput{State: current}, setter, actorIdentity(actor))
+			present := body
+			present.State = current
+			return putChangesNothing(body, present, setter, actorIdentity(actor))
 		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
@@ -637,12 +628,14 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 // issueCommentsV2ETag is commentListETag for one page of an issue's /api/v2 comment list: the
 // issue, its created_at (so an issue key recycled across resets never shares a validator with the
 // issue that held it before, as commentListETag hashes it), the artifact= scope, the list's
-// watermark and the issue's event sequence, and the page, under a line naming the version, so no
-// validator one version gave matches the other's answer.
+// watermark with the transaction that raised it, the start of the database server and the storage
+// (so a database taken back under the server never shares one either, commentListStamp), the
+// issue's event sequence, and the page, under a line naming the version, so no validator one
+// version gave matches the other's answer.
 func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.lastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
+		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
 	return s.listETag(hash, trees)
 }
 
@@ -693,7 +686,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, basis.ownerHeld)
+	s.writeListAnswer(w, kept, encoded, basis.keeps())
 }
 
 // commentPageV2 is the page query asks for of owner's comments, oldest first, artifactFilter

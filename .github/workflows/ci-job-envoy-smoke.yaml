@@ -9,7 +9,6 @@ name: CI job envoy-smoke
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -23,6 +22,14 @@ on:
       LEGION_CACHE_REGION:
         required: false
       LEGION_CACHE_WRITER_ROLE:
+        required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
     inputs:
       ci-ok-changes:
@@ -51,11 +58,6 @@ jobs:
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
-      # The listener image the smoke test runs, built by //packages/envoy:smoke_image below.
-      ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
-      # The image envoy-infra's live tests run, built on top of ENVOY_SMOKE_IMAGE by
-      # //packages/envoy/infra/host/heldportwrapper:heldport_image below.
-      ENVOY_SMOKE_HELD_PORT_IMAGE: legion-envoy-smoke-heldport:${{ github.sha }}
       CONFIGURED_GROUP: envoy-smoke/smoke-image
       CONFIGURED_GROUP_2: envoy-smoke/smoke
       CONFIGURED_GROUP_3: envoy-smoke/heldport-image
@@ -74,10 +76,10 @@ jobs:
       # go-envoy-smoke holds what this job's host go builds in the root go.work workspace: the
       # static systemroots probe (rdsbundle_test.go) and envoy-infra's provider plugin
       # (pulumitest.Plugin and the schema check step). smoke_test and host_test themselves are
-      # rules_go targets, which Bazel's disk cache holds.
+      # rules_go targets, which the Bazel remote cache holds.
       # .github/workflows/ci-caches.yaml fills it again on every push to main.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -110,11 +112,26 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-smoke
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
+      # The listener image the smoke test runs (ENVOY_SMOKE_IMAGE, built by
+      # //packages/envoy:smoke_image below), and the image envoy-infra's live tests run on top of it
+      # (ENVOY_SMOKE_HELD_PORT_IMAGE, built by
+      # //packages/envoy/infra/host/heldportwrapper:heldport_image), each tagged with the digest of
+      # its image target's declared inputs (image-input-tag.sh says which files those are).
+      - name: Tag the images by the digest of their declared inputs
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          smoke=$(.github/scripts/image-input-tag.sh legion-envoy-smoke //packages/envoy:smoke_image)
+          held_port=$(.github/scripts/image-input-tag.sh legion-envoy-smoke-heldport //packages/envoy/infra/host/heldportwrapper:heldport_image)
+          printf 'ENVOY_SMOKE_IMAGE=%s\nENVOY_SMOKE_HELD_PORT_IMAGE=%s\n' "$smoke" "$held_port" | tee -a "$GITHUB_ENV"
       # Build the smoke image first: both the smoke test and the held-port image read
       # ENVOY_SMOKE_IMAGE from Docker. When smoke-image itself was reached, run it through
       # bazel-test; otherwise build it so the reached downstream tests find the image on this

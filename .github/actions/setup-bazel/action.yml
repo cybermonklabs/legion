@@ -8,59 +8,94 @@ description: >-
   that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
   It then writes ~/.bazelrc, which every Bazel command of the job reads (bazel-diff's queries
-  among them), with a repository cache at /tmp/legion-bazel/repository-cache and a disk cache at
-  /tmp/legion-bazel/disk-cache: one fixed path outside the runner's work directory, which a
-  `container:` job's steps see as the same string as a bare job's, so a container job restores
-  what a fill on a bare runner saved
+  among them), with a repository cache at /tmp/legion-bazel/repository-cache: one fixed path
+  outside the runner's work directory, which a `container:` job's steps see as the same string as
+  a bare job's, so a container job restores what a fill on a bare runner saved
   (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why).
-  It restores both from the Actions cache: neither where `restore-cache` is 'false', and the
-  shared repository cache alone where `restore-disk-cache` is 'false'. The repository cache is
-  saved by .github/workflows/ci-caches.yaml into main's shared scope, and each job's disk cache
-  there too. A pull request from this repository also saves its own per-job disk cache after the
-  job succeeds; GitHub scopes that entry to the pull request, never to main or another pull
-  request, and ci.yaml's bazel-disk-superseded deletes the entries its newer saves supersede.
-  Forks and merge groups restore only. Bazel still runs on every invocation and decides which
-  builds and sandboxed test results have matching inputs; external tests always execute.
+  ~/.bazelrc also names a downloader config, which fetches the rules_jvm_external 6.3 archive from
+  mirror.bazel.build first and from its GitHub release URL second.
+  The action restores the repository cache from the Actions cache unless `restore-cache` is 'false'.
+  .github/workflows/ci-caches.yaml saves it into main's shared scope, one entry per OS and
+  architecture; no job of ci.yaml saves it. It sets no Bazel disk cache: the remote cache below
+  holds the builds and test results a job reuses. Bazel still runs on every invocation and
+  decides which builds and sandboxed test results have matching inputs; external tests always
+  execute.
+  In a job that uses the remote cache below, it also exports versioned input identities:
+  LEGION_RUNNER_TOOLS hashes the actual
+  runner executables, their loader-resolved libraries, Git helpers and templates,
+  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially
+  hold the identities of no services. Browser shards replace those two client values through
+  `runtime-inputs services` before their configured run. A caller can instead use the file that
+  `runtime-inputs services --bazelrc "$RUNNER_TEMP/runtime.bazelrc"` writes and
+  `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci` reads.
+  Connection addresses never identify a service, and these keys grant no cache eligibility.
+  It writes the run's identity (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME and
+  GITHUB_SHA) to $RUNNER_TEMP/run-identity.env, which no test declares as an input: a browser
+  target reads it when it runs (.github/scripts/dispatch-browser-run-identity.sh), so no per-run
+  value enters a test's action key.
 
-  In a job that builds or tests (neither `restore-cache` nor `restore-disk-cache` is 'false'), it
-  reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,
-  `cache-region` and `cache-role`) are set and the run is not from a fork: it signs in with the
-  job's OIDC token, exports neither the region nor the session's credentials to the job's
-  environment, and starts bazel-remote, which Bazel reads and writes on 127.0.0.1:9092 and which
-  reads and writes the bucket straight over HTTPS. Bazel uploads what each action it runs makes;
-  bazel-remote queues it and sends it to the bucket in the background. At the job's end, pass or
-  fail, a post step waits a bounded time for that queue and prints the job's remote cache hits
+  In a job that builds or tests (`restore-cache` is not 'false'), it reads and writes the remote
+  cache when the run is not from a fork: in R2 when its four R2 inputs (`cache-r2-endpoint`,
+  `cache-r2-bucket`, `cache-r2-access-key-id` and `cache-r2-secret-access-key`) are all set,
+  else in S3 when its three S3 inputs (`cache-bucket`, `cache-region` and `cache-role`) are set.
+  For S3 it signs in with the job's OIDC token and exports neither the region nor the session's
+  credentials to the job's environment; R2 takes its key from the inputs. It then starts
+  bazel-remote, which Bazel reads and writes on 127.0.0.1:9092 and which reads and writes the
+  bucket straight over HTTPS, keeping CAS blobs zstd-compressed in R2 and uncompressed in S3.
+  Bazel uploads what each action it runs makes; bazel-remote queues it and sends it to the bucket
+  in the background. At the job's end, pass or fail, a post step waits a bounded time for that
+  queue and prints the job's remote cache hits and the bytes it downloaded from the bucket
   (.github/actions/remote-cache-drain). A fork or a missing input starts no cache and fails
-  nothing: the job runs its requested targets uncached. A sign-in that fails fails setup. The
-  session's three credentials reach only the start step and bazel-remote. A cache lookup that
-  misses or fails runs the action on the runner; an output of a cache hit that a later action needs
-  and cannot download makes Bazel run the command again, up to 5 times by its default, and then
-  fail it (.github/ci-notes/ci-caches.md#the-remote-cache).
+  nothing: the job runs its requested targets uncached. A sign-in that fails fails setup. The S3
+  session's credentials reach only the start step and bazel-remote; the R2 key reaches the cache
+  decision, the start step and bazel-remote. A cache lookup that misses or fails runs the action
+  on the runner; an output of a cache hit that a later action needs and cannot download makes Bazel
+  run the command again, up to 5 times by its default, and then fail it
+  (.github/ci-notes/ci-caches.md#the-remote-cache).
 inputs:
-  job:
-    description: >-
-      The id of the job of .github/workflows/ci.yaml this step runs in: the disk cache is kept per
-      job and per architecture, so the restore asks for this job's. Required unless
-      `restore-cache` or `restore-disk-cache` is 'false'.
-    required: false
-    default: ""
   cache-bucket:
     description: >-
-      The cache bucket's name, the secret LEGION_CACHE_BUCKET. With cache-region and cache-role
-      set, a job that builds or tests reads and writes the remote cache; empty, it uses none.
-      Only the cache decision and the cache's start receive it.
+      The S3 cache bucket's name, the secret LEGION_CACHE_BUCKET. With cache-region and cache-role
+      set, and no R2 inputs, a job that builds or tests reads and writes the S3 cache; empty, it
+      uses none. Only the cache decision and the cache's start receive it.
     required: false
     default: ""
   cache-region:
     description: >-
-      The bucket's AWS region, the secret LEGION_CACHE_REGION. Only the cache decision, the role
-      sign-in and the cache's start receive it.
+      The S3 bucket's AWS region, the secret LEGION_CACHE_REGION. Only the cache decision, the
+      role sign-in and the cache's start receive it.
     required: false
     default: ""
   cache-role:
     description: >-
-      The role the job assumes to read and write the bucket, the secret LEGION_CACHE_WRITER_ROLE.
-      Only the cache decision and the role sign-in receive it.
+      The role the job assumes to read and write the S3 bucket, the secret
+      LEGION_CACHE_WRITER_ROLE. Only the cache decision and the role sign-in receive it.
+    required: false
+    default: ""
+  cache-r2-endpoint:
+    description: >-
+      The R2 bucket's S3 API host, <account id>.r2.cloudflarestorage.com with no scheme, the secret
+      LEGION_CACHE_R2_ENDPOINT. With the other three R2 inputs set, a job that builds or tests
+      reads and writes the R2 cache, whatever the S3 inputs. Only the cache decision and the
+      cache's start receive it.
+    required: false
+    default: ""
+  cache-r2-bucket:
+    description: >-
+      The R2 cache bucket's name, the secret LEGION_CACHE_R2_BUCKET. Only the cache decision and
+      the cache's start receive it.
+    required: false
+    default: ""
+  cache-r2-access-key-id:
+    description: >-
+      The access key id of the R2 key that reads and writes the bucket, the secret
+      LEGION_CACHE_R2_ACCESS_KEY_ID. Only the cache decision and the cache's start receive it.
+    required: false
+    default: ""
+  cache-r2-secret-access-key:
+    description: >-
+      The secret access key of that R2 key, the secret LEGION_CACHE_R2_SECRET_ACCESS_KEY. Only the
+      cache decision and the cache's start receive it.
     required: false
     default: ""
   bazel-diff:
@@ -76,14 +111,8 @@ inputs:
     default: "false"
   restore-cache:
     description: >-
-      'false' to skip restoring the Actions caches (for jobs that only verify the installed
-      binaries and run no Bazel build or test).
-    required: false
-    default: "true"
-  restore-disk-cache:
-    description: >-
-      'false' to restore the repository cache only, skipping the disk cache (for jobs that run
-      only bazel query and bazel mod and execute no build or test actions).
+      'false' to restore no repository cache and start no remote cache (for jobs that only
+      verify the installed binaries and run no Bazel build or test).
     required: false
     default: "true"
 outputs:
@@ -93,20 +122,16 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Record the run identity
+      shell: bash
+      run: env | grep -E '^(GITHUB_(RUN_ID|RUN_ATTEMPT|JOB|SHA)|RUNNER_NAME)=' > "$RUNNER_TEMP/run-identity.env"
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
         EXPORT_GO_ENV: ${{ inputs.export-go-env }}
-        JOB: ${{ inputs.job }}
-        RESTORE_CACHE: ${{ inputs.restore-cache }}
-        RESTORE_DISK_CACHE: ${{ inputs.restore-disk-cache }}
       run: |
         set -euo pipefail
-        if [ "$RESTORE_CACHE" != false ] && [ "$RESTORE_DISK_CACHE" != false ] && [ -z "$JOB" ]; then
-          echo "::error::setup-bazel: inputs.job is required when restoring the disk cache" >&2
-          exit 1
-        fi
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
         # The rows by name, one assignment each, so a reader of the manifest finds each row read
@@ -172,23 +197,17 @@ runs:
           chmod +x "$bin/bazel-diff"
         fi
         echo "$bin" >> "$GITHUB_PATH"
-        # The caches every Bazel command of this job reads: `common` applies an option to each
-        # command that takes it (Bazel 8), so a query uses the repository cache and a test the disk
-        # cache as well. Under /tmp, not $RUNNER_TEMP: the runner gives a container job's steps
-        # $RUNNER_TEMP as /__w/_temp, and the restores below hash their path into the entry's
-        # version, so a path under it would miss in a container every entry a bare fill saved
-        # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
-        {
-          echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
-          echo "common --disk_cache=/tmp/legion-bazel/disk-cache"
-        } > "$HOME/.bazelrc"
-        echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, caches under /tmp/legion-bazel"
+        # ~/.bazelrc: the repository cache and the downloader config every Bazel command of this
+        # job reads, bazel-diff's in the detached base worktree among them.
+        # why: .github/ci-notes/ci-caches.md#the-downloader-config
+        downloader_config=$(bash "$GITHUB_ACTION_PATH/home-rc.sh")
+        echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
-    # bazel-repository job saves it under this key). At the exact commit a fill saved (such as the
-    # disk-cache legs that run after bazel-repository, or a branch filled by `only: bazel`), the
-    # key hits directly; on every other commit the restore-keys prefix takes main's latest save
-    # for this platform. Any external repository the shared entry lacks is still downloaded.
+    # bazel-repository job saves it under this key). At the exact commit a fill saved (a branch
+    # filled by `only: bazel`), the key hits directly; on every other commit the restore-keys prefix
+    # takes main's latest save for this platform. Any external repository the shared entry lacks is
+    # still downloaded.
     - if: inputs.restore-cache != 'false'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -196,41 +215,25 @@ runs:
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
 
-    # This job's disk cache for this architecture (.github/workflows/ci-caches.yaml's bazel job
-    # saves it under this key). The job id stands in brackets, since one job's id starts another's
-    # (envoy-go, envoy-go-race): a prefix that ended in the bare id would also take the newest
-    # entry of every job whose id it starts.
-    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /tmp/legion-bazel/disk-cache
-        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
-        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
-
-    # Unlike restore, actions/cache registers a post-job save. It runs after the tests, and only
-    # after a successful job and a cache miss; a hit never skips a Bazel invocation.
-    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /tmp/legion-bazel/disk-cache
-        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
-        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
-
-    # The cache needs all three cache inputs and a run that is not from a fork. A fork or an empty
-    # input starts no cache and fails no step for that absence. This step and the start step below
-    # are the only ones that receive the bucket; the region reaches the sign-in between them as
-    # well.
+    # The cache needs all four R2 inputs, or all three S3 inputs, and a run that is not from a
+    # fork. A fork or an empty input starts no cache and fails no step for that absence. This step
+    # and the start step below are the only ones that receive the buckets and the R2 key; the S3
+    # region reaches the sign-in between them as well.
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
     - id: remote-cache
       name: Decide whether this job uses the remote cache
       shell: bash
       env:
-        BUILDS: ${{ inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' }}
+        BUILDS: ${{ inputs.restore-cache != 'false' }}
         HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         REPOSITORY: ${{ github.repository }}
         LEGION_CACHE_BUCKET: ${{ inputs.cache-bucket }}
         LEGION_CACHE_REGION: ${{ inputs.cache-region }}
         LEGION_CACHE_ROLE: ${{ inputs.cache-role }}
+        LEGION_CACHE_R2_ENDPOINT: ${{ inputs.cache-r2-endpoint }}
+        LEGION_CACHE_R2_BUCKET: ${{ inputs.cache-r2-bucket }}
+        LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ inputs.cache-r2-access-key-id }}
+        LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ inputs.cache-r2-secret-access-key }}
       run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" decide
 
     # GitHub runs a JavaScript action's post: at the end of the job, after its other steps, and
@@ -245,8 +248,8 @@ runs:
     # The pinned action exports neither the region nor the session's credentials to the job's
     # environment, where every later step, each Bazel command among them, would read them: the
     # start step below takes the credentials from its outputs, and no other step reads them.
-    # A sign-in that fails fails setup.
-    - if: steps.remote-cache.outputs.use == 'true'
+    # A sign-in that fails fails setup. A job that uses the R2 cache signs in to nothing.
+    - if: steps.remote-cache.outputs.backend == 'aws'
       id: aws
       name: Assume the cache role with the job's OIDC token
       uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
@@ -258,7 +261,7 @@ runs:
         output-env-credentials: false
         output-credentials: true
 
-    - if: always() && steps.remote-cache.outputs.use == 'true'
+    - if: always() && steps.remote-cache.outputs.backend == 'aws'
       id: signed-in
       name: Record the actual cache sign-in outcome
       shell: bash
@@ -266,7 +269,7 @@ runs:
         SIGN_IN_OUTCOME: ${{ steps.aws.outcome }}
       run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" signed-in
 
-    - if: steps.signed-in.outputs.use == 'true'
+    - if: steps.remote-cache.outputs.backend == 'r2' || steps.signed-in.outputs.use == 'true'
       id: cache
       name: Start bazel-remote for the bucket
       shell: bash
@@ -274,11 +277,16 @@ runs:
         BAZEL_REMOTE_GRPC_ADDRESS: 127.0.0.1:9092
         BAZEL_REMOTE_HTTP_ADDRESS: 127.0.0.1:9093
         BAZEL_REMOTE_WAIT_SECONDS: "30"
+        LEGION_CACHE_BACKEND: ${{ steps.remote-cache.outputs.backend }}
         LEGION_CACHE_BUCKET: ${{ inputs.cache-bucket }}
         LEGION_CACHE_REGION: ${{ inputs.cache-region }}
         AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
         AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        LEGION_CACHE_R2_ENDPOINT: ${{ inputs.cache-r2-endpoint }}
+        LEGION_CACHE_R2_BUCKET: ${{ inputs.cache-r2-bucket }}
+        LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ inputs.cache-r2-access-key-id }}
+        LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ inputs.cache-r2-secret-access-key }}
       run: |
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
@@ -299,6 +307,27 @@ runs:
         chmod +x "$binary"
         bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
         echo "use=true" >> "$GITHUB_OUTPUT"
+
+    # The runner and empty service identities: //tools/bazelci/cmd/runtime-inputs, built once with
+    # Bazel's pinned Go SDK after the caches above, so a job needs no host Go. A job that uses no
+    # remote cache skips it: it reuses no test result from another run, so its tests need no
+    # identity. Query-only and installation-check jobs use none.
+    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
+    - name: Record runner and service input identities
+      if: steps.cache.outputs.use == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # As in bazel-test: Bazel writes its client's environment into its build events.
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+        started=$(date +%s%N)
+        bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
+        binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
+        execution_root=$(bazel info --config=ci execution_root)
+        mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
+        cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+        "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
+        echo "setup-bazel: runtime-inputs built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
 
     - name: Report whether the job actually uses the remote cache
       if: always()

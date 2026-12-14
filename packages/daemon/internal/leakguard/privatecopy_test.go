@@ -508,7 +508,7 @@ func TestAFailedPrivateCopyAnswersAParentSwappedForAFifo(t *testing.T) {
 		t.Fatal(err)
 	}
 	held := aHeldCheck()
-	err = beforeTheFirstWrite(t, filepath.Join(base, "leak-check-*"), func(dir string) (string, error) {
+	err = beforeTheFirstWrite(t, base, "leak-check-*", func(dir string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		chmodded := false

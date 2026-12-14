@@ -5,8 +5,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # scripts beside it and the repository files it names). Each target's comment names the job that
 # runs it and what it tests. The harness takes its root from
 # its own path (BASH_SOURCE[0]), so in its runfiles tree it reads the files declared here and no
-# other. Gazelle leaves this directory alone (//:BUILD.bazel excludes it), since its Go file is a
-# scanner that ci_citations.py runs, not a package of a module.
+# other. Gazelle leaves this directory alone (//:BUILD.bazel excludes it, and says why).
 #
 # Not targets, each named in bazel/test-inventory.sh's EXCLUDED with the reason:
 # check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh, which no job runs;
@@ -30,7 +29,6 @@ _WORKFLOW_CHECK_MODULES = [
     "postgres_service_steps.py",
     "workflow_paths.py",
     "//:github_workflows",
-    "//bazel:cache-fill.sh",
     "//bazel:bazel_patterns.py",
     "//:.github/ci/configurations.json",
     "//:.github/ci/pull-request-held-back.json",
@@ -442,28 +440,26 @@ harness_test(
     ],
 )
 
-# Job private-names-port: "Test the private-name rules' port against the frozen script". It builds
-# the daemon's legion with the host go and runs its port of the rules beside the frozen script.
-# legion embeds files (go:embed), and go refuses to embed the links a runfiles tree is made of, so
-# the harness runs in the checkout, outside the sandbox, where the job's module and build caches
-# are and the proxy answers what they lack; it holds the Go it builds
-# (//packages/daemon:legion_go_srcs).
+# Job private-names-port: "Test the private-name rules' port against the frozen script". It runs
+# the daemon's legion, the binary Bazel builds, beside the frozen script; PRIVATE_NAMES_PORT_LEGION
+# names it to the harness, which then builds nothing. Every file it reads is in data, but one that
+# legion leak-check pre-push reads at a fixed path after a push it clears, a deployment's trusted
+# push list (/var/run/legion/gh/prepush-repositories.txt, cmd/legion's prepushRepositoriesFile):
+# the harness pushes only to a bare repository under its own TMPDIR, a local path no such list can
+# hold, so that file changes no verdict. The harness makes its fixtures with git under that TMPDIR,
+# so it runs in Bazel's sandbox. Bazel serves its result from the cache when its inputs are
+# unchanged, after it has looked up each compile action of the binary's closure there; what that
+# walk costs a run is in .github/workflows/ci-job-private-names-port.yaml.
 harness_test(
     name = "check_private_names_port_test",
-    timeout = "long",
     src = "check-private-names-port.test.sh",
-    checkout = True,
     data = [
         "check-private-names.sh",
         "test-lib.sh",
         "//:.github/private-names.toml",
-        "//:go_work",
-        "//packages/daemon:legion_go_srcs",
+        "//packages/daemon/cmd/legion",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
 )
 
 # Job test: the changelog fragment warnings.
@@ -593,17 +589,16 @@ harness_test(
     ],
 )
 
-# Job test: the build-tag test lister. A case lists the tagged tests of Envoy's listener.
+# Job test: go_build_tags.py's cross-platform tag sets, and the Darwin vet command that
+# //bazel/go:defs.bzl's go_vet_darwin runs for each set.
 harness_test(
-    name = "go_tagged_tests_test",
-    src = "go-tagged-tests.test.sh",
+    name = "go_build_tags_test",
+    src = "go-build-tags.test.sh",
     data = [
-        "go-tagged-tests.sh",
         "go-vet-tool.sh",
         "go_build_tags.py",
         "test-lib.sh",
         "//bazel/go:defs.bzl",
-        "//packages/envoy/cmd/listener:test_files",
     ],
 )
 
@@ -754,11 +749,12 @@ harness_test(
     ],
 )
 
-# Job test: the main bypass check's decision. A case reads the workflow that runs the check.
+# Job test: the main bypass check's decision. A case reads the workflow that runs the check, and
+# the merge-train cases read a real landing's histories under testdata/main-bypass-check.
 harness_test(
     name = "main_bypass_check_test",
     src = "main-bypass-check.test.sh",
-    data = [
+    data = glob(["testdata/main-bypass-check/**"]) + [
         "main-bypass-check.sh",
         "test-lib.sh",
         "//:.github/workflows/main-bypass-check.yaml",
@@ -832,17 +828,6 @@ harness_test(
     ],
 )
 
-# Job test: the browser lane's second read of its binaries (a stand-in GitHub). The stand-in
-# answers on 127.0.0.1.
-harness_test(
-    name = "dispatch_browser_fetch_binaries_test",
-    src = "dispatch-browser-fetch-binaries.test.sh",
-    data = [
-        "dispatch-browser-fetch-artifact.sh",
-        "test-lib.sh",
-    ],
-)
-
 # Job test: the browser lane's reading of its rows. Cases read the browser lane's workflow.
 harness_test(
     name = "dispatch_browser_reading_rows_test",
@@ -869,8 +854,17 @@ harness_test(
     name = "dispatch_browser_shard_record_test",
     src = "dispatch-browser-shard-record.test.sh",
     data = [
+        "dispatch-browser-run-identity.sh",
         "dispatch-browser-shard-record.sh",
+        "dispatch-browser-shard-outputs.sh",
+        "dispatch-browser-shard-suite.sh",
+        "dispatch-browser-shard-suite.test.sh",
+        "dispatch-browser-wait-for-store.sh",
         "test-lib.sh",
+        "//bazel/sh:checkout.sh",
+        "//bazel/tools:with-tools.sh",
+        "//packages/envoy/internal/tests3:one-collection.sh",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -1008,9 +1002,8 @@ harness_test(
     ],
 )
 
-# Job test: cache-superseded.sh's commit-batch mode over shared per-platform repository caches and
-# per-job disk caches, and its build mode over the Dispatch builds' keys, using a stand-in gh on
-# PATH.
+# Job test: cache-superseded.sh's commit mode over shared per-platform repository caches, and its
+# build mode over the Dispatch builds' keys, using a stand-in gh on PATH.
 harness_test(
     name = "cache_superseded_test",
     src = "cache-superseded.test.sh",
@@ -1021,14 +1014,15 @@ harness_test(
     ],
 )
 
-# Job test: the check that every checksum a root workspace download needs is committed, and that
-# go work sync changes no go.mod of the modules go.work uses. Not a harness: the check itself,
-# over a copy of the root workspace's go.work, go.work.sum and the go.mod and go.sum of each
-# module go.work uses (//:go_work), with the other files of those modules linked in, since go
-# work sync reads their packages: each module's tree (//packages/envoy:tree holds
-# packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so no
-# runner copies those trees. The host go downloads every module, and the go.mod of each version
-# a module's own graph names, from the proxy into the job's module cache: no-sandbox,
+# Job test: the check that every checksum a root workspace download needs is committed, that
+# go work sync changes no go.mod of the modules go.work uses, and that go mod tidy with no
+# workspace changes nothing in each of those modules that commits a go.sum. Not a harness: the
+# check itself, over a copy of the root workspace's go.work, go.work.sum and the go.mod and go.sum
+# of each module go.work uses (//:go_work), with the other files of those modules linked in, since
+# go work sync and go mod tidy read their packages: each module's tree (//packages/envoy:tree
+# holds packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so
+# no runner copies those trees. The host go downloads every module, and the go.mod of each
+# version a module's own graph names, from the proxy into the job's module cache: no-sandbox,
 # requires-network.
 harness_test(
     name = "check_go_work_sum",
@@ -1095,6 +1089,23 @@ harness_test(
         "//:.github/workflows/ci-job-text-checks.yaml",
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/actions/bazel-test:all_files",
+    ],
+)
+
+# Job test: the committed memory-guard-kill-retry declaration through the stable-proof CLI, over
+# configured-plan, complete BEP, invocation-identity and JUnit fixture artifacts.
+harness_test(
+    name = "memory_guard_proof_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "memory_guard_proof_test",
+    ],
+    data = glob(["testdata/ci-unit-results/**"]) + [
+        "ci_unit_results.py",
+        "memory_guard_proof_test.py",
+        "//:.github/ci/stable-proofs.json",
+        "//bazel:bazel_patterns.py",
     ],
 )
 
@@ -1242,21 +1253,24 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The shard job's wait script, named in its step target's data.
+# The shard target owns the wait and declares the script beside its preparation helper.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/dispatch:__pkg__",
     ],
 )
 
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
-# ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
+# ci_unit_results.py, which the native stable-proof jobs of envoy-go-build, envoy-infra-build and daemon-go run,
 # go_build_tags.py and go-vet-tool.sh, which the darwin vets of the Go modules run (their
 # go_vet_darwin targets), and ci_ok_classes.py with its jq program, which bazel/coverage-list.py
 # reads ci-ok's classes with.
+# The root package's //:dispatch_browser_runtime_inputs also reads ci-tools.sh and
+# dispatch-browser-shard-by-name.sh.
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1285,7 +1299,7 @@ exports_files(
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
-        "dispatch-browser-fetch-artifact.sh",
+        "dispatch-browser-built-inputs.sh",
         "dispatch-browser-latest-blobs.sh",
         "dispatch-browser-merge-reports.sh",
         "dispatch-browser-postgres.sh",
@@ -1293,9 +1307,12 @@ exports_files(
         "dispatch-browser-reading-leg-exits.sh",
         "dispatch-browser-reading-row-durations.sh",
         "dispatch-browser-reading-rows.sh",
+        "dispatch-browser-run-identity.sh",
         "dispatch-browser-run-reads.sh",
         "dispatch-browser-samples.sh",
+        "dispatch-browser-shard-by-name.sh",
         "dispatch-browser-shard-record.sh",
+        "dispatch-browser-shard-outputs.sh",
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-verdict.sh",
         "dispatch-browser-visual-suite.sh",
@@ -1309,12 +1326,12 @@ exports_files(
         "go-cpu-exec.py",
         "go-cpu-runner.py",
         "go-release-notices.sh",
-        "go-tagged-tests.sh",
         "go-vet-tool.sh",
         "go_build_tags.py",
         "go_legs.py",
         "harness-pool.sh",
         "harness_line_times.py",
+        "image-input-tag.sh",
         "install-frozen-bun.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
@@ -1339,6 +1356,7 @@ exports_files(
         "workflow_paths.py",
     ],
     visibility = [
+        "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
         "//docs/site:__pkg__",

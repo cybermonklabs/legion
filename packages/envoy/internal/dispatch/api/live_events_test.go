@@ -865,16 +865,15 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 // and the row requires that warning: it carries the read's error, and the page is told only that
 // the feed is behind, so it is the server's one record of why the feed ended.
 func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	t.Parallel()
 	fake := clocktest.New(time.Now())
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
+	records := &logtest.Recorder{}
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, logger: slog.New(records)})
 	testwait.Returns(t, "every connection of the server's pool to come back, so the pool closes", database.Pool.Close)
 	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
 	stream := newGatedStream()
 	close(stream.gate)
 	retry := fake.Now().Add(eventRelayRetry)

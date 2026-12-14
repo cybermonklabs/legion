@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The issue map's recursive child lookup stays correlated with each walked parent, so the
+  planner cannot share one unconditioned index scan across all parents. The walk retains its
+  parent-index lookup under stale relation statistics without changing map answers or bounds.
+time: 2026-12-10T00:43:56Z
+custom:
+    Issue: INFRA-8723

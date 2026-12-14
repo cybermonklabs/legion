@@ -41,16 +41,36 @@ test added later, under the rules in
 [ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs): each test
 in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4); an anchored `-test.run`
 on each part; `bazel-shards plan` spreading the sorted targets across the unit's three legs;
-and ci-ok reads the legs through ci.yaml's caller
-([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
+and ci-ok reads the legs through ci.yaml's caller.
+
+Each test added later lands in `api_test`, so the groups drift apart; `deal_test_groups.py`, beside
+`test_groups.bzl`, deals them again from race times on this lane's runner, as that file's header
+says. `api_test`
+takes its group by skipping every other group's names in one `-test.skip` argument, and Linux
+refuses to start a process with one argument over 128 KiB: three groups of about 1,400 names
+each made that argument 162,290 bytes, and the third leg's binary never started (run
+[49234487873](https://github.com/cybermonklabs/legion/actions/runs/49234487873)). So the heaviest
+tests fill the first two groups, and the last group holds most of the names.
+
+`api_no_database_test` runs `NO_DATABASE`, of the same file: the tests that pass with no database
+variable set, none of whose subtests skip without one, and that run no command and read no
+checkout. It starts no service and runs sandboxed, so it carries no `external` tag and the remote
+cache serves it while none of its inputs changes. It runs in `envoy-go-race`'s store unit, not
+here: as a `go_test_part` it compiles its own race build of the package, which in a leg here would
+share that leg's 4 CPUs with the leg's own compile. Both database variables name a port nothing
+listens on, so a test of the part that comes to need a database fails on the refused connection
+where, with no variable set, it would skip and pass. The database skip count below reads only this
+job's legs, so the store job counts the part's skips itself, in its step "Count database skips of
+the Dispatch API's no-database tests": a `t.Skip` left in one of these tests, or a skip on a
+variable that job does not set, fails that step.
 
 What is new here, beside the daemon's: each leg runs under `.github/actions/bazel-test` with
 `-test.v=test2json`, and the job `envoy-go-race-api-database-skips`, once every leg passed, feeds
 each api target's `test.log` from the legs to `packages/envoy/scripts/database-skips.sh --report`
 with that target's own `-test.run` or `-test.skip`, which it reads with `bazel query`. The
-package's `EXPECTED_SKIPS` lines name tests of all three targets, and `--report` holds each line
-whose test the target's pattern takes to a test the report holds, so the job holds the lines of
-every target that ran and none of a target the change did not reach, and a deleted or renamed
+package's `EXPECTED_SKIPS` lines name tests of every target of the legs, and `--report` holds each
+line whose test the target's pattern takes to a test the report holds, so the job holds the lines
+of every target that ran and none of a target the change did not reach, and a deleted or renamed
 test's line still reads `UNKNOWN` in the report of the target that would take it.
 
 Every `packages/envoy` package lands in a Bazel unit: `envoy-go`'s `//packages/envoy/...` takes

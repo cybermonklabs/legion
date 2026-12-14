@@ -4,14 +4,13 @@ name: CI job envoy-go-race-api
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the legs'
 # own `if:` reads only their unit's presence in `bazel_units`, which lists it whenever the call
-# runs (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+# runs.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -25,6 +24,14 @@ on:
       LEGION_CACHE_REGION:
         required: false
       LEGION_CACHE_WRITER_ROLE:
+        required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
     inputs:
       ci-ok-changes:
@@ -71,14 +78,23 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         env:
           POSTGRES_PASSWORD: ci
+          # The tests open about eight connections each, and a SCRAM login costs the client a
+          # PBKDF2 of 4,096 rounds under the race detector; nothing on the service outlives the
+          # job, so a password guards nothing.
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        # Its settings, its /dev/shm, its data directory's tmpfs and its health check:
+        # .github/scripts/postgres-service-settings.sh's header. Every test clones its own
+        # database from a template, about 1,560 files, and drops it after; on a tmpfs those copies
+        # and unlinks stay in memory. fsync is off already, so nothing the job keeps depends on the
+        # disk.
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
+          --tmpfs /var/lib/postgresql:rw,size=4g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -106,7 +122,7 @@ jobs:
           cache: false
       # go-envoy-race, restored only, as envoy-go-race restores it.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -115,9 +131,13 @@ jobs:
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
       # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
-      # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and fails without it.
+      # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go); api_test's with-tools.sh
+      # puts the declared Bun ahead of this one on PATH.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
+      # No step runs `bun install`: api_test is a with_tools_test, whose with-tools.sh publishes the
+      # declared install, @bun_checkout, into the checkout before the test, and refuses a
+      # node_modules that differs from it, as a plain install's can (bazel/tools/bun-checkout.sh).
+      # No other step of this job reads node_modules.
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -125,16 +145,20 @@ jobs:
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
+          DATA_TMPFS: /var/lib/postgresql
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-go-race-api
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
       - name: List the leg's targets
         id: leg
@@ -265,12 +289,11 @@ jobs:
           token: ''
           cache: false
 
-      # This job runs only bazel query, which executes no action and never reads the disk cache.
+      # This job runs only bazel query, which executes no action, and passes no cache input, so
+      # setup-bazel restores the repository cache and starts no remote cache.
       - name: Set up Bazel
         timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
-        with:
-          restore-disk-cache: 'false'
 
       - name: Download the legs' Bazel test logs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

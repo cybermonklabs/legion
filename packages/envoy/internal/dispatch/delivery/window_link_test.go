@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -54,11 +53,10 @@ func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	}
 }
 
-// windowAttributor is the Attributor of a process whose merge window runs for acme/widgets alone,
-// with no rename pairs: what marks a link as the API of such a process does
-// (Attributor.WithMergeWindow).
+// windowAttributor is the Attributor of a process whose merge window runs for acme/widgets alone:
+// what marks a link as the API of such a process does (Attributor.WithMergeWindow).
 func windowAttributor() *Attributor {
-	return NewAttributor(refs.Renames{}).WithMergeWindow([]string{"acme/widgets"})
+	return NewAttributor().WithMergeWindow([]string{"acme/widgets"})
 }
 
 // linkPull makes issue the one issue that links url, as an issue write stores its links
@@ -604,7 +602,7 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 	})
 
 	// The results route can finish its GitHub read before the newer link is written.
-	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, repo, "head-20", time.Now())
+	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, nil, repo, "head-20", time.Now())
 	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 || !pulls.Heads[0].AttributionComplete ||
 		pulls.Heads[0].IssueKey == nil || *pulls.Heads[0].IssueKey != "LINK-3" {
 		t.Fatalf("the earlier read-through = %+v, %v; want #20 at its head attributed to LINK-3", pulls, err)
@@ -739,7 +737,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 		mustEncode(t, w, []any{})
 	})
 	client := fake.newTestClient()
-	attributor := unrenamed()
+	attributor := NewAttributor()
 	linkPull(t, ctx, pool, "LINK-2", url)
 
 	tracer := &pauseAfterQuery{sql: attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
@@ -748,7 +746,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	traced := storetest.Traced(t, pool, tracer, nil)
 	done := make(chan error, 1)
 	go func() {
-		done <- attributor.RefreshPullRequestHead(ctx, traced, client, nil, "acme/widgets", 40, time.Now())
+		done <- attributor.RefreshPullRequestHead(ctx, traced, client, nil, nil, "acme/widgets", 40, time.Now())
 	}()
 	testwait.Receive(t, "the read's attribution of #40", tracer.paused)
 	linkPull(t, ctx, pool, "LINK-3", url)
@@ -759,7 +757,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 40)); got != "LINK-2, unread" {
 		t.Fatalf("#40 after a read LINK-3's link overtook = %s, want LINK-2, unread: the next read applies LINK-3", got)
 	}
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, "acme/widgets", 40, time.Now()); err != nil {
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 40, time.Now()); err != nil {
 		t.Fatalf("the next read of #40: %v", err)
 	}
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 40)); got != "LINK-3, read" {
@@ -829,9 +827,9 @@ func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time
 }
 
 // windowVerdicts is each head of acme/widgets as the merge window judges it now, from the snapshot
-// the evaluator loads (Attributor.LoadWindowSnapshot) through the Attributor of a process with no
-// rename pairs, at the database's clock (windowSnapshotNow), with every conflict question answered
-// a conflict: its conclusion and its title.
+// the evaluator loads (Attributor.LoadWindowSnapshot) through the process's Attributor, at the
+// database's clock (windowSnapshotNow), with every conflict question answered a conflict: its
+// conclusion and its title.
 func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
 	return windowVerdictsBy(t, ctx, pool, windowAttributor())
@@ -1196,7 +1194,7 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 		number     int
 	}{
 		{"a repository the window no longer runs for", windowAttributor(), "acme/gadgets", 22},
-		{"a process whose window is off", unrenamed(), "acme/widgets", 20},
+		{"a process whose window is off", NewAttributor(), "acme/widgets", 20},
 	} {
 		markLinks(t, ctx, pool, row.attributor, fmt.Sprintf("https://github.com/%s/pull/%d", row.repo, row.number))
 		if linkReadOwed(t, ctx, pool, row.repo, row.number) {
@@ -1328,7 +1326,7 @@ func TestARefusedHeadStampDoesNotDecideAnUnknownIssue(t *testing.T) {
 	if got := windowVerdicts(t, ctx, r.pool)["head-30"]; got != want {
 		t.Fatalf("before any read of #20: %q, want %q", got, want)
 	}
-	if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, "acme/widgets", 20, time.Now()); err != nil {
+	if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, nil, "acme/widgets", 20, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#20"]; got != 1 {

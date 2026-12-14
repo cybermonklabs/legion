@@ -15,8 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -39,7 +42,7 @@ func TestRunTmuxReportsTheClientsOwnExitWhenSomethingHoldsItsPipesPastIt(t *test
 			dir := t.TempDir()
 			pidFile := filepath.Join(dir, "lingering.pid")
 			t.Cleanup(func() { killPIDFile(pidFile) })
-			client := fakeTmuxClient(t, dir, "echo answered; sleep 30 & echo $! >"+pidFile+"; exit "+strconv.Itoa(testCase.exit))
+			client := fakeTmuxClient(t, dir, "echo answered; sleep 30 & echo $! >"+shellprefix.Literal(pidFile)+"; exit "+strconv.Itoa(testCase.exit))
 			r := &Runtime{tmuxPath: client, commandTimeout: testCase.timeout, clock: clock.Real(), environ: []string{"PATH=" + os.Getenv("PATH")}}
 
 			started := time.Now()
@@ -100,7 +103,7 @@ func TestAMessageAboutATimedOutClientNamesTheTimeoutAndNoExit(t *testing.T) {
 func TestTheCommandTimeoutRunsOnTheConfiguredClockAndOnTheWallClockWhenThereIsNone(t *testing.T) {
 	dir := t.TempDir()
 	started := filepath.Join(dir, "started")
-	client := fakeTmuxClient(t, dir, "echo $$ >"+started+"; exec sleep 300")
+	client := fakeTmuxClient(t, dir, "echo $$ >"+shellprefix.Literal(started)+"; exec sleep 300")
 	argv := []string{"tmux", "-L", "legion-test", "list-panes"}
 	fake := clocktest.New(time.Now())
 	onFake := &Runtime{tmuxPath: client, commandTimeout: time.Minute, clock: fake, environ: []string{"PATH=" + os.Getenv("PATH")}}
@@ -250,7 +253,7 @@ func TestRunTmuxReadsAClientASignalEndedAsAFailedRunNamingTheSignal(t *testing.T
 func TestAStopsWaitOutlivesAListingASignalEnded(t *testing.T) {
 	dir := t.TempDir()
 	seen := filepath.Join(dir, "seen")
-	client := fakeTmuxClient(t, dir, "if [ -e '"+seen+"' ]; then echo \"can't find pane: %1\" >&2; exit 1; fi\n: >'"+seen+"'; kill -KILL $$")
+	client := fakeTmuxClient(t, dir, "if [ -e "+shellprefix.Literal(seen)+" ]; then echo \"can't find pane: %1\" >&2; exit 1; fi\n: >"+shellprefix.Literal(seen)+"; kill -KILL $$")
 	r := &Runtime{tmuxPath: client, socket: "legion-test", commandTimeout: time.Minute, clock: clock.Real(), environ: []string{"PATH=" + os.Getenv("PATH")}}
 	r.run = r.runTmux
 
@@ -470,7 +473,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 func fakeTmuxClient(t *testing.T, dir, body string) string {
 	t.Helper()
 	path := filepath.Join(dir, "tmux")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
 		t.Fatalf("write the fake tmux client: %v", err)
 	}
 	return path

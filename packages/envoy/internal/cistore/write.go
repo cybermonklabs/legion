@@ -166,10 +166,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	}
 }
 
-// sealRecord makes st, a record its write changed, ready to write to key: it clears SettledHash
-// where an existing record's snapshot moved, and advances the generation only if no mutation
-// advanced it (hash and generation are the record's as read). It then encodes st and answers
-// boundsRefusal's error when the record or its settlement would pass its bound.
+// sealRecord makes st, a record its write changed, ready to write to key: where an existing
+// record's snapshot moved, it clears SettledHash, since the record no longer holds the snapshot
+// that settled, and advances the generation if no mutation advanced it (hash and generation are
+// the record's as read); it encodes the record, and answers boundsRefusal's error when the record
+// or its settlement would pass its bound.
 func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {
 	if existing && st.Hash() != hash {
 		st.SettledHash = ""
@@ -359,7 +360,8 @@ var errKVUnanswered = errors.New("cistore: the KV call did not answer")
 // answers within that wait still answers that call, and one that stays silent fails the write when
 // it ends rather than at the MaxWait. A stall of a few seconds can also fail a batch whose
 // compare-and-swap then loses, since such an attempt returns rather than reading again once the
-// budget is spent (write). This is bus.Bounded with the rewatch and the panic handling below added.
+// budget is spent (write). This is bus.Bounded with the rewatch added, and with a panic after its
+// caller has moved on logged rather than ending the process.
 // A call given up on ends on its own, with its answer or at the MaxWait. A write it carried is a
 // compare-and-swap at the revision its attempt read, so if the server applies it after the retry's
 // write it conflicts, and if before, the retry's fresh read finds the batch's observations already

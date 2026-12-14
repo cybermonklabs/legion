@@ -28,9 +28,9 @@ import { createEnvoyClient } from "../transport";
  *
  * Run it from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`,
  * the command CI's envoy-session-stall job runs, whose `--timeout` is the file's one guard, so the
- * file sets none of its own. Link natsd and the listener first and set `LEGION_ENVOY_STACK_BIN` as
- * packages/envoy-client/README.md says, since a start that builds them itself can take longer
- * under load than the guard leaves it. Without the gate it is skipped.
+ * file sets none of its own. Link natsd, fixturebuckets and the listener first and set
+ * `LEGION_ENVOY_STACK_BIN` as packages/envoy-client/README.md says, since a start that builds them
+ * itself can take longer under load than the guard leaves it. Without the gate it is skipped.
  */
 
 const STREAM = "ENVOY_NOTIFICATIONS";

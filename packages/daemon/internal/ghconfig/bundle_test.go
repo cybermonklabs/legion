@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -44,7 +45,7 @@ func TestWriteBundleWritesOneDirectoryPerOwnerAndRemovesTheRest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	changed, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"))
+	changed, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{})
 	if err != nil {
 		t.Fatalf("first WriteBundle: %v", err)
 	}
@@ -76,7 +77,7 @@ func TestWriteBundleWritesOneDirectoryPerOwnerAndRemovesTheRest(t *testing.T) {
 		t.Fatalf("root = %v, %v, want a 0700 directory", info, err)
 	}
 
-	changed, err = WriteBundle(root, twoOwnerBundle("ghs_acme_turned"))
+	changed, err = WriteBundle(root, twoOwnerBundle("ghs_acme_turned"), paneuser.Modes{})
 	if err != nil {
 		t.Fatalf("second WriteBundle: %v", err)
 	}
@@ -86,7 +87,7 @@ func TestWriteBundleWritesOneDirectoryPerOwnerAndRemovesTheRest(t *testing.T) {
 
 	alone := twoOwnerBundle("ghs_acme_turned")
 	delete(alone.Dirs, "sjawhar")
-	changed, err = WriteBundle(root, alone)
+	changed, err = WriteBundle(root, alone, paneuser.Modes{})
 	if err != nil {
 		t.Fatalf("third WriteBundle: %v", err)
 	}
@@ -115,11 +116,11 @@ func TestWriteBundlePrunesTheRepositoryDirectoriesAnOlderRunLeft(t *testing.T) {
 	expires := time.Date(2026, 10, 16, 18, 0, 0, 0, time.UTC)
 	root := filepath.Join(t.TempDir(), "gh")
 	for _, repo := range []string{"widgets", "gadgets"} {
-		if _, err := Write(Dir(root, "acme/"+repo), Render("ghs_acme_"+repo, "implement", expires)); err != nil {
+		if _, err := Write(Dir(root, "acme/"+repo), Render("ghs_acme_"+repo, "implement", expires), paneuser.Modes{}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write")); err != nil {
+	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{}); err != nil {
 		t.Fatalf("WriteBundle over a root an older run wrote: %v", err)
 	}
 	entries, err := os.ReadDir(Dir(root, "acme"))
@@ -145,7 +146,7 @@ func TestWriteBundlePrunesTheRepositoryDirectoriesAnOlderRunLeft(t *testing.T) {
 	nested := twoOwnerBundle("ghs_acme_write")
 	nested.Dirs["acme/widgets"] = Render("ghs_acme_widgets", "implement", expires)
 	fresh := filepath.Join(t.TempDir(), "gh")
-	if _, err := WriteBundle(fresh, nested); err == nil || !strings.Contains(err.Error(), `"acme/widgets"`) {
+	if _, err := WriteBundle(fresh, nested, paneuser.Modes{}); err == nil || !strings.Contains(err.Error(), `"acme/widgets"`) {
 		t.Fatalf("WriteBundle of a bundle naming acme/widgets = %v, want the refusal naming it", err)
 	}
 	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
@@ -265,7 +266,7 @@ func TestValidateRefusesABundleThatCannotNameItsDirectories(t *testing.T) {
 				t.Fatalf("Validate() = %v, want an error containing %q", err, tc.want)
 			}
 			root := filepath.Join(t.TempDir(), "gh")
-			if _, err := WriteBundle(root, bundle); err == nil {
+			if _, err := WriteBundle(root, bundle, paneuser.Modes{}); err == nil {
 				t.Fatal("WriteBundle wrote a bundle Validate refuses")
 			}
 			if _, err := os.Stat(root); !os.IsNotExist(err) {
@@ -288,7 +289,7 @@ func TestDirNamesIsSorted(t *testing.T) {
 func TestGhAnswersGitFromAnOwnersDirectory(t *testing.T) {
 	gh := ghBinary(t)
 	root := filepath.Join(t.TempDir(), "gh")
-	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write")); err != nil {
+	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
@@ -329,7 +330,7 @@ func TestWriteBundleWritesThePairsTheWrappersRouteBy(t *testing.T) {
 	moved := ghrepo.MustRename("sjawhar/legion", "CyberMonkLabs/legion")
 	bundle := twoOwnerBundle("ghs_acme_write")
 	bundle.Pairs = []ghrepo.Rename{moved}
-	if _, err := WriteBundle(root, bundle); err != nil {
+	if _, err := WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
 		t.Fatalf("WriteBundle: %v", err)
 	}
 	written, err := os.ReadFile(filepath.Join(root, PairsFile))
@@ -347,7 +348,7 @@ func TestWriteBundleWritesThePairsTheWrappersRouteBy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "stray"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write")); err != nil {
+	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{}); err != nil {
 		t.Fatalf("second WriteBundle: %v", err)
 	}
 	if written, err := os.ReadFile(filepath.Join(root, PairsFile)); err != nil || len(written) != 0 {
@@ -434,14 +435,14 @@ func TestWriteBundleCleansARootReachedThroughALink(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := tc.root(t)
 			bundle := twoOwnerBundle("ghs_acme_write")
-			if _, err := WriteBundle(root, bundle); err != nil {
+			if _, err := WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
 				t.Fatalf("first WriteBundle: %v", err)
 			}
 			if err := os.WriteFile(filepath.Join(root, "stray"), []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			expires := time.Date(2026, 10, 16, 18, 0, 0, 0, time.UTC)
-			if _, err := Write(Dir(root, "acme/widgets"), Render("ghs_acme_widgets", "implement", expires)); err != nil {
+			if _, err := Write(Dir(root, "acme/widgets"), Render("ghs_acme_widgets", "implement", expires), paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
 			pairs := filepath.Join(root, PairsFile)
@@ -451,7 +452,7 @@ func TestWriteBundleCleansARootReachedThroughALink(t *testing.T) {
 			fifo := testfifo.Plant(t, pairs, 0o600)
 			answered := make(chan error, 1)
 			go func() {
-				_, err := WriteBundle(root, bundle)
+				_, err := WriteBundle(root, bundle, paneuser.Modes{})
 				answered <- err
 			}()
 			if err := testwait.Receive(t, "the second WriteBundle over the fifo "+pairs, answered); err != nil {
@@ -517,7 +518,7 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 		}
 	}
 	root := filepath.Join(t.TempDir(), "gh")
-	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write")); err != nil {
+	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{}); err != nil {
 		t.Fatalf("first WriteBundle: %v", err)
 	}
 
@@ -525,7 +526,7 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	if err := os.Symlink(outside, stray); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write")); err != nil {
+	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{}); err != nil {
 		t.Fatalf("WriteBundle over a link at the root: %v", err)
 	}
 	if _, err := os.Lstat(stray); !errors.Is(err, fs.ErrNotExist) {
@@ -546,7 +547,7 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	}
 	// The temporary directory's own cleanup could not remove the stale directory at 0555.
 	t.Cleanup(func() { _ = os.Chmod(stale, 0o755) })
-	_, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"))
+	_, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{})
 	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "remove acme/widgets from the gh bundle") {
 		t.Fatalf("WriteBundle over a link under a 0555 directory = %v, want the unlink refused naming acme/widgets", err)
 	}
@@ -582,7 +583,7 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(sub, 0o755) })
-	_, err = WriteBundle(root, twoOwnerBundle("ghs_acme_write"))
+	_, err = WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{})
 	// The file the link names is checked first, so that a removal which followed the link fails
 	// the test naming the file it deleted.
 	kept(t)
@@ -662,7 +663,7 @@ func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 
 	t.Run("an ordinary bundle is written as before", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "gh")
-		if _, err := WriteBundle(root, bundle); err != nil {
+		if _, err := WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
 			t.Fatalf("first WriteBundle: %v", err)
 		}
 		written := make([]fs.FileInfo, len(files))
@@ -673,7 +674,7 @@ func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 			}
 			written[i] = info
 		}
-		if changed, err := WriteBundle(root, bundle); err != nil || len(changed) != 0 {
+		if changed, err := WriteBundle(root, bundle, paneuser.Modes{}); err != nil || len(changed) != 0 {
 			t.Fatalf("WriteBundle of the bundle the root holds = %q, %v, want no directory changed", changed, err)
 		}
 		for i, file := range files {
@@ -691,7 +692,7 @@ func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 		for _, shape := range shapes {
 			t.Run(file.name+" is "+shape.name, func(t *testing.T) {
 				root := filepath.Join(t.TempDir(), "gh")
-				if _, err := WriteBundle(root, bundle); err != nil {
+				if _, err := WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
 					t.Fatalf("first WriteBundle: %v", err)
 				}
 				path := filepath.Join(root, file.rel)
@@ -701,7 +702,7 @@ func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 				kept := shape.plant(t, path)
 				answered := make(chan error, 1)
 				go func() {
-					_, err := WriteBundle(root, bundle)
+					_, err := WriteBundle(root, bundle, paneuser.Modes{})
 					answered <- err
 				}()
 				if err := testwait.Receive(t, "WriteBundle over "+path, answered); err != nil {
@@ -757,7 +758,7 @@ func TestEmptyBundleEmptiesARootThatIsALinkWithoutFollowingOne(t *testing.T) {
 	if err := os.Symlink(named, root); err != nil {
 		t.Fatal(err)
 	}
-	if err := EmptyBundle(root); err != nil {
+	if err := EmptyBundle(root, paneuser.Modes{}); err != nil {
 		t.Fatalf("EmptyBundle(%s): %v", root, err)
 	}
 	if got := entryNames(t, named); len(got) != 0 {

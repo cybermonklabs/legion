@@ -47,6 +47,16 @@ export async function forgetModelRequests(): Promise<void> {
   await fixtureWrite("/__fixture/requests", {});
 }
 
+/** Answers every call the stand-in keeps open for a held reply (`FakeModelReply.held`), and says
+ *  how many there were. */
+export async function releaseModelCalls(): Promise<number> {
+  const response = await fetch(fixtureURL("/__fixture/release"), { method: "PUT" });
+  if (!response.ok) {
+    throw new Error(`fake model /__fixture/release: ${response.status} ${await response.text()}`);
+  }
+  return ((await response.json()) as { released: number }).released;
+}
+
 /** Clears the stand-in model between rows, so the requests one row made are never read by the
  *  next and the rules it scripted answer none of them. A run that started no stand-in has nothing
  *  to clear. */

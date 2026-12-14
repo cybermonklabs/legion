@@ -122,20 +122,22 @@ func pwMidPhase(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, st
 }
 
 // pwDeliver records start, a phase worker's start row of key, as delivered to token's claim, as
-// the outbox leaves a claim it ran that row on (supervise's queue): the claim holds the row's task
-// for its phase, run and entry, confirmed by a turn, it was given that entry where the row carries
-// one (a start at no entry leaves the entry the claim was given as it stands), and the row is
-// finished.
+// the outbox leaves a claim it ran that row on (supervise's queue). A level resume's row fences
+// its existing entry, but its delivery carries entry zero. The row is then finished.
 func pwDeliver(t *testing.T, pool *pgxpool.Pool, key string, token claim.Token, start record.SuperviseRequest) {
 	t.Helper()
 	ctx := context.Background()
+	entry := start.Entry
+	if start.LevelResume() {
+		entry = 0
+	}
 	if _, err := pool.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase, entry, confirmed_at)
 		values ($1, 'outbox:delivered', $2, $3, $4, $5, $6, $3)`,
-		string(token), start.Task, fixedNow, int64(start.Generation), string(start.Phase), start.Entry); err != nil {
+		string(token), start.Task, fixedNow, int64(start.Generation), string(start.Phase), entry); err != nil {
 		t.Fatalf("record the task the claim %s was given: %v", token, err)
 	}
-	if start.Entry > 0 {
-		markGivenEntry(t, pool, token, start.Entry)
+	if entry > 0 {
+		markGivenEntry(t, pool, token, entry)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		var id int64
@@ -794,9 +796,12 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 	pool := migratedPool(t)
 	admission := path.seed(t, pool)
 	asked := path.at
-	// The parent's place on today's line, which no plan rows change: the step of path.at.
+	// The parent's place on today's line, which no plan rows change: the step of path.at. The
+	// task's implementation step is the implementer's, and a merge forward stands only where the
+	// parent stands at that step or after it.
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: slices.Index(phase.Order, asked) + 1}
-	if !classify.MergeForwardStands(phase.Order, place) {
+	implementation := record.TaskPlace{Kind: record.PlaceStep, Position: slices.Index(phase.Order, phase.Implementing) + 1}
+	if !classify.MergeForwardStands(implementation, place) {
 		asked = phase.Implementing
 	}
 	pwSeedForward(t, pool, forward.asked(asked))
@@ -1056,20 +1061,55 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// The pass's moves: a parent in accepting, where no worker runs, moves at the next pass and is
 	// written in_progress over the needs_review it showed; nobody is sent a phase-ended message.
 	t.Run("a parent in accepting moves at the next admission pass", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := pwAdmission(t, 2)
-		spSeedParent(t, pool, spParent, phase.Accepting, false, nil)
-		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-		seedMirrorChild(t, pool, spChild, "todo", spParent)
+		for _, tc := range []struct {
+			name       string
+			deployment bool
+		}{
+			{name: "the default steps"},
+			{name: "a deployment step before acceptance", deployment: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				admission := pwAdmission(t, 2)
+				spSeedParent(t, pool, spParent, phase.Accepting, false, nil)
+				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
+				const checkerSummary = "Checker verified the rollback path."
+				if tc.deployment {
+					version, tasks, steps := ownersPlanRows(t, spParent, spParent, 1, record.PlanTask{
+						State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3},
+					})
+					steps[1].Role, steps[1].Type = string(checker), "testing"
+					steps = append(steps, record.PlanStep{Issue: spParent, Generation: 1, Task: "a", Position: 3,
+						Role: "acceptance", AgentKey: "owner", Type: "review"})
+					inTx(t, pool, func(tx pgx.Tx) {
+						if err := record.NewStore().PutPlan(t.Context(), tx, version, tasks, steps); err != nil {
+							t.Fatalf("seed the plan with a checker before acceptance: %v", err)
+						}
+					})
+					spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: checker, Claim: pwRoleToken(t, spParent, checker),
+						StepTask: "a", StepPlace: 2, HandoffCommit: "head-42", Verdict: "pass", Summary: checkerSummary,
+						CompletedAt: fixedNow.Add(-time.Hour)})
+				}
+				seedMirrorChild(t, pool, spChild, "todo", spParent)
 
-		spPass(t, pool, admission)
+				spPass(t, pool, admission)
 
-		const cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
-		pwHeld(t, pool, spParent, phase.Accepting, cause, spChild+" (todo)")
-		pwNotice(t, pool, phase.Accepting, phase.Accepting, cause, spChild+" (todo)")
-		pwStatuses(t, pool, spParent, pwInProgressOver("needs_review"))
-		if ended := pwPayloads[record.PhaseEnded](t, pool, spParent); len(ended) != 0 {
-			t.Fatalf("phase-ended messages = %+v, want none: no worker runs in accepting", ended)
+				const cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
+				wait := pwHeld(t, pool, spParent, phase.Accepting, cause, spChild+" (todo)")
+				pwNotice(t, pool, phase.Accepting, phase.Accepting, cause, spChild+" (todo)")
+				pwStatuses(t, pool, spParent, pwInProgressOver("needs_review"))
+				if ended := pwPayloads[record.PhaseEnded](t, pool, spParent); len(ended) != 0 {
+					t.Fatalf("phase-ended messages = %+v, want none: no worker runs in accepting", ended)
+				}
+				if tc.deployment {
+					if count := strings.Count(wait.Task, " Step 2 (checker) reported: pass."); count != 1 {
+						t.Fatalf("the saved acceptance task carries the checker's verdict %d times, want exactly once: %q", count, wait.Task)
+					}
+					if count := strings.Count(wait.Task, checkerSummary); count != 1 {
+						t.Fatalf("the saved acceptance task carries the checker's summary %d times, want exactly once: %q", count, wait.Task)
+					}
+				}
+			})
 		}
 	})
 
@@ -1457,9 +1497,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 	})
 
-	// The phase's resume task, which the catch-up of the implementer's ready claim queues at no
-	// entry, the claim being level with the entry its phases row names (workflow's
-	// readyWorkerTask), delivered to that implementer before a child opens: it says to carry the
+	// The phase's resume task carries the existing entry as its start-row fence; the delivery itself
+	// carries no entry. The implementer is level with the entry its phases row names (workflow's
+	// readyWorkerTask). Delivered to that implementer before a child opens, it says to carry the
 	// phase's work on and names none of that work. The pass that then finds a child open holds
 	// implementing with the work of the entry the implementer stands on, not the resume task, and
 	// still takes the resume task back (the retirement is bounded by that entry), and the return
@@ -1470,8 +1510,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		token := pwMidPhase(t, pool, spParent, phase.Implementing, supervise.StateReady, "")
 		pwApplied(t, pool, admission, "supervisor", "ready", intake.ClaimReady{Issue: spParent, Role: claim.RoleImplementer, Launch: 1})
 		resume := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-		if !resume.ResumeTask || resume.Entry != 0 || !strings.Contains(resume.Task, "Resume the existing phase work.") {
-			t.Fatalf("the catch-up's start = %+v, want the phase's resume task at no entry", resume)
+		if !resume.ResumeTask || !resume.ResendEntry || resume.Entry != 3 || !strings.Contains(resume.Task, "Resume the existing phase work.") {
+			t.Fatalf("the catch-up's start = %+v, want the phase's resume task fenced to entry 3", resume)
 		}
 		pwDeliver(t, pool, spParent, token, resume)
 		if _, err := pool.Exec(context.Background(), `update claims set state = $2 where token = $1`,

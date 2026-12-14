@@ -27,6 +27,7 @@ go_test(
         "volumestat_test.go",
     ],
     embed = [":volumestat"],
+    tags = ["x86_64"],
     deps = select({
         "@rules_go//go/platform:android": [
             "@org_golang_x_sys//unix",

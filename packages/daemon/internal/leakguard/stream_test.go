@@ -112,7 +112,7 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 		entry("f.md", "the runner answers at "+leakguardtest.RulesHost+"\n")+
 		"  "+awaitFile(seen)+"\n  "+
 		entry("g.md", "a second line of nothing\n")+
-		"  exit ;;\nesac\nexec '"+fixturegit.CompiledGit(t)+"' \"$@\"\n")
+		"  exit ;;\nesac\nexec "+shQuote(fixturegit.CompiledGit(t))+" \"$@\"\n")
 	ctx := testwait.Context(t)
 	pass := fixtureRules(t).newPass(ctx)
 	made := false
@@ -169,7 +169,7 @@ func holdUntilEnd(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(held) })
-	return "while [ -e '" + held + "' ] && kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null; do sleep 0.1; done"
+	return "while [ -e " + shQuote(held) + " ] && kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null; do sleep 0.1; done"
 }
 
 // awaitFile is a shell loop that waits for path to exist while the owning test binary is alive.
@@ -258,8 +258,8 @@ func TestAReadEndsAfterGitExitsThoughAProcessHoldsItsOutput(t *testing.T) {
 	want := refusal(t, push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))).Lines
 	git := fixturegit.CompiledGit(t)
 	guard := gitFirst(t, "case \" $* \" in\n"+
-		"*\" --raw \"*) ("+holdUntilEnd(t)+") 2>/dev/null &\n  exec '"+git+"' \"$@\" ;;\n"+
-		"*) exec '"+git+"' \"$@\" ;;\nesac\n")
+		"*\" --raw \"*) ("+holdUntilEnd(t)+") 2>/dev/null &\n  exec "+shQuote(git)+" \"$@\" ;;\n"+
+		"*) exec "+shQuote(git)+" \"$@\" ;;\nesac\n")
 	var seen waits
 	guard.onWait = seen.record
 	var err error
@@ -313,8 +313,8 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			push := aPushOf(t, map[string]string{"notes.md": "a line of nothing\nthe runner answers at " + leakguardtest.RulesHost + "\n"})
 			guard := gitFirst(t, "case \" $* \" in\n"+
-				"*\" --raw \"*) ("+holdUntilEnd(t)+") &\n  '"+git+"' \"$@\" || exit\n  "+tc.then+" ;;\n"+
-				"*) exec '"+git+"' \"$@\" ;;\nesac\n")
+				"*\" --raw \"*) ("+holdUntilEnd(t)+") &\n  "+shQuote(git)+" \"$@\" || exit\n  "+tc.then+" ;;\n"+
+				"*) exec "+shQuote(git)+" \"$@\" ;;\nesac\n")
 			var seen waits
 			guard.onWait = seen.record
 			var err error
@@ -572,8 +572,8 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 	guard := gitFirst(t, "case \" $* \" in\n"+
 		"*\" --raw \"*) echo $$ > "+shQuote(entered)+"\n  setsid sh -c "+shQuote(holder)+" 2>/dev/null &\n"+
 		"  "+awaitFile(ready)+"\n"+
-		"  '"+git+"' \"$@\"\n  "+hold+" ;;\n"+
-		"*) exec '"+git+"' \"$@\" ;;\nesac\n")
+		"  "+shQuote(git)+" \"$@\"\n  "+hold+" ;;\n"+
+		"*) exec "+shQuote(git)+" \"$@\" ;;\nesac\n")
 	var seen waits
 	guard.onWait = seen.record
 	hang := testwait.Context(t)

@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,7 +64,7 @@ func (rule ParentStatusRule) On() bool { return rule.on }
 // the fix leaves. A status that an option writes stays the caller's.
 var parentStatusRuleActor = model.Actor{Kind: "system", ID: "parent-status-rule"}
 
-// issueWriter is who makes a write of an issue, as refuseIssueWritePlan judges it.
+// issueWriter is who makes a write of an issue.
 type issueWriter struct {
 	// actor is the actor the write records (actorFrom).
 	actor model.Actor
@@ -79,16 +78,11 @@ type issueWriter struct {
 	// their answers each issue of a private project that the credential does not name
 	// (seenConflictIssues, seenForeignChildren).
 	callerProject string
-	// human is true only for a request that presents no token and that the browser identity
-	// names: a person at a browser (optionalActor's second answer).
-	human bool
-	// system is true only for R25's fix (parentStatusFixWriter). No request sets it.
-	system bool
 }
 
 // requestWriter is the writer of a request: the actor that actorFrom records, the credential of
-// the caller that optionalActor resolved, the one project that credential names, and whether that
-// caller is a person at a browser. It resolves the caller once and refuses what actorFrom refuses.
+// the caller that optionalActor resolved, and the one project that credential names. It resolves
+// the caller once and refuses what actorFrom refuses.
 func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
 	caller, human, err := s.optionalActor(r)
 	if err != nil {
@@ -99,20 +93,19 @@ func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWri
 		return issueWriter{}, err
 	}
 	callerProject, _ := s.callerProject(r)
-	return issueWriter{actor: actor, credential: caller.Credential, callerProject: callerProject, human: human}, nil
+	return issueWriter{actor: actor, credential: caller.Credential, callerProject: callerProject}, nil
 }
 
 // parentStatusFixWriter is the writer of R25's fix, which only the boot fix uses: Dispatch's
 // system actor, with no request and no credential.
 func parentStatusFixWriter() issueWriter {
-	return issueWriter{actor: parentStatusRuleActor, system: true}
+	return issueWriter{actor: parentStatusRuleActor}
 }
 
 // statusChangeOptions is the three options of a status change (POST
-// /api/v1/issues/{key}/status-change): include_children, unlink_children and include_parent. Each
-// check of a plan reads them: R24's refusal of include_children with done from a token, and R26's
-// owning architect's write, which the options narrow (legion_status_scope.go). A PATCH and R25's
-// fix carry none.
+// /api/v1/issues/{key}/status-change): include_children, unlink_children and include_parent, as
+// statusChange carries them. The read of a status change (readStatusChange) builds its steps from
+// them. A PATCH and R25's fix carry none.
 type statusChangeOptions struct {
 	// includeChildren is that the call moves the open issues under the issue it names with that
 	// issue.
@@ -123,19 +116,11 @@ type statusChangeOptions struct {
 	includeParent bool
 }
 
-// issueWritePlan is a write of one or more issues, step by step, as refuseIssueWritePlan judges it
-// before the first step writes. A step may write the status, the parent, the labels, or none of
-// them (the plan of a PATCH that writes the title alone).
+// issueWritePlan is a write of one or more issues, step by step, as parentStatusConflictOf judges
+// it before the first step writes. A step may write the status, the parent, or neither (the plan
+// of a PATCH that writes the title or the labels alone).
 type issueWritePlan struct {
 	steps []issueWriteStep
-	// options is the options of the status change that the plan is, or of the status change that
-	// the plan's one step is a step of (issueWriteCallStep.options). A PATCH and R25's fix carry
-	// none.
-	options statusChangeOptions
-	// unjudged is that the caller refuses no conflict with R24, so refuseIssueWritePlan reads
-	// none: the PATCH's plan with the rule off. The route and the fix never set it, since a dry
-	// run answers the conflict whatever the setting and the fix writes with the rule on.
-	unjudged bool
 }
 
 // issueWriteStep is the write of one issue in a plan: the issue as the plan read it under its
@@ -143,9 +128,7 @@ type issueWritePlan struct {
 type issueWriteStep struct {
 	key   string
 	title string
-	// project is the issue's project, which no write changes. The check of who writes a
-	// Legion-run issue's spec reads the issue's chain only up to a parent of that project
-	// (refuseSpecWriterOfIssueWrite).
+	// project is the issue's project, which no write changes.
 	project      string
 	statusBefore string
 	// statusAfter is the status the step writes, or nil when the step writes no status.
@@ -156,9 +139,6 @@ type issueWriteStep struct {
 	// parentAfter is nil.
 	reparent    bool
 	parentAfter *string
-	// labelsAfter is the labels the step writes, or nil when the step keeps them. Only a PATCH
-	// writes labels.
-	labelsAfter *[]string
 }
 
 // changesStatus reports whether the step writes a status other than the one the issue has.
@@ -171,10 +151,10 @@ func (step issueWriteStep) changesParent() bool {
 	return step.reparent && !stringPointersEqual(step.parentBefore, step.parentAfter)
 }
 
-// issueWritePlanOfPatch is the plan of a PATCH: one step, from the status, the parent and the
-// labels of its body, over the issue as the PATCH read it under its owner locks. status is nil
-// when the body names no status, and labels is nil when the body names no labels.
-func issueWritePlanOfPatch(before model.Issue, status *string, parentProvided bool, parent *string, labels *[]string) issueWritePlan {
+// issueWritePlanOfPatch is the plan of a PATCH: one step, from the status and the parent of its
+// body, over the issue as the PATCH read it under its owner locks. status is nil when the body
+// names no status.
+func issueWritePlanOfPatch(before model.Issue, status *string, parentProvided bool, parent *string) issueWritePlan {
 	return issueWritePlan{steps: []issueWriteStep{{
 		key:          before.Key,
 		title:        before.Title,
@@ -184,7 +164,6 @@ func issueWritePlanOfPatch(before model.Issue, status *string, parentProvided bo
 		parentBefore: before.Parent,
 		reparent:     parentProvided,
 		parentAfter:  parent,
-		labelsAfter:  labels,
 	}}}
 }
 
@@ -289,40 +268,6 @@ func (call *issueWriteCall) unlinkFrom(parent string) {
 	}
 }
 
-// refuseIssueWritePlan is the one check of a plan, which its caller runs before the plan's first
-// write, with the owner lock of each step's issue held, and for a step that writes a status or a
-// parent, the locks of its current and new parent too.
-// It refuses with an error R26's refusal, while its setting is on, and what no setting lets
-// through. Then it answers the conflict with R24 (parentStatusConflictOf), or nil when the plan
-// keeps the rule. An unjudged plan answers nil without R24's read, since its caller refuses no
-// conflict; R26 judges it all the same. Every other caller refuses the conflict only while the
-// rule is on, but for a dry run of the route.
-func (s *server) refuseIssueWritePlan(ctx context.Context, q pgx.Tx, writer issueWriter, plan issueWritePlan) (*parentStatusConflict, error) {
-	// R26 (legion_status_scope.go) comes first, so a call that R24 refuses too answers R26's code.
-	// It runs with the parent-status rule off too: an unjudged plan returns after it.
-	if err := refuseLegionStatusWrite(ctx, q, s.deps.LegionStatusScope, writer, plan); err != nil {
-		return nil, err
-	}
-	if plan.options.includeChildren && !writer.human && plan.writesStatus("done") {
-		return nil, errorf(apicode.BrowserSignInRequired,
-			"Only a person who is signed in at a browser can close the open issues under an issue together with it (include_children with done). This request presents a token.")
-	}
-	if plan.unjudged {
-		return nil, nil
-	}
-	return parentStatusConflictOf(ctx, q, plan, writer.callerProject)
-}
-
-// writesStatus reports whether a step of the plan writes status.
-func (plan issueWritePlan) writesStatus(status string) bool {
-	for _, step := range plan.steps {
-		if step.statusAfter != nil && *step.statusAfter == status {
-			return true
-		}
-	}
-	return false
-}
-
 // plannedIssue is an issue that a plan involves, as q read it and with each step of the plan
 // written over it, with its project and whether that project is private.
 type plannedIssue struct {
@@ -331,16 +276,20 @@ type plannedIssue struct {
 	private                     bool
 }
 
-// parentStatusConflictOf judges the pairs that the plan changes on the state after every step:
-// it reads the issues involved (each judged step's issue, its parent, and the direct children of
-// each issue whose status a step changes) and writes each step's status and parent over them. A
-// status change judges the issue with its parent and with each direct child. A change of parent
-// judges the issue with its new parent. A pair that no step changes is not judged, so a plan that
-// changes no pair reads nothing. Every writer of a pair holds the parent's owner lock, so two
-// writes of one pair are judged one after the other. The issues are listed in the order of the
-// steps, a parent before the children, and the children in the order of their numbers. The rule
-// judges every pair, an issue that caller, the one project the request's credential names, cannot
-// see included. The answer leaves out each such issue (seenConflictIssues).
+// parentStatusConflictOf is the one check of a plan, which its caller runs before the plan's
+// first write, with the owner lock of each step's issue held, and for a step that writes a status
+// or a parent, the locks of its current and new parent too. It answers the conflict with R24, or
+// nil when the plan keeps the rule. It judges the pairs that the plan changes on the state after
+// every step: it reads the issues involved (each judged step's issue, its parent, and the direct
+// children of each issue whose status a step changes) and writes each step's status and parent
+// over them. A status change judges the issue with its parent and with each direct child. A
+// change of parent judges the issue with its new parent. A pair that no step changes is not
+// judged, so a plan that changes no pair reads nothing. Every writer of a pair holds the parent's
+// owner lock, so two writes of one pair are judged one after the other. The issues are listed in
+// the order of the steps, a parent before the children, and the children in the order of their
+// numbers. The rule judges every pair, an issue that caller, the one project the request's
+// credential names (empty where it names none), cannot see included. The answer leaves out each
+// such issue (seenConflictIssues).
 func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, caller string) (*parentStatusConflict, error) {
 	var judged []issueWriteStep
 	var parentsOfChildren []string

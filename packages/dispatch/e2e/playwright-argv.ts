@@ -47,7 +47,7 @@
  *  A NON-DASH target, measured in this tree, where the target is a spec path and the reading is
  *  the listing it produced. These two rows are the evidence for the other half of the OPTIONAL
  *  rule - what such an option does with a token that does NOT begin with a dash
- *  - which is the half `clockFileOnCommandLine` rests on, and
+ *  - which is the half `timingFileWithoutProject` rests on, and
  *  `e2e/__tests__/clock-selection.test.ts` holds a row of its own for each of them, "a
  *  wall-clock path behind `--shuffle`, which Playwright takes as the seed" and "a wall-clock
  *  path behind `--only-changed`, which Playwright takes as a git ref".
@@ -72,7 +72,7 @@
  *  `--project` and answering that the run names no project
  *  (`e2e/__tests__/projects-on-command-line.test.ts` holds the row). It TAKES a token that does
  *  not begin with a dash, which is why `--shuffle e2e/claim.e2e.ts` shuffles by that path and
- *  filters no file. That is the half `clockFileOnCommandLine` rests on, and the two rows named
+ *  filters no file. That is the half `timingFileWithoutProject` rests on, and the two rows named
  *  above are its evidence. A VARIADIC option (`--project <project-name...>`) behaves as a
  *  required one for its first value and stops at the next dash token, so `--project --ui` reads
  *  `--ui` as a project name and `--project chromium --ui` leaves `--ui` a flag. Two tokens that

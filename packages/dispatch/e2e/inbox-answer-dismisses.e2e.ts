@@ -105,11 +105,11 @@ async function expectNotDismissed(context: BrowserContext, ids: readonly string[
  *  asked once `after` has resolved, has answered: the page's refresh after a write. */
 function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void> {
   let asking = false;
+  const read = Promise.withResolvers<void>();
   void after.then(() => {
     asking = true;
-  });
-  const read = Promise.withResolvers<void>();
-  page.on("request", (request) => {
+  }, read.reject);
+  const listen = (request: Request) => {
     const url = new URL(request.url());
     if (
       asking &&
@@ -120,9 +120,13 @@ function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void> {
       void request
         .response()
         .then((response) => response?.finished())
-        .then(() => read.resolve());
+        .then(() => read.resolve(), read.reject);
     }
-  });
+  };
+  page.on("request", listen);
+  // Later refreshes may still be out when the context closes; they no longer belong to this wait.
+  const stop = () => page.off("request", listen);
+  void read.promise.then(stop, stop);
   return read.promise;
 }
 

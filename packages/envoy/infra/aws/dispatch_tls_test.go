@@ -153,7 +153,7 @@ func requireTLSReadersHaveRoots(t *testing.T, children map[string]pulumitest.Reg
 			}
 		}
 	}
-	require.Equal(t, map[string]bool{"dispatch-task": true, "dispatch-census-task": true, "dispatch-backfill-files-task": true, "dispatch-restore-task": true, "dispatch-backup-task": true}, readers)
+	require.Equal(t, map[string]bool{"dispatch-task": true, "dispatch-backfill-files-task": true, "dispatch-restore-task": true, "dispatch-backup-task": true}, readers)
 }
 
 func anySlice(v any) []any {

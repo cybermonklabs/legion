@@ -13,10 +13,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Merge groups, scheduled runs and ordinary `workflow_dispatch` trains request the full eligible configured population; labels do not override placement.
   Specialized two-build and deep-model dispatches retain their explicit scope.
 
-- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.
-  In the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.
-  A pull request skips this job and has no `quality-report` check.
-  `.github/ci-notes/ci.md` describes the lint checks.
+- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint-fast` refuses an unclassified path on the pull request and in the merge group.
+  On both, `lint / lint-fast` checks Bun's lock and manifests, image inputs and triggers, the Bazel test inventory, the worker image's tar scripts, the Dispatch web names and editor imports, tool and action pins, plugin names, release markers and credentials, changelog fragments, file classes and Go formatting; its [workflow](.github/workflows/ci-job-lint.yaml) lists each check.
+  A pull request skips `lint / lint`, which runs the whole-tree Biome and Gazelle checks, release notices and paths, the Dispatch boundary check and inventory cases in merge groups and on the daily run; in merge groups it also checks the daemon API contract and changed shell files.
 
 - A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
   When it names one, wait for that pull request to merge.

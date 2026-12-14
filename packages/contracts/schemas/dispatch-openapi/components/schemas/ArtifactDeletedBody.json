@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "error": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "deleted_at",
+    "deleted_by",
+    "error"
+  ],
+  "type": "object"
+}

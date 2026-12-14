@@ -407,14 +407,36 @@ func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, ad
 
 // Followers lists askID's followers in the order they joined.
 func Followers(ctx context.Context, db store.Queryer, askID string) ([]model.AskFollower, error) {
-	rows, err := db.Query(ctx, `
-		select session_id, since from ask_followers
-		where ask_id = $1
-		order by since, session_id
-	`, askID)
+	rows, err := db.Query(ctx, followersStatement, askID)
 	if err != nil {
 		return nil, fmt.Errorf("load followers of ask %q: %w", askID, err)
 	}
+	return scanFollowers(rows, askID)
+}
+
+// QueueFollowers queues Followers' read in b, for a caller that sends it with other reads in one
+// round trip. Once the caller has sent b, followers holds what Followers answers.
+func QueueFollowers(b *pgx.Batch, askID string, followers *[]model.AskFollower) {
+	b.Queue(followersStatement, askID).Query(func(rows pgx.Rows) error {
+		read, err := scanFollowers(rows, askID)
+		if err != nil {
+			return err
+		}
+		*followers = read
+		return nil
+	})
+}
+
+// followersStatement is Followers' read, $1 the ask's id.
+const followersStatement = `
+		select session_id, since from ask_followers
+		where ask_id = $1
+		order by since, session_id
+	`
+
+// scanFollowers reads the followers of askID that followersStatement's rows hold, and closes
+// rows.
+func scanFollowers(rows pgx.Rows, askID string) ([]model.AskFollower, error) {
 	defer rows.Close()
 	followers := []model.AskFollower{}
 	for rows.Next() {

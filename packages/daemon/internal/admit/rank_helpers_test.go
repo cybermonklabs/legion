@@ -132,7 +132,7 @@ func seedFixtureRank(t testing.TB, pool store.TxPool, a *Admission) {
 	ctx := context.Background()
 	var ask intake.RankAsk
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		judged, err := a.finalJudgement(ctx, tx)
+		judged, err := (&operation{Admission: a}).finalJudgement(ctx, tx)
 		if err != nil {
 			return err
 		}

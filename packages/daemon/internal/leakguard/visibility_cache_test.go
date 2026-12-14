@@ -1107,3 +1107,48 @@ func TestVisibilityRefusesRateLimitBeyondTheWaitBound(t *testing.T) {
 		})
 	}
 }
+
+// A guard whose environment names no XDG_STATE_HOME keeps its answers under the home's own state
+// directory, `$HOME/.local/state` (xdgstate.StateHome), rather than keeping none: a tmux pane
+// inherits the operator's environment, which need name no state home, and a guard that kept
+// nothing there would read every destination's visibility from GitHub again on every write. A
+// relative XDG_STATE_HOME is read as unset, as the XDG base directory specification has it, so it
+// keeps them there too rather than beside the directory the guard was started in.
+func TestTheVisibilityCacheFallsBackToHomeLocalState(t *testing.T) {
+	const slug = "invented-org/invented-repo"
+	for _, tc := range []struct {
+		name string
+		// state is the XDG_STATE_HOME the guard's environment names, none where it is "".
+		state string
+	}{
+		{name: "no XDG_STATE_HOME"},
+		{name: "a relative XDG_STATE_HOME", state: "relative/state"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			env := slices.DeleteFunc(fixtureenv.Isolated(home), func(entry string) bool {
+				return strings.HasPrefix(entry, "XDG_STATE_HOME=")
+			})
+			if tc.state != "" {
+				env = append(env, "XDG_STATE_HOME="+tc.state)
+			}
+			var reads int
+			guard := New(Options{Env: env, Visibility: func(context.Context, string) (Visibility, error) {
+				reads++
+				return Public, nil
+			}})
+			if want := filepath.Join(home, ".local", "state", "legion-gh", "visibility"); filepath.Dir(guard.visibilityCachePath(slug)) != want {
+				t.Fatalf("the cache path is %s, want a file under %s", guard.visibilityCachePath(slug), want)
+			}
+			for _, call := range []string{"the read that keeps the answer", "the read answered from the kept copy"} {
+				visibility, err := guard.Visibility(context.Background(), slug)
+				if err != nil || visibility != Public {
+					t.Fatalf("%s = %q, %v; want public", call, visibility, err)
+				}
+			}
+			if reads != 1 {
+				t.Errorf("GitHub was read %d times, want once, the second call answered from the kept copy", reads)
+			}
+		})
+	}
+}

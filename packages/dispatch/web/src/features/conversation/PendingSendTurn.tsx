@@ -40,7 +40,7 @@ export function PendingSendTurn({
         className={`max-w-[80%] rounded-xl px-3 py-2 text-sm opacity-80 ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
       >
         <PendingSendLabel />
-        <MarkdownBody markdown={held.draft.draft.body} surface="agent-held-send" />
+        <MarkdownBody markdown={held.draft.draft.body} surface="agent-held-send" wholeText />
       </div>
       <PendingSendStatus held={held} sends={sends} />
     </div>
