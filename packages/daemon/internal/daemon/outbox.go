@@ -2216,10 +2216,9 @@ func (r *outbox) publishDesignGates(ctx context.Context, payload record.DesignGa
 }
 
 // publishRoleHolders writes the session of each Legion role of the issue whose claim holds it
-// (supervise.HoldsRole, record.Postgres.RoleHolders) onto the issue's Dispatch row: a claim the
-// idle release suspended keeps its role, so neither the release of an idle pod nor the wake that
-// brings it back changes the set. The set is read from the claims now, in a transaction of its
-// own, not when the row was queued: a claim that ended after the queue is gone from it, and two
+// (supervise.HoldsRole, record.Postgres.RoleHolders) onto the issue's Dispatch row. The set is read
+// from the claims now, in a transaction of its own, not when the row was queued: a claim that ended
+// after the queue is gone from it, and two
 // claim changes of one issue never publish a stale set. It is sent whole, empty included, since it
 // replaces what Dispatch holds, so a role whose claim ended leaves the set with no delete route.
 //
@@ -3165,9 +3164,8 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // clarifyAttestationFailure and deliverLateAttestationReport). Each asks that agent for work or
 // tells it what its work reads, so it must reach the agent: it publishes with keep and names no
 // source session, through the flow every kept role message takes (publishKeptToRole, which says
-// what each answer does to the row). A role whose pod an idle release took is woken, and the
-// attempts after the resume has launched publish to its woken session; a role no session holds yet
-// makes the row its keeper for up to an hour after the later of the row's making and the role's
+// what each answer does to the row). A role no session holds yet makes the row its keeper for up
+// to an hour after the later of the row's making and the role's
 // last ready (keptRoleMessageHoldBound, keptRoleMessageEnded). It rides the role-message lane
 // (record.LaneRoleMessage), so it waits behind no architect notice of its issue, and it stops
 // nothing it reaches.
@@ -3202,20 +3200,10 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // when the round replaces the pod. It rides the role-message lane (record.LaneRoleMessage), so it
 // waits behind no architect notice of its issue.
 //
-// It wakes nothing, where mergeQueueRemoval and mergeForwardMessage call wakeForDelivery first,
-// and each kept role message its body, deliveryWake, through publishKeptToRole. The round does
-// not ask a claim the daemon suspended (its own rule, a root's exit, an idle release, or an unknown
-// source), and does not wait for it (dispatch://INFRA-4109 R1, the sweep's roundAsks). A claim a
-// project's pause stopped is the one exception while the pause still keeps it (the sweep's
-// podHolds.owes, roundClock.passesOver): the pause suspends it as released, and the round waits
-// for it and the sweep asks it once its agent is ready.
-// A row the sweep queued before any such suspension still runs, so the machine refuses the ask of
-// every claim the daemon suspended, a claim the pause stopped included, before any publish
+// It wakes nothing. A row the sweep queued before a claim was suspended can still run, so the
+// machine refuses the ask of a suspended claim before any publish
 // (supervise.Machine.PublishUpdateAsk answers UpdateAskSuspended), and the row finishes with one
-// line of its own. A publish would go to a role with no holder, and the Envoy listener raises a
-// role wake for every publish to a role with no holder (packages/envoy/cmd/listener/confirmed.go,
-// roleSend.noHolder). That wake would bring back a pod that an idle release took, or a role that
-// the pause stopped, and the round brings back neither.
+// line of its own.
 //
 // An outbox row cannot be withdrawn, and the round it names can end while the row waits. So the
 // row reads the claim before it publishes, through the machine's view as every other read of a
@@ -3905,13 +3893,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	// A check start (CheckLook) runs after the close: its issue holds no phase, its generation may
 	// be a later run's and its tree may linger, so it is fenced on the open check — the instance the
-	// row names — its look and the look's id (checkLookHolds) where a phase start is fenced on the
-	// generation and the phase. A checker's wake or a cancelled release's resume between looks
-	// (checkWaitStart) names the open check and no look: it is fenced on that check and its worker
-	// claim (workflow.CheckWakeOf), and on the claim's state (checkerWakeEnded).
-	// The two starts of the retro Legion runs after a close share record-based fencing, not that
-	// terminal-state rule: the start of the retro's agent (RetroRun), its task's or the wake of the
-	// agent the idle release released, is fenced on the run's open retro and its agent (retroHolds),
+	// row names — its look and the look's id (checkLookHolds), whereas a phase start is fenced on
+	// generation and phase. A checker's wake between looks (checkWaitStart) names the open check and
+	// no look: it is fenced on that check and its worker claim (workflow.CheckWakeOf), and on the
+	// claim's state (checkerWakeEnded).
+	// The retro's agent start is fenced on the run's open retro and its agent (retroHolds),
 	// and the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
 	// tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
@@ -4463,8 +4449,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// Claim.RuleHolds), when the task's delivery below waits instead. A check start resumes
 			// the role the check records the close or the linger suspended, in a Sandbox the resume
 			// relaunches (runtime/sandbox's relaunch), and a retro's start resumes the retro's
-			// agent the close, the linger or an idle release suspended, or the root's architect the
-			// tree's close did.
+			// agent the close or linger suspended, or the root's architect the tree's close did.
 			reason := fmt.Sprintf("start row %d of %s (phase %q)", row.ID, issue.Key, payload.Phase)
 			switch {
 			case payload.CheckLook > 0:
@@ -6729,9 +6714,8 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 // holds a retro open, opened after the close or beside the merge, its agent is agent, the claim
 // the row starts (the claim the row names, else the role's own, record.SuperviseRequest.ClaimOf),
 // and the issue takes the retro's task (record.RetroTaskHolds). It fences the start of the
-// retro's task, which the close or the move into merging queues, and the wake of the retro's agent
-// an idle release released, which carries the run too. A run with no record (an earlier run's row,
-// whose record the later run's replaced), a retro its report, its bound, a todo, the merger's
+// retro's task, which the close or the move into merging queues. A run with no record (an earlier
+// run's row, whose record the later run's replaced), a retro its report, its bound, a todo, the merger's
 // return or a next change's start ended, an issue that does not take the retro's task, or a start
 // of a claim that is not the retro's agent leave the row nothing to start, and it finishes without
 // acting, logged with why, as a check start whose look is gone does (checkLookHolds).

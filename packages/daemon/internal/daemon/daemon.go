@@ -3478,10 +3478,9 @@ type sessionStop struct {
 //
 // Nothing but its budget ends it: not the decision that sent it, and not the daemon's stop, which
 // waits for it or leaves it running (sessionStopsInFlight). The halt ends the machines' context,
-// but a decision can return just before the halt with its stop still in flight — an idle release
-// the workflow's outbox decided on serve's context, not the machines', or an operator's
-// suspension a route decided — and a released claim is the one a message's wake acts on. Cut
-// short there, its stop would leave the registration standing, and a message to the role would
+// but a decision can return just before the halt with its stop still in flight, such as an
+// operator's suspension decided on a route. Cut short there, its stop would leave the registration
+// standing, and a message to the role would
 // be stored for a session that reads nothing, with no wake raised, until the registration's
 // record expires.
 func (s sessionStop) send(session string, goneAt time.Time) {
@@ -3732,8 +3731,8 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // (noPluginInstall, staleForTheLane): a Claude Code role's plugin under Kubernetes is the worker
 // image's own claude-envoy, which no install reaches, so a relaunch would bring the same plugin
 // back and the next registration would be charged as the second stale one in a row. A new image
-// moves that plugin, which the pod its issue gets after its idle release carries; until then the
-// claim is served on the contract it speaks. Which update rounds pass a claim over is
+// moves that plugin when the issue's pod is next made; until then the claim is served on the
+// contract it speaks. Which update rounds pass a claim over is
 // staleForTheLane's too: a pod round does, a plugin round an earlier daemon left does not.
 //
 // A daemon that cannot relaunch onto a plugin (PluginRelaunchable false: Kubernetes with no
@@ -3918,7 +3917,7 @@ func (s *supervision) parkedWakes() map[claim.Token]bool {
 // worker image's own claude-envoy. No install reaches it (specs.stalePluginInstall installs none
 // for that backend, and no npm install reaches the image's own) and no relaunch moves it, because
 // the launch keeps the pod the claim already runs in: only a new image carries another
-// claude-envoy, which the pod its issue gets after its idle release brings.
+// claude-envoy, which reaches the issue when its pod is next made.
 //
 // Under tmux a Claude Code role is exempt from nothing. Its pane loads the claude-envoy held at
 // LEGION_CLAUDE_PLUGIN_DIR (resolveClaude; tmux's ClaudeLaunch, whose MCP configuration and
@@ -4184,9 +4183,8 @@ func drainOf(budget time.Duration) time.Duration {
 // drain (endDrain: the routes' decisions and the worker stream), then waits until every decision
 // in flight has returned and every send already out has its outcome handled, so nothing writes to
 // the store once it closes. It also waits for the clean stops of session registrations, which the
-// halt does not end (sessionStopsInFlight says which it waits for and what becomes of the rest):
-// an idle release decided on serve's context can return just before the halt with its stop in
-// flight, and a released claim is the one a wake acts on (sessionStop.send). A runtime that queues
+// halt does not end (sessionStopsInFlight says which it waits for and what becomes of the rest).
+// A runtime that queues
 // memory kill reports is joined too, including each pending report's loss warning, whether or not
 // Observe began before boot failed. Last it waits for the writer's records of open fleet alert
 // lines, so the next boot reads them as open and writes none of them again. The panes and pods keep
