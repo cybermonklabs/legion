@@ -180,15 +180,16 @@ func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
 // launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past
 // its bound, the keeper's spawn, retry or resume by rule, and the boot relaunch of an unfinished
 // launch among them. It is not asked where replaceEndedSession applied, forgotten or refused, so
-// one launch asks mayForget once. An operator's task delivered to a suspended controller starts
-// it with its recorded session (deliverResuming). That is the controller's one exempt launch
-// that keeps a session (exemptWake; a fresh session refuses the controller, the operator's retry
-// never reaches it, askedRetry, the operator's spawn route names an issue, and the keeper's start
-// message resumes nothing: RequestDeliver.ResumesNothing). The wake gate lets every launch of the
-// controller through by identity, so for the controller exempt is read for this rule alone. The
-// fresh agent is told in its first prompt which session it replaces and why (abandonedTask), and
-// one Warn line names the old session, the reason and when it started (R4). The old session's
-// transcript stays in its store.
+// one launch asks mayForget once. An operator's task delivered to a suspended controller and an
+// operator's retry of a controller held for its failed launches each keep the recorded session
+// (deliverResuming, askedRetry). Both launches are exempt (exemptWake); a fresh session refuses
+// the controller, a retry of a controller not held for failed launches is refused, the operator's
+// spawn route names an issue, and the keeper's start message resumes nothing
+// (RequestDeliver.ResumesNothing). The wake gate lets every launch of the controller through by
+// identity, so for the controller exempt is read for this rule alone. The fresh agent is told in
+// its first prompt which session it replaces and why (abandonedTask), and one Warn line names the
+// old session, the reason and when it started (R4). The old session's transcript stays in its
+// store.
 //
 // The age is the time the session id records, a UUIDv7, so it survives a daemon restart and a new
 // pod. An id of another form says nothing of its age: the session is resumed, and one Warn line,
