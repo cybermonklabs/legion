@@ -51,8 +51,60 @@ export function requiredTrees(): { name: string; tree: JSONNode }[] {
       });
     }
   }
+  // 38 one-letter code spans, every other one strong, before a span of 200,000 backticks: main's
+  // writer of a built tree sizes every fence by the long span and refuses the tree as past the
+  // document bound, where the engine writes it in 200,193 bytes.
+  const code = (text: string, strong: boolean): JSONNode => ({
+    type: "text",
+    text,
+    marks: strong ? [{ type: "inlineCode" }, { type: "strong" }] : [{ type: "inlineCode" }],
+  });
+  rows.push({
+    name: "code-spans-before-200000-backticks",
+    tree: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            ...Array.from({ length: 38 }, (_, index) => code("a", index % 2 === 0)),
+            code("`".repeat(200_000), false),
+          ],
+        },
+      ],
+    },
+  });
+  // Emphasis over `x~` right before U+1FFFE, the engine's reading of a run its writer spells with
+  // an empty link `[]()` before that noncharacter: the text inputs that hold it read otherwise in
+  // goldmark, so only this tree brings the two writers' spellings of it side by side.
+  const emphasis = (text: string): JSONNode => ({
+    type: "text",
+    text,
+    marks: [{ type: "emphasis" }],
+  });
+  rows.push({
+    name: "emphasis-after-a-tilde-before-u1fffe",
+    tree: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "p ~\\a" },
+            emphasis("~"),
+            { type: "text", text: " " },
+            emphasis("x~"),
+            { type: "text", text: "\u{1FFFE}" },
+          ],
+        },
+      ],
+    },
+  });
   return rows;
 }
+
+/** Twenty-five numbered words, as pmdoc's snippet tests pad a hit's line. */
+const SHORT = Array.from({ length: 25 }, (_, index) => ` w${index + 1}`).join("");
 
 export const REQUIRED_TEXTS = [
   { name: "quote-autolink-line-feed-reference", md: "> <https://x.y/a>&#10;\n" },
@@ -141,5 +193,23 @@ export const REQUIRED_TEXTS = [
   {
     name: "check-subject-program-nonempty-control",
     md: 'Checks\n\n:::check{#c-first surface="cli" run="go test ./first" when="before_merge" subject="production" program="dispatch"}\nThe first check passes.\n:::\n\n:::check{#c-second surface="api" run="go test ./second" when="before_merge"}\nThe second check passes.\n:::\n',
+  },
+  // A fenced code block main refuses, its language decoding, so main's display reads each block
+  // alone; then an autolink inside 100 nested strong, which main counts as 100 inline marks and the
+  // engine as 101, so the engine refuses the whole text and the server draws it literal.
+  {
+    name: "refused-fence-then-autolink-in-100-strong",
+    md: `\`\`\`a&amp;\n\`\`\`\n\n${"**".repeat(100)}<https://x.y>${"**".repeat(100)}\n`,
+  },
+  // An `_` run after U+FEFF, which the engine counts as whitespace and goldmark does not: emphasis
+  // to the engine, text to main.
+  { name: "feff-then-underscore-run", md: "a\uFEFF_b_" },
+  // A fence whose info string holds a character reference: a code block in language `&` to the
+  // engine, a refused block drawn as its lines to main; then the same fence after an image whose
+  // alt text a search hits, whose snippet's cut follows that reading.
+  { name: "reference-in-fence-info", md: "```&amp;\nx\n```\n" },
+  {
+    name: "reference-in-fence-info-after-an-image-hit",
+    md: `Before${SHORT}\n\n[r]: /p.png\n\n![zqai][r]${SHORT}\n\n\`\`\`&amp;\nx\n\`\`\``,
   },
 ];

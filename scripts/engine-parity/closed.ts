@@ -60,6 +60,14 @@ const FIXED: Record<string, string> = {
   "the base refuses to write": "writing refused at the base",
   "the candidate refuses to write": "writing refused at the candidate",
   "the candidate cannot take the tree": "tree refused at the candidate",
+  "refusal ErrRenderTooLarge became none: the candidate's writing fits the document bound":
+    "refusal ErrRenderTooLarge→none, writing within the document bound",
+  "display: the whole text drawn literal where the base read its blocks alone":
+    "display drawn whole as literal text where the base read its blocks alone",
+  "mark: a delimiter run beside U+FEFF the candidate reads as flanking and the base as text":
+    "delimiter run beside U+FEFF a mark at the candidate, text at the base",
+  "node: a fence whose info string holds a character reference, code at the candidate and text at the base":
+    "fence with a character reference in its info string, code at the candidate, text at the base",
   "broker extract text differs": "broker extract changed",
   "cut split refusal changed": "cut split refusal changed",
   "cut block split changed": "cut block split changed",
