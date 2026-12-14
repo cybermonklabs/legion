@@ -6,7 +6,8 @@
 | A change to a role prompt, a skill or a task agent | `skill://writing-skills` |
 
 - **CI lanes.**
-  A pull request runs the jobs that `.github/ci/pull-request-held-back.json` does not hold back, and the merge group runs the rest.
+  `.github/ci/pull-request-held-back.json` lists the held-back jobs, and `.github/workflows/ci.yaml` also keeps `worker-image` and `private-names` off pull requests; no label changes that.
+  A `before_merge` `ci_check` names none of these jobs.
   A change that puts a slow suite on the pull request is a smaller finding.
   So is a job that runs the same tests twice on one tree.
 
