@@ -94,7 +94,8 @@ function placeholderOf(target: keyof typeof PLACEHOLDERS, phone: boolean): strin
 }
 
 /** What the box says in answer to the reader's act, each one sentence of the page's own list
- *  (`COMPOSER_ANSWER_WORDS`), in place of the composer's own and of Dispatch's (decision 527). */
+ *  (`COMPOSER_ANSWER_WORDS`), in place of the composer's own and of Dispatch's (decision 527),
+ *  but for a file Dispatch refused as Markdown it cannot store, said in Dispatch's words. */
 const ANSWERS: OutlineAnswers = {
   changedEdit: COMPOSER_ANSWER_WORDS.changed_edit,
   deletedReply: COMPOSER_ANSWER_WORDS.deleted_reply,

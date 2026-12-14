@@ -115,7 +115,8 @@ function movedAnswer({ noun }: { readonly noun: string }) {
  * What the box at the foot of the outline says in answer to the reader's act (root R22): each
  * answer one sentence, in the page's own words where the composer every other surface draws
  * (`MentionComposer`) and the parts it draws say two or three, and in place of Dispatch's own
- * words of a refusal, which the box never draws. A word or a sentence the page keeps from that
+ * words of a refusal, which the box draws only for a file Dispatch refused as Markdown it cannot
+ * store (`INVALID_MARKDOWN`). A word or a sentence the page keeps from that
  * composer is taken by import from the module that writes it for every composer, never copied:
  * why Send refuses a draft (`send_refusals`), the warning of a plain mode (`delivery.plain`),
  * the presses' commands and the joiner of the sessions a notice names (`commands`,
@@ -138,7 +139,7 @@ function movedAnswer({ noun }: { readonly noun: string }) {
  *   that interrupted it before any request of it went out (`interrupted`) and for one the reader
  *   carried to another address (`moved`), by whether it is a comment or a message;
  * - `upload`: a file uploading into the draft that the reader stopped, that Dispatch refused by
- *   its code, or that ended any other way;
+ *   its code, but as Markdown it cannot store, or that ended any other way;
  * - `elsewhere`: Send's refusal of a refused draft written for another place than the box shows;
  * - `kept_reply`, `gone_reply`, `changed_edit`: a reply kept for another row, one whose post the
  *   outline no longer draws, and an edit that waits beside a newer comment.

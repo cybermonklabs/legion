@@ -474,7 +474,9 @@ function outlineRefusalMessage(
  *  in its host's words (`OutlineAnswers.upload`): one the reader stopped, by whether a Retry
  *  still goes under its key, the hours Dispatch keeps a key joined into the sentence that names
  *  them; one Dispatch refused by a code the box has words for; and one sentence for every other
- *  end - never Dispatch's own words. */
+ *  end. The one place it says Dispatch's own words is a refusal of the file as Markdown Dispatch
+ *  cannot store (`INVALID_MARKDOWN`): they say that nothing was stored and when the same file can
+ *  be sent again, which no sentence of the host's can say for every such refusal. */
 function outlineUploadMessage(
   upload: Pick<DraftUpload<number>, "error" | "method">,
   words: OutlineAnswers["upload"]
@@ -491,6 +493,7 @@ function outlineUploadMessage(
   ) {
     return words.refused[error.code];
   }
+  if (error instanceof ApiError && error.code === "INVALID_MARKDOWN") return error.message;
   return words.other;
 }
 
@@ -547,7 +550,8 @@ export interface OutlineLook {
   readonly anchor?: StatementAnchor;
   /** The box's own answers to the reader's act, each one sentence (`OutlineAnswers`), in place of
    *  the composer's own words (`COMPOSER_WORDS`), of what the parts the composer draws say, and
-   *  of Dispatch's own words of a refusal. With none, those. */
+   *  of Dispatch's own words of a refusal, but for an upload's refusal as Markdown Dispatch cannot
+   *  store (`outlineUploadMessage`). With none, those. */
   readonly answers?: OutlineAnswers;
   /** The word of the control at the right of the target line, which ends the target (`end`). */
   readonly cancelReply: string;

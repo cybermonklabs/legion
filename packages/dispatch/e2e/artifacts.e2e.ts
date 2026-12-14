@@ -25,12 +25,15 @@ import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
+import { gotoIssue } from "./issue-page";
+import { composer, composerField } from "./issue-page-l";
+import { withIssuePage } from "./issue-page-option";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
-import { navigateInApp } from "./sends";
+import { navigateInApp, pasteFile } from "./sends";
 import { expandedState } from "./settled";
 import {
   expect,
@@ -42,6 +45,7 @@ import {
   test,
 } from "./test";
 import { assertPageFits } from "./unclipped";
+import { asUser } from "./users";
 
 // The files a row uploads are written in that row's own output directory, which Playwright gives
 // each row of each worker (`testInfo.outputPath`): two workers running these rows at once would
@@ -1215,4 +1219,96 @@ test("a live document refuses a rebuild", async ({ page }) => {
   expect(rebuilt.status()).toBe(409);
   await expect(rebuilt.text()).resolves.toContain(`"code":"DOCUMENT_LIVE"`);
   await expect(documentEditor(page)).toContainText("before");
+});
+
+/** A text every build refuses as Markdown whose rendering reads back otherwise, and the words
+ *  Dispatch refuses it in: a row of the server's list of text refusals, whose Go test holds the
+ *  words to the server's own (`roundTripRefusals` in `api/markdown_round_trip_test.go`). */
+const readBackRefusal = (() => {
+  const rows = JSON.parse(
+    readFileSync(
+      new URL("../../envoy/internal/dispatch/api/testdata/text-refusals.json", import.meta.url),
+      "utf8"
+    )
+  ) as readonly { name: string; text: readonly { text?: string }[]; words: string }[];
+  const row = rows.find(({ name }) => name === "markdown whose rendering reads back otherwise");
+  if (row === undefined) throw new Error("text-refusals.json holds no row of a misread rendering");
+  return {
+    file: {
+      buffer: Buffer.from(row.text.map((part) => part.text ?? "").join("")),
+      mimeType: "text/markdown",
+      name: "refused.md",
+    },
+    words: row.words,
+  };
+})();
+
+/** The alert a page draws of Dispatch's refusal of `readBackRefusal`'s file, in its words. */
+function refusedInDispatchWords(page: Page): Locator {
+  return page.getByRole("alert").filter({ hasText: readBackRefusal.words });
+}
+
+// A page that uploads a Markdown file Dispatch refuses for how its rendering reads back says
+// Dispatch's own words, which tell the reader that nothing was stored and when the file can be
+// sent again: the Artifacts tab and the project's Documents list.
+// SLOW(>=2s): two pages, each sending one upload that Dispatch refuses.
+test("a refused Markdown file is answered in Dispatch's words on the Artifacts tab and the Documents list", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Refused uploads" });
+
+  await page.goto(`/issues/${issue.key}`);
+  await openArtifacts(page, false);
+  await page.getByLabel("Upload artifact").setInputFiles(readBackRefusal.file);
+  await confirmUpload(page);
+  await expect(refusedInDispatchWords(page)).toBeVisible();
+
+  await page.goto("/projects/CORE/documents");
+  await page.getByLabel("Upload artifact").setInputFiles(readBackRefusal.file);
+  await expect(refusedInDispatchWords(page)).toBeVisible();
+});
+
+// The repair upload of a document outside the schema says Dispatch's words of a file it refuses,
+// and the document stays as it was.
+test("the repair upload answers a refused Markdown file in Dispatch's words", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Refused repair" });
+  const upload = await createIssueArtifact(issue.key, { content: "before\n", name: "repair.md" });
+  const corrupted = await postAsPage(
+    page,
+    `/api/v1/artifacts/${upload.artifact.id}/_test/outside-schema`
+  );
+  expect(corrupted.status()).toBe(204);
+
+  await page.goto(`/issues/${issue.key}/artifacts/${upload.artifact.slug}`);
+  await expect(page.getByText("A person decides whether to replace the document")).toBeVisible();
+  await page.getByLabel("Upload artifact").setInputFiles(readBackRefusal.file);
+  await confirmUpload(page);
+  // The repair's own section is an alert that holds the upload line's alert, so the line's is the
+  // last of the two that hold the words.
+  await expect(refusedInDispatchWords(page).last()).toBeVisible();
+});
+
+// The issue page's comment box says its own sentence of every other refused upload, and
+// Dispatch's words of a Markdown file Dispatch refuses (`outlineUploadMessage`). The box is the
+// new issue page's, which a person turns on (`withIssuePage`), drawn under its conversation.
+// SLOW(>=2s): a context of its own, signed in, with the new issue page turned on.
+test("the issue page's comment box answers a pasted Markdown file Dispatch refuses in Dispatch's words", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "Intro.\n", title: "Refused paste" });
+  const context = await asUser(browser, "alice");
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    const field = composerField(page).first();
+    await field.click();
+    await pasteFile(field, readBackRefusal.file.name, readBackRefusal.file.buffer.toString());
+    await expect(composer(page).getByRole("alert")).toContainText(readBackRefusal.words);
+  } finally {
+    await context.close();
+  }
 });

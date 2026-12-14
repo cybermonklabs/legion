@@ -977,7 +977,7 @@ const UNREADABLE_RENDERING = "2. [^N]:\n       12. *\n       --\n";
 const UNREADABLE_RENDERING_REFUSED = {
   code: "INVALID_MARKDOWN",
   error:
-    "markdown is not a Proof document: the markdown the document would be stored as cannot be read back: outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not",
+    "markdown is not a Proof document: the markdown the document would be stored as cannot be read back: outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not. Nothing was stored. If a newer version of Dispatch wrote this text, send it again once that version serves.",
 };
 /** The round trip's refusal of a text, as Dispatch answers it: `answer` at `status`, marked as a
  *  refusal of the text (TEXT_REFUSAL_HEADER, which Dispatch values `text`). */

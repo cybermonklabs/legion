@@ -2545,6 +2545,38 @@ test("the box draws an upload's lines and a late send's in the page's colours", 
   }
 });
 
+// A file pasted into the box that Dispatch refuses as Markdown it cannot store (400
+// INVALID_MARKDOWN) is a refused write whose words say what Dispatch kept of it and when to send
+// it again, which no sentence of the page's can say, so the box draws Dispatch's own text for it
+// in place of its own sentence, an alert beside its Retry. Any other refusal keeps the page's
+// sentence.
+test("the box says Dispatch's own words of an upload refused as markdown Dispatch cannot store", async () => {
+  stub(
+    spyOn(api, "uploadArtifact")
+      .mockRejectedValueOnce(
+        new ApiError(400, { code: "INVALID_MARKDOWN", error: MARKDOWN_REFUSED })
+      )
+      .mockRejectedValueOnce(new ApiError(400, { code: "INVALID_INPUT", error: MARKDOWN_REFUSED }))
+  );
+  const user = userEvent.setup();
+  renderPage();
+  await user.click(writeField());
+  const file = new File(["# Notes"], "notes.md", { type: "text/markdown" });
+  // user-event's paste carries text, never files.
+  fireEvent.paste(writeField(), { clipboardData: { files: [file] } });
+  const refused = (await within(composerBox()).findByText(MARKDOWN_REFUSED)).closest(
+    '[role="alert"]'
+  );
+  if (refused === null) throw new Error("the box drew Dispatch's refusal as no alert");
+  expect(composerBox().textContent ?? "").not.toContain(COMPOSER_ANSWER_WORDS.upload.other);
+
+  await user.click(
+    within(refused as HTMLElement).getByRole("button", { name: CONTROL_LABELS.retry })
+  );
+  await within(composerBox()).findByText(COMPOSER_ANSWER_WORDS.upload.other);
+  expect(composerBox().textContent ?? "").not.toContain(MARKDOWN_REFUSED);
+});
+
 // The conversation's current point: the outline marks on one row the node the reader's next turn
 // answers - the box's target while the reader holds one, else the open question that waits on
 // them, else the node of the newest act - with `aria-current="location"` and a quiet ring on its
@@ -2876,7 +2908,8 @@ const DRAWN_DATA = [
 
 /** What Dispatch says in the case below of a write it refused, a list it could not read and a
  *  statement it could not place: the box says the page's own sentence in its place, never these,
- *  and each is a fault wherever the box draws it. */
+ *  and each is a fault wherever the box draws it. Its refusal of an upload as Markdown it cannot
+ *  store is the one the box says in Dispatch's own words (`MARKDOWN_REFUSED`). */
 const DISPATCH_SAID = [
   "Dispatch said no to this.",
   "The comment was refused.",
@@ -2890,6 +2923,11 @@ const DISPATCH_SAID = [
   "Envoy is refilling its list.",
   "Envoy listener unreachable",
 ] as const;
+
+/** What Dispatch says in the case below of a file it refused as Markdown it cannot store, which
+ *  the box draws in place of its own sentence. */
+const MARKDOWN_REFUSED =
+  "Dispatch could not store this file as it is written, and kept none of it.";
 
 /** How a fault names an element: its tag, and its role where it has one. */
 function elementName(element: Element): string {
@@ -3058,15 +3096,16 @@ const JUST_NOW = "just now";
 // and the same held for the issue while the box replies elsewhere; a refused reply held for its
 // comment while the box writes on the issue, then once the comment is no longer listed and once
 // it is deleted; a statement held twice; an edit and one over a newer comment; an upload out,
-// refused with a code the box has no sentence for and with each it has, failed, stored with no
-// answer, and stopped, with a Retry under its key and a day later; and a send past its deadline,
-// stopping, stopped, a day later with its key expired, and carried to the issue - and reads every
-// text, name and description of the box in each (`unlisted`). The lists are the page's tables
-// (`UNASKED_SOURCES`, `ANSWER_PHRASES`). A text that is in no list, nor made of the lists' parts
-// around the names and words the case drew it with, fails the case by its words, and so do
-// Dispatch's own text of a refusal wherever the box draws it and a kind named by a word the page
-// does not use (`KIND_WORDS_REFUSED`). Send's reason is drawn only once the reader presses Send
-// or Enter: at rest no line and no description says it.
+// refused with a code the box has no sentence for, as Markdown Dispatch cannot store and with
+// each code it has a sentence for, failed, stored with no answer, and stopped, with a Retry under
+// its key and a day later; and a send past its deadline, stopping, stopped, a day later with its
+// key expired, and carried to the issue - and reads every text, name and description of the box in
+// each (`unlisted`). The lists are the page's tables (`UNASKED_SOURCES`, `ANSWER_PHRASES`). A text
+// that is in no list, nor made of the lists' parts around the names and words the case drew it
+// with, fails the case by its words, and so do Dispatch's own text of a refusal wherever the box
+// draws it, but for the refusal of an upload as Markdown Dispatch cannot store, and a kind named by
+// a word the page does not use (`KIND_WORDS_REFUSED`). Send's reason is drawn only once the reader
+// presses Send or Enter: at rest no line and no description says it.
 test("every string the box draws, in each of its states, is a word or sentence of the page's lists", async () => {
   const found: string[] = [];
   const user = userEvent.setup();
@@ -3454,8 +3493,9 @@ test("every string the box draws, in each of its states, is a word or sentence o
   cleanup();
 
   // A file pasted into the draft: out; refused as input Dispatch cannot take, which the box has
-  // no upload sentence for, for a version it does not name and for a document that moved on,
-  // which it has; failed with no answer of Dispatch's; and stored with no answer.
+  // no upload sentence for, as Markdown Dispatch cannot store, which the box says in Dispatch's
+  // own words, for a version it does not name and for a document that moved on, which it has
+  // sentences for; failed with no answer of Dispatch's; and stored with no answer.
   let refuseUpload: ((refusal: Error) => void) | undefined;
   const uploadArtifact = stub(
     spyOn(api, "uploadArtifact")
@@ -3464,6 +3504,9 @@ test("every string the box draws, in each of its states, is a word or sentence o
         refuseUpload = reject;
         return promise;
       })
+      .mockRejectedValueOnce(
+        new ApiError(400, { code: "INVALID_MARKDOWN", error: MARKDOWN_REFUSED })
+      )
       .mockRejectedValueOnce(
         new ApiError(428, {
           code: "PRECONDITION_REQUIRED",
@@ -3492,6 +3535,11 @@ test("every string the box draws, in each of its states, is a word or sentence o
   );
   await drawn(upload.other);
   found.push(...unlisted("an upload refused"));
+  await retryUpload();
+  await drawn(MARKDOWN_REFUSED);
+  found.push(
+    ...unlisted("an upload refused as Markdown Dispatch cannot store", [MARKDOWN_REFUSED])
+  );
   await retryUpload();
   await drawn(upload.refused.PRECONDITION_REQUIRED);
   found.push(...unlisted("an upload refused for the version it names"));
