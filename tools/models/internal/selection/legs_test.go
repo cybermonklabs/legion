@@ -37,10 +37,10 @@ func TestMatrixEmitsOneLegPerLegOfTheDepth(t *testing.T) {
 	}{
 		{Options{Depth: "ci"}, []Leg{
 			{ID: "notice/quint", Model: "notice", Leg: "quint", Kind: "quint", Java: true},
-			{ID: "notice/go", Model: "notice", Leg: "go", Kind: "quint", Postgres: true},
+			{ID: "notice/go", Model: "notice", Leg: "go", Kind: "quint", Postgres: true, Go: true},
 		}},
-		{Options{Depth: "ci", Stages: []string{"go-tests"}}, []Leg{{ID: "notice/go", Model: "notice", Leg: "go", Kind: "quint", Postgres: true}}},
-		{Options{Depth: "deep"}, []Leg{{ID: "notice", Model: "notice", Kind: "quint", Java: true, Postgres: true}}},
+		{Options{Depth: "ci", Stages: []string{"go-tests"}}, []Leg{{ID: "notice/go", Model: "notice", Leg: "go", Kind: "quint", Postgres: true, Go: true}}},
+		{Options{Depth: "deep"}, []Leg{{ID: "notice", Model: "notice", Kind: "quint", Java: true, Postgres: true, Go: true}}},
 	} {
 		got, err := Matrix(t.Context(), t.TempDir(), models, tc.o, nil, io.Discard)
 		if err != nil || !slices.Equal(got, tc.want) {

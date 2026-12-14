@@ -9,7 +9,8 @@ import (
 )
 
 // Leg is one matrix leg: a model, or one leg of a model's depth, and the tools and services its
-// checks require. ID names the leg; a leg of a depth's legs runs `run Model --leg Leg`.
+// checks require. ID names the leg; a leg of a depth's legs runs `run Model --leg Leg`. Go is
+// whether the leg runs a Go test, which CI builds before the timed run (`build-go`).
 type Leg struct {
 	ID       string `json:"id"`
 	Model    string `json:"model"`
@@ -20,6 +21,7 @@ type Leg struct {
 	Fuzz     bool   `json:"fuzz"`
 	Postgres bool   `json:"postgres"`
 	Bun      bool   `json:"bun"`
+	Go       bool   `json:"go"`
 }
 
 func Matrix(ctx context.Context, root string, catalog []manifest.Model, o Options, lister *Packages, stderr io.Writer) ([]Leg, error) {
@@ -62,8 +64,10 @@ func matrixLeg(m Model, depth, id, name string) Leg {
 			continue
 		}
 		fuzz := FuzzApplies(test, profile.Fuzz) && slices.Contains(m.Stages, "fuzz")
+		runs := fuzz || slices.Contains(m.Stages, "go-tests")
 		leg.Fuzz = leg.Fuzz || fuzz
-		leg.Postgres = leg.Postgres || test.Postgres && (fuzz || slices.Contains(m.Stages, "go-tests"))
+		leg.Go = leg.Go || runs
+		leg.Postgres = leg.Postgres || test.Postgres && runs
 	}
 	// The manifest permits families only at deep. The leg needs Bun only if it runs them.
 	leg.Bun = m.usesPinnedBun && m.RunsFamilies(depth)

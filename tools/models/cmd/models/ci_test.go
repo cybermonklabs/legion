@@ -38,11 +38,11 @@ func ciRepo(t *testing.T, catalog string) string {
 func TestSelectEmitsMatrixInManifestOrder(t *testing.T) {
 	root := ciRepo(t, ciCatalog())
 	for _, depth := range []string{"ci", "deep"} {
-		quint := `{"id":"lock","model":"lock","leg":"","kind":"quint","java":false,"lean":false,"fuzz":false,"postgres":false,"bun":false}`
+		quint := `{"id":"lock","model":"lock","leg":"","kind":"quint","java":false,"lean":false,"fuzz":false,"postgres":false,"bun":false,"go":false}`
 		if depth == "ci" {
 			quint = strings.Replace(quint, `"java":false`, `"java":true`, 1)
 		}
-		const lean = `{"id":"lean","model":"lean","leg":"","kind":"lean","java":false,"lean":true,"fuzz":true,"postgres":true,"bun":false}`
+		const lean = `{"id":"lean","model":"lean","leg":"","kind":"lean","java":false,"lean":true,"fuzz":true,"postgres":true,"bun":false,"go":true}`
 		out := "[" + quint + "," + lean + "]\n"
 		command(t, root, []string{"select", "--depth", depth, "--model", "lean", "--model", "lock"}, 0, out, "")
 		command(t, root, []string{"select", "--depth", depth, "--all"}, 0, out, "")
@@ -79,7 +79,7 @@ esac
 `)
 	args := []string{"select", "--depth", "ci", "--changed-since", "base"}
 	t.Setenv("MATCH", "yes")
-	command(t, root, args, 0, "[{\"id\":\"lock\",\"model\":\"lock\",\"leg\":\"\",\"kind\":\"quint\",\"java\":true,\"lean\":false,\"fuzz\":false,\"postgres\":false,\"bun\":false}]\n", "")
+	command(t, root, args, 0, "[{\"id\":\"lock\",\"model\":\"lock\",\"leg\":\"\",\"kind\":\"quint\",\"java\":true,\"lean\":false,\"fuzz\":false,\"postgres\":false,\"bun\":false,\"go\":false}]\n", "")
 	t.Setenv("MATCH", "no")
 	command(t, root, args, 0, "[]\n", "")
 }

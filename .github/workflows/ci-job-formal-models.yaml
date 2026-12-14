@@ -181,6 +181,18 @@ jobs:
           # A failed-only rerun can reuse the selection from an earlier attempt.
           key: ${{ matrix.model.fuzz_cache_prefix }}${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ matrix.model.fuzz_cache_prefix }}
+      # Before the timed run: the leg's Go test binaries, built as run builds them, so the ci limit
+      # times the checks rather than a cold compile; the build's time goes to the step summary.
+      # why: .github/ci-notes/ci-caches.md#the-go-formal-models-family
+      - name: Build the leg's Go tests
+        if: matrix.model.go
+        env:
+          MODEL: ${{ matrix.model.model }}
+          MODEL_ID: ${{ matrix.model.id }}
+        run: |
+          start=$(date +%s)
+          "$RUNNER_TEMP/models" build-go "$MODEL"
+          printf -- '- `%s`: `models build-go %s` took %d s before the timed run.\n' "$MODEL_ID" "$MODEL" "$(( $(date +%s) - start ))" >> "$GITHUB_STEP_SUMMARY"
       - name: Run the formal models
         env:
           MODEL: ${{ matrix.model.model }}

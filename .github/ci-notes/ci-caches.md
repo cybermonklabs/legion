@@ -495,6 +495,11 @@ A test main that imports a module through an absolute replacement can still comp
 The fill builds neither fuzz-instrumented binaries nor patched fault trees; the legs compile those themselves.
 No restore timing or cache size has been measured for this integrated fill.
 
+Each formal-models leg that runs a Go test (the select job's `go` flag) runs `"$RUNNER_TEMP/models" build-go <model>` in a step of its own before `models run`, and writes that build's time to the step summary.
+The leg's `ci` limit, which `--enforce-limit` applies to `models run` alone, then times the checks, as it already leaves out the checkout, Go's setup, the restores, elan and the build of the models command; the job's own timeout bounds the build.
+A cold build cache is what a pull request meets when it adds a model's Go tests, since this family's fill on `main` builds only the Go tests `main`'s manifest names.
+For stall-notice's `go` leg on a 4-CPU arm64 builds Job (run `20261214T082948Z-a0b944eb4fb5-f405`), `models run --leg go` took 415.8 s wall from a cold build cache and 103.9 s once the same commit's build had filled it.
+
 ## Why the go-envoy-test fill starts each test binary
 
 The fill builds and starts each test binary of the envoy module with `go test -count=1 -run '^$' ./...`.

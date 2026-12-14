@@ -315,7 +315,7 @@ Otherwise it exits `0`.
 
 `select --depth ci|deep` prints one JSON array on one line, in manifest order.
 GitHub Actions can use it as a matrix with `fromJSON(...)`.
-Each entry has `id`, `model`, `leg`, `kind` and five Boolean flags.
+Each entry has `id`, `model`, `leg`, `kind` and six Boolean flags.
 A model whose depth has `legs` gives one entry per leg: `id` is `<model>/<leg>`, `leg` is the leg's name, and the flags follow the leg's own stages and the checks they decide; the CI job runs it with `--leg`. Any other model gives one entry whose `id` is the model's and whose `leg` is empty.
 
 - `java`: the leg runs Quint exhaustive checks, including any selected family.
@@ -323,6 +323,7 @@ A model whose depth has `legs` gives one entry per leg: `id` is `<model>/<leg>`,
 - `fuzz`: the leg runs a Go fuzz target.
 - `postgres`: a selected Go check needs PostgreSQL.
 - `bun`: a selected family at this depth uses `bun` as its generator.
+- `go`: the leg runs a Go test or fuzz target; the CI job runs `build-go` for its model before the timed run.
 
 Without filters, `select` includes every model. Use `--all` for the same selection or repeat `--model ID` to select named models.
 Repeat `--stage` or `--property` to filter as with `run`; `--stage` keeps each leg that runs a named stage.
