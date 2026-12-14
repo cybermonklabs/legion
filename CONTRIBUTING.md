@@ -14,7 +14,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Specialized two-build and deep-model dispatches retain their explicit scope.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint-fast` refuses an unclassified path on the pull request and in the merge group.
-  `lint / lint-fast` runs lint's checks that end in seconds on both; `lint / lint` runs the rest in the merge group and the daily run, where it also refuses a ShellCheck error in a shell file the change adds or edits.
+  `lint / lint-fast` runs, on both, lint's checks that read only the checkout, the image trigger check and the test inventory; `lint / lint` runs the rest in the merge group and the daily run, and in the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.
   A pull request skips `lint / lint` and has no `quality-report` check.
 
 - A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
