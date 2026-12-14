@@ -339,7 +339,7 @@ def closeOwed (st : Stepping) («match» : Owed → Bool) (outcome : String) : S
     st := { st with s.owed := kept }
   return st
 
-def mootOwed (st : Stepping) («match» : Owed → Bool) («by» : String) : Stepping := Id.run do
+def mootOwed (st : Stepping) («match» : Owed → Bool) («by» : Core.Withdrawal) : Stepping := Id.run do
   let mut st := st
   let mut kept : List Owed := []
   for o in st.s.owed do

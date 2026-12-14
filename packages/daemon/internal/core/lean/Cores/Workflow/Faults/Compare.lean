@@ -18,6 +18,8 @@ namespace Workflow.Faults.Compare
 
 def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
+  if r.returnTo < 0 then
+    return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
   let (a, ok) := appliedOf s.applied r.key
   if ok then
     if a.report == r.body then
@@ -208,7 +210,7 @@ def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Hand
                                                                     claim, entry, movedBack, given := true } }
   if step.role == Reviewer then
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
-  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) MootEntrySuperseded
+  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   st := owe st EffectOweTask { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack := false,
     report := carried, reason }
@@ -277,7 +279,7 @@ def returnWorkMovedBack (st : Stepping) (ti : Nat) (returnTo : Int64) (carried :
     let why := unreturnedReason t.«at» (stepAt t t.«at»).1.role
     t := { t with state := TaskStopped, stoppedReason := why }
     st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := mootOwed st (fun o => o.task == t.id) MootTaskStopped
+    st := mootOwed st (fun o => o.task == t.id) Core.TaskStopped
     let (stop, st') := emit st { (default : Effect) with
       kind := EffectStop
       notice := { (default : Notice) with
@@ -410,6 +412,8 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
 
 def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
+  if r.returnTo < 0 then
+    return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
   let (a, ok) := appliedOf s.applied r.key
   if ok then
     if a.report == r.body then

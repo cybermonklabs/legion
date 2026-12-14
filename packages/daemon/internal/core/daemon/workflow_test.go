@@ -116,7 +116,7 @@ func TestStepWorkflow(t *testing.T) {
 			t.Fatalf("the issue's state is %+v, want the core's next state %+v", next.Issues, wantIssue)
 		}
 		if got, want := wfKinds(effects), []string{"workflow owe_task", "table ask_point", "table ask_point",
-			"table ask_point", "workflow notice"}; !slices.Equal(got, want) {
+			"table ask_point", "workflow notice", "workflow end_step"}; !slices.Equal(got, want) {
 			t.Fatalf("the step answered %v, want %v: the core's close and open go to the table, the rest pass", got, want)
 		}
 		if _, held := wfFind(next.Table, wfOwedID(issue)); held {
@@ -187,7 +187,7 @@ func TestStepWorkflow(t *testing.T) {
 		next, effects := daemon.StepWorkflow(l, s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
 			wfReport("auditor", workflow.VerdictFail, ""))))
 		if got, want := wfKinds(effects), []string{"workflow stop", "table ask_point", "table ask_point",
-			"table ask_point"}; !slices.Equal(got, want) {
+			"table ask_point", "workflow end_step"}; !slices.Equal(got, want) {
 			t.Fatalf("the fail answered %v, want %v", got, want)
 		}
 		if _, held := wfFind(next.Table, wfOwedID(issue)); held {
@@ -254,7 +254,7 @@ func TestStepWorkflow(t *testing.T) {
 			daemon.CloseEvent(5_000, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
 				Outcome: workflow.OutcomeDelivered}),
 			daemon.MootEvent(5_000, core.Moot{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
-				By: daemon.MootBacklog}),
+				By: core.Backlog}),
 			daemon.OwnerCheckEvent(5_000, id),
 		} {
 			next, effects := daemon.StepWorkflow(l, s, daemon.WorkflowTableEvent(e))

@@ -1474,8 +1474,7 @@ func (g *stepGen) written(rep *workflow.Report) {
 	rep.Write, rep.Record, rep.Version, rep.Session = workflow.WriteWritten, "rec-"+rep.Key, 1+r.Int64N(3), "s-"+rep.Role
 }
 
-// mutate breaks one field of rep, each case aimed at a rule of doc.go. ReturnTo stays at or above 0:
-// Go enters the place a negative one names and panics.
+// mutate breaks one field of rep, each case aimed at a rule of doc.go.
 func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 	r := g.r
 	switch r.IntN(16) {
@@ -1520,6 +1519,9 @@ func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 		rep.Commit = ""
 	case 13:
 		rep.Verdict, rep.ReturnTo = workflow.VerdictFail, 1+r.Int64N(places+1)
+		if r.IntN(3) == 0 {
+			rep.ReturnTo = -1 - r.Int64N(2)
+		}
 	case 14:
 		rep.Task, rep.OwnClaim = "", r.IntN(2) == 0
 		if r.IntN(2) == 0 {
@@ -1534,6 +1536,7 @@ func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 // kind and its words, the outcomes of doc.go's rules and each group's taken paths. A rule no seed
 // reaches is a rule the copy is not compared on.
 var stepRules = []string{
+	"refuse INVALID_RETURN_TO",
 	"refuse HANDOFF_RETRY_CHANGED", "refuse DISPATCH_WRITE_FAILED", "refuse HANDOFF_NO_RUN", "refuse HANDOFF_STALE_GENERATION",
 	"refuse ACCEPTANCE_IS_SIGN_OFF", "refuse HANDOFF_NOT_CURRENT_PHASE", "refuse HANDOFF_NOT_THE_STEPS_WORKER",
 	"refuse HANDOFF_STALE_ENTRY", "refuse TREE_LINGERING", "refuse TASK_STOPPED", "refuse RETURN_REFUSED",
@@ -1548,7 +1551,7 @@ var stepRules = []string{
 	"effect join", "effect await_children",
 	"notice phase-finished", "notice task-stopped", "notice late-report", "notice pull-request-missing",
 	"notice review-stuck", "notice pr-blocked", "notice retro-held", "notice awaiting-children",
-	"open step", "open notice", "close delivered", "close advanced", "moot task stopped", "moot entry superseded",
+	"open step", "open notice", "close delivered", "close advanced", "moot task_stopped", "moot entry_superseded",
 	"taken, task at planning", "taken, task at implementing", "taken, task at testing", "taken, task at reviewing",
 	"taken, task at step", "taken, task at retro", "taken, task at merging", "taken, task at verifying",
 	"taken, task done", "taken, merger no longer owed", "taken, task moved into accepting", "return",
@@ -1582,7 +1585,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			case workflow.EffectClose:
 				seen["close "+f.Close.Outcome] = true
 			case workflow.EffectMoot:
-				seen["moot "+f.Moot.By] = true
+				seen["moot "+string(f.Moot.By)] = true
 			case workflow.EffectOweEntry:
 				owedAgain = true
 			case workflow.EffectOweTask:

@@ -109,6 +109,9 @@ def ratingRequiredWords (what : String) : String :=
 def ratingUnexpectedWords (what : String) : String :=
   s!"{what} names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded"
 
+def invalidReturnToWords (returnTo : Int64) : String :=
+  s!"returnTo is {returnTo}, and it names a step of the task by its place, 1 for its first; nothing was recorded"
+
 def unreturnedReason (place : Int64) (role : String) : String :=
   s!"step {place} ({role}) failed and no earlier step of the type implementation can take the work"
 

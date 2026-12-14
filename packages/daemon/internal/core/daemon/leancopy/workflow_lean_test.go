@@ -8,11 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-var workflowProofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Daemon.WorkflowProofs", Names: []string{
+var workflowProofs = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowProofs",
 	"Daemon.workflow_obligation_created", "Daemon.workflow_obligation_kept", "Daemon.workflow_owner_told_at_check",
 	"Daemon.workflow_keeps_inv", "Daemon.workflow_obligation_created_coverage",
 	"Daemon.workflow_obligation_kept_coverage", "Daemon.workflow_owner_told_at_check_coverage",
-}}
+)
 
 func TestLean_workflow_obligation_created(t *testing.T) {
 	workflowProofs.Check(t, "Daemon.workflow_obligation_created")
