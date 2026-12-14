@@ -70,7 +70,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 			return err
 		}
 		for _, row := range []record.PhaseRow{
-			{Issue: forward, Role: claim.RolePlanner, Claim: "forward-planner"},
+			{Issue: forward, Role: claim.RolePlanner, Claim: mustClaimToken(t, forward, claim.RolePlanner)},
 			{Issue: backward, Role: claim.RoleImplementer, Claim: "backward-implementer"},
 		} {
 			if err := records.PutPhase(ctx, tx, row); err != nil {
@@ -222,7 +222,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	check := openCheck(issues[4], "merged")
 	putProductionCheck(t, pool, records, check)
 
-	completes("forward", intake.HandoffComplete{Issue: forward, Role: claim.RolePlanner, Claim: "forward-planner", Generation: 1, Summary: "planned", HandoffRecord: "forward-plan", HandoffVersion: 1})
+	completes("forward", intake.HandoffComplete{Issue: forward, Role: claim.RolePlanner, Claim: mustClaimToken(t, forward, claim.RolePlanner), Generation: 1, Summary: "planned", HandoffRecord: "forward-plan", HandoffVersion: 1})
 	apply("backward", intake.BackwardMove{Issue: backward, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"})
 	assertOpen("ordinary forward and backward transitions")
 
