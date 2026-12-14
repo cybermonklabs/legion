@@ -22,10 +22,8 @@ import (
 // the Send in (e6Scripts).
 const e6ScriptEnv = "E6_SCRATCH_SCRIPT"
 
-// e6Recorded is matrix/soak-legion-e6hold-2.1.310/soak-hold-2.1.310/native.stdout.3.jsonl of
-// gs://theorem-build-io/out/legion/linux-2471/e6-20261213-crbf/e6-matrix.tar.gz, by line number:
-// Claude Code 2.1.310's own lines around attempt ec5de65a, each cut to the members a bridge reads
-// and the ids that name the line.
+// e6Recorded contains Claude Code 2.1.310's lines around a background completion and the queued
+// input ec5de65a, indexed by recorded line number and cut to the fields the bridge reads.
 var e6Recorded = map[int]string{
 	32: `{"type":"command_lifecycle","command_uuid":"412bb57f-fa7a-482e-b127-2033b71e446d","state":"queued","uuid":"f7d1f0ed-d33e-440a-a88e-67407f7b424f","session_id":"e6d43eab-5d74-4065-b9cb-c341a1e01abd"}`,
 	33: `{"type":"command_lifecycle","command_uuid":"412bb57f-fa7a-482e-b127-2033b71e446d","state":"started","uuid":"c2647065-b7a0-44ea-ac92-5d21eea53bc7","session_id":"e6d43eab-5d74-4065-b9cb-c341a1e01abd"}`,
@@ -57,14 +55,12 @@ var e6Recorded = map[int]string{
 }
 
 // e6Deliveries are the recorded case's three inbox lines (events.jsonl:24,26,28), by content.
-// main's InboxDelivery has no uuid member, so its decode drops the uuid and its bridge writes the
-// Send to Claude Code without one; 68450d21's writes it with the uuid.
 var e6Deliveries = map[string]map[string]string{
-	"E6_SLOW_SOAK_10": {"id": "delivery-5e5e1083-dd9d-4ca4-a70e-ad48b60e5fd7", "uuid": "412bb57f-fa7a-482e-b127-2033b71e446d",
+	"E6_SLOW_SOAK_10": {"id": "delivery-5e5e1083-dd9d-4ca4-a70e-ad48b60e5fd7",
 		"message": "61f1e410-267a-4545-96f5-c3eebc5a28f1", "content": "E6_SLOW_SOAK_10"},
-	"E6_SLOW_SOAK_11": {"id": "delivery-461c9df4-dd69-40e6-b2ee-83420d80e9e9", "uuid": "ec5de65a-7fa1-4f66-b398-fe46ba552c02",
+	"E6_SLOW_SOAK_11": {"id": "delivery-461c9df4-dd69-40e6-b2ee-83420d80e9e9",
 		"message": "d867afb4-93eb-4076-8013-a15f5b828924", "content": "E6_SLOW_SOAK_11"},
-	"E6_SLOW_SOAK_12": {"id": "delivery-44bfed28-76dc-4971-b4d1-6433ad6cd67e", "uuid": "37b86819-a67d-4f58-b251-08ef1436a604",
+	"E6_SLOW_SOAK_12": {"id": "delivery-44bfed28-76dc-4971-b4d1-6433ad6cd67e",
 		"message": "55618013-ef09-45fa-9d3e-c85b1ff54330", "content": "E6_SLOW_SOAK_12"},
 }
 
@@ -162,7 +158,11 @@ func e6ClaudeCode(script string) int {
 			return 3
 		}
 		if in.UUID != "" {
-			identities[e6Deliveries[text]["uuid"]] = in.UUID
+			for recorded, name := range e6Names {
+				if name == text {
+					identities[recorded] = in.UUID
+				}
+			}
 		}
 		for _, step := range steps {
 			n, isLine := step.(int)
@@ -174,43 +174,17 @@ func e6ClaudeCode(script string) int {
 			for recordedUUID, nativeUUID := range identities {
 				recorded = strings.ReplaceAll(recorded, recordedUUID, nativeUUID)
 			}
-			switch {
-			case strings.HasPrefix(recorded, `{"type":"command_lifecycle"`) && in.UUID == "":
+			if strings.HasPrefix(recorded, `{"type":"command_lifecycle"`) && in.UUID == "" {
 				// Claude Code 2.1.310 writes these rows only for an input that carries its own
 				// uuid: the case's seed, which carries none, has none (native.stdout.1.jsonl:1-6),
 				// and E6_BASELINE, which carries one, has three (:7-13).
 				continue
-			case strings.Contains(recorded, `"isReplay":true`) && in.UUID != "":
-				// Claude Code appends the user row of each input it takes; 68450d21 reads it.
-				if err := e6AppendRow(in.UUID, in.Message); err != nil {
-					fmt.Fprintln(record, "transcript", err)
-					return 3
-				}
 			}
 			write([]byte(recorded))
 			fmt.Fprintf(record, "out line %d\n", n)
 		}
 		fmt.Fprintf(record, "out done %s\n", text)
 	}
-}
-
-// e6AppendRow appends the user row of uuid to the session's transcript under CLAUDE_CONFIG_DIR, as
-// one write of one whole line.
-func e6AppendRow(uuid string, message json.RawMessage) error {
-	path := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	row, err := json.Marshal(map[string]any{"type": "user", "uuid": uuid, "sessionId": sessionID, "message": message})
-	if err != nil {
-		return err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(append(row, '\n'))
-	return errors.Join(err, file.Close())
 }
 
 // e6Answer is one inbox answer and when the test read it.
@@ -270,8 +244,28 @@ func e6Run(t *testing.T, script string, next bool) {
 	}(answers)
 	var got []e6Answer
 	seen := 0
-	// settle notes what Claude Code read and wrote since the last call, then gives the bridge 300 ms
-	// to act on it, noting each frame it wrote to the shim and each inbox answer.
+	drain := func() {
+		for {
+			select {
+			case frame, ok := <-r.frames:
+				if !ok {
+					return
+				}
+				line, _ := json.Marshal(frame)
+				note("    bridge -> shim: %s", line)
+			case answer, ok := <-answers:
+				if !ok {
+					answers = nil
+					continue
+				}
+				got = append(got, answer)
+				line, _ := json.Marshal(answer.InboxAnswer)
+				note("    inbox answer: %s", line)
+			default:
+				return
+			}
+		}
+	}
 	settle := func(what string) {
 		note("%s", what)
 		recorded := r.recorded()
@@ -283,24 +277,7 @@ func e6Run(t *testing.T, script string, next bool) {
 			}
 		}
 		seen = len(lines)
-		window := time.After(300 * time.Millisecond)
-		for {
-			select {
-			case frame := <-r.frames:
-				line, _ := json.Marshal(frame)
-				note("    bridge -> shim: %s", line)
-			case answer, ok := <-answers:
-				if !ok {
-					answers = nil
-					continue
-				}
-				got = append(got, answer)
-				line, _ := json.Marshal(answer.InboxAnswer)
-				note("    inbox answer: %s", line)
-			case <-window:
-				return
-			}
-		}
+		drain()
 	}
 	reached := func(mark string) {
 		r.t.Helper()
@@ -335,6 +312,14 @@ func e6Run(t *testing.T, script string, next bool) {
 	}
 	reached("done " + last)
 	settle("gate second opened; Claude Code wrote the rest")
+	want := 2
+	if next {
+		want = 3
+	}
+	r.waitFor("every delivery's answer", func() bool {
+		drain()
+		return len(got) >= want
+	})
 
 	when := func(at time.Time) string {
 		switch {

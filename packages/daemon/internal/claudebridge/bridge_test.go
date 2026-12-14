@@ -221,29 +221,42 @@ func fakeClaude() int {
 		emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": blocks}})
 	}
 	text := func(t string) map[string]any { return map[string]any{"type": "text", "text": t} }
+	var inputUUID string
+	var inputPending bool
+	// named names the input a fake result answers, as Claude Code 2.1.310 does for an input with
+	// a uuid (e6Recorded[40]). The seed carries none, so its result names none.
+	named := func(line map[string]any) map[string]any {
+		if inputUUID != "" {
+			line["user_message_uuids"] = []string{inputUUID}
+			if line["type"] == "result" {
+				line["user_message_uuid"] = inputUUID
+				inputPending = false
+			}
+		}
+		return line
+	}
 	result := func(subtype string, isError bool) {
-		emit(map[string]any{"type": "result", "subtype": subtype, "is_error": isError})
+		emit(named(map[string]any{"type": "result", "subtype": subtype, "is_error": isError}))
 	}
 	// failed is the result of a step Claude Code could not finish on a tool or on itself, which
 	// is no failure of the provider's: it names no terminal_reason.
 	failed := func() {
-		emit(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
-			"errors": []string{"API Error: 529 overloaded"}})
+		emit(named(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
+			"errors": []string{"API Error: 529 overloaded"}}))
 	}
 	// providerFailed is the result a provider failure ends a turn with, as the recordings carry
 	// it: subtype "success" with is_error true and terminal_reason "api_error"
 	// (testdata/api-error-529.jsonl:5). status is the api_error_status it names, and zero is the
 	// refusal, which names none (testdata/refusal-turn.jsonl:5).
 	providerFailed := func(status int) {
-		line := map[string]any{"type": "result", "subtype": "success", "is_error": true,
-			"terminal_reason": "api_error", "errors": []string{"API Error: 529 overloaded"}}
+		line := named(map[string]any{"type": "result", "subtype": "success", "is_error": true,
+			"terminal_reason": "api_error", "errors": []string{"API Error: 529 overloaded"}})
 		if status != 0 {
 			line["api_error_status"] = status
 		}
 		emit(line)
 	}
 	reader := bufio.NewReader(os.Stdin)
-	var inputUUID string
 	read := func() (fakeClaudeInput, error) {
 		var input fakeClaudeInput
 		line, err := reader.ReadBytes('\n')
@@ -253,18 +266,33 @@ func fakeClaude() int {
 		fmt.Fprintf(record, "in %s", line)
 		err = json.Unmarshal(line, &input)
 		if input.Type == "user" {
-			inputUUID = input.UUID
+			inputUUID, inputPending = input.UUID, true
 		}
 		return input, err
 	}
+	var recordedCommand string
 	write := func(line []byte) {
-		if bytes.Contains(line, []byte(`"isReplay":true`)) {
-			var echo map[string]any
-			_ = json.Unmarshal(line, &echo)
-			echo["uuid"] = inputUUID
-			line, _ = json.Marshal(echo)
+		var frame map[string]any
+		if json.Unmarshal(line, &frame) != nil {
+			fmt.Fprintf(os.Stdout, "%s\n", line)
+			return
 		}
-		fmt.Fprintf(os.Stdout, "%s\n", line)
+		if frame["type"] == "command_lifecycle" {
+			if frame["state"] == "started" {
+				recordedCommand, _ = frame["command_uuid"].(string)
+			} else if frame["command_uuid"] == recordedCommand {
+				recordedCommand = ""
+			}
+		}
+		if recordedCommand == "" && inputPending {
+			if frame["isReplay"] == true {
+				frame["uuid"] = inputUUID
+			}
+			if frame["type"] == "result" || frame["type"] == "system" && frame["subtype"] == "init" {
+				named(frame)
+			}
+		}
+		emit(frame)
 	}
 	burst := func() {
 		blocks := make([]map[string]any, 3*framesHighWater)
@@ -355,7 +383,32 @@ func fakeClaude() int {
 		body := user.Content[0].Text
 		if msg.UUID != "" {
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
-			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
+			if !strings.HasPrefix(body, "review-hold-unstarted-") {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
+			}
+		}
+		if strings.HasPrefix(body, "review-hold-") {
+			interrupt, err := read()
+			if err != nil || !interrupt.isInterrupt() {
+				return 3
+			}
+			fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
+			released("review-result")
+			foreign := map[string]any{"type": "result", "subtype": "success", "num_turns": 1}
+			if strings.HasSuffix(body, "-named") {
+				foreign["user_message_uuids"] = []string{"other-input"}
+			}
+			emit(foreign)
+			fmt.Fprintln(record, "out review-foreign-result")
+			released("review-own")
+			if msg.UUID != "" && strings.HasPrefix(body, "review-hold-unstarted-") {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
+			}
+			emit(named(map[string]any{"type": "system", "subtype": "init", "session_id": "s"}))
+			emit(map[string]any{"type": "user", "isReplay": true, "uuid": msg.UUID, "message": msg.Message})
+			result("success", false)
+			fmt.Fprintln(record, "out review-own-result")
+			continue
 		}
 		if title, ok := strings.CutPrefix(body, "/rename "); ok {
 			if os.Getenv("FAKE_CLAUDE_HOLD_SEED") != "" {
@@ -366,7 +419,7 @@ func fakeClaude() int {
 			continue
 		}
 		if file, ok := strings.CutPrefix(body, "replay "); ok {
-			replay(record, file)
+			replay(record, file, write)
 			continue
 		}
 		if file, ok := strings.CutPrefix(body, "stoppable "); ok {
@@ -386,6 +439,9 @@ func fakeClaude() int {
 			continue
 		}
 		init := map[string]any{"type": "system", "subtype": "init", "session_id": "s"}
+		if msg.UUID != "" {
+			init["user_message_uuids"] = []string{msg.UUID}
+		}
 		if body == "stop-provider" {
 			init["model"] = "claude-haiku-4-5"
 		}
@@ -623,7 +679,7 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 // made by hand, not recorded. subagent-turn.jsonl is the one recording of another release, Claude
 // Code 2.1.311, which .claude-code-pin pins. It is the whole stream of one session against a
 // stand-in endpoint. TestASubagentLineEndsNoResponse says what that endpoint served.
-func replay(record *os.File, file string) {
+func replay(record *os.File, file string, write func([]byte)) {
 	raw, err := os.ReadFile(filepath.Join("testdata", file))
 	if err != nil {
 		fmt.Fprintln(record, "replay", err)
@@ -634,7 +690,7 @@ func replay(record *os.File, file string) {
 		if i == len(lines)-1 && !waitForGate(record) {
 			return
 		}
-		fmt.Fprintf(os.Stdout, "%s\n", line)
+		write(line)
 	}
 }
 
