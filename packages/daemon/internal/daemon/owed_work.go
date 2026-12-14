@@ -64,12 +64,14 @@ func (w *workflowRuntime) owesWork(ctx context.Context, c supervise.Claim) (bool
 const noPriorityBand = 4
 
 // issueRank answers supervise's Deps.IssueRank from the record, in one read-only transaction: the
-// rank of the issue keyed key in the order admission reads (wakepace.Rank). Dispatch orders the
-// admission line by band and then by board rank (record.Issue.Rank) under the setting its stored
-// decision names (record.RankDecision.Setting): under board rank alone every issue is of one band,
-// and otherwise its band is the priority admission reads of it (record.Issue.AdmissionPriority),
-// P0 first and an issue of none after P3, which is also the rank of a project whose decision has
-// not been read yet. An issue the record does not hold is unranked.
+// rank of the issue keyed key (wakepace.Rank), its band in the waiting line and then its own board
+// rank (record.Issue.Rank). The bands are those of the setting the project's stored decision names
+// (record.RankDecision.Setting): under board rank alone every issue is of one band, and otherwise
+// its band is the priority Dispatch resolves for it (record.Issue.AdmissionPriority), P0 first and
+// an issue of none after P3, which is also the rank of a project whose decision has not been read
+// yet. It is not the order of Dispatch's decision: that decision ranks only the issues that wait for
+// a slot, so it holds no band a running issue would inherit from an issue it blocks and no delivery
+// rank. An issue the record does not hold is unranked.
 func (w *workflowRuntime) issueRank(ctx context.Context, key string) (wakepace.Rank, error) {
 	var rank wakepace.Rank
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

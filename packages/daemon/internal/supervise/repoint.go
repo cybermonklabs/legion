@@ -124,7 +124,7 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 	// lifecycle check refuses it. As for an outside end, write after the take-back and before the
 	// replacement; a failed write follows the existing owed/refused rule.
 	written := m.persist(ctx)
-	err := m.relaunchIfOwed(ctx, observation.OutOfMemory, endDisplaced)
+	err := m.relaunchIfOwed(ctx, observation, endDisplaced, false)
 	return errors.Join(written, err)
 }
 
@@ -142,7 +142,7 @@ func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Obser
 	if loc := m.claim.Locator; loc != nil {
 		incarnation, process = loc.Incarnation, loc.Label()
 	}
-	m.log.Warn("supervise: the process was displaced through no fault of its own, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over; relaunching it uncharged",
+	m.log.Warn("supervise: the process was displaced through no fault of its own, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over; it is charged nothing",
 		"incarnation", incarnation, "process", process, "observed", string(observation.Kind),
 		"podEndReading", string(observation.EndReading), "detail", observation.Detail, "cause", cause)
 	m.recordGoneEnd(ctx, cause, "", fromOutside, !fromOutside, false)
@@ -318,13 +318,12 @@ func roundHoldReleased(m *Machine, ctx context.Context, ev Event) error {
 // no record of this end, which the boot reads as a charged death: one launch failure, its
 // backoff, and a next process told that the process died.
 //
-// Each end writes one line for the claim saying what it got (continuedFromOutsideLine) before
-// recordDisplaced writes displaced's. The runtime's line for the pod's end is written before any
-// claim is decided and names every role the end ended, so this line, one per claim, is what says
-// what each role got.
+// Each end writes one line for the claim saying what it got once that is decided
+// (relaunchIfOwed): continuedFromOutsideLine where it is relaunched, and owesNothingLine where it
+// owes nothing. The runtime's line for the pod's end is written before any claim is decided and
+// names every role the end ended, so this line, one per claim, is what says what each role got.
 func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Observation) error {
-	decided := m.claim.decidedFromOutside()
-	m.log.Info(continuedFromOutsideLine, "starting", slices.Contains(unready, m.claim.State), "detail", observation.Detail)
+	decided, starting := m.claim.decidedFromOutside(), slices.Contains(unready, m.claim.State)
 	m.recordDisplaced(ctx, observation, endFromOutside, true)
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
 		return err
@@ -338,7 +337,7 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 		m.markFromOutside()
 		written = m.persist(ctx)
 	}
-	err := m.relaunchIfOwed(ctx, observation.OutOfMemory, endFromOutside)
+	err := m.relaunchIfOwed(ctx, observation, endFromOutside, starting)
 	return errors.Join(written, err)
 }
 
@@ -546,12 +545,12 @@ func (c Claim) judgedDeath() bool {
 	return c.chargedDeath() || c.EndedWork.Died && c.EndedWork.Generation == c.Generation
 }
 
-// continuedFromOutsideLine is the line, at Info, of an end from outside the claim's pod: the
-// claim's own session is resumed and nothing is charged (endedFromOutside). It carries
-// `starting`, whether the claim's agent was still starting when its pod ended, and the `detail`
-// of the reading. It is pinned as a constant because an operator and a production check read it
-// whole beside the runtime's line for the pod's end: that line says what ended, and each claim's
-// line says what that claim got.
+// continuedFromOutsideLine is the line, at Info, of an end from outside the claim's pod where the
+// claim is relaunched: its own session is resumed and nothing is charged (endedFromOutside,
+// relaunchIfOwed). It carries `starting`, whether the claim's agent was still starting when its pod
+// ended, and the `detail` of the reading. It is pinned as a constant because an operator and a
+// production check read it whole beside the runtime's line for the pod's end: that line says what
+// ended, and each claim's line says what that claim got.
 const continuedFromOutsideLine = "supervise: the claim's pod ended from outside it; continued in its own session and charged nothing"
 
 // ProcessEnd is what a replacement did to the claim's process (replaceProcess): the end the
@@ -648,28 +647,46 @@ func ProcessEnds() []ProcessEnd {
 func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 
 // relaunchIfOwed ends a displacement and an end from outside the pod (displaced, endedFromOutside)
-// once their take-back has put a task the gone turn was in back to waiting: the claim is relaunched
-// where it owes work (replaceProcess), and where it owes nothing its process, which is gone, is let
-// go with its session kept, suspended for the daemon, the end startLeft makes, so the next start
-// or delivery of its step starts it. A held suspension is ended as replaceProcess ends it, so
-// nothing is asked. A read that failed relaunches the claim: it is no word that the claim owes
-// nothing, and a claim left stopped on an open step is the loss the relaunch is for.
-func (m *Machine) relaunchIfOwed(ctx context.Context, outOfMemory bool, ending string) error {
-	if m.held == nil {
-		owes, err := m.owesWork(ctx)
-		if err != nil {
-			m.log.Warn("supervise: could not read whether the claim owes work; relaunching it", "error", err)
-		} else if !owes {
-			m.log.Info(owesNothingLine)
-			return m.suspended(ctx, SuspendedByDaemon, nil, stopOwed)
-		}
+// once their take-back has put a task the gone turn was in back to waiting, and writes what the
+// claim got once that is decided. A claim that owes nothing is let go (letGoOwingNothing). Any other
+// is relaunched (replaceProcess), an end from outside the pod writing continuedFromOutsideLine
+// first, with starting, whether the claim's agent was still starting when its pod ended.
+func (m *Machine) relaunchIfOwed(ctx context.Context, observation runtime.Observation, ending string, starting bool) error {
+	if let, err := m.letGoOwingNothing(ctx); let {
+		return err
 	}
-	_, err := m.replaceProcess(ctx, displacedMidTurn, outOfMemory, ending)
+	if ending == endFromOutside {
+		m.log.Info(continuedFromOutsideLine, "starting", starting, "detail", observation.Detail)
+	}
+	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, ending)
 	return err
 }
 
-// owesNothingLine is the line of a claim whose pod went while it owed no work (relaunchIfOwed).
-const owesNothingLine = "supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for the next start of its step"
+// letGoOwingNothing is the end of a claim whose process went with its pod through no fault of its
+// own and that owes no work (owesWork): its process, which is gone, is let go with its session
+// kept, suspended for the daemon, the end startLeft makes, so the daemon's next start of its role
+// starts it, and it writes owesNothingLine. It answers whether it let the claim go, and false for a
+// claim that owes work, which its caller relaunches. A held suspension is asked nothing: its
+// caller ends it as a relaunch ends it. A read that failed lets nothing go: it is no word that the
+// claim owes nothing, and a claim left stopped on an open step is the loss the relaunch is for.
+func (m *Machine) letGoOwingNothing(ctx context.Context) (bool, error) {
+	if m.held != nil {
+		return false, nil
+	}
+	owes, err := m.owesWork(ctx)
+	if err != nil {
+		m.log.Warn("supervise: could not read whether the claim owes work; relaunching it", "error", err)
+		return false, nil
+	}
+	if owes {
+		return false, nil
+	}
+	m.log.Info(owesNothingLine)
+	return true, m.suspended(ctx, SuspendedByDaemon, nil, stopOwed)
+}
+
+// owesNothingLine is the line of a claim whose pod went while it owed no work (letGoOwingNothing).
+const owesNothingLine = "supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for its next start"
 
 // owesWork is the daemon's answer to whether the claim owes work (Deps.OwesWork), read under the
 // RPC timeout.

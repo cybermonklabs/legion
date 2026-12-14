@@ -187,9 +187,10 @@ type Let struct {
 	Overdue bool
 }
 
-// Rank is where the issue a wake is for stands in the order admission reads (supervise's
-// Deps.IssueRank), as it stood at the wake's join. A place whose rank was not read goes after every
-// ranked place: a read that failed is no word that the issue ranks above another.
+// Rank is where the issue a wake is for stands among issues, by its band in the waiting line and
+// then its board rank (supervise's Deps.IssueRank), as it stood at the wake's join. A place whose
+// rank was not read goes after every ranked place: a read that failed is no word that the issue
+// ranks above another.
 type Rank struct {
 	Ranked bool
 	// Band is the band the issue ranks in, the lower first, and Board the issue's Dispatch board

@@ -1221,9 +1221,10 @@ A wake for a role that has an Envoy message waiting, the relaunch of a role whos
 The line `supervise: wake ran` of a wake that queue let out names its current `reason` (`message`,
 `death` or `sign-off`) when one stands; a restored first-queue position whose old reason cleared
 names none.
-Each queue is ordered by the rank admission reads of the wake's issue (its resolved priority, then its board rank, or the board rank alone under `board_rank_alone`), and wakes of one rank keep their join order.
+Each queue is ordered by the band of the wake's issue in the waiting line (the priority Dispatch resolves for it, or one band under `board_rank_alone`), then by the issue's own board rank, and wakes of one rank keep their join order.
+That is not the order Dispatch gives the waiting line: Dispatch ranks only issues that wait for a slot, so a running issue takes no band it would inherit from an issue it blocks, and no delivery rank.
 A start that waits 10 minutes from when it was first owed leaves the pacing then, outside the rate, with a warning line `supervise: an owed start waited past its bound in the wake pacing; it runs now, outside the rate`.
-When a pod goes, only the claims that owe work are relaunched: one that owes nothing keeps its session and starts with the next start or delivery of its step.
+When a pod goes, only the claims that owe work are relaunched: a worker whose step is open, a wait it declared there included, an architect of an issue in the workflow whose tree runs, and a claim that holds a task its agent has not confirmed. One that owes nothing keeps its session and starts with the daemon's next start of its role.
 
 A controller's or operator's suspension or stop keeps a waiting launch's queue position in memory.
 The machine saves its queue, join sequence, original join time and original join turn.

@@ -237,10 +237,11 @@ func TestAnIdleOwnerWhosePodWentIsRelaunchedAndToldItsAcceptance(t *testing.T) {
 	}
 }
 
-// A relaunch waits in the rank admission reads of its issue: under priority first, the priority
-// Dispatch resolves the issue to (P0 first, an issue of none after P3) and then its board rank;
-// under board rank alone, the board rank alone; an issue the record does not hold is unranked.
-func TestARelaunchTakesTheRankAdmissionReadsOfItsIssue(t *testing.T) {
+// A relaunch waits in the band of its issue in the waiting line and then at its board rank: under
+// priority first, the priority Dispatch resolves the issue to (P0 first, an issue of none after P3)
+// and then its board rank; under board rank alone, the board rank alone; an issue the record does
+// not hold is unranked.
+func TestARelaunchTakesTheBandAndBoardRankOfItsIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)

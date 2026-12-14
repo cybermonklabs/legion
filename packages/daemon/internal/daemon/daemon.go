@@ -1858,7 +1858,7 @@ type plan struct {
 	// without a workflow, where no role is the phase worker.
 	phaseRole func(ctx context.Context, issue string) (claim.Role, error)
 	// owesWork and issueRank are the workflow's answers to whether a claim owes work and to the rank
-	// admission reads of an issue (supervise.Deps.OwesWork, Deps.IssueRank); nil without a workflow,
+	// of an issue (supervise.Deps.OwesWork, Deps.IssueRank); nil without a workflow,
 	// where every claim owes work and no launch is ranked.
 	owesWork  func(ctx context.Context, c supervise.Claim) (bool, error)
 	issueRank func(ctx context.Context, issue string) (wakepace.Rank, error)

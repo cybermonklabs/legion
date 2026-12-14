@@ -184,7 +184,7 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 	r.wantNextTurn(n)
 }
 
-// A restart places each queue's relaunches in the rank admission reads of their issues
+// A restart places each queue's relaunches in the rank of their issues
 // (supervise.Deps.IssueRank), and the relaunches of one rank in the order their work was owed:
 // claims[i] is the tester of LEGION-(i+1), its work owed i+1 minutes before the rig's start, so the
 // owed order alone lets claims[3] out first. A pass that placed by owed order alone, or joined its

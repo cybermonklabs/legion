@@ -161,7 +161,7 @@ func (m *Machine) placeFor(ctx context.Context, carried *wakepace.Place, now tim
 	return place
 }
 
-// issueRank is the rank admission reads of the claim's issue (Deps.IssueRank), read under the RPC
+// issueRank is the rank of the claim's issue (Deps.IssueRank), read under the RPC
 // timeout. A read that fails is logged and answers the zero Rank: the place waits after every
 // ranked place rather than not at all.
 func (m *Machine) issueRank(ctx context.Context) wakepace.Rank {

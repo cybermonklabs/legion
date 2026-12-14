@@ -33,8 +33,8 @@ func (h *harness) endFromOutside(m *Machine) {
 // When pods go, the daemon relaunches only the claims that owe work, and the relaunches wait in the
 // pacing in the rank of their issues: the relaunch of the higher-ranked issue runs first though its
 // pod went last. The claim that owes nothing is not relaunched: its process is let go with its
-// session kept, as the daemon's own suspension, and the next start or delivery of its step starts
-// it. A daemon that relaunched every claim of a pod starts the idle reviewer too, and one whose
+// session kept, as the daemon's own suspension, and the daemon's next start of its role starts it.
+// A daemon that relaunched every claim of a pod starts the idle reviewer too, and one whose
 // pacing ignored rank starts the lower-ranked worker first.
 func TestWhenPodsGoOnlyClaimsThatOweWorkAreRelaunchedInTheRankOfTheirIssues(t *testing.T) {
 	const (
@@ -107,6 +107,85 @@ func TestAClaimWhoseOwedWorkReadFailsIsRelaunched(t *testing.T) {
 	h.wantStarts(token, 1)
 	if c := h.claimOf(m); c.State != StateLaunching {
 		t.Fatalf("the claim is %s after its owed-work read failed, want launching", c.State)
+	}
+}
+
+// The boot's replay of an end from outside the pod that a daemon decided before it stopped asks
+// whether the claim owes work, as a report of that end asks: a claim that owes work is relaunched,
+// and one whose step closed while no daemon ran is let go with its session kept. A replay that
+// relaunched every such end relaunches the second too.
+func TestTheBootsReplayOfAnEndFromOutsideRelaunchesOnlyAClaimThatOwesWork(t *testing.T) {
+	const token claim.Token = "legion-legion-legion-305-reviewer"
+	for _, owes := range []bool{true, false} {
+		t.Run(map[bool]string{true: "owing work", false: "owing nothing"}[owes], func(t *testing.T) {
+			h := pacedHarness(t, 0, func(d *Deps) {
+				d.OwesWork = func(context.Context, Claim) (bool, error) { return owes, nil }
+			})
+			c := podClaim(token, "LEGION-305", claim.RoleReviewer, h.deps.PluginContract)
+			c.DeathCharged, c.EndedWork = true, EndedWork{Cause: endFromOutside, FromOutside: true, Generation: c.Generation}
+			m := h.machineFor(c)
+
+			h.mustPostTo(m, RecordedDeath{Claim: token, Generation: c.Generation})
+
+			if owes {
+				h.wantStarts(token, 1)
+				return
+			}
+			h.wantStarts(token, 0)
+			if got := h.claimOf(m); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Locator != nil || got.Session != c.Session {
+				t.Fatalf("the replay left the claim %s by %q at %+v on session %q, want it suspended by the daemon with no process and its session kept",
+					got.State, got.SuspendedBy, got.Locator, got.Session)
+			}
+			if lines := h.logs.lines(owesNothingLine, "claim="+string(token)); len(lines) != 1 {
+				t.Fatalf("the replay wrote %v, want %q once", lines, owesNothingLine)
+			}
+		})
+	}
+}
+
+// A claim of a pod that went logs what it got once it is decided: one that owes work that it is
+// relaunched (continuedFromOutsideLine, for an end from outside the pod), and one that owes nothing
+// that it is not (owesNothingLine), with no line of its own saying that it is continued or
+// relaunched, whether the daemon replaced its pod or something outside ended it. A daemon that
+// logged the continue or the relaunch before it asked logs it for every claim.
+func TestAClaimOfAPodThatWentLogsWhetherItIsRelaunched(t *testing.T) {
+	const (
+		owing     claim.Token = "legion-legion-legion-304-implementer"
+		idle      claim.Token = "legion-legion-legion-304-reviewer"
+		displaced claim.Token = "legion-legion-legion-304-tester"
+	)
+	roles := map[claim.Token]claim.Role{owing: claim.RoleImplementer, idle: claim.RoleReviewer, displaced: claim.RoleTester}
+	h := pacedHarness(t, 0, func(d *Deps) {
+		d.OwesWork = func(_ context.Context, c Claim) (bool, error) { return c.Token == owing, nil }
+	})
+	for _, token := range []claim.Token{owing, idle, displaced} {
+		m := h.machineFor(podClaim(token, "LEGION-304", roles[token], h.deps.PluginContract))
+		if token != displaced {
+			h.endFromOutside(m)
+			continue
+		}
+		h.mustPostTo(m, RuntimeObservation{Observation: runtime.Observation{Locator: *h.claimOf(m).Locator, Kind: runtime.Gone,
+			At: h.clock.Now(), Displaced: true}})
+	}
+
+	for _, want := range []struct {
+		token     claim.Token
+		line      string
+		written   int
+		forbidden []string
+	}{
+		{owing, continuedFromOutsideLine, 1, []string{owesNothingLine}},
+		{idle, owesNothingLine, 1, []string{continuedFromOutsideLine, "relaunching"}},
+		{displaced, owesNothingLine, 1, []string{"relaunching"}},
+	} {
+		if got := len(h.logs.lines(want.line, "claim="+string(want.token))); got != want.written {
+			t.Errorf("%s wrote %q %d times, want %d", want.token, want.line, got, want.written)
+		}
+		for _, line := range want.forbidden {
+			if got := h.logs.lines(line, "claim="+string(want.token)); len(got) != 0 {
+				t.Errorf("%s wrote %v, want no line holding %q", want.token, got, line)
+			}
+		}
 	}
 }
 
