@@ -8,11 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The hold and the landed of a merge forward go to the worker of the phase they name, the role
-// that works it on today's line (TodaysRole), where that role works the head: the planner, the
-// tester, the reviewer and the merger. The workflow addresses them by that rule, and a row is held
-// to the same rule where it is queued, so a hold or a landed naming one phase and going to the
-// worker of another is refused, and the planner's is taken as the tester's is.
+// The hold and the landed of a merge forward go to the worker of the phase they name, a role whose
+// step runs as that phase, where that role works the head: the planner, the tester, the reviewer
+// and the merger. The workflow addresses them by that rule, and a row is held to the same rule where
+// it is queued, so a hold or a landed naming one phase and going to the worker of another is
+// refused, and the planner's is taken as the tester's is.
 func TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames(t *testing.T) {
 	now := time.Date(2026, 11, 23, 22, 0, 0, 0, time.UTC)
 	message := func(role claim.Role, step MergeForwardStep, at phase.Phase) MergeForwardMessage {
@@ -45,10 +45,11 @@ func TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames(t *testing.T) {
 			})
 		}
 	}
-	// The architect works accepting, and no hold or landed reaches it: the ask's checks-red notice
-	// tells it.
+	// The architect works the owner's acceptance, and no hold or landed reaches it: the ask's
+	// checks-red notice tells it.
+	owners := Issue{Key: "LEGION-208", Running: []RunningStep{{Task: "default", Place: TaskPlace{Kind: PlaceStep, Position: 5}, Role: claim.RoleArchitect, Phase: phase.Accepting}}}
 	for _, step := range []MergeForwardStep{MergeForwardHold, MergeForwardLanded} {
-		if worker, told := MergeForwardWorker(step, Issue{}, nil, "", phase.Accepting); told || worker != claim.RoleArchitect {
+		if worker, told := MergeForwardWorker(step, owners, nil, "", phase.Accepting); told || worker != claim.RoleArchitect {
 			t.Errorf("MergeForwardWorker(%s, accepting) = %q, %t; want the architect, told nothing", step, worker, told)
 		}
 	}

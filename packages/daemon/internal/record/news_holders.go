@@ -49,14 +49,17 @@ func OwedNewsItems(news TreeNews, root string) []OwedNewsItem {
 
 // NewsHolder is the claim that holds one agent's step of a member now, as the reconcile, the start,
 // the send and the root architect's summary all name it (NewsClaims.HolderOf): the claim of the
-// role of the member's step that takes work and that agent works (PhaseHolder), or, for a member
-// in accepting, the architect that owns it. Issue is the issue whose role that claim holds, the
-// member itself or the issue the owning architect's token names, Role is that role, Phase is the
-// phase of that running step (empty for an architect), and Token is the claim's.
+// role of the member's step that takes work and that agent works (PhaseHolder), or, for the
+// agent's step at accepting, the architect that owns the member. Issue is the issue whose role that
+// claim holds, the member itself or the issue the owning architect's token names, Role is that
+// role, Phase is the phase of that running step (accepting for the owning architect, empty for the
+// tree root's architect row), Task is the task of that step, whose line a holder at accepting
+// answers a move back on (empty for the root's architect row), and Token is the claim's.
 type NewsHolder struct {
 	Issue Issue
 	Role  claim.Role
 	Phase phase.Phase
+	Task  string
 	Token claim.Token
 }
 
@@ -93,7 +96,7 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, m
 			}
 		}
 		if newsAgent(step, run, open) == agent {
-			return NewsHolder{Issue: member, Role: step.Role, Phase: step.Phase, Token: token}, true, nil
+			return NewsHolder{Issue: member, Role: step.Role, Phase: step.Phase, Task: step.Task, Token: token}, true, nil
 		}
 	}
 	return NewsHolder{}, false, nil
@@ -221,15 +224,18 @@ func (c *NewsClaims) readRuns(ctx context.Context, tx pgx.Tx, records Store, iss
 }
 
 // HolderOf is the one answer to which claim holds agent's step of member now, and whether one does:
-// for a member in accepting, the architect that owns it (owningIssue: the owner walk from the
-// member itself, as the reviewer's approval notice that moved it there was routed and as sign_off
-// accepts it, which ends at its own architect while that claim holds its role, else at the nearest
-// one above it whose claim does, else at the tree root's), told on the record of agent, its
-// accepting step's; for a member in any other phase, the claim that works the role of the agent's
-// step that takes work, read from the member's stored runs (PhaseHolder). The daemon's reconcile
-// hands an agent's news to it, a start carries the news of the agents it holds, a send tells an
-// agent only while the claim it is held for is it, and the root architect's summary says how it is
-// told.
+// for the agent's step at accepting (a running step of member that runs as accepting and whose
+// news agent, newsAgent, is agent, as OwedNews names the agent of each step's news), the
+// architect that owns member (owningIssue: the owner walk from the member itself, as the
+// reviewer's approval notice that moved it there was routed and as sign_off accepts it, which ends
+// at its own architect while that claim holds its role, else at the nearest one above it whose
+// claim does, else at the tree root's), told on the record of agent, its accepting step's; for any
+// other step, the claim that works the role of the agent's step that takes work, read from the
+// member's stored runs (PhaseHolder). It reads the agent's own step, never the member's phase,
+// which names the least finished task of a plan of several, so the acceptance of one task is held
+// while another task works behind it. The daemon's reconcile hands an agent's news to it, a start
+// carries the news of the agents it holds, a send tells an agent only while the claim it is held
+// for is it, and the root architect's summary says how it is told.
 //
 // An agent it names no holder of is held by no claim, in every one of those readers alike: an
 // agent that works no step that takes work, and a token that cannot be built, the owning
@@ -237,10 +243,14 @@ func (c *NewsClaims) readRuns(ctx context.Context, tx pgx.Tx, records Store, iss
 // news, a send drops it, and the summary says that the next start of its phase tells it, as it
 // says of a member whose holder has no claim. The walk is read in the caller's transaction, once.
 func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
-	switch {
-	case c.project == "":
+	if c.project == "" {
 		return NewsHolder{}, false, nil
-	case member.Phase != phase.Accepting:
+	}
+	accepting, at, err := c.acceptingStepOf(ctx, tx, records, member, agent)
+	if err != nil {
+		return NewsHolder{}, false, err
+	}
+	if !at {
 		return PhaseHolder(ctx, tx, c, records, member, agent)
 	}
 	key, err := c.owningIssue(ctx, tx, records, member)
@@ -255,20 +265,40 @@ func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, mem
 	if err != nil {
 		return NewsHolder{}, false, nil
 	}
-	return NewsHolder{Issue: owner, Role: claim.RoleArchitect, Token: token}, true, nil
+	return NewsHolder{Issue: owner, Role: claim.RoleArchitect, Phase: phase.Accepting, Task: accepting.Task, Token: token}, true, nil
 }
 
-// HoldsRecord says whether token's claim holds the step of an agent of member whose record is the
-// one a delivery names (agent, DeliveryNewsItem.Agent: the record ToldRow answers for that step's
-// agent over told, the agent's own, or the issue's own, "", where it has none), as HolderOf names
-// that step's holder. The daemon's send tells a holder's item or opening only while its reader
-// holds such a step: the record says what that step's agent took, and a claim that holds no step
-// whose agent reads it is told nothing of it.
-func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, member Issue, told []DesignTold,
-	agent claim.Agent, token claim.Token) (bool, error) {
+// acceptingStepOf is the running step of member at accepting whose news agent is agent (newsAgent
+// over member's open runs), and whether member runs one.
+func (c *NewsClaims) acceptingStepOf(ctx context.Context, tx pgx.Tx, records Store, member Issue, agent claim.Agent) (RunningStep, bool, error) {
+	steps := member.RunningAt(phase.Accepting)
+	if len(steps) == 0 {
+		return RunningStep{}, false, nil
+	}
 	runs, err := c.readRuns(ctx, tx, records, member.Key)
 	if err != nil {
-		return false, err
+		return RunningStep{}, false, err
+	}
+	for _, step := range steps {
+		if run, open := RunOfStep(runs, member.Key, step); newsAgent(step, run, open) == agent {
+			return step, true, nil
+		}
+	}
+	return RunningStep{}, false, nil
+}
+
+// HoldsRecord is the holder of the step of an agent of member whose record is the one a delivery
+// names (agent, DeliveryNewsItem.Agent: the record ToldRow answers for that step's agent over told,
+// the agent's own, or the issue's own, "", where it has none), as HolderOf names that step's
+// holder, where token's claim is that holder, and whether it is. The daemon's send tells a holder's
+// item or opening only while its reader holds such a step: the record says what that step's agent
+// took, and a claim that holds no step whose agent reads it is told nothing of it. The holder names
+// the phase and the task of that step, which the send's holder form answers by.
+func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, member Issue, told []DesignTold,
+	agent claim.Agent, token claim.Token) (NewsHolder, bool, error) {
+	runs, err := c.readRuns(ctx, tx, records, member.Key)
+	if err != nil {
+		return NewsHolder{}, false, err
 	}
 	for _, step := range member.Running {
 		run, open := RunOfStep(runs, member.Key, step)
@@ -278,13 +308,13 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 		}
 		holder, held, err := c.HolderOf(ctx, tx, records, member, name)
 		if err != nil {
-			return false, err
+			return NewsHolder{}, false, err
 		}
 		if held && holder.Token == token {
-			return true, nil
+			return holder, true, nil
 		}
 	}
-	return false, nil
+	return NewsHolder{}, false, nil
 }
 
 // owningIssue is the key of the issue whose architect owns member now: the owner walk from the

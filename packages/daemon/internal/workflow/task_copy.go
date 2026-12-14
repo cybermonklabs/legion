@@ -16,15 +16,16 @@ import (
 // startTaskCopy gives s's task its branch at a start of the task at its first step, in the
 // transaction that starts it (record.Store.AssignTaskBranch: once, the issue's own branch for the
 // first task of the generation to start, else the first give of the task's slug the generation gave
-// no task, and the issue's own branch again for the one task a later version of a plan of one gives
-// in place of its stopped task). A task whose branch is not the issue's own, or that needs other
-// tasks, then waits for the join of its needs (joinsNeeds): the move that starts it writes the wait
-// (Engine.moveTask), and the start queues the task's task_branch row (Engine.start). The task that
-// holds the issue's own branch and needs none waits for nothing: the issue_branch row its first
-// step queues makes that branch (gateOpened). So the one task of a plan of one takes legion/<KEY>
-// and queues no row. Its callers are the two starts of a task at its first step: the start of each
-// ready task (startReady) and the start again of a stopped one (startAtFirstStep). A task the plan
-// does not hold is refused, naming it (AssignTaskBranch).
+// no task, nor, on a next change, an earlier generation, and the issue's own branch again for the
+// one task a later version of a plan of one gives in place of its stopped task). A task whose
+// branch is not the issue's own, or that needs other tasks, then waits for the join of its needs
+// (joinsNeeds): the move that starts it writes the wait (Engine.moveTask), and the start queues the
+// task's task_branch row (Engine.start). The task that holds the issue's own branch and needs none
+// waits for nothing: the issue_branch row its first step queues makes that branch (gateOpened). So
+// the one task of a plan of one takes legion/<KEY> and queues no row. Its callers are the two
+// starts of a task at its first step: the start of each ready task (startReady) and the start again
+// of a stopped one (startAtFirstStep). A task the plan does not hold is refused, naming it
+// (AssignTaskBranch).
 //
 // The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
 // plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
@@ -185,33 +186,26 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 }
 
 // startRun is the run a start of start.Role in start.Phase that names no task works, and true: the
-// run of issue its claim runs (record.Store.RunOfClaim: its open run, else its latest run at the
-// issue's generation), and for a start that names no claim, the open run the role works
-// (record.RunOfRole), the claim of the role's worker; in either case only where that run is the
-// role's (record.Run.Role) and runs a step of the start's phase, its running step at the run's place
-// (record.Issue.Running). It is false where none is: a role that works no run now, whose start
-// names no task of the plan.
+// run of issue the claim it runs under runs (record.Store.RunOfClaim: its open run, else its latest
+// run at the issue's generation), the claim it names, or for a start that names no claim the role's
+// own token, the claim such a start runs under (record.SuperviseRequest.ClaimOf); only where that run
+// is the role's (record.Run.Role) and runs a step of the start's phase, its running step at the run's
+// place (record.Issue.Running). It is false where none is: a role that works no run now, whose
+// start names no task of the plan.
 func startRun(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, start record.SuperviseRequest) (record.Run, bool, error) {
-	var run record.Run
-	if start.Claim != "" {
-		selected, ran, err := claimRun(ctx, store, tx, issue, start.Claim)
-		if err != nil || !ran {
-			return record.Run{}, false, err
-		}
-		if selected.Role != start.Role {
-			return record.Run{}, false, nil
-		}
-		run = selected
-	} else {
-		runs, err := store.OpenRuns(ctx, tx, []string{issue.Key})
+	token := start.Claim
+	if token == "" {
+		project, err := claim.ProjectToken(issue.Project)
 		if err != nil {
 			return record.Run{}, false, err
 		}
-		selected, ran := record.RunOfRole(runs, issue.Key, start.Role)
-		if !ran {
-			return record.Run{}, false, nil
+		if token, err = start.ClaimOf(project, issue.Key); err != nil {
+			return record.Run{}, false, err
 		}
-		run = selected
+	}
+	run, ran, err := claimRun(ctx, store, tx, issue, token)
+	if err != nil || !ran || run.Role != start.Role {
+		return record.Run{}, false, err
 	}
 	for _, step := range issue.Running {
 		if step.Place.StepPlace(step.Task) == run.Ref.Place() && step.Phase == start.Phase {

@@ -12,8 +12,8 @@ import (
 func TestTheSlotBindingLookupReadsOnlyItsIssuesNumberInEveryState(t *testing.T) {
 	ctx, records, st := t.Context(), NewStore(), migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-208")))
-		must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-209")))
+		must(t, writeIssue(ctx, tx, records, issueFixture("LEGION-208")))
+		must(t, writeIssue(ctx, tx, records, issueFixture("LEGION-209")))
 		for _, pr := range []PullRequest{
 			{Issue: "LEGION-208", Repo: "acme/open", Number: 42, State: PullRequestOpen},
 			{Issue: "LEGION-208", Repo: "acme/closed", Number: 42, State: PullRequestClosed},

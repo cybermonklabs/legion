@@ -326,3 +326,20 @@ no call of this package reads another consumer to guess a start.
   (`KVStore.EndReplay`); an edge listener's does not, since its grant writes no sentinel.
 - **A malformed sentinel:** the operator rewrites it. Until then the fresh mode refuses every call,
   and the fixed mode reads again rather than run fixed names over a marker it cannot read.
+
+## Forced-order tests
+
+`packages/envoy/scripts/forced-order.sh -C packages/envoy -server <version> ./consumernames`
+runs the held-write tests on hooked nats-server 2.15.1, 2.15.3 or 2.10.29.
+Consumer leadership alone is not a pull-readiness barrier: the exact pull-subject subscription
+must reach the client's server, whereas the JetStream service-import wildcard matches without
+serving a pull.
+The tests check every fetch's asynchronous batch error before judging its deliveries.
+`TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription` withholds the incoming routed
+subscription while consumer info still names a leader, then requires delivery after release.
+`TestForcedOrderFetchHelpersReportBatchErrors` makes the server reject each helper's batch and
+requires the failure to identify the error, test and server version.
+Each wait sends a consumer read again when no server answers it: nats-server 2.15.1 answers a
+consumer info from no member while the consumer's new group elects its leader, and nats.go sends
+a request once. `TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers` drops the
+readiness wait's first read and requires the wait to read again.

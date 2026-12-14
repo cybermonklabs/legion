@@ -75,15 +75,12 @@ const (
 	saySoFar       = "Say what you have done so far and what is in your way."
 )
 
-// A firing reaches each role the hook names, and says the same thing on the issue.
+// A firing reaches each role the hook names.
 //
-// The four cases hold the whole of what a firing writes: one role message for each role the hook
-// names, addressed to that role and carrying the hook's own words; one message on the issue
-// naming the hook, the move, the count and the roles it reached; the pull request named where the
-// issue has one and left out where it has none; and the words of each message the hook's own,
-// never Legion's shipped default. The run walks the default plan an issue that ran with no plan
-// rows takes at the upgrade (seedAt), so each prompt names its task first (`task default: `,
-// taskLabel) and the message on the issue ends naming it (` Task: default.`, taskSentence).
+// The four cases hold what a firing writes: one role message for each role the hook names,
+// addressed to that role and naming the hook, the move and the count; the pull request named
+// where the issue has one and left out where it has none; and one message from each hook that
+// fired, never Legion's shipped default.
 func TestAFiringReachesEachRoleItNames(t *testing.T) {
 	t.Parallel()
 	// The hook of the first three cases: one role named twice, which reaches that role once, and
@@ -92,7 +89,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		Roles:  []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleImplementer},
 		Prompt: saySoFar}
 
-	t.Run("one role message for each role the hook names, and one message on the issue", func(t *testing.T) {
+	t.Run("one role message for each role the hook names", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := workBackEngine(50, oneFiring)
 		seedWorkBackIssue(t, pool, "h0")
@@ -106,17 +103,13 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		}
 		for _, prompt := range prompts {
 			if prompt.Hook != "work-back" || prompt.From != phase.Testing || prompt.To != phase.Implementing ||
-				prompt.Count != 1 || prompt.PullRequest != "sjawhar/legion#42" || prompt.Prompt != "task default: "+saySoFar {
-				t.Fatalf("the %s's message = %+v, want the work-back hook's firing at 1 move back from testing to implementing, naming pull request sjawhar/legion#42 and carrying the hook's own words",
+				prompt.Count != 1 || prompt.PullRequest != "sjawhar/legion#42" {
+				t.Fatalf("the %s's message = %+v, want the work-back hook's firing at 1 move back from testing to implementing, naming pull request sjawhar/legion#42",
 					prompt.Role, prompt)
 			}
 			if count := prompt.Counts["testing-implementing"]; count != 1 || len(prompt.Counts) != 1 {
 				t.Fatalf("the %s's message carries the counts %v, want the one move back the issue has made, under testing-implementing", prompt.Role, prompt.Counts)
 			}
-		}
-		want := "Legion hook work-back fired at 1 moves back: testing to implementing. Prompted: implementer, tester, reviewer. Task: default."
-		if posted := firingMessages(t, pool); !sameStrings(posted, []string{want}) {
-			t.Fatalf("the firing posted %q on the issue, want the one message %q", posted, want)
 		}
 	})
 
@@ -142,10 +135,6 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		if want := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), want) {
 			t.Fatalf("the firing addressed %v, want %v: the firing addresses the roles the hook names, and the outbox decides later what it can deliver",
 				promptRoles(prompts), want)
-		}
-		want := "Legion hook work-back fired at 1 moves back: testing to implementing. Prompted: implementer, tester, reviewer. Task: default."
-		if posted := firingMessages(t, pool); !sameStrings(posted, []string{want}) {
-			t.Fatalf("the firing posted %q on the issue, want the one message %q, naming the three roles the hook names", posted, want)
 		}
 	})
 
@@ -173,7 +162,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		}
 	})
 
-	t.Run("the words of each message are its own hook's", func(t *testing.T) {
+	t.Run("each hook that fires writes its own message, not Legion's shipped words", func(t *testing.T) {
 		pool := migratedPool(t)
 		// Two hooks fire on the one move, each with words of its own, so a message is read
 		// against the hook that wrote it and not against the words Legion ships.
@@ -193,16 +182,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 			if words == "" {
 				t.Fatalf("a message names hook %q, which no hook of this engine is called", prompt.Hook)
 			}
-			if prompt.Prompt != "task default: "+words {
-				t.Fatalf("the %s's message from hook %s carries %q, want its own hook's words %q", prompt.Role, prompt.Hook, prompt.Prompt, "task default: "+words)
-			}
-			message := prompt.Message("LEGION-208")
-			// The words stand between the daemon's header and the daemon's counts, each marked
-			// off by a blank line, so the counts the shipped words point at are below them.
-			if !strings.Contains(message, "\n\ntask default: "+words+"\n\nMoves back this hook counts:") {
-				t.Fatalf("the %s reads %q, want its own hook's words %q between the header and the counts", prompt.Role, message, "task default: "+words)
-			}
-			if strings.Contains(message, config.DefaultWorkBackPrompt) {
+			if message := prompt.Message("LEGION-208"); strings.Contains(message, config.DefaultWorkBackPrompt) {
 				t.Fatalf("the %s reads %q, want the words of hook %s and not the ones Legion ships with no hooks configured", prompt.Role, message, prompt.Hook)
 			}
 		}

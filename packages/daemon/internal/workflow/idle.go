@@ -45,6 +45,10 @@ const (
 	// IdleHoldInTurn: a claim of the pod has a process in a turn, starting or stopping, or one
 	// whose launch is not yet known.
 	IdleHoldInTurn
+	// IdleHoldCheckLookOpen: a look of the production check of an issue that waits in verifying
+	// is open (pods.IdleView.CheckLookOpen). The look runs in the checking role's session until
+	// its report or its bound, whether or not a turn of it is running, so the pod is kept for it.
+	IdleHoldCheckLookOpen
 	// IdleHoldDelivery: a task, notice, message or start waits for delivery to a role of the pod;
 	// a start that waits for its pod, built before its role or unable to adopt its task's branch,
 	// is none (pods.StartWaitsForPodSQL).
@@ -205,6 +209,7 @@ var idleHoldNames = map[IdleHold]string{
 	IdleHoldRepository:     "repository",
 	IdleHoldUpdateRound:    "update_round",
 	IdleHoldInTurn:         "in_turn",
+	IdleHoldCheckLookOpen:  "check_look_open",
 	IdleHoldDelivery:       "delivery_waiting",
 	IdleHoldBackgroundWork: "background_work",
 	IdleHoldUnreported:     "unreported",
@@ -307,23 +312,21 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 // A pod is released only when all of these hold, and the first that does not is the hold the
 // decision reports:
 //
-//   - the issue is in the workflow and its tree is live: neither the issue nor its root has left
-//     the workflow, and neither lingers (pods.InWorkflowNotLingering), or a retro after the
-//     issue's close holds its pod (pods.IdleView.RetroHolds), whose agent is released once its
-//     turn ends, for a message to its role to wake it. A pod in any other state is a close's to
-//     stop, and LeftPodClose decides it: it is held while that close is still to come or still
-//     running (IdleHoldTreeNotLive), and closed where nothing else will close it. LeftPodClose
-//     decides as well a pod that only the retro's hold keeps live while a look of the issue's
-//     production check is open (pods.IdleView.CheckLookOpen), and keeps it as it keeps a left pod
-//     with an open look (IdleHoldTreeNotLive): the look runs in the checking role's session and
-//     its end is a close of its own, and a checking role of a closed issue that a release
-//     suspended is woken by nothing, since a wake brings a released claim of a closed issue back
-//     only where it is the retro's agent or a root's own architect (RetroWakeOf);
+//   - the issue and its tree are live, or an open production check or a retro after a close
+//     still uses the pod (pods.InWorkflowNotLingering). An open check keeps its saved session,
+//     not idle compute. Every other pod outside the workflow is a close's to stop, and so is one
+//     outside the workflow whose check has a look open (LeftPodClose);
 //
 //   - the daemon's project is not paused (IdleHoldPaused), and no pause holds the pod
 //     (IdleHoldPauseHeld). A pause keeps every pod of its project and starts no release (decision
 //     12 of dispatch://INFRA-3759); after the resume, a held pod that no claim uses is the second
 //     rule's (UnownedPodRelease);
+//
+//   - no look of the production check of an issue that waits in verifying is open
+//     (IdleHoldCheckLookOpen): the look holds the pod until its report or its bound. An open look
+//     outside verifying is no look of the change the issue works now — the issue runs again
+//     (record.RunsAgain), or works its next change while the check stays open — and it holds
+//     nothing of that change's pod, which the conditions below decide;
 //
 //   - the pod is not a root's that waits on an answer a person has not given. A root whose answer
 //     has come waits only for the pass that resumes it on its slot and qualifies, and the children of a root that waits on a
@@ -402,6 +405,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	issue, root := view.Standing(), view.RootStanding()
 	ordinary := issue
 	ordinary.RetroHolds = false
+	ordinary.CheckOpen = false
 	if !pods.InWorkflowNotLingering(issue, root, record.OutOfWorkflow) ||
 		view.CheckLookOpen && !pods.InWorkflowNotLingering(ordinary, root, record.OutOfWorkflow) {
 		return LeftPodClose(view, now, idle)
@@ -411,6 +415,14 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	}
 	if view.PauseHeld {
 		return IdleDecision{Hold: IdleHoldPauseHeld}
+	}
+	// A look open here is on a live issue. In verifying it is the look of the change the issue
+	// verifies, and it holds the pod until its report or its bound, whether or not a turn of it
+	// runs. Outside verifying it is not the look of the change the issue works now, whether a new
+	// run (record.RunsAgain) or the next change while the check stays open, and it holds nothing
+	// of that change's pod, which the rules below decide.
+	if view.CheckOpen && view.CheckLookOpen && issue.Phase == phase.Verifying {
+		return IdleDecision{Hold: IdleHoldCheckLookOpen}
 	}
 	if view.IsRoot() && view.Root.AwaitingPerson && !view.Root.Answered {
 		return IdleDecision{Hold: IdleHoldAwaitingPerson}
@@ -478,10 +490,9 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 
 // LeftPodClose decides the pod of an issue the workflow has taken out: one whose issue or tree
 // root has left the workflow, or lingers (pods.InWorkflowNotLingering is false). IdleRelease hands
-// it every such pod that has a live claim, and one that only a retro after a close keeps live
-// while a look of its production check is open (pods.IdleView.CheckLookOpen), and the daemon's
-// close pass every such pod whose claims have all stopped (store.LeftPods). It is pure, as the two
-// release rules are.
+// it such pods with live claims, including one with a still-active production-check look.
+// A pending open check instead uses ordinary idle release. The daemon's close pass supplies pods
+// whose claims have all stopped (store.LeftPods). The rule is pure.
 //
 // Such a pod is a close's to stop, and in every shape but one that close is still to come or
 // still running, so the rule keeps the pod for it (IdleHoldTreeNotLive). A tree that lingers is
@@ -509,9 +520,9 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 //
 //   - a role stop of the issue is still queued (pods.IdleView.RoleStopQueued): a close or a
 //     release is stopping its roles now (IdleHoldTreeNotLive);
-//   - a look of the issue's production check is open (pods.IdleView.CheckLookOpen): the look runs
-//     in the checking role's session, and its end is a close of its own, which stops that role
-//     and deletes the Sandbox (the workflow's endLookPending, closeCheck) (IdleHoldTreeNotLive);
+//   - a look of the issue's production check is open (pods.IdleView.CheckLookOpen): its report
+//     or its bound ends that active ownership (IdleHoldTreeNotLive). A pending check then uses
+//     ordinary idle release rather than closing an otherwise-messageable checker;
 //   - a retro after the issue's close is open (pods.IdleView.RetroHolds): the retro's agent works
 //     in the pod, and the retro's end stops it and deletes the Sandbox (the workflow's
 //     finishRetroAfterClose) (IdleHoldTreeNotLive);
