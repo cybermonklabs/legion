@@ -11,8 +11,13 @@
 
 - `src/transport.ts`: the document's live connection and its store of unsent edits.
 
-- `src/lib-headless.ts`: the DOM-free parse and serialize engine, which `exports` serves as `@legion/proof-editor/headless`.
-  It is the package's one Markdown reader and writer: `src/lib.ts` builds an engine of it on the live editor's own schema and puts its parse in Milkdown's `parserCtx` and its writer in `serializerCtx`.
+- `src/lib-headless.ts`: the DOM-free browser facade, which `exports` serves as `@legion/proof-editor/headless`.
+  It binds browser writes; its public API has no caller override.
+  `src/lib.ts` builds an engine through this facade on the live editor's own schema and puts its parse in Milkdown's `parserCtx` and its writer in `serializerCtx`.
+
+- `src/headless-engine.ts`: the one Markdown reader and writer, shared by the browser facade and the Go engine host.
+  Its internal write requires the actual caller role, browser or server.
+  Only the directive extension's inline-colon precaution in bracketed-link labels and destinations varies by role; the reader, all other escaping and the serializer assembly stay shared.
 
 - `src/written-values.ts` and `src/quoted-list-spacing.ts`: serializer values and flow boundaries.
   Typed-block and footnote lines inside a tight item must not add blank lines that spread it, except where a blank line is necessary to keep two blocks apart.
@@ -27,7 +32,7 @@
 
 - `src/display-read.ts`: the server display's recovery after a misplaced typed block, shared by both readers, and the UTF-8 offset helpers those places use.
   It rereads each top-level span with the caller's own read and shows a span refused on its own as its literal lines.
-  The engine host supplies its source tracing, offset translation and element budget, and keeps its raw exception path; `src/lib-headless.ts` recovers only for a read that sets `displayMisplaced`.
+  The engine host supplies its source tracing, offset translation and element budget, and keeps its raw exception path; `src/headless-engine.ts` recovers only for a read that sets `displayMisplaced`.
 
 - `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.
 

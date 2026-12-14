@@ -19,6 +19,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { DocumentJSON } from "../src/document-json.js";
 import { type BlockSpan, createEngineHost, type EngineAnswer } from "../src/engine-host.js";
+import { createHeadlessEngine } from "../src/headless-engine.js";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture.js";
 
@@ -94,7 +95,7 @@ function lineAndColumn(markdown: string, offset: number): [number, number] {
 test("every corpus file reads to the engine's document and writes to its bytes", async () => {
   const host = createEngineHost(serverBlockSchema);
   await host.ready;
-  const minting = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const minting = await createHeadlessEngine({ blockSchema: serverBlockSchema });
   const keeping = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
   const files = readdirSync(corpus).filter((file) => file.endsWith(".md"));
   expect(files.length).toBeGreaterThan(200);
@@ -122,7 +123,7 @@ test("every corpus file reads to the engine's document and writes to its bytes",
 
     // A typed block is written with its id, so the document written is one with ids minted.
     const written = answered(host.call({ op: "write", doc: mintedDoc.toJSON() }), "markdown");
-    const expected = minting.serializeMarkdown(mintedDoc);
+    const expected = minting.serializeMarkdown(mintedDoc, "server");
     expect({ file, markdown: written.markdown }).toEqual({ file, markdown: expected });
     expect(written.blocks.map((span) => span.path.join())).toEqual(
       blockPaths(mintedDoc, true).map((path) => path.join())

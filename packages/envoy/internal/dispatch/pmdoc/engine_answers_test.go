@@ -1,18 +1,20 @@
 package pmdoc
 
-// testdata/engine-answers.json holds the browser editor's answer to each question these tests ask
-// that the server's engine adapter cannot answer: an Update result's y-prosemirror decoding, one
-// browser edit of a document, and the entity names the engine decodes, each beside its input. A
-// markdown's reading and a document's writing go through the adapter itself (engineReadings,
-// engineWritings). gen.ts writes the fixture, and `bun run check` (envoy-go-build's "Check pmdoc
-// fixtures are up to date" step) fails when an answer is stale. No Go test runs Bun.
+// testdata/engine-answers.json holds the browser editor's answers to questions the server's
+// adapter cannot answer for that caller: the actual live and headless browser writings, an Update
+// result's y-prosemirror decoding, one browser edit, and entity names. Markdown readings use the
+// adapter (engineReadings). gen.ts writes the fixture, and its --check fails when an answer is stale.
+// No Go test runs Bun.
 // gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS to record the questions for regeneration.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -55,7 +57,10 @@ func recordEngineQuestions(t *testing.T, path, kind string, inputs []string) {
 	}
 	enc := json.NewEncoder(file)
 	for _, input := range inputs {
-		if err := enc.Encode(engineQuestion{Kind: kind, Input: input}); err != nil {
+		if err := enc.Encode(struct {
+			engineQuestion
+			Test string `json:"test"`
+		}{engineQuestion{Kind: kind, Input: input}, t.Name()}); err != nil {
 			_ = file.Close()
 			t.Fatalf("recording engine questions: %v", err)
 		}
@@ -112,23 +117,112 @@ func engineReadings(t *testing.T, markdowns []string) []*Node {
 	return readings
 }
 
-// engineWritings writes each document through the server's adapter of the one serializer. kind
-// identifies which caller asked, not another writer: the live and headless entry points share it.
+// Browser writes cannot use the server adapter: their directive-colon byte targets differ.
 func engineWritings(t *testing.T, kind string, docs []string) []string {
 	t.Helper()
-	written := make([]string, len(docs))
-	for index, raw := range docs {
-		doc, err := FromJSON([]byte(raw))
+	questions := make([]string, len(docs))
+	for index, doc := range docs {
+		question, err := withOrdinalBrowserQuestionIDs(doc)
 		if err != nil {
-			t.Fatalf("engine %s document %.80q: %v", kind, raw, err)
+			t.Fatalf("browser engine %s document %.80q: %v", kind, doc, err)
 		}
-		result, err := engineWrite(doc)
-		if err != nil {
-			t.Fatalf("engine %s writing of %.80q: %v", kind, raw, err)
+		questions[index] = question
+	}
+	answers := answerEngineQuestions(t, kind, questions...)
+	written := make([]string, len(answers))
+	for index, answer := range answers {
+		if err := json.Unmarshal(answer, &written[index]); err != nil {
+			t.Fatalf("browser engine %s answer for %.80q is not Markdown: %s (%v)", kind, docs[index], answer, err)
 		}
-		written[index] = result.Markdown
 	}
 	return written
+}
+
+// Non-typed block ids never reach Markdown, but fresh reader-minted ids would make the fixture
+// ask a new question on every run. Typed ids can be written and must keep their literal values.
+func withOrdinalBrowserQuestionIDs(doc string) (string, error) {
+	decoder := json.NewDecoder(bytes.NewReader([]byte(doc)))
+	decoder.UseNumber()
+	var tree any
+	if err := decoder.Decode(&tree); err != nil {
+		return "", err
+	}
+	ordinals := map[string]string{}
+	var walk func(node any)
+	walk = func(node any) {
+		object, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		typeName, _ := object["type"].(string)
+		if attrs, ok := object["attrs"].(map[string]any); ok && typeName != "doc" && !isInlineNodeType(typeName) && !IsTypedBlock(typeName) {
+			if id, ok := attrs[BlockIDAttr].(string); ok && id != "" {
+				ordinal, seen := ordinals[id]
+				if !seen {
+					ordinal = fmt.Sprintf("minted-%06d", len(ordinals)+1)
+					ordinals[id] = ordinal
+				}
+				attrs[BlockIDAttr] = ordinal
+			}
+		}
+		if children, ok := object["content"].([]any); ok {
+			for _, child := range children {
+				walk(child)
+			}
+		}
+	}
+	walk(tree)
+	if len(ordinals) == 0 {
+		return doc, nil
+	}
+	var written bytes.Buffer
+	encoder := json.NewEncoder(&written)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(tree); err != nil {
+		return "", err
+	}
+	return string(bytes.TrimSuffix(written.Bytes(), []byte("\n"))), nil
+}
+
+func TestBrowserQuestionsNormalizeOnlyNonTypedBlockIDs(t *testing.T) {
+	t.Parallel()
+	const template = `{"type":"doc","content":[{"type":"paragraph","attrs":{"blockId":"%s","other":9007199254740993},"content":[{"type":"text","text":"literal <tag>","marks":[{"type":"link","attrs":{"href":"#untouched","title":"T"}}]}]},{"type":"callout","attrs":{"blockId":"%s","kind":"note","title":"T"},"content":[{"type":"paragraph","content":[{"type":"text","text":"body"}]}]}]}`
+	const typedID = "ee918e04-907e-4ea7-a7c3-279526b92667"
+	first, err := withOrdinalBrowserQuestionIDs(fmt.Sprintf(template, "first-reader-id", typedID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := withOrdinalBrowserQuestionIDs(fmt.Sprintf(template, "second-reader-id", typedID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatalf("one document's non-typed ids make different questions:\n%s\n%s", first, second)
+	}
+	decode := func(raw string) any {
+		t.Helper()
+		var value any
+		decoder := json.NewDecoder(bytes.NewReader([]byte(raw)))
+		decoder.UseNumber()
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	want := fmt.Sprintf(template, "minted-000001", typedID)
+	if !reflect.DeepEqual(decode(first), decode(want)) {
+		t.Fatalf("normalization changed more than the non-typed block id:\n%s\nwant %s", first, want)
+	}
+	changedTyped, err := withOrdinalBrowserQuestionIDs(fmt.Sprintf(template, "first-reader-id", "another-typed-id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changedTyped == first {
+		t.Fatal("a typed id change was hidden by question normalization")
+	}
+	if _, err := withOrdinalBrowserQuestionIDs("{"); err == nil {
+		t.Fatal("an invalid JSON question was accepted")
+	}
 }
 
 // liveProofWritings returns the markdown the live Proof editor writes for each document's JSON:

@@ -1000,6 +1000,10 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		"Write to [a@b.test](mailto:a@b.test).\n":                                                                                "Write to <a@b.test>.\n",
 	}
 	for _, markdown := range []string{
+		"Ask [@session:abc](dispatch://agent/abc) about \\e.\n",
+		"[section:alpha](target)\n",
+		"[**section:alpha**](target)\n",
+		"[section:alpha](h2:abc)\n",
 		"See [`pmdoc.Parse` [source]](https://x.test) for details.\n",
 		"See [**RFC** [7231]](https://x.test) for details.\n",
 		"As shown [[1]](https://a.test)[[2]](https://b.test).\n",
