@@ -245,6 +245,128 @@ function instrument(measureJson: boolean): void {
     return rect.bottom > clip.top && rect.top < clip.bottom;
   };
   window.__visible = visible;
+  // Diagnostic only: each native paint entry of an open's target with its eligibility as the
+  // page's own watch reads it at delivery, each target added, removed or untagged, and at each
+  // mark every body of the result with its tagged targets.
+  const shownBy = (element: Element, allowPending: boolean) => {
+    const hidden = allowPending
+      ? "[hidden], [aria-hidden=true]"
+      : "[hidden], [aria-hidden=true], [data-markdown-pending]";
+    if (element.closest(hidden) !== null) return false;
+    if (!element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const rect = element.getBoundingClientRect();
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      rect.bottom <= 0 ||
+      rect.right <= 0 ||
+      rect.top >= window.innerHeight ||
+      rect.left >= window.innerWidth
+    ) {
+      return false;
+    }
+    const port = element.closest(
+      "[data-live-thread], [data-inbox-pane-scroller], [data-margin-sheet]"
+    );
+    if (port === null) return true;
+    const clip = port.getBoundingClientRect();
+    return rect.bottom > clip.top && rect.top < clip.bottom;
+  };
+  const diag = { entries: [] as Record<string, unknown>[], mutations: [] as Record<string, unknown>[] };
+  (window as unknown as { __diag: typeof diag }).__diag = diag;
+  const OPEN = "inbox-open:";
+  new PerformanceObserver((list) => {
+    const at = performance.now();
+    for (const entry of list.getEntries() as (PerformanceEntry & {
+      element: Element | null;
+      identifier: string;
+      intersectionRect: DOMRectReadOnly;
+      loadTime: number;
+      renderTime: number;
+    })[]) {
+      if (!entry.identifier.startsWith(OPEN)) continue;
+      const element = entry.element;
+      diag.entries.push({
+        at,
+        element:
+          element === null
+            ? null
+            : {
+                attr: element.getAttribute("elementtiming"),
+                connected: element.isConnected,
+                inTarget: state.target !== null && element.closest(state.target) !== null,
+                tag: element.tagName,
+                visible: element.isConnected && shownBy(element, false),
+              },
+        id: entry.identifier,
+        loadTime: entry.loadTime,
+        rect: [Math.round(entry.intersectionRect.width), Math.round(entry.intersectionRect.height)],
+        renderTime: entry.renderTime,
+      });
+    }
+  }).observe({ buffered: true, type: "element" });
+  new MutationObserver((records) => {
+    const at = performance.now();
+    for (const record of records) {
+      if (record.type === "attributes") {
+        const element = record.target as Element;
+        const value = element.getAttribute("elementtiming");
+        if (!(record.oldValue ?? "").startsWith(OPEN) && !(value ?? "").startsWith(OPEN)) continue;
+        diag.mutations.push({ at, kind: "attr", old: record.oldValue, tag: element.tagName, value });
+        continue;
+      }
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        const value = node.getAttribute("elementtiming");
+        if (value?.startsWith(OPEN)) diag.mutations.push({ at, kind: "added", tag: node.tagName, value });
+      }
+      for (const node of record.removedNodes) {
+        if (!(node instanceof Element)) continue;
+        const value = node.getAttribute("elementtiming");
+        if (value?.startsWith(OPEN))
+          diag.mutations.push({ at, kind: "removed", tag: node.tagName, value });
+      }
+    }
+  }).observe(document, {
+    attributeFilter: ["elementtiming"],
+    attributeOldValue: true,
+    attributes: true,
+    childList: true,
+    subtree: true,
+  });
+  const openTargets = () => {
+    if (state.target === null) return null;
+    const results = [...document.querySelectorAll(state.target)];
+    const tagged = (root: Element) =>
+      [...root.querySelectorAll("[elementtiming]")].filter((element) =>
+        (element.getAttribute("elementtiming") ?? "").startsWith(OPEN)
+      );
+    const describe = (element: Element) => ({
+      id: element.getAttribute("elementtiming"),
+      tag: element.tagName,
+      visible: shownBy(element, true),
+    });
+    return {
+      bodies: results
+        .flatMap((result) => [...result.querySelectorAll("[data-inbox-open-body]")])
+        .slice(0, 40)
+        .map((body) => {
+          const shown = shownBy(body, true);
+          const targets = tagged(body);
+          return {
+            pending: body.querySelector("[data-markdown-pending]") !== null,
+            shown,
+            targets: shown ? targets.slice(0, 6).map(describe) : targets.length,
+            text: (body.textContent ?? "").trim().slice(0, 40),
+          };
+        }),
+      outside: results
+        .flatMap(tagged)
+        .filter((element) => element.closest("[data-inbox-open-body]") === null)
+        .slice(0, 10)
+        .map(describe),
+    };
+  };
   window.__snapshot = (selector: string, thread = false): ResultSnapshot => {
     const results = [...document.querySelectorAll(selector)];
     let folded = 0;
@@ -288,7 +410,8 @@ function instrument(measureJson: boolean): void {
             at: performance.now(),
             atMark: state.target === null ? null : window.__snapshot(state.target, true),
             context: JSON.parse(JSON.stringify(context ?? {})),
-          });
+            targets: openTargets(),
+          } as PageState["marks"][number]);
         }
         addAction(name, context);
       };
@@ -730,6 +853,8 @@ async function press(
       inputs,
       jsonReads,
       longTasks,
+      diag: (window as unknown as { __diag: { entries: { at: number }[]; mutations: { at: number }[] } })
+        .__diag,
       marks,
       now: performance.now(),
       resources,
@@ -863,6 +988,15 @@ async function press(
     row,
     session: session.rum,
     userAgent: session.userAgent,
+    ...({
+      diag: {
+        entries: state.diag.entries.filter((entry) => inputAt !== null && entry.at >= inputAt - 1),
+        mutations: state.diag.mutations.filter(
+          (entry) => inputAt !== null && entry.at >= inputAt - 1
+        ),
+        targets: (mark as { targets?: unknown } | undefined)?.targets ?? null,
+      },
+    } as object),
   };
   Object.assign(session.from, {
     inputs: state.inputs.length,
