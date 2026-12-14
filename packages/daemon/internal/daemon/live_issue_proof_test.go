@@ -371,27 +371,20 @@ func (c *liveSession) grant() string {
 	return granted.GrantID
 }
 
-// handoff seeds on the run's Dispatch board version 1 of this claim's record of phase word,
-// written by this claim's own registered session, as `dispatch handoff-write` leaves it, and
-// answers its id. A completion of a file-backed phase names a record, and the daemon reads it
-// back from Dispatch and refuses one another session wrote (api/handoff.go's handoffRecord), so
-// a completion that names one writes its own first, as a worker does.
-func (c *liveSession) handoff(word string) string {
-	return c.p.board.handoff(c.p.key, word, c.session)
+// report is the handoff report of phase word this claim's completion carries, which the daemon
+// writes to the run's Dispatch board as the phase's record under this claim's session: the same
+// for each completion of word by this session, as a worker that sends one completion again sends
+// one report.
+func (c *liveSession) report(word string) string {
+	return handoffReport(c.p.key, c.session, word)
 }
 
-// complete reports this role's completion of the phase it works, from the turn it is in, naming
-// handoffID, a handoff record of that phase this claim wrote, and returns the status and the
-// refusal the daemon answered. Every record the board seeds is version 1 of its own id, so each
-// completion that names one names version 1 and a record of its own, and no two are the same one;
-// a completion with handoffID "" names no record and no version.
-func (c *liveSession) complete(summary, commit, verdict, handoffID string) (int, api.Failure) {
+// complete reports this role's completion of the phase it works, from the turn it is in, carrying
+// report, the handoff report of that phase ("" for none), and returns the status and the refusal
+// the daemon answered.
+func (c *liveSession) complete(summary, commit, verdict, report string) (int, api.Failure) {
 	c.p.t.Helper()
-	req := api.HandoffCompleteRequest{Summary: summary, Commit: commit, Verdict: verdict, HandoffID: handoffID}
-	if handoffID != "" {
-		req.HandoffVersion = 1
-	}
-	return c.completeWith(req)
+	return c.completeWith(api.HandoffCompleteRequest{Summary: summary, Commit: commit, Verdict: verdict, Report: report})
 }
 
 // completeWith posts req, the completion whole as a pane sends it, with a grant minted for this

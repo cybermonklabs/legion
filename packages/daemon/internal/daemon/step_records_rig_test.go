@@ -971,13 +971,6 @@ func handoffReport(issue, session, word string) string {
 	return fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
 }
 
-// writeHandoff is writeHandoffBodyOf the walk's issue, its body handoffReport's. The live drivers
-// that still write a record as the agent (tasks_joined_live_test.go) call it.
-func (r *stepRecordsRig) writeHandoff(session, word string) (string, int) {
-	r.t.Helper()
-	return r.writeHandoffBodyOf(r.key, session, word, handoffReport(r.key, session, word))
-}
-
 // writeHandoffBodyOf writes issue's handoff record of word under session with body, as
 // `dispatch handoff-write` does with the agent's bearer (agent), and answers its id and version.
 // The live drivers that still write a record as the agent call it.

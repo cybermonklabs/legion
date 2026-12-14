@@ -1,11 +1,10 @@
 // A retained claim can complete a phase its issue has left, so only the daemon's
-// claim-scoped record can select the handoff this report reads.
+// claim-scoped record can select the phase this completion is of.
 
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { daemonContract } from "../../packages/contracts/src/daemon-contract";
 import type { LegionRole } from "../../packages/contracts/src/legion-roles";
-import { DISPATCH_CLIENT_USER_AGENT } from "../../packages/envoy-client/src/dispatch-http";
-import { sessionConfigFile } from "../../packages/envoy-client/src/session-settings";
 import manifest from "../../packages/pi-legion/package.json";
 import { createLegionDaemonClient } from "../../packages/pi-shared/src/daemon-client";
 import { paneHandoffReport, stepCopy } from "../../packages/pi-shared/src/handoff-record";
@@ -15,13 +14,11 @@ function refuse(why: string): never {
   process.exit(2);
 }
 
-const [base, claim, role] = process.argv.slice(2);
-if (base === undefined || claim === undefined || role === undefined) {
-  refuse("usage: bun scripts/e2e/completion-head.ts <daemon-url> <claim-token> <role>");
-}
-const session = process.env.DISPATCH_SESSION_ID;
-if (session === undefined || session === "") {
-  refuse("DISPATCH_SESSION_ID names the session this report is made as, and it is not set");
+const [base, claim, role, reportFile] = process.argv.slice(2);
+if (base === undefined || claim === undefined || role === undefined || reportFile === undefined) {
+  refuse(
+    "usage: bun scripts/e2e/completion-head.ts <daemon-url> <claim-token> <role> <report-file>"
+  );
 }
 const issue = process.env.LEGION_ISSUE;
 if (issue === undefined || issue === "") {
@@ -31,13 +28,7 @@ if (issue === undefined || issue === "") {
 const daemon = createLegionDaemonClient(base, {
   pluginContract: daemonContract(manifest, resolve(import.meta.dir, "../../packages/pi-legion")),
 });
-const report = paneHandoffReport(
-  sessionConfigFile("omp", process.env),
-  process.env,
-  process.cwd(),
-  session,
-  DISPATCH_CLIENT_USER_AGENT
-);
+const report = paneHandoffReport(process.env);
 
 try {
   const record = await daemon.record(issue, { claim });
@@ -48,7 +39,8 @@ try {
         record.tasks === undefined
           ? record
           : { ...record, step: stepCopy(process.env, record, claim) },
-        role as LegionRole
+        role as LegionRole,
+        readFileSync(reportFile, "utf8")
       )
     )
   );
