@@ -423,8 +423,8 @@ interface WallTime {
 type WallDate = Pick<WallTime, "day" | "month" | "year">;
 
 interface WallClock {
-  /** The first instant of a local date: its midnight, or, where the clock jumps over midnight,
-   *  the instant the jump ends. */
+  /** The earliest instant whose local date is that date or later: its first midnight, or where
+   *  the clock jumps over midnight, the instant the jump ends. */
   readonly dayStart: (year: number, month: number, day: number) => number;
   readonly read: (at: number) => WallTime;
 }
@@ -447,9 +447,15 @@ function utcOf(
   return Date.UTC(year + 400, month - 1, day, hour, minute, second) - GREGORIAN_CYCLE;
 }
 
+/** Further from UTC than any offset the zone data holds, about 16 hours at most. */
+const REACH = 17 * HOUR;
+/** Offsets are sampled this far apart, and each change between two samples is found by halving. */
+const SAMPLE = 6 * HOUR;
+
 function wallClock(timeZone: string): WallClock {
   const format = new Intl.DateTimeFormat("en-US", {
     day: "numeric",
+    era: "short",
     hour: "numeric",
     hourCycle: "h23",
     minute: "numeric",
@@ -462,13 +468,15 @@ function wallClock(timeZone: string): WallClock {
     const parts = format.formatToParts(at);
     const part = (type: Intl.DateTimeFormatPartTypes): number =>
       Number(parts.find((one) => one.type === type)?.value ?? Number.NaN);
+    // Without its era, a year before year 1 reads as its year of that era: 1 BC as 1.
+    const bc = parts.find((one) => one.type === "era")?.value === "BC";
     return {
       day: part("day"),
       hour: part("hour"),
       minute: part("minute"),
       month: part("month"),
       second: part("second"),
-      year: part("year"),
+      year: bc ? 1 - part("year") : part("year"),
     };
   };
   const offsetAt = (at: number): number => {
@@ -476,14 +484,40 @@ function wallClock(timeZone: string): WallClock {
     const whole = Math.floor(at / 1000) * 1000;
     return utcOf(wall.year, wall.month, wall.day, wall.hour, wall.minute, wall.second) - whole;
   };
-  // Read the offset twice because it can change between UTC and the local instant. Where the
-  // clock jumps over midnight, that instant falls on the date before; the date then starts where
-  // the jump ends, midnight at the offset in force before it.
+  /** The first whole second after `lo`, up to `hi`, whose offset differs from `lo`'s. */
+  const changeIn = (lo: number, hi: number): number => {
+    const offset = offsetAt(lo);
+    let same = Math.floor(lo / 1000);
+    let other = Math.floor(hi / 1000);
+    while (other - same > 1) {
+      const middle = Math.floor((same + other) / 2);
+      if (offsetAt(middle * 1000) === offset) same = middle;
+      else other = middle;
+    }
+    return other * 1000;
+  };
+  // A day starts at the earliest instant whose local date is that day or later. Around its
+  // midnight read as UTC, the offset changes only where the clock does, so the instants there fall
+  // into stretches of one offset each, and in a stretch of offset `o` the local date reaches the day
+  // at `wall - o`. The day starts in the first stretch that reaches it, at the later of the
+  // stretch's start and `wall - o`: a local midnight, the end of a jump over midnight, or the first
+  // of two midnights where the clock goes back over one.
   const dayStart = (year: number, month: number, day: number): number => {
     const wall = utcOf(year, month, day, 0);
-    const at = wall - offsetAt(wall - offsetAt(wall));
-    const local = read(at);
-    return utcOf(local.year, local.month, local.day, 0) < wall ? wall - offsetAt(at) : at;
+    const starts = [wall - REACH];
+    for (let lo = wall - REACH; lo < wall + REACH; lo += SAMPLE) {
+      let from = lo;
+      while (offsetAt(from) !== offsetAt(lo + SAMPLE)) {
+        from = changeIn(from, lo + SAMPLE);
+        starts.push(from);
+      }
+    }
+    let at = Number.NaN;
+    for (const [index, start] of starts.entries()) {
+      at = Math.max(start, wall - offsetAt(start));
+      if (at < (starts[index + 1] ?? Number.POSITIVE_INFINITY)) break;
+    }
+    return at;
   };
   return { dayStart, read };
 }
@@ -540,13 +574,14 @@ function lastDayStart(to: number, clock: WallClock): WallDate {
 }
 
 /** Local day starts `days` apart up to `to`, starting with `first`, the first day start on the
- *  axis. */
+ *  axis. A date the clock skips whole starts where the next date does, so it gets no tick of its
+ *  own. */
 function dayTicks(first: WallDate, to: number, days: number, clock: WallClock): GanttTick[] {
   const ticks: GanttTick[] = [];
   for (let count = 0; ; count += 1) {
     const at = clock.dayStart(first.year, first.month, first.day + count * days);
     if (!(at <= to)) return ticks;
-    ticks.push({ at, day: true });
+    if (ticks.at(-1)?.at !== at) ticks.push({ at, day: true });
   }
 }
 

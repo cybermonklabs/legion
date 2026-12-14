@@ -1239,6 +1239,54 @@ test("an hour tick at the first instant of a day whose midnight the clock skips 
   expect(santiagoDay(10).axis.step).toBe(6 * HOUR);
 });
 
+test("a due day before a midnight the clock repeats ends at the first midnight, and that midnight is a dated tick", () => {
+  // On 29 October 2021 Amman's clock goes back from 01:00 +03 to 00:00 +02 at 22:00Z, so midnight
+  // comes at 21:00Z and again at 22:00Z: the day starts at 21:00Z.
+  const timeZone = "Asia/Amman";
+  const start = Date.parse("2021-10-28T21:00:00Z");
+  expect(
+    chartOf([], { due: "2021-10-28", now: Date.parse("2021-10-28T12:00:00Z"), timeZone }).due
+  ).toBe(start);
+  const hourly = chartOf(
+    [{ dependsOn: [], end: start + 2 * HOUR, key: "A", label: "A", start: start - 2 * HOUR }],
+    { now: start + 2 * HOUR, timeZone }
+  );
+  expect(ticksOf(hourly)).toEqual([
+    "2021-10-28T19:00:00.000Z",
+    "2021-10-28T20:00:00.000Z",
+    "2021-10-28T21:00:00.000Z day",
+    "2021-10-28T22:00:00.000Z",
+    "2021-10-28T23:00:00.000Z",
+  ]);
+});
+
+// Apia skipped 30 December 2011: its clock went from 24:00 on the 29th at -10 to 00:00 on the 31st
+// at +14, at 2011-12-30T10:00Z. A date that does not exist gets no tick, so no two ticks stand at
+// one instant, and the tick where the date jumps stands on 31 December.
+test("a date the clock skips whole gets no tick of its own", () => {
+  const timeZone = "Pacific/Apia";
+  const daily = chartOf([], {
+    due: "2012-01-01",
+    now: Date.parse("2011-12-27T12:00:00Z"),
+    ticks: 6,
+    timeZone,
+  });
+  expect(daily.axis.step).toBe(DAY);
+  expect(ticksOf(daily)).toEqual([
+    "2011-12-28T10:00:00.000Z day",
+    "2011-12-29T10:00:00.000Z day",
+    "2011-12-30T10:00:00.000Z day",
+    "2011-12-31T10:00:00.000Z day",
+    "2012-01-01T10:00:00.000Z day",
+  ]);
+});
+
+// R4 holds the due mark from 0001-01-01. In Los Angeles, at its local mean time of -7:52:58, that
+// day ends at 0001-01-02T07:52:58Z, and the hours before its start read the year before year 1.
+test("a due day of 0001-01-01 west of UTC ends at the next local midnight", () => {
+  expect(chartOf([], { due: "0001-01-01" }).due).toBe(Date.parse("0001-01-02T07:52:58Z"));
+});
+
 test("a span shorter than one hour is drawn one hour long", () => {
   const layout = chartOf(asIssues([{ estimate: 20, label: "A" }]));
   expect([iso(layout.axis.from), iso(layout.axis.to)]).toEqual([t("19:00"), t("20:00")]);
