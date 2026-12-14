@@ -14,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -890,7 +891,7 @@ func TestASameIdentityRollbackResetsTheSummaryLoopsOldWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
-	store := openStore(t, conn)
+	store := openStore(t, bustest.Fixture(conn))
 	pub := &recPub{}
 	logger := logging.New("test")
 	const debounce = time.Hour

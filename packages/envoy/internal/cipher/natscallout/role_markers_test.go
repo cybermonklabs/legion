@@ -31,6 +31,7 @@ func TestTheAuthServiceGivesEachListenerTheRoleBucketPurge(t *testing.T) {
 		config.NATSDaemon:            false,
 		config.NATSMeasure:           false,
 		config.NATSJSRead:            false,
+		config.NATSProofFrontier:     false,
 		config.NATSStepDown:          false,
 		config.NATSOSSVFind:          false,
 		config.NATSOSSVFindConsumers: false,
@@ -57,7 +58,7 @@ func TestTheAuthServiceGivesEachListenerTheRoleBucketPurge(t *testing.T) {
 			case config.NATSDispatch, config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener:
 				machine = "example-hub"
 			}
-			if kind == config.NATSEdgeListener {
+			if kind == config.NATSEdgeListener || kind == config.NATSProofFrontier {
 				scope = "ACME"
 			}
 			entries, err := config.ParseNATSServices(string(kind)+"/"+machine+"/"+scope+"="+account, boot.Settings{})
