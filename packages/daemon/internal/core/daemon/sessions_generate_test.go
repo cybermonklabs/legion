@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -31,7 +32,69 @@ func fixedComposedSequences() []composedRun {
 		l, start, evs := composedSequence(seed)
 		runs = append(runs, composedRun{seed: seed, limits: l, start: start, events: evs})
 	}
-	return runs
+	return append(runs, outageEndsRun())
+}
+
+// outageEndsRun is the run, seed 0, in which an outage item opens and ends: a worker declares a
+// wait and stops being wanted, so its wait's work point wakes no one; the wait's obligation joins
+// the project's outage item at its outage point; then the worker is wanted again, its due wait is
+// woken, and the end of that obligation, the item's only one, ends the item.
+func outageEndsRun() composedRun {
+	l := daemon.DefaultSessionsLimits()
+	l.Delivery.Table = daemon.Limits{Runner: 1_000, Turn: 6_000, Start: 60_000, WorkStart: 20_000, WorkDeliver: 20_000,
+		WorkNotice: 20_000}
+	var s daemon.SessionsState
+	var evs []daemon.SessionsEvent
+	var asks []daemon.TableEffect
+	add := func(e daemon.SessionsEvent) {
+		evs = append(evs, e)
+		var effects []daemon.SessionsEffect
+		s, effects = daemon.StepSessions(l, s, e)
+		for _, f := range effects {
+			if f.Core == "table" && f.Table.Kind == daemon.AskPoint {
+				asks = append(asks, f.Table)
+			}
+		}
+	}
+	launch := func(agent string) int64 {
+		for _, a := range s.Sessions.Agents {
+			if a.Key == agent {
+				return a.Launch
+			}
+		}
+		return 0
+	}
+	worker := func(at core.Time, wants []sessions.Want) daemon.SessionsEvent {
+		return daemon.NewSessionsCoreEvent(sessions.NewDesired(at, sessions.Desired{Agent: "a1", Issue: "I1", Role: "implementer",
+			Backend: "codex", NoPlugin: true, Wants: wants}))
+	}
+	add(daemon.NewSessionsCoreEvent(sessions.NewIssueFacts(1_000, sessions.IssueFacts{Issue: "I1", Status: sessions.Workflow,
+		Rank: 1, Owners: []string{"ctl"}, Pod: "p1"})))
+	add(daemon.NewSessionsCoreEvent(sessions.NewAdmitted(2_000, "I1", 1)))
+	add(daemon.NewSessionsCoreEvent(sessions.NewDesired(3_000, sessions.Desired{Agent: "ctl", Role: "controller",
+		Backend: "codex", NoPlugin: true, Wants: []sessions.Want{{Reason: sessions.ReasonController, Ref: "c"}}})))
+	add(worker(3_000, []sessions.Want{{Reason: sessions.ReasonStep, Ref: "T1"}}))
+	for _, a := range []string{"ctl", "a1"} {
+		add(daemon.NewSessionsCoreEvent(sessions.NewRegistered(4_000, sessions.Registered{Agent: a, Launch: launch(a),
+			Session: "s-" + a})))
+		add(daemon.NewSessionsCoreEvent(sessions.NewReady(4_000, a, launch(a))))
+	}
+	add(daemon.NewSessionsCoreEvent(sessions.NewWaitDeclared(5_000, sessions.WaitDeclared{Wait: "w1", Agent: "a1",
+		Run: "R1", For: 10_000})))
+	add(worker(6_000, nil))
+	// Every point the table asked for, in time order, each at its time.
+	for len(asks) > 0 {
+		slices.SortStableFunc(asks, func(a, b daemon.TableEffect) int { return cmp.Compare(a.At, b.At) })
+		a := asks[0]
+		asks = asks[1:]
+		if a.Ref.Kind == sessions.KindWait && a.Point == daemon.PointOutage {
+			add(daemon.NewSessionsPointEvent(a.At, a.Ref, a.Point))
+			add(worker(a.At+1_000, []sessions.Want{{Reason: sessions.ReasonStep, Ref: "T1"}}))
+			break
+		}
+		add(daemon.NewSessionsPointEvent(a.At, a.Ref, a.Point))
+	}
+	return composedRun{seed: 0, limits: l, events: evs}
 }
 
 // Each branch of the composed routing, as composedCopy names it. Each is named where its own rule
@@ -285,6 +348,13 @@ func (g *composedGen) drive() {
 		g.add(daemon.NewSessionsCoreEvent(sessions.NewIssueFacts(at, sessions.IssueFacts{Issue: iss, Status: sessions.Backlog,
 			Rank: 1, Owners: composedOwners[iss], Pod: "p1"})))
 	case 10:
+		// Most often the agent whose wait sits in an outage item, so its end can end the item.
+		for _, en := range g.s.Delivery.Table.Entries {
+			if en.ID.Kind == sessions.KindWait && en.Outage != 0 && !g.chance(3) {
+				agent = en.ID.Subject[:strings.LastIndex(en.ID.Subject, "/")]
+				break
+			}
+		}
 		g.add(daemon.NewSessionsCoreEvent(sessions.NewWaitEnded(at, sessions.WaitEnded{Agent: agent,
 			Cause: g.pick([]string{sessions.WaitEndedNews, sessions.WaitEndedFresh, sessions.WaitEndedRunEnd})})))
 	default:

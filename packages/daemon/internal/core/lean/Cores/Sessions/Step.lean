@@ -913,7 +913,8 @@ def Ctx.moot (c : Ctx) (w : Wait) (by_ : Core.Withdrawal) : Ctx :=
   else c
 
 /-- `waitDeclared`: a wait id holds no `/`, so the last `/` of a subject splits agent key from id.
-The test reads the id's characters, which `decide` evaluates. -/
+The test reads the id's characters, which `decide` evaluates. The wait opens no obligation while a
+backlog or a pause holds its agent: it is kept withdrawn, episode 0. -/
 def Ctx.waitDeclared (c : Ctx) (ev : WaitDeclared) : Ctx :=
   if ev.for <= 0 || ev.wait.toList.contains '/' then c
   else if (c.s.agent? ev.agent).isNone then c
@@ -922,7 +923,9 @@ def Ctx.waitDeclared (c : Ctx) (ev : WaitDeclared) : Ctx :=
       | some old => c.endWait old waitNewWait
       | none => c
     let w : Wait := { id := ev.wait, agent := ev.agent, run := ev.run, «until» := c.s.now + ev.for }
-    let (c, episode) := c.openWait w
+    let opens := (c.s.agent? ev.agent).any fun a =>
+      c.s.blocked a != BlockedBacklog && c.s.blocked a != BlockedPaused
+    let (c, episode) := if opens then c.openWait w else (c, 0)
     c.setS { c.s with waits := putBy (·.agent) { w with episode } c.s.waits }
 
 def Ctx.waitEnded (c : Ctx) (ev : WaitEnded) : Ctx :=
@@ -998,21 +1001,22 @@ def Ctx.pauseSet (c : Ctx) (paused : Bool) : Ctx :=
   else if !paused && was then c.reopenWaits (fun _ => true)
   else c
 
-/-- `dropWithdrawn`: the waits of the agents `inA` names that a withdrawal left with no open
-obligation, removed with nothing emitted. -/
-def Ctx.dropWithdrawn (c : Ctx) (inA : Agent → Bool) : Ctx :=
-  c.setS { c.s with waits := c.s.waits.filter fun w =>
-    !((c.s.agent? w.agent).any fun a => w.episode == 0 && inA a) }
+/-- `endWaitsAtClose`: every wait of the agents `inA` names ends, in wait order: an open one is
+withdrawn by `run_end`, a withdrawn one is only dropped. -/
+def Ctx.endWaitsAtClose (c : Ctx) (inA : Agent → Bool) : Ctx :=
+  let ofThem (w : Wait) : Bool := (c.s.agent? w.agent).any inA
+  let c := (c.s.waits.filter ofThem).foldl (fun c w => c.moot w Core.RunEnd) c
+  c.setS { c.s with waits := c.s.waits.filter fun w => !ofThem w }
 
 /-- `issueFacts`: the issue's facts, then its agents' waits withdrawn at a move to backlog, opened
-again at its return to the workflow, and dropped at its move to closed. -/
+again at its return to the workflow, and ended at any move to closed. -/
 def Ctx.issueFacts (c : Ctx) (ev : IssueFacts) : Ctx :=
   let prev := ((c.s.issue? ev.issue).map (·.status)).getD ""
   let c := c.issueFactsSet ev
   let ofIssue (a : Agent) : Bool := a.issue == ev.issue
   if prev != Backlog && ev.status == Backlog then c.mootWaits ofIssue Core.Backlog
   else if prev == Backlog && ev.status == Workflow then c.reopenWaits ofIssue
-  else if prev == Backlog && ev.status == Closed then c.dropWithdrawn ofIssue
+  else if prev != Closed && ev.status == Closed then c.endWaitsAtClose ofIssue
   else c
 
 /-! ## The settle loop and the launch line (`line.go`) -/
