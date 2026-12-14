@@ -19,6 +19,7 @@ import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/k
 import { $nodeSchema } from "@milkdown/kit/utils";
 
 import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+import { ciRepoRefusal } from "./ci-repo.js";
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
@@ -423,7 +424,8 @@ function domAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, 
  * issue than the document's, `documentRef` (`otherIssueRefusal`), which the document service
  * refuses on every write that takes markdown and records no tie of on a browser's write: a paste -
  * HTML, or plain text, which the editor reads through this rule too - builds no block a write of
- * the document would be refused for.
+ * the document would be refused for. So is a check whose `ci_repo` the document service refuses
+ * (`ciRepoRefusal`).
  */
 function parsedDomAttrs(
   type: BlockTypeSchema,
@@ -444,6 +446,7 @@ function parsedDomAttrs(
     if (!creatableValue(version, definition, attributes[name])) return false;
   }
   if (otherIssueRefusal(type, attributes, documentRef) !== undefined) return false;
+  if (ciRepoRefusal(type.name, null, attributes) !== undefined) return false;
   return attributes;
 }
 

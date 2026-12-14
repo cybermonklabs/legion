@@ -317,7 +317,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped, as the Go renderer writes it.
     Upstream's handler writes every link and decides which are autolinks; each writer's own `text` handler writes the text of every other link.
 
-84. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
+85. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
+
+86. A check's `ci_repo` that the document service refuses, held through legion's own `./ci-repo`.
+    `src/typed-block-commands.ts`'s `dispatchUnlessRefused` throws `ciRepoRefusal`'s refusal after `otherIssueRefusal`'s, so no command writes such a value, and its doc comment names it.
+    `src/block-schema.ts`'s `parsedDomAttrs` reads no typed block's section holding one, and its doc comment says so.
+    `src/lib.ts`'s `installCreationGate` makes a markdown parse through `parserCtx` throw for content holding one (`assertCIRepoRule`), and its doc comment says that `setMarkdown`, a load, reads one as it is.
 
 ## The two micromark copies
 

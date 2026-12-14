@@ -8,8 +8,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // gateCheck is k1, a before_merge check, and gateCheckReworded the same check after its words
@@ -205,6 +208,33 @@ func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
 			other, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, "acme/gadgets", r.base)
 			if err != nil || !slices.Equal(other.Failing, row.other) {
 				t.Errorf("at an acme/gadgets pull request's head, the same commit, the gate answers %+v (%v); want failing %v", other, err, row.other)
+			}
+		})
+	}
+}
+
+// TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead holds the gate closed for a check
+// whose ci_repo the rule of ci_repo refuses, which only a browser write can leave until settlement
+// removes it: with no pass, it blocks a pull request of every repository, as a check with a blank
+// ci_repo does. A valid ci_repo of another repository is the control: no check of that pull
+// request.
+func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		ciRepo string
+		want   []string
+	}{
+		{"acme", []string{"c1"}},
+		{"acme/widgets/extra", []string{"c1"}},
+		{"acme/..", []string{"c1"}},
+		{"acme/widgets", nil},
+	} {
+		t.Run(row.ciRepo, func(t *testing.T) {
+			t.Parallel()
+			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CIRepo: row.ciRepo,
+				PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo}}
+			if got := gateResultsOf([]displaymodel.CheckBlock{check}, nil, headCommit, "acme/gadgets", nil); !slices.Equal(got.Failing, row.want) {
+				t.Errorf("at an acme/gadgets pull request, c1 with ci_repo %q and no pass: the gate answers failing %v, want %v", row.ciRepo, got.Failing, row.want)
 			}
 		})
 	}

@@ -110,6 +110,7 @@ import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretOnFocusPlugin } from "./caret-on-focus";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 import { cellLineWidthsPlugin } from "./cell-line-widths-plugin";
+import { assertCIRepoRule } from "./ci-repo";
 import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
@@ -651,6 +652,8 @@ function installSelfHealingParser(ctx: Ctx): void {
  * `schema.cached` and every HTML paste and drop reads with, no longer reads such a node or mark,
  * so its content is kept without it. A document the editor reads (the collab sync, a node it
  * already draws) passes through neither, so it keeps every element it holds.
+ * The parse through `parserCtx` throws too for a check whose `ci_repo` the document service
+ * refuses (`assertCIRepoRule`), which `setMarkdown`, a load, reads as it is.
  */
 function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
   const schema = ctx.get(schemaCtx);
@@ -659,6 +662,7 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
   ctx.set(parserCtx, (markdown) => {
     const doc = parse(markdown);
     assertCreatable(blockSchema, doc.content);
+    assertCIRepoRule(doc.content);
     return doc;
   });
 }

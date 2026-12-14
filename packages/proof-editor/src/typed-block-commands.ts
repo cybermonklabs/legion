@@ -16,6 +16,7 @@ import {
   creatable,
   creatableValue,
 } from "./block-schema.js";
+import { ciRepoRefusal } from "./ci-repo.js";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
 import { validateMinutesAttribute } from "./minutes-attribute.js";
 
@@ -170,8 +171,9 @@ function selectedParagraph(state: EditorState): LocatedBlock | null {
 }
 
 /** Dispatches `tr`, or throws the refusal of the block it leaves, unchanged: a `block[]` pointer
- *  at a block of the document whose type the attribute does not allow (`blockPointerRefusal`), or
- *  something of another issue than the document's (`otherIssueRefusal`). */
+ *  at a block of the document whose type the attribute does not allow (`blockPointerRefusal`),
+ *  something of another issue than the document's (`otherIssueRefusal`), or a check's `ci_repo`
+ *  the document service refuses (`ciRepoRefusal`). */
 function dispatchUnlessRefused(
   context: TypedBlockCommandContext,
   tr: Transaction,
@@ -181,7 +183,8 @@ function dispatchUnlessRefused(
 ): void {
   const refusal =
     blockPointerRefusal(tr.doc, type, prior, attrs, context.documentRef) ??
-    otherIssueRefusal(type, attrs, context.documentRef);
+    otherIssueRefusal(type, attrs, context.documentRef) ??
+    ciRepoRefusal(type.name, prior, attrs);
   if (refusal !== undefined) throw new Error(refusal);
   context.dispatch(tr);
 }

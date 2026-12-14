@@ -22,7 +22,8 @@ body: |-
   combined repository-and-branch scope is open.
   A check that names `ci_repo` waits only for such a part in that repository.
   The merge bot's gate requires a check that names a `ci_repo` only at a pull request of that
-  repository. On an issue whose checks name branches, it requires a check that names branches only
+  repository, and a check whose `ci_repo` is blank or not a repository at every pull request.
+  On an issue whose checks name branches, it requires a check that names branches only
   where the pull request's head, in its repository, is one of the check's subjects, and a check of
   the whole issue that is not yet due only at a head that is not a part's; a check whose ordinary
   answer is not known for `read_failed` fails there.

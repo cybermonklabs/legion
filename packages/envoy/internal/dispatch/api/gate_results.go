@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -155,7 +156,8 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 // check whose pass does not stand there. A check whose ci_repo, read as the ordinary read reads it
 // (ciRepoScope, which takes ` acme/widgets ` and `acme/widgets.git` as acme/widgets), names a
 // repository other than repo is no check of that pull request, as that read compares it only with
-// heads in its ci_repo.
+// heads in its ci_repo. A blank ci_repo, and one the rule of ci_repo refuses, scope the check to
+// no repository (gateCIRepoScope), so it is required at every pull request.
 //
 // live is the ordinary read of the same checks, nil where none names branches, and issueRepo the
 // repository the issue resolves to. With live, the gate decides each check as that read places
@@ -177,7 +179,7 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, head, repo string, is
 		}
 	}
 	for _, check := range atHead {
-		if check.When != docs.CheckWhenBeforeMerge || ciRepoScope(check) != "" && ciRepoScope(check) != ciRepoScopeOf(repo) {
+		if scope := gateCIRepoScope(check); check.When != docs.CheckWhenBeforeMerge || scope != "" && scope != ciRepoScopeOf(repo) {
 			continue
 		}
 		stands := check.PassStands.Answer == model.PassStandsYes
@@ -205,6 +207,18 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, head, repo string, is
 		}
 	}
 	return results
+}
+
+// gateCIRepoScope is the repository check's ci_repo scopes it to at the gate, ciRepoScope's form,
+// and "" for none. A ci_repo the rule of ci_repo refuses (docs' ciRepoRule, refs.SplitGitHubRepo)
+// scopes to none: only a browser write can leave one, until settlement removes it, and a check the
+// gate cannot place must block every pull request rather than none.
+func gateCIRepoScope(check displaymodel.CheckBlock) string {
+	trimmed := strings.TrimSpace(check.CIRepo)
+	if _, _, err := refs.SplitGitHubRepo(trimmed); err != nil {
+		return ""
+	}
+	return ciRepoScopeOf(trimmed)
 }
 
 // gateSubjectAt is check's subject at head in repo, and false where it has none. A subject's
