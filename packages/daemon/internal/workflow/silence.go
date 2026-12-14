@@ -111,8 +111,8 @@ func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, s TaskScope
 const workerSilentWaitDid = "the daemon wrote no start row: the issue gave its admission slot back to wait on another issue, and a start would wait for that slot and hold the pod meanwhile. " +
 	"The first sweep after the issue holds a slot again sends the worker its phase's task if it is still quiet; to reach it before then, message it"
 
-// phaseWorkerRecord reads what both silence facts are decided from: the issue, its tree root, the
-// tree's design gate, and the stored run of the named worker. The sweep cannot authorize a
+// phaseWorkerRecord reads what both silence facts are decided from: the issue, its tree root,
+// whether the root's design is complete, and the stored run of the named worker. The sweep cannot authorize a
 // different claim of the same role or a worker whose completion already stands.
 func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, swept claim.Token) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)

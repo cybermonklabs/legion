@@ -50,12 +50,13 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // startReady is the one place a task of a plan starts at its first step, whatever the plan's count
 // of tasks, in the caller's transaction, on stored, the plan of issue's run as the caller read it
 // (nil for none, which starts nothing). It starts each task that waits and each of whose needs is
-// done, in task id order. It runs at the gate's opening (gateOpened, trigger TriggerGateOpened), at
-// each move of a task to done (transition, on that move's trigger), and after each version of the
-// plan taken once the work started (afterVersion, on none). cause is what made the tasks ready, as
-// a start that open children hold names it (childrenHold.Cause): the task that passed its last
-// step, or the version. No setting bounds how many tasks run at one time: the plan bounds it with
-// each task's needs, so tasks that need nothing of each other start in one transaction.
+// done, in task id order. It runs at the move out of admitted (startFirstStep, trigger
+// TriggerFirstPhase), at each move of a task to done (transition, on that move's trigger), and
+// after each version of the plan taken once the work started (afterVersion, on none). cause is
+// what made the tasks ready, as a start that open children hold names it (childrenHold.Cause): the
+// task that passed its last step, or the version. No setting bounds how many tasks run at one
+// time: the plan bounds it with each task's needs, so tasks that need nothing of each other start
+// in one transaction.
 //
 // Each start gives its task its branch first (startTaskCopy), and then does what the move out of
 // admitted does (transition): the task arrives at its first step, running (arrive: the Dispatch
@@ -98,9 +99,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			ready = append(ready, row.Task)
 		}
 	}
-	// opening holds until the first task the gate's opening starts has written the plan node and
-	// the notice, each once.
-	opening := trigger == TriggerGateOpened
+	// opening holds until the first task the move out of admitted starts has written the plan node
+	// and the notice, each once.
+	opening := trigger == TriggerFirstPhase
 	changing, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {
 		return err
@@ -151,7 +152,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if row, ok := stored.TaskOf(id); ok {
 			readmission = row.Readmission
 		}
-		if trigger != TriggerGateOpened {
+		if trigger != TriggerFirstPhase {
 			open, _, err := e.childrenHoldingTaskStart(ctx, tx, s, steps[0])
 			if err != nil {
 				return err
@@ -194,7 +195,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		if opening {
-			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerGateOpened, s.issue, from, steps[0], record.PhaseRow{}, "", "")); err != nil {
+			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerFirstPhase, s.issue, from, steps[0], record.PhaseRow{}, "", "")); err != nil {
 				return err
 			}
 			opening = false

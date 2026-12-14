@@ -29,8 +29,7 @@ import (
 // part, and a queued root and a child's first phase in the starting one. The queued root is P0
 // of its own, so it stands first in the whole line, ahead of the band with no priority.
 func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
-	opened, owedAt, answeredAt := projectedAt.Add(-3*time.Hour), projectedAt.Add(-2*time.Hour), projectedAt.Add(-time.Hour)
-	approved := 1
+	designed, owedAt, answeredAt := projectedAt.Add(-3*time.Hour), projectedAt.Add(-2*time.Hour), projectedAt.Add(-time.Hour)
 	answered := lineIssue("LEGION-40", "LEGION-40", "in_progress", phase.AwaitingPerson, "D")
 	answered.Awaiting = &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 9},
 		AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByReply}
@@ -48,14 +47,11 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 			answered,
 		},
 		lifecycles: []string{"LEGION-10"},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			"LEGION-10": {record.DesignStepSpec: {Issue: "LEGION-10", Step: record.DesignStepSpec, LatestVersion: 1,
-				ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}},
-		},
-		owed: []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
-		// The root whose gate opened and the answered root each kept the row they hold, as
+		designed:   map[string]time.Time{"LEGION-10": designed},
+		owed:       []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
+		// The root whose design is complete and the answered root each kept the row they hold, as
 		// neither waits on another issue (record.KeepsSlot); the other three members hold none.
-		slots: []record.Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened},
+		slots: []record.Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: designed},
 			{Issue: "LEGION-40", Index: 1, AdmittedAt: answeredAt}},
 		// LEGION-10 and LEGION-40 hold slots, so the other three wait for one, LEGION-20 first.
 		rank: record.RankState{Decision: &record.RankDecision{
@@ -93,8 +89,8 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 			Reason: "It has not started. It waits at P0, its own priority. " +
 				"It is 1st of 1 issue at P0 that has not started, in Dispatch's delivery rank."},
 		"LEGION-10": {Place: 2, Length: 5, Part: "returned", Kind: "first_phase", PartPlace: 1, PartLength: 3,
-			HoldsSlot: &holds, Since: &opened, Priority: &none,
-			Reason: "Its design gate opened at " + opened.UTC().Format(time.RFC3339) + ". " +
+			HoldsSlot: &holds, Since: &designed, Priority: &none,
+			Reason: "Its design was complete at " + designed.UTC().Format(time.RFC3339) + ". " +
 				"It has no priority, so it waits after every issue at P0 to P3. " +
 				"It is 1st of 3 issues with no priority whose work came back. " +
 				"It already holds its admission slot, so it resumes at the next pass whatever the cap says."},

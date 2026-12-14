@@ -34,16 +34,16 @@ func TestTheLineHoldsAnIssueUnderAnAcceptedAncestorAboveADoneParent(t *testing.T
 		heldAtAdmit = "LEGION-903"
 	)
 	inTx(t, st, func(tx pgx.Tx) {
+		rooted := chainIssue(root, root, "", phase.Admitted, "in_progress")
 		for _, issue := range []Issue{
-			chainIssue(root, root, "", phase.Admitted, "in_progress"),
+			rooted,
 			chainIssue(merging, root, root, phase.Merging, "needs_review"),
 			chainIssue(doneParent, root, merging, phase.Done, "done"),
 			chainIssue(heldAtAdmit, root, doneParent, phase.Admitted, "todo"),
 		} {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		approved := 1
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
+		giveRootPlan(t, tx, rooted)
 		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", root, err)
 		}
@@ -54,7 +54,7 @@ func TestTheLineHoldsAnIssueUnderAnAcceptedAncestorAboveADoneParent(t *testing.T
 		if err != nil {
 			t.Fatalf("list the live issues: %v", err)
 		}
-		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues)
 		if err != nil {
 			t.Fatalf("read the line's facts: %v", err)
 		}

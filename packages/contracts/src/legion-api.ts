@@ -773,9 +773,11 @@ const legionWaitTimes = {
 /** `api.WaitingOnView` — what an `awaiting_person` root waits on from a person: `ask`, the oldest
  * question of its tree still with the person. A daemon before entry 20261214065905
  * (approval-transition) also wrote kind `gate`, a spec version a person had not reviewed; this
- * build's daemon writes none. */
+ * build's daemon writes none, and the union keeps `kind` as its discriminator. */
 const legionWaitingOn = z
-  .object({ kind: z.literal("ask"), ask: nonEmptyString.optional(), ...legionWaitTimes })
+  .discriminatedUnion("kind", [
+    z.object({ kind: z.literal("ask"), ask: nonEmptyString.optional(), ...legionWaitTimes }),
+  ])
   .refine((wait) => (wait.answeredAt === undefined) === (wait.answeredBy === undefined), {
     message: "answeredAt and answeredBy appear together",
   });

@@ -1013,7 +1013,7 @@ func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // one (childArchitectStart), with no phase, task, entry, slot mark or kept decisions. The read is
 // stable: a failed claim stays failed until something starts it, and a start already queued with
 // no phase or with the phase issue now stands in is that start (architectStartQueued) — the one
-// the child's first phase start queues whatever the claim's state (gateOpened), or an earlier
+// the child's first phase start queues whatever the claim's state (startFirstStep), or an earlier
 // phase start's the outbox has not run yet — so no second start is queued beside it. An issue
 // whose key makes no claim token has no claim to revive (ownArchitectRun).
 func (e *Engine) reviveArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase) error {
@@ -1067,7 +1067,7 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 
 // childArchitectStart is the plain start of issue's own architect, with no phase, task, entry, slot
 // mark or kept decisions: its catch-up at its launch's ready is its first instruction
-// (claimReady). A child's first phase start queues it (gateOpened), and so does its next phase
+// (claimReady). A child's first phase start queues it (startFirstStep), and so does its next phase
 // start while the claim has failed (reviveArchitect). The restart of a failed owner at its
 // acceptance queues it too, a root's architect among them (restartFailedOwner): that start is
 // the claim's retry, and the root's catch-up at the ready tells it its acceptance. A root
@@ -1827,7 +1827,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // A root architect's entry (EnterArchitect) takes no such baseline. It is no working phase of its
 // root: the root's holder is the worker of its first phase past admitted, which the news holds to
 // that phase's role (record.OwedNews owes a member at admitted nothing), and the architect's own
-// row of the design is taken at the tree's first opening (workflow's putGateTold). The
+// row of the design is taken by the news reconcile at the tree's first approval. The
 // architect's entry comes at the root's admission, before any version is approved, so a holder
 // row written there would hold no version, and the root's first phase worker, whose start would
 // then leave that row as it stands, would be owed as news every version approved before its work

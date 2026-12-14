@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -347,7 +347,7 @@ var architectReach = newsReach{every: true}
 // holderReach is the reach of a holder whose steps are of tasks, tasks of member of root's tree:
 // each block of root's primary document and of its Verification document, each document named as
 // dispatch.DocumentRef names it, that a reference in the `serves` of one of tasks cites
-// (plan.ServedBlock). serves is the `serves` of each task of member's plan, by task id
+// (stepplan.ServedBlock). serves is the `serves` of each task of member's plan, by task id
 // (readServes).
 func holderReach(root string, serves map[string][]string, tasks []string) newsReach {
 	documents := map[record.DesignStep]string{
@@ -358,7 +358,7 @@ func holderReach(root string, serves map[string][]string, tasks []string) newsRe
 	for _, task := range tasks {
 		for _, ref := range serves[task] {
 			for step, document := range documents {
-				if id := plan.ServedBlock(ref, document); id != "" {
+				if id := stepplan.ServedBlock(ref, document); id != "" {
 					if reach.cited[step] == nil {
 						reach.cited[step] = map[string]bool{}
 					}

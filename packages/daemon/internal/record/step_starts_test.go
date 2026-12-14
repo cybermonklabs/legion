@@ -812,11 +812,11 @@ func TestAClearedGenerationKeepsTheRuns(t *testing.T) {
 				before := runs()
 				cleared := []string{"LEGION-1"}
 				if clear == "the issue's" {
-					if _, err := store.ClearGeneration(t.Context(), tx, Issue{Key: "LEGION-1", Tree: "LEGION-1"}, forgetNothing); err != nil {
+					if err := store.ClearGeneration(t.Context(), tx, Issue{Key: "LEGION-1", Tree: "LEGION-1"}); err != nil {
 						t.Fatalf("ClearGeneration: %v", err)
 					}
 				} else {
-					if _, err := store.ClearTreeGeneration(t.Context(), tx, "LEGION-1", 0, forgetNothing); err != nil {
+					if err := store.ClearTreeGeneration(t.Context(), tx, "LEGION-1", 0); err != nil {
 						t.Fatalf("ClearTreeGeneration: %v", err)
 					}
 					cleared = append(cleared, "LEGION-2")

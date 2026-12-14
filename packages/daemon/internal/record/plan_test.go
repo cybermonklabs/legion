@@ -169,10 +169,7 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 		if got := entry(tx); got.Entry != 2 || got.Task != "Review it." {
 			t.Fatalf("the reviewer's entry before the new generation = %+v, want entry 2 carrying its task as it was raised", got)
 		}
-		// The clear is required to be handed a forget (KeptForget), which runs here over no
-		// decision and no queued request: the issue keeps and queues none.
-		_, err = NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
-		must(t, err)
+		must(t, NewStore().ClearGeneration(ctx, tx, issue))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		if got := entry(tx); got.Entry != 2 || got.Task != "" {
@@ -893,8 +890,7 @@ func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
 			var before, after string
 			must(t, tx.QueryRow(ctx, untouched, root.Key, converted, outside).Scan(&before))
 
-			_, err = records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1, forgetNothing)
-			must(t, err)
+			must(t, records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1))
 
 			must(t, tx.QueryRow(ctx, untouched, root.Key, converted, outside).Scan(&after))
 			if after != before {
@@ -924,8 +920,7 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 		run  func(pgx.Tx, Issue) error
 	}{
 		{"ClearGeneration", func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
-			return err
+			return records.ClearGeneration(ctx, tx, issue)
 		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx, issue Issue) error {
 			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
@@ -976,8 +971,7 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 					root := issueFixture(issue.Tree)
 					root.Parent, root.Generation = nil, issue.Generation+1
 					seedAt(t, tx, root, phase.Admitted)
-					_, err = records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
-					must(t, err)
+					must(t, records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation))
 					got, err = records.ReturnCounts(ctx, tx, issue.Key, issue.Generation, "default")
 					if err != nil || !reflect.DeepEqual(got, counts) {
 						t.Fatalf("the new generation's counts after its tree returns = %+v, %v, want native counts %+v", got, err, counts)

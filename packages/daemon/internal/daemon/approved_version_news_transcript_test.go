@@ -58,8 +58,7 @@ const sessionsRuns = 3
 // sessionsStep is one step of part two: its name, which each run's line prints and the driver
 // finds its body by (sessionsBodies, under the e2e tag); its word, which the script's last line
 // names it by and APPROVED_VERSION_NEWS_STEP picks it by; the approval setting (gates.design) its
-// runs boot under; and
-// the arms a run that picks no arm makes it in.
+// runs boot under; and the arms a run that picks no arm makes it in.
 type sessionsStep struct {
 	name, word string
 	gates      config.DesignGate
@@ -157,7 +156,7 @@ func pickArmAndRuns(armEnv, arm, runsEnv, runs string, otherwise int) (int, erro
 }
 
 // A run that picks no arm makes a4 in the head arm alone, its base arm retired, and off and answers
-// off in both; a pick of a retired base arm still makes it, so the measurement that retired it can
+// in both; a pick of a retired base arm still makes it, so the measurement that retired it can
 // be repeated, and an arm the pick names is every step's one arm. Each pick is read as the runs it
 // makes, `<word> <arm>` in order, with the count of runs of each.
 func TestApprovedVersionNewsAFullRunMakesTheRetiredStepsInTheHeadArmAloneAndAPickStillMakesTheirBase(t *testing.T) {

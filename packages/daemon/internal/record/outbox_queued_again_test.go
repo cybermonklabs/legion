@@ -3,7 +3,6 @@ package record
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -12,8 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A publication queued again while a run holds it — an issue's design gates (EnqueueDesignGates)
-// and its role holders (store.EnqueueRoleHolders, which writes queuedAgainMark itself) — stays
+// A publication queued again while a run holds it — a project's controller (EnqueueProjectController)
+// and an issue's role holders (store.EnqueueRoleHolders, which writes queuedAgainMark itself) — stays
 // that run's to its end, and that end alone frees it. The run's renewal, the read of its lease and
 // its retry still match the lease; its finish frees the row, due at once with no attempt and no
 // error, rather than deleting what the change queued; and a run that no longer holds the row
@@ -34,9 +33,8 @@ func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testin
 		// queue queues the publication again for the change-th change of what it stands for.
 		queue func(tx pgx.Tx, issue string, change int)
 	}{
-		{"design gates", "LEGION-301", func(tx pgx.Tx, issue string, change int) {
-			must(t, records.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: issue,
-				Gates: []DesignGateDocument{{Step: DesignStepSpec, ArtifactID: fmt.Sprintf("artifact-spec-%d", change)}}}, now))
+		{"project controller", "LEGION", func(tx pgx.Tx, project string, _ int) {
+			must(t, records.EnqueueProjectController(ctx, tx, project, now))
 		}},
 		{"role holders", "LEGION-302", func(tx pgx.Tx, issue string, _ int) {
 			queued, err := store.EnqueueRoleHolders(ctx, tx, "LEGION", issue, now)

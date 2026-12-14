@@ -21,7 +21,6 @@ var (
 	ReadIssue           = readIssue
 	Written             = written
 	WrittenAll          = writtenAll
-	ForgetNothing       = forgetNothing
 	SameInstant         = sameInstant
 	SameProductionCheck = sameProductionCheck
 	ClosedIssueFixture  = closedIssueFixture
@@ -39,6 +38,7 @@ var (
 	OwnersPlan          = ownersPlan
 	PutPlan             = putPlan
 	ReadPlan            = readPlan
+	GiveRootPlan        = giveRootPlan
 	ChainIssue          = chainIssue
 	RecordOf            = recordOf
 	InLine              = inLine

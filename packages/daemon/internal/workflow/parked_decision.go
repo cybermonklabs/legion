@@ -111,8 +111,8 @@ type KeptApprovals map[string]map[record.DesignStep]record.DesignApproval
 
 // ReadKeptApprovals reads in tx the approvals owed is asked of (KeptApprovals), in one read
 // (record.Store.Approvals), and writes nothing: a delivery's read-only transaction reads them so
-// (the daemon's readNoticeTree). An issue with no approval recorded has no entry, which approvalOf
-// reads as none.
+// (the daemon's readNoticeTree). An issue with no approval recorded has no entry, which
+// stepApproval reads as none.
 func ReadKeptApprovals(ctx context.Context, tx pgx.Tx, store record.Store, owed record.KeptDecisions) (KeptApprovals, error) {
 	var issues []string
 	for _, d := range owed.Decisions {

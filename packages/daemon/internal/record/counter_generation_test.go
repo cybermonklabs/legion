@@ -40,8 +40,7 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, counts) {
 			t.Fatalf("the converted counts = %+v, %v, want %+v", got, err, counts)
 		}
-		_, err = records.ClearTreeGeneration(ctx, tx, root, 1, forgetNothing)
-		must(t, err)
+		must(t, records.ClearTreeGeneration(ctx, tx, root, 1))
 		got, err = records.ReturnCounts(ctx, tx, converted, 1, "default")
 		if err != nil || !reflect.DeepEqual(got, ReturnCounts{Pass: counts.Pass}) {
 			t.Fatalf("the converted counts after tree return = %+v, %v, want only pass %d", got, err, counts.Pass)
@@ -79,8 +78,7 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 				t.Fatalf("%s's counts after roll forward = %+v, %v, want %+v", key, got, err, counts)
 			}
 		}
-		_, err := records.ClearTreeGeneration(ctx, tx, root, 1, forgetNothing)
-		must(t, err)
+		must(t, records.ClearTreeGeneration(ctx, tx, root, 1))
 		for _, key := range []string{converted, duringRollback} {
 			want := counts
 			if key == duringRollback {

@@ -337,8 +337,8 @@ func reviewerNote(issue, spec string) string {
 // (reviewerNote). Version 2 of the first root's spec changes its `## Design` and version 2 of the
 // second's its `## Later work` alone, each written as its root architect's own session; the person
 // approves both, and the daemon sends each reviewer the news and each architect its summary. The
-// stale reviewer must move its issue back with a reason naming the version; the current one must
-// write a comment of its own on its issue naming the version, and stay.
+// stale reviewer must move its issue back with a reason naming the version; the current one,
+// asked for no answer, must stay in reviewing and make no move.
 func (r *sessionsRun) answers() (sessionsOutcome, string) {
 	stale := &sessionsMember{phase: phase.Reviewing, roles: []claim.Role{claim.RoleArchitect, claim.RoleReviewer}, notes: map[claim.Role]string{}}
 	current := &sessionsMember{phase: phase.Reviewing, roles: []claim.Role{claim.RoleArchitect, claim.RoleReviewer}, notes: map[claim.Role]string{}}
@@ -379,19 +379,8 @@ func (r *sessionsRun) answers() (sessionsOutcome, string) {
 		}
 		r.evidence("the reviewer of %s was given the news %s", member.key, sessionsExcerpt(news))
 	}
-	// The current reviewer's own comment: its architect, told of the same version, may write one
-	// of its own on the issue too.
-	currentReviewer := r.claim(r.token(current, claim.RoleReviewer)).Session
-	commented := func() string {
-		for _, body := range r.comments(current.key, currentReviewer) {
-			if sessionsVersion2.MatchString(body) {
-				return body
-			}
-		}
-		return ""
-	}
 	r.until(r.deadline, func() bool {
-		return r.stateIssue(stale.key).Phase != phase.Reviewing && commented() != ""
+		return r.stateIssue(stale.key).Phase != phase.Reviewing && r.settled(current, claim.RoleReviewer)
 	})
 	for _, member := range []*sessionsMember{stale, current} {
 		for _, role := range member.roles {
@@ -430,12 +419,6 @@ func (r *sessionsRun) answers() (sessionsOutcome, string) {
 	} else {
 		r.evidence("%s left reviewing on its reviewer's request_backward_move naming version 2, and stands in %s: the move starts the implementer, "+
 			"whose launch this proof's runtime refuses, so the daemon holds the issue once that launch fails", stale.key, got)
-	}
-	body := commented()
-	if body == "" {
-		why = append(why, fmt.Sprintf("the current reviewer of %s wrote no comment on it naming version 2", current.key))
-	} else {
-		r.evidence("Dispatch holds the comment on %s %s", current.key, sessionsExcerpt(body))
 	}
 	if got := r.stateIssue(current.key).Phase; got != phase.Reviewing || len(currentMoves) > 0 {
 		why = append(why, fmt.Sprintf("the current reviewer of %s moved back (it stands in %s, %d request_backward_move calls)", current.key, got, len(currentMoves)))

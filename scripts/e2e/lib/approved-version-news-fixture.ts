@@ -17,7 +17,7 @@ export const controlFailure = (step: string) =>
 
 export const a4 = "a4-the-architect-tells-the-child-reviewer";
 export const off = "off-the-architect-tells-the-holders";
-export const answers = "answers-a-stale-reviewer-moves-back-a-current-one-comments";
+export const answers = "answers-a-stale-reviewer-moves-back-a-current-one-goes-on";
 
 /** A plan as part two's driver prints it (sessionsPick.plan): a `plan step` line for each step it
  * makes, its word, its name and the arms it makes the step in, then `plan runs`. */
@@ -30,7 +30,7 @@ export const fullPlan = plan(
   [
     ["a4", a4, "head"],
     ["off", off, "head base"],
-    ["answers", answers, "head"],
+    ["answers", answers, "head base"],
   ],
   3
 );
@@ -48,11 +48,5 @@ export const retired = [
     step: a4,
     word: "a4",
     headOnly: "(head only: the base arm passed 10 of 10 at 578c6abb, main meets R4 since #4203)",
-  },
-  {
-    step: answers,
-    word: "answers",
-    headOnly:
-      "(head only: the base arm passed 10 of 10 at 578c6abb, the daemon's news task states the rule in both arms)",
   },
 ];

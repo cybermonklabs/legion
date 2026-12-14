@@ -71,7 +71,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	ask := RootAsk{Issue: key, Ask: "ask-q", Kind: AskQuestion, Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5}
 	older := ask
 	older.Seq, older.WaitingOn, older.WaitingOnSeq = 4, "agent", 4
-	gate := DesignGate{Issue: key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 1}
+	approval := DesignApproval{Issue: key, Step: DesignStepSpec, ArtifactID: "doc-spec", ApprovedVersion: new(1), ApprovedMark: EventMark{Seq: 5, At: at}}
 	phaseRow := PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "legion-LEGION-310-tester"}
 	slot := Slot{Issue: key, Index: 7, AdmittedAt: at}
 	merge := Merge{Number: 1310, Head: "h1", SHA: "m1", Base: "main", Repo: "acme/widgets", MergedAt: at}
@@ -131,32 +131,21 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "a clear of its generation", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPhase(ctx, tx, phaseRow))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
-			must(t, err)
+			must(t, store.ClearGeneration(ctx, tx, issueFixture(key)))
 		}, marks: true},
 		{name: "a clear of its tree's generation", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPhase(ctx, tx, phaseRow))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing)
-			must(t, err)
+			must(t, store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation))
 		}, marks: true},
 		{name: "a clear of its tree's generation that raises the tree's run alone", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing)
-			must(t, err)
+			must(t, store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation))
 		}, marks: true},
 		{name: "control: a clear of the tree of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearTreeGeneration(ctx, tx, "LEGION-999", 1, forgetNothing)
-			must(t, err)
+			must(t, store.ClearTreeGeneration(ctx, tx, "LEGION-999", 1))
 		}},
-		{name: "a clear that deletes a gate alone", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.PutGate(ctx, tx, gate))
-		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
-			must(t, err)
-		}, marks: true},
 		{name: "control: a clear of a generation that holds nothing", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
-			must(t, err)
+			must(t, store.ClearGeneration(ctx, tx, issueFixture(key)))
 		}},
 		// The clear saves the merged row's merge as the issue's snapshot before it deletes the row
 		// (clearPullRequests), and the snapshot's writer names the issue.
@@ -315,8 +304,8 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutRootAsk(ctx, tx, older))
 		}},
-		{name: "a design gate", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.PutGate(ctx, tx, gate))
+		{name: "a design approval", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.PutApproval(ctx, tx, approval))
 		}, marks: true},
 		{name: "a plan", write: seedPlan, marks: true},
 		{name: "a plan's roles", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {

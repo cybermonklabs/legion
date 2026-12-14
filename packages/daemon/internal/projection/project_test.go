@@ -43,12 +43,14 @@ type projectionStore struct {
 	// of the keys asked for and of what they wait on, as the real store does.
 	mirror []record.DispatchIssueRow
 	// lifecycles names the trees whose lifecycle stands open under the workflow, which is what
-	// says a tree runs (record.TreeLive); gates is each issue's design gates by step, as
-	// record.Store.Gates answers them; owed is the start each issue owes
+	// says a tree runs (record.TreeLive); designed is when each root's design was complete, as
+	// record.Store.PlansGivenAt answers it; owed is the start each issue owes
 	// a worker of it, which is a returning issue's place in the waiting line. The three are what
-	// record.ReadLineFacts reads for the line.
+	// record.ReadLineFacts reads for the line. approvals is each root's design approvals by step,
+	// as record.Store.Approvals answers them, which the root's `approvals` reads.
 	lifecycles []string
-	gates      map[string]map[record.DesignStep]record.DesignGate
+	designed   map[string]time.Time
+	approvals  map[string]map[record.DesignStep]record.DesignApproval
 	owed       []record.OwedStart
 	rank       record.RankState
 	// assignments is every experiment answer the store holds, by the key of the unit it covers,
@@ -95,14 +97,24 @@ func (s projectionStore) TreeLifecycles(_ context.Context, _ pgx.Tx, project str
 	return open, nil
 }
 
-func (s projectionStore) Gates(_ context.Context, _ pgx.Tx, trees []string) (map[string]map[record.DesignStep]record.DesignGate, error) {
-	gates := make(map[string]map[record.DesignStep]record.DesignGate, len(s.gates))
-	for _, tree := range trees {
-		if rows, held := s.gates[tree]; held {
-			gates[tree] = rows
+func (s projectionStore) PlansGivenAt(_ context.Context, _ pgx.Tx, issues []record.Issue) (map[string]time.Time, error) {
+	given := make(map[string]time.Time, len(issues))
+	for _, issue := range issues {
+		if at, designed := s.designed[issue.Key]; designed {
+			given[issue.Key] = at
 		}
 	}
-	return gates, nil
+	return given, nil
+}
+
+func (s projectionStore) Approvals(_ context.Context, _ pgx.Tx, issues []string) (map[string]map[record.DesignStep]record.DesignApproval, error) {
+	approvals := make(map[string]map[record.DesignStep]record.DesignApproval, len(issues))
+	for _, issue := range issues {
+		if rows, held := s.approvals[issue]; held {
+			approvals[issue] = rows
+		}
+	}
+	return approvals, nil
 }
 
 func (s projectionStore) OwedStarts(context.Context, pgx.Tx, string) ([]record.OwedStart, error) {
@@ -263,22 +275,6 @@ func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string
 	return slices.SortedFunc(maps.Values(chain), func(a, b record.Issue) int { return cmp.Compare(a.Key, b.Key) }), nil
 }
 
-// GatesRestingOn is every gate this store holds that rests on one of ancestors
-// (record.DesignGate.RestsOnIssue), in issue and then step order, as the real store reads them:
-// the read of the roots that rest on a parent held before its retro (record.RestingRootsOn).
-func (s projectionStore) GatesRestingOn(_ context.Context, _ pgx.Tx, ancestors ...string) ([]record.DesignGate, error) {
-	var resting []record.DesignGate
-	for _, issue := range slices.Sorted(maps.Keys(s.gates)) {
-		for _, step := range record.DesignSteps {
-			gate, held := s.gates[issue][step]
-			if held && slices.ContainsFunc(ancestors, gate.RestsOnIssue) {
-				resting = append(resting, gate)
-			}
-		}
-	}
-	return resting, nil
-}
-
 // IssuesByKey is the record of each of keys this store holds, as the real store reads them by
 // primary key.
 func (s projectionStore) IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([]record.Issue, error) {
@@ -324,9 +320,9 @@ func TestProjectShowsOnlySlotlessTodoIssuesInDispatchRankOrder(t *testing.T) {
 	var _ api.State = got
 }
 
-// A root in awaiting_person shows what it waits on: the question, or the spec version of the gate
-// shape, when the wait began, and the answer only once a person gave one. A root in any other
-// phase shows no wait, even with a stale Awaiting on its record.
+// A root in awaiting_person shows what it waits on: the question, when the wait began, and the
+// answer only once a person gave one. A root in any other phase shows no wait, even with a stale
+// Awaiting on its record.
 func TestProjectShowsWhatAnAwaitingRootWaitsOn(t *testing.T) {
 	since := projectedAt.Add(-time.Hour)
 	answeredAt := projectedAt.Add(-time.Minute)
@@ -338,11 +334,6 @@ func TestProjectShowsWhatAnAwaitingRootWaitsOn(t *testing.T) {
 				Ask: "ask-1", Since: record.EventMark{Seq: 9, At: since},
 				AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByReply,
 			},
-		},
-		{
-			Key: "LEGION-GATE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-GATE",
-			Phase: phase.AwaitingPerson, Status: "in_progress", Rank: "B", HandedOver: true,
-			Awaiting: &record.Awaiting{GateVersion: 4, Artifact: "artifact-gate"},
 		},
 		{
 			Key: "LEGION-RUN", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-RUN",
@@ -359,11 +350,6 @@ func TestProjectShowsWhatAnAwaitingRootWaitsOn(t *testing.T) {
 	if ask == nil || ask.Kind != "ask" || ask.Ask != "ask-1" || ask.Since == nil || !ask.Since.Equal(since) ||
 		ask.AnsweredAt == nil || !ask.AnsweredAt.Equal(answeredAt) || ask.AnsweredBy != record.AnsweredByReply {
 		t.Fatalf("ask waitingOn = %#v, want ask-1 since %s answered by reply at %s", ask, since, answeredAt)
-	}
-	gate := got.Issues["LEGION-GATE"].WaitingOn
-	if gate == nil || gate.Kind != "gate" || gate.GateVersion != 4 || gate.ArtifactID != "artifact-gate" ||
-		gate.Since != nil || gate.AnsweredAt != nil || gate.AnsweredBy != "" {
-		t.Fatalf("gate waitingOn = %#v, want unanswered gate version 4 of artifact-gate with no start time", gate)
 	}
 	if run := got.Issues["LEGION-RUN"].WaitingOn; run != nil {
 		t.Fatalf("admitted root waitingOn = %#v, want none", run)
@@ -907,13 +893,12 @@ func lineIssue(key, tree, status string, stands phase.Phase, rank string) record
 //
 // The fixture is the one internal/admit's TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank
 // proves over record.Waiting, so the two say the same thing about the same facts: the issues
-// whose work came back first, oldest first on the one time axis an owed start and a gate's
-// approval share, and then the issues whose first phase has never started, by the Dispatch rank
+// whose work came back first, oldest first on the one time axis an owed start and a root's design
+// completion share, and then the issues whose first phase has never started, by the Dispatch rank
 // of their tree's root. A root a person moved back to todo while its own tree runs is in no part
 // of it: it holds no slot, and it is no root that never ran.
 func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
-	opened := projectedAt.Add(-2 * time.Hour)
-	approved := 1
+	designed := projectedAt.Add(-2 * time.Hour)
 	store := projectionStore{
 		issues: []record.Issue{
 			lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
@@ -924,11 +909,8 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 			lineIssue("LEGION-50", "LEGION-50", "todo", phase.Accepting, "B"),
 		},
 		lifecycles: []string{"LEGION-10", "LEGION-50"},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			"LEGION-10": {record.DesignStepSpec: {Issue: "LEGION-10", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}},
-			"LEGION-50": {record.DesignStepSpec: {Issue: "LEGION-50", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 8, At: opened}, EverOpened: true}},
-		},
-		owed: []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: projectedAt.Add(-time.Hour)}},
+		designed:   map[string]time.Time{"LEGION-10": designed, "LEGION-50": designed},
+		owed:       []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: projectedAt.Add(-time.Hour)}},
 		rank: record.RankState{Decision: &record.RankDecision{
 			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
 			Bands: []record.RankBand{{Band: "none", Returned: []string{"LEGION-10", "LEGION-12"},
@@ -943,27 +925,25 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	}
 	want := []string{"LEGION-10", "LEGION-12", "LEGION-20", "LEGION-11", "LEGION-30"}
 	if !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting = %#v, want %#v: the approved root's own first phase and the returning child first, then the board's rank",
+		t.Fatalf("admission.waiting = %#v, want %#v: the designed root's own first phase and the returning child first, then the board's rank",
 			got.Admission.Waiting, want)
 	}
 
-	// The gate opened before the child's start came back, so the root goes first; an approval
-	// that lands after it puts the root behind the child, which is the one axis the two share.
-	// No key joins or leaves the line, but its returned keys swap their order, which the decision
-	// was not read for: it no longer orders the line, which keeps its own order until Dispatch
-	// is read again.
-	gate := store.gates["LEGION-10"][record.DesignStepSpec]
-	gate.ApprovedMark.At = projectedAt
-	store.gates["LEGION-10"] = map[record.DesignStep]record.DesignGate{record.DesignStepSpec: gate}
+	// The root's design was complete before the child's start came back, so the root goes first;
+	// a design completed after it puts the root behind the child, which is the one axis the two
+	// share. No key joins or leaves the line, but its returned keys swap their order, which the
+	// decision was not read for: it no longer orders the line, which keeps its own order until
+	// Dispatch is read again.
+	store.designed["LEGION-10"] = projectedAt
 	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
-		t.Fatalf("Project with the gate opened last: %v", err)
+		t.Fatalf("Project with the design completed last: %v", err)
 	}
 	if rank := got.Admission.Rank; rank == nil || rank.Unread == nil || rank.Unread.Reason != record.RankReasonLineChanged {
 		t.Fatalf("admission.rank with the returned keys swapped = %+v, want the decision not current: %q", rank, record.RankReasonLineChanged)
 	}
 	if want := []string{"LEGION-12", "LEGION-10", "LEGION-11", "LEGION-20", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting with the gate opened last and no current decision = %#v, want the line's own order %#v", got.Admission.Waiting, want)
+		t.Fatalf("admission.waiting with the design completed last and no current decision = %#v, want the line's own order %#v", got.Admission.Waiting, want)
 	}
 	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting != nil {
 		t.Fatalf("admission.slots with no current decision = %+v, want no belowFirstWaiting", slots)
@@ -977,7 +957,7 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 		t.Fatalf("Project with the decision read for the new order: %v", err)
 	}
 	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting with the gate opened last = %#v, want %#v", got.Admission.Waiting, want)
+		t.Fatalf("admission.waiting with the design completed last = %#v, want %#v", got.Admission.Waiting, want)
 	}
 }
 
@@ -1027,12 +1007,13 @@ func TestProjectJudgesAdmissionOverThisProjectsRecordsAlone(t *testing.T) {
 	}
 }
 
-// Every root answers the deployment's gated steps as its own rows stand, a step it holds no row
-// for included, and a child answers none: the gate is the root's, and its tree's work is held at
-// its steps. A row of a step the deployment no longer gates — here the spec's, under a deployment
-// that gates the criteria alone — is kept in the record and is in no entry, while that spec row
-// still fills `designGate` beside the list.
-func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
+// Every root answers one `approvals` entry for each document the project requires a person to
+// approve, a document it holds no record of included, which carries no artifact and no approved
+// version; a child answers none, since the approval its implementation waits for is its root's; and
+// under a project that requires no approval no issue answers any. A record of a document the project
+// does not require — here the spec's, under a project that requires the criteria alone — is in no
+// entry.
+func TestProjectAnswersEveryRootsApprovalsAndNoChildsOwn(t *testing.T) {
 	approved := 3
 	store := projectionStore{
 		issues: []record.Issue{
@@ -1041,10 +1022,9 @@ func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
 			{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
 				Phase: phase.Admitted, Status: "in_progress", Rank: "B", HandedOver: true},
 		},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
+		approvals: map[string]map[record.DesignStep]record.DesignApproval{
 			"LEGION-208": {
-				record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "spec-doc",
-					LatestVersion: 3, ApprovedVersion: &approved},
+				record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "spec-doc", ApprovedVersion: &approved},
 			},
 		},
 	}
@@ -1054,26 +1034,33 @@ func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	want := []api.GatedStepView{{Step: record.DesignStepCriteria, Status: api.GatedStepUnregistered}}
-	if root := got.Issues["LEGION-208"]; !reflect.DeepEqual(root.GatedSteps, want) {
-		t.Errorf("the root's gatedSteps = %+v, want %+v: the one step the deployment gates, and not its spec row", root.GatedSteps, want)
-	} else if root.DesignGate == nil || root.DesignGate.ArtifactID != "spec-doc" || root.DesignGate.CurrentVersion != 3 {
-		t.Errorf("the root's designGate = %+v, want the spec row beside the list", root.DesignGate)
+	want := []api.ApprovalView{{Step: record.DesignStepCriteria}}
+	if root := got.Issues["LEGION-208"]; !reflect.DeepEqual(root.Approvals, want) {
+		t.Errorf("the root's approvals = %+v, want %+v: the one document the project requires, and not its spec record", root.Approvals, want)
 	}
-	if child := got.Issues["LEGION-209"]; len(child.GatedSteps) != 0 {
-		t.Errorf("the child's gatedSteps = %+v, want none: its tree is held at its root's steps", child.GatedSteps)
+	if child := got.Issues["LEGION-209"]; child.Approvals != nil {
+		t.Errorf("the child's approvals = %+v, want none: its implementation waits for its root's approval", child.Approvals)
+	}
+
+	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project with no approval required: %v", err)
+	}
+	if root := got.Issues["LEGION-208"]; root.Approvals != nil {
+		t.Errorf("the root's approvals with no approval required = %+v, want none", root.Approvals)
 	}
 }
 
-// Under `root-issues` a root that registered its Verification document as criteria is held on it
-// as on the spec (record.TreeSteps), so it answers two gated steps, the spec's first, and the
-// criteria row is waiting on a person; a root that registered none answers the spec alone. The
-// list is what a reader of the state or of `read_record` sees of the gate, so a criteria row that
-// held work and was in no entry would hold the tree where no reader could see why.
-func TestProjectAnswersARootsRegisteredCriteriaRowUnderRootIssues(t *testing.T) {
+// Where the project requires the spec and not the criteria, a root that holds a record of its
+// Verification document needs that document approved too (record.RequiredSteps), so it answers
+// two entries, the spec's first, each with the newest version a person approved; a root that holds
+// no such record answers the spec alone. The list is what a reader of the state or of
+// `read_record` sees of the approval implementation waits for, so a required document missing
+// from it would hold implementation where no reader could see why.
+func TestProjectAnswersARootsVerificationDocumentWhereTheSpecIsRequired(t *testing.T) {
 	approved, approvedBelow := 3, 1
-	spec := func(root string) record.DesignGate {
-		return record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "spec-" + root, LatestVersion: 3, ApprovedVersion: &approved}
+	spec := func(root string) record.DesignApproval {
+		return record.DesignApproval{Issue: root, Step: record.DesignStepSpec, ArtifactID: "spec-" + root, ApprovedVersion: &approved}
 	}
 	store := projectionStore{
 		issues: []record.Issue{
@@ -1081,37 +1068,40 @@ func TestProjectAnswersARootsRegisteredCriteriaRowUnderRootIssues(t *testing.T) 
 				Phase: phase.Implementing, Status: "in_progress", Rank: "A", HandedOver: true},
 			{Key: "LEGION-300", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-300",
 				Phase: phase.Implementing, Status: "in_progress", Rank: "B", HandedOver: true},
+			{Key: "LEGION-400", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-400",
+				Phase: phase.Implementing, Status: "in_progress", Rank: "C", HandedOver: true},
 		},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
+		approvals: map[string]map[record.DesignStep]record.DesignApproval{
 			"LEGION-208": {
-				record.DesignStepSpec: spec("LEGION-208"),
-				record.DesignStepCriteria: {Issue: "LEGION-208", Step: record.DesignStepCriteria, ArtifactID: "verification-LEGION-208",
-					LatestVersion: 2, ApprovedVersion: &approvedBelow},
+				record.DesignStepSpec:     spec("LEGION-208"),
+				record.DesignStepCriteria: {Issue: "LEGION-208", Step: record.DesignStepCriteria, ArtifactID: "verification-LEGION-208", ApprovedVersion: &approvedBelow},
 			},
 			"LEGION-300": {record.DesignStepSpec: spec("LEGION-300")},
+			"LEGION-400": {record.DesignStepCriteria: {Issue: "LEGION-400", Step: record.DesignStepCriteria, ArtifactID: "verification-LEGION-400"}},
 		},
 	}
 
-	// The one step spec, the list `gates.design: root-issues` resolves to.
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	specView := func(root string) api.GatedStepView {
-		return api.GatedStepView{Step: record.DesignStepSpec, ArtifactID: "spec-" + root, CurrentVersion: 3, ApprovedVersion: &approved,
-			Status: api.GatedStepApproved}
+	specView := func(root string) api.ApprovalView {
+		return api.ApprovalView{Step: record.DesignStepSpec, Artifact: "spec-" + root, Approved: approved}
 	}
 	for _, tc := range []struct {
 		root string
-		want []api.GatedStepView
+		want []api.ApprovalView
 	}{
-		{root: "LEGION-208", want: []api.GatedStepView{specView("LEGION-208"),
-			{Step: record.DesignStepCriteria, ArtifactID: "verification-LEGION-208", CurrentVersion: 2, ApprovedVersion: &approvedBelow,
-				Status: api.GatedStepWaiting}}},
-		{root: "LEGION-300", want: []api.GatedStepView{specView("LEGION-300")}},
+		{root: "LEGION-208", want: []api.ApprovalView{specView("LEGION-208"),
+			{Step: record.DesignStepCriteria, Artifact: "verification-LEGION-208", Approved: approvedBelow}}},
+		{root: "LEGION-300", want: []api.ApprovalView{specView("LEGION-300")}},
+		// A spec no person has approved and whose record the daemon has not read yet, beside a
+		// Verification document nobody has approved either.
+		{root: "LEGION-400", want: []api.ApprovalView{{Step: record.DesignStepSpec},
+			{Step: record.DesignStepCriteria, Artifact: "verification-LEGION-400"}}},
 	} {
-		if view := got.Issues[tc.root]; !reflect.DeepEqual(view.GatedSteps, tc.want) {
-			t.Errorf("%s's gatedSteps = %+v, want %+v", tc.root, view.GatedSteps, tc.want)
+		if view := got.Issues[tc.root]; !reflect.DeepEqual(view.Approvals, tc.want) {
+			t.Errorf("%s's approvals = %+v, want %+v", tc.root, view.Approvals, tc.want)
 		}
 	}
 }

@@ -36,6 +36,11 @@ import (
 // record, or Dispatch, before the fact lock (requestRefusal): a giver that owns the issue no
 // longer is refused ISSUE_OUTSIDE_TREE there, and a plan of a run the issue has left
 // PLAN_STALE_GENERATION.
+//
+// The first version a tree root's generation holds completes the root's design
+// (record.ReadDesigned): where the project requires approval, it queues the root's approval seed,
+// so the record's cache of Dispatch's approval is filled before any implementation step waits on
+// Dispatch's read.
 func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven) (intake.Result, error) {
 	given, refusal, err := e.versionRefusal(ctx, tx, fact)
 	if err != nil || refusal != nil {
@@ -54,6 +59,14 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	written, err := e.writeVersion(ctx, tx, fact, given)
 	if err != nil || !given.recorded {
 		return intake.Result{}, err
+	}
+	if given.stored == nil && claim.IsTreeRoot(given.issue.Key, given.issue.Tree) && len(e.cfg.Steps) > 0 {
+		if err := e.queueApprovalSeed(ctx, tx, *given.issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	if given.defaultArm {
+		return intake.Result{}, e.tellNotTaken(ctx, tx, *given.issue, given.group, []record.PlanVersion{given.version})
 	}
 	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)
 }
@@ -88,6 +101,9 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // source the version is stored with (givenRows): the owner's, but for an issue whose group runs
 // the project's default steps (takesNoPlan), whose one version taken changes nothing but the text
 // of the task default and keeps the source default, as the steps it runs are still the project's.
+// defaultArm says the version is the first of such an issue's generation, before its first step:
+// the default steps are stored in its place (defaultArmRows), and group is the issue's group, which
+// the plan-not-taken notice names.
 type givenVersion struct {
 	issue      *record.Issue
 	recorded   bool
@@ -98,6 +114,8 @@ type givenVersion struct {
 	taken      bool
 	passedOver *record.PlanVersion
 	unread     bool
+	defaultArm bool
+	group      record.Assignment
 	version    record.PlanVersion
 	tasks      []record.PlanTask
 	steps      []record.PlanStep
@@ -180,10 +198,14 @@ func (g givenVersion) writesAnew(task string) bool {
 // default, not owner: the issue still runs the project's default steps, which its plan node and
 // Dispatch's read of the project's plans say (planNode). A give of that version again is answered
 // taken, as for any issue (retakesDefault), but a give of an owner's version in force, one waiting
-// at generation 0 among them, is not. Every other version of it is answered PLAN_NOT_TAKEN once
-// the comparison is made, in place of what the comparison answered: a version whose block default
-// names steps is PLAN_NOT_TAKEN, not PLAN_REFUSED. So is a first plan, one given at generation 0
-// for an issue the daemon recorded meanwhile among them, and no plan of it is stored. The group
+// at generation 0 among them, is not. The generation's first version, given before the issue's
+// first step, is no plan of the owner's either, and it is what completes the root's design: the
+// project's default steps are stored in its place (defaultArm, defaultArmRows), under the owner's
+// document and version, so a give of it again is answered taken (retakesDefault), and the owner is
+// told no plan of its own is taken (tellNotTaken). Every other version of it is answered
+// PLAN_NOT_TAKEN once the comparison is made, in place of what the comparison answered: a version
+// whose block default names steps is PLAN_NOT_TAKEN, not PLAN_REFUSED. So is a first plan given at
+// generation 0 for an issue the daemon recorded meanwhile, and no plan of it is stored. The group
 // never changes, and the refusal writes nothing, so the same registration sent again gets the
 // same answer, never the answer of a registration applied, which the route gives as the plan
 // taken. A give whose plan in force the route did not read is compared with nothing (unread), so it
@@ -214,10 +236,11 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return givenVersion{}, nil, err
 		}
 		if takesNoPlan(group) {
-			if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
+			given.defaultArm = refusal == nil && given.recorded && given.stored == nil && given.passedOver == nil && beforeItsWork(*issue)
+			if !given.defaultArm && (refusal != nil || !(given.retextsAlone() || given.retakesDefault())) {
 				return givenVersion{}, intake.PlanNotTaken(issue.Key, group), nil
 			}
-			given.source = record.PlanSourceDefault
+			given.source, given.group = record.PlanSourceDefault, group
 		}
 	}
 	if refusal != nil {
@@ -232,7 +255,6 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if given.taken {
 		return given, nil, nil
 	}
-	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err
@@ -247,6 +269,11 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return givenVersion{}, nil, err
 		}
 	}
+	if given.defaultArm {
+		given.version, given.tasks, given.steps = e.defaultArmRows(*issue, fact, earlier, held, claims)
+		return given, nil, nil
+	}
+	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
 	// The steps a task keeps are named with the rest, so the names they hold are taken for no new
 	// agent, and keep the names stored on them.
 	named := record.NameAgents(earlier, held, claims, given.steps)
@@ -507,12 +534,37 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 		return writtenVersion{}, err
 	}
-	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {
+	roles := roleRows(fact)
+	if given.defaultArm {
+		roles = nil
+	}
+	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roles); err != nil {
 		return writtenVersion{}, err
+	}
+	if given.defaultArm {
+		e.logOnCommit(ctx, "workflow: the project's default steps are stored in place of an owner's first plan: the issue's group runs them",
+			"issue", fact.Issue, "generation", fact.Generation, "version", fact.Plan.Version, "document", fact.Plan.ArtifactID,
+			"given_by", fact.GivenBy, "experiment", given.group.Experiment, "variant", given.group.Variant)
+		return written, nil
 	}
 	e.logOnCommit(ctx, "workflow: an owner's plan is taken", "issue", fact.Issue, "generation", fact.Generation, "version", fact.Plan.Version,
 		"document", fact.Plan.ArtifactID, "given_by", fact.GivenBy, "changed", given.changed, "text_only", given.textOnly)
 	return written, nil
+}
+
+// defaultArmRows is the rows a recorded issue whose group runs the project's default steps
+// (takesNoPlan) stores for fact, the first version its generation is given before its first step:
+// the rows its first step would write (defaultRows), under fact's document, version and giver, so
+// a give of the same version again is the version in force (sameVersion, retakesDefault), with the
+// one task it adds named (record.PlanVersion.Added).
+func (e *Engine) defaultArmRows(issue record.Issue, fact intake.PlanGiven, earlier []record.PlanStep, held []record.KeyName,
+	claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
+	version, tasks, steps := e.defaultRows(issue, earlier, held, claims)
+	version.Version, version.ArtifactID, version.GivenBy, version.Added = fact.Plan.Version, fact.Plan.ArtifactID, fact.GivenBy, []string{defaultTask}
+	for i := range tasks {
+		tasks[i].PlanVersion = fact.Plan.Version
+	}
+	return version, tasks, steps
 }
 
 // closeRemovedPullRequests deletes the row of the pull request of each task of fact's issue that
@@ -610,12 +662,13 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // (waitForFirstStep). Then, once the work started, each task whose needs are done starts
 // (startReady), in the version's transaction: a task the version adds, and a task left waiting
 // whose needs the version made done.
-// Before the work starts nothing starts: the gate's opening starts each task whose needs are done
-// (gateOpened). A running task whose text alone the version changes goes on where it stands, and
-// nothing is written or sent for it: every start of it composed after the version reads the text
-// from the plan in force (standingPart), and every start task sent for it after the version, a
-// stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,
-// SentTask). Each other running task the version leaves as it was goes on as it stood too.
+// Before the work starts nothing starts: the first phase's start starts each task whose needs are
+// done (startFirstStep). A running task whose text or `serves` alone the version changes goes on
+// where it stands, and nothing is written or sent for it but its row: every start of it composed
+// after the version reads the text from the plan in force (standingPart), and every start task sent
+// for it after the version, a stored one among them, takes the text of its own task at its send
+// (supervise's Deps.TaskText, SentTask); the news of an approved design reads its `serves` from the
+// row. Each other running task the version leaves as it was goes on as it stood too.
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
 	ended := stopsEnded(fact, given, written)
@@ -827,7 +880,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
+			BlockText: task.Text, Needs: task.Needs, Serves: task.Serves, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)

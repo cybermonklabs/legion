@@ -671,7 +671,7 @@ func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repos
 		addressing += " " + modelsFragmentCopy()
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
-		addressing += " " + daemon.DesignGateFragment(gates.Steps())
+		addressing += " " + daemon.ApprovalStepsFragment(gates.Steps())
 	}
 	if c.Role == claim.RoleArchitect && checksProduction() {
 		addressing += " " + productionCheckLine(rigProductionCheck)

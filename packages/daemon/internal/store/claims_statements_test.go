@@ -361,7 +361,7 @@ func fixtureRows(t *testing.T) []planRow {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return body(ctx, tx, f) })
 		}
 	}
-	kept := []byte(`{"decisions": [{"ref": "r-1", "at": "2026-12-05T00:00:00Z", "issue": "LEGION-7", "decision": "approve", "actor": "sami"}], "approved": 1, "latest": 2}`)
+	kept := []byte(`{"decisions": [{"ref": "r-1", "at": "2026-12-05T00:00:00Z", "issue": "LEGION-7", "decision": "approve", "actor": "sami"}]}`)
 	release := byIssueScan(2)
 	// A release mark names at most the issue's two fixture claims (readReleaseMark).
 	mark := scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2})
@@ -584,25 +584,17 @@ func fixtureRows(t *testing.T) []planRow {
 			},
 		},
 		one("internal/store foldDesignNews 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			return foldDesignNews(ctx, tx, planToken, "delivery-1", []byte(`{"items": []}`), at, 0)
+			return foldDesignNews(ctx, tx, planToken, "delivery-1", []byte(`{"items": []}`), at)
 		})),
-		{
-			keys:   []string{"internal/store holdKeptDecisions 1", "internal/store holdKeptDecisions 2"},
-			bounds: []pgplan.Bound{byToken(), byToken()},
-			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-				return holdKeptDecisions(ctx, tx, planToken, "delivery-1", kept)
-			}),
-		},
+		one("internal/store holdKeptDecisions 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			return holdKeptDecisions(ctx, tx, planToken, "delivery-1", kept)
+		})),
 		one("internal/store putBackARetakenConfirmation 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			return putBackARetakenConfirmation(ctx, tx, planToken, "delivery-kept", kept)
 		})),
-		{
-			keys:   []string{"internal/store tellKeptDecisions 1", "internal/store tellKeptDecisions 1"},
-			bounds: []pgplan.Bound{byToken(), byToken()},
-			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-				return tellKeptDecisions(ctx, tx, planToken, "delivery-1")
-			}),
-		},
+		one("internal/store tellKeptDecisions 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			return tellKeptDecisions(ctx, tx, planToken, "delivery-1")
+		})),
 		one("internal/store liveClaimsOf 1", liveOf(planLive), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := liveClaimsOf(ctx, tx, "legion")
 			return err

@@ -23,13 +23,12 @@ func linePartIssue(key, tree, status string, stands phase.Phase, rank string) Is
 // even when the board ranks differ. Only OrderLine assigns bands and places.
 func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	base := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
-	opened, owedAt, answeredAt := base.Add(-3*time.Hour), base.Add(-2*time.Hour), base.Add(-time.Hour)
-	approved := 1
+	designed, owedAt, answeredAt := base.Add(-3*time.Hour), base.Add(-2*time.Hour), base.Add(-time.Hour)
 	answered := linePartIssue("LEGION-40", "LEGION-40", "in_progress", phase.AwaitingPerson, "D")
 	answered.Awaiting = &Awaiting{Ask: "ask-1", Since: EventMark{Seq: 9},
 		AnsweredAt: &answeredAt, AnsweredBy: AnsweredByReply}
 	issues := []Issue{
-		// A live tree whose gate is open: its root's own first phase is still to come, one
+		// A live tree whose design is complete: its root's own first phase is still to come, one
 		// released child waits for its first, and a third member owes its tester a start. That
 		// member stands at testing and not in accepting, retro or merging: those phases need
 		// none of the cap's slots and so stand in no line at all (SlotRule.PhaseKeepsSlot, NeedsSlot), and
@@ -44,17 +43,15 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	}
 	facts := LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow}},
-		Gates: map[string]TreeGate{"LEGION-10": {Rows: map[DesignStep]DesignGate{DesignStepSpec: {
-			Issue: "LEGION-10", Step: DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved,
-			ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}},
+		Designed:   map[string]time.Time{"LEGION-10": designed},
 		Owed: map[string]OwedStart{"LEGION-12": {Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
 	}
-	// The root whose gate opened and the answered root each kept the row they hold, as neither
-	// waits on another issue (KeepsSlot); the other three hold none.
-	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened}, {Issue: "LEGION-40", Index: 1, AdmittedAt: answeredAt}}
+	// The root whose design is complete and the answered root each kept the row they hold, as
+	// neither waits on another issue (KeepsSlot); the other three hold none.
+	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: designed}, {Issue: "LEGION-40", Index: 1, AdmittedAt: answeredAt}}
 
 	want := []LineEntry{
-		{Issue: issues[0], Kind: LineFirstPhase, Part: PartReturned, Since: opened, Holds: true},
+		{Issue: issues[0], Kind: LineFirstPhase, Part: PartReturned, Since: designed, Holds: true},
 		{Issue: issues[2], Kind: LineReturning, Part: PartReturned, Since: owedAt},
 		{Issue: answered, Kind: LineAnswered, Part: PartReturned, Since: answeredAt, Holds: true},
 		{Issue: issues[1], Kind: LineFirstPhase, Part: PartStarting},

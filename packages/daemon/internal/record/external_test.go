@@ -24,7 +24,6 @@ var (
 	readIssue           = record.ReadIssue
 	written             = record.Written
 	writtenAll          = record.WrittenAll
-	forgetNothing       = record.ForgetNothing
 	sameInstant         = record.SameInstant
 	sameProductionCheck = record.SameProductionCheck
 	closedIssueFixture  = record.ClosedIssueFixture
@@ -42,6 +41,7 @@ var (
 	ownersPlan          = record.OwnersPlan
 	putPlan             = record.PutPlan
 	readPlan            = record.ReadPlan
+	giveRootPlan        = record.GiveRootPlan
 	chainIssue          = record.ChainIssue
 	recordOf            = record.RecordOf
 	inLine              = record.InLine

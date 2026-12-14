@@ -95,7 +95,7 @@ func takesNoPlan(group record.Assignment) bool {
 }
 
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that
-// starts it (gateOpened) and before the start reads it, so each run that starts its work in this
+// starts it (startFirstStep) and before the start reads it, so each run that starts its work in this
 // release has plan rows. A plan an earlier owner gave is passed over first
 // (passOverEarlierOwners), so nothing below carries one. A run whose generation then holds plan
 // rows, the owner's own or a hand-over's carried plan, keeps them. Except on a next change
@@ -368,9 +368,9 @@ func listed(words []string, conjunction string) string {
 
 // WritePlan queues the plan node of issue's run (planNode), the plan it carries out, read from the
 // walk of each task of its plan (readWalks), where the run's work starts: at the run's move out of
-// admitted (startReady at the gate's opening, which queues it on the walks of the plan as the
+// admitted (startReady at the first phase's start, which queues it on the walks of the plan as the
 // first task it starts left them, after that task's status, writePlanOn; and transition's
-// TriggerGateOpened for a run with no plan rows), after the first step has settled the plan
+// TriggerFirstPhase for a run with no plan rows), after the first step has settled the plan
 // (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation in
 // the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the
 // carry has written its plan rows (record.Store.CarryPlan). A record key that is no issue key

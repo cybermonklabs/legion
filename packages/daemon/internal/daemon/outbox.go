@@ -19,13 +19,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchblocks"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -1794,7 +1792,6 @@ func (reassertRule) stillWanted(ctx context.Context, r *outbox, row record.Outbo
 	// again of the events that came since.
 	return r.setBackOwed(ctx, row, payload)
 }
-
 
 // setBackOwed says whether the set-back payload still has a write to make: no event after the
 // write it undoes (payload.ObservedSeq) changed the issue's status, other than the daemon's own

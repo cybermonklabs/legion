@@ -284,7 +284,7 @@ type Delivery struct {
 	// text it holds.
 	Resume []byte
 	// News is what the task carries of news of the approved design (record.DeliveryNews, encoded
-	// JSON): the start's own text, each item it tells and each opening it carries. It is opaque here
+	// JSON): the start's own text and each item it tells. It is opaque here
 	// as Kept is, and carried and persisted with the delivery. It is rewritten, with the task text,
 	// at every send, by the one render that writes both (Deps.DesignNews, and Deps.RootTask where a
 	// root architect's task is narrowed, and at every send of a resume task, whose text RootTask
@@ -1641,7 +1641,7 @@ func (m *Machine) asksRoot(d Delivery) bool {
 
 // unsentNews says whether d carries news of the approved design (Delivery.News) that no
 // acknowledged prompt carried (Delivery.Carried). The write that records its confirmation makes
-// what the prompt its turn answers carried the delivery's credit, its items and the opening it
+// what the prompt its turn answers carried the delivery's credit, the items it
 // carried (the claim store reads the copy a confirmed row holds, design_news_told_in, and folds it
 // once the turn's result says it ran, settleDesignNews), so its confirmation must come from a turn
 // that such a prompt started. The mark is the copy, not Delivery.Prompted: Prompted is set as the
@@ -1888,7 +1888,7 @@ func (m *Machine) currentTaskText(ctx context.Context) (Delivery, error) {
 //
 // What this renders is not what a confirmation credits. The confirmation credits what the prompt
 // its turn answers carried (Delivery.Carried, turnAnswers), written as that prompt is
-// acknowledged: a render here that adds an opening, before the restart's question is asked or for
+// acknowledged: a render here that adds an item, before the restart's question is asked or for
 // a resend Oh My Pi answers busy, adds nothing to the copy of a prompt that went out before it.
 //
 // A rewrite that changes the news takes a new id (renderedID), so a delivery id names one
@@ -2947,7 +2947,7 @@ const (
 //     handoff ends if it was. The turn confirms it only tentatively, since a turn is no proof that
 //     Oh My Pi admitted it: a confirmation that rests on held prompts alone is unproven, and a
 //     let-go takes it back (sendUnproven). A later send Oh My Pi answered busy carried nothing that
-//     turn reads, so a resend that rendered an opening the first prompt did not carry adds none to
+//     turn reads, so a resend that rendered an item the first prompt did not carry adds none to
 //     what the turn's confirmation credits.
 //   - Otherwise, while a send of the pending task is in flight and no answer has made it moot
 //     (sendUnanswered), the turn is that send's (turnBySend; the INFRA-264 race, where the

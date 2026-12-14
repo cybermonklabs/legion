@@ -490,7 +490,6 @@ printf '%s' "$token"
 }
 
 const a4Head = retired[0].headOnly;
-const answersHead = retired[1].headOnly;
 const noControl = "(no control: the base arm passed every run that reached its assertion)";
 // The driver's plan of each pick below, as pickSessions makes it from the plan of a full run.
 const basePlan = plan(
@@ -505,7 +504,7 @@ const onePlan = plan(
   [
     ["a4", a4, "head"],
     ["off", off, "head base"],
-    ["answers", answers, "head"],
+    ["answers", answers, "head base"],
   ],
   1
 );
@@ -526,11 +525,12 @@ gitHost.describe("the script's run of both parts", () => {
       ...runsOf(off, "head", passed, passed, passed),
       ...runsOf(off, "base", failed, failed, failed),
       ...runsOf(answers, "head", passed, passed, passed),
+      ...runsOf(answers, "base", passed, passed, passed),
     ]);
     expect(run.code).toBe(0);
     expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
     expect(run.last).toEndWith(
-      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a4 head 3/3 ${a4Head}; off head 3/3, base 0/3 (control bites); answers head 3/3 ${answersHead}; model calls: 12)`
+      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a4 head 3/3 ${a4Head}; off head 3/3, base 0/3 (control bites); answers head 3/3, base 3/3 ${noControl}; model calls: 15)`
     );
     // The plan check's build is the run's one: each part's driver check takes it and builds none.
     expect(run.out.match(/^ {3}built .+\.test from /gm)).toHaveLength(1);
@@ -563,7 +563,7 @@ gitHost.describe("the script's run of both parts", () => {
     expect(run.code).toBe(0);
     expect(run.last).toMatch(/^approved version news e2e: MEASURED in \d+s \(/);
     expect(run.last).toContain(
-      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a partial run picked by APPROVED_VERSION_NEWS_STEP=a4, leaving out off head, off base, answers head: a4 head 3/3 ${a4Head}; model calls: 3, evidence: `
+      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a partial run picked by APPROVED_VERSION_NEWS_STEP=a4, leaving out off head, off base, answers head, answers base: a4 head 3/3 ${a4Head}; model calls: 3, evidence: `
     );
   }, 60_000);
 
@@ -576,12 +576,13 @@ gitHost.describe("the script's run of both parts", () => {
         ...runsOf(off, "head", passed),
         ...runsOf(off, "base", failed),
         ...runsOf(answers, "head", passed),
+        ...runsOf(answers, "base", passed),
       ]
     );
     expect(run.code).toBe(0);
     expect(run.last).toMatch(/^approved version news e2e: MEASURED in \d+s \(/);
     expect(run.last).toContain(
-      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a partial run picked by APPROVED_VERSION_NEWS_RUNS=1, with 1 run of each arm in place of 3: a4 head 1/1 ${a4Head}; off head 1/1, base 0/1 (control bites); answers head 1/1 ${answersHead}; model calls: 4, evidence: `
+      `(assertions: ${expectedChecks}/${expectedChecks}; part two: a partial run picked by APPROVED_VERSION_NEWS_RUNS=1, with 1 run of each arm in place of 3: a4 head 1/1 ${a4Head}; off head 1/1, base 0/1 (control bites); answers head 1/1, base 1/1 ${noControl}; model calls: 5, evidence: `
     );
   }, 60_000);
 
@@ -596,7 +597,7 @@ gitHost.describe("the script's run of both parts", () => {
     expect(run.out).not.toContain("approved version news e2e: MEASURED");
     expect(run.last).toMatch(/^approved version news e2e: FAIL at part-two after \d+s \(/);
     expect(run.last).toContain(
-      "part two: a partial run picked by APPROVED_VERSION_NEWS_STEP=off, leaving out a4 head, answers head: off head 1/2, base 0/0 (base did not run); model calls: 2, evidence: "
+      "part two: a partial run picked by APPROVED_VERSION_NEWS_STEP=off, leaving out a4 head, answers head, answers base: off head 1/2, base 0/0 (base did not run); model calls: 2, evidence: "
     );
   }, 60_000);
 
@@ -609,7 +610,7 @@ gitHost.describe("the script's run of both parts", () => {
       [
         ["a4", a4, "head"],
         ["off", off, "head base"],
-        ["answers", answers, "head"],
+        ["answers", answers, "head base"],
         ["extra", extra, "head base"],
       ],
       3
@@ -619,13 +620,14 @@ gitHost.describe("the script's run of both parts", () => {
       ...runsOf(off, "head", passed, passed, passed),
       ...runsOf(off, "base", failed, failed, failed),
       ...runsOf(answers, "head", passed, passed, passed),
+      ...runsOf(answers, "base", passed, passed, passed),
       ...runsOf(extra, "head", passed, passed, passed),
       ...runsOf(extra, "base", passed, failed, passed),
     ]);
     expect(run.code).toBe(0);
     expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
     expect(run.last).toContain(
-      `; answers head 3/3 ${answersHead}; extra head 3/3, base 2/3 (control bites); model calls: 18)`
+      `; answers head 3/3, base 3/3 ${noControl}; extra head 3/3, base 2/3 (control bites); model calls: 21)`
     );
   }, 60_000);
 
@@ -634,7 +636,7 @@ gitHost.describe("the script's run of both parts", () => {
       [
         ["a4", a4, "head base"],
         ["off", off, "head base"],
-        ["answers", answers, "head"],
+        ["answers", answers, "head base"],
       ],
       3
     );

@@ -74,17 +74,14 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a followed topic's wake",
 			WakeKind: pods.WakeFollowedTopic, WakeDetail: "notifications.team.x"},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, WakeKind: pods.WakePause, Pause: 7},
-		GateSeed{ArtifactID: "artifact-208", Version: 4},
-		PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Ask: "ask-100",
-			Generation: 2, RegisteredAt: now.Add(-time.Hour + 123*time.Microsecond)},
-		ReparentSeed{Parent: "LEGION-301", Tree: "LEGION-300", Ran: "it ran as a tree of its own from 2026-11-01"},
-		Notice{Kind: "basis-changes-requested", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec", Reason: "name the rollback path"},
+		ApprovalSeed{Generation: 2, Deadline: now.Add(ApprovalReadBound + 123*time.Microsecond)},
+		Notice{Kind: "approval-unread", Role: claim.RoleArchitect,
+			Reason: "Legion could not read the approval of LEGION-208's primary document from Dispatch: task a waits for approval."},
 		Notice{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
 			Reason: "Legion could not create branch legion/LEGION-208 on GitHub, and this create is not retried. Ask a person to fix the refusal."},
 		LingerClose{Generation: 7},
 		WorkspaceRemove{Linger: 3},
 		GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepCriteria, DesignStepSpec}},
-		DesignGatesPublish{Issue: "LEGION-208", Gates: []DesignGateDocument{{Step: DesignStepCriteria, ArtifactID: "artifact-criteria", Holds: new(false)}, {Step: DesignStepSpec, ArtifactID: "artifact-208", Holds: new(true)}}},
 		RoleHoldersPublish{Issue: "LEGION-208"},
 		// The move out of the workflow's release, and the release of a session the daemon left
 		// behind, which names that session (store's putClaim queues it).
@@ -411,9 +408,9 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 // both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	every := []OutboxKind{OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
-		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
+		OutboxKindApprovalSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
-		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
+		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
@@ -486,13 +483,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindControllerNotice: "",
 		OutboxKindDispatchStatus:   "",
 		OutboxKindDispatchMessage:  "",
-		OutboxKindGateSeed:         "",
-		// A pending-basis seed reads Dispatch and applies what it read as a fact, as the gate seed
-		// does, and starts no turn (dispatch://INFRA-3320).
-		OutboxKindPendingBasisSeed: "",
-		// A re-parent seed reads Dispatch for a root's new parent and starts no turn
-		// (dispatch://INFRA-3320).
-		OutboxKindReparentSeed:             "",
+		// An approval seed reads Dispatch and applies what it read as a fact, and starts no turn: a
+		// task it lets start is started by the fact, whose start the pause holds.
+		OutboxKindApprovalSeed:             "",
 		OutboxKindLingerClose:              "",
 		OutboxKindIssueSuspend:             "",
 		OutboxKindWorkspaceRemove:          "",
@@ -503,7 +496,6 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindGatedStepsPublish:        "",
 		OutboxKindProjectControllerPublish: "", // A pause must not prevent controller revocation.
 		OutboxKindClaimRelease:             "",
-		OutboxKindDesignGatesPublish:       "",
 		OutboxKindMergeQueueRead:           "",
 		// The close of tasks' pull requests after the issue's merge, or after a version that removes
 		// a task, writes GitHub as the implement App and launches no role and hands none a task.
@@ -619,15 +611,8 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an architect-stalled notice naming no arm", payload: ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, reason: "carries the reason that names its arm"},
 		{name: "an actor on a phase-finished notice", payload: Notice{Kind: "phase-finished", Actor: "user:a"}, reason: "only a spec decision's does"},
 		{name: "a ref on a child-status notice", payload: Notice{Kind: "child-status", Ref: "dispatch://LEGION-1/spec"}, reason: "only a spec decision's does"},
-		{name: "a decision on a basis notice", payload: Notice{Kind: "basis-ended", Ref: "dispatch://LEGION-100/spec", Decision: DecisionDesignApproved}, reason: "only a parked-decision controller notice does"},
-		{name: "a pending-basis seed of no step", payload: PendingBasisSeed{ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Ask: "ask-100", Generation: 2, RegisteredAt: now}, reason: "a pending-basis seed names"},
-		{name: "a pending-basis seed of no request", payload: PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Generation: 2, RegisteredAt: now}, reason: "a pending-basis seed names"},
-		{name: "a pending-basis seed of no version", payload: PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", Ask: "ask-100", Generation: 2, RegisteredAt: now}, reason: "a pending-basis seed names"},
-		{name: "a pending-basis seed of no generation", payload: PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Ask: "ask-100", RegisteredAt: now}, reason: "a pending-basis seed names"},
-		{name: "a pending-basis seed of no registration", payload: PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Ask: "ask-100", Generation: 2}, reason: "a pending-basis seed names"},
-		{name: "a re-parent seed of no parent", payload: ReparentSeed{Tree: "LEGION-300", Ran: "it ran as a tree of its own"}, reason: "a re-parent seed names"},
-		{name: "a re-parent seed of no tree", payload: ReparentSeed{Parent: "LEGION-301", Ran: "it ran as a tree of its own"}, reason: "a re-parent seed names"},
-		{name: "a re-parent seed of no reason", payload: ReparentSeed{Parent: "LEGION-301", Tree: "LEGION-300"}, reason: "a re-parent seed names"},
+		{name: "an approval seed of no generation", payload: ApprovalSeed{Deadline: now.Add(ApprovalReadBound)}, reason: "an approval seed names the generation"},
+		{name: "an approval seed of no deadline", payload: ApprovalSeed{Generation: 2}, reason: "an approval seed names the deadline"},
 		{name: "a merge read of another issue", payload: MergeRead{Issue: "LEGION-209", Generation: 3, Requester: RequesterPerson, Request: "todo"}, reason: "names its row's issue"},
 		{name: "a merge read of no generation", payload: MergeRead{Issue: "LEGION-208", Requester: RequesterPerson, Request: "todo"}, reason: "names the generation"},
 		{name: "a merge read asked by a reviewer", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: claim.RoleReviewer, Request: "todo"}, reason: "asked by a person, the controller or an architect"},
@@ -647,10 +632,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a review's document on a phase-finished notice",
 			payload: Notice{Kind: "phase-finished", Artifact: "artifact-1"},
 			reason:  "only a design-approved or design-changes-requested notice does"},
-		{name: "a review's document on a carried gate's opening",
-			payload: Notice{Kind: "carried-gate-opened", Version: 3, Actor: "user:a",
-				Ref: "dispatch://LEGION-1/spec", Artifact: "artifact-1"},
-			reason: "only a design-approved or design-changes-requested notice does"},
 		{name: "a review's mark on a tick",
 			payload: ControllerNotice{Kind: TickNotice, Review: EventMark{Seq: 7}},
 			reason:  "relaying a design approval or changes request does"},
@@ -686,7 +667,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an update-stalled notice carrying no update round", payload: ControllerNotice{Kind: UpdateStalledNotice}, reason: "carries an update round only when it is one"},
 		{name: "an update-stalled notice with no claims", payload: ControllerNotice{Kind: UpdateStalledNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "requires its round and the claims it waits on"},
 		{name: "an update-stalled notice with no round", payload: ControllerNotice{Kind: UpdateStalledNotice, Update: &UpdateStalled{Waiting: []UpdateWaiting{{Claim: "legion-LEGION-208-tester", State: "working"}}}}, reason: "requires its round and the claims it waits on"},
-		{name: "a slot-free wake carrying held issues", payload: ControllerNotice{Kind: SlotFreeNotice, Held: []HeldIssue{{Issue: "LEGION-209", Reason: HeldDesignGate, HeldBy: []string{"LEGION-208"}}}}, reason: "carries held issues only when it is a tick"},
+		{name: "a slot-free wake carrying held issues", payload: ControllerNotice{Kind: SlotFreeNotice, Held: []HeldIssue{{Issue: "LEGION-209", Reason: HeldDispatchBlocker, HeldBy: []string{"LEGION-208"}}}}, reason: "carries held issues only when it is a tick"},
 		{name: "a triage notice carrying held issues", payload: ControllerNotice{Kind: TriageNotice, Held: []HeldIssue{{Issue: "LEGION-209", Reason: HeldUnclassified}}}, reason: "carries held issues only when it is a tick"},
 		{name: "a project-paused notice for an architect", payload: Notice{Kind: ProjectPausedNotice}, reason: "unknown notice kind"},
 		{name: "a project-resumed notice for an architect", payload: Notice{Kind: ProjectResumedNotice}, reason: "unknown notice kind"},
@@ -1090,11 +1071,8 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a retro's stored rating without its reason", row: OutboxRow{ID: 63, Kind: OutboxKindStepRecord, Payload: json.RawMessage(`{"id":"` + stepRecordID +
 			`","task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-leg-leg-1-implementer","generation":1,"rating":3}`)},
 			reason: "its reason or neither"},
-		{name: "a pending-basis seed with an unknown field", row: OutboxRow{ID: 60, Kind: OutboxKindPendingBasisSeed, Payload: json.RawMessage(`{"step":"spec","artifactId":"artifact-208","basisArtifactId":"artifact-100","basisVersion":3,"ask":"ask-100","generation":2,"registeredAt":"2026-09-23T01:00:00Z","approver":"user:alice"}`)}, reason: "unknown field"},
-		{name: "a pending-basis seed of no request", row: OutboxRow{ID: 61, Kind: OutboxKindPendingBasisSeed, Payload: json.RawMessage(`{"step":"spec","artifactId":"artifact-208","basisArtifactId":"artifact-100","basisVersion":3,"generation":2,"registeredAt":"2026-09-23T01:00:00Z"}`)}, reason: "a pending-basis seed names"},
-		{name: "a pending-basis seed of no registration", row: OutboxRow{ID: 65, Kind: OutboxKindPendingBasisSeed, Payload: json.RawMessage(`{"step":"spec","artifactId":"artifact-208","basisArtifactId":"artifact-100","basisVersion":3,"ask":"ask-100","generation":2}`)}, reason: "a pending-basis seed names"},
-		{name: "a re-parent seed with an unknown field", row: OutboxRow{ID: 62, Kind: OutboxKindReparentSeed, Payload: json.RawMessage(`{"parent":"LEGION-301","tree":"LEGION-300","ran":"it ran as a tree of its own","told":true}`)}, reason: "unknown field"},
-		{name: "a re-parent seed of no tree", row: OutboxRow{ID: 63, Kind: OutboxKindReparentSeed, Payload: json.RawMessage(`{"parent":"LEGION-301","ran":"it ran as a tree of its own"}`)}, reason: "a re-parent seed names"},
+		{name: "an approval seed with an unknown field", row: OutboxRow{ID: 60, Kind: OutboxKindApprovalSeed, Payload: json.RawMessage(`{"generation":2,"deadline":"2026-09-23T01:30:00Z","step":"spec"}`)}, reason: "unknown field"},
+		{name: "an approval seed of no deadline", row: OutboxRow{ID: 61, Kind: OutboxKindApprovalSeed, Payload: json.RawMessage(`{"generation":2}`)}, reason: "an approval seed names the deadline"},
 		{name: "a stored phase-ended row whose dropped merge forward names no role", row: OutboxRow{ID: 64, Kind: OutboxKindPhaseEnded, Payload: json.RawMessage(`{"role":"tester","from":"testing","to":"awaiting_children","reason":"LEGION-209 is open","mergeForward":{"head":"c0de","base":"main"}}`)}, reason: droppedMergeForwardRoleRefusal},
 		{name: "a stored start of no look that names a look id", row: OutboxRow{ID: 67, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":3,"task":"a wake","lookId":"LOOKID"}`)}, reason: lookIDRefusal},
 		{name: "a stored look's retirement that names no check", row: OutboxRow{ID: 68, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"retire_look","tree":"LEGION-208","role":"tester","generation":3,"checkLook":2,"reported":true}`)}, reason: retireLookRefusal},
@@ -1115,45 +1093,6 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 	row := OutboxRow{ID: 67, Kind: OutboxKindClaimRelease, Issue: "LEGION-208", Payload: json.RawMessage(`{"session":"ses-1"}`)}
 	if got, err := DecodeOutboxPayload(row); err != nil || got != (ClaimRelease{Session: "ses-1"}) {
 		t.Fatalf("a claim release naming its session decodes as %#v, %v; want %#v", got, err, ClaimRelease{Session: "ses-1"})
-	}
-}
-
-// A design-gates publish the release before queued may carry the `decisions` step, which this
-// release no longer has, and still wait in the outbox when this release boots: the boot queues a
-// fresh set over it only for an issue Dispatch does not show as done (the daemon's
-// queueRecordedGatesPublish). Such a row decodes with that step left out, so the outbox sends the
-// other gates, a set Dispatch takes, rather than retrying for ever a row it cannot decode. A row
-// that named that step alone sends the empty set, which clears the set Dispatch holds.
-func TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		payload string
-		want    []DesignGateDocument
-	}{
-		{
-			name: "beside the remaining steps",
-			payload: `{"issue":"LEGION-208","gates":[{"step":"decisions","artifactId":"artifact-decisions"},` +
-				`{"step":"criteria","artifactId":"artifact-criteria"},{"step":"spec","artifactId":"artifact-208"}]}`,
-			want: []DesignGateDocument{{Step: DesignStepCriteria, ArtifactID: "artifact-criteria"}, {Step: DesignStepSpec, ArtifactID: "artifact-208"}},
-		},
-		{
-			name:    "alone",
-			payload: `{"issue":"LEGION-208","gates":[{"step":"decisions","artifactId":"artifact-decisions"}]}`,
-			want:    []DesignGateDocument{},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			row := OutboxRow{ID: 62, Kind: OutboxKindDesignGatesPublish, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}
-			got, err := DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("DecodeOutboxPayload: %v, want the row decoded with the decisions step left out", err)
-			}
-			publish, ok := got.(DesignGatesPublish)
-			if !ok || publish.Issue != "LEGION-208" || len(publish.Gates) != len(tc.want) ||
-				(len(tc.want) > 0 && !reflect.DeepEqual(publish.Gates, tc.want)) {
-				t.Fatalf("decoded %#v, want the publish of LEGION-208 carrying %#v", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -1412,9 +1351,7 @@ func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
 
 // A person's review of a design document travels as Dispatch recorded it, its mark and the
 // document reviewed, on the notices that carry one: the design-approved and
-// design-changes-requested notices that report it, the basis-changes-requested notice that reports
-// a changes request on an ancestor's document, which the outbox asks again as it asks a
-// design-changes-requested one (ChangesRequest), and the parked-decision controller notice that
+// design-changes-requested notices that report it, and the parked-decision controller notice that
 // relays either spec decision as the notice did, whose publish asks again whether the review stands
 // when it relays a changes request. Every other kind is refused them
 // (TestNewOutboxRowRefusesInvalidPayloads).
@@ -1427,8 +1364,6 @@ func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 			Artifact: document},
 		Notice{Kind: "design-changes-requested", Version: 3, Reason: reason, Actor: "user:alice",
 			Ref: spec, Review: review, Artifact: document},
-		Notice{Kind: "basis-changes-requested", Role: claim.RoleArchitect, Version: 3, Reason: reason,
-			Actor: "user:alice", Ref: spec, Review: review, Artifact: document},
 		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionDesignChangesRequested,
 			Root: "LEGION-1", Ref: spec, Actor: "user:alice", Version: 3, Reason: reason,
 			Review: review, Artifact: document},
@@ -1452,20 +1387,17 @@ func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 	}
 }
 
-// SpecDecision names the three notice kinds a person's spec decision writes, and no other: the
-// three basis notices carry an actor and a ref too, and are no spec decision, so the backlog relay
-// passes none of them on.
-func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) {
+// SpecDecision names the two notice kinds a person's spec decision writes, and no other: an
+// approval-unread notice is about the same documents and is no person's decision, so the backlog
+// relay passes it on to nobody.
+func TestSpecDecisionNamesTheTwoKindsAPersonsSpecDecisionWrites(t *testing.T) {
 	for kind, want := range map[NoticeKind]DecisionKind{
 		"design-approved":          DecisionDesignApproved,
 		"design-changes-requested": DecisionDesignChangesRequested,
-		"carried-gate-opened":      DecisionCarriedGateOpened,
+		"approval-unread":          "",
 		"child-status":             "",
 		"worker-died":              "",
 		ParkedDecisionNotice:       "",
-		"basis-ended":              "",
-		"basis-changes-requested":  "",
-		"resting-root":             "",
 	} {
 		got, ok := SpecDecision(kind)
 		if got != want || ok != (want != "") {
@@ -1639,8 +1571,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 	answered := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	paced := answered.Add(time.Minute)
 	// One notice per kind, each as its own kind's requirements have it: a catch-up carries its
-	// account of the tree, the three spec decisions and the three basis notices the person who
-	// acted and the reference, and no other kind carries either of those.
+	// account of the tree, the two spec decisions the person who acted and the reference, and no
+	// other kind carries either of those.
 	// The pacing's account is a catch-up's alone (Notice.PacedAt, WithPacingOf), so that row alone
 	// carries it, every field of it set; the re-hold's restore of it below is a no-op on the rest,
 	// as it is in the daemon.
@@ -1689,13 +1621,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "the session store did not answer, so this claim's agent is not started again yet"},
 		{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-208/spec"},
 		{Kind: "design-changes-requested", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-208/spec", Reason: "name the rollback path"},
-		{Kind: "carried-gate-opened", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-208/spec", Reason: "the gate came with the hand-over"},
-		{Kind: "basis-ended", Role: claim.RoleArchitect, Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec",
-			Reason: "a person requested changes on version 3 of LEGION-100's spec, so the spec step of LEGION-208 no longer waits on it"},
-		{Kind: "basis-changes-requested", Role: claim.RoleArchitect, Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec",
-			Reason: "name the rollback path"},
-		{Kind: "resting-root", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-100/spec",
-			Reason: "the spec step of LEGION-208 rests on version 3 of LEGION-100's spec"},
+		{Kind: "approval-unread", Role: claim.RoleArchitect,
+			Reason: "Legion could not read the approval of LEGION-208's primary document from Dispatch: task a waits for approval."},
 		{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-209 is done"},
 		{Kind: "child-status", Role: claim.RoleArchitect, Reason: "LEGION-209 is todo; it runs again under LEGION-208"},
 		{Kind: "children-first", Role: claim.RoleArchitect, Reason: "LEGION-208 starts no phase of its own while LEGION-209 is open under it"},
@@ -1707,14 +1634,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			PacedDue: paced.Add(-time.Second), PacedPassedBy: 2, PacedLeftAhead: 1, PacedLate: time.Second,
 			Reason: "the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says",
 			CatchUp: &CatchUp{Generation: 3, Launch: 2, CatchUpTree: CatchUpTree{
-				// Two steps on an ancestor's basis: the spec step waiting on its request, beside a
-				// person's approval of an earlier version of the root's own spec, and the criteria
-				// step open on its approval (dispatch://INFRA-3320, R2).
-				Gates: []CatchUpGate{
-					{Step: DesignStepSpec, Gated: true, Artifact: "artifact-208", Version: 3, Approved: 2, Pending: true,
-						Basis: &CatchUpBasis{Issue: "LEGION-100", Artifact: "artifact-100", Version: 2, Ask: "ask-100"}},
-					{Step: DesignStepCriteria, Gated: true, Artifact: "artifact-208-verification", Version: 2, Open: true,
-						Basis: &CatchUpBasis{Issue: "LEGION-100", Artifact: "artifact-100-verification", Version: 4, Approver: "user:alice", ApprovedAt: answered}},
+				Approvals: []CatchUpApproval{
+					{Step: DesignStepSpec, Artifact: "artifact-208", Approved: 2},
+					{Step: DesignStepCriteria, Artifact: "artifact-208-verification"},
 				},
 				Issues: []CatchUpIssue{{Key: "LEGION-208", Title: "The outbox's notices", Phase: phase.Implementing, Status: "in_progress"}}}}},
 		{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Testing, Reason: "CI is red at head: pytest"},
@@ -1847,18 +1769,18 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 	}
 }
 
-// A catch-up of a root that a hand-over created with its old root's gate (workflow's catch_up.go
-// sets Carried from the hand-over's GateCarried) is published with `carried` true in its
-// `catch_up` object, the field its architect reads to know the gate came with the hand-over. The
-// published notice is read back as raw JSON, by the two keys spelled here, and not decoded through
-// CatchUp's own tags, which would follow a renamed tag and still pass.
-func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
+// A catch-up is published with the root's approval of each required design document under
+// `approvals` in its `catch_up` object, each with its `step`, `artifact` and `approved`, the keys
+// its architect reads and the migration's way back removes (20261214072222_approval_transition).
+// The published notice is read back as raw JSON, by the keys spelled here, and not decoded through
+// CatchUpApproval's own tags, which would follow a renamed tag and still pass.
+func TestACatchUpPublishesItsApprovalsUnderTheirKeys(t *testing.T) {
 	notice := Notice{Kind: "catch-up", Role: claim.RoleArchitect,
-		CatchUp: &CatchUp{Generation: 3, Launch: 1, HandedOver: true, Carried: true,
-			Gates:  []CatchUpGate{{Step: DesignStepSpec, Gated: true, Artifact: "artifact-208", Version: 3, Approved: 3, Open: true}},
-			Issues: []CatchUpIssue{{Key: "LEGION-208", Title: "The outbox's notices", Phase: phase.Implementing, Status: "in_progress"}}}}
+		CatchUp: &CatchUp{Generation: 3, Launch: 1, CatchUpTree: CatchUpTree{
+			Approvals: []CatchUpApproval{{Step: DesignStepSpec, Artifact: "artifact-208", Approved: 3}},
+			Issues:    []CatchUpIssue{{Key: "LEGION-208", Title: "The outbox's notices", Phase: phase.Implementing, Status: "in_progress"}}}}}
 	if _, err := NewOutboxRow("LEGION-208", notice, time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)); err != nil {
-		t.Fatalf("the carried catch-up the daemon writes is refused: %v", err)
+		t.Fatalf("the catch-up the daemon writes is refused: %v", err)
 	}
 	published, _ := notice.Published(41)
 	wire, err := json.Marshal(published)
@@ -1873,8 +1795,14 @@ func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
 	if err := json.Unmarshal(fields["catch_up"], &catchUp); err != nil {
 		t.Fatalf("the published notice %s holds no catch_up object: %v", wire, err)
 	}
-	if got := string(catchUp["carried"]); got != "true" {
-		t.Errorf("the published catch-up writes carried as %q, want true: %s", got, wire)
+	var approvals []map[string]json.RawMessage
+	if err := json.Unmarshal(catchUp["approvals"], &approvals); err != nil || len(approvals) != 1 {
+		t.Fatalf("the published catch-up holds approvals %s (%v), want one: %s", catchUp["approvals"], err, wire)
+	}
+	for key, want := range map[string]string{"step": `"spec"`, "artifact": `"artifact-208"`, "approved": "3"} {
+		if got := string(approvals[0][key]); got != want {
+			t.Errorf("the published approval writes %s as %q, want %s: %s", key, got, want, wire)
+		}
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -384,9 +383,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		seedProject, issueCycle = projectKey, profile.selected().Issues-2
 	}
 	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		select case when $2::text <> '' and i = 1 then '`+string(OutboxKindGateSeed)+`'
-		            when $2::text <> '' and i = 2 then '`+string(OutboxKindPendingBasisSeed)+`'
-		            when i = 3 then '`+string(OutboxKindStateChange)+`'
+		select case when i = 3 then '`+string(OutboxKindStateChange)+`'
 		            when (i / 100) % 10 = 0 then 'notice' else 'dispatch_message' end,
 		case when i = 3 then coalesce(nullif($2::text, ''), 'LEGION')
 		     when $2::text <> '' then $2 || '-' || (100001 + (i - 1) % $3::int)
@@ -533,19 +530,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			}
 			return e
 		}, []outboxStatementPlan{dueIssue}},
-		{"QueuedSeedSteps", func(tx pgx.Tx) error {
-			seeds, err := s.QueuedSeedSteps(ctx, tx, projectKey)
-			if err == nil && profile != nil {
-				want := map[SeedStep]struct{}{
-					{Issue: projectKey + "-100001", Kind: OutboxKindGateSeed, Step: DesignStepSpec}:         {},
-					{Issue: projectKey + "-100002", Kind: OutboxKindPendingBasisSeed, Step: DesignStepSpec}: {},
-				}
-				if !maps.Equal(seeds, want) {
-					return fmt.Errorf("queued seeds = %v, want %v", seeds, want)
-				}
-			}
-			return err
-		}, []outboxStatementPlan{project}},
 		{"ControllerNoticePending", func(tx pgx.Tx) error {
 			_, e := s.ControllerNoticePending(ctx, tx, projectKey, TickNotice, "", "", "")
 			return e

@@ -1860,8 +1860,9 @@ func (r SuperviseRequest) ClaimIssue(key string) string {
 // ApprovalSeed is a read of a tree root's design documents from Dispatch: the root's primary
 // document and its Verification document, as its issue names them, and the newest version of each
 // a person approved. The row's issue is the root, and its executor (the daemon's seedApprovals)
-// applies what it read as one fact for each document (intake.DispatchArtifact, a read naming its
-// step). It is queued where the daemon must learn what Dispatch holds: when the root's design is
+// applies what it read as one fact (intake.ApprovalRead), or, when Dispatch has not answered by
+// Deadline, the fact that it could not read (intake.ApprovalUnread). It is queued where the
+// daemon must learn what Dispatch holds: when the root's design is
 // complete (workflow's planGiven), when an implementation step waits for approval (workflow's
 // waitForApproval), and when an event names a document of the root the record does not hold.
 // Generation is the root's generation the read is for; a read of an earlier generation applies

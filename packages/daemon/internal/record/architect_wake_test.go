@@ -42,7 +42,7 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 // reads two different facts rather than one sentence twice.
 func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 	said := map[string]ArchitectStallArm{}
-	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable, ArchitectSlowBeforeGate} {
+	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable, ArchitectSlowDesign} {
 		words := arm.Words()
 		if words == "" || words == string(arm) {
 			t.Fatalf("the %s arm says %q, want words a person reads rather than the value the mark is keyed by", arm, words)
@@ -75,7 +75,7 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 		return ArchitectStall{Issue: root.Key, Tree: root.Tree, Generation: generation, Arm: arm, At: at}
 	}
 	took := stall(ArchitectTookNothing, root.Generation, at)
-	slow := stall(ArchitectSlowBeforeGate, root.Generation, at)
+	slow := stall(ArchitectSlowDesign, root.Generation, at)
 	nextRun := stall(ArchitectTookNothing, root.Generation+1, at)
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, root, root.Phase)

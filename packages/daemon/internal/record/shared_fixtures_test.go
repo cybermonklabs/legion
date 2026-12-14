@@ -66,6 +66,14 @@ func putPlan(t *testing.T, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []P
 	}
 }
 
+// giveRootPlan writes the owner's plan of root at its generation, which completes its design
+// (ReadDesigned).
+func giveRootPlan(t *testing.T, tx pgx.Tx, root Issue) {
+	t.Helper()
+	v, tasks, steps := ownersPlan(root.Key, root.Generation, 1, planOwner, planGivenAt)
+	putPlan(t, tx, v, tasks, steps)
+}
+
 func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredPlan {
 	t.Helper()
 	plan, err := NewStore().Plan(context.Background(), tx, issue, generation)

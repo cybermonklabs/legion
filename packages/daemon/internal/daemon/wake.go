@@ -983,7 +983,7 @@ func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, ge
 //
 // A runner with no tree store does nothing here. Every runner the daemon builds has one
 // (newOutbox), so this is the test that builds a runner by hand for a path of its own, as the
-// zero clock and the zero design gate are; such a runner has released no pod, so there is
+// zero clock is; such a runner has released no pod, so there is
 // nothing of a release to take over.
 func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.Token) {
 	if r.trees == nil {

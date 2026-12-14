@@ -107,8 +107,7 @@ func resumeOwed(root record.Issue, entry record.PhaseEntry, run record.RoleRun) 
 
 // ArchitectCarried is the record of a hand-over that created root at the generation it stands at
 // (record.Store.HandedOverRoot), nil where none did: the run of that generation is the one the
-// hand-over carried the root into, with the phase records and the pull request it brought and,
-// where the row says so, its design gate (record.HandedOverRoot.GateCarried). A row of an earlier
+// hand-over carried the root into, with the phase records and the pull request it brought. A row of an earlier
 // generation belongs to a run that has ended, so it says nothing of this one. The row names no
 // phase, so it does not say the root still stands in the phase that came with it, only that it
 // stands in that run (ArchitectAtWork says why no other fact says more). It is the one reading

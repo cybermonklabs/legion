@@ -103,11 +103,11 @@ const setup = (checks = 5) => [
   "   Dispatch http://127.0.0.1:41871 built from /tmp/base, its events on nats://127.0.0.1:40111",
   `== ${a2}`,
   ...[
-    "the setup approval opened the gate of AVQ1-1 at version 1 of spec",
-    "the setup approval opened the gate of AVQ1-2 at version 1 of spec",
-    "version 2 of AVQ1-1's spec, changing its Design section, closed the gate",
+    "the setup approval approved version 1 of AVQ1-1's spec",
+    "the setup approval approved version 1 of AVQ1-2's spec",
+    "version 2 of AVQ1-1's spec, changing its Design section, left version 1 approved",
     "the reviewer of AVQ1-1 is in a turn",
-    "the person's approval of version 2 opened the gate again",
+    "the person's approval of version 2 approved it",
   ]
     .slice(0, checks)
     .map((check) => `   assert ${a2}: ${check}`),
@@ -399,7 +399,7 @@ describe("the plan check", () => {
       [
         ["a4", a4, "head base"],
         ["off", off, "head base"],
-        ["answers", answers, "head"],
+        ["answers", answers, "head base"],
       ],
       3
     );
@@ -409,17 +409,17 @@ describe("the plan check", () => {
     });
   });
 
-  test("fails naming answers, a step of head_only the plan does not make", () => {
+  test("fails naming a4, a step of head_only the plan does not make", () => {
     const text = plan(
       [
-        ["a4", a4, "head"],
         ["off", off, "head base"],
+        ["answers", answers, "head base"],
       ],
       3
     );
     expect(checkPlan(text)).toEqual({
       code: 1,
-      err: "FAIL plan: head_only holds a measurement that retired the base arm of answers, which the driver's plan of a full run does not make\n",
+      err: "FAIL plan: head_only holds a measurement that retired the base arm of a4, which the driver's plan of a full run does not make\n",
     });
   });
 });
@@ -433,12 +433,12 @@ part_two_deadline`);
 }
 
 // The driver's deadline counts the runs its plan makes: nine minutes a run and twenty more. A full
-// run makes a4 and answers three times each in the head arm and off three times in each arm, 12
-// runs; one that counted a retired base arm too would allow 15 or 18. A pick of a retired base arm
-// counts that arm alone.
+// run makes a4 three times in the head arm and off and answers three times in each arm, 15 runs;
+// one that counted a4's retired base arm too would allow 18. A pick of a base arm counts that arm
+// alone.
 describe("part two's deadline", () => {
-  test("counts no base run of a4 or answers in a full run", () => {
-    expect(partTwoDeadline()).toBe(`${12 * 9 + 20}m`);
+  test("counts no base run of a4 in a full run", () => {
+    expect(partTwoDeadline()).toBe(`${15 * 9 + 20}m`);
   });
 
   for (const [step, word] of [

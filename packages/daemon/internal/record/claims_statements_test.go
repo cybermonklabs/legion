@@ -209,24 +209,14 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, _, err := s.ArchitectServed(ctx, tx, "legion", "LEGION-5")
 			return err
 		}),
-		// The claim of the decisions refuses when it claims none, before the claim of the approval,
-		// so each statement is sent by a call of its own: the decisions alone, the approval alone.
 		recordOne("internal/record Postgres.ClaimKeptDecisions 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
 			_ = s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{Decisions: []DecisionMark{{Ref: "r-1", At: since}}}, 1)
 			return nil
 		}),
-		recordOne("internal/record Postgres.ClaimKeptDecisions 2", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
-			_ = s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{KeptApproval: KeptApproval{Approved: 1, Latest: 2}}, 1)
-			return nil
+		recordOne("internal/record parkedDecisions 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.UnclaimedKept(ctx, tx, "LEGION-5")
+			return err
 		}),
-		{
-			keys:   []string{"internal/record parkedDecisions 1", "internal/record Postgres.UnclaimedKept 1"},
-			bounds: []pgplan.Bound{scansOf(tokenScan), scansOf(tokenScan)},
-			call: func(ctx context.Context, tx pgx.Tx) error {
-				_, _, err := s.UnclaimedKept(ctx, tx, "LEGION-5")
-				return err
-			},
-		},
 		recordOne("internal/record Postgres.HolderClaims 1", scansOf(issueScan(5)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.HolderClaims(ctx, tx, "legion", "LEGION")
 			return err

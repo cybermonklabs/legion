@@ -11,7 +11,7 @@ import (
 type TriggerKind string
 
 const (
-	TriggerGateOpened          TriggerKind = "gate_opened"
+	TriggerFirstPhase          TriggerKind = "first_phase"
 	TriggerPlannerCompleted    TriggerKind = "planner_completed"
 	TriggerImplementationReady TriggerKind = "implementation_ready"
 	TriggerTesterPassed        TriggerKind = "tester_passed"
@@ -55,7 +55,6 @@ const (
 type Snapshot struct {
 	Phase             phase.Phase
 	HasOpenOrMergedPR bool
-	GateOpen          bool
 	CloseWaits        bool
 }
 
@@ -143,7 +142,7 @@ var stepRows = []struct {
 // into verifying starts nobody either: no role works the wait. No row carries a status of its
 // own: every status a row writes is its target phase's, which PhaseStatus holds.
 func TableOf(line []phase.Phase) []Row {
-	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], ToPlace: placeAt(line, 0),
+	rows := []Row{{From: phase.Admitted, Trigger: TriggerFirstPhase, Guard: allow, To: line[0], ToPlace: placeAt(line, 0),
 		Effects: effectsInto(line[0])}}
 	for _, step := range stepRows {
 		for at, from := range line {

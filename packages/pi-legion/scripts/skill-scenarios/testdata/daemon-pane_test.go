@@ -146,7 +146,7 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 	}
 	const defaultBranch = "trunk"
 	models := daemon.ModelsFragment(nil)
-	gate := daemon.DesignGateFragment(config.Gates{}.Steps())
+	gate := daemon.ApprovalStepsFragment(config.Gates{}.Steps())
 	defined := make([]config.Role, 0, len(rigRoles))
 	for _, role := range rigRoles {
 		defined = append(defined, config.Role{Name: claim.Role(role.name), Type: plan.Type(role.typ), Model: role.model})

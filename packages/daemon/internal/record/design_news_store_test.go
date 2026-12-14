@@ -24,16 +24,12 @@ func raisedTo(versions map[DesignStep]int) []NewsItem {
 	return items
 }
 
-// A holder's baseline is written once, at the versions its tree root's gate stands approved at in
-// the writing transaction, and a later baseline leaves it as it stands: the work started from those
-// versions, and a second baseline would hide the news of every version approved since. A step
-// whose row holds no approval is left out, a version the record does not know. What a holder took
-// then only rises: a raise takes the greater of each step's two versions, fills a step the row did
-// not know and keeps a step the raise does not name. The owed opening is set apart from the
-// versions, and owing it to an issue with no row writes one that knows no version. What clears it
-// is the opened role message, a close, or a delivery's credit of it: counted while the delivery
-// holds its confirmation, and folded into the row once its turn's result says it ran (the claim
-// store's design_news_told tests).
+// A holder's baseline is written once, at the versions a person approved of its tree root's design
+// documents as the writing transaction reads them, and a later baseline leaves it as it stands: the
+// work started from those versions, and a second baseline would hide the news of every version
+// approved since. A document no person approved is left out, a version the record does not know.
+// What a holder took then only rises: a raise takes the greater of each step's two versions, fills
+// a step the row did not know and keeps a step the raise does not name.
 func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -41,19 +37,17 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	root := issueFixture("LEGION-300")
 	child := issueFixture("LEGION-301")
 	child.Tree = root.Key
-	sibling := issueFixture("LEGION-302")
-	sibling.Tree, sibling.Phase = root.Key, phase.Admitted
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, issue := range []Issue{root, child, sibling} {
+		for _, issue := range []Issue{root, child} {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepCriteria, ArtifactID: "doc-criteria", LatestVersion: 2}))
+		must(t, records.PutApproval(ctx, tx, DesignApproval{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", ApprovedVersion: new(3)}))
+		must(t, records.PutApproval(ctx, tx, DesignApproval{Issue: root.Key, Step: DesignStepCriteria, ArtifactID: "doc-criteria"}))
 		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at))
-		// The gate moves on, and a second baseline of the same holder is no baseline at all: the
-		// row read back below keeps the first one's version and moment.
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 4, ApprovedVersion: new(4)}))
+		// A person approves a later version, and a second baseline of the same holder is no
+		// baseline at all: the row read back below keeps the first one's version and moment.
+		must(t, records.PutApproval(ctx, tx, DesignApproval{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", ApprovedVersion: new(4)}))
 		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at.Add(time.Hour)))
 	})
 	toldOf := func(issue string, audience DesignAudience) DesignTold {
@@ -88,158 +82,33 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	if got := toldOf(root.Key, AudienceArchitect).Versions; !reflect.DeepEqual(got, map[DesignStep]int{DesignStepSpec: 4}) {
 		t.Fatalf("the architect's versions after a raise of no row = %v, want the row written at spec 4", got)
 	}
-
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, "", true))
-		must(t, records.SettleOpening(ctx, tx, sibling.Key, AudienceHolder, "", true))
-	})
-	if got := toldOf(child.Key, AudienceHolder); !got.OpeningOwed || got.Versions[DesignStepSpec] != 3 {
-		t.Fatalf("%s's row once the opening is owed = %+v, want the opening owed and its versions kept", child.Key, got)
-	}
-	if got := toldOf(sibling.Key, AudienceHolder); !got.OpeningOwed || len(got.Versions) != 0 || !got.ToldAt.IsZero() {
-		t.Fatalf("%s's row once the opening is owed = %+v, want a row that owes the opening and knows no version", sibling.Key, got)
-	}
-}
-
-// A `decisions` row an earlier release wrote stays in design_gates, whose step column's check still
-// admits the step (`check (step in ('decisions', 'criteria', 'spec'))`,
-// migrations/20261105201323_design_gate_step.up.sql), and neither baseline takes a version of it,
-// the architect's (BaselineTold) nor a fresh holder agent's from the gate (BaselineAgentTold with
-// no record to start from): each told row holds the steps of this release alone, as every read of
-// the gate rows does (Postgres.GatesOf), so no news, credit or raise of the row names that step.
-func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	root := issueFixture("LEGION-310")
-	child := issueFixture("LEGION-311")
-	child.Tree = root.Key
-	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
-	inTx(t, st, func(tx pgx.Tx) {
-		for _, issue := range []Issue{root, child} {
-			seedAt(t, tx, issue, issue.Phase)
-		}
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
-		if _, err := tx.Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
-			values ($1, 'decisions', 'doc-decisions', 2, 2)`, root.Key); err != nil {
-			t.Fatalf("store the decisions row of %s as an earlier release wrote it: %v", root.Key, err)
-		}
-		must(t, records.BaselineTold(ctx, tx, root.Key, root.Key, at))
-		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at))
-	})
-	var rows []DesignTold
-	inTx(t, st, func(tx pgx.Tx) {
-		var err error
-		rows, err = records.TreeTold(ctx, tx, root.Key)
-		must(t, err)
-	})
-	for _, row := range []struct {
-		issue    string
-		audience DesignAudience
-	}{{root.Key, AudienceArchitect}, {child.Key, AudienceHolder}} {
-		if got, want := ToldRow(rows, row.issue, row.audience, ""), (DesignTold{Issue: row.issue, Audience: row.audience,
-			Versions: map[DesignStep]int{DesignStepSpec: 3}, ToldAt: at}); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s's %s baseline = %+v, want %+v: the spec's version alone, and none of the decisions row", row.issue, row.audience, got, want)
-		}
-	}
-}
-
-// Each settlement of the gate's opening on a told row gives the row its next opening number
-// (DesignTold.Opening), through the one SQL function every writer of the owed opening calls: an
-// opening owed to a holder owed news, the opened role message, and the close, which settles every
-// row of the tree and no other tree's. So an opening is named by the number its row held when it
-// became owed, and a close and a reopening owe one under a new number. A role message to an
-// audience with no row writes none, since nothing is owed to it.
-func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	root := issueFixture("LEGION-320")
-	child := issueFixture("LEGION-321")
-	child.Tree = root.Key
-	other := issueFixture("LEGION-330")
-	inTx(t, st, func(tx pgx.Tx) {
-		for _, issue := range []Issue{root, child, other} {
-			seedAt(t, tx, issue, issue.Phase)
-		}
-	})
-	read := func() map[string]DesignTold {
-		t.Helper()
-		rows := map[string]DesignTold{}
-		inTx(t, st, func(tx pgx.Tx) {
-			for _, tree := range []string{root.Key, other.Key} {
-				told, err := records.TreeTold(ctx, tx, tree)
-				must(t, err)
-				for _, row := range told {
-					rows[row.Issue+"/"+string(row.Audience)] = row
-				}
-			}
-		})
-		return rows
-	}
-	want := func(when string, key string, owed bool, opening int) {
-		t.Helper()
-		got, held := read()[key]
-		if !held || got.OpeningOwed != owed || got.Opening != opening {
-			t.Fatalf("%s: %s's row = %+v (held %t), want the opening owed %t under number %d", when, key, got, held, owed, opening)
-		}
-	}
-
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, "", true))
-		must(t, records.SettleOpening(ctx, tx, root.Key, AudienceArchitect, "", false))
-		must(t, records.SettleOpening(ctx, tx, other.Key, AudienceHolder, "", true))
-	})
-	want("at the first opening", child.Key+"/holder", true, 1)
-	want("at the first opening", other.Key+"/holder", true, 1)
-	if row, held := read()[root.Key+"/architect"]; held {
-		t.Fatalf("the architect told by the opened message holds a row %+v, want none: nothing is owed to it", row)
-	}
-
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.CloseOpenings(ctx, tx, root.Key)) })
-	want("at the close", child.Key+"/holder", false, 2)
-	want("at the close of another tree", other.Key+"/holder", true, 1)
-
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, "", true)) })
-	want("at the reopening", child.Key+"/holder", true, 3)
-
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, "", false)) })
-	want("at an opened message", child.Key+"/holder", false, 4)
 }
 
 // A version the record does not know is resolved into the told row once, and a fill never moves a
-// version the row knows: it writes each step the row does not know, leaves each step it knows as
-// it stands whatever the fill names, and keeps the owed opening and its mark. A fill of an audience
-// with no row writes one.
+// version the row knows: it writes each step the row does not know and leaves each step it knows
+// as it stands whatever the fill names. A fill of an audience with no row writes one.
 func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	root := issueFixture("LEGION-310")
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
-	var settled, rows []DesignTold
+	var rows []DesignTold
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, root, root.Phase)
 		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
-		must(t, records.SettleOpening(ctx, tx, root.Key, AudienceHolder, "", true))
-		var err error
-		settled, err = records.TreeTold(ctx, tx, root.Key)
-		must(t, err)
 		must(t, records.FillTold(ctx, tx, root.Key, AudienceHolder, "", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 1}, at.Add(time.Hour)))
 		must(t, records.FillTold(ctx, tx, root.Key, AudienceArchitect, "", map[DesignStep]int{DesignStepSpec: 3}, at.Add(time.Hour)))
+		var err error
 		rows, err = records.TreeTold(ctx, tx, root.Key)
 		must(t, err)
 	})
-	if len(settled) != 1 || settled[0].OpeningMark == 0 {
-		t.Fatalf("the told rows after the settlement = %+v, want the holder's row with the mark of its opening", settled)
-	}
 	want := []DesignTold{
 		{Issue: root.Key, Audience: AudienceArchitect, Versions: map[DesignStep]int{DesignStepSpec: 3}, ToldAt: at.Add(time.Hour)},
-		{Issue: root.Key, Audience: AudienceHolder, Versions: map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 1}, OpeningOwed: true, Opening: 1,
-			OpeningMark: settled[0].OpeningMark, ToldAt: at},
+		{Issue: root.Key, Audience: AudienceHolder, Versions: map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 1}, ToldAt: at},
 	}
 	if !reflect.DeepEqual(rows, want) {
-		t.Fatalf("the told rows after the fills = %+v, want %+v: the known spec kept at 4, the unknown criteria filled at 1, the opening still owed, and the architect's row written", rows, want)
+		t.Fatalf("the told rows after the fills = %+v, want %+v: the known spec kept at 4, the unknown criteria filled at 1, and the architect's row written", rows, want)
 	}
 }
 
@@ -566,15 +435,13 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 	// The clear runs forget over what it is owed before it deletes the gates; nothing is kept here,
 	// so the forget has nothing to delete.
 	inTx(t, st, func(tx pgx.Tx) {
-		_, err := records.ClearGeneration(ctx, tx, child, forgetNothing)
-		must(t, err)
+		must(t, records.ClearGeneration(ctx, tx, child))
 	})
 	if got := count(root.Key); got != 2 {
 		t.Fatalf("the told rows of %s after its child's clear = %d, want the root's two left", root.Key, got)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation, forgetNothing)
-		must(t, err)
+		must(t, records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation))
 	})
 	if got := count(root.Key); got != 0 {
 		t.Fatalf("the told rows of %s after its tree's clear = %d, want none: they went with the gate", root.Key, got)

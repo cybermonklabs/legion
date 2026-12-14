@@ -204,12 +204,6 @@ func startStepRun(t *testing.T, tx pgx.Tx, records record.Store, key string, gen
 	return run
 }
 
-// noForget is the forget a clear of a generation is handed (record.KeptForget) for issues that keep
-// no decision and queue no changes request: it has nothing to delete.
-func noForget(context.Context, pgx.Tx, string, record.KeptDecisions, []record.QueuedChanges) error {
-	return nil
-}
-
 // openTaskPullRequest is the open pull request number of key from branch onto base at head, whose
 // merge state GitHub answered state.
 func openTaskPullRequest(key, branch, base string, number int, head string, state record.MergeState) record.PullRequest {
@@ -472,8 +466,7 @@ func TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt(t *testing.T) {
 		if _, err := recordtest.SeedAt(ctx, tx, records, member, phase.Implementing); err != nil {
 			return err
 		}
-		_, err := records.ClearTreeGeneration(ctx, tx, root, 1, noForget)
-		return err
+		return records.ClearTreeGeneration(ctx, tx, root, 1)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +566,7 @@ func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 			StepTask: "a", StepPlace: 1, HandoffRecord: "implement-a", HandoffVersion: 1}))
 		_, _, err := records.EndRun(ctx, tx, run.Ref, "")
 		mustTaskWrite(t, err)
-		if _, err := records.ClearGeneration(ctx, tx, first, noForget); err != nil {
+		if err := records.ClearGeneration(ctx, tx, first); err != nil {
 			return err
 		}
 		second := taskIssue(key, key, 2)

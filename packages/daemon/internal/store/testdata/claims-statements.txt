@@ -23,7 +23,6 @@ internal/record Postgres.ArchitectIssueOfSession 1 changed session
 internal/record Postgres.ArchitectLaunches 1 changed issues
 internal/record Postgres.ArchitectServed 1 changed issue
 internal/record Postgres.ClaimKeptDecisions 1 same token
-internal/record Postgres.ClaimKeptDecisions 2 same token
 internal/record Postgres.ClaimSession 1 same token
 internal/record Postgres.HandedOffWithoutOpenOrMergedPullRequest 1 changed token
 internal/record Postgres.HolderClaims 1 changed issues
@@ -50,7 +49,6 @@ internal/record Postgres.StepAgentClaims 1 changed issue
 internal/record Postgres.StoppedStep 1 changed token
 internal/record Postgres.TaskActsOf 1 changed token
 internal/record Postgres.TreeIssues 1 changed token
-internal/record Postgres.UnclaimedKept 1 same token
 internal/record Postgres.UnfilledIssues 1 changed token
 internal/record Postgres.UnnamedIssues 1 changed token
 internal/record agentNow 1 same token
@@ -117,7 +115,6 @@ internal/store confirmationHolds 1 changed issue
 internal/store endTreePausePodHoldsTx 1 same tree
 internal/store foldDesignNews 1 same token
 internal/store holdKeptDecisions 1 same token
-internal/store holdKeptDecisions 2 same token
 internal/store issueStopFences 1 same issue
 internal/store liveClaimsOf 1 changed live
 internal/store lockCompletionTarget 1 changed token
@@ -138,6 +135,6 @@ internal/store recordDecline 4 changed issue
 internal/store recordedNames 1 same project
 internal/store releaseOvertaken 1 same issue
 internal/store stillReleasedClaims 1 same issue
-internal/store tellKeptDecisions 1 same token
+internal/store tellKeptDecisions 1 changed token
 internal/store upsertClaim 1 changed upsert
 internal/store writePhaseCompletion 1 changed token

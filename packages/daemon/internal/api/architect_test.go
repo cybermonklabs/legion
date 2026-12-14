@@ -40,7 +40,6 @@ import (
 func TestArchitectFactRoutesRejectMissingGrantID(t *testing.T) {
 	h := newHarness(t)
 	for _, route := range []string{
-		"/legion/v1/gates/register",
 		"/legion/v1/plans/register",
 		"/legion/v1/tasks/stop",
 		"/legion/v1/waves/release",
@@ -55,6 +54,41 @@ func TestArchitectFactRoutesRejectMissingGrantID(t *testing.T) {
 				t.Fatalf("status = %d, want 400; body %s", recorder.Code, recorder.Body)
 			}
 		})
+	}
+}
+
+// register_gate is gone (approvalTransitionContract): its route answers an older plugin's call,
+// with any body or none, an architect's grant or none, 410 ROUTE_REMOVED with the reason that says
+// what the architect does instead, and applies no fact and writes nothing to Dispatch.
+func TestTheRemovedGateRouteAnswersRouteRemoved(t *testing.T) {
+	h, facts, statuses := newArchitectHarness(t, nil, nil)
+	seedTree(t, h, "LEGION-208")
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	grant := architect.grant(t)
+	writes, reads := len(statuses.writes), len(statuses.reads)
+	for _, tc := range []struct {
+		name string
+		body any
+	}{
+		{name: "an older plugin's registration", body: map[string]any{
+			"grantId": grant, "issue": "LEGION-208",
+			"artifactId": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", "version": 1,
+		}},
+		{name: "an empty body", body: map[string]any{}},
+		{name: "a body that is not an object", body: "register"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refusedSaying(t, h.request(http.MethodPost, "/legion/v1/gates/register", tc.body, nil), http.StatusGone, "ROUTE_REMOVED",
+				"This route is removed: the daemon registers no design document. "+
+					"A tree root's design is complete once its plan is given (register_plan). Where the project requires approval, "+
+					"request a person's approval of the design document in Dispatch: the daemon reads that approval when an implementation step starts.")
+		})
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none from a removed route", got)
+	}
+	if len(statuses.writes) != writes || len(statuses.reads) != reads {
+		t.Fatalf("Dispatch writes %+v and reads %q, want none from a removed route", statuses.writes[writes:], statuses.reads[reads:])
 	}
 }
 
@@ -501,9 +535,7 @@ func (r *statusRecorder) ProjectEvent(_ context.Context, project string, id int6
 }
 
 // Approval answers Dispatch's document read. A document this fake knows that the case under test
-// gave neither a role nor a slug is its issue's primary document, which is what the spec step of
-// the design gate binds to and what nearly every registration here registers; a case that drives
-// another step says so by setting the role or the slug it gave the document.
+// gave no slug is its issue's primary document, which is what nearly every case here reads.
 func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatch.Approval, error) {
 	r.reads = append(r.reads, "approval:"+artifactID)
 	issue, ok := r.documents[artifactID]
@@ -512,7 +544,7 @@ func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatc
 	}
 	primary := func(approval dispatch.Approval) dispatch.Approval {
 		approval.IssueKey = issue
-		approval.Primary = approval.Role == "" && approval.Slug == ""
+		approval.Primary = approval.Slug == ""
 		return approval
 	}
 	if approval, shown := r.approvals[artifactID]; shown {
@@ -609,10 +641,6 @@ func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.Pl
 	r.taken = append(r.taken, "PutPlan "+key)
 	return nil
 }
-func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument) error {
-	r.taken = append(r.taken, "PutDesignGates "+key)
-	return nil
-}
 
 // IssueResults and IssueResultsAt answer the issue's results with no check. No route of this
 // package reads an issue's results.
@@ -664,18 +692,18 @@ func newArchitectHarness(t *testing.T, grants *credential.Grants, refusal *intak
 	return newArchitectHarnessGating(t, nil, grants, refusal)
 }
 
-// newArchitectHarnessGating is newArchitectHarness for a deployment gating steps, which is what
-// register_gate resolves a registration's step against; nil steps take the shipped default, the
-// one step spec. The server is the daemon of testDispatchProject, and its log is the harness's
-// (serverLog), which a test reads.
+// newArchitectHarnessGating is newArchitectHarness for a deployment that requires a person to
+// approve the design documents steps names before implementation; nil steps take the shipped
+// default, the one step spec. The server is the daemon of testDispatchProject, and its log is the
+// harness's (serverLog), which a test reads.
 func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	if grants == nil {
 		grants = credential.New(nil)
 	}
-	// Dispatch shows the tree root LEGION-208 at event sequence 7, which register_gate reads before
-	// the approval; a test that reads other issues replaces the map.
+	// Dispatch shows the tree root LEGION-208 at event sequence 7; a test that reads other issues
+	// replaces the map.
 	facts, statuses := &factRecorder{refusal: refusal}, &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", LastSeq: 7}}}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor:          h.supervisor,
@@ -826,23 +854,9 @@ func assertProcessedEvent(t *testing.T, h *harness, eventID string) {
 }
 
 func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
-	statuses.documents = map[string]string{"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": "LEGION-208"}
-	statuses.approvals = map[string]dispatch.Approval{"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": {State: "none", LatestVersion: 7}}
+	h, facts, _ := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-
-	gateGrant := architect.grant(t)
-	gate := h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": gateGrant, "issue": "LEGION-208",
-		"artifactId": "D2F1C6B4-8E07-4A53-9C1D-6B8F2E5A7093", "version": 7,
-	}, nil)
-	if gate.Code != http.StatusOK {
-		t.Fatalf("gate register = %d: %s", gate.Code, gate.Body)
-	}
-	// The id names the step and the read as well as the version: Dispatch shows LEGION-208 at
-	// sequence 7.
-	assertProcessedEvent(t, h, "gate:LEGION-208:0:spec:d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093:7:7")
 
 	retryGrant := architect.grant(t)
 	retry := h.request(http.MethodPost, "/legion/v1/phase/retry", map[string]any{
@@ -880,27 +894,23 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 	}
 
 	got := facts.recorded()
-	if len(got) != 6 {
-		t.Fatalf("facts = %#v, want six", got)
+	if len(got) != 5 {
+		t.Fatalf("facts = %#v, want five", got)
 	}
-	if fact, ok := got[0].(intake.GateRegistered); !ok || fact.Issue != "LEGION-208" ||
-		fact.ArtifactID != "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093" || fact.Version != 7 {
-		t.Fatalf("gate fact = %#v", got[0])
-	}
-	if fact, ok := got[1].(intake.RetryOrEscalate); !ok || fact.Issue != "LEGION-209" ||
+	if fact, ok := got[0].(intake.RetryOrEscalate); !ok || fact.Issue != "LEGION-209" ||
 		fact.Decision != intake.RetryDecision || fact.Task != "b" {
-		t.Fatalf("retry fact = %#v", got[1])
+		t.Fatalf("retry fact = %#v", got[0])
 	}
-	if fact, ok := got[2].(intake.SignOff); !ok || fact.Issue != "LEGION-208" || fact.Task != "a" {
-		t.Fatalf("signoff fact = %#v", got[2])
+	if fact, ok := got[1].(intake.SignOff); !ok || fact.Issue != "LEGION-208" || fact.Task != "a" {
+		t.Fatalf("signoff fact = %#v", got[1])
 	}
-	if fact, ok := got[3].(intake.BackwardMove); !ok || fact.Issue != "LEGION-208" ||
+	if fact, ok := got[2].(intake.BackwardMove); !ok || fact.Issue != "LEGION-208" ||
 		fact.Requester != claim.RoleImplementer || fact.To != phase.Implementing {
-		t.Fatalf("backward fact = %#v", got[3])
+		t.Fatalf("backward fact = %#v", got[2])
 	}
 	for i, to := range []phase.Phase{phase.Implementing, phase.Planning} {
-		if fact, ok := got[4+i].(intake.BackwardMove); !ok || fact.To != to || fact.Reason != "one command, two moves" {
-			t.Fatalf("backward fact %d on the reused grant = %#v, want the move to %s", 4+i, got[4+i], to)
+		if fact, ok := got[3+i].(intake.BackwardMove); !ok || fact.To != to || fact.Reason != "one command, two moves" {
+			t.Fatalf("backward fact %d on the reused grant = %#v, want the move to %s", 3+i, got[3+i], to)
 		}
 	}
 }
@@ -909,7 +919,7 @@ func TestArchitectRoutesRefuseWrongRoleAndForeignTree(t *testing.T) {
 	h, facts, _ := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+	refused(t, h.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
 		"grantId": worker.grant(t), "issue": "LEGION-208",
 		"artifactId": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", "version": 1,
 	}, nil), http.StatusForbidden, "ARCHITECT_REQUIRED")
@@ -1124,7 +1134,7 @@ func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T)
 	}, nil), http.StatusForbidden, "GRANT_REVOKED")
 
 	invalid := architect.grant(t)
-	refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+	refused(t, h.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
 		"grantId": invalid, "issue": "LEGION-208", "artifactId": "not-a-uuid", "version": 1,
 	}, nil), http.StatusBadRequest, "INVALID_ARTIFACT_ID")
 }
@@ -1430,294 +1440,12 @@ func readmitRoot(t *testing.T, h *harness, root string) {
 	}
 }
 
-// The design gate is the only human checkpoint before the tree's first step, so it opens only on the tree
-// root's own document. A document another issue carries is refused naming both, as the shipped
-// daemon refuses it (routes/issues.ts seedGateFromDispatch), and so is a gate on a child, whose
-// gate would advance the whole tree; neither reaches the workflow.
-//
-// Another issue's document whose approval Dispatch does not record as a person's (by a session, an
-// App, Dispatch itself, an actor of the empty kind, nobody, a user with no id, a person's plan
-// review or Dispatch's carry of one) is refused ARTIFACT_NOT_ON_ISSUE as well, and the daemon logs
-// the approval its one read of the document passed over, once, right after that read and before
-// the refusal (read approval). Another issue's document a person approved is refused with no such
-// line, and so is a document Dispatch does not have, whose read shows no review.
-func TestGateRegistrationRefusesAnotherIssuesDocumentAndAChildIssue(t *testing.T) {
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
-	seedTree(t, h, "LEGION-208", "LEGION-209")
-	statuses.documents = map[string]string{
-		"0b7e6a2c-4f1d-4c8e-9a35-2d6f1e8b7c40": "LEGION-777",
-		"5c3d9e1f-7a2b-4e6c-8d40-1f9b3a7e2c65": "LEGION-209",
-	}
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-
-	foreign := h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": "0b7e6a2c-4f1d-4c8e-9a35-2d6f1e8b7c40", "version": 1,
-	}, nil)
-	if body := foreign.Body.String(); !strings.Contains(body, "0b7e6a2c-4f1d-4c8e-9a35-2d6f1e8b7c40") || !strings.Contains(body, "LEGION-208") {
-		t.Fatalf("refusal %s does not name the document and the issue", body)
-	}
-	refused(t, foreign, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE")
-	refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b", "version": 1,
-	}, nil), http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE")
-	refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": architect.grant(t), "issue": "LEGION-209", "artifactId": "5c3d9e1f-7a2b-4e6c-8d40-1f9b3a7e2c65", "version": 1,
-	}, nil), http.StatusForbidden, "GATE_ROOT_ONLY")
-	// The root's gate is its own architect's to register: a sub-architect of the tree holding the
-	// root document's id is refused too.
-	statuses.documents["7d1e4f2a-3b5c-4d6e-8f70-9a1b2c3d4e5f"] = "LEGION-208"
-	subArchitect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
-	refusal := h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": subArchitect.grant(t), "issue": "LEGION-208", "artifactId": "7d1e4f2a-3b5c-4d6e-8f70-9a1b2c3d4e5f", "version": 1,
-	}, nil)
-	if body := refusal.Body.String(); !strings.Contains(body, "its root architect registers it") {
-		t.Fatalf("sub-architect refusal %s does not say the root architect registers the gate", body)
-	}
-	refused(t, refusal, http.StatusForbidden, "GATE_ROOT_ONLY")
-	if statuses.approvals == nil {
-		statuses.approvals = map[string]dispatch.Approval{}
-	}
-	person := dispatch.Actor{Kind: "user", ID: "alice"}
-	for index, tc := range []struct {
-		name  string
-		by    dispatch.Actor
-		kind  string
-		carry bool
-		// unknown is a document Dispatch does not have.
-		unknown bool
-		// logs says the read's approval is no person's, so one line names it.
-		logs bool
-	}{
-		{name: "another issue's document approved by a session", by: dispatch.Actor{Kind: "session", ID: "ses-outsider"}, kind: "person", logs: true},
-		{name: "another issue's document approved by a github_app", by: dispatch.Actor{Kind: "github_app", ID: "acme-checks"}, kind: "person", logs: true},
-		{name: "another issue's document approved by Dispatch itself", by: dispatch.SettlementActor, kind: "person", logs: true},
-		{name: "another issue's document approved by an actor of the empty kind", by: dispatch.Actor{ID: "shared-token"}, kind: "person", logs: true},
-		{name: "another issue's document approved by nobody", kind: "person", logs: true},
-		{name: "another issue's document approved by a user with an empty id", by: dispatch.Actor{Kind: "user"}, kind: "person", logs: true},
-		{name: "another issue's document approved by a person's plan review", by: person, kind: "plan_review", logs: true},
-		{name: "another issue's document approved by Dispatch's carry of a person's plan review", by: person, kind: "plan_review", carry: true, logs: true},
-		{name: "another issue's document approved by a person", by: person, kind: "person"},
-		{name: "a document Dispatch does not have", unknown: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			document := fmt.Sprintf("0b7e6a2c-4f1d-4c8e-9a35-2d6f1e8b7d%02d", index)
-			if !tc.unknown {
-				statuses.documents[document] = "LEGION-777"
-				approval := dispatch.Approval{State: "approved", LatestVersion: 2, Version: new(2), By: tc.by, Seq: 12, Kind: new(tc.kind), CarryKnown: true}
-				if tc.carry {
-					// Dispatch's carry onto version 2 of the plan review of version 1.
-					approval.CarriesVersion = new(1)
-				}
-				statuses.approvals[document] = approval
-			}
-			logged := h.serverLog.Len()
-			refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-				"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": document, "version": 1,
-			}, nil), http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE")
-			var want []map[string]string
-			if tc.logs {
-				want = []map[string]string{{"artifact": document, "version": "2", "actor": tc.by.Name(), "review_kind": tc.kind, "read": "approval"}}
-			}
-			assertNotAPersonsLines(t, h.serverLog.String()[logged:], want)
-		})
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts = %#v, want no gate registered", got)
-	}
-}
-
-// A re-admitted root is a new generation whose architect registers its spec again, often at the
-// version generation 1 registered. That registration is its own fact and reaches the workflow;
-// a duplicate of generation 1's would be answered as accepted while it changed nothing, leaving
-// the tree admitted with no gate.
-func TestGateRegistrationIsItsOwnFactInEachGeneration(t *testing.T) {
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
-	statuses.documents = map[string]string{"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": "LEGION-208"}
-	seedTree(t, h, "LEGION-208")
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	register := func() {
-		t.Helper()
-		if recorder := h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-			"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", "version": 1,
-		}, nil); recorder.Code != http.StatusOK {
-			t.Fatalf("gate register = %d: %s", recorder.Code, recorder.Body)
-		}
-	}
-	register()
-	readmitRoot(t, h, "LEGION-208")
-	register()
-	if got := facts.recorded(); len(got) != 2 {
-		t.Fatalf("gate facts = %#v, want one registration per generation", got)
-	}
-}
-
-// A person who approved the spec from the document header before its architect registered it:
-// register_gate's own read of the document sees the approval, and carries it into the fact, so the
-// workflow opens the gate at registration.
-func TestGateRegistrationCarriesAnApprovalDispatchAlreadyShows(t *testing.T) {
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
-	statuses.documents = map[string]string{
-		"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": "LEGION-208",
-		"4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d": "LEGION-208",
-	}
-	statuses.approved = map[string]int{"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": 3}
-	statuses.approvals = map[string]dispatch.Approval{"4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d": {State: "none", LatestVersion: 3}}
-	seedTree(t, h, "LEGION-208")
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	for _, artifact := range []string{"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", "4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d"} {
-		if recorder := h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-			"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": artifact, "version": 3,
-		}, nil); recorder.Code != http.StatusOK {
-			t.Fatalf("gate register %s = %d: %s", artifact, recorder.Code, recorder.Body)
-		}
-	}
-	want := []intake.Fact{
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", Version: 3, ApprovedVersion: 3,
-			ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"}, DispatchVersion: 3, Since: record.EventMark{Seq: 7}, By: rootArchitect208},
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d", Version: 3, DispatchVersion: 3, Since: record.EventMark{Seq: 7}, By: rootArchitect208},
-	}
-	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("gate facts = %#v, want the approved document to carry its approval and the other none", got)
-	}
-}
-
-// register_gate carries a changes request Dispatch shows on the document's latest version, with its
-// reason, who asked it and the review's place in the issue's event log, so a request given between
-// the architect's approval request and its registration closes the gate with the architect told. An
-// open request carries no review, and a changes request a newer version superseded carries nothing.
-// Each registration reads the issue's event sequence before the approval, and the read begins at
-// that sequence alone: the latest review's time is that review's, never the read's.
-func TestGateRegistrationCarriesAChangesRequestDispatchAlreadyShows(t *testing.T) {
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
-	const changed, open, superseded = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", "4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d", "7c1e3a5b-9d2f-4b6a-8e0c-1d3f5a7b9c2e"
-	statuses.documents = map[string]string{changed: "LEGION-208", open: "LEGION-208", superseded: "LEGION-208"}
-	reason := "name the rollback path"
-	reviewed := time.Date(2026, 10, 23, 17, 0, 0, 123456000, time.UTC)
-	statuses.approvals = map[string]dispatch.Approval{
-		changed:    {State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: &reason, At: reviewed, Seq: 6, By: dispatch.Actor{Kind: "user", ID: "bob"}},
-		open:       {State: "awaiting", LatestVersion: 4, Version: new(3), At: reviewed},
-		superseded: {State: "changes_requested", LatestVersion: 5, Version: new(4), Reason: &reason, At: reviewed, Seq: 5, By: dispatch.Actor{Kind: "user", ID: "bob"}},
-	}
-	seedTree(t, h, "LEGION-208")
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	for _, artifact := range []string{changed, open, superseded} {
-		if recorder := h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-			"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": artifact, "version": 4,
-		}, nil); recorder.Code != http.StatusOK {
-			t.Fatalf("gate register %s = %d: %s", artifact, recorder.Code, recorder.Body)
-		}
-	}
-	since := record.EventMark{Seq: 7}
-	want := []intake.Fact{
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: changed, Version: 4, ChangesRequestedVersion: 4, ChangesReason: reason,
-			ChangesRequestedMark: record.EventMark{Seq: 6, At: reviewed}, ReviewedBy: dispatch.Actor{Kind: "user", ID: "bob"}, DispatchVersion: 4, Since: since, By: rootArchitect208},
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: open, Version: 4, DispatchVersion: 4, Since: since, By: rootArchitect208},
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: superseded, Version: 4, DispatchVersion: 5, Since: since, By: rootArchitect208},
-	}
-	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("gate facts = %#v, want %#v", got, want)
-	}
-	wantReads := []string{"issue:LEGION-208", "approval:" + changed, "issue:LEGION-208", "approval:" + open, "issue:LEGION-208", "approval:" + superseded}
-	if !reflect.DeepEqual(statuses.reads, wantReads) {
-		t.Fatalf("Dispatch reads = %q, want the issue's sequence read before each approval: %q", statuses.reads, wantReads)
-	}
-}
-
-// A read that shows an approval request open names it on the registration, with whose turn it
-// waits on, so the registration mirrors it as the read found it; a request waiting on the person
-// is not the agent's.
-func TestGateRegistrationCarriesTheOpenRequestAndItsTurn(t *testing.T) {
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
-	const withPerson, withAgent = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", "4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d"
-	statuses.documents = map[string]string{withPerson: "LEGION-208", withAgent: "LEGION-208"}
-	statuses.approvals = map[string]dispatch.Approval{
-		withPerson: {State: "awaiting", LatestVersion: 4, AskID: "ask-person", WaitingOn: "human"},
-		withAgent:  {State: "awaiting", LatestVersion: 4, AskID: "ask-agent", WaitingOn: "agent"},
-	}
-	seedTree(t, h, "LEGION-208")
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	for _, artifact := range []string{withPerson, withAgent} {
-		if recorder := h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-			"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": artifact, "version": 4,
-		}, nil); recorder.Code != http.StatusOK {
-			t.Fatalf("gate register %s = %d: %s", artifact, recorder.Code, recorder.Body)
-		}
-	}
-	since := record.EventMark{Seq: 7}
-	want := []intake.Fact{
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: withPerson, Version: 4, DispatchVersion: 4, Since: since, RequestAsk: "ask-person", By: rootArchitect208},
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: withAgent, Version: 4, DispatchVersion: 4, Since: since, RequestAsk: "ask-agent", RequestWaitsOnAgent: true, By: rootArchitect208},
-	}
-	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("gate facts = %#v, want %#v", got, want)
-	}
-}
-
-// register_gate refuses a version Dispatch does not show for the document: the caller names the
-// version, and a gate recorded past the document's own latest version is one no person's review
-// can open.
-func TestGateRegistrationRefusesAVersionDispatchDoesNotShow(t *testing.T) {
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
-	const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
-	statuses.documents = map[string]string{artifact: "LEGION-208"}
-	statuses.approvals = map[string]dispatch.Approval{artifact: {State: "awaiting", LatestVersion: 4}}
-	seedTree(t, h, "LEGION-208")
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": artifact, "version": 5,
-	}, nil), http.StatusConflict, "VERSION_NOT_IN_DISPATCH")
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("gate facts = %#v, want none for a refused registration", got)
-	}
-}
-
-// Two registrations of one version are two facts when their reads of Dispatch differ: the second
-// carries a review the first could not see, and the fact's id names the read it began at, so the
-// handlers see it. A retry of one read stays one fact.
-func TestASecondRegistrationAtOneVersionCarriesWhatItsOwnReadFound(t *testing.T) {
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
-	const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
-	statuses.documents = map[string]string{artifact: "LEGION-208"}
-	statuses.approvals = map[string]dispatch.Approval{artifact: {State: "awaiting", LatestVersion: 4}}
-	seedTree(t, h, "LEGION-208")
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	register := func() {
-		t.Helper()
-		response := h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-			"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": artifact, "version": 4,
-		}, nil)
-		if response.Code != http.StatusOK {
-			t.Fatalf("register gate = %d: %s", response.Code, response.Body)
-		}
-	}
-
-	register()
-	register()
-	if got := facts.recorded(); len(got) != 1 {
-		t.Fatalf("facts after two registrations of one read = %#v, want the retry deduplicated", got)
-	}
-
-	// The person requests changes, which moves the issue's sequence, and the architect registers
-	// the same version again.
-	statuses.issues["LEGION-208"] = dispatch.Issue{Key: "LEGION-208", LastSeq: 11}
-	statuses.approvals[artifact] = dispatch.Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: new("name the rollback path"), Seq: 11}
-	register()
-	got := facts.recorded()
-	if len(got) != 2 {
-		t.Fatalf("facts after a registration carrying a new review = %#v, want two", got)
-	}
-	registered, ok := got[1].(intake.GateRegistered)
-	if !ok || registered.ChangesRequestedVersion != 4 || registered.ChangesRequestedMark.Seq != 11 || registered.Since.Seq != 11 {
-		t.Fatalf("second registration fact = %#v, want the changes request at sequence 11 and a read beginning there", got[1])
-	}
-}
-
 // rootArchitect208 is the claim of LEGION-208's architect, which names each request its routes
 // record of that root (the harness's tree records the root at generation 0).
 const rootArchitect208 = claim.Token("legion-legion-legion-208-architect")
 
-// A root architect ends its own tree before its first phase starts: a human decided no change at
-// the design gate, or the issue is moot. The route takes the reason; nothing else ends an admitted
+// A root architect ends its own tree before its first phase starts: a human decided no change is
+// needed, or the issue is moot. The route takes the reason; nothing else ends an admitted
 // root from the architect's side, since sign_off needs the production check and a backward move
 // needs a phase worker. It writes done in Dispatch before it applies the close.
 func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {

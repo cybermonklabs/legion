@@ -72,18 +72,18 @@ type slotsFixture struct {
 	cap      int
 }
 
-// runs opens tree: its lifecycle stands open under the workflow and its root's design gate
-// stands open, approved ten hours before slotsAt, unless the fixture gave that root a gate of
+// runs opens tree: its lifecycle stands open under the workflow and its root's design is
+// complete, its plan given ten hours before slotsAt, unless the fixture gave that root a design of
 // its own already.
 func (f *slotsFixture) runs(tree string) {
 	if !slices.Contains(f.store.lifecycles, tree) {
 		f.store.lifecycles = append(f.store.lifecycles, tree)
 	}
-	if f.store.gates == nil {
-		f.store.gates = map[string]map[record.DesignStep]record.DesignGate{}
+	if f.store.designed == nil {
+		f.store.designed = map[string]time.Time{}
 	}
-	if _, gated := f.store.gates[tree]; !gated {
-		f.store.gates[tree] = openGate(tree, slotsBefore(600))
+	if _, designed := f.store.designed[tree]; !designed {
+		f.store.designed[tree] = slotsBefore(600)
 	}
 }
 
@@ -723,15 +723,14 @@ func TestHolderStatesInTheState(t *testing.T) {
 	}))
 	holders = append(holders, holder{"ACME-5", record.HolderStopped, slotsBeforePtr(35)})
 
-	// A root in awaiting_person on an ask, and one on its design gate, neither in a turn.
+	// Two roots in awaiting_person, each on an ask, neither in a turn.
 	asking := slotsRoot("ACME-6", "in_progress", phase.AwaitingPerson, "f")
 	asking.Awaiting = &record.Awaiting{Ask: "ask-6", Since: record.EventMark{Seq: 5, At: slotsBefore(120)}}
 	f.hold(asking, admitted)
 	holders = append(holders, holder{"ACME-6", record.HolderPerson, slotsBeforePtr(120)})
-	gated := slotsRoot("ACME-7", "in_progress", phase.AwaitingPerson, "g")
-	gated.Awaiting = &record.Awaiting{GateVersion: 2, Artifact: "artifact-ACME-7", Since: record.EventMark{Seq: 6, At: slotsBefore(90)}}
-	f.store.gates["ACME-7"] = shutGate("ACME-7")
-	f.hold(gated, admitted)
+	askingAgain := slotsRoot("ACME-7", "in_progress", phase.AwaitingPerson, "g")
+	askingAgain.Awaiting = &record.Awaiting{Ask: "ask-7", Since: record.EventMark{Seq: 6, At: slotsBefore(90)}}
+	f.hold(askingAgain, admitted)
 	holders = append(holders, holder{"ACME-7", record.HolderPerson, slotsBeforePtr(90)})
 
 	// A holder with an unfinished blocker, keeping its slot under the rule, no turn: when its

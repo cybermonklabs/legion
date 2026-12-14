@@ -31,15 +31,15 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		doneMember = "LEGION-921"
 	)
 	inTx(t, st, func(tx pgx.Tx) {
+		rooted := chainIssue(root, root, doneMember, phase.Admitted, "in_progress")
 		for _, issue := range []Issue{
-			chainIssue(root, root, doneMember, phase.Admitted, "in_progress"),
+			rooted,
 			chainIssue(otherRoot, otherRoot, "", phase.Merging, "needs_review"),
 			chainIssue(doneMember, otherRoot, otherRoot, phase.Done, "done"),
 		} {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		approved := 1
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
+		giveRootPlan(t, tx, rooted)
 		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", root, err)
 		}
@@ -50,7 +50,7 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("list the live issues: %v", err)
 		}
-		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues)
 		if err != nil {
 			t.Fatalf("read the line's facts: %v", err)
 		}
@@ -68,7 +68,7 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		}
 		line, _ := Waiting(issues, nil, facts)
 		if !inLine(line, root) {
-			t.Fatalf("%s stands out of the waiting line, though its design gate is open and nothing of its own tree holds it: it waits on the close of %s, which is no tree of its own", root, otherRoot)
+			t.Fatalf("%s stands out of the waiting line, though its design is complete and nothing of its own tree holds it: it waits on the close of %s, which is no tree of its own", root, otherRoot)
 		}
 	})
 }

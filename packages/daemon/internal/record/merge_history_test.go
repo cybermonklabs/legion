@@ -48,8 +48,7 @@ func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
 			HeadSHA: head, State: PullRequestOpen}))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-5", Repo: "acme/widgets", Number: 15, Branch: "legion/ACME-5", Base: "main",
 			HeadSHA: head, HeadUpdatedAt: at, State: PullRequestClosed}))
-		_, err = records.ClearGeneration(ctx, tx, closedIssueFixture("ACME-5", 2), forgetNothing)
-		must(t, err)
+		must(t, records.ClearGeneration(ctx, tx, closedIssueFixture("ACME-5", 2)))
 		must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: "ACME-6", Project: "ACME", Tree: "ACME-6", Repo: "acme/widgets",
 			OpenedAt: at, BoundAt: at.Add(time.Hour)}))
 	})
@@ -172,8 +171,7 @@ func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 			must(t, records.PutPullRequest(ctx, tx, merged(key, 11+i, i%2 == 0)))
 		}
 		for _, key := range []string{"ACME-3", "ACME-4"} {
-			_, err := records.ClearGeneration(ctx, tx, closedIssueFixture(key, 2), forgetNothing)
-			must(t, err)
+			must(t, records.ClearGeneration(ctx, tx, closedIssueFixture(key, 2)))
 		}
 		for i, key := range []string{"ACME-5", "ACME-6"} {
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: key, Repo: "acme/widgets", Number: 25 + i, Branch: "legion/" + key,
@@ -257,9 +255,8 @@ func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
 			must(t, records.PutPullRequest(ctx, tx, merged(key, 11+i, "legion/ACME-9")))
 		}
 		must(t, records.PutPullRequest(ctx, tx, merged("ACME-4", 14, "main")))
-		_, err := records.ClearGeneration(ctx, tx, closedIssueFixture("ACME-2", 2), forgetNothing)
-		must(t, err)
-		_, err = tx.Exec(ctx, `insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
+		must(t, records.ClearGeneration(ctx, tx, closedIssueFixture("ACME-2", 2)))
+		_, err := tx.Exec(ctx, `insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
 			values ('acme/widgets', 15, 'ACME-5', $1, $1)`, at)
 		must(t, err)
 		must(t, records.PutProductionCheck(ctx, tx, check("ACME-1", "Acme/Widgets", 30, carried)))
@@ -336,11 +333,10 @@ func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
 			seedAt(t, tx, issue, issue.Phase)
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: seed.key, Repo: seed.repo, Number: 42, Branch: "legion/" + seed.key,
 				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}))
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
-			must(t, err)
+			must(t, records.ClearGeneration(ctx, tx, issue))
 			// The clear stamps its row with its transaction's moment; the seed places each clear
 			// at its own moment, the later of the two being LEGION-2's.
-			_, err = tx.Exec(ctx, `update cleared_pull_requests set cleared_at = $3 where repo = $1 and number = $2`, seed.repo, 42, seed.clearedAt)
+			_, err := tx.Exec(ctx, `update cleared_pull_requests set cleared_at = $3 where repo = $1 and number = $2`, seed.repo, 42, seed.clearedAt)
 			must(t, err)
 		})
 	}

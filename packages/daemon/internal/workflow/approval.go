@@ -394,7 +394,7 @@ func (e *Engine) tellChanges(ctx context.Context, tx pgx.Tx, key string, step re
 	if err != nil {
 		return err
 	}
-	if superseded := SupersedingApproval(approvalOf(approvals, step), Decision{Kind: record.DecisionDesignChangesRequested, Step: step,
+	if superseded := SupersedingApproval(stepApproval(approvals, step), Decision{Kind: record.DecisionDesignChangesRequested, Step: step,
 		Artifact: artifact, Version: version, Mark: mark}); superseded != nil {
 		e.logOnCommit(ctx, "workflow: a changes request an approval followed is not told", "issue", key, "version", version,
 			"approved", superseded.By.Version)

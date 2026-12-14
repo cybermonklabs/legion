@@ -319,13 +319,12 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 				Repo:          "acme/widgets",
 				DefaultBranch: "main",
 				Workers:       map[claim.Role]PhaseView{},
-				// The other kind of wait: a person has the root's registered spec to review, so
-				// the wait names the version and the document rather than an ask.
+				// A wait on an ask a person has not answered: the one kind of wait from the approval
+				// transition's entry on (approvalTransitionContract), which removed the gate wait.
 				WaitingOn: &WaitingOnView{
-					Kind:        "gate",
-					GateVersion: 4,
-					ArtifactID:  "a1c93f7e-52d0-4c86-9b1f-0e7d3a5c8142",
-					Since:       &since,
+					Kind:  "ask",
+					Ask:   "a1c93f7e-52d0-4c86-9b1f-0e7d3a5c8142",
+					Since: &since,
 				},
 			},
 			// The root whose wait a person declined to answer: they closed an ask of it rather
@@ -433,11 +432,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	mergeWords := []record.MergeState{record.MergeStateClean, record.MergeStateUnstable, record.MergeStateHasHooks,
 		record.MergeStateBlocked, record.MergeStateDirty, record.MergeStateBehind, record.MergeStateDraft,
 		record.MergeStateUnknown}
-	// `decisions`, which the plugin's enumeration names and no record.DesignStep constant spells
-	// since the step went (answers.go's designSteps).
-	stepWords := []record.DesignStep{"decisions", record.DesignStepCriteria, record.DesignStepSpec}
-	statusWords := []GatedStepStatus{GatedStepUnregistered, GatedStepWaiting, GatedStepApproved, GatedStepChangesRequested,
-		GatedStepOpenOnBasis, GatedStepPendingOnBasis}
+	approvalSteps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
 	partWords := []record.LinePart{record.PartReturned, record.PartStarting}
 	kindWords := []record.LineKind{record.LineReturning, record.LineAnswered, record.LineQueuedRoot,
 		record.LineFirstPhase, record.LineWaitingOnIssue}
@@ -445,14 +440,14 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
-		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, record.HeldDesignGate,
+		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren,
 		record.HeldDispatchBlocker, record.HeldChildrenFirst, record.HeldAcceptedAncestor, record.HeldChildrenBeforeRetro,
 		record.HeldTaskStopped, record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
 	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}
 	stallWords := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable,
-		record.ArchitectSlowBeforeGate}
+		record.ArchitectSlowDesign}
 	cacheWords := []string{"cloning", "failing", "ready", "refused", "starting"}
 	reasonWords := []record.IntakeGiveUpReason{record.GiveUpBound, record.GiveUpDidNotEnd, record.GiveUpRetention,
 		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast}
@@ -492,10 +487,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		// the worker's for that phase itself, so each view carries every phase over the fourteen.
 		// The worker's cause starts three words further along the list than the architect's.
 		architect := claimView("ses_architect_"+key, updateWords[i%len(updateWords)], i, phaseWords[(i+1)%len(phaseWords)])
-		step := GatedStepView{Step: stepWords[i%len(stepWords)], Status: statusWords[i%len(statusWords)]}
-		if step.Status == GatedStepOpenOnBasis || step.Status == GatedStepPendingOnBasis {
-			step.Basis = &GatedStepBasis{Issue: "VALUES-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 2}
-		}
 		issues[key] = Issue{
 			Key:           key,
 			Generation:    1,
@@ -519,7 +510,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				StateReadAt: &at, HeadUpdatedAt: &at, CheckRuns: 2,
 				ToldHead: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", ToldState: string(mergeWords[i%len(mergeWords)]),
 			},
-			GatedSteps: []GatedStepView{step},
+			Approvals: []ApprovalView{{Step: approvalSteps[i%len(approvalSteps)], Artifact: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Approved: 2}},
 			WaitingLine: &WaitingLineView{
 				Place: i + 1, Length: len(phaseWords),
 				Part: partWords[i%len(partWords)].String(), Kind: kindWords[i%len(kindWords)].String(),
@@ -723,7 +714,7 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// declares a field, so the record of this answer is an empty set of key paths over a
 		// body that exists.
 		AnswerEmptyObject: {
-			roots: typesOf(EmptyResponse{}, IssueStatusResponse{}, GateRegisterResponse{},
+			roots: typesOf(EmptyResponse{}, IssueStatusResponse{},
 				PhaseBackwardResponse{}, PhaseRetryResponse{}, SignOffResponse{}),
 			bodies: []any{EmptyResponse{}},
 		},
@@ -805,7 +796,7 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
 			Version:    4,
 			Tasks:      []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}},
-		}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})}}},
+		}, nil, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})}}},
 		// The replay golden's own value (goldenIntakeReplay, TestIntakeReplayAnswerGolden).
 		AnswerIntakeReplay: {roots: typesOf(IntakeReplayResponse{}), bodies: []any{goldenIntakeReplay}},
 		// The discard golden's own value (goldenIntakeDiscard, TestIntakeDiscardAnswerGolden).
@@ -1541,6 +1532,54 @@ func TestTheTwoCallersAreServedTheSameContracts(t *testing.T) {
 // contracts below it are left as they are, which is the reader the serving-down is for.
 const anEntryRecordsIt = "A change of what the daemon serves is a new entry (scripts/daemon-contract-entry.sh), whose fixture `go test ./internal/api/ -update` writes from what the daemon serves at the entry's number (`-update-entry=<id>` writes it again); the records of the contracts below it stay as they are."
 
+// removedOptionalKey is one family of key paths the daemon stopped serving with no stand-in: the
+// state's key path of the family's root (and its record path, that path with issueKeyPath gone),
+// every path at or below it, the entry that removed it, and why no stand-in is owed. A family
+// belongs here only where every reader since the floor declares its keys optional, so a body
+// without them parses there, and no stand-in could write a truthful value.
+type removedOptionalKey struct {
+	keyPath   string
+	removedBy int
+	reason    string
+}
+
+// removedOptionalKeys is every such family. The removed-key half of shapeProblems passes a
+// recorded path a row covers, at a contract below the row's entry, and fails every other removal.
+// Each reason names the declaration the readers keep, at the base the approval transition's entry
+// was written on (b3440b88, packages/contracts/src/legion-api.ts).
+var removedOptionalKeys = []removedOptionalKey{
+	{keyPath: issueKeyPath + "designGate", removedBy: approvalTransitionContract,
+		reason: "every reader since the floor declares `designGate` optional (legion-api.ts:1333 `designGate: legionGateView.optional()`), and no truthful stand-in exists: the daemon keeps no current version of a design document"},
+	{keyPath: issueKeyPath + "gatedSteps", removedBy: approvalTransitionContract,
+		reason: "every reader since contract 55 declares `gatedSteps` optional (legion-api.ts:1344 `gatedSteps: z.array(legionGatedStepView).optional()`), and no truthful stand-in exists: the daemon keeps no gate standing to write"},
+	{keyPath: issueKeyPath + "gatedSteps.*.basis", removedBy: approvalTransitionContract,
+		reason: "the gate-basis entry (gateBasisContract) added `basis`, which every reader since declares optional (legion-api.ts:688 `basis: legionGatedStepBasis.optional()`), and no truthful stand-in exists: the daemon keeps no basis"},
+	{keyPath: issueKeyPath + "waitingOn.gateVersion", removedBy: approvalTransitionContract,
+		reason: "every reader since the floor reads `gateVersion` only under kind `gate`, optional there (legion-api.ts:842 `gateVersion: z.number().int().positive().optional()`), and no truthful stand-in exists: the daemon keeps no gate wait"},
+	{keyPath: issueKeyPath + "waitingOn.artifactId", removedBy: approvalTransitionContract,
+		reason: "every reader since the floor reads `artifactId` only under kind `gate`, optional there (legion-api.ts:843 `artifactId: nonEmptyString.optional()`), and no truthful stand-in exists: the daemon keeps no gate wait"},
+}
+
+// removedOptional says whether path of key's record is a key of a family of removedOptionalKeys
+// at a contract below the entry that removed it, at the state's key path or at the record's.
+func removedOptional(key shapeKey, path string) bool {
+	for _, row := range removedOptionalKeys {
+		if key.contract >= entryNumber(row.removedBy) {
+			continue
+		}
+		root := row.keyPath
+		if key.answer == AnswerIssueRecord {
+			root = strings.TrimPrefix(root, issueKeyPath)
+		} else if key.answer != AnswerState {
+			continue
+		}
+		if path == root || strings.HasPrefix(path, root+".") {
+			return true
+		}
+	}
+	return false
+}
+
 // shapeProblems is every difference between what a caller is served and what the record
 // describes, each naming the contract, the answer, the key or the value, and the direction.
 func shapeProblems(key shapeKey, served answerShape, record contractShape) []string {
@@ -1588,7 +1627,7 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
-		if !carried[path] {
+		if !carried[path] && !removedOptional(key, path) {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
 			if !shaped && !ownRow {

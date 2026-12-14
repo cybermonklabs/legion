@@ -107,7 +107,7 @@ func personApproval(approval record.DesignApproval) *Approval {
 // record holds.
 func StepApprovalStands(approvals map[record.DesignStep]record.DesignApproval, step record.DesignStep, artifact string, to int) bool {
 	d := Decision{Kind: record.DecisionDesignApproved, Step: step, Artifact: artifact, Version: to}
-	return SupersedingApproval(approvalOf(approvals, step), d) == nil
+	return SupersedingApproval(stepApproval(approvals, step), d) == nil
 }
 
 // RefSuperseded is SupersedingApproval for a sender that holds only the review's Dispatch
@@ -121,7 +121,7 @@ func RefSuperseded(approvals map[record.DesignStep]record.DesignApproval, issue,
 		return nil
 	}
 	d.Step = step
-	return SupersedingApproval(approvalOf(approvals, step), d)
+	return SupersedingApproval(stepApproval(approvals, step), d)
 }
 
 // NoticeSuperseded is RefSuperseded of the decision of kind a queued notice carries on issue, a
@@ -133,9 +133,9 @@ func NoticeSuperseded(approvals map[record.DesignStep]record.DesignApproval, iss
 	return RefSuperseded(approvals, issue, notice.Ref, Decision{Kind: kind, Artifact: notice.Artifact, Version: notice.Version, Mark: notice.Review})
 }
 
-// approvalOf is the record's approval approvals holds for step, nil where it holds none: the
+// stepApproval is the record's approval approvals holds for step, nil where it holds none: the
 // record SupersedingApproval asks of a decision on step's document.
-func approvalOf(approvals map[record.DesignStep]record.DesignApproval, step record.DesignStep) *record.DesignApproval {
+func stepApproval(approvals map[record.DesignStep]record.DesignApproval, step record.DesignStep) *record.DesignApproval {
 	approval, ok := approvals[step]
 	if !ok {
 		return nil

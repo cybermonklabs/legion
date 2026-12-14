@@ -48,8 +48,6 @@ func TestAChildsNextChangeUnderAnAcceptedParentIsNotHeld(t *testing.T) {
 				} {
 					seedAt(t, tx, issue, issue.Phase)
 				}
-				approved := 1
-				must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
 				if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 					t.Fatalf("open the tree of %s: %v", root, err)
 				}
@@ -60,7 +58,7 @@ func TestAChildsNextChangeUnderAnAcceptedParentIsNotHeld(t *testing.T) {
 				if err != nil {
 					t.Fatalf("list the live issues: %v", err)
 				}
-				facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+				facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues)
 				if err != nil {
 					t.Fatalf("read the line's facts: %v", err)
 				}
@@ -161,7 +159,7 @@ func TestARetroHeldParentDoesNotWaitOnAChildInVerifying(t *testing.T) {
 			if !slices.Equal(heldParents, []string{parent}) {
 				t.Fatalf("the parents held before their retro = %v, want %s: the fixture is no such parent", heldParents, parent)
 			}
-			holds := retroHoldsOf(&passChain{issues: issues}, heldParents, nil, nil)[parent]
+			holds := retroHoldsOf(&passChain{issues: issues}, heldParents, nil)[parent]
 			want := []string{}
 			if tc.holds {
 				want = []string{child}

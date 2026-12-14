@@ -817,10 +817,11 @@ func withCarried(reason string, carried []record.Defect) string {
 }
 
 // carriedByChange is each open reason the next change of issue carries (Defect.CarriedBy is the
-// change's generation), of every kind, where trigger is the gate's opening of that change: its first
-// start task names them (withChangeReasons). Every other move names none, so it reads nothing.
+// change's generation), of every kind, where trigger is the move out of admitted that starts that
+// change's first phase: its first start task names them (withChangeReasons). Every other move names
+// none, so it reads nothing.
 func (e *Engine) carriedByChange(ctx context.Context, tx pgx.Tx, trigger TriggerKind, issue record.Issue) ([]record.Defect, error) {
-	if trigger != TriggerGateOpened || !record.OnNextChange(issue) {
+	if trigger != TriggerFirstPhase || !record.OnNextChange(issue) {
 		return nil, nil
 	}
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)

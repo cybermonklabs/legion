@@ -396,8 +396,8 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 		if err != nil {
 			return err
 		}
-		decisions, approval, err := r.records.UnclaimedKept(ctx, tx, tree)
-		if err != nil || len(decisions) == 0 && approval.Approved == 0 {
+		decisions, err := r.records.UnclaimedKept(ctx, tx, tree)
+		if err != nil || len(decisions) == 0 {
 			return err
 		}
 		engine, err := r.workflowEngine()

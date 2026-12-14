@@ -14,8 +14,8 @@ import (
 // the issue it is the architect of, its tree's root for the tree's own - role, and row, the issue
 // whose outbox the message is written to, which differs from issue only for an architect told of
 // an issue below its own. agent is the agent of the running step the recipient works, where the
-// sender names one (tellGateMoved, whose opening each agent's own record of the news settles), ""
-// otherwise. worker keeps an explicitly selected task-step recipient, including an ended run;
+// sender names one, "" otherwise. worker keeps an explicitly selected task-step recipient,
+// including an ended run;
 // recipients that name none keep the active-worker lookup.
 type roleRecipient struct {
 	issue  string

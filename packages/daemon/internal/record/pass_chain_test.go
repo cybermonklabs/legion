@@ -122,12 +122,12 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		} {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
 		}
-		// The accepted root's tree runs under an open gate, so its admitted child reaches the hold.
+		// The accepted root's design is complete, so its tree runs and its admitted child reaches
+		// the hold.
 		for _, issue := range tree {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		approved := 1
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: acceptedRoot, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
+		giveRootPlan(t, tx, tree[0])
 		if _, err := treelifecycle.Open(ctx, tx, "legion", acceptedRoot, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", acceptedRoot, err)
 		}
@@ -136,7 +136,7 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		var dropped, heldRows []HeldIssue
 		var err error
 		pass := allocated(func() {
-			if facts, err = ReadLineFacts(ctx, tx, records, "LEGION", issues, nil); err != nil {
+			if facts, err = ReadLineFacts(ctx, tx, records, "LEGION", issues); err != nil {
 				return
 			}
 			// The line is handed the children-first waits as blockers.JudgeLine hands them on.
