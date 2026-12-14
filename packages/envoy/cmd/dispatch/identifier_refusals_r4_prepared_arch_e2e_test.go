@@ -433,17 +433,37 @@ func r4PreparedObserveLiveTimelineNamed(t *testing.T, obs *r4Observation, s *r4P
 // title a reference shows is the excerpt of the component at the far end of the mention edge.
 func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4PreparedStack) string {
 	t.Helper()
+	before := r4PreparedArchCatalog(t, s, "issues")
+	created := identifierTimeWindow{Start: time.Now()}
 	issueKey := r4PreparedCreateIssue(t, s, "R4 component reference")
+	created.End = time.Now()
+	issues := r4PreparedArchRememberWrites(t, obs, s, "the issue's create", created, before, r4PreparedArchWatch{
+		table: "issues", selectors: map[string]any{"key": issueKey}, columns: []string{"created_at", "updated_at"},
+	})
+	// The comment's event moves the issue row's updated_at on (events.Broker's append), so the
+	// issue.created payload's copy binds to the value the create left.
+	r4PreparedArchRememberCopies(t, obs, s, `type = 'issue.created' and issue_key = $1`, issueKey, issues, "issues",
+		map[string]any{"key": issueKey}, map[string]string{"updated_at": "updated_at"})
+	before = r4PreparedArchCatalog(t, s, "comments", "comment_blocks", "comment_block_refs")
+	posted := identifierTimeWindow{Start: time.Now()}
 	commented := s.call(t, credPersonalPerson, http.MethodPost, "/api/v1/issues/"+url.PathEscape(issueKey)+"/comments",
 		r4PreparedJSON(t, map[string]any{
 			"body":  "See dispatch://" + r4PreparedArchTitleProject + "/component/engine for the engine.",
 			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		}), nil)
+	posted.End = time.Now()
 	if commented.status/100 != 2 {
 		t.Fatalf("%s comment naming the component status=%d code=%s", s.Role, commented.status, commented.code())
 	}
-	from := "dispatch://" + issueKey + "/comment/" + r4PreparedFindID(t, commented.body)
-	r4PreparedObserveRows(t, obs, "reference_comment", []string{"issue_key"}, s, `
+	commentID := r4PreparedFindID(t, commented.body)
+	comments := r4PreparedArchRememberWrites(t, obs, s, "the comment's post", posted, before,
+		r4PreparedArchWatch{table: "comments", selectors: map[string]any{"id": commentID}, columns: []string{"created_at"}},
+		r4PreparedArchWatch{table: "comment_blocks", selectors: map[string]any{"comment_id": commentID}, columns: []string{"made_at", "changed_at"}},
+		r4PreparedArchWatch{table: "comment_block_refs", selectors: map[string]any{"comment_id": commentID}, columns: []string{"created_at"}})
+	r4PreparedArchRememberCopies(t, obs, s, `type = 'comment.created' and payload->>'id' = $1`, commentID, comments, "comments",
+		map[string]any{"id": commentID}, map[string]string{"id": "id", "created_at": "created_at"})
+	from := "dispatch://" + issueKey + "/comment/" + commentID
+	r4PreparedObserveRows(t, obs, "reference_comment|comments", []string{"issue_key"}, s, `
 		select row_to_json(r)::text from (select issue_key, id::text as id from comments where issue_key = $1) r`, issueKey)
 	var head string
 	r4PreparedPoll(t, s.Role+" mention edge from the comment to the component", r4PreparedWait, func() (string, bool) {
@@ -473,7 +493,207 @@ func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4Prepa
 		}
 		return fmt.Sprintf("edges=%d, none to the component with an excerpt", len(resp.Edges)), false
 	})
+	r4PreparedArchRememberReferenceSources(t, obs, s)
 	return head
+}
+
+// r4PreparedArchWatch is one stored row an operation of the case writes: its table, the columns
+// that pick it out, and the timestamp columns the operation stamps.
+type r4PreparedArchWatch struct {
+	table     string
+	selectors map[string]any
+	columns   []string
+}
+
+// r4PreparedArchCatalog reads every row of each of tables on s, as the binder's source catalog
+// reads them (r4PreparedObserveSources).
+func r4PreparedArchCatalog(t *testing.T, s *r4PreparedStack, tables ...string) r4PreparedSourceCatalog {
+	t.Helper()
+	catalog := r4PreparedSourceCatalog{}
+	for _, table := range tables {
+		rows, err := s.Pool.Query(context.Background(), `select row_to_json(r)::text from `+table+` r`)
+		if err != nil {
+			t.Fatalf("%s read %s: %v", s.Role, table, err)
+		}
+		catalog[table] = []map[string]any{}
+		for rows.Next() {
+			var raw string
+			err = rows.Scan(&raw)
+			var value any
+			if err == nil {
+				value, err = decodeStrictJSON([]byte(raw))
+			}
+			if err != nil {
+				rows.Close()
+				t.Fatalf("%s read a %s row: %v", s.Role, table, err)
+			}
+			catalog[table] = append(catalog[table], value.(map[string]any))
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			t.Fatalf("%s read %s: %v", s.Role, table, err)
+		}
+	}
+	return catalog
+}
+
+// r4PreparedArchRowSource names row of table as the binder's catalog names a source row
+// (r4PreparedSourceCatalog.identity). A comment's block and the block's mention, which that
+// catalog does not read, are named under their comment.
+func r4PreparedArchRowSource(catalog r4PreparedSourceCatalog, table string, row map[string]any) string {
+	if table != "comment_blocks" && table != "comment_block_refs" {
+		return catalog.identity(table, row)
+	}
+	comment := catalog.identity("comments", catalog.find("comments", map[string]any{"id": row["comment_id"]}))
+	switch {
+	case comment == "":
+		return ""
+	case table == "comment_blocks":
+		return fmt.Sprintf("%s/comment_blocks[block_id=%v]", comment, row["block_id"])
+	}
+	return fmt.Sprintf("%s/comment_block_refs[block_id=%v,kind=%v,to_kind=%v,to_id=%v]", comment, row["block_id"], row["kind"], row["to_kind"], row["to_id"])
+}
+
+// r4PreparedArchRememberWrites remembers, as operation's write over window, each watched timestamp
+// column that holds a value it did not hold in before: a row operation added, or a column it moved.
+// A column operation left as it was is not its write. It answers the tables of before as they
+// stand once operation returned.
+func r4PreparedArchRememberWrites(t *testing.T, obs *r4Observation, s *r4PreparedStack, operation string, window identifierTimeWindow, before r4PreparedSourceCatalog, watches ...r4PreparedArchWatch) r4PreparedSourceCatalog {
+	t.Helper()
+	tables := make([]string, 0, len(before))
+	for table := range before {
+		tables = append(tables, table)
+	}
+	after := r4PreparedArchCatalog(t, s, tables...)
+	for _, watch := range watches {
+		found := 0
+	rows:
+		for _, row := range after[watch.table] {
+			for column, value := range watch.selectors {
+				if row[column] != value {
+					continue rows
+				}
+			}
+			found++
+			source := r4PreparedArchRowSource(after, watch.table, row)
+			if source == "" {
+				t.Errorf("%s %s: a %s row it wrote has no source identity", s.Role, operation, watch.table)
+				continue
+			}
+			var prior map[string]any
+			for _, old := range before[watch.table] {
+				if r4PreparedArchRowSource(before, watch.table, old) == source {
+					prior = old
+				}
+			}
+			for _, column := range watch.columns {
+				value, stamped := row[column].(string)
+				if !stamped || (prior != nil && r4PreparedSameTime(prior[column], value)) {
+					continue
+				}
+				r4PreparedRememberWrite(t, obs, source+"."+column, r4PreparedWrite{Operation: operation, Window: window, Value: value})
+			}
+		}
+		if found == 0 {
+			t.Errorf("%s %s wrote no %s row", s.Role, operation, watch.table)
+		}
+	}
+	return after
+}
+
+// r4PreparedArchRememberCopies remembers, as the source of each named payload member of the one
+// event where selects, the column of the table row selectors picks that the member copies, as
+// catalog holds that row.
+func r4PreparedArchRememberCopies(t *testing.T, obs *r4Observation, s *r4PreparedStack, where string, arg any, catalog r4PreparedSourceCatalog, table string, selectors map[string]any, members map[string]string) {
+	t.Helper()
+	var id int64
+	if err := s.Pool.QueryRow(context.Background(), `select id from events where `+where, arg).Scan(&id); err != nil {
+		t.Fatalf("%s read the event that copies a %s row: %v", s.Role, table, err)
+	}
+	row := catalog.find(table, selectors)
+	source := r4PreparedArchRowSource(catalog, table, row)
+	if source == "" {
+		t.Fatalf("%s the %s row event %d copies has no source identity", s.Role, table, id)
+	}
+	for member, column := range members {
+		r4PreparedArchRememberSource(t, obs, fmt.Sprintf("table:events[id=%d].payload.%s", id, member), r4PreparedSource{
+			Value: row[column], Source: source + "." + column, Clock: r4PreparedSameTime(row[column], row[column]),
+		})
+	}
+}
+
+// r4PreparedArchRememberSource remembers source at path, where the binder's catalog places none.
+// A stored time binds only through the watched operation that wrote it; a path the catalog
+// already placed elsewhere keeps its own source, and is refused.
+func r4PreparedArchRememberSource(t *testing.T, obs *r4Observation, path string, source r4PreparedSource) {
+	t.Helper()
+	if _, written := r4PreparedWriteOf(obs, source); source.Clock && !written {
+		t.Errorf("%s %s: no watched operation wrote the stored value of %s", obs.Role, path, source.Source)
+		return
+	}
+	r4PreparedRememberSource(obs, path, source)
+	if held, _ := r4PreparedSourceAt(obs, path); held.Source != source.Source || held.Value != source.Value {
+		t.Errorf("%s %s already holds the source %s", obs.Role, path, held.Source)
+	}
+}
+
+// r4PreparedArchRememberReferenceSources remembers the stored column behind each time of the
+// reference read that the binder's catalog places on no row: a comment node's made_at is its
+// row's created_at, and so is the changed_at of a comment never edited (refs' loadCommentNodes and
+// setMadeAndChanged); a component node's times are its component_facts row's
+// (refs.loadComponentNodes); a comment block's are its comment_blocks row's (refs'
+// itemBlockNodes); and a mention edge held by that block takes its comment_block_refs row's
+// created_at (refs.Edges' arm over the item's block links).
+func r4PreparedArchRememberReferenceSources(t *testing.T, obs *r4Observation, s *r4PreparedStack) {
+	t.Helper()
+	catalog := r4PreparedArchCatalog(t, s, "comments", "comment_blocks", "comment_block_refs", "component_facts")
+	decoded, err := decodeStrictJSON(obs.Answers["references"].Body)
+	if err != nil {
+		t.Fatalf("%s decode the reference read: %v", s.Role, err)
+	}
+	object := func(value any) map[string]any {
+		member, _ := value.(map[string]any)
+		return member
+	}
+	remember := func(path, table string, row map[string]any, column string) {
+		if row == nil || row[column] == nil {
+			return
+		}
+		r4PreparedArchRememberSource(t, obs, "answer:references:"+path, r4PreparedSource{
+			Value: row[column], Source: r4PreparedArchRowSource(catalog, table, row) + "." + column, Clock: true,
+		})
+	}
+	read := object(decoded)
+	if node := object(read["node"]); node["kind"] == "comment" {
+		row := catalog.find("comments", map[string]any{"id": node["id"]})
+		changed := "created_at"
+		if row != nil && row["edited_at"] != nil {
+			changed = "edited_at"
+		}
+		remember("$.node.made_at", "comments", row, "created_at")
+		remember("$.node.changed_at", "comments", row, changed)
+	}
+	edges, _ := read["edges"].([]any)
+	for index, value := range edges {
+		edge := object(value)
+		node, block := object(edge["node"]), object(edge["block"])
+		path := fmt.Sprintf("$.edges[%d]", index)
+		if project, _ := node["project"].(string); node["kind"] == "component" {
+			id, _ := node["id"].(string)
+			row := catalog.find("component_facts", map[string]any{"project_key": project, "id": strings.TrimPrefix(id, project+"/")})
+			remember(path+".node.made_at", "component_facts", row, "made_at")
+			remember(path+".node.changed_at", "component_facts", row, "changed_at")
+		}
+		if block == nil {
+			continue
+		}
+		row := catalog.find("comment_blocks", map[string]any{"node_id": block["id"]})
+		remember(path+".block.made_at", "comment_blocks", row, "made_at")
+		remember(path+".block.changed_at", "comment_blocks", row, "changed_at")
+		mention := catalog.find("comment_block_refs", map[string]any{"from_node": block["id"], "kind": edge["kind"], "to_kind": node["kind"], "to_id": node["id"]})
+		remember(path+".created_at", "comment_block_refs", mention, "created_at")
+	}
 }
 
 // r4PreparedArchTitleView is B's observation as H's contract expects it where only the facts
@@ -522,7 +742,15 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		// write_recipients reads unknown (api/write_recipients.go, writeRecipients).
 		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Label: "archtitle-" + name, Listener: true})
 		defer s.stop(t)
+		// The syncs answer this row, and only its insert writes created_at (architecture's
+		// SourceColumns; the importer's updates set last_sync_at and the last_* columns).
+		sources := r4PreparedArchCatalog(t, s, "architecture_sources")
+		seeded := identifierTimeWindow{Start: time.Now()}
 		r4PreparedSeedArchSource(t, s, r4PreparedArchTitleProject, r4PreparedArchTitleRepo, nil)
+		seeded.End = time.Now()
+		r4PreparedArchRememberWrites(t, obs, s, "the source's seed", seeded, sources, r4PreparedArchWatch{
+			table: "architecture_sources", selectors: map[string]any{"project_key": r4PreparedArchTitleProject, "repo": r4PreparedArchTitleRepo}, columns: []string{"created_at"},
+		})
 		if name == "delivery-live" {
 			r4PreparedSeedCauseFamily(t, s, githubreads.DeliveryReconcile)
 		}
@@ -541,10 +769,15 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		s.quiesce(t, role.Name+" before the first sync")
 		lastEvent := r4PreparedLastEventID(t, s)
 		answerEvents := map[string][]int64{}
+		// A sync's import stamps component_facts in its own transaction (architecture's
+		// recordComponentFacts), inside the request.
+		facts := r4PreparedArchWatch{table: "component_facts", selectors: map[string]any{"project_key": r4PreparedArchTitleProject}, columns: []string{"made_at", "changed_at"}}
+		factsBefore := r4PreparedArchCatalog(t, s, "component_facts")
 		firstSync := time.Now()
 		if ans := r4PreparedObserveCall(t, obs, "sync-1", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
 			t.Fatalf("%s architecture title first sync status=%d code=%s", role.Name, ans.status, ans.code())
 		}
+		r4PreparedArchRememberWrites(t, obs, s, "sync-1", obs.Answers["sync-1"].Window, factsBefore, facts)
 		if err := s.Pool.QueryRow(context.Background(), `select last_sync_at from architecture_sources where project_key=$1 and repo=$2`, r4PreparedArchTitleProject, r4PreparedArchTitleRepo).Scan(&firstSync); err != nil {
 			t.Fatal(err)
 		}
@@ -554,9 +787,11 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			gh.setRepo(r4PreparedArchTitleRepo, &r4PreparedArchRepo{commit: commit, treeSHA: treeSHA, files: r4PreparedArchTitleFiles(engineYAML)})
 			secondStep = time.Now()
 			before := r4PreparedLastEventID(t, s)
+			factsBefore := r4PreparedArchCatalog(t, s, "component_facts")
 			if ans := r4PreparedObserveCall(t, obs, "sync-2", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
 				t.Errorf("%s architecture title second sync status=%d code=%s", role.Name, ans.status, ans.code())
 			}
+			r4PreparedArchRememberWrites(t, obs, s, "sync-2", obs.Answers["sync-2"].Window, factsBefore, facts)
 			if err := s.Pool.QueryRow(context.Background(), `select last_sync_at from architecture_sources where project_key=$1 and repo=$2`, r4PreparedArchTitleProject, r4PreparedArchTitleRepo).Scan(&secondStep); err != nil {
 				t.Fatal(err)
 			}
@@ -690,7 +925,7 @@ func r4PreparedArchTitleDeclare(cfg *r4ComparisonConfig, left, right *r4Observat
 		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
 	}
 	commentOf := func(obs *r4Observation) string {
-		rows := obs.Tables["reference_comment"]
+		rows := obs.Tables["reference_comment|comments"]
 		if len(rows) != 1 {
 			return ""
 		}
