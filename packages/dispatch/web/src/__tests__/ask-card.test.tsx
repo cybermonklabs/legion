@@ -1120,6 +1120,10 @@ test("the answer shows what is kept offline and offers Stop trying only after th
 test("Ask back and the reply composer say which text they keep offline", async () => {
   const browser = mockBrowserNetwork();
   const user = userEvent.setup();
+  // The question back is answered here, and only once the offline words are read, so no
+  // attempt of it reaches the network and none is still out when the row ends.
+  const held = Promise.withResolvers<Comment>();
+  answerIssueComments().mockImplementation(() => held.promise);
   const input = ask({ options: [{ label: "Ship" }] });
   const { view } = renderCard(
     <>
@@ -1138,6 +1142,8 @@ test("Ask back and the reply composer say which text they keep offline", async (
     await browser.set(true);
     expect(view.queryByText(ASK_CLARIFICATION_OFFLINE)).not.toBeInTheDocument();
     expect(view.queryByText(ASK_REPLY_OFFLINE)).not.toBeInTheDocument();
+    await act(async () => held.resolve(reply({ body: "Why now?" })));
+    await waitFor(() => expect(view.queryByDisplayValue("Why now?")).not.toBeInTheDocument());
   } finally {
     view.unmount();
     await browser.restore();
