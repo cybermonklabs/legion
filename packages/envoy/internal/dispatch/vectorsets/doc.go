@@ -25,7 +25,10 @@
 // then records the move and notifies [MovedChannel]. Its statement also rechecks owed windows and
 // index validity, since a later rename or retitle can owe more work after the fill. The check of
 // each item reads every key of both sets, so it runs only once the counts hold the move, and
-// while an item it found missing still lacks its row, each fold probes those items alone.
+// while an item it found missing still lacks its row, each fold probes those items alone; only
+// the check itself records the move. embedqueue's fold runs [Move] behind a savepoint under a
+// bound of its own, and a check that runs past it rolls back to the savepoint, keeps the items
+// Move held, and leaves the fold's counts to commit.
 // [Sets.Follow] and the counts loop's reload make each process read that move.
 //
 // Search then reads the next set with its embedder and floor, but both configured sets continue

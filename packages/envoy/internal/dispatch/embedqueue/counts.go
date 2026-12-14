@@ -278,8 +278,8 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 // fold runs one fold under the counts lock, within coverageFoldTimeout on d's clock: the
 // embeddings store's (foldDeltas), then every set of the new store's, which records filled each set
 // that is (vectorsets.Fold), then, for a process configured with a current and a next set (Sets),
-// the move from the one to the other (vectorsets.Move), all in one transaction, so the move reads
-// the counts the fold left. Once that transaction ends it reads the process's sets again
+// the move from the one to the other (attemptMove), all in one transaction, so the move reads the
+// counts the fold left. Once that transaction ends it reads the process's sets again
 // (vectorsets.Sets.Reload) while a move from its current set to its next one is not read yet: each
 // fold is one tick of that state's reload, beside the notification of a move
 // (vectorsets.Sets.Follow). A failed reload is logged and the next fold reads it again. A process
@@ -302,7 +302,7 @@ func (d CountsDeps) fold(ctx context.Context) error {
 			return nil
 		}
 		var err error
-		moved, err = vectorsets.Move(ctx, tx, d.Sets)
+		moved, err = d.attemptMove(ctx, c, deadline, tx)
 		return err
 	})
 	if d.Sets == nil {
@@ -318,6 +318,51 @@ func (d CountsDeps) fold(ctx context.Context) error {
 		}
 	}
 	return err
+}
+
+// foldMoveReserve is what the fold keeps of its bound past the move's attempt (attemptMove): the
+// rollback to the attempt's savepoint and the fold's commit, a statement each.
+const foldMoveReserve = time.Second
+
+// attemptMove runs the move from the process's current set to its next one (vectorsets.Move) in
+// tx, the fold's transaction, behind a savepoint and under a statement bound of its own: what is
+// left on c until deadline, the fold's, less foldMoveReserve, or d.moveBound where that is
+// shorter. The move's check reads every key of both sets, which at the copy's shape (5.6 million
+// items, on a test Postgres) took 3.7 to 4.6 s warm and 18 to 23 s from a cold cache, past the
+// fold's whole bound, and a statement ended by a bound outside the savepoint would roll back the
+// counts the fold has folded. So a statement the bound ends rolls back to the savepoint, which
+// drops the bound with it; the move keeps the items it held as missing, the fold commits its
+// counts, and the next fold tries the move again. Any other error fails the fold. Where no more
+// than foldMoveReserve is left of the fold's bound, it tries nothing.
+func (d CountsDeps) attemptMove(ctx context.Context, c clock.Clock, deadline time.Time, tx pgx.Tx) (bool, error) {
+	bound := deadline.Sub(c.Now()) - foldMoveReserve
+	if d.moveBound > 0 {
+		bound = min(bound, d.moveBound)
+	}
+	if bound <= 0 {
+		d.log().Warn("dispatch embedqueue: the fold left no time to try the move; the next fold tries again")
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, "savepoint vector_set_move; "+store.StatementTimeoutSetting(bound)); err != nil {
+		return false, fmt.Errorf("bound the move: %w", err)
+	}
+	moved, err := vectorsets.Move(ctx, tx, d.Sets)
+	var pgErr *pgconn.PgError
+	switch {
+	case err == nil:
+		if _, err := tx.Exec(ctx, "release savepoint vector_set_move"); err != nil {
+			return false, fmt.Errorf("keep the move: %w", err)
+		}
+		return moved, nil
+	case ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014":
+		if _, err := tx.Exec(ctx, "rollback to savepoint vector_set_move"); err != nil {
+			return false, fmt.Errorf("roll the move back after its bound: %w", err)
+		}
+		d.log().Warn("dispatch embedqueue: the move's check ran past its bound; the fold keeps its counts and the next fold tries again",
+			"bound", store.StatementTimeout(bound), "error", err)
+		return false, nil
+	}
+	return false, err
 }
 
 // coverageRefreshBatch bounds how many issues one transaction of the refresh refreshes
@@ -519,6 +564,10 @@ type CountsDeps struct {
 	// rather than a package variable, so no test beside it runs under that bound. 0 in
 	// production.
 	fillBound, recountBound time.Duration
+	// moveBound, when above 0 and shorter, bounds the move's attempt in a fold (attemptMove) in
+	// place of what is left of the fold's bound: a test sets it to reach that bound without waiting
+	// out the fold's 10 s, a field so no test beside it runs under it. 0 in production.
+	moveBound time.Duration
 	// foldRandom, recountRandom and backoffRandom are the random sources of the fold's jitter
 	// (foldGap), of the recount's jitter (recountGap) and of the backoff after a failed fill or
 	// recount (CountsDeps.backoff), each a fraction in [0, 1): rand.Float64 when nil, as in

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1187,6 +1189,60 @@ func TestTheMoveIsRecordedOnceWithItsCounts(t *testing.T) {
 	if payload := nextPayload(); payload != "marker" {
 		t.Errorf("the notification read after the second fold carries %q, want the test's marker: a second fold records and announces no move", payload)
 	}
+}
+
+// movePastBoundLine is the line a fold logs where its bound ended the move's statement.
+const movePastBoundLine = "dispatch embedqueue: the move's check ran past its bound; the fold keeps its counts and the next fold tries again"
+
+// A fold whose bound ends the move's statement keeps the counts it folded (attemptMove): the move
+// runs behind a savepoint, rolled back to on its bound, so the fold commits. Another session holds
+// embedding_set_moves in share mode, which lets every read of the move run and holds its insert
+// until the move's bound, 300 ms here (CountsDeps.moveBound), ends it. A component written before
+// the fold leaves a delta row, which the fold folds into the counts and commits, with no move
+// recorded and the line logged; once the lock is released the next fold records the move.
+func TestAFoldWhoseBoundEndsTheMoveKeepsItsCounts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newMoveRig(t, "BOUND")
+	rig.ready(t)
+	seedComponentsArchitecture(t, rig.database.Pool, rig.project, 911)
+	insertComponent(t, rig.database.Pool, rig.project, "written-before-the-fold", 911)
+	if deltaRows(t, rig.database) == 0 {
+		t.Fatalf("the component's write left no delta row: the test cannot tell a committed fold from one rolled back")
+	}
+
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.WithoutCancel(ctx))
+	if _, err := holder.Exec(ctx, `lock table embedding_set_moves in share mode`); err != nil {
+		t.Fatal(err)
+	}
+	records := &logtest.Recorder{}
+	if err := (CountsDeps{Store: rig.database, Sets: rig.sets, Logger: slog.New(records), moveBound: 300 * time.Millisecond}).fold(ctx); err != nil {
+		t.Fatalf("the fold whose bound ended the move failed: %v", err)
+	}
+	if left := deltaRows(t, rig.database); left != 0 {
+		t.Errorf("after the fold %d delta rows are left: the fold's counts were not committed", left)
+	}
+	var components int64
+	if err := rig.database.Pool.QueryRow(ctx, `select coalesce(sum(items), 0) from search_coverage_counts where kind = 'component'`).Scan(&components); err != nil {
+		t.Fatal(err)
+	}
+	if components != 1 {
+		t.Errorf("the counts hold %d components after the fold, want the 1 it folded", components)
+	}
+	if logged := passRecords(records, slog.LevelWarn, movePastBoundLine); len(logged) != 1 {
+		t.Errorf("the fold logged %q %d times, want once", movePastBoundLine, len(logged))
+	}
+	rig.requireNoMove(t, "after the fold whose bound ended the move")
+
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rig.fold(t)
+	rig.requireMoved(t, "after the lock was released", moveRow{})
 }
 
 // countingEmbedder is sizedEmbedder counting, beside the queue's goroutine, every text it is sent.

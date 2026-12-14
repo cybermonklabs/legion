@@ -2,6 +2,7 @@ package vectorsets
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -386,11 +388,7 @@ func TestTheMoveReadsEveryItemAgainOnlyOnceNoItemItFoundIsMissing(t *testing.T) 
 		{
 			name: "the next set gains a row of each",
 			close: func(t *testing.T, w *moveWorld, blocks ...string) {
-				for _, block := range blocks {
-					mustExec(t, w.database, `select embedding_set_enqueue_window($1, 'document_block', $2, $3, $4)`,
-						w.next.ID, w.ids["lost"]+"#"+block, "lost.md\n\n## "+block, []string{block})
-				}
-				embedSet(t, w.database, w.next)
+				w.nextWindows(t, "lost", blocks...)
 			},
 		},
 		{
@@ -442,6 +440,105 @@ func TestTheMoveReadsEveryItemAgainOnlyOnceNoItemItFoundIsMissing(t *testing.T) 
 				t.Errorf("after the move Move holds %q as missing, want none", got)
 			}
 		})
+	}
+}
+
+// nextWindows writes a row of each of owner's blocks into the next set, embedded, as the window
+// arm and the next set's queue would: a window of the block's heading at the next set's text.
+func (w *moveWorld) nextWindows(t *testing.T, owner string, blocks ...string) {
+	t.Helper()
+	for _, block := range blocks {
+		mustExec(t, w.database, `select embedding_set_enqueue_window($1, 'document_block', $2, $3, $4)`,
+			w.next.ID, w.ids[owner]+"#"+block, owner+".md\n\n## "+block, []string{block})
+	}
+	embedSet(t, w.database, w.next)
+}
+
+// Only the move's whole check records the move. Once every item a fold held as missing has its
+// row, the fold reads every key again rather than recording the move, so an item the current set
+// gained since the check that held them holds the move back: here surplus's window surplus9,
+// written into the embeddings store alone after the first fold, as a build that writes no set of
+// the new store writes it. The fold records no move and holds surplus9; once surplus9 has its row
+// too, the next fold records the move.
+func TestTheMoveIsRecordedByTheWholeCheckAloneOnceItsHeldItemsHaveTheirRows(t *testing.T) {
+	t.Parallel()
+	w := newMoveWorld(t, lostOwner, surplusOwner)
+	if foldAndMove(t, w.database, w.sets) {
+		t.Fatalf("the first fold moved search with lost's windows missing from the next set")
+	}
+	held := []string{
+		refs.DocumentWindowKind + " " + w.ids["lost"] + "#lost1",
+		refs.DocumentWindowKind + " " + w.ids["lost"] + "#lost2",
+	}
+	if got := heldMissing(w.sets); !slices.Equal(got, held) {
+		t.Fatalf("after the first fold Move holds %q as missing, want %q", got, held)
+	}
+
+	gained := w.ids["surplus"] + "#surplus9"
+	mustExec(t, w.database, `select embeddings_enqueue_window('document_block', $1, $2, $3)`, gained, "## surplus 9", []string{"surplus9"})
+	w.nextWindows(t, "lost", "lost1", "lost2")
+	if !ready(t, w.database, w.sets) {
+		t.Fatalf("the counts refuse the move: the test cannot tell the whole check from a refusal of the counts")
+	}
+	if foldAndMove(t, w.database, w.sets) {
+		t.Fatalf("the fold moved search once the held items had their rows, with %s missing from the next set", gained)
+	}
+	if recorded := readLines(t, w.database, `select from_set_id || ' ' || to_set_id from embedding_set_moves`); len(recorded) != 0 {
+		t.Fatalf("embedding_set_moves holds %q, want no move", recorded)
+	}
+	if got, want := heldMissing(w.sets), []string{refs.DocumentWindowKind + " " + gained}; !slices.Equal(got, want) {
+		t.Fatalf("Move holds %q as missing, want %q", got, want)
+	}
+
+	w.nextWindows(t, "surplus", "surplus9")
+	if !foldAndMove(t, w.database, w.sets) {
+		t.Fatalf("the fold did not move search once %s had its row; Move holds %q as missing", gained, heldMissing(w.sets))
+	}
+}
+
+// A move whose statement a bound ends (embedqueue's fold bounds it behind a savepoint) keeps the
+// items it held as missing: the next fold probes them as before. Another session holds
+// embedding_set_moves in share mode, which lets every read of the move run and holds its insert,
+// once lost's two held windows have their rows, until the move's bound of 300 ms ends it.
+func TestAMoveTheBoundEndsKeepsTheItemsItHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newMoveWorld(t, lostOwner, surplusOwner)
+	if foldAndMove(t, w.database, w.sets) {
+		t.Fatalf("the first fold moved search with lost's windows missing from the next set")
+	}
+	held := heldMissing(w.sets)
+	w.nextWindows(t, "lost", "lost1", "lost2")
+
+	holder, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.WithoutCancel(ctx))
+	if _, err := holder.Exec(ctx, `lock table embedding_set_moves in share mode`); err != nil {
+		t.Fatal(err)
+	}
+	var pgErr *pgconn.PgError
+	if err := pgx.BeginFunc(ctx, w.database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, CountsLock+"; "+store.StatementTimeoutSetting(300*time.Millisecond)); err != nil {
+			return err
+		}
+		if err := Fold(ctx, tx); err != nil {
+			return err
+		}
+		_, err := Move(ctx, tx, w.sets)
+		return err
+	}); !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+		t.Fatalf("the bounded move answered %v, want its statement ended by the bound (57014)", err)
+	}
+	if got := heldMissing(w.sets); !slices.Equal(got, held) {
+		t.Fatalf("after a move the bound ended Move holds %q as missing, want %q, the items it held before", got, held)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !foldAndMove(t, w.database, w.sets) {
+		t.Fatalf("the fold after the lock was released did not move search; Move holds %q as missing", heldMissing(w.sets))
 	}
 }
 

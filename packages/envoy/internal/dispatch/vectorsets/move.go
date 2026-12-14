@@ -130,23 +130,23 @@ func readyStatement(current, next Set, identity string) (string, []any) {
 
 // required is the condition that the item whose kind and id are the SQL expressions kind and id is
 // one the next set must hold a row of before search moves to it: an item the current set's counts
-// count (counted) whose source a meaning search still answers it from (live). kind and id name no
+// count (Counted) whose source a meaning search still answers it from (live). kind and id name no
 // alias the conditions read their tables under (e, s, c, i, a, ds, ad, m, k, n).
 func required(current Set, kind, id string) string {
-	return counted(current, kind, id) + `
+	return Counted(current, kind, id) + `
 	  and ` + live(kind, id)
 }
 
-// counted is the condition that the item whose kind and id are the SQL expressions kind and id is
+// Counted is the condition that the item whose kind and id are the SQL expressions kind and id is
 // one the current set's counts count: in the embeddings store, a window of a kind its count
 // triggers count (refs.WindowKinds) whose text has something to embed, or an issue whose state row
 // counts it (search_coverage_issues.has_text), as migration 20261124011834 counts them; in a set of
 // the new store, a row of the set whose text has something to embed, as recountSet counts it. Each
-// reads one row by its key.
+// reads one row by its key. kind and id name no alias it reads its tables under (e, s, c).
 //
 // A subquery keyed on one column ends in offset 0 here and in live: Postgres may otherwise run it
 // as a hashed subplan, which reads the whole table into a hash for the few items tested.
-func counted(current Set, kind, id string) string {
+func Counted(current Set, kind, id string) string {
 	if current.Store == EmbeddingsStore {
 		return `case when ` + kind + ` = 'issue'
 		  then exists (select 1 from public.search_coverage_issues s where s.key = ` + id + ` and s.has_text offset 0)
@@ -210,18 +210,26 @@ func uncovered(current, next Set) string {
 	  where c.set_id = ` + strconv.FormatInt(current.ID, 10) + ` and not ` + inNext(nextID, "c.kind", "c.id")
 }
 
+// RequiredMissingStatement is every item the move from current to next requires (required) whose
+// kind and id next holds no row of, as one select of (kind, id) with no argument, no
+// limit and no order: the move's check (moveStatement) reads its first missingKept rows. The keys
+// the next set lacks are read first behind offset 0, so the planner tests each of them (required)
+// after the anti-join of the two keys, and reads no row's text and no source where the next set
+// holds the key.
+func RequiredMissingStatement(current, next Set) string {
+	return `select u.kind, u.id from (` + uncovered(current, next) + ` offset 0) u
+	where ` + required(current, "u.kind", "u.id")
+}
+
 // moveStatement is the move from current to next, its arguments numbered from $1, as one insert
 // into embedding_set_moves, which it makes only where the counts hold it (moveCounts) and, at the
 // statement's one snapshot, every item the current set's counts count whose source a meaning
-// search still answers it from has a row of its kind and id in the next set (missing, required,
-// inNext). A window's id and covers are read from its blocks alone (itemblocks.Windows), so an
-// owner's windows carry the same ids at either text version, and the next set holds one row of
-// each key: a row is the item's row, whatever its text. An owner the current set counts no item
-// of, one of empty blocks alone, and a row whose source is gone, hold the move back on no row.
-//
-// The keys the next set lacks are read first behind offset 0, so the planner tests each of them
-// (required) after the anti-join of the two keys, and reads no row's text and no source where the
-// next set holds the key. missing keeps the first missingKept of them.
+// search still answers it from has a row of its kind and id in the next set
+// (RequiredMissingStatement). A window's id and covers are read from its blocks alone
+// (itemblocks.Windows), so an owner's windows carry the same ids at either text version, and the
+// next set holds one row of each key: a row is the item's row, whatever its text. An owner the
+// current set counts no item of, one of empty blocks alone, and a row whose source is gone, hold
+// the move back on no row. missing keeps the first missingKept of the items it lacks.
 //
 // It answers those required items, as an array of their kinds and one of their ids, empty where
 // every one has its row, and whether it recorded the move: it records the move's counts as it read
@@ -231,9 +239,7 @@ func moveStatement(current, next Set, identity string) (string, []any) {
 	with, holds, args := moveCounts(current, next, identity)
 	currentID, nextID := strconv.FormatInt(current.ID, 10), strconv.FormatInt(next.ID, 10)
 	return with + `,
-	     missing (kind, id) as materialized (
-	       select u.kind, u.id from (` + uncovered(current, next) + ` offset 0) u
-	       where ` + required(current, "u.kind", "u.id") + `
+	     missing (kind, id) as materialized (` + RequiredMissingStatement(current, next) + `
 	       limit ` + strconv.Itoa(missingKept) + `),
 	     moved as (
 	       insert into public.embedding_set_moves (from_set_id, to_set_id, to_lacking, to_failed, from_failed)
@@ -267,7 +273,10 @@ func missingStatement(current, next Set) string {
 // move (readyStatement), and keeps the required items it found missing (Sets.missing). While one
 // of those is still missing (missingStatement), the next set is not whole, and Move reads no more.
 // So a fold reads every key again only once the next set holds a row of each item last found
-// missing, or the item is required no more, and each of those is a write.
+// missing, or the item is required no more, and each of those is a write. Only moveStatement
+// records the move, at its own snapshot, so an item the current set gained since the check that
+// held the others holds the move back too. A statement that fails leaves the items held as they
+// were: embedqueue's fold bounds Move behind a savepoint, and the next fold probes them again.
 func Move(ctx context.Context, tx pgx.Tx, sets *Sets) (bool, error) {
 	state := sets.State()
 	if state == nil || state.Current == nil || state.Next == nil || state.Moved {
