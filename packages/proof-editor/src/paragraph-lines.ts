@@ -439,8 +439,7 @@ function paragraphLineReader(
  * each paragraph line of `tree` as text or refuses it for a reason `counts` does not take. Left
  * out, `counts` takes every reason, so the first refused line is named. `tree` is the tree remark
  * parsed from `markdown`, and `lineReason` is the refusal of a line's text that
- * `paragraphLineReader` takes, which refuses only a line that opens with `:`, as the document
- * service's `unsupportedDirectiveReason` does.
+ * `paragraphLineReader` takes.
  *
  * It builds the LF view of `markdown` and the reader of its paragraphs once, and asks that reader
  * once of each paragraph of `tree`, with the paragraph's start and end offsets, the nodes around it
@@ -456,9 +455,6 @@ export function firstRefusedParagraphLine(
   lineReason: (line: string, directives: number) => string | undefined,
   counts: (reason: string) => boolean = () => true
 ): string | undefined {
-  // Every line judged is a piece of `markdown`, and neither `lineReason` nor `typedOpeningReason`
-  // refuses a line that does not open with `:`, so markdown with no `:` has no line to refuse.
-  if (!markdown.includes(":")) return undefined;
   const source = lineFeedText(markdown);
   const refusalOf = paragraphLineReader(source, lineReason, counts);
   const ancestors: MarkdownNode[] = [];
