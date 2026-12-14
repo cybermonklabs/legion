@@ -2145,7 +2145,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return VersionResult{}, err
 	}
 	if !open && !isOwnerVerified(ctx) {
@@ -2833,7 +2833,7 @@ func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return VersionResult{}, err
 	}
 	if !open {

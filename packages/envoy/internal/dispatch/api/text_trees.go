@@ -567,7 +567,7 @@ func (s *server) storeTreesDetached(ctx context.Context, write func(context.Cont
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()
 		if err := write(ctx, table); err != nil {
-			slog.Warn("dispatch: store display trees failed", append(slices.Clip(attrs), "error", err)...)
+			s.log().Warn("dispatch: store display trees failed", append(slices.Clip(attrs), "error", err)...)
 		}
 	})
 }

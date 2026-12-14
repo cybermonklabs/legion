@@ -12,10 +12,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { expect, type Page, type Route } from "@playwright/test";
 
+import { webDistOf } from "./harness-processes";
 import {
   expectDrawnInPinnedFaces,
   judgeReading,
@@ -637,11 +637,11 @@ function unpinnedStacks(pinned: readonly string[]): string[] {
 // pinned face for, or is one of the overridden rules named above, so no browser - a Mac's
 // included, which resolves a keyword such as `ui-monospace` or `-apple-system` itself - draws a
 // reading's text in a face of its own. The row walks every rule of the sheets the rows load
-// (`web/dist/assets`), reads the computed stack of the root's text, Tailwind's `font-mono` and
-// `font-sans`, the `code` that takes `font-mono`, the editor's code and a document's words, and
-// shows that a sheet that adds an unpinned stack fails it.
+// (this tree's dist's `assets/`), reads the computed stack of the root's text, Tailwind's
+// `font-mono` and `font-sans`, the `code` that takes `font-mono`, the editor's code and a
+// document's words, and shows that a sheet that adds an unpinned stack fails it.
 test("every font stack the app sets opens with a pinned face @pr", async ({ page }) => {
-  const assets = fileURLToPath(new URL("../web/dist/assets/", import.meta.url));
+  const assets = join(webDistOf("a"), "assets");
   const sheets = readdirSync(assets).filter((name) => name.endsWith(".css"));
   expect(sheets.length, `no built sheet under ${assets}: build the SPA first`).toBeGreaterThan(0);
   await page.setContent(
@@ -652,7 +652,7 @@ test("every font stack the app sets opens with a pinned face @pr", async ({ page
       '<div class="dispatch-doc"><div class="proof-editor"><p data-font="document">words</p></div></div>' +
       "</body></html>"
   );
-  for (const sheet of sheets) await page.addStyleTag({ path: `${assets}${sheet}` });
+  for (const sheet of sheets) await page.addStyleTag({ path: join(assets, sheet) });
   // KaTeX ships its own pinned faces with its lazy sheet, unlike the host-font stacks above.
   // Verify every emitted face against the locked package, then actually decode its font bytes.
   const require = createRequire(new URL("../../proof-editor/package.json", import.meta.url));

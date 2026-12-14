@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 	"errors"
-
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -220,11 +220,19 @@ func browserDocumentService(t *testing.T) (*docs.Service, http.Handler, *store.S
 // benchmark that sets one of the fields only test code sets (server.deleteLeavesSettlement).
 func browserDocumentServer(t testing.TB) (*docs.Service, http.Handler, *store.Store, *server) {
 	t.Helper()
+	return browserDocumentServerLoggingTo(t, nil)
+}
+
+// browserDocumentServerLoggingTo is browserDocumentServer whose document service writes its lines
+// to logger (docs.Deps.Logger; nil is the default logger), for a test that reads them beside the
+// others.
+func browserDocumentServerLoggingTo(t testing.TB, logger *slog.Logger) (*docs.Service, http.Handler, *store.Store, *server) {
+	t.Helper()
 	var documentService *docs.Service
 	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
 			Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond,
-			Identity: headerIdentity(database),
+			Identity: headerIdentity(database), Logger: logger,
 		})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
@@ -503,6 +511,7 @@ func TestSuggestionAcceptRewritesATypedBlockInPlaceBesideOtherBlocks(t *testing.
 			replaceWith: ":::callout{#c9 kind=\"note\" title=\"\"}\n" + newAsk, want: "Intro.\n\n::::callout{#c9 kind=\"note\" title=\"\"}\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\nReworded?\n:::\n::::\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			handler, _ := blockAskHandler(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Rewritten in place", test.spec)
 			if strings.Contains(test.spec, ":::ask") {
