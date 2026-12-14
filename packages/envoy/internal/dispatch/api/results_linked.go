@@ -54,7 +54,8 @@ const linkedPullRequestReads = 10
 // linked repository refuses it for now (linkedReadRefusal). An unreadable attributed repository
 // proves no absence and otherwise leaves the result in the issue's repository. GitHub is never
 // asked about an attributed or linked repository the caller may not read (repositoryVisible):
-// it answers as one the App cannot read, so the answer does not tell it from one.
+// it answers as one the App is not installed on, under an App-scope rate limit as without one
+// (hiddenRepositoryErr), so the answer does not tell it from one.
 //
 // A linked pull request counts only while open or merged (linkedRepositoryHolds).
 // At most linkedPullRequestReads linked pull requests are read. A 400 RESULT_COMMIT_UNKNOWN
@@ -122,18 +123,19 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		if slices.ContainsFunc(asked, func(name string) bool { return strings.EqualFold(name, link.repo) }) {
 			continue
 		}
+		var hiddenErr error
 		if reads.left > 0 {
 			visible, err := s.repositoryVisible(ctx, link.repo)
 			if err != nil {
 				return nil, err
 			}
 			if !visible {
-				reads.left--
-				reads.cannotRead(link)
-				continue
+				// Wrapped as delivery's repositoryRead wraps a refused mint, so linkedReadRefusal
+				// words a held App-scope limit here as for a repository the App is not installed on.
+				hiddenErr = fmt.Errorf("%w for %s: %w", delivery.ErrTokenMint, link.repo, s.hiddenRepositoryErr(ctx, link.repo))
 			}
 		}
-		counts, held, err := s.linkedRepositoryHolds(ctx, link, sha, &reads)
+		counts, held, err := s.linkedRepositoryHolds(ctx, link, sha, &reads, hiddenErr)
 		switch {
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether a linked repository holds a recorded result's commit",
@@ -409,14 +411,22 @@ func (s *server) linkedRepositories(ctx context.Context, q store.Queryer, issueK
 // The error is a read that did not answer — a rate limit, a 5xx, a transport failure — about the
 // commit, or about a pull request's state where no other pull request of the repository is open
 // or merged, which refuseUnknownCommit refuses the record for, to be made again.
-func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepository, sha string, reads *linkedReads) (counts, held bool, err error) {
+//
+// hiddenErr, where it is not nil, is what each read of a linked pull request answers in place of
+// GitHub, which is asked nothing: a repository the caller may not read stands in with it
+// (refuseUnknownCommit), so it counts, or leaves the record to be made again, as a repository the
+// App is not installed on does.
+func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepository, sha string, reads *linkedReads, hiddenErr error) (counts, held bool, err error) {
 	for index, number := range link.numbers {
 		if reads.left == 0 {
 			reads.unread += len(link.numbers) - index
 			return false, false, err
 		}
 		reads.left--
-		open, readErr := delivery.PullRequestOpenOrMerged(ctx, s.deps.GitHub, link.repo, number)
+		open, readErr := false, hiddenErr
+		if readErr == nil {
+			open, readErr = delivery.PullRequestOpenOrMerged(ctx, s.deps.GitHub, link.repo, number)
+		}
 		switch {
 		case errors.Is(readErr, refs.ErrNotGitHubRepo):
 			reads.misnamedRepository(link)
