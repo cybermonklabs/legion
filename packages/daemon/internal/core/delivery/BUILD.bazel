@@ -27,11 +27,17 @@ go_test(
         "obligations_test.go",
         "relaunch_id_test.go",
         "requeues_test.go",
+        "roundtrip_lean_test.go",
         "step_test.go",
         "turns_test.go",
         "withdrawals_test.go",
         "workpoints_test.go",
     ],
     embed = [":delivery"],
-    deps = ["//packages/daemon/internal/core"],
+    deps = [
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/delivery/leancopy",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
+    ],
 )
