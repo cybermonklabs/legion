@@ -839,7 +839,10 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 		{name: "a draft's approval submitted after a request for changes that moved the issue", steps: []string{"cr head id=101 at=2", "approve head id=100 at=3", "complete"}, want: phase.Implementing},
 		{name: "an untimed request for changes, then an older approval redelivered with a time", steps: []string{"cr head id=12", "approve head id=11 at=2", "complete"}, want: phase.Implementing},
 		{name: "a timed approval, then a newer untimed request for changes", steps: []string{"approve head id=11 at=2", "cr head id=12", "complete"}, want: phase.Accepting},
-		{name: "an approval, a push, then the new head's own pending settlement and its green", steps: []string{"sync", "push", "approve head", "cancelled", "complete", "rerun green"}, want: phase.Reviewing, unsettled: true, told: "no review that decides it"},
+		// The approval of the head the push left is taken at that head, and with no base recorded
+		// nothing reads whether the new head only merges the base forward onto it, so it is set
+		// aside: the round is stuck on an approval of other code, not on no decision.
+		{name: "an approval, a push, then the new head's own pending settlement and its green", steps: []string{"sync", "push", "approve head", "cancelled", "complete", "rerun green"}, want: phase.Reviewing, unsettled: true, told: "which does not approve head " + headTwo},
 		{name: "the checks of a head a push replaced", steps: []string{"sync", "push", "approve head", "green head", "complete"}, want: phase.Reviewing, unsettled: true},
 		{name: "a late settlement of a head a push replaced leaves the head's own", steps: []string{"sync", "push", "green", "red head", "read head-2", "approve", "complete"}, want: phase.Accepting, unsettled: true},
 		{name: "recorded before the chain: an approval of the current head", steps: []string{"approve head", "complete"}, want: phase.Accepting},
@@ -1545,8 +1548,10 @@ func TestARoundItsApprovalCannotEndTellsTheArchitect(t *testing.T) {
 // arrival whether or not the head's push is known yet: any push may change code, so the decision
 // must now be of the new head, and the architect is told once that the round is stuck there. The
 // push, arriving on either side of its head, leaves the round stuck the same way and tells nothing
-// more, and so does an approval of the head the push replaced, which the footer rule sets aside
-// where it stands (refusesRound): the round is stuck in the way it was already told.
+// more. An approval of the head the push replaced is taken at the head it names (L24: whether it
+// stands at the new head is the read of the commits since it), and where nothing reads those
+// commits - this pull request records no base - it is set aside, which is a new way the round is
+// stuck, and the architect is told once that the approval is of other code.
 // Both orders tell the same notices.
 func TestAHeadArrivingReasksAStuckRoundInEitherOrder(t *testing.T) {
 	t.Parallel()
@@ -1561,13 +1566,14 @@ func TestAHeadArrivingReasksAStuckRoundInEitherOrder(t *testing.T) {
 	push := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"}
 	// told is each review-stuck notice in the order written: the fact that wrote it, and what its
 	// reason names.
-	told := []record.Notice{{Summary: byCompletion, Reason: "APPROVE of head " + headOne + " or"}, {Summary: byPush, Reason: "APPROVE of head " + headTwo + " or"}}
+	told := []record.Notice{{Summary: byCompletion, Reason: "APPROVE of head " + headOne + " or"}, {Summary: byPush, Reason: "APPROVE of head " + headTwo + " or"},
+		{Summary: byOtherReview, Reason: "the reviewer approved " + headOne + " on pull request sjawhar/legion#42, which does not approve head " + headTwo}}
 	for _, tc := range []struct {
 		name  string
 		steps []step
 	}{
-		{name: "the head before its push", steps: []step{{complete, 1}, {sync, 2}, {push, 2}, {approve, 2}}},
-		{name: "the push before its head", steps: []step{{complete, 1}, {push, 1}, {sync, 2}, {approve, 2}}},
+		{name: "the head before its push", steps: []step{{complete, 1}, {sync, 2}, {push, 2}, {approve, 3}}},
+		{name: "the push before its head", steps: []step{{complete, 1}, {push, 1}, {sync, 2}, {approve, 3}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

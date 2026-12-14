@@ -262,8 +262,10 @@ func TestAnAskRowsEndRecordsItsLaunchOnlyWhereItWasDeliveredToTheAskItsOwn(t *te
 }
 
 // A reopen at a head pushed while closed records the merge forward landing, as a synchronize
-// would. It keeps the rest of the ask and sends the merger the landing. No new review is due
-// after approval. A reopen that drops the ask loses the landing and the merger's message.
+// would. It keeps the rest of the ask and sends the merger the landing, and it queues the read of
+// whether the new head only merges the base forward onto the head the review approved, which
+// decides whether that approval stands at it (L24): no new review is due after approval. A reopen
+// that drops the ask loses the landing and the merger's message.
 func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 	t.Parallel()
 	for _, planned := range []bool{false, true} {
@@ -274,12 +276,17 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 			// task of today's plan (plan.DefaultTask), which the seed of an issue with no plan of its
 			// own writes.
 			task := plan.DefaultTask
+			reviewer := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Entry: 1,
+				Decision: &record.ReviewDecision{State: "approved", Head: conflictHead}}
 			if planned {
 				pool = plannedConflictIssue(t, phase.Merging, settledGreen("lint"), "implementer", "tester", "reviewer")
 				task = "a"
+				reviewer.StepTask, reviewer.StepPlace = "a", 3
 			} else {
 				pool = seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 			}
+			reviewer.Claim = seededClaim(t, claim.RoleReviewer)
+			seedPhase(t, pool, reviewer)
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			wantOwed(t, pool, "after the merger's ask", claim.RoleMerger)
 			pr := recordedPR(t, pool, "LEGION-208")
@@ -305,7 +312,7 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 				t.Fatalf("after the reopen at %s the record's forward read is %+v, want a pending forward-merge read", forwardHead, read)
 			}
 			wantRead := record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{
-				ID: read.ID, Generation: 1, Task: task, Repo: "sjawhar/legion", Number: 42, BaseBranch: "main", Head: forwardHead,
+				ID: read.ID, Generation: 1, Task: task, Repo: "sjawhar/legion", Number: 42, BaseBranch: "main", From: conflictHead, Head: forwardHead,
 			}}
 			if !reflect.DeepEqual(*read, wantRead) {
 				t.Errorf("after the reopen at %s the record's forward read is %+v, want %+v", forwardHead, read, wantRead)

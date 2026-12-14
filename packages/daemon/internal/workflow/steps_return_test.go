@@ -330,8 +330,17 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		}
 		testsFail(t, pool, engine, root.Key, 2)
 
-		if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || !strings.Contains(blocked[0].Reason, "review_round_cap=3") {
-			t.Fatalf("the pr-blocked notices = %+v, want one naming review_round_cap=3", blocked)
+		// Every round of returned work counts toward the cap, a tester's fail as a review's request
+		// for changes (L28), so the third rejected review reaches it and each failed test after it
+		// is a round past it, which the architect is told of too.
+		blocked := noticesOf(t, pool, root.Key, "pr-blocked")
+		if len(blocked) != 3 {
+			t.Fatalf("the pr-blocked notices = %+v, want three: at the third round and at each failed test after it", blocked)
+		}
+		for i, notice := range blocked {
+			if counted := fmt.Sprintf("review_round_cap=3: %d rounds counted", 3+i); !strings.Contains(notice.Reason, counted) {
+				t.Fatalf("pr-blocked notice %d reads %q, want it to say %q", i+1, notice.Reason, counted)
+			}
 		}
 		prompts := hookPrompts(t, pool)
 		if want := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), want) {

@@ -1099,11 +1099,12 @@ func TestAConflictPastTheReviewIsTheMergersToMergeForward(t *testing.T) {
 // stands in merging - one a daemon before cybermonklabs/legion#4979 made there, which names no role and
 // so reads as the implementer's (record.MergeForward.Asked) - stays the implementer's: a later
 // confirmed read asks nobody, and its rows, the implementer's ask and the merger's hold, are still
-// delivered. An ask of the implementer made before the review that has not landed when the issue
-// moves into merging stays the implementer's too: the move holds the merger (holdStartedWorker) rather
-// than asking it, and once the implementer's merge lands the merger is told the new head, and the
-// reviewer is asked for no new review.
-func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testing.T) {
+// delivered. An ask of the implementer made at the review that has not landed when the issue moves
+// into merging does not stay the implementer's: past the task's review the merge of the base is the
+// merger's (L25, withdrawPastReview), so the move tells the implementer once that the merge is no
+// longer its work and asks the merger, and the merger's ask follows the implementer's push of the
+// merge anyway as any landing does: the merger is told the new head.
+func TestAnUnlandedAskOfTheImplementerMadeInMergingStaysItsOwnAndOneMadeAtTheReviewIsWithdrawn(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	left := func(t *testing.T, pool *pgxpool.Pool, role claim.Role, step record.MergeForwardStep) string {
@@ -1135,7 +1136,7 @@ func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testin
 		}
 	})
 
-	t.Run("an ask made in reviewing, carried into merging", func(t *testing.T) {
+	t.Run("an ask made in reviewing, withdrawn at the move into merging", func(t *testing.T) {
 		pr := settledGreen("lint")
 		pr.MergeForward = &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
 			Why: record.ConflictCheckNotGreen, AskedAt: firstConflictRead}
@@ -1146,23 +1147,20 @@ func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testin
 		if got := issuePhase(t, pool); got != phase.Merging {
 			t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 		}
-		hold := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardHold, Head: conflictHead, Base: "main",
-			Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictCheckNotGreen}
-		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{hold}) {
-			t.Fatalf("the move into merging queued %+v, want the merger's one hold %+v and no ask", got, hold)
+		want := []record.MergeForwardMessage{withdrawnIn(phase.Merging, record.ConflictCheckNotGreen), mergerAsked()}
+		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the move into merging queued %+v, want %+v: the implementer told once, the merger asked", got, want)
 		}
-		if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Asked() != claim.RoleImplementer || asked.Phase != phase.Reviewing {
-			t.Fatalf("the record's merge forward = %+v, want the implementer's ask made in reviewing kept", asked)
+		if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Asked() != claim.RoleMerger || asked.Head != conflictHead {
+			t.Fatalf("the record's merge forward = %+v, want the merger's ask of %s", asked, conflictHead)
+		}
+		if why := left(t, pool, claim.RoleImplementer, record.MergeForwardAsk); why == "" {
+			t.Fatalf("the implementer's ask of %s is still delivered in merging, want it ended: the merge is the merger's", conflictHead)
 		}
 
 		landsMergeForward(t, pool)
-		landed := func(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
-			return record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Landed: forwardHead, Base: "main",
-				Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictCheckNotGreen}
-		}
-		want := []record.MergeForwardMessage{hold, landed(claim.RoleMerger, record.MergeForwardLanded)}
-		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
-			t.Fatalf("after the implementer's merge landed the messages are %+v, want %+v", got, want)
+		if got := toldWho(mergeForwardMessages(t, pool)[len(want):]); !reflect.DeepEqual(got, []string{"merger landed"}) {
+			t.Fatalf("the implementer's push of the merge queued %v, want the merger told the new head", got)
 		}
 	})
 }
@@ -1485,8 +1483,10 @@ func askedBeforeTheMerger(at phase.Phase) record.PullRequest {
 // stands at, for why, the worker of the phase held, and the architect's one checks-red notice, as
 // mergeForward writes them in a fact's transaction whose clock stands after past the first read.
 // Such an ask stands across the upgrade until it lands or a move into a round withdraws it, so its
-// hold, its landing and its completion fence still apply to it. The caller confirms the conflict
-// first where the record must hold it (confirmsConflict).
+// hold, its landing and its completion fence still apply to it. Past the task's review this daemon
+// asks nobody (L25, Walk.pastReview), so there the record's ask is written as that daemon wrote it,
+// and no message with it. The caller confirms the conflict first where the record must hold it
+// (confirmsConflict).
 func legacyRoundAsk(t *testing.T, pool *pgxpool.Pool, after time.Duration, why record.ConflictWhy) {
 	t.Helper()
 	engine := readsAfter(after)
@@ -1498,6 +1498,11 @@ func legacyRoundAsk(t *testing.T, pool *pgxpool.Pool, after time.Duration, why r
 		s, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
+		}
+		if place, _ := s.walk.placeIn(s.placedAt()); s.walk.pastReview(place) {
+			pr.MergeForward = &record.MergeForward{Head: pr.HeadSHA, Base: pr.Base, Role: claim.RoleImplementer, Phase: s.at(), Why: why,
+				AskedAt: engine.now()}
+			return engine.putPullRequest(ctx, tx, *pr)
 		}
 		return engine.mergeForward(ctx, tx, s, pr, why, nil)
 	})

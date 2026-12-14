@@ -83,10 +83,12 @@ func TestAPersonsApprovalEndsTheRoundOnlyOnceTheReviewerCompletes(t *testing.T) 
 
 // A completion counts for a person's approval only where it names the approved head: the reviewer
 // read head A, a push moved the pull request to B, and a person approved B. The reviewer's own
-// review of A is set aside, since its footer names a head the pull request has left, and a
-// completion at A, or at no head, says the reviewer never read B. So the round stays in reviewing,
-// stuck on code the reviewer has not read, and the architect is told once, with both heads. The
-// reviewer's own approval of B then ends the round.
+// approval of A, submitted before the person's, is older and decides nothing (an approval of A
+// submitted after it would be the round's decision, taken at A, and stand at B only where the
+// read of the commits since A says B merges the base forward), and a completion at A, or at no
+// head, says the reviewer never read B. So the round stays in reviewing, stuck on code the
+// reviewer has not read, and the architect is told once, with both heads. The reviewer's own
+// approval of B then ends the round.
 func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
@@ -106,7 +108,7 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 			apply("the new head", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
 			apply("a person's approval of the new head", personApprovalAt(headTwo, submitted))
 			apply("the reviewer's approval of the head it read", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "approved",
-				CommitID: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headOne), SubmittedAt: submitted.Add(time.Minute)})
+				CommitID: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headOne), SubmittedAt: submitted.Add(-time.Minute)})
 			apply("the reviewer's completion", reviewerCompletesAt(tc.commit))
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("after the reviewer completed at %q the issue is in %s, want reviewing: the reviewer never read %s", tc.commit, got, headTwo)
