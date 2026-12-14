@@ -412,8 +412,7 @@ test("a fresh launch whose first turn ends in StopFailure is reported by the tim
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
 
     await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
-    // The boot's read, for the resume reminder, and the refused turn's timer's.
-    expect(asked).toHaveLength(2)
+    expect(asked).toHaveLength(1)
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
@@ -1296,9 +1295,10 @@ test("a resumed session the daemon says owes work is reminded once its claim has
 })
 
 // A resumed worker whose run holds a standing declared wait is woken by the daemon at the wait's
-// time, so its resume reminder is not armed: the daemon's owed answer names the wait, though the
-// relaunched process holds no copy of it.
-test("a resumed session whose standing wait the daemon names is not reminded", async () => {
+// time. Its relaunched process holds no copy of that wait, so its boot arms the resume timer, and
+// that timer's read of what the claim owes names the wait: it sends nothing into the wait. The row
+// above is its control: the same timer with no standing wait reminds.
+test("a resumed session whose standing wait only the daemon names is sent nothing by its resume timer", async () => {
   const { asked, inbox, boot, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
@@ -1315,7 +1315,7 @@ test("a resumed session whose standing wait the daemon names is not reminded", a
   })
   try {
     boot()
-    await waitFor(async () => asked.length === 1, "the boot's read of what the claim owes")
+    await waitFor(async () => asked.length === 1, "the resume timer's read of what the claim owes")
     // A case asserting that nothing happens has no condition to wait for: one of the file's
     // fixed waits, twice the resume interval.
     await Bun.sleep(40)
