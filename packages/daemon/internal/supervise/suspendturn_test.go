@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -396,7 +397,10 @@ func TestOnlyAHeldSuspensionLetsARowEndSuspendedWithoutNamingIt(t *testing.T) {
 			k := key{tc.state, onObservation}
 			saved := table[k]
 			t.Cleanup(func() { table[k] = saved })
-			table[k] = rule{name: "a rogue row", to: saved.to, act: func(m *Machine, ctx context.Context, _ Event) error {
+			// The real row names suspended for a claim that owes no work once its pod went
+			// (relaunchIfOwed), so the rogue row takes its ends without it.
+			ends := slices.DeleteFunc(slices.Clone(saved.to), func(s ClaimState) bool { return s == StateSuspended })
+			table[k] = rule{name: "a rogue row", to: ends, act: func(m *Machine, ctx context.Context, _ Event) error {
 				return m.suspendNow(ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}, false)
 			}}
 
