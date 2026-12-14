@@ -136,8 +136,8 @@ func bindingReadsOf(reads ...heldRead) BindingReads {
 func tapDeliveries(session string, times ...float64) []PulledDelivery {
 	var out []PulledDelivery
 	for i, at := range times {
-		out = append(out, PulledDelivery{Reply: ReplyObservation{Taken: bat(at)}, ConsumerGeneration: 1,
-			AckSubject: AckSubject{Stream: "ENVOY_NOTIFICATIONS", Consumer: "s-" + session, Delivered: 1, StreamSeq: uint64(100 + i), ConsumerSeq: uint64(i + 1)}})
+		out = append(out, PulledDelivery{Reply: ReplyObservation{Taken: bat(at)}, Listener: ProgramLifetime{InstanceID: "m0a"}, Generations: []int{1},
+			AckSubject: AckSubject{Stream: "ENVOY_NOTIFICATIONS", Consumer: "s-" + session, Delivered: 1, StreamSeq: uint64(100 + i), ConsumerSeq: uint64(i + 1), Stored: bat(at - 1)}})
 	}
 	return out
 }
@@ -440,6 +440,21 @@ func TestEachBindRecordAgreesWithTheHarnessReads(t *testing.T) {
 		{"B14: a carried delivered count below the tap's deliveries before the judging read less the margin fails", startEvidence(3, 3, 0), ClauseFail, bindRuleStartDelivered},
 		{"B14: a carried delivered count above the tap's deliveries by the start fails", startEvidence(3, 6, 0), ClauseFail, bindRuleStartDelivered},
 		{"B14: a carried delivered count between the two agrees", startEvidence(3, 5, 0), ClausePass, ""},
+		{"B14: a delivery the tap left between two generations counts toward the upper bound alone, so a count below the settled deliveries before the read still fails", func() BindingEvidence {
+			ev := startEvidence(3, 2, 0)
+			ev.Deliveries[2].Generations = []int{1, 2}
+			return ev
+		}(), ClauseFail, bindRuleStartDelivered},
+		{"B14: a delivery the tap left between two generations counts toward the upper bound alone, so it lowers the lower bound by one", func() BindingEvidence {
+			ev := startEvidence(3, 3, 0)
+			ev.Deliveries[2].Generations = []int{1, 2}
+			return ev
+		}(), ClausePass, ""},
+		{"B14: a carried count above every delivery that can be of the generation still fails", func() BindingEvidence {
+			ev := startEvidence(3, 6, 0)
+			ev.Deliveries[2].Generations = []int{1, 2}
+			return ev
+		}(), ClauseFail, bindRuleStartDelivered},
 		{"B15: a /varz offset of 0.4 s makes the margin 1.4 s, so the delivery at 8.7 is no longer before the read less the margin", startEvidence(3, 3, 0.4), ClausePass, ""},
 		{"B16: a consumer advisory of a recreation between the start and the harness's read is incomplete", func() BindingEvidence {
 			ev := startEvidence(3, 4, 0)

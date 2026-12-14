@@ -521,7 +521,7 @@ func TestConsumerRestartsUseSumAndIsolatedReasons(t *testing.T) {
 		t.Parallel()
 		ev := base()
 		ev.Windows[0].Contaminants = []string{"kill_nats_server at 4m"}
-		ev.TapErr = errors.New("a gap in the consumer sequences of s-b")
+		ev.TapErr = errors.New("the reply tap's subscription dropped 3 messages")
 		rows := restartRows(t, ev, map[string]float64{"redeliver": 1, "lost": 1, "repair": 1, "other": 0}, nil)
 		if r := rows["window=lost"]; r.Verdict != RowIncomplete || !strings.Contains(deref(r.Reason), "kill_nats_server") {
 			t.Errorf("the contaminated lost window reads %s (%s)", r.Verdict, deref(r.Reason))

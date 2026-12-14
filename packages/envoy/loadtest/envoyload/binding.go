@@ -185,18 +185,35 @@ type BindingEvidence struct {
 // BindingComparison is comparison-v1's binding: each bind record with its checks and the starts
 // joined to it, each start of a gain whose bind id no bind record holds, R1's count and the
 // series' value, the harness's true, false and missed binding moves, the clock margin, whether
-// every binding read was answered whole and the clock measured, and the verdict.
+// every binding read was answered whole and the clock measured, each delivery the delivery tap
+// left between generations of its consumer, and the verdict.
 type BindingComparison struct {
-	Binds          []BindRecordCheck   `json:"binds"`
-	UnjoinedStarts []BindUnjoinedStart `json:"unjoined_starts"`
-	RuleCount      int                 `json:"rule_count"`
-	SeriesValue    *float64            `json:"series_value"`
-	TrueMoves      int                 `json:"true_moves"`
-	FalseMoves     int                 `json:"false_moves"`
-	MissedMoves    int                 `json:"missed_moves"`
-	Clock          BindingClock        `json:"clock"`
-	ReadsComplete  bool                `json:"reads_complete"`
-	Verdict        RowVerdict          `json:"verdict"`
+	Binds              []BindRecordCheck     `json:"binds"`
+	UnjoinedStarts     []BindUnjoinedStart   `json:"unjoined_starts"`
+	RuleCount          int                   `json:"rule_count"`
+	SeriesValue        *float64              `json:"series_value"`
+	TrueMoves          int                   `json:"true_moves"`
+	FalseMoves         int                   `json:"false_moves"`
+	MissedMoves        int                   `json:"missed_moves"`
+	Clock              BindingClock          `json:"clock"`
+	ReadsComplete      bool                  `json:"reads_complete"`
+	BetweenGenerations []DeliveryBetweenGens `json:"deliveries_between_generations"`
+	Verdict            RowVerdict            `json:"verdict"`
+}
+
+// DeliveryBetweenGens is a delivery the delivery tap left between generations of its consumer
+// (ObservePulledDeliveries): its consumer, the generations it can be of, its sequences, delivery
+// count and stored time, the listener whose inbox prefix took it and when the tap took it. A
+// start's carried consumer_delivered counts it toward its upper bound alone (checkDelivered).
+type DeliveryBetweenGens struct {
+	Consumer    string    `json:"consumer"`
+	Generations []int     `json:"generations"`
+	StreamSeq   uint64    `json:"stream_seq"`
+	ConsumerSeq uint64    `json:"consumer_seq"`
+	Delivered   uint64    `json:"delivered"`
+	Stored      time.Time `json:"stored"`
+	Listener    string    `json:"listener"`
+	Taken       time.Time `json:"taken"`
 }
 
 // BindProcessIDs is comparison-v1's process_ids of a bind record's process.
@@ -260,7 +277,14 @@ type BindUnjoinedStart struct {
 // CompareBinding is the binding comparison of ev.
 func CompareBinding(ev BindingEvidence) BindingComparison {
 	clock, measured := ev.Reads.Clock(), ev.Reads.clockMeasured()
-	c := BindingComparison{Binds: []BindRecordCheck{}, UnjoinedStarts: []BindUnjoinedStart{}, SeriesValue: ev.Series, Clock: clock, ReadsComplete: ev.Reads.Complete() && measured}
+	c := BindingComparison{Binds: []BindRecordCheck{}, UnjoinedStarts: []BindUnjoinedStart{}, SeriesValue: ev.Series, Clock: clock, ReadsComplete: ev.Reads.Complete() && measured,
+		BetweenGenerations: []DeliveryBetweenGens{}}
+	for _, d := range ev.Deliveries {
+		if len(d.Generations) > 1 {
+			c.BetweenGenerations = append(c.BetweenGenerations, DeliveryBetweenGens{Consumer: d.Consumer, Generations: d.Generations, StreamSeq: d.StreamSeq,
+				ConsumerSeq: d.ConsumerSeq, Delivered: d.Delivered, Stored: d.Stored, Listener: d.Listener.InstanceID, Taken: d.Reply.Taken})
+		}
+	}
 	var binds []LocatedRecord
 	for _, r := range ev.Records {
 		if r.Event == relayEventBind {
@@ -617,8 +641,9 @@ func (ev BindingEvidence) checkCreation(r RelayRecord, consumer string, margin t
 }
 
 // checkDelivered compares the start's carried delivered count with the delivery tap's deliveries
-// of consumer, of the consumer generation that delivered last by the start, and keeps both bounds
-// in s.
+// of consumer, of the consumer generation the tap placed its last delivery by the start in, and
+// keeps both bounds in s. A delivery the tap left between that generation and another counts
+// toward the upper bound alone; one it left between others counts toward neither.
 func (ev BindingEvidence) checkDelivered(r, bind RelayRecord, consumer string, margin time.Duration, s *BindStart) (RowVerdict, string) {
 	if ev.TapErr != nil {
 		return RowIncomplete, fmt.Sprintf("relay %s: the delivery tap is incomplete: %v", r.RelayID, ev.TapErr)
@@ -633,17 +658,17 @@ func (ev BindingEvidence) checkDelivered(r, bind RelayRecord, consumer string, m
 	lowerAt := read.Add(-margin)
 	generation := 0
 	for _, d := range ev.Deliveries {
-		if d.Stream == bus.Stream && d.Consumer == consumer && !d.Reply.Taken.After(r.At) {
-			generation = d.ConsumerGeneration
+		if d.Stream == bus.Stream && d.Consumer == consumer && !d.Reply.Taken.After(r.At) && len(d.Generations) == 1 {
+			generation = d.Generations[0]
 		}
 	}
 	var lower, upper uint64
 	for _, d := range ev.Deliveries {
-		if d.Stream != bus.Stream || d.Consumer != consumer || d.ConsumerGeneration != generation || d.Reply.Taken.After(r.At) {
+		if d.Stream != bus.Stream || d.Consumer != consumer || !slices.Contains(d.Generations, generation) || d.Reply.Taken.After(r.At) {
 			continue
 		}
 		upper++
-		if d.Reply.Taken.Before(lowerAt) {
+		if len(d.Generations) == 1 && d.Reply.Taken.Before(lowerAt) {
 			lower++
 		}
 	}
@@ -753,6 +778,7 @@ func bindRecordsVerdict(c BindingComparison) ClauseVerdict {
 	if verdict.Status == ClausePass {
 		verdict.Detail = fmt.Sprintf("each of the %d bind records and its joined starts agrees with the harness's reads", len(c.Binds))
 	}
+	verdict.Detail += fmt.Sprintf("; the delivery tap left %d deliveries between two generations of their consumer, and a start counts one that can be of its generation toward its upper bound alone", len(c.BetweenGenerations))
 	return verdict
 }
 

@@ -164,7 +164,7 @@ func (w *rcWorld) ack(pulled, at float64, instance, session string, seq uint64, 
 		w.t.Fatalf("no generation of %s", instance)
 	}
 	w.in.Deliveries = append(w.in.Deliveries, PulledDelivery{Reply: ReplyObservation{Source: liveReplySource, Via: "_INBOX." + instance, Taken: rcAt(pulled),
-		Subject: "notifications.agent." + session, Reply: subject}, Listener: listener, ConsumerGeneration: 1, AckSubject: parsed})
+		Subject: "notifications.agent." + session, Reply: subject}, Listener: listener, Generations: []int{1}, AckSubject: parsed})
 	w.in.Acks = append(w.in.Acks, ReceiptAck{SessionAck: SessionAck{SessionID: session, AckObservation: AckObservation{Source: liveAckSource, Subject: subject, Kind: kind, AckSubject: parsed}}, At: rcAt(at)})
 }
 
@@ -873,7 +873,7 @@ func headAckCapture(t *testing.T, lifetimes *ProgramLifetimes, sessions map[stri
 					break
 				}
 			}
-			deliveries = append(deliveries, PulledDelivery{Reply: r, Listener: m0a, ConsumerGeneration: 1, AckSubject: subject})
+			deliveries = append(deliveries, PulledDelivery{Reply: r, Listener: m0a, Generations: []int{1}, AckSubject: subject})
 		}
 	}
 	obs, err := ObserveAcks(acks, nil)

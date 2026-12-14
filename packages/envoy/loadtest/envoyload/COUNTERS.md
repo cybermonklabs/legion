@@ -372,7 +372,13 @@ The record gives the unsure count at each comparison.
 A listener the harness kills ends its relays at the harness's kill event, and no open receipts are compared for them; every orderly `relay_end`, those of `run_end_stop` after the workload cut among them, is compared at its own event time with the taps still running.
 The ends written after the workload cut are compared by the counters observer's finalizer `counters.shutdown_relay_end` (`ShutdownRelayEndFinalizer`), on every listener's final output, and an end outside its bounds fails the finalizer and so the final result.
 The tap joins each `+ACK`, `+WPI` or `-NAK` on an `s-<session id>` consumer to the delivery the relay's listener pulled, seen on that listener's inbox prefix, keyed by relay, stream and stored sequence.
-A slow tap makes the observation incomplete and fails the comparison: a message a tap's subscription dropped, a reconnect or close of the tap's connection while it records (the server cuts a slow consumer's connection), or a gap in the consumer sequences of a consumer generation whose create the acknowledgement tap saw (`ErrTapIncomplete`).
+The delivery tap gives each delivery the generations of its consumer that live within the clock margin of the time the tap took it, by the consumer's `CREATED` and `DELETED` advisories.
+Where two do, it rules out one that already holds a delivery of the same consumer sequence, or of the same stored sequence and delivery count, since one consumer delivers neither twice; a delivery still between two keeps both, and the binding record lists each one (`comparison.binding.deliveries_between_generations`).
+The consumer sequences themselves place nothing: a replicated consumer holds each delivery until its delivered state is replicated, keyed by stored sequence, and a redelivery of that message before then takes the held one's place and turn (nats-server's `addReplicatedQueuedMsg`), so a generation's sequences can skip and come out of order.
+A delivery taken when no generation lives within the margin, one with no time, and one every generation within the margin already holds a repeat of are refused (`ErrDeliveryUnplaced`).
+A slow tap makes the observation incomplete and fails the comparison: a message a tap's subscription dropped, or a reconnect or close of the tap's connection while it records (the server cuts a slow consumer's connection) (`ErrTapIncomplete`).
+The reply tap's subscription to a listener's whole inbox prefix keeps a pull request at the server after the listener has dropped its own subscription, so the server can deliver to a request no listener reads, where in production it would drop the request.
+The record lists each delivery taken while its listener held no pull of the session (`comparison.receipts.deliveries_after_relay`): after its relay of the session wrote `relay_end` and before its next `relay_start` of the session, or after a `forget` and before the `consumer_recreated` the relay wrote next; the judge reads none of them.
 The taps, the stream reader and the observers connect to the server the run file names as `observer_server`, which no event kills.
 
 | Row | The receipt's frames before T | Class at T |
@@ -423,7 +429,7 @@ Each record is checked against the harness's own reads, comparing times on the s
 
 - **Each carried `consumer_created`** equals the server's `created` of that consumer, read after the relay start; a recreation between the two, seen in the consumer advisories, makes the comparison incomplete.
 
-- **Each carried `consumer_delivered`** is at least the delivery tap's deliveries from that consumer before the judging read (before the process's start for a `stream_info` read), less the margin, and at most those it saw by the relay start.
+- **Each carried `consumer_delivered`** is at least the delivery tap's deliveries from that consumer, of the generation the tap placed its last delivery by the relay start in, before the judging read (before the process's start for a `stream_info` read), less the margin, and at most those it saw by the relay start; a delivery the tap left between that generation and another counts toward the upper bound alone, and the judge's `events.bind-records` detail gives the count of such deliveries.
 
 - **A relay start of a gain whose `bind_id` names no bind record of its process** fails `events.binding-rule`: R1's rule cannot count it, and the binding series has no harness value.
 

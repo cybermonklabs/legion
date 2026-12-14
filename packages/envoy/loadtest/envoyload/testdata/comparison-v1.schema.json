@@ -369,9 +369,9 @@
       }
     },
     "receipts": {
-      "$comment": "H10's receipt record: relays, the stream readings and brackets, first receipts by class, done replies to forgotten frames, the open-receipt sets at each comparison time, moves, the excess and missing records.",
+      "$comment": "H10's receipt record: relays, the stream readings and brackets, first receipts by class, done replies to forgotten frames, the open-receipt sets at each comparison time, moves, the excess and missing records, and the deliveries taken while their listener held no pull of the session, reported and not judged.",
       "type": "object",
-      "required": ["relays", "stream_readings", "brackets", "receipts", "done_after_forget", "open_sets", "moves", "excess", "missing_records", "tap"],
+      "required": ["relays", "stream_readings", "brackets", "receipts", "done_after_forget", "open_sets", "moves", "excess", "missing_records", "tap", "deliveries_after_relay"],
       "properties": {
         "relays": {
           "type": "array",
@@ -551,19 +551,36 @@
         },
         "tap": {
           "type": "object",
-          "required": ["complete", "slow_consumer_events", "sequence_gaps"],
+          "required": ["complete", "slow_consumer_events"],
           "properties": {
             "complete": { "type": "boolean" },
-            "slow_consumer_events": { "$ref": "#/$defs/count" },
-            "sequence_gaps": { "$ref": "#/$defs/count" }
+            "slow_consumer_events": { "$ref": "#/$defs/count" }
+          }
+        },
+        "deliveries_after_relay": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["session_id", "listener", "relay_id", "after", "after_at", "stream_seq", "consumer_seq", "delivered", "taken"],
+            "properties": {
+              "session_id": { "type": "string", "minLength": 1 },
+              "listener": { "type": "string", "minLength": 1 },
+              "relay_id": { "type": "string" },
+              "after": { "enum": ["relay_end", "forget"] },
+              "after_at": { "$ref": "#/$defs/time" },
+              "stream_seq": { "$ref": "#/$defs/count" },
+              "consumer_seq": { "$ref": "#/$defs/count" },
+              "delivered": { "$ref": "#/$defs/count" },
+              "taken": { "$ref": "#/$defs/time" }
+            }
           }
         }
       }
     },
     "binding": {
-      "$comment": "Each bind record with its checks and the relay starts joined to it by bind_id, R1's count against the binding series, and the harness's true, false and missed binding moves beside, which the judge does not judge.",
+      "$comment": "Each bind record with its checks and the relay starts joined to it by bind_id, R1's count against the binding series, the harness's true, false and missed binding moves beside, which the judge does not judge, and each delivery the delivery tap left between generations of its consumer.",
       "type": "object",
-      "required": ["binds", "rule_count", "series_value", "true_moves", "false_moves", "missed_moves", "clock", "reads_complete", "verdict"],
+      "required": ["binds", "rule_count", "series_value", "true_moves", "false_moves", "missed_moves", "clock", "reads_complete", "deliveries_between_generations", "verdict"],
       "properties": {
         "binds": {
           "type": "array",
@@ -638,6 +655,23 @@
           "properties": { "largest_offset_s": { "type": "number", "minimum": 0 }, "margin_s": { "type": "number", "minimum": 1 } }
         },
         "reads_complete": { "type": "boolean" },
+        "deliveries_between_generations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["consumer", "generations", "stream_seq", "consumer_seq", "delivered", "stored", "listener", "taken"],
+            "properties": {
+              "consumer": { "type": "string", "minLength": 1 },
+              "generations": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "uniqueItems": true },
+              "stream_seq": { "$ref": "#/$defs/count" },
+              "consumer_seq": { "$ref": "#/$defs/count" },
+              "delivered": { "$ref": "#/$defs/count" },
+              "stored": { "$ref": "#/$defs/time" },
+              "listener": { "type": "string", "minLength": 1 },
+              "taken": { "$ref": "#/$defs/time" }
+            }
+          }
+        },
         "verdict": { "$ref": "#/$defs/verdict" }
       }
     },

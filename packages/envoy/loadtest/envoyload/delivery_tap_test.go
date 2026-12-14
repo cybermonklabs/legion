@@ -38,14 +38,14 @@ import (
 // Live, two listener generations with disjoint prefixes each pull from s-ses_a, then the consumer
 // is deleted, created again and pulled from again: the deliveries carry their listener and
 // consumer generations 1 and 2. With a margin that holds the delete and the create again, in
-// whose window both generations live, each is placed by the consumer sequences it continues where
-// the deliveries before it decide that, and refused, not guessed, where they do not. A map whose
-// prefixes nest is refused.
+// whose window both generations live, a delivery stays between both unless one already holds its
+// consumer sequence or its stored sequence and delivery count. A map whose prefixes nest is
+// refused.
 func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testing.T) {
 	t.Parallel()
 	type delivery struct {
 		listener, consumer   string
-		generation           int
+		generations          []int
 		streamSeq, delivered uint64
 	}
 	lifetimes := captureLifetimes(t)
@@ -54,13 +54,13 @@ func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testin
 		want []delivery
 	}{
 		{"server-0", []delivery{
-			{"capture-accepted", "capture_pull", 1, 1, 1}, {"capture-accepted", "capture_term", 1, 1, 1}, {"capture-accepted", "capture_maxdeliver", 1, 1, 1},
+			{"capture-accepted", "capture_pull", []int{1}, 1, 1}, {"capture-accepted", "capture_term", []int{1}, 1, 1}, {"capture-accepted", "capture_maxdeliver", []int{1}, 1, 1},
 		}},
 		{"server-1", []delivery{
-			{"capture-accepted", "capture_pull", 1, 1, 1}, {"capture-accepted", "capture_term", 1, 1, 1}, {"capture-accepted", "capture_maxdeliver", 1, 1, 1}, {"capture-accepted", "capture_maxdeliver", 1, 2, 1},
+			{"capture-accepted", "capture_pull", []int{1}, 1, 1}, {"capture-accepted", "capture_term", []int{1}, 1, 1}, {"capture-accepted", "capture_maxdeliver", []int{1}, 1, 1}, {"capture-accepted", "capture_maxdeliver", []int{1}, 2, 1},
 		}},
 		{"server-2", []delivery{
-			{"capture-accepted", "capture_pull", 1, 1, 1}, {"capture-accepted", "capture_term", 1, 1, 1}, {"capture-accepted", "capture_maxdeliver", 1, 1, 1}, {"capture-accepted", "capture_maxdeliver", 1, 2, 1},
+			{"capture-accepted", "capture_pull", []int{1}, 1, 1}, {"capture-accepted", "capture_term", []int{1}, 1, 1}, {"capture-accepted", "capture_maxdeliver", []int{1}, 1, 1}, {"capture-accepted", "capture_maxdeliver", []int{1}, 2, 1},
 		}},
 	} {
 		replies := capturedInboxReplies(t, row.dir)
@@ -71,7 +71,7 @@ func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testin
 		}
 		var got []delivery
 		for _, d := range deliveries {
-			got = append(got, delivery{d.Listener.InstanceID, d.Consumer, d.ConsumerGeneration, d.StreamSeq, d.Delivered})
+			got = append(got, delivery{d.Listener.InstanceID, d.Consumer, d.Generations, d.StreamSeq, d.Delivered})
 			if d.Reply.Via != capturePrefix || d.Stream != bus.Stream {
 				t.Errorf("%s: the delivery at offset %d was taken under %q from %s, want %s and %s", row.dir, d.Reply.Offset, d.Reply.Via, d.Stream, capturePrefix, bus.Stream)
 			}
@@ -126,15 +126,6 @@ func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testin
 		if _, err := ObservePulledDeliveries(lifetimes, slices.Repeat(untimed, 50), advisories, time.Second); !errors.Is(err, ErrDeliveryUnplaced) ||
 			strings.Count(err.Error(), "no time it was taken") != 8 || !strings.Contains(err.Error(), fmt.Sprintf("and %d more", 50*len(deliveries)-8)) {
 			t.Errorf("%s: %d deliveries with no time were placed with %v, want the first 8 named and the rest counted", row.dir, 50*len(deliveries), err)
-		}
-		// A delivery the tap missed leaves a hole in its consumer's sequences: on servers 1 and 2,
-		// capture_maxdeliver's second delivery (consumer sequence 2) without its first.
-		if len(deliveries) == 4 {
-			missed := deliveries[2].Reply
-			partial := slices.DeleteFunc(slices.Clone(replies), func(r ReplyObservation) bool { return r.Offset == missed.Offset })
-			if _, err := ObservePulledDeliveries(lifetimes, partial, advisories, time.Second); !errors.Is(err, ErrTapIncomplete) || !strings.Contains(err.Error(), "consumer capture_maxdeliver of "+bus.Stream+", generation 1: the tap took 1 of its consumer sequences 1 to 2") {
-				t.Errorf("%s: without the delivery at offset %d the deliveries were placed with %v, want the hole in capture_maxdeliver's sequences named", row.dir, missed.Offset, err)
-			}
 		}
 	}
 
@@ -268,26 +259,35 @@ func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testin
 	}
 	var got []delivery
 	for _, d := range deliveries {
-		got = append(got, delivery{d.Listener.InstanceID, d.Consumer, d.ConsumerGeneration, d.StreamSeq, d.Delivered})
+		got = append(got, delivery{d.Listener.InstanceID, d.Consumer, d.Generations, d.StreamSeq, d.Delivered})
 		if !slices.Contains(d.Listener.InboxPrefixes, d.Reply.Via) || d.Reply.Source != liveReplySource || d.Reply.Taken.IsZero() {
 			t.Errorf("the delivery %s was taken under %q at %s by %s, want under %s's prefix by the live tap", d.Reply.Reply, d.Reply.Via, d.Reply.Taken, d.Reply.Source, d.Listener.InstanceID)
 		}
 	}
 	want := []delivery{
-		{"l0.g0", "s-ses_a", 1, 1, 1},
-		{"l0.g1", "s-ses_a", 1, 2, 1},
-		{"l0.g1", "s-ses_a", 2, 1, 1},
+		{"l0.g0", "s-ses_a", []int{1}, 1, 1},
+		{"l0.g1", "s-ses_a", []int{1}, 2, 1},
+		{"l0.g1", "s-ses_a", []int{2}, 1, 1},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the live deliveries are\n%+v\nwant\n%+v", got, want)
 	}
-	if _, err := ObservePulledDeliveries(live, replies, obs.Advisories, time.Minute); !errors.Is(err, ErrDeliveryUnplaced) || !strings.Contains(err.Error(), "in which 2 generations of its consumer live") {
-		t.Errorf("with a margin of a minute the live deliveries were placed with %v, want each refused, two generations living in its window", err)
+	// With a margin of a minute both generations live in each delivery's window and none holds a
+	// delivery yet, so each stays between both.
+	wide, err := ObservePulledDeliveries(live, replies, obs.Advisories, time.Minute)
+	got = nil
+	for _, d := range wide {
+		got = append(got, delivery{d.Listener.InstanceID, d.Consumer, d.Generations, d.StreamSeq, d.Delivered})
 	}
-	// Where the margin holds the delete and the create again, each delivery's consumer sequence
-	// places it. Moved two minutes earlier with its consumer's first create, the first
-	// generation's first delivery is that generation's alone; the second continues that
-	// generation's sequences, and the delivery of the consumer created again starts its own.
+	between := []delivery{{"l0.g0", "s-ses_a", []int{1, 2}, 1, 1}, {"l0.g1", "s-ses_a", []int{1, 2}, 2, 1}, {"l0.g1", "s-ses_a", []int{1, 2}, 1, 1}}
+	if err != nil || !reflect.DeepEqual(got, between) {
+		t.Errorf("with a margin of a minute the live deliveries were placed as\n%+v (%v)\nwant each between both generations\n%+v", got, err, between)
+	}
+	// Moved two minutes earlier with its consumer's first create, the first generation's first
+	// delivery is that generation's alone. The delivery of the consumer created again repeats its
+	// consumer sequence 1 and its stored sequence 1 with delivery count 1, so it is the second
+	// generation's; the first generation's second delivery repeats neither generation's, so it
+	// stays between both.
 	early, moved := slices.Clone(replies), slices.Clone(obs.Advisories)
 	firstDelivery := slices.IndexFunc(early, func(r ReplyObservation) bool { return r.Reply == deliveries[0].Reply.Reply })
 	early[firstDelivery].Taken = early[firstDelivery].Taken.Add(-2 * time.Minute)
@@ -296,15 +296,112 @@ func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testin
 	placed, err := ObservePulledDeliveries(live, early, moved, time.Minute)
 	got = nil
 	for _, d := range placed {
-		got = append(got, delivery{d.Listener.InstanceID, d.Consumer, d.ConsumerGeneration, d.StreamSeq, d.Delivered})
+		got = append(got, delivery{d.Listener.InstanceID, d.Consumer, d.Generations, d.StreamSeq, d.Delivered})
 	}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("with the window holding both generations, the deliveries were placed as\n%+v (%v)\nwant by their consumer sequences\n%+v", got, err, want)
+	ruled := []delivery{{"l0.g0", "s-ses_a", []int{1}, 1, 1}, {"l0.g1", "s-ses_a", []int{1, 2}, 2, 1}, {"l0.g1", "s-ses_a", []int{2}, 1, 1}}
+	if err != nil || !reflect.DeepEqual(got, ruled) {
+		t.Errorf("with the window holding both generations, the deliveries were placed as\n%+v (%v)\nwant\n%+v", got, err, ruled)
 	}
-	// Without that first delivery, the second continues neither generation's sequences.
-	missed := slices.Delete(slices.Clone(replies), firstDelivery, firstDelivery+1)
-	if _, err := ObservePulledDeliveries(live, missed, obs.Advisories, time.Minute); !errors.Is(err, ErrDeliveryUnplaced) || !strings.Contains(err.Error(), "continues the sequences of 0 of them") {
-		t.Errorf("without the first delivery the rest were placed with %v, want the second refused as continuing neither generation", err)
+}
+
+// TestTheDeliveryTapRulesOutOnlyAGenerationThatHoldsARepeat reads deliveries of s-x, whose first
+// generation is created at 0 s and deleted at 10 s and whose second is created at 10.5 s, with a
+// margin of 1 s, so that a delivery taken from 9 s to 11.5 s may be of either. A generation that
+// already holds the delivery's consumer sequence, or its stored sequence with its delivery count,
+// is ruled out, whatever order the tap took them in, and one the other generation then holds can
+// rule out more. A delivery neither holds a repeat of stays between both; one both hold a repeat
+// of, and one no generation lives near, are refused.
+func TestTheDeliveryTapRulesOutOnlyAGenerationThatHoldsARepeat(t *testing.T) {
+	t.Parallel()
+	lifetimes, err := NewProgramLifetimes([]ProgramLifetime{
+		{ProgramGeneration: ProgramGeneration{Program: ProgramListener}, InstanceID: "l0.g0", NATSUser: "listener", InboxPrefixes: []string{"_INBOX.l0"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	at := func(s float64) time.Time { return base.Add(time.Duration(s * float64(time.Second))) }
+	advisory := func(event string, s float64) AdvisoryObservation {
+		return AdvisoryObservation{Event: event, ConsumerAdvisory: ConsumerAdvisory{Timestamp: at(s), Stream: bus.Stream, Consumer: "s-x"}}
+	}
+	twice := []AdvisoryObservation{advisory(AdvisoryCreated, 0), advisory(AdvisoryDeleted, 10), advisory(AdvisoryCreated, 10.5)}
+	// delivery is taken at s with its acknowledgement subject's delivery count, stored sequence and
+	// consumer sequence.
+	delivery := func(s float64, delivered, streamSeq, consumerSeq uint64) ReplyObservation {
+		return ReplyObservation{Source: liveReplySource, Via: "_INBOX.l0", Taken: at(s), Subject: "notifications.session.x",
+			Reply: fmt.Sprintf("%s%s.s-x.%d.%d.%d.%d.0", ackSubjectPrefix, bus.Stream, delivered, streamSeq, consumerSeq, at(s).UnixNano())}
+	}
+	for _, row := range []struct {
+		name    string
+		replies []ReplyObservation
+		want    [][]int
+	}{
+		{"a delivery only the first generation lives near is its", []ReplyObservation{delivery(5, 1, 1, 1)}, [][]int{{1}}},
+		{"a consumer sequence the first generation holds rules it out", []ReplyObservation{delivery(5, 1, 1, 1), delivery(10.2, 1, 7, 1)}, [][]int{{1}, {2}}},
+		{"a stored sequence and delivery count the first generation holds rules it out", []ReplyObservation{delivery(5, 1, 7, 1), delivery(10.2, 1, 7, 2)}, [][]int{{1}, {2}}},
+		{"a consumer sequence the second generation holds, taken later, rules it out", []ReplyObservation{delivery(10.2, 1, 8, 2), delivery(15, 1, 9, 2)}, [][]int{{1}, {2}}},
+		{"a delivery placed so rules out more, whatever order the tap took them in", []ReplyObservation{delivery(5, 1, 1, 1), delivery(10.1, 1, 9, 5), delivery(10.2, 1, 9, 1)}, [][]int{{1}, {1}, {2}}},
+		{"a delivery neither generation holds a repeat of stays between both", []ReplyObservation{delivery(5, 1, 1, 1), delivery(10.2, 1, 8, 2)}, [][]int{{1}, {1, 2}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			deliveries, err := ObservePulledDeliveries(lifetimes, row.replies, twice, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got [][]int
+			for _, d := range deliveries {
+				got = append(got, d.Generations)
+			}
+			if !reflect.DeepEqual(got, row.want) {
+				t.Errorf("the deliveries can be of the generations %v, want %v", got, row.want)
+			}
+		})
+	}
+	t.Run("a delivery both generations hold a repeat of is refused", func(t *testing.T) {
+		t.Parallel()
+		replies := []ReplyObservation{delivery(5, 1, 1, 1), delivery(15, 1, 9, 1), delivery(10.2, 1, 4, 1)}
+		if _, err := ObservePulledDeliveries(lifetimes, replies, twice, time.Second); !errors.Is(err, ErrDeliveryUnplaced) || !strings.Contains(err.Error(), "repeats a delivery each generation within the margin of its time holds") {
+			t.Errorf("the deliveries were placed with %v, want the repeat refused", err)
+		}
+	})
+	t.Run("a delivery no generation lives near is refused", func(t *testing.T) {
+		t.Parallel()
+		once := []AdvisoryObservation{advisory(AdvisoryCreated, 0), advisory(AdvisoryDeleted, 10)}
+		if _, err := ObservePulledDeliveries(lifetimes, []ReplyObservation{delivery(12, 1, 1, 1)}, once, time.Second); !errors.Is(err, ErrDeliveryUnplaced) || !strings.Contains(err.Error(), "no generation of its consumer lives within the margin") {
+			t.Errorf("the delivery taken 2 s after the only generation's delete was placed with %v, want it refused", err)
+		}
+	})
+}
+
+// TestTheRecordListsEachDeliveryTakenWhileItsListenerHeldNoPull reads relay r1 of ses-a at m0a,
+// which forgets at 10 s and writes consumer_recreated at 12 s, forgets again at 20 s and keeps its
+// consumer, and ends at 30 s, and relay r2, which starts there at 40 s. A delivery taken between
+// the first forget and the recreation, or between the end and r2's start, is listed with what it
+// came after; one inside a relay, one after the forget that a kept consumer follows, and one
+// another listener's prefix took are not.
+func TestTheRecordListsEachDeliveryTakenWhileItsListenerHeldNoPull(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	at := func(s float64) time.Time { return base.Add(time.Duration(s * float64(time.Second))) }
+	record := func(event, relay string, s float64) RelayRecord {
+		return RelayRecord{At: at(s), Event: event, Instance: "m0a", SessionID: "ses-a", RelayID: relay}
+	}
+	records := []RelayRecord{
+		record(relayEventStart, "r1", 0), record(relayEventForget, "r1", 10), record(relayEventConsumerRecreated, "r1", 12),
+		record(relayEventForget, "r1", 20), record(relayEventEnd, "r1", 30), record(relayEventStart, "r2", 40),
+	}
+	delivery := func(listener string, s float64, consumerSeq uint64) PulledDelivery {
+		return PulledDelivery{Reply: ReplyObservation{Taken: at(s)}, Listener: ProgramLifetime{InstanceID: listener}, Generations: []int{1},
+			AckSubject: AckSubject{Stream: bus.Stream, Consumer: "s-ses-a", Delivered: 1, StreamSeq: 100 + consumerSeq, ConsumerSeq: consumerSeq}}
+	}
+	deliveries := []PulledDelivery{delivery("m0a", 5, 1), delivery("m0a", 11, 2), delivery("m0a", 25, 3), delivery("m0a", 35, 4), delivery("m1a", 35, 5), delivery("m0a", 45, 6)}
+	want := []DeliveryAfterRelay{
+		{SessionID: "ses-a", Listener: "m0a", RelayID: "r1", After: relayEventForget, AfterAt: at(10), StreamSeq: 102, ConsumerSeq: 2, Delivered: 1, Taken: at(11)},
+		{SessionID: "ses-a", Listener: "m0a", RelayID: "r1", After: relayEventEnd, AfterAt: at(30), StreamSeq: 104, ConsumerSeq: 4, Delivered: 1, Taken: at(35)},
+	}
+	if got := DeliveriesAfterRelay(records, deliveries); !reflect.DeepEqual(got, want) {
+		t.Errorf("the deliveries after a relay are\n%+v\nwant\n%+v", got, want)
 	}
 }
 

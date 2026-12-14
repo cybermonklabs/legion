@@ -143,11 +143,10 @@ type RecordCause struct {
 }
 
 // ReceiptTaps is the completeness of the taps the receipts are read from: the slow-consumer
-// advisories of the taps' connections, the consumer-sequence gaps the delivery tap found, and each
-// other loss a tap reported (TapHealth.Check, ErrTapIncomplete).
+// advisories of the taps' connections, and each other loss a tap reported (TapHealth.Check,
+// ErrTapIncomplete).
 type ReceiptTaps struct {
 	SlowConsumerEvents int
-	SequenceGaps       int
 	Problems           []string
 }
 
@@ -332,7 +331,6 @@ type MissingRecord struct {
 type ReceiptTapRecord struct {
 	Complete           bool     `json:"complete"`
 	SlowConsumerEvents int      `json:"slow_consumer_events"`
-	SequenceGaps       int      `json:"sequence_gaps"`
 	Problems           []string `json:"problems"`
 }
 
@@ -369,26 +367,29 @@ type ForgetCase struct {
 	OpenSets  []OpenSet `json:"open_sets"`
 }
 
-// ReceiptsRecord is comparison.receipts (comparison-v1's $defs.receipts), with the machine counts,
-// the problems of the relay ids and of the records' process ids, the unattributed receipts, the
-// planted controls' shares, the forget case and the records with no line beside its fields.
+// ReceiptsRecord is comparison.receipts (comparison-v1's $defs.receipts), with the deliveries
+// taken while their listener held no pull of the session (DeliveriesAfterRelay), the machine
+// counts, the problems of the relay ids and of the records' process ids, the unattributed
+// receipts, the planted controls' shares, the forget case and the records with no line beside its
+// fields.
 type ReceiptsRecord struct {
-	Relays           []ReceiptRelay    `json:"relays"`
-	StreamReadings   StreamReadings    `json:"stream_readings"`
-	Brackets         []StreamBracket   `json:"brackets"`
-	Receipts         []FirstReceipt    `json:"receipts"`
-	DoneAfterForget  []DoneAfterForget `json:"done_after_forget"`
-	OpenSets         []OpenSet         `json:"open_sets"`
-	Moves            []RelayMove       `json:"moves"`
-	Excess           MoveExcess        `json:"excess"`
-	MissingRecords   []MissingRecord   `json:"missing_records"`
-	Tap              ReceiptTapRecord  `json:"tap"`
-	MachineMoves     MachineMoveCounts `json:"machine_moves"`
-	RelayProblems    []string          `json:"relay_problems"`
-	Unattributed     []string          `json:"unattributed"`
-	Shares           []ReceiptShare    `json:"shares"`
-	ForgetCase       *ForgetCase       `json:"forget_case"`
-	UnlocatedRecords []string          `json:"unlocated_records"`
+	Relays           []ReceiptRelay       `json:"relays"`
+	StreamReadings   StreamReadings       `json:"stream_readings"`
+	Brackets         []StreamBracket      `json:"brackets"`
+	Receipts         []FirstReceipt       `json:"receipts"`
+	DoneAfterForget  []DoneAfterForget    `json:"done_after_forget"`
+	OpenSets         []OpenSet            `json:"open_sets"`
+	Moves            []RelayMove          `json:"moves"`
+	Excess           MoveExcess           `json:"excess"`
+	MissingRecords   []MissingRecord      `json:"missing_records"`
+	Tap              ReceiptTapRecord     `json:"tap"`
+	AfterRelay       []DeliveryAfterRelay `json:"deliveries_after_relay"`
+	MachineMoves     MachineMoveCounts    `json:"machine_moves"`
+	RelayProblems    []string             `json:"relay_problems"`
+	Unattributed     []string             `json:"unattributed"`
+	Shares           []ReceiptShare       `json:"shares"`
+	ForgetCase       *ForgetCase          `json:"forget_case"`
+	UnlocatedRecords []string             `json:"unlocated_records"`
 }
 
 // ReceiptsComparison is what the receipt comparison gives the record: comparison.receipts, nil
@@ -801,9 +802,6 @@ func newReceiptState(in ReceiptsInput) *receiptState {
 	if n := in.Taps.SlowConsumerEvents; n > 0 {
 		st.tapProblems = append(st.tapProblems, fmt.Sprintf("%d slow-consumer advisories of the taps' connections", n))
 	}
-	if n := in.Taps.SequenceGaps; n > 0 {
-		st.tapProblems = append(st.tapProblems, fmt.Sprintf("%d gaps in the consumer sequences the delivery tap took", n))
-	}
 	st.tapReason = tapIncompleteReason(st.tapProblems)
 	return st
 }
@@ -986,7 +984,8 @@ func BuildReceipts(in ReceiptsInput) ReceiptsComparison {
 		StreamReadings: nonNilSlice(slices.Clone(in.Readings)), Brackets: []StreamBracket{}, Receipts: nonNilSlice(st.firsts),
 		DoneAfterForget: nonNilSlice(st.doneForgot), OpenSets: []OpenSet{}, Moves: []RelayMove{}, MissingRecords: []MissingRecord{},
 		RelayProblems: nonNilSlice(slices.Clone(st.relays.problems)), Unattributed: nonNilSlice(st.unattributed), Shares: []ReceiptShare{},
-		Tap: ReceiptTapRecord{Complete: len(st.tapProblems) == 0, SlowConsumerEvents: in.Taps.SlowConsumerEvents, SequenceGaps: in.Taps.SequenceGaps, Problems: nonNilSlice(st.tapProblems)},
+		Tap:        ReceiptTapRecord{Complete: len(st.tapProblems) == 0, SlowConsumerEvents: in.Taps.SlowConsumerEvents, Problems: nonNilSlice(st.tapProblems)},
+		AfterRelay: DeliveriesAfterRelay(in.Records, in.Deliveries),
 	}
 	for _, rel := range st.relays.order {
 		rec.Relays = append(rec.Relays, rel.view)
