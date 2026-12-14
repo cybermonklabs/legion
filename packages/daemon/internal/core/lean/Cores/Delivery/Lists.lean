@@ -12,7 +12,7 @@ namespace Delivery
 /-- Removing the first match never introduces an element. -/
 theorem mem_removeFirst_subset {α : Type} (p : α → Bool) :
     ∀ (xs : List α) (x : α), x ∈ removeFirst p xs → x ∈ xs
-  | [], _, h => by simpa [removeFirst] using h
+  | [], _, h => by simp [removeFirst] at h
   | y :: ys, x, h => by
     simp only [removeFirst] at h
     split at h
