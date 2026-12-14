@@ -30,6 +30,7 @@ package supervise
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"strconv"
 	"strings"
@@ -140,6 +141,10 @@ func carriesAsk(p fake.Prompt, ask Delivery) bool {
 // asksRound is whether a delivery id is an ask of round. Each ask of a round has an id of its own
 // (updateTaskID), so a test names the round the id carries rather than the whole id.
 func asksRound(id, round string) bool { return updatesRound(&Delivery{ID: id}, round) }
+
+// updateTaskID is a delivery id of one ask of round, as an older daemon made it when it queued the
+// ask as a task: updateTaskPrefix, the round, and a random word of that ask's own.
+func updateTaskID(round string) string { return updateTaskPrefix + round + ":" + rand.Text() }
 
 // signalUpdate is the worker answering ready_for_update through the API, for the round its claim
 // stands in — the round the task the worker read named, which is the answer every worker that
@@ -1635,17 +1640,16 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 	}
 }
 
-// An ask's delivery id is the one record of which round it is of. Three paths rotate a pending
-// id in the middle of a round — a late agent_start, Oh My Pi's "Agent is already processing"
-// refusal, and a death mid-turn — and the rotation keeps the round (rotateTaskID). An ask that
-// lost it would read as a phase task, and the relaunch's ready would send the older daemon's
-// words to the worker again. The death is the path a restored claim meets: the older daemon's
+// An ask's delivery id is the one record of which round it is of, and the ask keeps it across
+// every take-back, so a take-back in the middle of a round leaves it an ask of that round. An ask
+// that lost it would read as a phase task, and the relaunch's ready would send the older daemon's
+// words to the worker again. A death is the take-back a restored claim meets: the older daemon's
 // prompt started the turn, and the claim's process dies in it. The relaunch comes up in the
 // round's own pod, so the claim is still in the round, and its ready drops the ask rather than
 // send it. The one prompt the ready sends is the daemon's own delivery of what the death ended
 // (dispatch://INFRA-3276 R3): the drop leaves the claim holding nothing while that record tells
 // (relaunchAfterDrop).
-func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
+func TestPodUpdateAnAskKeepsItsRoundWhenADeathTakesItBack(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
@@ -1656,17 +1660,13 @@ func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 	}
 	sent := len(h.prompts())
 
-	// The process dies in that turn: the ask goes back to waiting under a new id the shim of the
-	// relaunched process has no record of.
+	// The process dies in that turn: the ask goes back to waiting under its id, which the shim
+	// of the relaunched process has no record of.
 	h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testRoundPod, 1)})
 	h.observe(runtime.Gone)
 
-	rotated := h.pending()
-	if rotated.ID == ask.ID {
-		t.Fatalf("pending = %q, want an id of its own after the death took the ask back", rotated.ID)
-	}
-	if !asksRound(rotated.ID, testRound) {
-		t.Fatalf("the rotated id = %q, want it still an ask of the round %q", rotated.ID, testRound)
+	if taken := h.pending(); taken.ID != ask.ID || !taken.ConfirmedAt.IsZero() || !asksRound(taken.ID, testRound) {
+		t.Fatalf("pending = %+v, want the ask %s taken back, still an ask of the round %q", taken, ask.ID, testRound)
 	}
 
 	h.relaunched()
@@ -1676,9 +1676,9 @@ func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 		t.Fatalf("the claim left %q, want it still in the round: its process came up in the round's own pod", c.UpdateLeftRound)
 	}
 	prompts := h.wantPrompts(sent + 1)
-	for _, p := range prompts {
-		if p.DeliveryID == rotated.ID {
-			t.Fatalf("prompt %+v carries the rotated ask, want it dropped and never sent", p)
+	for _, p := range prompts[sent:] {
+		if p.DeliveryID == ask.ID {
+			t.Fatalf("prompt %+v carries the ask again, want it dropped and never sent", p)
 		}
 	}
 	if told := prompts[sent]; !relaunchTask(told.DeliveryID) {

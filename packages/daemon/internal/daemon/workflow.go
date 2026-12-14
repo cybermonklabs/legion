@@ -1885,9 +1885,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // way a delivery ends: a suspension retires an unconfirmed one that names a phase, the phase it
 // is ending (supervise's settle).
 //
-// Nothing else on the delivery would answer this: the id is rotated by a prompt retry, and the
-// task text is the workflow's prose. The phase is typed data, persisted with the delivery, and no
-// path rewrites it.
+// Nothing else on the delivery would answer this: the id names the task entry and nothing of the
+// step, and the task text is the workflow's prose. The phase is typed data, persisted with the
+// delivery, and no path rewrites it.
 //
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose

@@ -33,13 +33,12 @@ const AwaitsResultLine = "supervise: the task's confirmation rests on no result 
 // ResentInDoubtLine is the line of the decision to send a task in doubt again (AwaitsResultLine),
 // at Info, once for each take-back the bound decides: no result of the task's prompt came within
 // the bound after the turn's end, so the task is taken back to go out again rather than retired as
-// served. It names the delivery in doubt (delivery), the id the task holds once the take-back
-// returns (sentAs: the new id where its write landed, the id it kept where that write failed) and
+// served. It names the delivery in doubt (delivery), which keeps its id across the take-back, and
 // the event that left it in doubt (event); the claim is the machine logger's own attribute. It
-// records the decision, not the send: the send that follows keeps its own rules (a pause holds it;
-// a busy answer, or a rewrite at the send, gives the task another id), and a refused write of the
-// take-back builds the machine again with the doubt, so the line can come a second time for the
-// same delivery. It is exported for the reason RereadLine is: a production check reads it whole.
+// records the decision, not the send: the send that follows keeps its own rules (a pause holds
+// it), and a refused write of the take-back builds the machine again with the doubt, so the line
+// can come a second time for the same delivery. It is exported for the reason RereadLine is: a
+// production check reads it whole.
 const ResentInDoubtLine = "supervise: no result came for a task whose confirmation was in doubt; it is taken back and goes out again"
 
 // rereadFailedLine is the line of a read after a refused claim write that failed or answered no
