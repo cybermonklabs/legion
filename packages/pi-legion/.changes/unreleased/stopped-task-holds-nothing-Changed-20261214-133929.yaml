@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `stop_task` tool text says that a stopped task holds no admission slot and stops no other
+  task, that a later version of the plan that changes it starts it again at its place, and that a
+  stop does not pause the issue: a move to backlog does.
+time: 2026-12-14T13:39:29Z
+custom:
+    Issue: stopped-task-holds-nothing

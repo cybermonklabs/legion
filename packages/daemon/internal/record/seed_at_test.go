@@ -32,13 +32,37 @@ import (
 // that function's doc comment states the rule: change the two together.
 func seedAt(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
 	t.Helper()
-	ctx := context.Background()
-	records := NewStore()
 	s, err := seedStandingAt(issue, at)
 	if err != nil {
 		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
 	}
+	return seedAtStanding(t, tx, issue, at, s)
+}
+
+// seedStopped writes issue with the one task of its plan stopped at the place of at, as seedAt
+// writes an issue at a phase. It follows recordtest.SeedStoppedAt, whose doc comment states the
+// rule, for running_steps_test.go: change the two together.
+func seedStopped(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
+	t.Helper()
+	if issue.Hold != nil || issue.Awaiting != nil || issue.ChildrenWait != nil {
+		t.Fatalf("seed %s stopped at %s: a stopped task's issue carries no hold, no wait on a person and no wait on its children", issue.Key, at)
+	}
+	s := seedStanding{from: at, state: TaskStopped, run: seedEndedRun, planned: true}
+	if at == phase.Admitted {
+		s = seedStanding{state: TaskStopped, run: seedNoRun, own: IssueAdmitted, planned: true}
+	} else if at != phase.Step && !slices.Contains(phase.Order, at) {
+		t.Fatalf("seed %s stopped at %s: %q is no phase a place of a task's line stands in", issue.Key, at, at)
+	}
+	return seedAtStanding(t, tx, issue, at, s)
+}
+
+// seedAtStanding writes issue standing at at as s says (seedAt, seedStopped).
+func seedAtStanding(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase, s seedStanding) Issue {
+	t.Helper()
+	ctx := context.Background()
+	records := NewStore()
 	issue.OwnState, issue.Hold = s.own, s.hold
+	var err error
 	if issue, err = seedTasks(ctx, tx, records, issue, at, s); err != nil {
 		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
 	}
@@ -220,16 +244,8 @@ func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
 		if issue.Hold == nil {
 			return seedStanding{}, errors.New("it names no hold (Hold)")
 		}
-		if issue.Hold.From == phase.Admitted && issue.Hold.Reason == HoldTaskStopped {
-			// A task stopped before its first act stands stopped at no act, no step of it ran, and
-			// the issue keeps the state of its own its admission wrote.
-			return seedStanding{state: TaskStopped, run: seedNoRun, own: IssueAdmitted, hold: issue.Hold, planned: true}, nil
-		}
 		s = seedStanding{from: issue.Hold.From, state: TaskHeld, reason: issue.Hold.Reason, run: seedOpenRun, hold: issue.Hold, planned: true}
-		switch issue.Hold.Reason {
-		case HoldTaskStopped:
-			s.state, s.reason, s.run = TaskStopped, "", seedEndedRun
-		case HoldForChildren:
+		if issue.Hold.Reason == HoldForChildren {
 			s.run = seedNoRun
 		}
 	case phase.AwaitingChildren:

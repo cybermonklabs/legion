@@ -11045,11 +11045,11 @@ each issue's pod (every role of it alike) and the image probe's.
 
   `register_plan` refuses a plan that defines a role whose `model` is not listed (`… the deployment does not list; it lists <m1>, <m2>.`, or `… it lists none.`).
   A role of a plan keeps its model with the version that defines it, into each later generation of its issue, so a model you take out of the listed models stops, at the daemon's next boot, each task whose remaining steps name a role of the issue's plan on that model, running or waiting:
-  the task stops where it stands, as `stop_task` stops it, a running step's worker is stopped, the issue is held `task-stopped`, and the owner is told once, in a `task-stopped` notice that names the role, with the reason `task <t> of <KEY> was stopped: step <n> names the role <role>, whose model <m> the deployment no longer lists; it lists <m1>, <m2>` (or `it lists none`).
+  the task stops where it stands, as `stop_task` stops it, a running step's worker is stopped, the issue is not held and keeps no admission slot for it, and the owner is told once, in a `task-stopped` notice that names the role, with the reason `task <t> of <KEY> was stopped: step <n> names the role <role>, whose model <m> the deployment no longer lists; it lists <m1>, <m2>` (or `it lists none`).
   A root that waits on a person before its first step is stopped when it moves into a step of such a role.
   A parent that waits in `awaiting_children` is stopped when its return out of `awaiting_children` moves its task onto a step of such a role, or at its later move onto one.
   A task of an issue that stands out of the workflow at the boot, in `triage`, `icebox` or `backlog`, is stopped when it moves onto a step of such a role once the issue is back in the workflow.
-  The owner's next version of the plan, on a listed model, starts the task again, as listing the model again and setting the root back to `todo` does.
+  The owner's next version of the plan, on a listed model, starts the task again at its place.
   A rollback past the release that adds `models` removes the key from `legion.yaml` first: the release before refuses it at load (`unknown key models`; [Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
   Give a role of the deployment its model in the settings, as `roles.<name>.model`: Legion lists that model, and compares the `model` of a role block with the listed models.
   A model that only a role's Oh My Pi overlay names is neither compared nor listed; the step record shows the model that each session ran.

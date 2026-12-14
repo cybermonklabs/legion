@@ -295,9 +295,9 @@ export const PhaseOpArguments = z.discriminatedUnion(
       // refuses a `to` that is not the phase that step runs as.
       return_to: returnTo("request_backward_move").optional(),
       // The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
-      // architect names the task it returns from accepting where two or more stand there, and a
-      // phase worker may name the task of its own step. The daemon judges it (TASK_REQUIRED,
-      // TASK_NOT_AT_PHASE, TASK_NOT_GRANTS); a blank one is refused here.
+      // architect names the task it returns from accepting where two or more tasks that are not
+      // stopped stand there, and a phase worker may name the task of its own step. The daemon
+      // judges it (TASK_REQUIRED, TASK_NOT_AT_PHASE, TASK_NOT_GRANTS); a blank one is refused here.
       task: z
         .string({ error: BACKWARD_TASK_REFUSAL })
         .refine((value) => value.trim() !== "", { error: BACKWARD_TASK_REFUSAL })
@@ -384,13 +384,13 @@ export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
     "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
-    "`escalated` (its architect sent it to the controller), `task-stopped` (its owner stopped its task with stop_task) or `children` (it " +
+    "`escalated` (its architect sent it to the controller) or `children` (it " +
     "waits, after its last step passed, for the issues beneath it, the roots that rest on its approval or its open Dispatch children). A failed claim carries `failure`: the " +
     "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
     "`attempts`, the four counts it failed with. A todo written on a held root releases the hold and starts " +
-    "that phase again, as the architect's retry_or_escalate with retry does, but a root held `task-stopped` starts its task again at its " +
-    "first step (a task that never started waits for its gate and its line, as any task does before its first step), and a root held " +
-    "`children` stays held until none of those holds it any longer. ",
+    "that phase again, as the architect's retry_or_escalate with retry does, but a root held " +
+    "`children` stays held until none of those holds it any longer. A stopped task holds nothing: its issue is not held for it, " +
+    "and a todo starts it nothing; a later version of the plan that changes it starts it again at its place. ",
   readReleaseRecords:
     "read_release_records returns this deployment's idle-release records from `since` (an RFC 3339 time) on, read with this session's own claim: " +
     "every release, resume and hold the daemon recorded, and over them the counts of releases, of the releases among them that suspended no " +
@@ -400,7 +400,7 @@ export const PHASE_OP_SENTENCES = {
     "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
   requestBackwardMove:
     "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`, `task`). A phase worker moves its own issue. " +
-    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task when two or more stand at accepting. " +
+    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task when two or more tasks that are not stopped stand at accepting. " +
     "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. " +
     "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
   reportDefect:

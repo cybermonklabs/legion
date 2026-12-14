@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -265,7 +264,7 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 // which names the handoff record test-1; then, while that turn still ran, a move back
 // the tester did not make sent the work back, the ready transition of implementing
 // (TriggerImplementationReady) entered testing again on entry `second`, and the owner stopped the
-// task at step 2. The issue is held for its stopped task, where the tester works no phase, so the
+// task at step 2. The stopped task's step is no running step, so the tester works no phase, and the
 // tester's completion of entry `first` is refused HANDOFF_NOT_CURRENT_PHASE, unspent, and writes
 // nothing: not the TASK_STOPPED a late report of the step the stop ended is answered with, which
 // is spent and writes the report's record as the row's last one (spendLateHandoff) over the run
@@ -297,13 +296,7 @@ func TestACompletionOfAnEntryRaisedBeforeItsTaskStoppedIsNotAnsweredAsLate(t *te
 			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			apply := applyFacts(t, pool, engine)
-			if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-				t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-			}
-			if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held ||
-				!reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-				t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task since %s", root.Key, held.Phase, held.Hold, stepClock)
-			}
+			mustTake(t, "the owner's stop", apply("stop", ownersStop(t, root, "a")))
 			second := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Entry.Entry
 			if second <= first {
 				t.Fatalf("the tester stands on entry %d after the re-entry, want one above %d", second, first)
@@ -321,7 +314,7 @@ func TestACompletionOfAnEntryRaisedBeforeItsTaskStoppedIsNotAnsweredAsLate(t *te
 				return
 			}
 			assertLateReport(t, pool, engine, claim.RoleTester, result, "HANDOFF_NOT_CURRENT_PHASE",
-				"the tester does not run phase held of LEGION-208; this completion changed nothing", "", before)
+				"the tester does not run phase testing of LEGION-208; this completion changed nothing", "", before)
 			if !result.Unspent {
 				t.Fatalf("the refused completion of entry %d, the stop's entry %d, was spent, want it unspent", report.Entry, second)
 			}

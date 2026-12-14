@@ -13,8 +13,9 @@ import (
 // OpenBeneath names that child, so the hold waits for it. Read as accepted, as Accepted read every
 // hold from retro, the parent would hold that child at admitted until the parent closed, leave it
 // out of the wait, and start its retro and merge without the child's work. The controls are the
-// issues whose head the daemon has accepted: a parent in retro, and one held from retro by a failed
-// claim or a stopped task, each of which holds the child at admitted and leaves it out of the wait.
+// issues whose head the daemon has accepted: a parent in retro, one held from retro by a failed
+// claim and one whose task stopped in its retro, each of which holds the child at admitted and
+// leaves it out of the wait.
 func TestAParentHeldForItsChildrenIsNotAccepted(t *testing.T) {
 	parentKey := "LEGION-208"
 	child := Issue{Key: "LEGION-209", Tree: parentKey, Parent: &parentKey, Project: "LEGION", Phase: phase.Admitted, Generation: 1, Status: "todo"}
@@ -22,15 +23,16 @@ func TestAParentHeldForItsChildrenIsNotAccepted(t *testing.T) {
 		name     string
 		phase    phase.Phase
 		hold     *Hold
+		stopped  bool
 		accepted bool
 	}{
-		{"held before its retro for its children", phase.Held, &Hold{From: phase.Retro, Reason: HoldForChildren}, false},
-		{"in its retro", phase.Retro, nil, true},
-		{"held from its retro by a failed claim", phase.Held, &Hold{From: phase.Retro}, true},
-		{"held from its retro for a stopped task", phase.Held, &Hold{From: phase.Retro, Reason: HoldTaskStopped}, true},
+		{"held before its retro for its children", phase.Held, &Hold{From: phase.Retro, Reason: HoldForChildren}, false, false},
+		{"in its retro", phase.Retro, nil, false, true},
+		{"held from its retro by a failed claim", phase.Held, &Hold{From: phase.Retro}, false, true},
+		{"in its retro with its task stopped", phase.Retro, nil, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parent := Issue{Key: parentKey, Tree: parentKey, Project: "LEGION", Phase: tc.phase, Hold: tc.hold, Generation: 1, Status: "retro"}
+			parent := Issue{Key: parentKey, Tree: parentKey, Project: "LEGION", Phase: tc.phase, Hold: tc.hold, TasksStopped: tc.stopped, Generation: 1, Status: "retro"}
 			members := []Issue{parent, child}
 			if got := Accepted(parent); got != tc.accepted {
 				t.Fatalf("Accepted = %v, want %v", got, tc.accepted)

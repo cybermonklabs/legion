@@ -174,13 +174,12 @@ func TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying(t *testing.T) 
 	closedOnChecks(t, rig, waitChild)
 }
 
-// A root's next change is held: its owner's stop_task stopped its one task, the project's default
-// steps, in planning. The event of the change's own todo write then comes back. It moves nothing:
-// the hold stands, at the change's generation. Read as a person's todo on a held root, it released
-// the hold and started the stopped task again (releaseHeldRoot). The change then goes on as it
-// would without the event: a later version of the plan that replaces the stopped task releases the
-// hold at the same generation, and the root's start of the new task's first step is owed.
-func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
+// A root's next change has its one task, the project's default steps, stopped by its owner in
+// planning. The event of the change's own todo write then comes back. It moves nothing, at the
+// change's generation, and the task stays stopped. The change then goes on as it would without the
+// event: a later version of the plan that replaces the stopped task starts the new task at the same
+// generation, and the root's start of the new task's first step is owed.
+func TestTheMarkedEventOnAStoppedRootStartsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	startedChange(t, rig, waitRoot)
@@ -191,8 +190,8 @@ func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 		t.Fatalf("the owner's stop of the change's task = %+v, want it taken", result.Refusal)
 	}
 	before := rig.standing(waitRoot)
-	if before.phase != phase.Held || before.hold == nil || before.hold.Reason != record.HoldTaskStopped || before.hold.From != phase.Planning {
-		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from planning for its stopped task", waitRoot, before.phase, before.hold)
+	if before.phase != phase.Planning || before.hold != nil {
+		t.Fatalf("%s after the stop stands in %s with hold %+v, want planning with no hold", waitRoot, before.phase, before.hold)
 	}
 
 	event := rig.markedEvent(waitRoot, write, rig.issue(waitRoot).LastDispatchSeq+1)

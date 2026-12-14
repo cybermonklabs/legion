@@ -2165,7 +2165,7 @@ func withoutUnadmittedCapabilitySources(state State, restore int) (State, bool) 
 // withoutUnadmittedHoldReason is the issue with no `holdReason` where that reason is one
 // restore's reader does not admit. It follows the declared table (answers.go's holdReasons) and
 // takes any reason the table holds back from restore (fieldArrivals.heldBack says which reasons
-// and why): today the `task-stopped` and `children` of OwnerPlanContract, and tomorrow any reason
+// and why): today the `children` of OwnerPlanContract, and tomorrow any reason
 // the table gives a later arrival. A reader below that contract reads the key with
 // `z.literal("escalated")` and refuses the whole body for another word, and reads it as optional,
 // so such an issue is served as a hold of no reason is: its `heldFrom` and every other field of
@@ -2186,8 +2186,9 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // withoutUnadmittedHeldWords is state whose `admission.held` names no row by a word restore's
 // reader does not admit. It follows the declared table (answers.go's heldReasons) and takes any
 // word the table holds back from restore (fieldArrivals.heldBack says which words and why): today
-// the `children_before_retro` and `task_stopped` of OwnerPlanContract, the `awaiting_children` of
-// gateBasisContract and the `close_waits` of defectCallsContract, and tomorrow any word the table
+// the `children_before_retro` of OwnerPlanContract, the `awaiting_children` of gateBasisContract,
+// the `close_waits` of defectCallsContract and the `tasks_stopped` of
+// stoppedTaskHoldsNothingContract, and tomorrow any word the table
 // gives a later arrival. A reader from heldContract up to such a contract reads `reason` with a
 // `z.enum` of the words before it and refuses the whole body for another.
 //
@@ -2197,9 +2198,10 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // (heldReasonStandIn): `awaiting_children` as `children_first`, the wait that word named before
 // gateBasisContract gave it its own, and `close_waits` as `at_work`, the word a merged issue whose
 // close waits read before defectCallsContract gave the wait its own. Every other such word is
-// served as `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added
-// read `unclassified` at every daemon before that contract, and a word no row of the table
-// declares is no word any older reader is known to admit. `unclassified`, `children_first` and
+// served as `unclassified` with no `heldBy`: a parent held before its retro for its children read
+// `unclassified` at every daemon before OwnerPlanContract, an issue whose tasks are each stopped,
+// done or left has no older word of its own, and a word no row of the table declares is no word
+// any older reader is known to admit. `unclassified`, `children_first` and
 // `at_work` all arrived with the field, so every reader that knows the field admits them. So the
 // row is served as that reader read it before, and every other row as it stands.
 //

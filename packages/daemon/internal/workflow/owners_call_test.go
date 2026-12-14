@@ -109,15 +109,15 @@ func assertStopRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id
 	}
 }
 
-// assertStopped fails unless result took the stop and key is held for its stopped task a.
+// assertStopped fails unless result took the stop, key holds no hold, and its task a is stopped.
 func assertStopped(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, result intake.Result) {
 	t.Helper()
 	if result.Refusal != nil || result.Unspent {
 		t.Fatalf("the stop = %+v, want it taken", result)
 	}
 	issue := issueOf(t, pool, engine, key)
-	if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldTaskStopped {
-		t.Fatalf("%s stands in %s with hold %+v, want it held for its stopped task", key, issue.Phase, issue.Hold)
+	if issue.Hold != nil {
+		t.Fatalf("%s stands in %s with hold %+v, want no hold: a stop holds nothing", key, issue.Phase, issue.Hold)
 	}
 	if task := taskOf(t, pool, engine, key); task.State != record.TaskStopped {
 		t.Fatalf("task a of %s is %s, want stopped", key, task.State)

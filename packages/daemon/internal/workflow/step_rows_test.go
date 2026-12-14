@@ -307,7 +307,7 @@ func readsTheRaisedRun(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 // the row of that step, the row the engine and the completion route read of that role there, since
 // all three find the step by one rule (record.RoleRowAt, record.RunPlaceAt): a plan walked through
 // its steps, a promotion of the role at its step, moves back out of the retro, the retro and the
-// merge; a restart of a stopped task at its first step; and a return out of awaiting_children.
+// merge; a restart of a stopped task at its place; and a return out of awaiting_children.
 // After the retro's move back to the reviewer's step, the implementer's row where the task stands
 // is its step's row, before the reviewer's, while its row now (record.RoleRowNowRun) is the retro's,
 // the step of its run of its highest entry: the two rules give one row only while the role works
@@ -472,13 +472,13 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		}
 	})
 
-	t.Run("a restart of a stopped task at its first step", func(t *testing.T) {
+	t.Run("a restart of a stopped task at its place", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
-		held := stoppedAtTesting(t, pool, engine)
-		entered(t, pool, engine, held.Key, claim.RoleImplementer, stepPlace(1), "the restart", func() {
-			restartsAtStepOne(t, pool, engine, held.Key)
+		stopped := stoppedAtImplementing(t, pool, engine)
+		entered(t, pool, engine, stopped.Key, claim.RoleImplementer, stepPlace(1), "the restart", func() {
+			restartsAtStepOne(t, pool, engine, stopped.Key)
 		})
 	})
 

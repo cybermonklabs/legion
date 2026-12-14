@@ -266,7 +266,7 @@ func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 		{implA, "a", 1},
 		{implB, "b", 2},
 	} {
-		step, works, err := strandedStep(t.Context(), nil, s, *issue, tc.worker, runs, map[string]stoppedStep{})
+		step, works, err := strandedStep(t.Context(), nil, s, *issue, tc.worker, runs, map[string]stoppedAct{})
 		if err != nil || !works || step.Task != tc.task || step.Place != stepPlace(tc.place) {
 			t.Fatalf("the stranded step of %s = %+v, works %t (%v), want task %s's step %d",
 				tc.worker.Token, step, works, err, tc.task, tc.place)

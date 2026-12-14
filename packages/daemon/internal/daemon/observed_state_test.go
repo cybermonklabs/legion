@@ -109,8 +109,8 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // an issue none of the others is true of (LEGION-174), a parent whose own children are still open
 // (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
 // awaiting_children), a parent held before its retro for the child at work beneath it
-// (LEGION-195 over LEGION-196, children_before_retro) and a root whose task was stopped in its
-// merge (LEGION-197, task_stopped). Its second part is a running tree, LEGION-300, whose members
+// (LEGION-195 over LEGION-196, children_before_retro) and a root whose one task was stopped in its
+// merge (LEGION-197, tasks_stopped). Its second part is a running tree, LEGION-300, whose members
 // stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
 // a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a
 // merged child whose close waits for its checks) and held — and its third the phases rows, pull
@@ -136,8 +136,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
 	heldParent := observedIssue("LEGION-195", "LEGION-195", "", "needs_review", phase.Held)
 	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
-	stoppedTask := observedIssue("LEGION-197", "LEGION-197", "", "needs_review", phase.Held)
-	stoppedTask.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
+	stoppedTask := observedIssue("LEGION-197", "LEGION-197", "", "needs_review", phase.Merging)
 	// The sub-parent holds the start of implementing while its child LEGION-187, which Dispatch
 	// shows at todo under it, is open: it stands in awaiting_children with the held start the
 	// phase requires (issues_children_wait_shape), holding no slot.
@@ -171,7 +170,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		answeredRoot,
 		heldParent,
 		observedIssue("LEGION-196", "LEGION-195", "LEGION-195", "in_progress", phase.Implementing),
-		stoppedTask,
 		observedIssue("LEGION-185", "LEGION-185", "", "todo", phase.Admitted),
 		waitingParent,
 		observedIssue("LEGION-300", "LEGION-300", "", "in_progress", phase.Implementing),
@@ -223,11 +221,15 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			return err
 		}
 		// Each issue stands at its phase on the rows the daemon computes it from (seedIssueAt):
-		// LEGION-308 on the plan above, every other working phase on the default plan.
+		// LEGION-308 on the plan above, every other working phase on the default plan, and
+		// LEGION-197 with that plan's task stopped at its merge (seedStoppedAt).
 		for _, issue := range issues {
 			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
+		}
+		if _, err := seedStoppedAt(ctx, tx, records, stoppedTask, phase.Merging); err != nil {
+			return err
 		}
 		// LEGION-300's implementer stands on entry 4, raised on the run of its step, where a phase
 		// worker's entry is kept (recordtest.SeedEntry).
@@ -322,7 +324,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			t.Fatalf("write the claim %s: %v", c.Token, err)
 		}
 	}
-	for _, issue := range issues {
+	for _, issue := range append(issues, stoppedTask) {
 		r.keys = append(r.keys, issue.Key)
 	}
 }

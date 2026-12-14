@@ -840,6 +840,19 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 	return running, nil
 }
 
+// StoppedRole is the role that works the act task of p stands stopped at (PlaceRoleAt), and
+// whether task stands stopped at one: a stopped task keeps its place, and its step is no running
+// step (Running). A task that is not stopped, one stopped at no act, and one whose place no role
+// works have none.
+func (p *StoredPlan) StoppedRole(task string) (claim.Role, bool) {
+	row, ok := p.TaskOf(task)
+	if !ok || row.State != TaskStopped || !row.Place.Started() {
+		return "", false
+	}
+	role := PlaceRoleAt(p.Steps[task], row.Place)
+	return role, role != ""
+}
+
 // PutPlan stores version v of the plan of v.Issue at v.Generation, with the tasks it gives and the
 // steps of those tasks, and records which tasks v added. Invalid identities and duplicate versions
 // are refused before writing. Existing tasks keep their runtime state, including unknown-origin
