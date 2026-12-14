@@ -30,15 +30,9 @@
 -- A null issue marks nothing: a pull request no issue holds, a block of a document that is no
 -- Verification document.
 --
--- check_states_repo_spellings(p_repo) is every lower-case name of p_repo's repository, its
--- canonical name first: the rename pairs of repo_projects (repo renamed to renamed_to), read as
--- store.ReadRepoRenames reads them (both names lowered, a pair whose names are empty or equal
--- dropped, and of two pairs of one old name the one with the greatest new name kept), so the
--- canonical name is the new name of the pair whose old name is p_repo, else p_repo, and the
--- other spellings are the old names of the pairs whose new name it is. repo_projects is read only
--- where it exists, through a dynamic statement, since Postgres resolves a table's name when it
--- plans a statement and dispatch://INFRA-4411 drops the table: without it, the answer is
--- p_repo lowered alone.
+-- check_states_repo_spellings(p_repo) is p_repo lower-cased, alone in an array, and an empty array
+-- for a null p_repo: every spelling of p_repo that differs in letter case alone compares equal to
+-- it, and a caller reads a pull request's rows, links and former heads by lower(repo) = any of it.
 --
 -- check_states_issue_repo(p_issue) is the repository an issue resolves to and whether its walk
 -- ran out of depth, by refs.IssueRepoTerms' rule: the issue's own repo, else the nearest issue
@@ -49,7 +43,7 @@
 -- pull request p_number of the repository p_spellings spells (check_states_repo_spellings), in
 -- the form delivery's linkedPullRequestTerms reads a link (pullRequestURLPattern, as written), in
 -- any of those spellings and any letter case, and which does not resolve to that repository
--- (delivery's attributionHeld: the two canonical names compared without case, and an issue whose
+-- (delivery's attributionHeld: the two names compared without case, and an issue whose
 -- walk ran out of depth held to no repository): the issues the settler counts such a pull request
 -- a head of.
 --
@@ -59,10 +53,10 @@
 --
 -- check_states_owe_pull_request(p_repo, p_number) marks the issues that hold an open pull request,
 -- for a write that has no row of its own (a settlement of its CI, a write of its record, a former
--- head): it reads the one row of the pull request that wins across its spellings, the canonical
--- name first and then the repository in order, as the settler and the CI reconcile read it, and
--- marks nothing unless that row is open. It then marks that row's issue, never a losing row's,
--- and the link holders. Its parameters carry the p_ prefix so that no column shadows them.
+-- head): it reads the one row of the pull request that wins across its spellings, the first in the
+-- order of the repository, as the settler and the CI reconcile read it, and marks nothing unless
+-- that row is open. It then marks that row's issue, never a losing row's, and the link holders.
+-- Its parameters carry the p_ prefix so that no column shadows them.
 --
 -- The trigger functions below mark the issue a row of each watched table belongs to; the
 -- migrations after this one attach them, one table each:
@@ -74,7 +68,7 @@
 --   check_states_owe_head          a pull_request_heads row inserted, changed or deleted: the
 --                                  issue it belonged to and the one it belongs to now, the issue
 --                                  of every row of the pull request under another spelling (a row
---                                  under an old name that a canonical insert displaces), and the
+--                                  under another letter case that an insert displaces), and the
 --                                  link holders, where the row was or is open or merged, or where
 --                                  an insert displaces such a row: a merged pull request is a
 --                                  placement basis of a result at its head.
@@ -152,30 +146,11 @@ begin
 end $$;
 
 create function check_states_repo_spellings(p_repo text) returns text[] language plpgsql stable as $$
-declare
-  spellings text[];
 begin
   if p_repo is null then
     return '{}';
   end if;
-  if to_regclass('public.repo_projects') is null then
-    return array[lower(p_repo)];
-  end if;
-  execute $read$
-    with pairs as (
-      select distinct on (lower(r.repo) collate "C") lower(r.repo) as old_name, lower(r.renamed_to) as new_name
-      from public.repo_projects r
-      where r.renamed_to is not null and lower(r.repo) <> '' and lower(r.renamed_to) <> ''
-        and lower(r.repo) <> lower(r.renamed_to)
-      order by lower(r.repo) collate "C", lower(r.renamed_to) collate "C" desc
-    ), canonical as (
-      select coalesce((select p.new_name from pairs p where p.old_name = $1), $1) as name
-    )
-    select array[c.name] || array(select p.old_name from pairs p where p.new_name = c.name and p.old_name <> c.name
-                                  order by p.old_name collate "C")
-    from canonical c
-  $read$ into spellings using lower(p_repo);
-  return spellings;
+  return array[lower(p_repo)];
 end $$;
 
 create function check_states_issue_repo(p_issue text, out repo text, out too_deep boolean)

@@ -123,7 +123,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -230,22 +229,10 @@ type Reconciler struct {
 	// Reconciler.
 	VerifyLeases duty.Leases
 	// CIResults is the reader of CI-results runs a pass reads each run an event missed with
-	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of a
-	// project's default repository under the name the repository has now, and asks which projects
-	// default to it, under the rename pairs the reader was built with (delivery.CIResults.Renames),
-	// the pairs it reads each run under. Nil reads no run, which is a test's Reconciler that is not
-	// about those runs.
+	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of each
+	// project's default repository, and asks which projects default to it. Nil reads no run, which
+	// is a test's Reconciler that is not about those runs.
 	CIResults *delivery.CIResults
-	// Renames is the rename pairs the boot read (refs.Renames). A pull request's rows are read
-	// under every name of its repository, and the one row that wins across them -- the canonical
-	// name first, then the repository in order, as check_states_owe_pull_request reads it --
-	// decides whether its head is current, so a row the boot's rename pass has not rewritten yet
-	// neither hides the pull request's head nor authorizes a read of a head it has left
-	// (authoritativeHead). The canonical name is what the pass locks the pull request's head by,
-	// marks its issues by and reads GitHub under, since GitHub answers 404 for the installation of
-	// a repository renamed away; a read or verify request keeps its own name for the writes of the
-	// record it was written for and for its own delete. The zero value holds no pair.
-	Renames refs.Renames
 	// now is the Reconciler's clock (clock), and time.Now when it is nil, which is every Reconciler
 	// but a test's. Every wait, retry, interval and window the Reconciler keeps reads it, the end
 	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and
@@ -263,9 +250,11 @@ type Reconciler struct {
 	// verifyFailed is the heads the verify loop could not answer a verify request of, by head
 	// (pullHead.key), each with the episode and revision it failed at, how often in a row that
 	// episode failed, when the loop reads the head again and whether it gave the episode up
-	// (Verify, verifyRetryAfter, permanentVerifyFailure); readFailed is the same of the read
-	// requests, whose episode is always zero. Only Verify touches them, never a pass, and a head is
-	// forgotten verifyForget after its last failure.
+	// (Verify, verifyRetryAfter, permanentVerifyFailure), and the run ids of each GitHub Actions
+	// suite that had not completed at the head's last whole read, which the next read compares
+	// its own with and which outlive the episode (judgeSuites); readFailed is the same of the read
+	// requests, whose episode is always zero and which keep no run ids. Only Verify touches them,
+	// never a pass, and a head is forgotten verifyForget after its last failure.
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
 	// headWaits is the heads the pass left to read again on purpose: a head whose read failed,
@@ -293,10 +282,10 @@ type Reconciler struct {
 	// memory alone, and only Pass touches it.
 	givenUp map[headKey]time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
-	// (learnGitHubName), keyed by the canonical name of the row's repository (Renames).
-	// appCheckedAt is when a pass last compared the repositories projects default to with the
-	// App's installations (checkApp). startRead says this process's start read has run
-	// (readStart), at its first pass that read the heads it takes up. Only Pass touches them.
+	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
+	// repositories projects default to with the App's installations (checkApp). startRead says
+	// this process's start read has run (readStart), at its first pass that read the heads it
+	// takes up. Only Pass touches them.
 	githubNames  map[string]string
 	appCheckedAt time.Time
 	startRead    bool

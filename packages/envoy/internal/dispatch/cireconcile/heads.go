@@ -26,11 +26,10 @@ const maxPages = 100
 // count, and RecordRuns writes every check run of one head in one compare-and-swap (recordRuns).
 // CarriesHead is what the pass asks before it reads a head and after, and what checkExpired asks
 // of a stamped head: whether the head's records carry it on by itself, read under every case
-// spelling of the repository's name and, for the process's writer, under each old name a rename
-// pair gives it, within one RecordWait. Its answer is the effective one (cistore's
-// Writer.CarriesHead), which can leave uncarried a head one record carries. ReadHead reads the
-// record under the one key the pass's writes go to, before them and after them, for the repair
-// log (noteRepair), and the start read's records (readStart), each judged alone (cistore's
+// spelling of the repository's name within one RecordWait. Its answer is the effective one
+// (cistore's Writer.CarriesHead), which can leave uncarried a head one record carries. ReadHead
+// reads the record under the one key the pass's writes go to, before them and after them, for the
+// repair log (noteRepair), and the start read's records (readStart), each judged alone (cistore's
 // HeadRecord); ReadMarks is what the pass asks as it begins, to tell the listener it runs
 // beside (Pass). HasRecord is whether the bucket holds a record of a head at all, and when its
 // newest key was put, and MaxAge how long after its latest put the bucket keeps a key: from the two

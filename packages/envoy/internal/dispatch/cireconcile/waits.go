@@ -15,12 +15,12 @@ import (
 //     record write that did not land). The head is read again after verifyRetryAfter, the verify
 //     loop's own wait: 1 minute, doubled at each failure in a row up to 8 minutes.
 //   - its read left no records that carry the head on by itself (cistore's CarriesHead, which
-//     reads them under every case spelling of the repository's name and, for its fold, under each
-//     old name the process's writer has of a rename pair, within one RecordWait): no webhook has
-//     marked the record (cistore's State.Webhook), it holds no check run and no suite that holds
-//     the head, or the head's records, folded as the check states settler folds them, wait on an
-//     end and none of those records is both webhook-marked and itself waiting on an end. A read
-//     written into an unmarked record can leave that state. A read never marks a record, so a head
+//     reads them under every case spelling of the repository's name within one RecordWait): no
+//     webhook has marked the record (cistore's State.Webhook), it holds no check run and no suite
+//     that holds the head, or the head's records, folded as the check states settler folds them,
+//     wait on an end and none of those records is both webhook-marked and itself waiting on an
+//     end. A read written into an unmarked record can leave that state. A read never marks a
+//     record, so a head
 //     whose record no webhook marks stays unread after every read: a fork's head, whose check runs'
 //     webhooks name no pull request, so the listener makes it no record, never holds it or asks for a read of
 //     it; a head whose every delivery was lost; and a head whose record a listener that does not

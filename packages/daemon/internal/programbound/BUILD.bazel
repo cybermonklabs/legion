@@ -11,4 +11,5 @@ go_test(
     name = "programbound_test",
     srcs = ["programbound_test.go"],
     embed = [":programbound"],
+    tags = ["x86_64"],
 )

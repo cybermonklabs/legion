@@ -46,10 +46,9 @@ import (
 // state the settle computed then.
 //
 // The settler holds no server and no GitHub client: its fields are the pool, the event broker,
-// the document service, the reader of the CI record, the reader of the heads and the rename
-// pairs. The state of a check at a head is the results route's rule for one subject
-// (subjectState, passAndFailCommits), over results placed by stored data alone
-// (checkStatesPlacement).
+// the document service, the reader of the CI record and the reader of the heads. The state of a
+// check at a head is the results route's rule for one subject (subjectState, passAndFailCommits),
+// over results placed by stored data alone (checkStatesPlacement).
 
 // CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
 // issue's check states owed: the wake of the settler's loop (runCheckStates).
@@ -109,7 +108,6 @@ type checkStatesSettler struct {
 	docs              docs.API
 	ciRecords         delivery.CIRecords
 	heads             *delivery.Attributor
-	renames           refs.Renames
 	currentHeadExpiry bool
 	leases            duty.Leases
 	schedule          checkStatesSchedule
@@ -120,7 +118,7 @@ type checkStatesSettler struct {
 // of the lease pool. It takes from deps what a settle reads and nothing else.
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
-		events: deps.Events, docs: deps.Docs, ciRecords: deps.CIRecords, heads: deps.Attributor, renames: deps.Renames,
+		events: deps.Events, docs: deps.Docs, ciRecords: deps.CIRecords, heads: deps.Attributor,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases,
 		schedule: schedule, hooks: hooks,
 	}
@@ -325,10 +323,10 @@ func checkStatesSerial(ctx context.Context, q queryer, issue string) (int64, err
 }
 
 // headStates is what the settler computed at one head of an issue, open or former: the head's
-// repository, under its canonical name lower-cased, and its commit; the open pull requests of the
-// issue at it or that were at it, in number order; the block ids of the issue's `before_merge`
-// checks of the head in document order, which is the head's set of checks; and the state of each
-// of them there, in the same order.
+// repository, lower-cased, and its commit; the open pull requests of the issue at it or that were
+// at it, in number order; the block ids of the issue's `before_merge` checks of the head in
+// document order, which is the head's set of checks; and the state of each of them there, in the
+// same order.
 type headStates struct {
 	repo, head   string
 	pullRequests []int
@@ -364,7 +362,7 @@ type checkStateExpiry struct {
 }
 
 // checkStateSubject is one head the settler computes states at: a commit (head) of a repository
-// (repo, under its canonical name lower-cased, so two spellings of one repository are one
+// (repo, lower-cased, so two spellings of one repository that differ in case alone are one
 // subject), with each open pull request of the issue at it now (isFormer false) or that was at it
 // (isFormer true), in number order. current is whether an open pull request is at it now.
 type checkStateSubject struct {
@@ -399,9 +397,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	placement := checkStatesPlacement{renames: c.renames, ownRepo: c.ownRepository(ctx, issue)}
+	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue)}
 	for _, head := range heads {
-		placement.bases = append(placement.bases, checkStateBasis{repo: placement.canonical(head.Repo), head: head.HeadSHA})
+		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
 
 	// Each subject's CI is read once, for the checks CI proves there. The result a run derived at
@@ -583,32 +581,31 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 	return checks, nil
 }
 
-// ownRepository is the repository issue resolves to, under its canonical name lower-cased, and ""
-// where it resolves to none or the lookup did not answer (refs.IssueRepository, which also refuses
-// a parent chain deeper than its cap): a result is then placed by its commit alone, as the
-// results route places one (resultBasisAt).
+// ownRepository is the repository issue resolves to, lower-cased, and "" where it resolves to none
+// or the lookup did not answer (refs.IssueRepository, which also refuses a parent chain deeper
+// than its cap): a result is then placed by its commit alone, as the results route places one
+// (resultBasisAt).
 func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) string {
 	repo, err := refs.IssueRepository(ctx, c.pool, issue)
 	if err != nil || repo == nil {
 		return ""
 	}
-	return strings.ToLower(c.renames.Canonical(*repo))
+	return strings.ToLower(*repo)
 }
 
 // subjectsOf is the subjects of an issue whose stored heads are heads: the head of each open pull
-// request, and each former head of an open pull request, read across every spelling of its
-// repository (check_states_repo_spellings, so a former head stored under an old name before the
-// rename pass rewrote it counts) and kept only where it is of the pull request's open lifetime: no
-// row of the pull request under any spelling closed or reopened (closed_at, opened_at), or the
-// push that left the head came after the latest of those. A pull request at a head now and at
-// the same head before (a force push back) is at it once, as its open head. The subjects are in
-// order of repository and commit.
+// request, and each former head of an open pull request, read across every case spelling of its
+// repository (check_states_repo_spellings) and kept only where it is of the pull request's open
+// lifetime: no row of the pull request under any spelling closed or reopened (closed_at,
+// opened_at), or the push that left the head came after the latest of those. A pull request at a
+// head now and at the same head before (a force push back) is at it once, as its open head. The
+// subjects are in order of repository and commit.
 func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
 	add := func(repo, head string, number int, isFormer bool) {
-		key := subjectKey{strings.ToLower(c.renames.Canonical(repo)), head}
+		key := subjectKey{strings.ToLower(repo), head}
 		subject, held := grouped[key]
 		if !held {
 			subject = &checkStateSubject{repo: key.repo, head: key.head}
@@ -678,17 +675,16 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 }
 
 // checkStateBasis is one stored open or merged pull request head of an issue as a placement
-// basis: its repository, under its canonical name lower-cased, and its commit.
+// basis: its repository, lower-cased, and its commit.
 type checkStateBasis struct {
 	repo, head string
 }
 
 // checkStatesPlacement places an issue's results by stored data alone, in two steps, as the
 // results route places them where its own reads stored what it read (results_comparison.go,
-// commitStands and resultBasisAt). ownRepo is the repository the issue resolves to, under its
-// canonical name lower-cased, "" where it resolves to none; bases is each open and merged head of
-// the issue. A result's repository is the one its row names (CommitRepo), under its canonical
-// name, or ownRepo where it names none.
+// commitStands and resultBasisAt). ownRepo is the repository the issue resolves to, lower-cased,
+// "" where it resolves to none; bases is each open and merged head of the issue. A result's
+// repository is the one its row names (CommitRepo), lower-cased, or ownRepo where it names none.
 //
 // For the subjects an open pull request is at now, a result stands at a basis where an open or a
 // merged head is at its commit, in its repository where ownRepo is known: a merged head is a basis
@@ -697,14 +693,8 @@ type checkStateBasis struct {
 // ownRepo is known. Every other result stands at another commit, and still counts where a pass and
 // a fail meet at its commit (passAndFailCommits).
 type checkStatesPlacement struct {
-	renames refs.Renames
 	ownRepo string
 	bases   []checkStateBasis
-}
-
-// canonical is repo under its canonical name, lower-cased.
-func (p checkStatesPlacement) canonical(repo string) string {
-	return strings.ToLower(p.renames.Canonical(repo))
 }
 
 // resultRepo is the repository result's commit is taken to be of.
@@ -712,7 +702,7 @@ func (p checkStatesPlacement) resultRepo(result displaymodel.CheckResult) string
 	if result.CommitRepo == nil {
 		return p.ownRepo
 	}
-	return p.canonical(*result.CommitRepo)
+	return strings.ToLower(*result.CommitRepo)
 }
 
 // at reports whether result stands at repo's head: its commit is head, and its repository repo
@@ -759,7 +749,7 @@ func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckB
 			if parsed, ok := refs.ParseExternalRepo(scope); ok {
 				scope = parsed
 			}
-			if scope != "" && p.canonical(scope) != repo {
+			if scope != "" && strings.ToLower(scope) != repo {
 				continue
 			}
 		}

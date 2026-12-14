@@ -481,6 +481,68 @@ test("a basis in a linked repository names that repository", async () => {
   expect(stands).toEqual([`At the head of acme/tools#7 ${commit}`, "At branch main of acme/tools"]);
 });
 
+// A `pull_request` basis with `merged: true` names the commit as the final head of a merged pull
+// request, of the issue's own repository or a linked one, both in the check's Compared with list
+// and on a result that stands at it, while an open pull request's head beside it reads as the head
+// of pull request 8.
+test("a merged pull request basis names its commit as the final head of a merged pull request", async () => {
+  const linkedCommit = "fedcba9876543210fedcba9876543210fedcba98";
+  const mergedHead: CheckBasis = {
+    commit,
+    kind: "pull_request",
+    merged: true,
+    pull_request: 7,
+  };
+  const linkedMergedHead: CheckBasis = {
+    commit: linkedCommit,
+    kind: "pull_request",
+    merged: true,
+    pull_request: 9,
+    repo: "acme/tools",
+  };
+  const openHead: CheckBasis = {
+    commit: otherCommit,
+    kind: "pull_request",
+    pull_request: 8,
+  };
+  const { getIssueResults, view } = renderTab(verification, [
+    check(
+      "c-merged",
+      [
+        result({ commit_stands: { answer: "at_basis", basis: mergedHead }, id: "result-merged" }),
+        result({
+          commit_sha: linkedCommit,
+          commit_stands: { answer: "at_basis", basis: linkedMergedHead },
+          id: "result-linked-merged",
+        }),
+        result({
+          commit_sha: otherCommit,
+          commit_stands: { answer: "at_basis", basis: openHead },
+          id: "result-open",
+        }),
+      ],
+      { compared_with: [openHead, mergedHead, linkedMergedHead] }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await screen.findByTestId("verification-checks");
+  expect(screen.getByTestId("verification-check-compared-with").textContent).toBe(
+    `the head of pull request 8 ${otherCommit}, the final head of merged pull request 7 ${commit}, the final head of merged acme/tools#9 ${linkedCommit}`
+  );
+  const stands = screen
+    .getAllByTestId("verification-result-commit-stands")
+    .map((field) => field.textContent);
+  expect(stands).toEqual([
+    `At the final head of merged pull request 7 ${commit}`,
+    `At the final head of merged acme/tools#9 ${linkedCommit}`,
+    `At the head of pull request 8 ${otherCommit}`,
+  ]);
+});
+
 // A result whose commit is taken to be of a linked repository is decided by that repository, and
 // the server names it in commit_stands.repo, so the tab says which repository Dispatch could not
 // read, or whose commit the result is at, rather than reading as the issue's own repository. An

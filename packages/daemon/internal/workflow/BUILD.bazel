@@ -61,6 +61,7 @@ go_library(
         "run_end.go",
         "scope.go",
         "silence.go",
+        "stale_todo.go",
         "standing.go",
         "status_repair.go",
         "step_models.go",
@@ -190,6 +191,7 @@ go_test(
         "earlier_owner_plan_test.go",
         "earlier_owner_scope_test.go",
         "early_merge_test.go",
+        "echo_under_close_test.go",
         "engine_test.go",
         "entry_test.go",
         "every_claim_test.go",
@@ -216,6 +218,7 @@ go_test(
         "handoff_test.go",
         "hash_gate_test.go",
         "held_for_children_lines_test.go",
+        "held_merge_close_test.go",
         "held_task_test.go",
         "held_work_test.go",
         "helpers_test.go",
@@ -346,6 +349,7 @@ go_test(
         "retro_task_test.go",
         "return_counts_test.go",
         "review_partial_read_test.go",
+        "review_range_deployment_test.go",
         "review_range_plan_test.go",
         "review_range_reset_test.go",
         "review_range_test.go",
@@ -432,6 +436,7 @@ go_test(
         "wake_settlement_accepting_test.go",
         "wake_settlement_head_test.go",
         "wake_settlement_merging_test.go",
+        "wake_settlement_skipped_test.go",
         "wake_task_test.go",
         "wake_test.go",
         "who_approved_test.go",
@@ -459,6 +464,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",

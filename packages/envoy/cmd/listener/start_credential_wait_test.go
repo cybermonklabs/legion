@@ -90,13 +90,13 @@ func nkeyUserDenied(public, subject string) string {
 }
 
 // serveStartRoutes serves the listener's probe routes over start (registerProbeRoutes), as main
-// serves them from Phase 4 on, with no dependencies set yet, which is the state they are in while
-// the start runs. It returns their base URL.
+// serves them from Phase 4 on, with no dependencies set yet and no copied bucket found missing,
+// which is the state they are in while the start's connect runs. It returns their base URL.
 func serveStartRoutes(t *testing.T, start *natsStart) string {
 	t.Helper()
 	var deps atomic.Pointer[listenerDeps]
 	mux := http.NewServeMux()
-	registerProbeRoutes(mux, &deps, nil, start, nil)
+	registerProbeRoutes(mux, &deps, nil, nil, start, nil)
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
@@ -769,7 +769,7 @@ const edgeStartMachine = "edge-start-wait"
 // edgeStartServer is a server for an edge listener's start: its authorization is what the test's
 // function made of a fresh nkey user, public, whose seed it holds, and of the server's no_auth_user,
 // fallback. The one startEdgeStartServer starts holds the stream, which fallback created, as a
-// shared listener or Dispatch creates it for an edge listener that only reads it; the one
+// shared listener creates it for an edge listener that only reads it; the one
 // startResponderEdgeServer starts runs no JetStream, and a streamResponder answers in its place.
 type edgeStartServer struct {
 	server                      *testnats.Server

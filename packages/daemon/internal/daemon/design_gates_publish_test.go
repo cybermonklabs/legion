@@ -110,7 +110,7 @@ func (d *gatePublishDispatch) ReleaseClaim(context.Context, string) error { retu
 func (d *gatePublishDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("gatePublishDispatch takes no hand-over")
 }
-func (d *gatePublishDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *gatePublishDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *gatePublishDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }

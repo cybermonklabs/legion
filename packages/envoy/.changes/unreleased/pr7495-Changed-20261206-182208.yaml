@@ -16,7 +16,7 @@ body: |-
   the pull request's head, after a last check that the head is still current, so a push that moves
   the pull request while GitHub answers leaves the former head's record as it was. A verify episode
   given up marks those issues before its request is deleted. The pass and the verify loop read a
-  pull request's rows under every name of its repository and read GitHub under the canonical one.
+  pull request's rows under every case spelling of its repository's name.
   The lease pool holds 34 connections, one more for the check states settler
   (`store.LeasePoolSize`), so a serving process opens up to 125 connections to Postgres
   (`store.ConnectionsPerProcess`) and the app pod's count in `infra/gcp`

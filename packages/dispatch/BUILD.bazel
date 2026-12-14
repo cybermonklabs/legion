@@ -229,7 +229,10 @@ _E2E_UNREAD = ["*.md"]
 # What the browser legs read of this package, every file but _E2E_UNREAD's (the web app's build
 # inputs, :build_inputs, and every test file among them), and the files of other packages that
 # every target reads. :all_files and :build_inputs hold the guides too, so the legs' data
-# (:e2e_data) name this and neither of them.
+# (:e2e_data) name this and neither of them. Unlike _LANE_DATA, it keeps web/dist/**: the dist a
+# job's dashboard step builds before Bazel runs is a declared input of each browser leg, whose
+# digests Bazel records, and those digests bind the bytes this tree's server serves
+# (e2e/browser-consumption.ts, sourceBindingOf).
 filegroup(
     name = "e2e_inputs",
     srcs = glob(
@@ -313,6 +316,7 @@ _SHARDS = 6
         directory = "packages/dispatch",
         env_inherit = _CI_IDENTITY,
         tags = [
+            "browser",
             "cpu:4",
             "no-sandbox",
         ],
@@ -332,7 +336,8 @@ _SHARDS = 6
 [
     step_test(
         name = "e2e_" + project.replace("-", "_"),
-        timeout = "moderate",
+        # why: .github/ci-notes/dispatch-browser.md#alone-budget
+        timeout = "long" if project == "chromium-alone" else "moderate",
         command = [
             "../../.github/scripts/dispatch-browser-alone-suite.sh",
             project,
@@ -345,7 +350,10 @@ _SHARDS = 6
         ],
         directory = "packages/dispatch",
         env_inherit = _CI_IDENTITY,
-        tags = ["no-sandbox"],
+        tags = [
+            "browser",
+            "no-sandbox",
+        ],
     )
     for project in [
         "chromium-alone",
@@ -381,6 +389,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -411,6 +420,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -432,6 +442,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -451,6 +462,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -470,6 +482,7 @@ step_test(
         "exclusive",
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -491,6 +504,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 

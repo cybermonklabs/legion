@@ -1,8 +1,7 @@
 // check_states_subjects_test.go holds which heads the settler computes states at
 // (checkStatesSettler.subjectsOf over delivery.Attributor.HeadsAttributedTo): two pull requests
-// at one head are one subject under every spelling of the repository, two repositories that share
-// a number and a head are two, and of two old names of one renamed repository the winning row
-// alone is a head. The rig is check_states_test.go's.
+// at one head are one subject under every case spelling of the repository, and two repositories
+// that share a number and a head are two. The rig is check_states_test.go's.
 package api
 
 import (
@@ -26,9 +25,9 @@ func storeHead(t *testing.T, database *store.Store, repo string, number int, sha
 }
 
 // TestAHeadThatTwoPullRequestsShareIsOneSubject: #70 and #71 open at one head H1 are one subject,
-// whose events name both: one event for each check, naming [70, 71]. With acme/widgets renamed to
-// acme/tools, acme/widgets#70 and Acme/Tools#71, stored under mixed case under the new name, at
-// one head are one subject too, named acme/tools. It fails at main, which has no settler.
+// whose events name both: one event for each check, naming [70, 71]. #70 and #71 of acme/tools,
+// #71 stored under Acme/Tools, at one head are one subject too, named acme/tools. It fails at main,
+// which has no settler.
 func TestAHeadThatTwoPullRequestsShareIsOneSubject(t *testing.T) {
 	t.Parallel()
 	t.Run("two pull requests of one repository", func(t *testing.T) {
@@ -44,13 +43,13 @@ func TestAHeadThatTwoPullRequestsShareIsOneSubject(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a renamed repository and a mixed-case row of its new name", func(t *testing.T) {
+	t.Run("a mixed-case row of one repository", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesTwoChecks, checkStatesRigOptions{pairs: []store.RepoRename{{From: "acme/widgets", To: "acme/tools"}}})
-		writeHead(t, rig.database, "acme/widgets", 70, eachHeadH1, "open", rig.issue)
+		rig := newCheckStatesRig(t, checkStatesTwoChecks)
+		writeHead(t, rig.database, "acme/tools", 70, eachHeadH1, "open", rig.issue)
 		writeHead(t, rig.database, "Acme/Tools", 71, eachHeadH1, "open", rig.issue)
 		events := settleOwed(t, rig)
-		wantEventSet(t, "acme/widgets#70 and Acme/Tools#71 at H1", events, stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
+		wantEventSet(t, "acme/tools#70 and Acme/Tools#71 at H1", events, stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
 		for _, event := range events {
 			if !slices.Equal(event.Payload.PullRequests, []int{70, 71}) || event.Payload.Repo != "acme/tools" {
 				t.Fatalf("the event %s names %s and the pull requests %v, want acme/tools and [70 71]", event.line(), event.Payload.Repo, event.Payload.PullRequests)
@@ -78,26 +77,5 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	}
 	if len(events) != 4 {
 		t.Fatalf("the two repositories at H1 published %v, want four events", eventLines(events))
-	}
-}
-
-// TestHeadsAttributedToPicksOneWinnerAcrossTwoOldNames: acme/a and acme/b are both old names of
-// acme/tools, and no row is stored under acme/tools yet: acme/a#70 is open at one head and
-// acme/b#70 at another. The settler publishes the states of acme/a's row alone, the one the CI
-// reconcile and the marks read too, at (acme/tools, its head). The heads read's own half is
-// delivery's test of the same name. It fails at main, which has no settler.
-func TestHeadsAttributedToPicksOneWinnerAcrossTwoOldNames(t *testing.T) {
-	t.Parallel()
-	rig := newCheckStatesRigWith(t, checkStatesTwoChecks, checkStatesRigOptions{pairs: []store.RepoRename{
-		{From: "acme/a", To: "acme/tools"}, {From: "acme/b", To: "acme/tools"},
-	}})
-	writeHead(t, rig.database, "acme/a", 70, eachHeadH1, "open", rig.issue)
-	writeHead(t, rig.database, "acme/b", 70, eachHeadH2, "open", rig.issue)
-	events := settleOwed(t, rig)
-	wantEventSet(t, "acme/a#70 at H1 and acme/b#70 at H2", events, stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
-	for _, event := range events {
-		if event.Payload.Repo != "acme/tools" || !slices.Equal(event.Payload.PullRequests, []int{70}) {
-			t.Fatalf("the event %s names %s and %v, want acme/tools and [70]", event.line(), event.Payload.Repo, event.Payload.PullRequests)
-		}
 	}
 }

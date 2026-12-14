@@ -590,8 +590,12 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer, Pass: counted.Pass, Rounds: counted.Rounds,
 				ConflictRounds: counted.ConflictRounds, BackwardMoves: counted.BackwardMoves, CapTold: counted.CapTold})
 			todo := func(seq int64, own bool) intake.DispatchIssue {
-				return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-					Title: "root", Rank: "U", HandedOver: true, DaemonActor: own, StatusMove: own}
+				fact := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
+					Title: "root", Rank: "U", HandedOver: true, DaemonActor: own}
+				if own {
+					fact.StatusMoveSeq = seq
+				}
+				return fact
 			}
 
 			apply("todo", todo(5, tc.own))

@@ -1,12 +1,12 @@
 -- 20261206090025_check_states_backfill.up.sql
 --
 -- Marks owed every issue that holds an open pull request, attributed (its pull_request_heads row's
--- issue_key) or linked (a link of the issue names it, in any spelling of its repository the
--- rename pairs give, check_states_repo_spellings), once each, so the settler's first pass
--- publishes the check states that exist before anything else writes. It runs after every owe
--- trigger (20261206090017 to 20261206090024), so a write that lands while it runs, or after it, is
--- marked by its own trigger. A linked issue that resolves to the pull request's own repository is
--- marked too: such a mark settles nothing, and costs one settle of the issue.
+-- issue_key) or linked (a link of the issue names it, in any letter case of its repository's name,
+-- check_states_repo_spellings), once each, so the settler's first pass publishes the check states
+-- that exist before anything else writes. It runs after every owe trigger (20261206090017 to
+-- 20261206090024), so a write that lands while it runs, or after it, is marked by its own trigger.
+-- A linked issue that resolves to the pull request's own repository is marked too: such a mark
+-- settles nothing, and costs one settle of the issue.
 --
 -- It reads pull_request_heads and issue_external_links (ACCESS SHARE), which no write waits
 -- behind, and writes only check_states_owed (20261206090012), through check_states_owe; the
