@@ -580,7 +580,7 @@ func (row *drainRow) hold(n int) heldRequests {
 		row.writer.QueuedRequest(listenerwire.CatchupQueuedRequest{
 			SessionID:    drainSession,
 			ContextID:    ctx,
-			Request:      listenerwire.CatchupCatchupRequest{RequestID: requestID, MailboxSeq: &from},
+			Request:      &listenerwire.CatchupCatchupRequest{RequestID: requestID, MailboxSeq: &from},
 			ReplySubject: held.replies + "." + requestID,
 			ReceivedAt:   time.Now(),
 		})
@@ -631,19 +631,22 @@ type storedReadAnswer struct {
 	at     time.Time
 }
 
-// storedReadInFlight registers a fresh context of drainSession and sends, as that context, a stored
-// read of a team subject that holds nothing with the longest wait, and returns once the program
-// waits on it: once the subject has interest in the store account, which only a waiting read's
-// subscription gives it.
+// storedReadInFlight registers drainSession's context, whose id its authority hashes, and sends, as
+// that context, a stored read of a team subject that holds nothing with the longest wait, and
+// returns once the program waits on it: once the subject has interest in the store account, which
+// only a waiting read's subscription gives it.
 func (row *drainRow) storedReadInFlight() inFlightRead {
 	row.t.Helper()
-	ctx := id.New() + id.New()
+	ctx, err := native.ContextID(drainSession, native.ProjectScopePerson, false, []string{catchuptest.CopyProject})
+	if err != nil {
+		row.t.Fatalf("the context id of %s: %v", drainSession, err)
+	}
 	row.writer.ContextRecord(listenerwire.CatchupContextRecord{
 		SessionID:       drainSession,
 		ContextID:       ctx,
 		Kind:            listenerwire.CatchupContextRegistration,
 		Change:          id.New(),
-		Scope:           "person",
+		Scope:           native.ProjectScopePerson,
 		Projects:        []string{catchuptest.CopyProject},
 		Topics:          []string{},
 		MailboxStreamID: row.writer.MailboxIdentity(),

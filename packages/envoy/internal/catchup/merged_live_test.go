@@ -57,7 +57,7 @@ func newViewCase(t *testing.T, config replicaConfig, accepted ...string) *viewCa
 func newSiblingCase(t *testing.T, config replicaConfig) *viewCase {
 	t.Helper()
 	r := newRig(t, rigConfig{})
-	v := &viewCase{t: t, r: r, a: r.start("a", 0, config), n: newContext(), x: newContext(), identity: r.writer.MailboxIdentity()}
+	v := &viewCase{t: t, r: r, a: r.start("a", 0, config), n: catchuptest.ContextID(t, rigSession, catchuptest.CopyProject), x: newContext(), identity: r.writer.MailboxIdentity()}
 	r.writer.ContextRecord(v.registration(v.x))
 	return v
 }
@@ -371,7 +371,7 @@ const (
 func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	identity := r.writer.MailboxIdentity()
-	n, x := newContext(), newContext()
+	n, x := r.contextClient(1, rigSession, native.ProjectScopePublic, visibilityListed).ctx, newContext()
 	r.writer.ContextRecord(listenerwire.CatchupContextRecord{
 		SessionID:       rigSession,
 		ContextID:       n,

@@ -803,7 +803,8 @@ jobs:
       job: merge-window-image
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#the-intake-receivers-image
+  # Builds and checks the receiver's image on a native runner of each architecture. It shares
+  # ci-job-merge-window-image.yaml with merge-window-image to stay within the reusable-workflow cap.
   intake-images:
     needs: changes
     if: needs.changes.outputs.intake_images == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')

@@ -278,6 +278,9 @@ func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 			catchup.AnswerCredentialsFileSetting + "=" + seedFile("answer.seed"),
 			catchup.StoreCredentialsFileSetting + "=" + seedFile("store.seed"),
 			catchup.ContextCapSetting + "=2",
+			catchup.NotificationsSoftLimitSetting + "=1048576",
+			catchup.ReadingAgeSetting + "=2s",
+			catchup.WriterBytesSetting + "=65536",
 		}, sender...)
 	}
 	rate := func(n int) string { return bus.SenderMessagesPerMinuteEnvVar + "=" + strconv.Itoa(n) }

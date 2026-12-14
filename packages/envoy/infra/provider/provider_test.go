@@ -249,16 +249,18 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		require.False(t, in.Secret, "routeAuthorization.%s is no secret", name)
 	}
 	// The catch-up service's identities are each a Secret's name and key, never a seed, so no
-	// property of either is a secret; the replicas, the context cap and the image are required,
-	// and the hub's resolver holds the replicas to at least two and the cap to at least two.
+	// property of either is a secret; the replicas, the context cap, the image and the three
+	// soft-limit settings are required, and the hub's resolver holds the replicas to at least two
+	// and the cap to at least two.
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubCatchup", hub.InputProperties["catchup"].Ref)
 	catchup := s.Types["envoy-infra:gcp:ClusteredHubCatchup"]
 	require.ElementsMatch(t, []string{
 		"image", "replicas", "answerIdentity", "storeIdentity", "contextCap", "clockSkew", "readBound", "maxQueueAge",
 		"responseThreshold", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst",
+		"notificationsSoftLimit", "readingAge", "writerBytes", "landingWait",
 	}, slices.Collect(maps.Keys(catchup.Properties)))
-	require.ElementsMatch(t, []string{"image", "replicas", "answerIdentity", "storeIdentity", "contextCap"}, catchup.Required)
-	for _, input := range []string{"replicas", "contextCap", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst"} {
+	require.ElementsMatch(t, []string{"image", "replicas", "answerIdentity", "storeIdentity", "contextCap", "notificationsSoftLimit", "readingAge", "writerBytes"}, catchup.Required)
+	for _, input := range []string{"replicas", "contextCap", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst", "notificationsSoftLimit", "writerBytes"} {
 		require.Equal(t, "integer", catchup.Properties[input].Type, "catchup.%s", input)
 	}
 	for name, in := range catchup.Properties {
@@ -510,6 +512,9 @@ func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) 
 	// Only what has no safe value is required: the image, the machine id, the NATS URLs and the
 	// webhooks the listener serves, whose own inputs the resolver requires while one is listed.
 	require.ElementsMatch(t, []string{"machineId", "natsUrls", "image", "webhooks"}, listener.RequiredInputs)
+	require.Equal(t, "array", listener.InputProperties["administrators"].Type)
+	require.Equal(t, "string", listener.InputProperties["administrators"].Items.Type)
+	require.NotContains(t, listener.RequiredInputs, "administrators")
 	for _, output := range []string{"vpcId", "securityGroupId", "clusterArn", "cloudMapNamespaceId", "cloudMapNamespaceName", "executionRoleArn", "taskRoleArn", "apiTokenSecretArn"} {
 		require.Equal(t, "string", listener.Properties[output].Type, output)
 	}

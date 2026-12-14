@@ -3,10 +3,13 @@
 package catchup_test
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -48,7 +51,7 @@ func derivedIDs(t *testing.T, sid, ctx string, kind listenerwire.CatchupContextR
 // own beside that list, is the inventory's last row.
 func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{})
+	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	writes := map[listenerwire.CatchupContextRecordKind]func(change string) uint64{
 		listenerwire.CatchupContextRegistration: func(change string) uint64 {
@@ -82,7 +85,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 		}
 		change := newChangeID()
 		for _, id := range derivedIDs(t, rigSession, c.ctx, kind, change) {
-			r.writer.NotificationUnderID(direct, id, []byte(`{"taken":"`+id+`"}`))
+			c.sendUnderID(direct, id)
 		}
 		seq := write(change)
 		msg, err := catchup.NextBySubject(testnats.Context(t), r.js, bus.Stream, subject, seq)
@@ -93,12 +96,17 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the %s record at %d: %v", kind, seq, err)
 		}
-		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextRecord](msg.Data)
-		if err != nil || record.Kind != kind || record.Change != change {
-			t.Errorf("the record at %d is %+v (%v), want the %s of change %s", seq, record, err, kind, change)
+		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+		if err != nil || string(record.Change.Kind) != string(kind) || record.Change.ID != change {
+			t.Errorf("the sourced head at %d is %+v (%v), want the %s of change %s", seq, record, err, kind, change)
 		}
 		if ids := msg.Header.Values(jetstream.MsgIDHeader); len(ids) != 0 {
 			t.Errorf("the %s record carries the Nats-Msg-Id %v, want none", kind, ids)
+		}
+	}
+	for _, published := range a.subjects(t) {
+		if strings.HasPrefix(published, native.ContextPrefix) {
+			t.Errorf("catch-up directly published a context record on %s", published)
 		}
 	}
 
@@ -106,7 +114,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	seq, digest := r.letterCopy(letters.ctx, "", "a refused message")
 	request := refusal(seq)
 	for _, taken := range derivedLetterIDs(t, letters, request, digest) {
-		r.writer.NotificationUnderID(direct, taken, []byte(`{"taken":"`+taken+`"}`))
+		letters.sendUnderID(direct, taken)
 	}
 	letterSeq := letters.deadLettered(request)
 	msg, err := catchup.NextBySubject(testnats.Context(t), r.js, bus.Stream, letters.deadLetterSubject(), letterSeq)
@@ -189,8 +197,8 @@ func TestARetirementWhoseAcknowledgementIsDroppedIsReadBack(t *testing.T) {
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	registration := c.registered(alphaTopic)
-	next := r.streamInfo(bus.Stream).State.LastSeq + 1
-	dropped := a.proxy.WithholdPublishAck(bus.Stream, next)
+	next := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq + 1
+	dropped := a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, next)
 	t.Cleanup(dropped.Release)
 	change := newChangeID()
 	before := len(a.subjects(t))
@@ -201,16 +209,40 @@ func TestARetirementWhoseAcknowledgementIsDroppedIsReadBack(t *testing.T) {
 	default:
 		t.Fatalf("the retirement's acknowledgement at %d was not held back, so nothing was dropped", next)
 	}
-	if seq != next {
-		t.Errorf("the retirement was answered with the sequence %d, want its record's %d", seq, next)
+	head := r.writer.Head(c.sid, c.ctx)
+	landed := r.writer.Landed(c.sid, c.ctx, head.Revision)
+	if head.Revision != next || seq != landed {
+		t.Errorf("the retirement answered %d, head revision %d; want sourced position %d of revision %d", seq, head.Revision, landed, next)
 	}
 	records := c.records()
-	if len(records) != 2 || records[0].seq != registration.Commit.Seq || records[1].seq != next ||
-		records[1].record.Kind != listenerwire.CatchupContextRetirement || records[1].record.Change != change {
-		t.Errorf("the context subject holds %+v, want the registration and one retirement of change %s at %d", records, change, next)
+	if len(records) != 2 || records[0].seq != registration.Commit.Seq || records[1].seq != landed ||
+		records[1].record.Change.Kind != listenerwire.CatchupChangeRetirement || records[1].record.Change.ID != change {
+		t.Errorf("the head subject holds %+v, want one retirement of change %s at %d", records, change, landed)
 	}
+	key := catchuptest.HeadKey(t, c.sid, c.ctx)
 	published := a.subjects(t)[before:]
-	if n := slices.Index(published, c.contextSubject()); n < 0 || slices.Contains(published[n+1:], c.contextSubject()) {
-		t.Errorf("the replica published on %s %v during the retirement, want one record", c.contextSubject(), published)
+	if n := slices.Index(published, key); n < 0 || slices.Contains(published[n+1:], key) || slices.Contains(published, c.contextSubject()) {
+		t.Errorf("the replica published %v during retirement, want one head-key write to %s and no direct context publish", published, key)
+	}
+}
+
+// sendUnderID is a low-privilege session taking id first on its own direct subject.
+func (c *contextClient) sendUnderID(subject, id string) {
+	c.t.Helper()
+	msg := natsgo.NewMsg(subject)
+	msg.Header.Set(jetstream.MsgIDHeader, id)
+	msg.Data = []byte(`{"taken":"` + id + `"}`)
+	reply, err := c.conn.RequestMsgWithContext(testnats.Context(c.t), msg)
+	if err != nil {
+		c.t.Fatalf("the session's send under %s: %v", id, err)
+	}
+	var ack struct {
+		Stream    string `json:"stream"`
+		Seq       uint64 `json:"seq"`
+		Duplicate bool   `json:"duplicate"`
+		Error     any    `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &ack); err != nil || ack.Stream != bus.Stream || ack.Seq == 0 || ack.Duplicate || ack.Error != nil {
+		c.t.Fatalf("the session's send under %s was answered %q (%v), want a fresh %s store", id, reply.Data, err, bus.Stream)
 	}
 }

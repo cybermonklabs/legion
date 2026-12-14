@@ -273,6 +273,17 @@ func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string
 		}
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, filter)
 	}
+	return c.storeOnce(ctx, stream, &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}, named)
+}
+
+// storeOnce sends msg, whose headers carry its stream and its conditions, to the stream once on
+// the client's connection, and answers the sequence the stream stored it at, each error named by
+// named: ErrWrongLastSequence beside the stream's refusal of a condition, ErrStreamRefused beside
+// any other refusal, ErrUnacknowledged for a send under a live ctx that drew no answer,
+// ErrReconnecting for a send nats.go refused while it reconnects, and ErrNoStreamResponder where
+// no stream answers the subject. ctx bounds the send and its acknowledgement; one carrying no
+// deadline is bounded by the client's request wait (jetStreamWait).
+func (c *Client) storeOnce(ctx context.Context, stream string, msg *nats.Msg, named func(error) error) (uint64, error) {
 	conn, err := c.liveConnection()
 	if err != nil {
 		return 0, named(err)
@@ -280,7 +291,7 @@ func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string
 	ctx, cancel := c.requestBound(ctx)
 	defer cancel()
 	live := ctx.Err() == nil
-	reply, err := conn.RequestMsgWithContext(ctx, &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data})
+	reply, err := conn.RequestMsgWithContext(ctx, msg)
 	if errors.Is(err, nats.ErrNoResponders) {
 		return 0, named(fmt.Errorf("%w: %w", ErrNoStreamResponder, err))
 	}

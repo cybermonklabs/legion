@@ -20,6 +20,7 @@ go_binary(
 go_test(
     name = "catchup_test",
     srcs = [
+        "chain_live_test.go",
         "history_live_test.go",
         "main_live_test.go",
         "pod_grace_period_live_test.go",

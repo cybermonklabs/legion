@@ -23,15 +23,11 @@ const visibilityFreshness = 60 * time.Second
 type contextScope struct {
 	scope    string
 	readOnly bool
-	// approveOnly is the token answer's approve-only flag, which every scope of a record reads
-	// false (scopeOfRecord): the context id hashes no such flag, and no Envoy verifier accepts an
-	// approve-only token as a session's.
+	// approveOnly is the token answer's approve-only flag, which every scope of a context reads
+	// false: the context id hashes no such flag, and no Envoy verifier accepts an approve-only
+	// token as a session's.
 	approveOnly bool
 	projects    []string
-}
-
-func scopeOfRecord(record listenerwire.CatchupContextRecord) contextScope {
-	return contextScope{scope: record.Scope, readOnly: record.ReadOnly, projects: record.Projects}
 }
 
 // permits reports whether the context may see a copy or a stored subject of originProject ("" for
