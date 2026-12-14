@@ -162,11 +162,11 @@ func roleApps(deployed appauth.DeploymentApps, read planRoleReader) appauth.Role
 // other part of the role (resolveClaimRole). A plan's role of type review is then a review role as
 // the deployment's is, and a plan's role of any other type commits in its phase. The boot builds
 // one over its reader of the store (openSupervision) and shares it: each claim's machine
-// (supervise.Deps.RoleCommits), the outbox's held messages, read once for each attempt
-// (mergeForwardMessage, conflictRoleMessage, heldMessage.reviews), and the Sandbox runtime
-// (sandbox.Options.RoleCommits, runtimeFactory). The launch and the pod-update walk read the
-// plan's role once of their own (resolveClaimRole, supervision.readPodPlanRoles) and ask d's rule
-// of it (stepplan.Deployment.CommitsInPhase).
+// (supervise.Deps.RoleCommits), which hands the runtime its answer in the spec of each launch
+// (runtime.SpawnSpec.PhaseCommits), and the outbox's held messages, read once for each attempt
+// (mergeForwardMessage, conflictRoleMessage, heldMessage.reviews). The launch and the pod-update
+// walk read the plan's role once of their own (resolveClaimRole, supervision.readPodPlanRoles) and
+// ask d's rule of it (stepplan.Deployment.CommitsInPhase).
 func roleCommits(d stepplan.Deployment, read planRoleReader) stepplan.RoleCommits {
 	return d.CommitsOf(func(ctx context.Context, issue string, role claim.Role) (stepplan.PlanRole, bool, error) {
 		row, found, err := read.of(ctx, issue, role)

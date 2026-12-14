@@ -273,7 +273,7 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // takes no disk and is handed nothing.
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	ctx = launching(ctx)
-	l, err := r.prepare(ctx, spec)
+	l, err := r.prepare(spec)
 	if err != nil {
 		return runtime.Locator{}, err
 	}

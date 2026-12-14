@@ -36,6 +36,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", role, "head", notice.Head}
 	if issue == nil {
 		r.log.Info("outbox conflict notice finished undelivered: the workflow no longer owes it", attributes...)
+		r.releaseReviewHold(row.Issue, token)
 		return nil
 	}
 	// Whether the role is a review role on the issue is read once for the attempt, by the daemon's

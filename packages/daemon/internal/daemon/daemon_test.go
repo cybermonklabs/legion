@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -409,7 +408,7 @@ func (b *built) connected(token claim.Token) bool {
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	return overrides{
 		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-			_ stepplan.RoleCommits, repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 			record.mu.Lock()
 			defer record.mu.Unlock()
 			record.conns, record.address, record.apps, record.roleApps, record.repository, record.store, record.cached = listener, address, apps, roleApps, repository, st, cached
@@ -482,9 +481,9 @@ func runStoppedOnceItsStoreIsOpen(cfg config.Config) error {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	build := o.runtime
 	o.runtime = func(buildCtx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		commits stepplan.RoleCommits, repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, mapped func() []ghrepo.Repository) (runtime.Runtime, error) {
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, mapped func() []ghrepo.Repository) (runtime.Runtime, error) {
 		cancel()
-		return build(buildCtx, listener, address, apps, roleApps, commits, repository, st, mapped)
+		return build(buildCtx, listener, address, apps, roleApps, repository, st, mapped)
 	}
 	return run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
 }

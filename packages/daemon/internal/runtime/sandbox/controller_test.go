@@ -231,7 +231,7 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 	if strings.Contains(command, "--warm-codegraph") {
 		t.Errorf("command %q tells the controller's shim to warm a CodeGraph index; its pod has no workspace", command)
 	}
-	l, err := r.prepare(t.Context(), spec)
+	l, err := r.prepare(spec)
 	if err != nil {
 		t.Fatal(err)
 	}

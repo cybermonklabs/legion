@@ -11,10 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -247,36 +249,144 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 	}
 }
 
-// A conflict notice addressed to a numbered agent of a review role, critic-2, is judged by its
-// claim's role, critic, as the claim's machine and the pod-update sweep judge it: the role reviews
-// a recorded head, so the delivery waits for a pod whose role-init prepares its recorded review
-// commits. A row to a slot named for its role, of which this daemon supervises no claim, is judged
-// by that name.
+// A conflict notice addressed to a numbered agent of a review role is held by the claim's role, as
+// every message to a review role is (deliverHeld). On LEGION-208's plan `critic critic`, of the
+// deployment's critic of type review, the running step 2 is the second agent's of the role,
+// critic-2 (record.NameAgents), which works it on a claim of its own, and the record owes that
+// claim the notice of the conflict of the pull request's head sha-2 (workflow.ConflictNoticeAt).
+// The notice is judged by the claim's role, critic, as the claim's machine and the pod-update sweep
+// judge it (outbox.recipientRole), and each attempt is the outbox's own run of the row (execute,
+// then settle):
+//   - while the issue's pod lacks the role-init that prepares a review role's recorded review
+//     commits, the row waits for the pod's replacement, publishing nothing and starting nothing;
+//   - once the pod has it, the row tells nothing to the critic's process, launched at sha-1, and
+//     waits while the critic is started again at sha-2;
+//   - once that process is ready, the notice is published once, to critic-2's topic, and the row
+//     ends.
 //
-// The fault it guards: the notice judged its recipient by the slot's name, critic-2, which names
-// no role, so it reviewed nothing and was published into the old pod at any head.
-func TestAConflictNoticeJudgesANumberedAgentByItsClaimsRole(t *testing.T) {
+// The fault it guards: the notice judged its recipient by its slot's name, critic-2, which names
+// no role, so it reviewed nothing, and the first attempt published the notice into the old pod, to
+// the process at the old head.
+func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecordedHead(t *testing.T) {
 	t.Parallel()
-	runner, sup, _ := runnerIn(t, phase.Step, "in_progress", &holderPublisher{}, quietLogger())
+	const key = "LEGION-208"
+	ctx := context.Background()
+	publisher := &holderPublisher{}
+	runner, sup, pool := runnerIn(t, phase.Step, "in_progress", publisher, quietLogger())
 	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
 	deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
 	sup.deps.RoleCommits = deployment.CommitsOf(nil)
-	numbered := mustClaimToken(t, "LEGION-208", "critic-2")
-	live := liveClaim(1, numbered, sup.deps.PluginContract)
-	live.Token, live.Project, live.Tree, live.Issue, live.Role = numbered, "legion", "LEGION-208", "LEGION-208", "critic"
-	live.State = supervise.StateIdle
-	if _, _, err := sup.Create(t.Context(), live, ""); err != nil {
-		t.Fatal(err)
-	}
+	recorded := &pullRequestHead{head: "sha-2"}
+	sup.deps.ReviewHead = recorded.read
+	sup.deps.Specs = headSpecs{recorded: recorded, commits: sup.deps.RoleCommits}
 	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
-	for _, token := range []claim.Token{numbered, mustClaimToken(t, "LEGION-208", "critic")} {
-		role := runner.recipientRole(token)
-		reviews := reviewsOf(t, sup, "LEGION-208", role)
-		if role != "critic" || !reviews {
-			t.Fatalf("the notice to %s judged its role %q, reviews=%t; want critic, a review role", token, role, reviews)
+	sup.deps.DeliveryWaits = pods.waits
+
+	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "critic", Type: planwords.TypeReview},
+		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "critic", Type: planwords.TypeReview},
+	})
+	if steps[1].Agent != "critic-2" {
+		t.Fatalf("UNKNOWN: the plan names the agent of step 2 %q, want critic-2, the critic's second agent", steps[1].Agent)
+	}
+	numbered := mustClaimToken(t, key, claim.Role(steps[1].Agent))
+	architect := mustClaimToken(t, key, claim.RoleArchitect)
+	pr := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 86, Branch: "legion/" + key, Base: "main",
+		HeadSHA: "sha-2", HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}, ConflictingHead: "sha-2",
+		ConflictNotice: &record.ConflictNoticeState{Head: "sha-2", Generation: 1, Phase: phase.Step, Owner: numbered}}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: architect, GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Review the widget twice.", State: record.TaskWaiting}
+		if err := runner.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
 		}
-		if err := pods.waits(supervise.Claim{Token: token, Issue: "LEGION-208", Role: role}, reviews); !errors.Is(err, wait.ErrWaiting) {
-			t.Fatalf("the notice to %s in a pod below the capability = %v, want it held", token, err)
+		if err := runner.records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
 		}
+		if err := runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: "critic", Claim: numbered, StepTask: "a", StepPlace: 2, Entry: 1}); err != nil {
+			return err
+		}
+		return runner.records.PutPullRequest(ctx, tx, pr)
+	}); err != nil {
+		t.Fatalf("seed critic-2's step of %s and the conflict of its pull request: %v", key, err)
+	}
+
+	live := liveClaim(1, numbered, sup.deps.PluginContract)
+	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = numbered, "legion", key, key, "critic", supervise.StateIdle
+	live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
+	machine, _, err := sup.Create(ctx, live, "")
+	if err != nil {
+		t.Fatalf("create critic-2's claim: %v", err)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(numbered, fake.NewConn())
+	publisher.holdBy(func() string { return machine.Claim().Session })
+	rt := sup.deps.Runtime.(*fake.Runtime)
+
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, key, record.RoleMessage{Role: string(numbered), Body: record.ConflictNotice(&pr),
+		Conflict: &record.ConflictDelivery{Generation: 1, Phase: phase.Step, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA}}, time.Now().Add(-time.Minute)))
+	id := noticeRowID(t, pool)
+	at := time.Now()
+	// attempt is one run of the row as a lane runs it, its clock two minutes past the attempt
+	// before, so past that attempt's backoff (record.RetryBackoff, never above 64 s), and it waits
+	// for the machine's decisions it raised.
+	attempt := func() error {
+		t.Helper()
+		at = at.Add(2 * time.Minute)
+		now := at
+		runner.now = func() time.Time { return now }
+		row := claimedRow(t, runner, id)
+		err := runner.execute(ctx, row)
+		runner.settle(ctx, row, err)
+		machine.Wait()
+		return err
+	}
+
+	if err := attempt(); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
+		t.Fatalf("the notice to %s in a pod below the review-commits capability = %v, want a routine wait for the pod's replacement", numbered, err)
+	}
+	if attempts, _ := publisher.snapshot(); attempts != 0 {
+		t.Fatalf("the notice was published %d times into a pod below the capability, want none", attempts)
+	}
+	if resumes := rt.CallsOf("Resume"); len(resumes) != 0 {
+		t.Fatalf("critic-2 was resumed %+v in a pod below the capability, want its process left to the pod's replacement", resumes)
+	}
+
+	pods.pods = madePods(atReviewCommits("new-pod"))
+	if err := attempt(); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the notice to %s, whose process stands at sha-1, = %v, want a wait for the critic at sha-2", numbered, err)
+	}
+	if attempts, _ := publisher.snapshot(); attempts != 0 {
+		t.Fatalf("the notice was published %d times to the process at sha-1, want none", attempts)
+	}
+	if resumes := rt.CallsOf("Resume"); len(resumes) != 1 || resumes[0].Spec.ReviewHead != "sha-2" {
+		t.Fatalf("critic-2 was resumed %+v, want once, at sha-2", resumes)
+	}
+	if err := attempt(); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the notice to %s while it launches = %v, want a wait", numbered, err)
+	}
+
+	generation := machine.Claim().Generation
+	for _, ev := range []supervise.Event{
+		supervise.RequestRegister{Claim: numbered, Generation: generation, Session: live.Session, SessionFile: live.SessionFile, PluginContract: sup.deps.PluginContract},
+		supervise.RequestReady{Claim: numbered, Generation: generation, Session: live.Session},
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("handle %T: %v", ev, err)
+		}
+	}
+	machine.Wait()
+	if err := attempt(); err != nil {
+		t.Fatalf("the notice to %s once it is ready at sha-2 = %v, want it published", numbered, err)
+	}
+	topic := notify.RoleTopicPrefix + string(numbered)
+	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != record.ConflictNotice(&pr) {
+		t.Fatalf("delivered %+v, want the conflict notice once, to %s", delivered, topic)
+	}
+	if resumes := rt.CallsOf("Resume"); len(resumes) != 1 {
+		t.Fatalf("critic-2 was resumed %d times, want once", len(resumes))
+	}
+	if _, kept := outboxRowOf(t, pool, id); kept {
+		t.Fatalf("the notice's row is still queued after its delivery, want it finished")
 	}
 }

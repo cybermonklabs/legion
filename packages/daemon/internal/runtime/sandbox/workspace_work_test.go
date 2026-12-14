@@ -139,15 +139,15 @@ func TestACustomReviewRolesCleanWorkspaceReadNeedsNoFallback(t *testing.T) {
 			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 			deployment.Roles[string(role)] = plan.RoleDef{Name: string(role), Type: plan.TypeReview}
 			g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: launcherHead, Changed: true}),
-				withOptions(func(o *Options) {
-					o.RoleCommits = deployment.CommitsOf(nil)
-					o.RoleApps.Deployed = appauth.DeploymentApps{role: appauth.Review}
-				}), withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
+				withOptions(func(o *Options) { o.RoleApps.Deployed = appauth.DeploymentApps{role: appauth.Review} }),
+				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
 			token, err := claim.NewToken(testProject, testTree, role)
 			if err != nil {
 				t.Fatal(err)
 			}
-			loc := g.spawn(testSpec(t, token, role, testTree))
+			spec := testSpec(t, token, role, testTree)
+			spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, nil)}
+			loc := g.spawn(spec)
 			g.store.mu.Lock()
 			g.store.claims = []supervise.Claim{{Token: token, Project: testProject, Tree: testTree, Issue: testTree, Role: role, Locator: &loc}}
 			g.store.mu.Unlock()
@@ -174,16 +174,16 @@ func TestAReviewerFallbackCanReadThroughACustomReviewRolesShim(t *testing.T) {
 	t.Parallel()
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
-	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.RoleCommits = deployment.CommitsOf(nil)
-		o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
-	}), withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
+	g := newRig(t, nil, withOptions(func(o *Options) { o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review} }),
+		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
 	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	critic, err := claim.NewToken(testProject, testTree, "critic")
 	if err != nil {
 		t.Fatal(err)
 	}
-	criticLoc := g.spawn(testSpec(t, critic, "critic", testTree))
+	criticSpec := testSpec(t, critic, "critic", testTree)
+	criticSpec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase("critic", nil)}
+	criticLoc := g.spawn(criticSpec)
 	recordClaims(t, g, reviewer, criticLoc)
 	head := strings.Repeat("a", 40)
 	shared := fake.NewConn()

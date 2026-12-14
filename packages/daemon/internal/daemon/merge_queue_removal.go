@@ -257,6 +257,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
+		r.releaseReviewHold(row.Issue, m.token)
 		return nil
 	}
 	var reviewWait error
@@ -311,6 +312,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 		r.log.Info(m.toldAlready, append(m.attributes, "launch", launch.Generation, "sentLaunch", m.sentLaunch)...)
+		r.releaseReviewHold(row.Issue, m.token)
 		return nil
 	}
 	if m.reviews {

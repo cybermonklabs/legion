@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -270,13 +269,6 @@ type Options struct {
 	// runtime's bundle source over the same reader (internal/daemon's sandboxRuntime,
 	// appauth.GitHubBundles). A nil Deployed is a deployment that defines no role.
 	RoleApps appauth.RoleApps
-	// RoleCommits says whether a claim's role commits in its phase on its issue, by the definition
-	// the issue's plan in force gives the role, else the deployment's or Legion's (the daemon's
-	// roleCommits, plan.RoleCommits). The runtime asks it where no launch's answer serves: for a
-	// launch whose spec carries none (Runtime.prepare). A review worker is told the recorded
-	// commits it reviews at launch and starts only in a pod whose role-init prepares them. Nil
-	// reads the built-in roles alone, so it selects the reviewer only.
-	RoleCommits plan.RoleCommits
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
 	// PI_CONFIG_FILES), so each outranks those (mainEnvironment, roleOperatorEnv), and the shim

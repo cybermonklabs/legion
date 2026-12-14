@@ -42,7 +42,7 @@ func TestAPromptOver131072BytesLaunchesInAPodAsAPath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := tc.spec
 			spec.Prompt = runtime.PromptParts{RolePromptPaths: []string{rolePrompt}}
-			l, err := r.prepare(t.Context(), spec)
+			l, err := r.prepare(spec)
 			if err != nil {
 				t.Fatalf("prepare refused a launch whose system prompt is %d bytes: %v", len(text), err)
 			}

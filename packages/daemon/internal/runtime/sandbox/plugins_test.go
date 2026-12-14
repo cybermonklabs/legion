@@ -54,7 +54,7 @@ func TestAnInstallingLaunchWrapsTheAgentArgvInTheInstallScript(t *testing.T) {
 	}
 	spec := workerSpec(t)
 	spec.Plugins = testPlugins()
-	l, err := r.prepare(t.Context(), spec)
+	l, err := r.prepare(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestAPlainLaunchCarriesNoInstallWrapperAndTheImagesRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := workerSpec(t)
-	l, err := r.prepare(t.Context(), spec)
+	l, err := r.prepare(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -822,7 +822,7 @@ func TestASetupCommandWrapsEveryStartOfEveryRole(t *testing.T) {
 	resume.Generation, resume.BootToken, resume.ResumeSessionFile = 2, "boot-g2", resumeSession
 	for name, spec := range map[string]runtime.SpawnSpec{"a fresh role": workerSpec(t), "a resumed role": resume, "the controller": controllerSpec(t)} {
 		t.Run(name, func(t *testing.T) {
-			l, err := r.prepare(t.Context(), spec)
+			l, err := r.prepare(spec)
 			if err != nil {
 				t.Fatal(err)
 			}

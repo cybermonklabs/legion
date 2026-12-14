@@ -50,7 +50,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -294,12 +293,12 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	o.paneLegion = local.legion
 	buildRuntime := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		commits stepplan.RoleCommits, repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		if err := rigPaneGH(proof.cfg.StateDir, req.RunDir); err != nil {
 			return nil, err
 		}
 		local.conns, local.stream = listener, address
-		return buildRuntime(ctx, listener, address, apps, roleApps, commits, repository, st, cached)
+		return buildRuntime(ctx, listener, address, apps, roleApps, repository, st, cached)
 	}
 	r.start(o, handed.createdIssue, handed.PrimaryArtifactID)
 	return l

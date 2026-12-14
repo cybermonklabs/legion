@@ -27,7 +27,7 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 	spec := reroledSpec(t)
 	spec.Backend = runtime.BackendClaude
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-implementer-g2", claudeTranscript(claim.RoleImplementer)
-	l, err := r.prepare(t.Context(), spec)
+	l, err := r.prepare(spec)
 	if err != nil {
 		t.Fatalf("prepare the tester generation of %s resuming %s: %v", implementerToken, spec.ResumeSessionFile, err)
 	}

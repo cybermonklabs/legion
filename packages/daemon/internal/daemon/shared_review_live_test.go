@@ -188,6 +188,7 @@ func (l *liveRoots) startInPod(pod *corev1.Pod, launch podLaunch) (runtime.Locat
 	l.mu.Unlock()
 	spec := liveRootSpec(l.project, launch.issue, token, bootToken, l.prompt, l.repo, l.defaultBranch)
 	spec.Role, spec.Generation, spec.ReviewHead, spec.ReviewBase = launch.role, launch.generation, launch.head, launch.base
+	spec.PhaseCommits = builtinCommits(launch.role)
 	spec.Env, spec.InPlaceOfResume = launch.env, launch.inPlaceOfResume
 	if launch.session != "" {
 		spec.ResumeSession, spec.ResumeByAgent = launch.session, true

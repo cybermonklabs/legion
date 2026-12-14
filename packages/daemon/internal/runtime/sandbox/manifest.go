@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -588,10 +587,11 @@ func (l launch) slot() claim.Agent {
 // whose pointer the worker container is never told, so the shared refusal does not cover it.
 // Whether the role is a review role is the spec's one answer of whether it commits in its phase
 // (runtime.SpawnSpec.PhaseCommits), which every spec a claim's machine builds carries
-// (supervise.Machine.spawnSpec), and, for a spec that carries none, one read of it here
-// (Options.RoleCommits), before the frame check, so that check counts the review variables. A read
-// that fails fails the launch.
-func (r *Runtime) prepare(ctx context.Context, spec runtime.SpawnSpec) (launch, error) {
+// (supervise.Machine.spawnSpec), taken before the frame check, so that check counts the review
+// variables. The runtime holds no reader of its own, so a spec that carries no answer is refused:
+// read as a role that commits it would leave a review role untold its recorded commits, and read
+// as one that does not it would make every role but the architect and the controller a review role.
+func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
 	}
@@ -601,16 +601,12 @@ func (r *Runtime) prepare(ctx context.Context, spec runtime.SpawnSpec) (launch, 
 	if _, ok := spec.Secrets[provisionTokenKey]; ok {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
-	commits := spec.PhaseCommits.Commits
 	if !spec.PhaseCommits.Known {
-		var err error
-		if commits, err = r.roleCommits.InPhase(ctx, spec.Issue, spec.Role); err != nil {
-			return launch{}, refuse("read whether %s commits in its phase on %s: %w", spec.Role, spec.Issue, err)
-		}
+		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH,
-		reviewRole: plan.ReviewWorker(spec.Role, commits)}
+		reviewRole: plan.ReviewWorker(spec.Role, spec.PhaseCommits.Commits)}
 	if spec.Role != claim.RoleController {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
 	}

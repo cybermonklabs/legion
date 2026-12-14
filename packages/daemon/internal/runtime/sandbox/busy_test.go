@@ -465,7 +465,7 @@ func TestARelabelReadsAgainAfterAConcurrentStatusUpdate(t *testing.T) {
 		},
 	}
 	g = newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-moved", modeSuspended, old)}, withSandboxHooks(hooks), withoutController())
-	l, err := g.r.prepare(t.Context(), workerSpec(t))
+	l, err := g.r.prepare(workerSpec(t))
 	if err != nil {
 		t.Fatal(err)
 	}

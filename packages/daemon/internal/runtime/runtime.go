@@ -1223,10 +1223,11 @@ func (k Known) Validate() error {
 // workspace-taken notice does not count merged heads as work taken by the replacement.
 // Other runtimes carry none. PhaseCommits is the launch's one answer to whether Role commits in
 // its phase on Issue, which also says whether Role is a review role given ReviewHead and
-// ReviewBase (plan.ReviewWorker). Every later reader of the same launch takes it from the spec and
-// does not read it again: supervise's Machine.spawnSpec and the Sandbox runtime's relaunch.
-// internal/daemon's specs sets it for each worker's launch. A launch that leaves it unknown, the
-// controller's or a test builder's, has each of those readers read it itself.
+// ReviewBase (plan.ReviewWorker). internal/daemon's specs sets it for each worker's launch.
+// supervise's Machine.spawnSpec keeps the answer the builder gave, reads it itself where the
+// builder gave none (the controller's launch, or a test builder's), and so writes one into every
+// spec it hands a runtime. The Sandbox runtime takes it from the spec and reads it nowhere else: it
+// refuses a spec that carries none. Other runtimes do not read it.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string

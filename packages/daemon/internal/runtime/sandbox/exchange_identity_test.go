@@ -316,7 +316,7 @@ func TestALaunchSpecMayNameTheExchangeVariablesWhileTheExchangeIsOff(t *testing.
 				spec := workerSpec(t)
 				spec.Env[name] = value
 				if deployment.exchanges {
-					if _, err := r.prepare(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name+", which the runtime sets itself") {
+					if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name+", which the runtime sets itself") {
 						t.Fatalf("prepare = %v, want the spec refused for setting %s", err, name)
 					}
 					return

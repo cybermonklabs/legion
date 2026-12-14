@@ -72,7 +72,7 @@ func TestALaunchTryEndsAtItsBoundNamingIt(t *testing.T) {
 // launcher of that pod never says hello, here or in the try the caller measures.
 func awaitingItsRoleLauncher(t *testing.T, g *rig, spec runtime.SpawnSpec) {
 	t.Helper()
-	l, err := g.r.prepare(t.Context(), spec)
+	l, err := g.r.prepare(spec)
 	if err != nil {
 		t.Fatal(err)
 	}

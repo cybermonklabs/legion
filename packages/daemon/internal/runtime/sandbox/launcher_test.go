@@ -486,7 +486,7 @@ func TestAPromptWhoseStartFrameNoLauncherReadsIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := workerSpec(t)
-	small, err := r.prepare(t.Context(), spec)
+	small, err := r.prepare(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +496,7 @@ func TestAPromptWhoseStartFrameNoLauncherReadsIsRefused(t *testing.T) {
 	}
 	// A byte of addressing JSON leaves unescaped is one byte of the prompt and one of the frame.
 	spec.Prompt.Addressing += strings.Repeat("x", shimwire.MaxFrameBytes-frame)
-	fits, err := r.prepare(t.Context(), spec)
+	fits, err := r.prepare(spec)
 	if err != nil {
 		t.Fatalf("prepare of a launch whose start frame is %d bytes: %v, want it launched", shimwire.MaxFrameBytes, err)
 	}
@@ -511,7 +511,7 @@ func TestAPromptWhoseStartFrameNoLauncherReadsIsRefused(t *testing.T) {
 	}
 
 	spec.Prompt.Addressing += "x"
-	_, err = r.prepare(t.Context(), spec)
+	_, err = r.prepare(spec)
 	var refused *runtime.PromptTooLarge
 	if !errors.As(err, &refused) {
 		t.Fatalf("prepare of a launch whose start frame is one byte past the bound: %v, want a PromptTooLarge", err)

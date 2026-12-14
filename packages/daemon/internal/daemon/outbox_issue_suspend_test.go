@@ -434,8 +434,8 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 }
 
 // issueLaunchSpecs builds a launch the Sandbox runtime accepts for any workflow claim: a role prompt
-// on disk and the issue's repository; the machine fills in the claim, its generation, its boot token
-// and the session it resumes.
+// on disk and the issue's repository; the machine fills in the claim, its generation, its boot
+// token, the session it resumes and whether its role commits in its phase.
 type issueLaunchSpecs struct{ prompt string }
 
 func (s issueLaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {

@@ -461,7 +461,7 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		old := string(g.pod(name).UID)
 		spec := testSpec(t, orphan, claim.RoleArchitect, "LEGION-209")
 		spec.Tree = "LEGION-209"
-		l, err := g.r.prepare(t.Context(), spec)
+		l, err := g.r.prepare(spec)
 		if err != nil {
 			t.Fatal(err)
 		}

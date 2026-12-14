@@ -53,7 +53,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -2123,9 +2122,7 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 // listener the stream listener, address the one every agent's shim dials (shimAddress), tokens the
 // workflow's App tokens and repository the workflow's repository of an issue (issueRepository;
 // both nil without a workflow), roleApps the boot's one reader of a claim's App (roleApps), which
-// the runtime's gh credential and its walks read, commits the boot's one reader of whether a
-// role commits in its phase on an issue (roleCommits), which the Sandbox runtime asks for a launch
-// whose spec carries no answer, st the store the runtime reads, and cached the
+// the runtime's gh credential and its walks read, st the store the runtime reads, and cached the
 // repositories the Sandbox runtime keeps a repository cache of: the repositories of the project's
 // live issue records and of the launches since their last read (workflowRuntime.cacheRepositories;
 // none without a workflow). The rename rule every role's gh bundle resolves a configured pair by,
@@ -2133,7 +2130,7 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 // repository state's own and is given to the factory where it is built. openSupervision hands it
 // the plan the workflow completed, so no factory reads a field the workflow sets after prepare.
 type runtimeFactory func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
-	commits stepplan.RoleCommits, repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error)
+	repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error)
 
 // writeOnIssue posts one message on the issue, with the document it links when it links one,
 // through the outbox's Dispatch message row that the plan's enqueue writes, and answers whether
@@ -2615,7 +2612,7 @@ func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func
 func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger) runtimeFactory {
 	project, served, installed, left, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.launchGate
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source, roleApps appauth.RoleApps,
-		_ stepplan.RoleCommits, repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
 		if tokens != nil {
@@ -3298,11 +3295,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		// A daemon with no workflow has no records to read, so it keeps no repository cache.
 		cached = func() []ghrepo.Repository { return nil }
 	}
-	// The one reader of whether a role commits in its phase on an issue, and so whether it reviews
-	// a recorded head (roleCommits), over planRole as every other reader of a role of a plan is:
-	// the runtime and the machines' deps share it.
-	commits := roleCommits(cfg.Deployment(), planRole)
-	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, commits, p.repository, st, cached)
+	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached)
 	if err != nil {
 		cancel()
 		endDrain()
@@ -3320,7 +3313,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		Identity:                  adoptIdentity(p.identity, p.repository),
-		RoleCommits:               commits,
+		RoleCommits:               roleCommits(cfg.Deployment(), planRole),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
 		IssueBackgroundWork:       sup.claimBackgroundWork,
@@ -3411,7 +3404,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// any machine exists, as every answer the workflow lends supervision is on the plan built
 	// before it.
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
-	sup.deps.DeliveryWaits = supervisionOf.reviewRolePods.waits
+	supervisionOf.holdReviewDeliveries(sup)
 	return supervisionOf, nil
 }
 
@@ -3460,17 +3453,16 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
-		reviewRolePods: newReviewRolePods(rt, planNow(p), log),
+		reviewRolePods: newReviewRolePods(rt, p.clock.Now, log),
 	}
 }
 
-// planNow is the clock of p's machines and walks (plan.clock), and the wall clock where p names
-// none.
-func planNow(p plan) func() time.Time {
-	if p.clock == nil {
-		return time.Now
-	}
-	return p.clock.Now
+// holdReviewDeliveries makes sup's machines and the outbox hold the deliveries to a review role
+// whose pod lacks its recorded review commits through s's one record of those holds
+// (reviewRolePods): the gate both read (supervise.Deps.DeliveryWaits), and the record the outbox
+// ends a hold in when a delivery held for it ends undelivered (supervisor.reviewHolds).
+func (s *supervision) holdReviewDeliveries(sup *supervisor) {
+	sup.deps.DeliveryWaits, sup.reviewHolds = s.reviewRolePods.waits, s.reviewRolePods
 }
 
 // cleanSessionStop is what a machine calls once a claim's agent process has ended — a probe

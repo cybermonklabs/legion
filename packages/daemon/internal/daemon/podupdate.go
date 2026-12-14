@@ -252,8 +252,9 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	s.noteBootRounds(claims)
 	sweep := s.beginPodUpdateSweep(now, byIssue)
 	s.forgetLaunchRounds(byIssue)
-	// A review role's wait is kept for the issues with a live claim alone (reviewRolePods.keepOnly).
-	s.reviewRolePods.keepOnly(issues)
+	// A review role's hold is kept for the claims of the sweep's groups alone, so a claim that failed
+	// or retired holds nothing (reviewRolePods.keepOnly).
+	s.reviewRolePods.keepOnly(byIssue)
 	s.forgetBootRounds(byIssue)
 	// An issue whose claims are all retired has no group (podUpdateGroups), yet a pause's hold
 	// still makes its pod the walk's (walkOwnsHeldPod), so the fence tells nothing of a start that
@@ -825,6 +826,9 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// Ordinary draining drift does not open a round.
 		return nil
 	}
+	// The deliveries held for review roles on the pod, read once for this reading, so the wait the
+	// decline is read against and the waits a notice names are the same (waitBegan, waitingRoles).
+	holds := s.reviewRolePods.held(issue, pod)
 	if open == "" && !drift.reasons.Breaks() {
 		// A start or a claim that waits on the pod opens this round (waitingStartDrift, rolesDrift: a
 		// role or slot the pod was built without, or a task's branch it cannot adopt for a start on
@@ -849,7 +853,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		if drift.plans.err() != nil {
 			return nil
 		}
-		declined, stands, err := s.podKeepStands(ctx, issue, pod, group, waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, s.reviewRolePods.heldSince(issue, pod)), clock.now)
+		declined, stands, err := s.podKeepStands(ctx, issue, pod, group, waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds), clock.now)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("supervise: read whether a decline of this issue's pod stands; no round opens over it this sweep for the starts and claims that wait on it",
@@ -858,7 +862,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			return nil
 		}
 		if stands {
-			s.tellWaitHeld(ctx, issue, pod, group, waiting, drift.plans, declined)
+			s.tellWaitHeld(ctx, issue, pod, group, waiting, drift.plans, holds, declined)
 			return nil
 		}
 	}
@@ -930,12 +934,12 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			"issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 		// A hold that outlives its pause holds back the round a start or a claim that waits on
 		// the pod needs, and no role of the pod may come up to end it: the controller is told.
-		s.tellPauseHeldWait(ctx, issue, pod, group, waiting, drift.plans, clock.holds)
+		s.tellPauseHeldWait(ctx, issue, pod, group, waiting, drift.plans, holds, clock.holds)
 	case step.held != "":
 		// A limit of the project holds the opening back (podUpdateSweep.holds), and the sweep's
 		// one line names every issue held (walkPodUpdates). Where a start or a claim waits on the
 		// pod for this round, the controller is told, once for each wait (tellLimitHeldWait).
-		s.tellLimitHeldWait(ctx, issue, pod, group, waiting, drift.plans, step.held, step.heldSet, clock.now)
+		s.tellLimitHeldWait(ctx, issue, pod, group, waiting, drift.plans, holds, step.held, step.heldSet, clock.now)
 	case step.opened:
 		s.log.Info(roundOpensLine, "issue", issue, "round", round, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 	}
@@ -4932,8 +4936,8 @@ func (l startLack) Any() bool { return l.PodLack.Any() || l.Branch }
 // one call dates and the waits another names can differ. The recorded review commits a review
 // role's start or claim waits for are no part of it (reviewCommitsLack): waitReasons reads them
 // beside it of a start, so they open the round and date its wait, reviewCommitsDrift of each claim
-// on the pod, so they open the round, and waitBegan of a claim, so they date its wait; no notice
-// names them.
+// on the pod, so they open the round, waitBegan of a claim, so they date its wait, and
+// waitingRoles of a claim, so a notice names the wait (podWaiter.reviewCommits).
 func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, branch string, plans podPlanRoles) startLack {
 	var lack startLack
 	if pod == "" {
@@ -4962,11 +4966,11 @@ func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, 
 // (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
 // names (startPodLack, claimSlot) or lacks the recorded review commits of its role, a review role
 // on the issue by plans (podPlanRoles.reviews, runtime.IssuePodReviewCommits), the moment that
-// wait began (AwaitsPodSince), and of each claim of group whose process runs in pod and whose role
-// lacks those commits there, reviewHeld, the moment a delivery to a review role of the issue first
-// waited on pod for them (reviewRolePods.heldSince; zero where none waits): such a claim records no
-// wait of its own, and what waits is the task or the message held for it. A claim that waits for
-// those commits alone is named in a notice too (waitingRoles), and is dated: undated, a decline
+// wait began (AwaitsPodSince), and of each claim of group whose process runs in pod, whose role
+// lacks those commits there and for which a delivery is held on pod (holds, reviewRolePods.held),
+// the moment that claim's hold began: such a claim records no wait of its own, and what waits is
+// the task or the message held for it. A claim whose delivery is held for those commits is named
+// in a notice too (waitingRoles), and is dated: undated, a decline
 // read before its wait began would hold back the round that ends it. Every date is the daemon's
 // clock, as the decline the walk
 // reads against it is (podKeepStands): the outbox's retry dates a start's wait (retryAt), and a
@@ -4981,7 +4985,7 @@ func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, 
 // branch, where it has one, and neither is dated by its recorded review commits
 // (podPlanRoles.unread), so each caller decides nothing on a reading whose plans hold a failed read
 // (podPlanRoles.err).
-func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, reviewHeld time.Time) time.Time {
+func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds) time.Time {
 	var oldest time.Time
 	older := func(at time.Time) {
 		if !at.IsZero() && (oldest.IsZero() || at.Before(oldest)) {
@@ -4996,7 +5000,7 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 	for _, c := range group {
 		if c.Locator != nil {
 			if _, waits := reviewCommitsLack(rt, issue, pod, c.Role, plans); waits && podOf(c.Locator) == pod {
-				older(reviewHeld)
+				older(holds[c.Token])
 			}
 			continue
 		}

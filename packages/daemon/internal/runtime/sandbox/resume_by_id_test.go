@@ -229,7 +229,7 @@ func TestSandboxPrepareRefusesAClaudeCodeResumeByID(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := claudeWorkerSpec(t)
 			spec.Generation, spec.BootToken, spec.ResumeSession, spec.ResumeByAgent = 2, "boot-g2", claudeTranscriptID, byAgent
-			if _, err := r.prepare(t.Context(), spec); err == nil {
+			if _, err := r.prepare(spec); err == nil {
 				t.Errorf("prepare of a Claude Code claim resuming session %s by its id was not refused", claudeTranscriptID)
 			}
 		})

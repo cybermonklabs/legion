@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -53,7 +54,7 @@ func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
 		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 		spec.Env[name] = "x"
-		if _, err := r.prepare(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
+		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
 			t.Errorf("prepare of a reviewer's spec that sets %s = %v, want a refusal naming it", name, err)
 		}
 	}
@@ -74,7 +75,7 @@ func TestAPodKeepsPublishedGitEnvironmentNamesReserved(t *testing.T) {
 	} {
 		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 		spec.Env[name] = "x"
-		if _, err := r.prepare(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
+		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
 			t.Errorf("prepare with %s = %v, want the reserved-name refusal", name, err)
 		}
 		if err := CheckPod(Pod{Env: map[string]string{name: "x"}}, claim.Roles, nil, testOptions().Tools, nil, nil, postgresStore, NoExchange); err == nil || !strings.Contains(err.Error(), name) {
@@ -190,8 +191,9 @@ func TestAReviewersRelaunchInItsPodIsToldTheNewHead(t *testing.T) {
 
 // Each review role the deployment defines is told what a pod's reviewer is told: the issue's
 // workspace, as every role is, and the recorded head and base of its launch, by which its role-init
-// prepares them (Options.RoleCommits, launch.reviewRole). Every other role is told the workspace and
-// none of the review variables, though its spec carries a head and a base.
+// prepares them, by the answer its machine gives the launch of whether the role commits in its
+// phase (runtime.SpawnSpec.PhaseCommits, launch.reviewRole). Every other role is told the workspace
+// and none of the review variables, though its spec carries a head and a base.
 func TestDeploymentReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 	t.Parallel()
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
@@ -199,7 +201,6 @@ func TestDeploymentReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 		deployment.Roles[role] = plan.RoleDef{Name: role, Type: plan.TypeReview}
 	}
 	options := goldenOptions()
-	options.RoleCommits = deployment.CommitsOf(nil)
 	options.RoleApps.Deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
 	withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, &options)
 	r, err := configure(options)
@@ -214,6 +215,7 @@ func TestDeploymentReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 		}
 		spec := testSpec(t, token, role, testTree)
 		spec.ReviewHead, spec.ReviewBase = head, base
+		spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, nil)}
 		env := map[string]string{}
 		for _, entry := range r.mainEnvironment(launchOf(t, r, spec)) {
 			env[entry.Name] = entry.Value
@@ -254,7 +256,7 @@ func TestCustomReviewStartsWaitForTheReviewCommitsCapabilityOnly(t *testing.T) {
 			deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
 			deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
 			options := func(o *Options) {
-				o.Contracts, o.RoleCommits = contracts, deployment.CommitsOf(nil)
+				o.Contracts = contracts
 				o.RoleApps.Deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
 				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, o)
 			}
@@ -268,6 +270,7 @@ func TestCustomReviewStartsWaitForTheReviewCommitsCapabilityOnly(t *testing.T) {
 			}
 			g.launcher(token)
 			spec := testSpec(t, token, role, testTree)
+			spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, nil)}
 			l := launchOf(t, r, spec)
 			s, err := r.storedSandbox(loc.Sandbox.Name)
 			if err != nil {
@@ -330,11 +333,13 @@ func plannedApps(roles ...plan.PlanRole) func(context.Context, string, claim.Rol
 }
 
 // A role of type review the issue's plan defines is told what a pod's reviewer is told: the recorded
-// head and base of its launch (Options.RoleCommits, launch.reviewRole), which the relaunch reads for
-// the claim's issue. A role of another type the plan defines is told neither, though its spec
-// carries both. Where the plan and the deployment define one name, the plan's type decides, both
-// ways: the plan's critic of type review over the deployment's critic of type testing is told them,
-// and the plan's critic of type testing over the deployment's critic of type review is not.
+// head and base of its launch, by the answer its machine gives the launch of whether the role
+// commits in its phase, which the plan's role of the name decides (runtime.SpawnSpec.PhaseCommits,
+// plan.Deployment.CommitsInPhase, launch.reviewRole). A role of another type the plan defines is
+// told neither, though its spec carries both. Where the plan and the deployment define one name,
+// the plan's type decides, both ways: the plan's critic of type review over the deployment's critic
+// of type testing is told them, and the plan's critic of type testing over the deployment's critic
+// of type review is not.
 func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 	t.Parallel()
 	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
@@ -352,12 +357,13 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 			t.Parallel()
 			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 			critic := plan.PlanRole{Name: "critic", Type: tc.planned}
+			if tc.deployed != "" {
+				deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: tc.deployed}
+			}
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				if tc.deployed != "" {
-					deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: tc.deployed}
 					o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
 				}
-				o.RoleCommits = deployment.CommitsOf(planRolesOf(critic))
 			}), withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, plannedApps(critic)))
 			g.store.plan(testTree, map[claim.Agent]claim.Role{"critic": "critic"})
 			token, err := claim.NewToken(testProject, testTree, "critic")
@@ -366,6 +372,7 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 			}
 			spec := testSpec(t, token, "critic", testTree)
 			spec.PlanRole, spec.ReviewHead, spec.ReviewBase = true, head, base
+			spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase("critic", &critic)}
 			g.spawn(spec)
 			env := startEnv(lastStart(t, g, token))
 			if tc.told {
@@ -388,28 +395,21 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 // recorded review commits, as a review role of the deployment does: its launch into a kept pod
 // recorded below that capability is refused with the rule's one reason, which the targeted read
 // gives too (PodLacksReviewCommits). The plan's role of type testing over the deployment's review
-// role of its name starts in that same pod. The pod's drift judges no role: read by the issue or
-// for a claim's process, it gives neither role a review commits reason and reads no role's
-// definition, so a store that does not answer changes nothing of it. Whether a claim's role
-// reviews is the daemon's sweep's to read, by the claim's role and the plan in force
-// (internal/daemon's readPodPlanRoles).
+// role of its name starts in that same pod. Each launch carries the answer its machine gives it of
+// whether the role commits in its phase, which the plan's role of the name decides
+// (runtime.SpawnSpec.PhaseCommits). The pod's drift judges no role: read by the issue or for a
+// claim's process, it gives neither role a review commits reason. Whether a claim's role reviews is
+// the daemon's sweep's to read, by the claim's role and the plan in force (internal/daemon's
+// readPodPlanRoles).
 func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	deployment.Roles["prober"] = plan.RoleDef{Name: "prober", Type: plan.TypeReview}
 	critic, prober := plan.PlanRole{Name: "critic", Type: plan.TypeReview}, plan.PlanRole{Name: "prober", Type: plan.TypeTesting}
-	unread := errors.New("the store did not answer")
-	var failing atomic.Bool
-	planned := planRolesOf(critic, prober)
-	read := func(ctx context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
-		if failing.Load() {
-			return plan.PlanRole{}, false, unread
-		}
-		return planned(ctx, issue, role)
-	}
+	planned := map[claim.Role]plan.PlanRole{"critic": critic, "prober": prober}
 	options := func(o *Options) {
-		o.Contracts, o.RoleCommits = contracts, deployment.CommitsOf(read)
+		o.Contracts = contracts
 		o.RoleApps.Deployed = appauth.DeploymentApps{"prober": appauth.Review}
 		withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, plannedApps(critic, prober))(nil, o)
 	}
@@ -425,7 +425,8 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 		}
 		g.launcher(token)
 		spec := testSpec(t, token, role, testTree)
-		spec.PlanRole = true
+		defined := planned[role]
+		spec.PlanRole, spec.PhaseCommits = true, runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, &defined)}
 		return r.Spawn(g.ctx, spec)
 	}
 	_, err := start("critic")
@@ -455,11 +456,8 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	}
 	drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{"critic", "prober"})
 	noReviewReason("the pod's drift read by the issue for the plan's critic and prober", drift, err)
-	failing.Store(true)
-	drift, err = r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{"critic"})
-	noReviewReason("the pod's drift read by the issue for the plan's critic with the plan unread", drift, err)
 	drift, err = r.PodDrift(g.ctx, runtime.Known{Claim: probing.Claim, Locator: &probing})
-	noReviewReason("the prober's drift with the plan unread", drift, err)
+	noReviewReason("the prober's drift", drift, err)
 }
 
 // A review role's start frame carries its recorded commits (LEGION_REVIEW_HEAD,
@@ -482,7 +480,7 @@ func TestAReviewRolesRecordedCommitsCountInItsStartFrame(t *testing.T) {
 	writer := testSpec(t, token, "critic", testTree)
 	writer.PlanRole, writer.ReviewHead, writer.ReviewBase = true, head, base
 	writer.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: true}
-	small, err := r.prepare(t.Context(), writer)
+	small, err := r.prepare(writer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,14 +489,53 @@ func TestAReviewRolesRecordedCommitsCountInItsStartFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer.Prompt.Addressing += strings.Repeat("x", shimwire.MaxFrameBytes-frame)
-	if _, err := r.prepare(t.Context(), writer); err != nil {
+	if _, err := r.prepare(writer); err != nil {
 		t.Fatalf("prepare of the critic that commits in its phase, its start frame %d bytes: %v, want it launched", shimwire.MaxFrameBytes, err)
 	}
 	reviewer := writer
 	reviewer.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: false}
-	_, err = r.prepare(t.Context(), reviewer)
+	_, err = r.prepare(reviewer)
 	var refused *runtime.PromptTooLarge
 	if !errors.As(err, &refused) || refused.Frame <= shimwire.MaxFrameBytes {
 		t.Fatalf("prepare of the critic of type review with the same prompt: %v, want a PromptTooLarge whose frame counts its recorded commits", err)
+	}
+}
+
+// A launch whose spec carries no answer of whether its role commits in its phase is refused before
+// anything of the pod is touched, whatever the role: the runtime holds no reader of that answer of
+// its own (runtime.SpawnSpec.PhaseCommits), and the zero answer read as no commits would make each
+// role but the architect and the controller a review role. The same spec carrying its machine's
+// answer launches.
+func TestALaunchWhoseSpecCarriesNoCommitAnswerIsRefused(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	for _, spec := range []runtime.SpawnSpec{workerSpec(t), testSpec(t, otherToken, claim.RoleReviewer, testTree), controllerSpec(t)} {
+		unanswered := spec
+		unanswered.PhaseCommits = runtime.PhaseCommits{}
+		want := "the spec does not say whether " + string(spec.Role) + " commits in its phase"
+		if _, err := g.r.prepare(unanswered); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("prepare of the %s's spec with no answer = %v, want a refusal saying %q", spec.Role, err, want)
+		}
+		if _, err := g.r.prepare(spec); err != nil {
+			t.Errorf("prepare of the %s's spec with its machine's answer = %v, want it prepared", spec.Role, err)
+		}
+	}
+	tester := workerSpec(t)
+	unanswered := tester
+	unanswered.PhaseCommits = runtime.PhaseCommits{}
+	g.clearActions()
+	// Bounded, so a runtime that takes the spec fails here rather than waits out its launch.
+	bounded, cancel := context.WithTimeout(g.ctx, 5*time.Second)
+	_, err := g.r.Spawn(bounded, unanswered)
+	cancel()
+	if err == nil || !strings.Contains(err.Error(), "the spec does not say whether tester commits in its phase") {
+		t.Fatalf("the tester's Spawn with no answer = %v, want it refused for the missing answer", err)
+	}
+	if requests := g.requests(); len(requests) != 0 {
+		t.Fatalf("the tester's refused Spawn made the requests %v, want none", requests)
+	}
+	g.spawn(tester)
+	if len(g.requests()) == 0 {
+		t.Fatal("the tester's Spawn with its machine's answer made no request, so the check above could not have seen one")
 	}
 }

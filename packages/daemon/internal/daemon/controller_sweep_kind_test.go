@@ -114,21 +114,21 @@ func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener
 	// The proof has prepared no repository and configures no rename, so the rename rule
 	// (repositories.serving) answers every provisioning token's repository as it is recorded.
 	repos := newRepositories(cfg.Project, ghrepo.Renames{})
-	// The proof defines no role of its own, so the deployment's roles are Legion's alone, and the
-	// readers of a claim's App and of whether a role commits in its phase are built as boot builds
-	// them (roleApps, roleCommits), over st.
-	read := planRoleOf(st)
-	return sandboxRuntime(rc, opts, repos.servesRepository, repos.serving, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), githubAPI, &memoryGuardKills{}, &volumeTrimReports{}, leakCheckBuilt)(ctx, listener, listener.Addr(), outboxTokens{}, roleApps(deploymentApps(cfg.Roles), read), roleCommits(cfg.Deployment(), read), nil, st, noRepositories)
+	// The proof defines no role of its own, so the deployment's roles are none, and the reader of
+	// a claim's App is built as boot builds it (roleApps), over st.
+	return sandboxRuntime(rc, opts, repos.servesRepository, repos.serving, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), githubAPI, &memoryGuardKills{}, &volumeTrimReports{}, leakCheckBuilt)(ctx, listener, listener.Addr(), outboxTokens{}, roleApps(deploymentApps(cfg.Roles), planRoleOf(st)), nil, st, noRepositories)
 }
 
 // controllerSweepKindSpec is the project controller's launch as the proof makes it: the
 // controller's token and role, no issue, tree or repository, the launch secret the file's
-// envoy_token_file names, and prompt as its role prompt.
+// envoy_token_file names, prompt as its role prompt, and the answer the controller's machine gives
+// its launch, that it commits nothing in its phase (supervise.Machine.spawnSpec).
 func controllerSweepKindSpec(project, bootToken, prompt string) runtime.SpawnSpec {
 	return runtime.SpawnSpec{
 		Claim: claim.ControllerToken(project), Project: project, Role: claim.RoleController, Generation: 1, BootToken: bootToken,
 		Env: map[string]string{}, Secrets: map[string]string{"ENVOY_TOKEN": "placeholder-envoy-token"},
-		Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
+		Prompt:       runtime.PromptParts{RolePromptPaths: []string{prompt}},
+		PhaseCommits: runtime.PhaseCommits{Known: true, Commits: false},
 	}
 }
 

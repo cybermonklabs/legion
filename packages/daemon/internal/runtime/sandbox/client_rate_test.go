@@ -600,7 +600,7 @@ func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(
 	}); err != nil {
 		t.Fatal(err)
 	}
-	l, err := r.prepare(t.Context(), workerSpec(t))
+	l, err := r.prepare(workerSpec(t))
 	if err != nil {
 		t.Fatal(err)
 	}

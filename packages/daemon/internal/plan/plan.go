@@ -408,8 +408,8 @@ func ReviewWorker(role claim.Role, commits bool) bool {
 // RoleCommits is CommitsInPhase read for a claim of an issue: whether role commits in its phase on
 // issue, with the role of its name the plan in force of issue defines, which decides over the
 // deployment's (Deployment.CommitsOf builds it). It serves a reader that holds no read of the
-// plan's role: a claim's machine for a launch whose spec carries no answer, the daemon's held
-// messages, and the Sandbox runtime for a launch that carries none. A reader that
+// plan's role: a claim's machine for a launch whose spec carries no answer, which then writes its
+// answer into the spec for the runtime, and the daemon's held messages. A reader that
 // read the plan's role itself asks CommitsInPhase or ReviewsRecordedHead of that read. A nil
 // RoleCommits reads Legion's built-in roles alone, as a Deployment with no roles and no plan does,
 // and reads nothing.

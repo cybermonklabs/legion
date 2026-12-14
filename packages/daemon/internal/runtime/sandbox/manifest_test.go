@@ -324,7 +324,7 @@ func TestEveryGuaranteedIssueAndControllerPodCarriesBothStopEvictionAnnotations(
 	for name, tc := range manifestCases(t) {
 		t.Run(name, func(t *testing.T) {
 			tc.apply(r)
-			l, err := r.prepare(t.Context(), tc.spec)
+			l, err := r.prepare(tc.spec)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1289,7 +1289,7 @@ func TestALaunchItCannotHonourIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := workerSpec(t)
 			tc.edit(&spec)
-			if _, err := r.prepare(t.Context(), spec); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("prepare: %v, want a refusal containing %q", err, tc.want)
 			}
 		})
@@ -1648,7 +1648,7 @@ func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 	}
 	for name, spec := range map[string]runtime.SpawnSpec{"a workflow role": workerSpec(t), "the controller": controllerSpec(t)} {
 		t.Run(name, func(t *testing.T) {
-			l, err := r.prepare(t.Context(), spec)
+			l, err := r.prepare(spec)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1705,7 +1705,7 @@ func TestTheDispatchBearerIsARuntimeOption(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			l, err := r.prepare(t.Context(), workerSpec(t))
+			l, err := r.prepare(workerSpec(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1758,7 +1758,7 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			l, err := r.prepare(t.Context(), manifestCases(t)["root"].spec)
+			l, err := r.prepare(manifestCases(t)["root"].spec)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2093,7 +2093,7 @@ func TestTheProvidersSecretReachesEveryPodAsItsOwnFiles(t *testing.T) {
 			if tc.specSeed {
 				spec.Secrets["NATS_NKEY_SEED"] = seed
 			}
-			l, err := r.prepare(t.Context(), spec)
+			l, err := r.prepare(spec)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2462,7 +2462,7 @@ func TestAnIssuePodOwnsItsDiskAndItsSandboxOwnsNoVolume(t *testing.T) {
 	for name, tc := range manifestCases(t) {
 		t.Run(name, func(t *testing.T) {
 			tc.apply(r)
-			l, err := r.prepare(t.Context(), tc.spec)
+			l, err := r.prepare(tc.spec)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2509,7 +2509,7 @@ func TestTheControllersClaimTemplateCarriesItsProjectAndRoleAlone(t *testing.T) 
 	for name, tc := range manifestCases(t) {
 		t.Run(name, func(t *testing.T) {
 			tc.apply(r)
-			l, err := r.prepare(t.Context(), tc.spec)
+			l, err := r.prepare(tc.spec)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -3490,7 +3490,7 @@ func TestTextSurvivesTheKubeletsExpansion(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec.Env["LEGION_E2E_NOTE"] = literal
-	l, err := r.prepare(t.Context(), spec)
+	l, err := r.prepare(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3652,7 +3652,7 @@ func TestAResumingClaudePodContinuesItsTranscriptByItsID(t *testing.T) {
 	}
 	stale := claudeWorkerSpec(t)
 	stale.Generation, stale.BootToken, stale.ResumeSessionFile = 2, "boot-g2", resumeSession
-	if _, err := r.prepare(t.Context(), stale); err == nil || !strings.Contains(err.Error(), "the role's backend changed since it was recorded") {
+	if _, err := r.prepare(stale); err == nil || !strings.Contains(err.Error(), "the role's backend changed since it was recorded") {
 		t.Errorf("prepare of a Claude claim recording the Oh My Pi session %s = %v, want a refusal naming the backend change", resumeSession, err)
 	}
 }
@@ -3666,7 +3666,7 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 	resuming := func(file string) (launch, error) {
 		spec := claudeResumeSpec(t)
 		spec.ResumeSessionFile = file
-		return r.prepare(t.Context(), spec)
+		return r.prepare(spec)
 	}
 	transcript := claudeTranscript(claim.RoleTester)
 	l, err := resuming(transcript)
