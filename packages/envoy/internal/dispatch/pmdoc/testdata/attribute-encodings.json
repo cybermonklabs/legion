@@ -4,7 +4,8 @@
   "recapture_commands": [
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='head of INFRA-7440 after 54786d0b' PMDOC_CAPTURE_ROWS='level-zero,level-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='7481eb71e2e7a1bd40abfb4206768ac29d90e9aa' PMDOC_CAPTURE_ROWS='order-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
-    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='8b873693820471e5e506a4eb7a51696e9a65bcde' PMDOC_CAPTURE_ROWS='testdata/corpus/empty-items-before-a-block-outside-their-item.md,testdata/corpus/empty-items-holding-the-next-line.md,testdata/corpus/generated-indented-code-g22-g9908-round6.md,testdata/corpus/nested-empty-items.md,testdata/corpus/tables-then-empty-items.md,empty-items-before-a-block-outside-their-item,empty-items-holding-the-next-line,generated-indented-code-g22-g9908-round6,nested-empty-items,tables-then-empty-items' PMDOC_CAPTURE_REASON='dispatch://LINUX-3425/spec' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='8b873693820471e5e506a4eb7a51696e9a65bcde' PMDOC_CAPTURE_ROWS='testdata/corpus/empty-items-before-a-block-outside-their-item.md,testdata/corpus/empty-items-holding-the-next-line.md,testdata/corpus/generated-indented-code-g22-g9908-round6.md,testdata/corpus/nested-empty-items.md,testdata/corpus/tables-then-empty-items.md,empty-items-before-a-block-outside-their-item,empty-items-holding-the-next-line,generated-indented-code-g22-g9908-round6,nested-empty-items,tables-then-empty-items' PMDOC_CAPTURE_REASON='dispatch://LINUX-3425/spec' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='5950c09102e21a7d3872b0bfb7af8d4d786d1706' PMDOC_CAPTURE_ROWS='testdata/corpus/bare-address-after-punctuation.md,bare-address-after-punctuation' PMDOC_CAPTURE_REASON='R1 links an RFC 5322 local-part run whole or not at all: apostrophe, exclamation, escaped star, ampersand and caret prefixes no longer leave a linked suffix; fixtures.json was regenerated with the same rule. Attribute shapes and non-email links are unchanged.' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
   ],
   "inputs": [
     {
@@ -67,11 +68,13 @@
       "name": "testdata/corpus/bare-address-after-punctuation.md",
       "input_sha256": "b6ae2aaa1fc32e51c4acd20e9be91d6430f67941b546ade2e43003667b3a2a05",
       "fields": {
-        "full_json": "sha256:fabc85436a62ee5160c13f13f16e2a6bfff294805a81e85d9900fbdc2090378f",
-        "markdown": "sha256:2a5a06f7be4d7e80b7cb9891cc98a5c805b46d1e37021ce0199b586ad3eb5800",
-        "token": "sha256:64309b22a711862747cce5eb5efd81cda7278286875659e86823257bd4ab252d",
-        "token_block_spans": "sha256:832536e718266aa5e4456855f7ae86794255ea233a41ef832270e0519dc5fa6e"
-      }
+        "full_json": "sha256:6bd32a2deb533b7ba20790b4a5ca28b2562776f70381c546a28468be65dae772",
+        "markdown": "sha256:8f26886f96b14951f0c28bee2a02ea01fd7f65d26eeb6e4bd589c662de74a2aa",
+        "token": "sha256:714b4ef8bf3366e237f8496f421d15401f37a1829d1a8980cfad1196393f5bbf",
+        "token_block_spans": "sha256:927ff4907549d7edc9fba593418a3685db6fc9ad9ecd97f7f01697d77d01d99c"
+      },
+      "captured_at": "5950c09102e21a7d3872b0bfb7af8d4d786d1706",
+      "reason": "R1 links an RFC 5322 local-part run whole or not at all: apostrophe, exclamation, escaped star, ampersand and caret prefixes no longer leave a linked suffix; fixtures.json was regenerated with the same rule. Attribute shapes and non-email links are unchanged."
     },
     {
       "source": "corpus",
@@ -2597,18 +2600,20 @@
     {
       "source": "fixtures.json",
       "name": "bare-address-after-punctuation",
-      "input_sha256": "2ba06cf47f2e060e9f86bb03f162a1ab67a6ff2016d04154b92d1cb4d32962b0",
+      "input_sha256": "a15c9ab16bb78463e7691ec2843558822fb56698b4cf7571480d29c5b2c9d204",
       "fields": {
-        "after_append_paragraph": "sha256:4660bcb66e040a957a58baacc06db097f8871faf6d6b1bc219ffaed0067d3084",
-        "after_append_table": "sha256:aa87733ec3b8765e62054d644186c13431a28b22babaa93ed576a1a3cae2c812",
-        "after_copy_marked_run": "sha256:8aaab450ecc9680a640b159e9da2c7622beb0f70c759afca4d7990522d032dea",
+        "after_append_paragraph": "sha256:39151177e3ad742914bb49c3be76c21fbe2d0c28cbae654e70f056e34ad62f82",
+        "after_append_table": "sha256:1486374bb36318004b6db1c133b1dce2f11f4db7d331e111990003427c504a36",
+        "after_copy_marked_run": "sha256:4b9152d54aead4651d6f919537516b91c2a208da9ac6a45084eb3bf40c29e683",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
-        "full_json": "sha256:2d9a5579c255d34b574430fa8070b6722379f6078c0697e6e6776d62bf5aa5eb",
-        "markdown": "sha256:2a5a06f7be4d7e80b7cb9891cc98a5c805b46d1e37021ce0199b586ad3eb5800",
+        "full_json": "sha256:c31cfbd76fb8cdd309bbbc15db25a4370012b12d9b7e27b662d0ff7ae9757571",
+        "markdown": "sha256:8f26886f96b14951f0c28bee2a02ea01fd7f65d26eeb6e4bd589c662de74a2aa",
         "no_write": "true",
-        "token": "sha256:64309b22a711862747cce5eb5efd81cda7278286875659e86823257bd4ab252d",
-        "token_block_spans": "sha256:832536e718266aa5e4456855f7ae86794255ea233a41ef832270e0519dc5fa6e"
-      }
+        "token": "sha256:714b4ef8bf3366e237f8496f421d15401f37a1829d1a8980cfad1196393f5bbf",
+        "token_block_spans": "sha256:927ff4907549d7edc9fba593418a3685db6fc9ad9ecd97f7f01697d77d01d99c"
+      },
+      "captured_at": "5950c09102e21a7d3872b0bfb7af8d4d786d1706",
+      "reason": "R1 links an RFC 5322 local-part run whole or not at all: apostrophe, exclamation, escaped star, ampersand and caret prefixes no longer leave a linked suffix; fixtures.json was regenerated with the same rule. Attribute shapes and non-email links are unchanged."
     },
     {
       "source": "fixtures.json",
