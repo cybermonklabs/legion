@@ -963,11 +963,13 @@ func (b *bridge) deliver(d delivery) {
 	}
 	b.queue = append(b.queue, d)
 	switch {
-	case b.turn != "" || b.holdingStartup():
-		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
+	// A frame the bridge handed over as a step of its own that Claude Code never started is no
+	// running turn: what a later delivery waits behind is input Claude Code has not decided.
 	case b.framesHold():
 		b.log.Printf("Envoy delivery %s waits behind an input Claude Code has not decided", d.id)
 		b.holdBehind()
+	case b.turn != "" || b.holdingStartup():
+		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
 	case !b.sendable():
 		b.log.Printf("Envoy delivery %s waits for the read of the native transcript", d.id)
 	default:
@@ -1380,7 +1382,12 @@ func (b *bridge) commandLifecycle(command, state string) {
 		b.command, b.commandInit, b.commandResult = command, true, true
 	case command == b.command && command != "":
 		b.command, b.commandInit, b.commandResult = "", false, false
+	default:
+		return
 	}
+	// A frame queued behind the block waits on it (turnRuns): its bound stops, or starts at the
+	// block's end.
+	b.paceQueued()
 }
 
 // systemInit acts on an `init` line of Claude Code's, which it writes for a step of a turn, for a
@@ -1409,6 +1416,7 @@ func (b *bridge) systemInit(model string) {
 		b.log.Printf("ignoring the init of the command Claude Code is running")
 		return
 	}
+	b.ownTurnStarts()
 	if b.stepping {
 		b.stepInitialized = true
 		if p := b.pendingStop; p != nil && p.retry {

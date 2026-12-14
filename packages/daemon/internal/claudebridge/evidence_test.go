@@ -1,6 +1,7 @@
 package claudebridge
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,11 +13,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // otherUUID is an input of Claude Code's that no delivery of a test names: a result that lists it
 // alone is another turn's.
 const otherUUID = "55555555-5555-4555-8555-555555555555"
+
+// commandUUID is the command_uuid of a slash command's block, as testdata/command-block.jsonl
+// records one: no frame of a test has it.
+const commandUUID = "c3df2f14-5c07-4dea-a67d-286e836370ac"
 
 // playScript plays a turn of the fake's as spec orders it, a comma-separated list of steps about
 // msg, the frame it read: queued, started, completed and cancelled are its command_lifecycle
@@ -30,8 +36,11 @@ const otherUUID = "55555555-5555-4555-8555-555555555555"
 // readmodel; flood:<n> n assistant lines of 1 KiB each; result:<names>:<turns>[:pc] a result whose
 // user_message_uuids lists self, other, both or empty (an empty list), or carries no list at all
 // (none), with num_turns turns, and with :pc the prompt_check error of a turn stopped before its
-// prompt was checked; and rec:<n> writes line n of native.stdout.3.jsonl of the E6 soak recording
-// (soakRecording) as it was recorded.
+// prompt was checked; line:<text> a line of text that is not JSON, which the bridge only logs
+// (notJSONLogged), so a test that reads that log knows the bridge has read every line before it;
+// command:<state> a command_lifecycle state of a slash command's block (commandUUID); and rec:<n>
+// writes line n of native.stdout.3.jsonl of the E6 soak recording (soakRecording) as it was
+// recorded.
 func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(string), read func() (fakeClaudeInput, error)) bool {
 	self := msg.UUID
 	for _, step := range strings.Split(spec, ",") {
@@ -44,8 +53,12 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 				return false
 			}
 			fmt.Fprintf(os.Stdout, "%s\n", lines[n-soakFirstLine])
+		case "line":
+			fmt.Fprintf(os.Stdout, "%s\n", arg)
 		case "queued", "started", "completed", "cancelled":
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": self, "state": name})
+		case "command":
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": commandUUID, "state": arg})
 		case "init":
 			emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
 		case "echo":
@@ -642,7 +655,9 @@ func TestAStoppedFrameWithNoEvidenceIsUndecidedNotWithdrawn(t *testing.T) {
 		t.Fatalf("the stop was answered %+v", got)
 	}
 	inbox.noAnswer()
-	clock.raise(4 * unreadBound)
+	// The clock runs each bound the bridge asked for in turn, a superseded one too: the first
+	// read's, the frame's queued-only wait's, the stop's, its step end's and its final state's.
+	clock.raise(5 * unreadBound)
 	inbox.undecidedAnswer("send")
 	later := r.dialInbox()
 	later.deliver("later", "say the later one")
@@ -732,4 +747,311 @@ func TestAnOwnedSendClaudeCodeDidNotTakeIsHandedOverOnceMore(t *testing.T) {
 	if len(b.queue) != 0 {
 		t.Fatalf("the bridge queued %+v, want nothing but an owned Send", b.queue)
 	}
+}
+
+// notJSONLogged is the bridge's log of the line a line:<text> step writes (playScript).
+func notJSONLogged(text string) string {
+	return fmt.Sprintf("ignoring a line from Claude Code that is not JSON (%d bytes)", len(text))
+}
+
+// frozenScript is a frame the fake Claude Code reads and then reports nothing of, as a Claude Code
+// stopped right after the frame's hand-over does, until the test releases "thaw": it then takes
+// the frame in its step, echoing it, and ends that step with a result that names it.
+const frozenScript = "script gate:thaw,queued,started,init,echo,assistant,result:self:1,completed"
+
+// lifecycleShown starts a fresh session on clock, reporting held Sends to held, whose Claude Code
+// has shown that it reports lifecycle states (lifecycleSeen): it took a first frame and reported
+// the states of it.
+func lifecycleShown(t *testing.T, held *fakeHeld, clock Clock) *rig {
+	t.Helper()
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
+	first := r.dialInbox()
+	first.writeLine(marked("first", settledUUID, sendScript))
+	r.stepEnds()
+	if got := first.answer(); got != (InboxAnswer{ID: "first", OK: true}) {
+		t.Fatalf("the first frame got %+v, want taken", got)
+	}
+	return r
+}
+
+// writtenInOrder fails t unless the bridge wrote each frame of uuids to Claude Code once, in that
+// order.
+func writtenInOrder(t *testing.T, r *rig, uuids ...string) {
+	t.Helper()
+	recorded, at := r.recorded(), -1
+	for _, uuid := range uuids {
+		next := strings.Index(recorded, `"uuid":"`+uuid+`"`)
+		if writesIn(recorded, uuid) != 1 || next < at {
+			t.Fatalf("want the frames %q written once each, in that order:\n%s", uuids, claudeRead(recorded))
+		}
+		at = next
+	}
+}
+
+// A frame Claude Code reports nothing of after its hand-over, as a Claude Code stopped right then
+// does, is undecided unreadBound after that hand-over, not before: its marked line is answered
+// undecided. Each person's Send behind it is then reported held behind_undecided on its own
+// attempt, within unreadBound of its own wait's start: one that came a second after the
+// hand-over, and one that comes once the frame is undecided, which waits behind it, not for the
+// next step, although the bridge handed the frame over as a step of its own: Claude Code never
+// started it. Once Claude Code goes on, the frame's echo takes it, and the bridge writes the two
+// Sends once each, in order.
+func TestAFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	frozen := r.dialInbox()
+	frozen.writeLine(marked("frozen", dispatchUUID, frozenScript))
+	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+	clock.advance(time.Second)
+	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	g := r.dialInbox()
+	g.writeLine(gLine)
+	r.logged("Envoy delivery g waits")
+	gWaits := clock.time()
+	clock.advance(unreadBound - 2*time.Second)
+	frozen.noAnswer()
+	clock.advance(time.Second)
+	frozen.undecidedAnswer("frozen")
+	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
+	if waited := clock.time() - gWaits; waited > unreadBound {
+		t.Fatalf("Send g was reported held %v after its wait began, past %v", waited, unreadBound)
+	}
+	hLine, hAttempt := guardedSend(t, "h", "dispatch-h", 3, sendScript)
+	h := r.dialInbox()
+	h.writeLine(hLine)
+	r.logged("Envoy delivery h waits behind an input Claude Code has not decided")
+	r.reported(held, heldCall{method: "Attempt", attempt: hAttempt, reason: HeldBehindUndecided})
+	r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
+	if strings.Contains(r.log.String(), "Envoy delivery h waits for the next step") {
+		t.Fatalf("Send h waited for the next step of a frame Claude Code never started; the bridge logged:\n%s", r.log)
+	}
+	r.release("thaw")
+	r.logged("Envoy delivery frozen is taken: its echo")
+	r.stepEnds()
+	for _, c := range []struct {
+		client *inboxClient
+		id     string
+	}{{g, "g"}, {h, "h"}} {
+		if got := c.client.answer(); got != (InboxAnswer{ID: c.id, OK: true}) {
+			t.Fatalf("Send %s got %+v, want taken", c.id, got)
+		}
+	}
+	writtenInOrder(t, r, dispatchUUID, gLine["uuid"].(string), hLine["uuid"].(string))
+}
+
+// claude-envoy 7.3.0 writes a connection's lines one at a time, each once the one before it is
+// answered. While its line of a Send F waits on a frame Claude Code reports nothing of after its
+// hand-over, the Sends G and H it accepted a second and two seconds after that hand-over wait
+// inside 7.3.0, where only the bridge's answer to F lets them out: at unreadBound after the
+// hand-over F is undecided and its line refused plainly, so G and then H reach the bridge, each
+// waits behind F, not for the next step, and each is saved and reported held behind_undecided
+// within unreadBound of 7.3.0 accepting it. Once Claude Code goes on, F's echo takes it, and the
+// bridge writes G and then H once each, from the frames it saved.
+func TestA730SendBehindAFrameWithNoStateReachesTheBridge(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	chain := r.dialInbox()
+	chain.writeLine(releasedSendLine(releasedCardMessage, frozenScript))
+	r.waitFor("Claude Code to read F", func() bool { return r.writes(releasedCardMessage) == 1 })
+	sends := []struct {
+		message, body string
+		accepted      time.Duration
+	}{{message: releasedLaterMessage, body: "say the later Send"}, {message: releasedThirdMessage, body: "say the third Send"}}
+	for i := range sends {
+		clock.advance(time.Second)
+		sends[i].accepted = clock.time()
+	}
+	clock.advance(unreadBound - 3*time.Second)
+	chain.noAnswer()
+	clock.advance(time.Second)
+	r.logged("Envoy delivery " + releasedCardMessage + " is undecided")
+	chain.plainlyRefused(releasedCardMessage)
+	for _, send := range sends {
+		chain.writeLine(releasedSendLine(send.message, send.body))
+		r.logged("Envoy delivery " + send.message + " waits behind an input Claude Code has not decided")
+		r.reported(held, heldCall{method: "Message", message: send.message, reason: HeldBehindUndecided})
+		if waited := clock.time() - send.accepted; waited > unreadBound {
+			t.Fatalf("Send %s was reported held %v after 7.3.0 accepted it, past %v", send.message, waited, unreadBound)
+		}
+		chain.plainlyRefused(send.message)
+		frame, err := userLine(send.body, nil, send.message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record := r.journalHolds(JournalHeld, send.message); record == nil || !bytes.Equal(record.Line, frame) {
+			t.Fatalf("the journal holds %+v of Send %s, want its exact frame saved before its line was refused", record, send.message)
+		}
+		if strings.Contains(r.log.String(), "Envoy delivery "+send.message+" waits for the next step") {
+			t.Fatalf("Send %s waited for the next step of a frame Claude Code never started; the bridge logged:\n%s", send.message, r.log)
+		}
+	}
+	r.reported(held, heldCall{method: "Session", count: 3, reason: HeldBehindUndecided})
+	r.release("thaw")
+	r.logged("Envoy delivery " + releasedCardMessage + " is taken: its echo")
+	r.stepEnds()
+	for _, message := range []string{releasedCardMessage, releasedLaterMessage, releasedThirdMessage} {
+		r.reported(held, heldCall{method: "Message", message: message, reason: HeldNone})
+		if refused := r.journalHolds(JournalRefused, message); refused != nil {
+			t.Fatalf("a refusal of Send %s's line counted toward its give-up: %+v", message, refused)
+		}
+	}
+	r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+	writtenInOrder(t, r, releasedCardMessage, releasedLaterMessage, releasedThirdMessage)
+	for _, send := range sends {
+		if !strings.Contains(r.recorded(), releasedFrame(t, send.body, send.message)) {
+			t.Fatalf("Claude Code did not read Send %s's exact frame:\n%s", send.message, claudeRead(r.recorded()))
+		}
+	}
+}
+
+// A frame Claude Code reports started is a running turn: it has no bound, however long it runs,
+// and a Send that comes meanwhile waits for the next step, not behind undecided input. Once the
+// frame's echo and result come, it is taken and the Send is written once, after it.
+func TestAStartedFrameIsARunningTurnWithNoBound(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	running := r.dialInbox()
+	running.writeLine(marked("running", dispatchUUID, "script queued,started,init,line:started,gate:thaw,echo,assistant,result:self:1,completed"))
+	r.logged(notJSONLogged("started"))
+	clock.advance(time.Second)
+	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	g := r.dialInbox()
+	g.writeLine(gLine)
+	r.logged("Envoy delivery g waits for the next step")
+	clock.advance(10 * unreadBound)
+	running.noAnswer()
+	g.noAnswer()
+	if strings.Contains(r.log.String(), "Envoy delivery running is undecided") ||
+		slices.Contains(held.taken(), heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided}) {
+		t.Fatalf("a running turn was bounded; the bridge logged:\n%s\nthe reporter took:\n%s", r.log, heldCallsString(held.taken()))
+	}
+	r.release("thaw")
+	if got := running.answer(); got != (InboxAnswer{ID: "running", OK: true}) {
+		t.Fatalf("the running frame got %+v, want taken", got)
+	}
+	if got := g.answer(); got != (InboxAnswer{ID: "g", OK: true}) {
+		t.Fatalf("Send g got %+v, want taken", got)
+	}
+	r.stepEnds()
+	writtenInOrder(t, r, dispatchUUID, gLine["uuid"].(string))
+}
+
+// A frame reported queued and nothing more waits for evidence, not on agent work, and its bound
+// starts when that queued-only wait starts, not at its hand-over: with no turn running, at its
+// queued state, so it is undecided unreadBound after that state; behind a turn Claude Code runs by
+// itself (an init while the frame is unstarted), at that turn's result; and behind a slash
+// command's block, such as a person's /compact, at the block's closing state. It is not undecided
+// while that turn or block runs, however long, and is undecided unreadBound after its end. Its
+// late echo still takes it.
+func TestAQueuedFramesBoundStartsWhenItsQueuedOnlyWaitStarts(t *testing.T) {
+	t.Run("no turn running", func(t *testing.T) {
+		clock := &advanceClock{}
+		r := lifecycleShown(t, &fakeHeld{}, clock)
+		queued := r.dialInbox()
+		queued.writeLine(marked("queued", dispatchUUID, "script gate:queue,queued,line:queued,gate:thaw,started,init,echo,assistant,result:self:1,completed"))
+		r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+		handed := clock.time()
+		clock.advance(10 * time.Second)
+		r.release("queue")
+		r.logged(notJSONLogged("queued"))
+		queuedAt := clock.time()
+		clock.advance(handed + unreadBound - clock.time())
+		queued.noAnswer()
+		clock.advance(queuedAt + unreadBound - time.Second - clock.time())
+		queued.noAnswer()
+		clock.advance(time.Second)
+		queued.undecidedAnswer("queued")
+		r.release("thaw")
+		r.logged("Envoy delivery queued is taken: its echo")
+		r.stepEnds()
+	})
+	t.Run("behind a turn of Claude Code's own", func(t *testing.T) {
+		clock := &advanceClock{}
+		r := lifecycleShown(t, &fakeHeld{}, clock)
+		queued := r.dialInbox()
+		queued.writeLine(marked("queued", dispatchUUID, "script queued,init,line:background,gate:background,assistant,result:none:1,gate:thaw,started,init,echo,assistant,result:self:1,completed"))
+		r.logged(notJSONLogged("background"))
+		clock.advance(10 * unreadBound)
+		queued.noAnswer()
+		r.release("background")
+		r.stepEnds()
+		clock.advance(unreadBound - time.Second)
+		queued.noAnswer()
+		clock.advance(time.Second)
+		queued.undecidedAnswer("queued")
+		r.release("thaw")
+		r.logged("Envoy delivery queued is taken: its echo")
+		r.stepEnds()
+	})
+	t.Run("behind a command block", func(t *testing.T) {
+		clock := &advanceClock{}
+		r := lifecycleShown(t, &fakeHeld{}, clock)
+		queued := r.dialInbox()
+		queued.writeLine(marked("queued", dispatchUUID, "script queued,command:started,init,line:command,gate:command,assistant,result:none:0,command:completed,line:ended,gate:thaw,started,init,echo,assistant,result:self:1,completed"))
+		r.logged(notJSONLogged("command"))
+		clock.advance(10 * unreadBound)
+		queued.noAnswer()
+		r.release("command")
+		r.logged(notJSONLogged("ended"))
+		clock.advance(unreadBound - time.Second)
+		queued.noAnswer()
+		clock.advance(time.Second)
+		queued.undecidedAnswer("queued")
+		r.release("thaw")
+		r.logged("Envoy delivery queued is taken: its echo")
+		r.stepEnds()
+	})
+}
+
+// Before this Claude Code has shown that it reports lifecycle states, a frame it reports nothing
+// of has no bound at its hand-over: what decides it is the read of the transcript, after its step.
+func TestNoHandOverBoundBeforeLifecycleStatesAreSeen(t *testing.T) {
+	clock := &advanceClock{}
+	r := startRigWith(t, readAhead, clock, nil, "-p", "--session-id", sessionID)
+	frozen := r.dialInbox()
+	frozen.writeLine(marked("frozen", dispatchUUID, frozenScript))
+	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+	clock.advance(4 * unreadBound)
+	frozen.noAnswer()
+	r.release("thaw")
+	if got := frozen.answer(); got != (InboxAnswer{ID: "frozen", OK: true}) {
+		t.Fatalf("the frame got %+v, want taken by its echo", got)
+	}
+	r.stepEnds()
+}
+
+// A stop pressed while a frame Claude Code reports nothing of is undecided, its step still open,
+// is answered as a stop of a step Claude Code does not answer is: not_taken at its bound,
+// withdrawing nothing. The frame stays owned and undecided, and the Send queued behind it stays
+// held, and is written once Claude Code goes on and the frame's echo takes it.
+func TestAStopWhileAFrameWithNoStateIsUndecidedIsAnsweredAsBefore(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	w := r.idleWatch()
+	frozen := r.dialInbox()
+	frozen.writeLine(marked("frozen", dispatchUUID, frozenScript))
+	turn := w.turnState("watch", true)
+	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+	clock.advance(time.Second)
+	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	g := r.dialInbox()
+	g.writeLine(gLine)
+	r.logged("Envoy delivery g waits")
+	clock.advance(unreadBound - time.Second)
+	frozen.undecidedAnswer("frozen")
+	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	clock.advance(turnStopTimeout)
+	stop.stopAnswer("stop", "not_taken")
+	g.noAnswer()
+	if r.journalHolds(JournalWithdrawn, gLine["uuid"].(string)) != nil {
+		t.Fatal("the stop withdrew the Send held behind the undecided frame")
+	}
+	r.release("thaw")
+	r.logged("Envoy delivery frozen is taken: its echo")
+	if got := g.answer(); got != (InboxAnswer{ID: "g", OK: true}) {
+		t.Fatalf("Send g got %+v, want taken", got)
+	}
+	writtenInOrder(t, r, dispatchUUID, gLine["uuid"].(string))
 }

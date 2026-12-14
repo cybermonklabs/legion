@@ -18,11 +18,14 @@ import (
 // its queue). It is undecided once the bridge holds a final state of it and a later result that
 // lists other inputs, in either order; or unreadBound after the newest of its hand-over, its final
 // state and such a result, where it then has a final state, has no state at all, or is still
-// queued with no turn running. An undecided frame is owned: a marked line is answered
-// codeUndecided, an unmarked line's request stays pending, it is never written to this Claude
-// Code again, and later evidence decides it. While one frame of an ended step is still in Claude
-// Code's queue, or an undecided one has no final state, no later frame is written: Claude Code
-// would put it into the same model request.
+// queued with no turn running. While its step is open, only a frame with no state at all, or one
+// waiting queued-only, has a bound: a frame reported started is a running turn, which has none,
+// and a queued frame's bound starts when its queued-only wait starts, at its queued state or at
+// the end of a turn Claude Code runs ahead of it, and stops while such a turn runs (paceQueued).
+// An undecided frame is owned: a marked line is answered codeUndecided, an unmarked line's request
+// stays pending, it is never written to this Claude Code again, and later evidence decides it.
+// While one frame of an ended step is still in Claude Code's queue, or an undecided one has no
+// final state, no later frame is written: Claude Code would put it into the same model request.
 
 const (
 	// codeUndecided answers a marked line whose frame Claude Code neither took nor refused by
@@ -47,8 +50,11 @@ type handedFrame struct {
 	// foreign is a result read after its hand-over that listed other inputs and not it, and
 	// fieldless one that listed none.
 	foreign, fieldless bool
-	undecided          bool
-	bound              <-chan time.Time
+	// behind is a turn of Claude Code's own having begun while it was unstarted in its open step
+	// (ownTurnStarts), which that turn's result, the end of the step, ends.
+	behind    bool
+	undecided bool
+	bound     <-chan time.Time
 }
 
 // resultInputs is what a result line says of the inputs of its turn: listed is whether it carries
@@ -69,7 +75,8 @@ func readResultInputs(uuids *[]string, turns int, errors []string) resultInputs 
 	return in
 }
 
-// handOver starts the evidence of d's frame, which the bridge has just written.
+// handOver starts the evidence of d's frame, which the bridge has just written, and, where this
+// Claude Code reports lifecycle states, its bound.
 func (b *bridge) handOver(d delivery) {
 	if d.uuid == "" {
 		return
@@ -77,7 +84,11 @@ func (b *bridge) handOver(d delivery) {
 	if b.handed == nil {
 		b.handed = make(map[string]*handedFrame)
 	}
-	b.handed[d.uuid] = &handedFrame{}
+	h := &handedFrame{}
+	b.handed[d.uuid] = h
+	if b.lifecycleSeen {
+		b.armFrame(d.uuid, h)
+	}
 }
 
 // frameLifecycle reads a command_lifecycle state of a frame the bridge wrote.
@@ -87,11 +98,19 @@ func (b *bridge) frameLifecycle(uuid, state string) {
 		return
 	}
 	b.lifecycleSeen = true
+	if !h.stepEnded && h.state != state {
+		// While its step is open, a new state ends the bound it had: a queued state starts its
+		// queued-only wait anew (paceQueued), a started frame is a running turn, which has no
+		// bound, and a frame with a final state waits for its step's result.
+		h.bound = nil
+	}
 	h.state = state
 	if state == "queued" || state == "started" || h.final {
+		b.paceQueued()
 		return
 	}
 	h.final = true
+	b.paceQueued()
 	if h.foreign {
 		b.undecide(uuid, "its final state came after a result that did not name it")
 		return
@@ -181,6 +200,51 @@ func (b *bridge) framesHold() bool {
 	return false
 }
 
+// ownTurnStarts reads an init of Claude Code's while a frame of the open step is still unstarted:
+// Claude Code writes a frame's started state before its step's init, so this is a turn of its own,
+// run ahead of that frame.
+func (b *bridge) ownTurnStarts() {
+	for _, h := range b.handed {
+		if !h.stepEnded && !h.final && (h.state == "" || h.state == "queued") {
+			h.behind = true
+		}
+	}
+	b.paceQueued()
+}
+
+// turnRuns is whether Claude Code runs a turn ahead of a frame waiting queued-only in its open
+// step: a frame reported started with no final state, a slash command's block, which is agent work
+// however long it runs (commandLifecycle), or a turn of its own (ownTurnStarts). The bridge's own
+// turn of a step whose frame Claude Code never started is no such turn.
+func (b *bridge) turnRuns() bool {
+	if b.command != "" {
+		return true
+	}
+	for _, h := range b.handed {
+		if h.state == "started" && !h.final || h.behind && !h.stepEnded {
+			return true
+		}
+	}
+	return false
+}
+
+// paceQueued stops the bound of each frame waiting queued-only in its open step while a turn runs
+// (turnRuns), and otherwise starts it where it has none: the bound starts when that wait starts.
+func (b *bridge) paceQueued() {
+	running := b.turnRuns()
+	for uuid, h := range b.handed {
+		if h.state != "queued" || h.stepEnded || h.final {
+			continue
+		}
+		switch {
+		case running:
+			h.bound = nil
+		case h.bound == nil:
+			b.armFrame(uuid, h)
+		}
+	}
+}
+
 // frameExpiry is the end of one bound of a frame (armFrame): the loop acts on it only while it is
 // still the frame's newest.
 type frameExpiry struct {
@@ -209,8 +273,9 @@ func (b *bridge) armFrame(uuid string, h *handedFrame) {
 }
 
 // expireFrame applies a frame's bound: it is undecided where it has a final state or no state at
-// all, or is still queued after a result with no turn running; a started frame waits for its
-// final state, and a queued one behind a running turn waits another bound.
+// all, or is still queued with no turn running, after a result or, its step open, with no turn of
+// Claude Code's ahead of it (turnRuns); a started frame waits for its final state, and a queued one
+// behind a running turn waits another bound, or, its step open, for that turn's end (paceQueued).
 func (b *bridge) expireFrame(e frameExpiry) {
 	h := b.handed[e.uuid]
 	if h == nil || h.bound != e.bound || h.undecided || b.claudeExited {
@@ -222,6 +287,10 @@ func (b *bridge) expireFrame(e frameExpiry) {
 		b.undecide(e.uuid, "no result named it within "+unreadBound.String()+" of its final state")
 	case h.state == "":
 		b.undecide(e.uuid, "Claude Code reported no state of it within "+unreadBound.String())
+	case h.state == "queued" && !h.stepEnded:
+		if !b.turnRuns() {
+			b.undecide(e.uuid, "it stayed queued with no turn running for "+unreadBound.String())
+		}
 	case h.state == "queued" && (h.foreign || h.fieldless) && !b.nativeTurnRunning():
 		b.undecide(e.uuid, "it stayed queued with no turn running for "+unreadBound.String())
 	case h.state == "queued":
