@@ -66,7 +66,7 @@ func retiringHead(t *testing.T, ttl, idle time.Duration) *retiring {
 func (h *retiring) claim(t *testing.T) {
 	t.Helper()
 	earlier := h.request.Revision
-	h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+	h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 	wait, held := waiting(h.z)
 	h.claimed, _ = recordRunsStored(t, h.s)
 	if !held || wait.requested <= earlier || h.claimed.Claim == nil || h.claimed.Claim.ID == "" || !h.claimed.Claim.Verify ||
@@ -253,7 +253,7 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 		}},
 		{name: "settled", want: RetirementRefused, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
 			answer(t, h.writer, h.request.Revision, h.s)
-			h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+			h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 			if st, _ := recordRunsStored(t, h.s); h.pub.count() != 1 || !st.SettledEmitted {
 				t.Fatalf("the answer published %d settlements and left %+v; the row needs the head settled", h.pub.count(), st)
 			}
@@ -284,7 +284,7 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 			b := openVerifyingStore(t, h.conn, h.fake)
 			readyHead(t, b)
 			waitHeadCached(t, func(st State) bool { return st.Claim == nil }, b)
-			testSummarizer(b, 0).pass(&recPub{}, logging.New("b"), h.fake.Now().UnixMilli())
+			testSummarizer(b, 0).pass(t.Context(), &recPub{}, logging.New("b"), h.fake.Now().UnixMilli())
 			made, _ := recordRunsStored(t, b)
 			if made.Claim == nil || made.Claim.ID == h.claimed.Claim.ID || made.Generation != h.claimed.Generation ||
 				made.Claim.Generation != h.claimed.Generation || made.Hash() != h.claimed.Hash() || storedRequest(t, b) <= h.request.Revision {
@@ -355,7 +355,7 @@ func TestRetirementsOfOneSnapshotBackOffAsTheListenersGiveUpsDo(t *testing.T) {
 		h.deleteRequest(t)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil && st.VerifyStops == i+1 }, h.s)
 		h.fake.Set(retryAt.Add(-time.Second))
-		h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+		h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 		if wait, held := waiting(h.z); held {
 			t.Fatalf("a second before stop %d runs out the listener holds wait %+v", i+1, wait)
 		}
@@ -392,7 +392,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		h.writer.store.casHook = func(string) {
 			attempts++
 			if attempts == 1 {
-				h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+				h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 				refreshed, _ = recordRunsStored(t, h.s)
 			}
 		}
@@ -407,7 +407,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 			t.Fatalf("the stop over the refreshed claim wrote %+v", stopped)
 		}
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
-		h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+		h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 		if wait, held := waiting(h.z); held || h.pub.count() != 0 {
 			t.Fatalf("after the stop the listener holds wait %+v (held %v) and published %d settlements", wait, held, h.pub.count())
 		}
@@ -426,7 +426,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		h.writer.store.casHook = func(string) {
 			attempts++
 			if attempts == 1 {
-				zb.pass(pubB, loggerB, lapse.UnixMilli())
+				zb.pass(t.Context(), pubB, loggerB, lapse.UnixMilli())
 			}
 		}
 		stopped, _ := h.retire(t)
@@ -439,7 +439,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 			t.Fatalf("the stop over the claim taken over wrote %+v", stopped)
 		}
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, b)
-		zb.pass(pubB, loggerB, lapse.UnixMilli())
+		zb.pass(t.Context(), pubB, loggerB, lapse.UnixMilli())
 		if wait, held := waiting(zb); held || pubB.count() != 0 {
 			t.Fatalf("after the stop the second listener holds wait %+v (held %v) and published %d settlements", wait, held, pubB.count())
 		}
@@ -460,7 +460,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 				readyHead(t, b)
 				waitHeadCached(t, func(st State) bool { return st.Claim == nil }, b)
 				zb = testSummarizer(b, 0)
-				zb.pass(pubB, logging.New("b"), h.fake.Now().UnixMilli())
+				zb.pass(t.Context(), pubB, logging.New("b"), h.fake.Now().UnixMilli())
 			}
 		}
 		outcome, revision, err := h.writer.RetireVerify(t.Context(), h.request)
@@ -483,7 +483,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 				after, afterRevision, storedRequest(t, b), made, madeRevision, wait.requested)
 		}
 		answer(t, h.writer, wait.requested, b)
-		zb.pass(pubB, logging.New("b"), h.fake.Now().UnixMilli())
+		zb.pass(t.Context(), pubB, logging.New("b"), h.fake.Now().UnixMilli())
 		if pubB.count() != 1 {
 			t.Fatalf("the new episode's answer published %d settlements, want 1", pubB.count())
 		}
@@ -499,7 +499,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		if _, after := recordRunsStored(t, h.s); after != before {
 			t.Fatalf("the retirement of an answered request wrote the record: revision %d became %d", before, after)
 		}
-		h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+		h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 		if h.pub.count() != 1 {
 			t.Fatalf("the answer published %d settlements, want 1", h.pub.count())
 		}
@@ -518,7 +518,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 			t.Fatalf("the authorization point of the retired claim on its answer = %v, %v; want refused", held, err)
 		}
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil && st.VerifiedRev == h.request.Revision }, h.s)
-		h.z.pass(h.pub, h.logger, now)
+		h.z.pass(t.Context(), h.pub, h.logger, now)
 		if wait, held := waiting(h.z); held || h.pub.count() != 0 {
 			t.Fatalf("on the answer after the stop the listener holds wait %+v (held %v) and published %d settlements", wait, held, h.pub.count())
 		}
@@ -535,7 +535,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		}
 		_, stoppedRevision := recordRunsStored(t, h.s)
 		h.fake.Advance(verifyTimeout)
-		h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+		h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 		after, afterRevision := recordRunsStored(t, h.s)
 		if wait, held := waiting(h.z); held || h.pub.count() != 0 || afterRevision != stoppedRevision || !reflect.DeepEqual(after, stopped) {
 			t.Fatalf("at the request's timeout the lagging listener holds wait %+v (held %v), published %d settlements and left %+v at %d; want the stop %+v at %d alone",
@@ -554,18 +554,18 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		h.deleteRequest(t)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s, b)
 		now := h.fake.Now().UnixMilli()
-		h.z.pass(h.pub, h.logger, now)
-		zb.pass(pubB, loggerB, now)
+		h.z.pass(t.Context(), h.pub, h.logger, now)
+		zb.pass(t.Context(), pubB, loggerB, now)
 		_, heldA := waiting(h.z)
 		_, heldB := waiting(zb)
 		if heldA || heldB || h.pub.count() != 0 || pubB.count() != 0 {
 			t.Fatalf("after the stop the listeners hold waits (%v, %v) and published %d and %d settlements", heldA, heldB, h.pub.count(), pubB.count())
 		}
 		h.fake.Set(time.UnixMilli(stopped.VerifyRetryAt))
-		zb.pass(pubB, loggerB, stopped.VerifyRetryAt)
+		zb.pass(t.Context(), pubB, loggerB, stopped.VerifyRetryAt)
 		renewed, heldB := waiting(zb)
 		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, h.s)
-		h.z.pass(h.pub, h.logger, stopped.VerifyRetryAt)
+		h.z.pass(t.Context(), h.pub, h.logger, stopped.VerifyRetryAt)
 		if _, heldA := waiting(h.z); heldA || !heldB || renewed.generation != stopped.Generation || renewed.requested <= h.request.Revision {
 			t.Fatalf("once the stop ran out the first listener holds a wait (%v) and the second %+v (held %v); want the second alone on a new episode of generation %d",
 				heldA, renewed, heldB, stopped.Generation)
@@ -584,15 +584,15 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		loggerR := logging.NewWithWriter("restarted", logsR)
 		lapse := time.UnixMilli(h.claimed.Claim.ClaimedAt).Add(verifyClaimWindow + claimMargin + time.Minute)
 		h.fake.Set(lapse)
-		zr.pass(pubR, loggerR, lapse.UnixMilli())
+		zr.pass(t.Context(), pubR, loggerR, lapse.UnixMilli())
 		if wait, held := waiting(zr); !held || wait.claimID != h.claimed.Claim.ID || wait.requested != h.request.Revision {
 			t.Fatalf("the restarted listener holds wait %+v (held %v); want claim %q taken over on request %d", wait, held, h.claimed.Claim.ID, h.request.Revision)
 		}
 		stopped, _ := h.retire(t)
 		h.deleteRequest(t)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, restarted)
-		zr.pass(pubR, loggerR, lapse.UnixMilli())
-		zr.pass(pubR, loggerR, time.UnixMilli(stopped.VerifyRetryAt).Add(-time.Second).UnixMilli())
+		zr.pass(t.Context(), pubR, loggerR, lapse.UnixMilli())
+		zr.pass(t.Context(), pubR, loggerR, time.UnixMilli(stopped.VerifyRetryAt).Add(-time.Second).UnixMilli())
 		if wait, held := waiting(zr); held || pubR.count() != 0 {
 			t.Fatalf("after the stop the restarted listener holds wait %+v (held %v) and published %d settlements", wait, held, pubR.count())
 		}
@@ -677,7 +677,7 @@ func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
 	h.retire(t)
 	h.deleteRequest(t)
 	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
-	h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+	h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 	stopped, revision := recordRunsStored(t, h.s)
 	carriage, err := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 	if err != nil || !carriage.Stopped {
@@ -703,7 +703,7 @@ func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
 			h.claimed.Generation, h.fake.Now(), after.Generation, stopped.VerifyRetryAt)
 	}
 	answer(t, h.writer, h.request.Revision, h.s)
-	h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+	h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 	if h.pub.count() != 1 {
 		t.Fatalf("the new episode's answer published %d settlements, want 1", h.pub.count())
 	}
@@ -824,7 +824,7 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 	t.Run("a newer stop", func(t *testing.T) {
 		h, read := stoppedHead(t, 0)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
-		h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+		h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 		h.fake.Set(time.UnixMilli(read.Stop.VerifyRetryAt))
 		h.claim(t)
 		newer, _ := h.retire(t)
@@ -960,7 +960,7 @@ func TestAClearRefusesAStopOfARecordCreatedAgain(t *testing.T) {
 				t.Fatalf("CarriesHead of the stopped record = %+v (%v), want it stopped", read, err)
 			}
 			waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
-			h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+			h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 
 			// Between Dispatch's read and its clear, the record expires and is created again,
 			// claimed, asked about and retired.

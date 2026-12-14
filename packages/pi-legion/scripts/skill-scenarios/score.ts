@@ -127,7 +127,11 @@ import {
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
-import { commandName, commandNamePattern } from "@legion/envoy-client/dispatch-command";
+import {
+  commandName,
+  commandNamePattern,
+  toolForCommand,
+} from "@legion/envoy-client/dispatch-command";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type * as TypeScript from "typescript";
@@ -1679,8 +1683,8 @@ function ledgerOf(runDir: string, session: string): LedgerLine[] {
     );
   return parsed(file, LedgerLine);
 }
-/** The ledger's name of a `dispatch` command's tool. */
-const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/[- ]/g, "_")}`;
+const toolOf = (call: DispatchCall) =>
+  toolForCommand(call.command) ?? `dispatch_${call.command.replace(/[- ]/g, "_")}`;
 /** Each `dispatch` command of a transcript's tool calls, in order (operations): its name as the
  * scorer reads it, the ledger's name of its tool (toolOf), and the refusal the call's result shows
  * for it, or undefined where the result shows none. */

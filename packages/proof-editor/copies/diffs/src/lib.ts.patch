@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,208 @@
+@@ -21,83 +21,210 @@
   * any app-shell singleton.
   */
  
@@ -132,6 +132,7 @@
 +import { relaxAskContentCheck } from "./ask-content";
 +import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 +import { authoredTrackerPlugin } from "./authored-tracker";
++import { autolinkHandlers } from "./autolink-address";
  import {
 -  dispatchMarkPlugins,
 -  remarkDispatchMarksPlugin,
@@ -168,7 +169,7 @@
  import { configureDispatchLinks } from "./dispatch-links";
 +import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 +import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-+import { dispatchMarkPlugins } from "./dispatch-marks";
++import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 +import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 +import type { BlockMark, ChangeDecorations } from "./display-decorations";
 +import { type DocumentJSON, documentFromJSON } from "./document-json";
@@ -187,7 +188,7 @@
 +  setActiveHighlights,
 +} from "./editor-highlights";
 +import { menuKeyDown } from "./editor-menu";
-+import { sublistOnMarkerLineSchema } from "./empty-list-paragraph";
++import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
 +import {
 +  type EditorInsertHost,
 +  fileIntakePlugin,
@@ -199,10 +200,10 @@
 +  setEditorInsertHost,
 +} from "./file-insertion";
 +import { foldAnchor } from "./fold-anchor";
++import { hardBreakHandlers } from "./hard-break-before-html";
 +import { insertMenuPlugin } from "./insert-menu";
 +import { linkBoxPlugin } from "./link-box";
 +import { configureListTab, listTabPlugin } from "./list-tab";
-+import { markdownWriterOptions } from "./markdown-writer-options";
 +import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 +import type { MermaidDrawer } from "./mermaid-svg";
 +import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
@@ -215,6 +216,7 @@
 +  type ProsemirrorMapping,
 +  readThePage,
 +} from "./progressive-build";
++import { proofMarkHandler } from "./proof-mark-writer";
 +import { recordMarkHistoryPlugin } from "./record-mark-history";
 +import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 +import {
@@ -271,7 +273,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +230,82 @@ export type {
+@@ -105,22 +232,82 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -358,7 +360,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +322,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +324,27 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -389,7 +391,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +354,96 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +356,96 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -490,7 +492,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +452,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +454,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -602,7 +604,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +563,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +565,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -616,7 +618,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +594,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +596,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -633,7 +635,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +608,282 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +610,282 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -935,7 +937,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +893,105 @@ export async function createProofEditor(
+@@ -304,49 +895,120 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1006,16 +1008,23 @@
 +    .use(fileIntakePlugin)
 +    .use(sharedUndo ? sharedUndoBatchPlugin : [])
      .config((ctx) => {
--      ctx.update(remarkStringifyOptionsCtx, (prev) => ({
--        ...prev,
--        handlers: {
--          ...(prev.handlers ?? {}),
--          proofMark: proofMarkHandler,
--          dispatchMark: dispatchMarkHandler,
--        },
--      }));
-+      // Both Markdown writers take their handlers and joins from ./markdown-writer-options.ts.
-+      ctx.update(remarkStringifyOptionsCtx, markdownWriterOptions);
+       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
+         ...prev,
+         handlers: {
+           ...(prev.handlers ?? {}),
++          // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
+           proofMark: proofMarkHandler,
+           dispatchMark: dispatchMarkHandler,
++          // A hard break keeps its line ending before inline HTML, and after a backslash is two
++          // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
++          ...hardBreakHandlers,
++          // An autolink's address is written without escapes (./autolink-address.ts).
++          ...autolinkHandlers,
+         },
++        // A blank line goes between an item's paragraph holding text and a sublist right after it
++        // that cannot interrupt it (./empty-list-paragraph.ts).
++        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
+       }));
        ctx.set(heatmapCtx.key, { mode: heatMapMode });
      })
      .create();
@@ -1060,7 +1069,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +999,205 @@ export async function createProofEditor(
+@@ -354,91 +1016,205 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1221,12 +1230,12 @@
 +    ): RemarkOutcome {
 +      if (view.isDestroyed) return { refused: "gone" };
 +      return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
-     },
--    focusMark(markId: string): void {
++    },
 +    commentOnSelection(): boolean {
 +      if (view.isDestroyed) return false;
 +      return commentOnSelection(view);
-+    },
+     },
+-    focusMark(markId: string): void {
 +    defineSelection(): boolean {
 +      if (view.isDestroyed) return false;
 +      return defineSelection(view);
@@ -1311,7 +1320,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1207,147 @@ export async function createProofEditor(
+@@ -448,16 +1224,147 @@ export async function createProofEditor(
        }
        return null;
      },
