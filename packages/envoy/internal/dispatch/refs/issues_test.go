@@ -90,9 +90,9 @@ func TestIssueRepositoryRefusesAChainPastTheDepthCap(t *testing.T) {
 
 	pastCap := fmt.Sprintf("CORE-%d", issueRepoCap+2)
 	resolved, err = IssueRepository(ctx, database.Pool, pastCap)
-	if err == nil {
-		t.Fatalf("%s, %d links below its root, resolved to %s, want the read refused",
-			pastCap, issueRepoCap+1, repoName(resolved))
+	if !errors.Is(err, ErrIssueRepositoryUnresolved) {
+		t.Fatalf("%s, %d links below its root, resolved to %s with error %v, want an unresolved-chain error",
+			pastCap, issueRepoCap+1, repoName(resolved), err)
 	}
 	if resolved != nil {
 		t.Fatalf("the refusal of %s also answered %s, want no repository with it", pastCap, repoName(resolved))
@@ -124,8 +124,8 @@ func TestIssueRepositoryRefusesALoopedParentChain(t *testing.T) {
 	}
 	for _, key := range []string{"CORE-1", "CORE-2"} {
 		resolved, err := IssueRepository(ctx, database.Pool, key)
-		if err == nil {
-			t.Errorf("%s in a looped chain resolved to %s, want the read refused", key, repoName(resolved))
+		if !errors.Is(err, ErrIssueRepositoryUnresolved) {
+			t.Errorf("%s in a looped chain resolved to %s with error %v, want an unresolved-chain error", key, repoName(resolved), err)
 		} else if resolved != nil {
 			t.Errorf("the refusal of %s also answered %s, want no repository with it", key, repoName(resolved))
 		}

@@ -1049,6 +1049,7 @@ go_test(
         "check_states_ci_test.go",
         "check_states_fence_test.go",
         "check_states_former_heads_test.go",
+        "check_states_lease_loss_test.go",
         "check_states_marks_test.go",
         "check_states_publish_test.go",
         "check_states_route_test.go",

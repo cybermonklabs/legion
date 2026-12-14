@@ -470,13 +470,17 @@ var issueRepositoryQuery = `
 	from issues i ` + IssueRepoJoin + `
 	where i.key = $1`
 
+// ErrIssueRepositoryUnresolved marks a parent chain that loops or exceeds IssueDepthCap.
+var ErrIssueRepositoryUnresolved = errors.New("issue repository parent chain unresolved")
+
 // IssueRepository is the repository the issue key resolves to, read through q: its own, the
 // nearest one above it on `child_of` in its own project, or its project's default repository;
 // nil when none resolves, and nil for an issue no row has and for the empty key. It runs
 // IssueRepoTerms for one key, the terms the issue reads run for a whole page, so it answers
 // exactly what the issue page shows; a chain the walk could not finish is an error rather than
-// the project's default, which would be a wrong answer. The results route makes this read for
-// the issue of a check.
+// the project's default, which would be a wrong answer. Such a chain returns
+// ErrIssueRepositoryUnresolved; database read errors remain distinct. The results route makes
+// this read for the issue of a check.
 func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string, error) {
 	if key == "" {
 		return nil, nil
@@ -492,7 +496,7 @@ func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string,
 		return nil, fmt.Errorf("resolve the repository of %s: %w", key, err)
 	}
 	if tooDeep {
-		return nil, fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops", key, IssueDepthCap)
+		return nil, fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops: %w", key, IssueDepthCap, ErrIssueRepositoryUnresolved)
 	}
 	return resolved, nil
 }

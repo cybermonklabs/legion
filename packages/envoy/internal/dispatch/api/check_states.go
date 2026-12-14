@@ -36,14 +36,14 @@ import (
 // own, such as a settlement of a pull request's CI, marks through check_states_owe_pull_request.
 //
 // The settler (checkStatesSettler) is woken on that channel in every process. A settle of one
-// issue runs under the issue's own lease, so one settle at a time computes its states: it reads
-// the marks that are due, computes the states from what Dispatch stores alone (the check blocks,
-// their results and retractions, the stored pull request heads and former heads) and from the
-// listener's CI record of each head (checkStatesCIAt), with no call to GitHub, compares each state
-// with the one it published last (check_states), and in one transaction under the issue's owner
-// lock appends one event for each difference, stores what it published and deletes the marks it
-// read. Changes that land between two computes count as one change, and the event carries the
-// state the settle computed then.
+// issue runs under the issue's own lease. If the lease session dies during a pass, publish refuses
+// a stale compute whose marks another settler consumed. Each round reads the marks that are due,
+// computes states from the check blocks, their results and retractions, the stored pull request
+// heads and former heads, and the listener's CI record of each head (checkStatesCIAt), with no
+// call to GitHub. It compares each state with the one it published last (check_states), and under
+// the issue's owner lock appends events, stores what it published and deletes the marks it read in
+// one transaction. Changes that land between two computes count as one change, and the event
+// carries the state the settle computed then.
 //
 // The settler holds no server and no GitHub client: its fields are the pool, the event broker,
 // the document service, the reader of the CI record and the reader of the heads. The state of a
@@ -55,8 +55,7 @@ import (
 const CheckStatesOwedChannel = "dispatch_check_states_owed"
 
 // checkStatesLeasePrefix is the start of the name of each issue's lease, which the issue key
-// ends: a settle runs under its issue's lease alone, so two processes settle two issues at once
-// and never one issue twice at once.
+// ends: normally one process settles an issue at a time, while different issues settle at once.
 const checkStatesLeasePrefix = "check-states:"
 
 // checkStatesSchedule is the settler's timing, a value so a test shortens it. minGap is the least
@@ -72,10 +71,10 @@ type checkStatesSchedule struct {
 	batch, rounds                                        int
 }
 
-// checkStatesProduction is the schedule a server runs. An idle pass reads check_states_owed
-// alone, so a sweep of a second costs one small read a second and settles a mark whose wake was
-// lost within two seconds. The fence waits 30 s, half the minute the dispatch command's client
-// waits for an answer, so the client reads the fence's refusal.
+// checkStatesProduction is the schedule a server runs. An idle pass reads the owed issues and
+// the next due time, so a sweep of a second settles a mark whose wake was lost within two
+// seconds. The fence waits 30 s, half the minute the dispatch command's client waits for an
+// answer, so the client reads the fence's refusal.
 var checkStatesProduction = checkStatesSchedule{
 	minGap: time.Second, sweep: time.Second, retry: 30 * time.Second, retryMax: 10 * time.Minute,
 	fenceWait: 30 * time.Second, fencePoll: 100 * time.Millisecond, batch: 20, rounds: 5,
@@ -112,6 +111,9 @@ type checkStatesSettler struct {
 	leases            duty.Leases
 	schedule          checkStatesSchedule
 	hooks             checkStatesHooks
+	// retryIssues is local to run's pass goroutine. It postpones another attempt, not the marks:
+	// fences must still see every due mark until a successful settlement deletes it.
+	retryIssues map[string]time.Time
 }
 
 // newCheckStatesSettler is the settler of a server of deps, on leases, the process's reservation
@@ -146,10 +148,10 @@ func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 }
 
 // pass settles up to batch issues that hold a due mark, the issue of the oldest mark first, each
-// under its own lease, and answers when the loop next runs with no wake: minGap from now where it
-// skipped an issue another process held, read a full batch or left a due mark after an issue's
-// last round; retry from now where a settle failed; else the earliest due time of a mark not due
-// yet, and sweep from now at the latest. A pass with nothing due reads check_states_owed alone.
+// under its own lease. A failed issue is skipped locally until retry, so its marks cannot starve
+// later issues and remain due for handoff fences. A full batch, skipped lease or unfinished
+// issue earns another pass after minGap; otherwise it waits for the next retry, due mark or
+// sweep, whichever comes first.
 func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	issues, err := c.owedIssues(ctx)
 	if err != nil {
@@ -160,19 +162,20 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 		return time.Now().Add(c.schedule.retry)
 	}
 	soon := len(issues) >= c.schedule.batch
-	failed := false
 	for _, issue := range issues {
 		ran, settleFailed, owed := c.settle(ctx, issue)
 		if ctx.Err() != nil {
 			return time.Time{}
 		}
-		failed = failed || settleFailed
+		if settleFailed {
+			if c.retryIssues == nil {
+				c.retryIssues = make(map[string]time.Time)
+			}
+			c.retryIssues[issue] = time.Now().Add(c.schedule.retry)
+		}
 		soon = soon || !ran || owed
 	}
-	switch {
-	case failed:
-		return time.Now().Add(c.schedule.retry)
-	case soon:
+	if soon {
 		return time.Now().Add(c.schedule.minGap)
 	}
 	wait, held, err := c.nextDue(ctx)
@@ -186,14 +189,30 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	if !held || wait > c.schedule.sweep {
 		wait = c.schedule.sweep
 	}
-	return time.Now().Add(wait)
+	next = time.Now().Add(wait)
+	for _, retryAt := range c.retryIssues {
+		if retryAt.Before(next) {
+			next = retryAt
+		}
+	}
+	return next
 }
 
-// owedIssues is up to batch issues that hold a due mark, the issue of the oldest mark first.
+// owedIssues is up to batch issues with due marks, oldest first, except failed issues whose local
+// retry time has not arrived. Their database marks are untouched.
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
+	excluded := make([]string, 0, len(c.retryIssues))
+	now := time.Now()
+	for issue, retryAt := range c.retryIssues {
+		if !now.Before(retryAt) {
+			delete(c.retryIssues, issue)
+		} else {
+			excluded = append(excluded, issue)
+		}
+	}
 	rows, err := c.pool.Query(ctx, `
-		select issue_key from check_states_owed where due_at <= now()
-		group by issue_key order by min(id) limit $1`, c.schedule.batch)
+		select issue_key from check_states_owed where due_at <= now() and issue_key <> all($2::text[])
+		group by issue_key order by min(id) limit $1`, c.schedule.batch, excluded)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues whose check states are owed: %w", err)
 	}
@@ -397,7 +416,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue)}
+	ownRepo, err := c.ownRepository(ctx, issue)
+	if err != nil {
+		return computed, err
+	}
+	placement := checkStatesPlacement{ownRepo: ownRepo}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
@@ -581,16 +604,21 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 	return checks, nil
 }
 
-// ownRepository is the repository issue resolves to, lower-cased, and "" where it resolves to none
-// or the lookup did not answer (refs.IssueRepository, which also refuses a parent chain deeper
-// than its cap): a result is then placed by its commit alone, as the results route places one
-// (resultBasisAt).
-func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) string {
+// ownRepository is the repository issue resolves to, lower-cased. A missing repository or a
+// parent chain the walk cannot finish falls back to commit-only placement, as the results route
+// does. A database read failure instead stops the settle and leaves its marks for a retry.
+func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) (string, error) {
 	repo, err := refs.IssueRepository(ctx, c.pool, issue)
-	if err != nil || repo == nil {
-		return ""
+	if errors.Is(err, refs.ErrIssueRepositoryUnresolved) {
+		return "", nil
 	}
-	return strings.ToLower(*repo)
+	if err != nil {
+		return "", err
+	}
+	if repo == nil {
+		return "", nil
+	}
+	return strings.ToLower(*repo), nil
 }
 
 // subjectsOf is the subjects of an issue whose stored heads are heads: the head of each open pull
@@ -760,8 +788,9 @@ func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckB
 
 // recordCIExpiry stores, before the settle's transaction opens, when the records of each current
 // head's pull request leave the CI bucket, on the pull request's row under every spelling of its
-// repository: pull_request_heads.ci_record_expires_at, moved later only (greatest), which the CI
-// reconcile pass reads to read a current head again once its record expires. It then sets
+// repository: pull_request_heads.ci_record_expires_at, moved later only, which the CI reconcile
+// pass reads to read a current head again once its record expires. Unchanged rows are not rewritten.
+// It then sets
 // computed.expiresAt to the earliest expiry of a record that no write will mark once it goes: a
 // record of a former head, which no reconcile pass reads again; one of a pull request whose
 // record is under more than one key, of which one can go while another stays; one of a pull
@@ -773,19 +802,19 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 		for number, pr := range subject.byPR {
 			givenUp := false
 			if !pr.isFormer && !pr.latest.IsZero() {
-				rows, err := c.pool.Query(ctx, `
-					update pull_request_heads
-					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)
+				if _, err := c.pool.Exec(ctx, `
+					update pull_request_heads set ci_record_expires_at = $3
 					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
-					returning coalesce(ci_gave_up_sha = head_sha, false)`, subject.repo, number, pr.latest, subject.head)
-				if err != nil {
+					  and (ci_record_expires_at is null or ci_record_expires_at < $3)`, subject.repo, number, pr.latest, subject.head); err != nil {
 					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", subject.repo, number, subject.head, err)
 				}
-				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
-				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", subject.repo, number, subject.head, err)
+				if err := c.pool.QueryRow(ctx, `
+					select exists (
+						select 1 from pull_request_heads
+						where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open'
+						  and ci_gave_up_sha = head_sha)`, subject.repo, number, subject.head).Scan(&givenUp); err != nil {
+					return fmt.Errorf("read whether CI of %s#%d at %s was given up: %w", subject.repo, number, subject.head, err)
 				}
-				givenUp = slices.Contains(answers, true)
 			}
 			if pr.earliest.IsZero() || !(pr.isFormer || pr.multiKey || givenUp || c.currentHeadExpiry) {
 				continue
@@ -832,8 +861,9 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // what each event published, in check_states for a check and in check_state_sets for a head's set
 // of checks, deletes the rows of heads it computed no state at (no open pull request is or was at
 // them) and of checks no longer in a head's set, with no event, and deletes the marks the round
-// read, by id. A head that names no repository is refused before it takes a serial, and the whole
-// transaction rolls back with every mark kept, so the next settle numbers on with no gap.
+// read, by id. A missing mark means another settler consumed it after this round read it: the
+// transaction rolls back, so the stale compute cannot overwrite that settler's publication. A
+// head that names no repository is also refused, with every mark kept and no serial gap.
 //
 // Where a read of the CI record failed in a way a later read may mend (computed.retry), the
 // states it read publish unknown for read_failed, the marks read are deleted all the same, so a
@@ -841,8 +871,8 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // with one more failure than the marks read counted. Where a record no write will mark once it
 // leaves the bucket was read (computed.expiresAt), one mark is left due a second after it goes,
 // unless one is already due by then. Neither of those marks notifies: each is due later, and the
-// loop's next pass reads when (nextDue). Only the settler writes check_states and
-// check_state_sets, under the issue's lease, so the rows it reads here are the newest published.
+// loop's next pass reads when (nextDue). Only settlers write check_states and check_state_sets;
+// the owner lock orders their transactions even if a lease session is lost during a pass.
 // It answers the events, which the caller publishes once the transaction has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
@@ -945,8 +975,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, fmt.Errorf("store the check states serial of %s: %w", issue, err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+	var deleted int64
+	if err := tx.QueryRow(ctx, `
+		with deleted as (delete from check_states_owed where id = any($1) returning id)
+		select count(*) from deleted`, marks).Scan(&deleted); err != nil {
 		return nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
+	}
+	if deleted != int64(len(marks)) {
+		return nil, fmt.Errorf("settle %s: deleted %d of %d marks; another settler consumed the rest", issue, deleted, len(marks))
 	}
 	if computed.retry {
 		if _, err := tx.Exec(ctx, `
