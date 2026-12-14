@@ -479,6 +479,9 @@ func TestTheRouteIndexComparisonAdmitsOnlyTheListedChanges(t *testing.T) {
 		{"an unlisted route whose base holds person", func(routes []route) {
 			routes[3]["scopes"] = []any{"people"}
 		}, func(routes []route) { routes[3]["scopes"] = []any{"person"} }, false},
+		{"an unlisted route holding person at the base and the head", func(routes []route) {
+			routes[3]["scopes"] = []any{"person"}
+		}, func(routes []route) { routes[3]["scopes"] = []any{"person"} }, false},
 		{"an unrelated description edit on a route whose base held person", func(routes []route) {
 			routes[0]["description"] = strings.Replace(inbox, "ordered by", "sorted by", 1)
 		}, nil, false},
