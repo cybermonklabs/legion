@@ -5,9 +5,9 @@
 // check after a merge. The retro task of an open issue whose pull request merged names no
 // findings_to, so an unmet requirement goes by report_defect (roles/pod.md), and omits the root
 // architect's role topic.
-// After the close, each retro's agent gets one task. The task says that the issue is closed,
-// that the retro moves it nowhere, that the retro skill's steps that move work back do not apply,
-// and where a finding goes. The retro completes with a plan
+// After the close, each retro's agent gets one task, whose fields name the retro after the close
+// (`retro: after_close`, which roles/pod.md reads as closed work the retro moves nowhere) and the
+// root architect's role topic its findings go to (`findings_to`). The retro completes with a plan
 // rating, which the daemon takes and the Dispatch stand-in records beside the retro's row; the
 // issue's status stays as the close left it; and an issue whose last run had its retro, or that
 // Legion never started, gets none. scripts/e2e/retro-after-close.sh builds this driver with
@@ -38,16 +38,16 @@
 // The driver names no production symbol of this change: it reads what the daemon records of a retro
 // through the Dispatch stand-in's step rows, the daemon's HTTP routes, the prompts the agents were
 // given and the claims the runtime launched, and three tables through SQL: run_retros, for an
-// issue's retros after a close (retrosAfterClose, which reads none where the table does not exist,
-// as on main), tree_lifecycles, for a lifecycle's epoch (lifecycleEpoch) and whether its cleanup is
-// reserved (treeCleanup), and outbox, for the linger_close row a park queues, which it brings due
-// with the issue's linger_until (endLinger), for the linger_close rows that name the end of a
-// tree's last retro after a close (retrosEndedRows), which it brings due with that end and the
-// tree's run_retros ends moved an hour back (passHourAfterRetros), and for a retro phase's start
-// row still queued (queuedRetroStarts). So the same file builds and runs on main beside this
-// branch's linger_end_test.go (endLinger) and its change of the Dispatch stand-in
-// (dispatch_board_test.go), which the script's negative control lays over main with it
-// (scripts/e2e/docs/retro-after-close.md).
+// issue's retros after a close (retrosAfterClose) and a tree's open ones (openRetrosOfTree), each
+// reading none where the table does not exist, as on main, tree_lifecycles, for a lifecycle's
+// epoch (lifecycleEpoch) and whether its cleanup is reserved (treeCleanup), and outbox, for the
+// linger_close row a park queues, which it brings due with the issue's linger_until (endLinger),
+// for the linger_close rows that name the end of a tree's last retro after a close
+// (retrosEndedRows), which it brings due with that end and the tree's run_retros ends moved an hour
+// back (passHourAfterRetros), and for a retro phase's start row still queued (queuedRetroStarts).
+// So the same file builds and runs on main beside this branch's linger_end_test.go (endLinger) and
+// its change of the Dispatch stand-in (dispatch_board_test.go), which the script's negative control
+// lays over main with it (scripts/e2e/docs/retro-after-close.md).
 //
 // Each step runs on its own and prints `== <step>`, then `ok <step>` or `FAIL <step> at
 // <assertion>`; a step that fails does not stop the next, and the test fails at the end if any
@@ -104,10 +104,6 @@ const (
 	// hand.
 	retroLinger = 72 * time.Hour
 )
-
-// retroArchitectWakeOpening is the opening of the daemon's wake task to the root architect of a
-// tree that left the workflow (workflow's retroArchitectWakeTask).
-const retroArchitectWakeOpening = "Your tree left the workflow, and the daemon stopped your session with it. A retro Legion runs after the close of an issue ran in your tree within the last hour"
 
 // retroStepFailure is what a step's assertion ends the step with: the assertion that did not hold.
 type retroStepFailure struct{ at string }
@@ -823,12 +819,24 @@ func (r *retroLive) wokenArchitect(root string, token claim.Token, file, boot, f
 	envoy := r.joinEnvoy(resumed)
 	r.until("the kept finding delivered to the resumed architect's session", retroWait, func() bool { return envoy.got(finding) == 1 })
 	wake := resumed.next()
-	if prompts := resumed.promptsFrom(0); len(prompts) != 1 || !strings.Contains(wake.Message, retroArchitectWakeOpening) {
-		r.fail("the resumed architect %s got %d tasks (first %q), want one retro wake task holding %q",
-			token, len(prompts), wake.Message, retroArchitectWakeOpening)
+	if prompts := resumed.promptsFrom(0); len(prompts) != 1 || !isRetroArchitectWake(wake.Message, root, token) {
+		r.fail("the resumed architect %s got %d tasks (first %q), want one retro wake task: a pod-wake record of %s, wake role_message on its role topic, stopped_by workflow_left, retro_after_close true, retro_within_hours 1",
+			token, len(prompts), wake.Message, root)
 	}
 	r.note("read back: the daemon resumed %s from its kept session file %s on the listener's wake; the session took the role, was delivered the finding once and received the daemon's retro wake task once", token, file)
 	return resumed
+}
+
+// isRetroArchitectWake says whether task is the daemon's wake task to token, the architect of root,
+// for a message to its role topic while its tree, out of the workflow, takes a retro's finding
+// (workflow's RetroArchitectWakeTask): a pod-wake record of root, woken by a role message on that
+// topic, its session stopped by the tree's leave of the workflow, after a retro after a close in
+// the tree within the last hour.
+func isRetroArchitectWake(task, root string, token claim.Token) bool {
+	fields := testfield.Fields(task)
+	return fields["kind"] == "pod-wake" && fields["issue"] == root && fields["wake"] == "role_message" &&
+		fields["topic"] == notify.RoleTopicPrefix+string(token) && fields["stopped_by"] == "workflow_left" &&
+		fields["retro_after_close"] == "true" && fields["retro_within_hours"] == "1"
 }
 
 // member-open-at-root-close: step 3's child C2 left its retro unreported while the test root
@@ -860,8 +868,8 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 	token := r.root.token
 	r.root.endTurn()
 	r.waitState(token, supervise.StateIdle)
-	if _, open := r.retrosAfterClose(c); open != 1 {
-		r.fail("%s holds %d open retros after a close before the todo, want 1", c, open)
+	if open := r.openRetrosOfTree(r.tree); !slices.Equal(open, []string{c}) {
+		r.fail("%s's tree holds the open retros after a close of %v before the todo, want %s's alone", r.tree, open, c)
 	}
 	before := r.retrosEndedRows(r.tree)
 	time.Sleep(liveSettle)
@@ -1883,19 +1891,39 @@ func (r *retroLive) markOf(issue string, role claim.Role) taskMark {
 // of those are open, read through SQL. A database with no run_retros table, main's, holds none.
 func (r *retroLive) retrosAfterClose(issue string) (opened, open int) {
 	r.t.Helper()
-	ctx := context.Background()
-	var table bool
-	if err := r.st.Pool().QueryRow(ctx, "select to_regclass('run_retros') is not null").Scan(&table); err != nil {
-		r.fail("look for the run_retros table: %v", err)
-	}
-	if !table {
+	if !r.runRetrosTable() {
 		return 0, 0
 	}
-	if err := r.st.Pool().QueryRow(ctx, `select count(*) filter (where opened_at is not null),
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) filter (where opened_at is not null),
 		count(*) filter (where opened_at is not null and ended_at is null) from run_retros where issue = $1`, issue).Scan(&opened, &open); err != nil {
 		r.fail("read the run_retros rows of %s: %v", issue, err)
 	}
 	return opened, open
+}
+
+// openRetrosOfTree is each issue whose retro after a close is open in tree, the tree its run_retros
+// row names, in key order, read through SQL. A database with no run_retros table, main's, holds none.
+func (r *retroLive) openRetrosOfTree(tree string) []string {
+	r.t.Helper()
+	if !r.runRetrosTable() {
+		return nil
+	}
+	var issues []string
+	if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(array_agg(issue order by issue), '{}') from run_retros
+		where tree = $1 and opened_at is not null and ended_at is null`, tree).Scan(&issues); err != nil {
+		r.fail("read the open retros after a close of tree %s: %v", tree, err)
+	}
+	return issues
+}
+
+// runRetrosTable says whether the database holds the run_retros table, which main's does not.
+func (r *retroLive) runRetrosTable() bool {
+	r.t.Helper()
+	var table bool
+	if err := r.st.Pool().QueryRow(context.Background(), "select to_regclass('run_retros') is not null").Scan(&table); err != nil {
+		r.fail("look for the run_retros table: %v", err)
+	}
+	return table
 }
 
 // retroTasksSince is how many retro tasks role's claim on issue was given after mark: a prompt
