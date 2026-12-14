@@ -1320,12 +1320,15 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			name:      "workflow-page-rate-limit-429",
 			bodyText:  "RL429AA\rRL429BB",
 			hasLoneCR: true,
+			// The limit answers pr-checks.yml, the last listing whose failure reaches last_error
+			// (delivery/reconcile.go runOnce): a request the client holds behind the limit fails with
+			// the limit's stored github_rate_limits.updated_at in its text (githubapp/deliveries.go:153).
+			// Retry-After in seconds gives the text's wait without a clock (serverwait.Read).
 			setup: func(gh *r4NativeGitHubStandIn, body string) {
 				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
-					if strings.Contains(r.URL.Path, "deploy.yml") {
+					if strings.Contains(r.URL.Path, "pr-checks.yml") {
 						w.Header().Set("Content-Type", "application/json")
-						w.Header().Set("X-RateLimit-Remaining", "0")
-						w.Header().Set("X-RateLimit-Reset", "1900000000")
+						w.Header().Set("Retry-After", "60")
 						w.WriteHeader(http.StatusTooManyRequests)
 						_, _ = io.WriteString(w, `{"message":"`+body+`"}`)
 						return true

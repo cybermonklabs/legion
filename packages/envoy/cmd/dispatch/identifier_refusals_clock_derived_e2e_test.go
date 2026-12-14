@@ -309,11 +309,49 @@ func (r *identifierPassRecord) launched(s *identifierRoleStack) {
 	r.process, r.alignment = s.Process, s.ClockAlignment
 }
 
+// identifierProcessOutputs holds, by process, the lines of each Dispatch process whose output the
+// harness observes (identifierObserveOutput).
+var identifierProcessOutputs sync.Map
+
+type identifierOutputLines struct {
+	mu    sync.Mutex
+	lines []identifierPassOutput
+}
+
+// identifierObserveOutput records each line process writes to its output pipe with the harness
+// reading taken inside the pipe's write of that line. A line written before the call holds the
+// reading of the call, which is after the line arrived.
+func identifierObserveOutput(process *dispatchProcess) {
+	received := &identifierOutputLines{}
+	identifierProcessOutputs.Store(process, received)
+	process.Output.Observe(func(line string) {
+		receipt := identifierReadHarnessClock()
+		received.mu.Lock()
+		received.lines = append(received.lines, identifierPassOutput{Line: line, Receipt: receipt})
+		received.mu.Unlock()
+	})
+}
+
+// identifierOutputsOf is every line identifierObserveOutput recorded of process, none for a process
+// the harness did not observe.
+func identifierOutputsOf(process *dispatchProcess) []identifierPassOutput {
+	value, ok := identifierProcessOutputs.Load(process)
+	if !ok {
+		return nil
+	}
+	received := value.(*identifierOutputLines)
+	received.mu.Lock()
+	defer received.mu.Unlock()
+	return slices.Clone(received.lines)
+}
+
 // pass is the record's witness. The process must have exited, so its log is whole, and have run
 // exactly one leased reconcile pass (duty.Exclusive logs each pass that ran or that a shutdown cut
 // short): the launch bounds that pass's sample below, and above it the first request the stand-in
 // received from the launch until the next process's that the pass's own steps send after the
-// sample (identifierPassStepKey), the merged search or a listing of one of its steps' workflows.
+// sample (identifierPassStepKey), the merged search or a listing of one of its steps' workflows,
+// or the harness's receipt of the process's first step failure line where that came first
+// (identifierOnePassOf, identifierObserveOutput).
 func (r *identifierPassRecord) pass() *identifierReconcilePass {
 	gap := func(format string, args ...any) *identifierReconcilePass {
 		return &identifierReconcilePass{Gap: r.role + " " + fmt.Sprintf(format, args...)}
@@ -358,8 +396,8 @@ func (r *identifierPassRecord) pass() *identifierReconcilePass {
 			requests = append(requests, request)
 		}
 	}
-	passes := identifierReconcilePassesOf(r.started, [][]identifierStandInRequest{requests})
-	pass := &passes[0]
+	one := identifierOnePassOf(r.started, requests, identifierOutputsOf(r.process))
+	pass := &one
 	pass.Steps, pass.DispatchPID, pass.Alignment = steps, r.process.Cmd.Process.Pid, r.alignment
 	return pass
 }

@@ -668,6 +668,56 @@ func identifierReconcilePassesOf(start identifierClockReading, passes [][]identi
 	return out
 }
 
+// identifierPassOutput is a line the process of a reconcile pass wrote to its output pipe, with the
+// harness reading taken as the line reached the harness (logtest.Buffer.Observe).
+type identifierPassOutput struct {
+	Line    string
+	Receipt identifierClockReading
+}
+
+// identifierPassFailureLine is a line (*Reconcile).runOnce logs only after a step it runs after its
+// clock sample (delivery/reconcile.go:236) has returned: record's "dispatch delivery: <step>" for
+// a step that reads GitHub, logEarlyFailures' for the head refresh and the close, and the
+// permission check's, each with the step's error. Nothing else logs these messages; the two
+// recorded steps whose names other files use as well are left out.
+var identifierPassFailureLine = regexp.MustCompile(`^time=\S+ level=ERROR msg="dispatch delivery: (` +
+	`reconcile merged pull requests|reconcile partial pull requests|reconcile pull request heads|close pull requests|` +
+	`reconcile deploy workflow runs|reconcile PR-checks workflow runs|read attribution inputs of stored pull requests|` +
+	`attribute merged pull requests to deploys|GitHub App permission check)" error=`)
+
+// identifierOnePassOf is the witness of a process's one reconcile pass from the stand-in's receipts
+// of its requests (identifierReconcilePassesOf) and the lines the process wrote. Where the pass sent
+// the stand-in no request, or one of its failure lines reached the harness before its first request,
+// the harness's receipt of that line bounds the sample above instead. With one pass in the process,
+// each such line is the pass's. The line's own time attribute is the process's clock and witnesses
+// nothing.
+func identifierOnePassOf(start identifierClockReading, requests []identifierStandInRequest, outputs []identifierPassOutput) identifierReconcilePass {
+	pass := identifierReconcilePassesOf(start, [][]identifierStandInRequest{requests})[0]
+	var first *identifierPassOutput
+	for index := range outputs {
+		if identifierPassFailureLine.MatchString(outputs[index].Line) && (first == nil || outputs[index].Receipt.Mono < first.Receipt.Mono) {
+			first = &outputs[index]
+		}
+	}
+	switch {
+	case first == nil:
+		if len(requests) == 0 {
+			pass.Gap = "pass 1 sent the stand-in no request and logged no step failure the harness received, so nothing bounds its sample above"
+		}
+		return pass
+	case len(requests) > 0 && (pass.Gap != "" || pass.Upper.Mono <= first.Receipt.Mono):
+		return pass
+	}
+	step := identifierPassFailureLine.FindStringSubmatch(first.Line)[1]
+	pass.Lower, pass.LowerSource = start, "the harness reading before the process started"
+	pass.Upper, pass.UpperSource = first.Receipt, "the harness's receipt of the pass's "+strconv.Quote(step)+" failure line on the process's output pipe"
+	pass.Gap = ""
+	if err := identifierHarnessBracketError(pass.Lower, pass.Upper); err != nil {
+		pass.Gap = fmt.Sprintf("pass 1's bounds: %v", err)
+	}
+	return pass
+}
+
 // identifierSampleInterval is a closed interval of pass samples, empty where From is after To.
 type identifierSampleInterval struct{ From, To time.Time }
 
@@ -1685,6 +1735,14 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		}, resumed)
 	}
 	resumedText := func(until time.Time) string { return text(through.Add(-time.Hour), until, "R4A\rB") }
+	failureLine := `time=2026-12-14T06:00:01.623Z level=ERROR msg="dispatch delivery: reconcile merged pull requests" error="x"`
+	// outputPass is the one pass of a process launched at started that sent the stand-in requests
+	// and wrote line, which reached the harness at received.
+	outputPass := func(started time.Time, requests []identifierStandInRequest, received time.Time, line string) *identifierReconcilePass {
+		one := identifierOnePassOf(harness(started), requests, []identifierPassOutput{{Line: line, Receipt: harness(received)}})
+		one.Steps, one.DispatchPID, one.Alignment = resumed, leftPID, alignment(leftPID)
+		return &one
+	}
 
 	t.Run("fragments-of-each-pass-bind", func(t *testing.T) {
 		for _, form := range []struct {
@@ -1697,6 +1755,8 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 				pass(leftPID, leftSample.Add(-100*time.Millisecond), firstPass(leftSample), backfill),
 				pass(rightPID, rightSample.Add(-100*time.Millisecond), firstPass(rightSample), backfill)},
 			{"later-pass-bounded-by-the-previous-pass", resumedText(leftSample), resumedText(rightSample), laterPass(-time.Millisecond), rightPass},
+			{"pass-bounded-by-the-receipt-of-its-failure-line", resumedText(leftSample), resumedText(rightSample),
+				outputPass(leftSample.Add(-100*time.Millisecond), nil, leftSample.Add(2*time.Millisecond), failureLine), rightPass},
 		} {
 			t.Run(form.name, func(t *testing.T) {
 				result := compareText(form.left, form.right, form.lp, form.rp, true)
@@ -1739,6 +1799,18 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			pass(leftPID, leftSample.Add(-1100*time.Millisecond), [][]identifierStandInRequest{{}, {{"install", harness(leftSample.Add(time.Millisecond))}}}, resumed)},
 		{"fragment-with-no-pass", "has no pass witness", resumedText(leftSample), nil},
 		{"pass-witness-aligned-to-another-process", "names pid 4999", resumedText(leftSample), &otherProcess},
+		{"failure-line-received-before-the-pass-sample", "no single sample", resumedText(second.Add(50 * time.Millisecond)),
+			outputPass(second.Add(-100*time.Millisecond), nil, second.Add(-50*time.Millisecond), failureLine)},
+		{"bound-after-the-first-failure-line", "no single sample", resumedText(second.Add(time.Second)),
+			outputPass(second.Add(-100*time.Millisecond), []identifierStandInRequest{{"search", harness(second.Add(1100 * time.Millisecond))}}, second.Add(50*time.Millisecond), failureLine)},
+		{"failure-line-received-before-the-launch", "its pass has no witness", resumedText(leftSample),
+			outputPass(leftSample.Add(-100*time.Millisecond), nil, leftSample.Add(-200*time.Millisecond), failureLine)},
+		{"output-not-attributable-to-the-pass", "its pass has no witness", resumedText(leftSample),
+			outputPass(leftSample.Add(-100*time.Millisecond), nil, leftSample.Add(2*time.Millisecond), `time=2026-12-14T06:00:01.625Z level=INFO msg="dispatch duty: leased pass ran" lease=delivery-reconcile`)},
+		{"step-warning-is-no-failure-line", "its pass has no witness", resumedText(leftSample),
+			outputPass(leftSample.Add(-100*time.Millisecond), nil, leftSample.Add(2*time.Millisecond), `time=2026-12-14T06:00:01.625Z level=WARN msg="dispatch delivery: reconcile pull request" error="x"`)},
+		{"another-logger-failure-line", "its pass has no witness", resumedText(leftSample),
+			outputPass(leftSample.Add(-100*time.Millisecond), nil, leftSample.Add(2*time.Millisecond), `time=2026-12-14T06:00:01.625Z level=ERROR msg="dispatch delivery: acknowledge message" error="x"`)},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			result := compareText(control.left, resumedText(rightSample), control.lp, rightPass, true)
