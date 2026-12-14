@@ -685,16 +685,18 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 	}
 }
 
-// A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
-// The resume threshold must not move to this release's entry and discard those live sessions.
+// The resume threshold is the task-branch entry: the first contract whose pods' Oh My Pi takes
+// --resume-in-cwd. The floor, which the one-call-completion entry raised past that entry, sits at
+// or above it, so every pod the daemon keeps is at or above the resume threshold and takes the
+// flag; a pod below the resume threshold is below the floor and is updated, not resumed.
 func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 	t.Parallel()
 	contracts := sandboxContracts()
 	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want || contracts.TaskBranch != want {
 		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
 	}
-	if contracts.ResumeInCWD-1 < contracts.Floor {
-		t.Fatalf("the contract below the task-branch entry %d is below the floor %d, so the unsupported-route stage cannot exercise both rules", contracts.ResumeInCWD, contracts.Floor)
+	if contracts.Floor < contracts.ResumeInCWD {
+		t.Fatalf("the floor %d is below the resume threshold %d, so a kept pod could sit below the threshold and not take --resume-in-cwd", contracts.Floor, contracts.ResumeInCWD)
 	}
 }
 
