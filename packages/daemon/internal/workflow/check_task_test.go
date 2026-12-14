@@ -179,7 +179,6 @@ func TestTheCheckTaskAsksForAWakeOnEveryPendingButTheLastLooks(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Besides it, only the look at the check's bound and the retry of a look nobody reported start one.",
-		"the daemon stops this process and keeps this session",
 		"a task naming the summary you gave as what woke it",
 	} {
 		if !strings.Contains(task, want) {

@@ -26,11 +26,6 @@
 #   branch and head `git ls-remote` reads.
 # - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh installs the
 #   pinned one.
-# - LIVE_RIG_PREBUILT optionally names a directory built from this checkout in a build Job:
-#   envoy-listener, fixturebuckets, legion and driver, or driver-<control> for a --control whose
-#   driver is built from a changed copy of the checkout (control_mutation,
-#   lib/role-profile-controls.sh). Missing files refuse the run; such a control never takes the
-#   normal driver.
 # - ROLE_PROFILE_TMUX_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps
 #   transcripts, build logs, captured requests, each leg's daemon log, scratch repository copies
 #   and report.json. The README describes each behavior and its negative control.
@@ -186,12 +181,14 @@ if [ -n "$prebuilt" ]; then
   cp "$prebuilt/legion" "$prep/bin/legion" && chmod 0755 "$prep/bin/legion" ||
     fail "could not take the prebuilt legion from $prebuilt"
   export LEGION_E2E_LEGION_BINARY=$prep/bin/legion LEGION_E2E_CHECKOUT_ROOT=$root
-  export LEGION_E2E_PREBUILT_ENVOY=$prep/bin
   note "took this checkout's listener, fixturebuckets and legion from $prebuilt"
 else
   go -C "$root/packages/envoy" build -o "$prep/bin/envoy-listener" ./cmd/listener || fail "./cmd/listener did not build"
+  go -C "$root/packages/envoy" build -o "$prep/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+    fail "./internal/testnats/cmd/fixturebuckets did not build"
 fi
 export LEGION_E2E_LISTENER_BIN=$prep/bin/envoy-listener
+export LEGION_E2E_PREBUILT_ENVOY=$prep/bin
 # The claude-envoy plugins a Claude Code pane loads, built from this checkout outside it: a pull
 # request's tree carries no fresh dist/ or legion/.
 bun "$root/packages/claude-envoy/scripts/build.ts" --out "$prep/claude-envoy" >"$evidence/logs/build-claude-envoy.log" 2>&1 ||
