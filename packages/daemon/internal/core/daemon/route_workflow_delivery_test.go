@@ -1,6 +1,7 @@
 package daemon_test
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -45,6 +46,20 @@ func TestWorkflowStopNoticeCarriedOnShown(t *testing.T) {
 	}
 	if len(s.Notices) != 1 || s.Notices[0].Notice != publish.Notice || s.Notices[0].Ref != ref || len(s.Delivery.Owed) != 0 {
 		t.Fatalf("bindings=%+v delivery owed=%+v; want one binding to the original obligation and no duplicate wait", s.Notices, s.Delivery.Owed)
+	}
+	for _, part := range []daemon.Part{daemon.PartTable, daemon.PartWorkflow} {
+		forged := daemon.WorkflowDeliveryWorkflowEvent(daemon.WorkflowTableEvent(daemon.NoticeCarriedEvent(5050, ref)))
+		forged.Part = part
+		after, denied := daemon.StepWorkflowDelivery(l, dl, s, forged)
+		if !reflect.DeepEqual(after, s) {
+			t.Fatalf("external carry with outer part %q changed state: got %+v, want %+v", part, after, s)
+		}
+		want := []daemon.WorkflowDeliveryEffect{{Part: daemon.PartRoute, Route: daemon.WorkflowDeliveryRefusal{
+			Kind: daemon.RefuseExternalNoticeCarried, Ref: ref,
+		}}}
+		if !reflect.DeepEqual(denied, want) {
+			t.Fatalf("external carry with outer part %q answered %+v, want %+v", part, denied, want)
+		}
 	}
 
 	s, _ = daemon.StepWorkflowDelivery(l, dl, s, daemon.WorkflowDeliveryDeliveryEvent(
