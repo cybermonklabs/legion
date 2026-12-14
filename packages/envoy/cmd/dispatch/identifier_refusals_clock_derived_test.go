@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -528,6 +529,66 @@ const (
 type identifierStandInRequest struct {
 	Key     string
 	Receipt identifierClockReading
+}
+
+func identifierRunsStepKey(workflowPath string) string {
+	return "runs " + sha256HexString(workflowPath)[:16]
+}
+
+// identifierStepRequests is each of requests that a step of steps sends after its pass's sample
+// (identifierPassStepKey): the merged search, and a listing of a workflow one of the steps reads.
+func identifierStepRequests(steps []identifierReconcileStep, requests []identifierStandInRequest) []identifierStandInRequest {
+	keys := map[string]bool{"search": true}
+	for _, step := range steps {
+		if step.WorkflowPath != "" {
+			keys[identifierRunsStepKey(step.WorkflowPath)] = true
+		}
+	}
+	var out []identifierStandInRequest
+	for _, request := range requests {
+		if keys[request.Key] {
+			out = append(out, request)
+		}
+	}
+	return out
+}
+
+// identifierPassRequestLines is a line for each request a GitHub stand-in received from the launch
+// of a pass's process, read at launch, until the next launch it marked, which attributes the
+// request to that pass (identifierStandInLaunches), in the order received: its step key and the
+// steps of the pass that send it, its receipt, and whether it is the earliest request a step sends
+// after the sample, which bounds the sample above unless a failure line reached the harness first
+// (identifierOnePassOf). A key is fixed text or a digest, so a line holds no identifier.
+func identifierPassRequestLines(pass string, steps []identifierReconcileStep, launch identifierClockReading, requests []identifierStandInRequest) []string {
+	sent := map[string][]string{}
+	for _, step := range steps {
+		key := "search"
+		if step.WorkflowPath != "" {
+			key = identifierRunsStepKey(step.WorkflowPath)
+		}
+		sent[key] = append(sent[key], step.Step)
+	}
+	ordered := slices.Clone(requests)
+	slices.SortStableFunc(ordered, func(a, b identifierStandInRequest) int { return cmp.Compare(a.Receipt.Mono, b.Receipt.Mono) })
+	earliest := slices.IndexFunc(ordered, func(request identifierStandInRequest) bool { return sent[request.Key] != nil })
+	lines := make([]string, 0, len(ordered))
+	for index, request := range ordered {
+		key, use := "none", "no step of the pass sends it after the sample, so it bounds nothing"
+		if request.Key != "" {
+			key = strconv.Quote(request.Key)
+		}
+		switch {
+		case index == earliest:
+			use = "the earliest request a step of the pass sends after the sample (" + strings.Join(sent[request.Key], ", ") + ")"
+		case sent[request.Key] != nil:
+			use = "a later request a step of the pass sends (" + strings.Join(sent[request.Key], ", ") + ")"
+		case request.Key != "":
+			use = "a listing of a workflow no step of the pass reads, so it bounds nothing"
+		}
+		lines = append(lines, fmt.Sprintf("request %d of %d, attributed to %s: key=%s received %s, launch+%s: %s",
+			index+1, len(ordered), pass, key, request.Receipt.Wall.Format(time.RFC3339Nano), request.Receipt.Mono-launch.Mono, use))
+	}
+	return lines
 }
 
 // identifierReconcileStep is one windowed step of a reconcile pass: the scope walkWindowed writes
@@ -1089,16 +1150,7 @@ func identifierPassSamples(text string, pass *identifierReconcilePass) (identifi
 		return identifierPassPrints{}, nil, err
 	}
 	for _, fragment := range fragments {
-		var steps []identifierReconcileStep
-		for _, candidate := range pass.Steps {
-			switch {
-			case !strings.HasSuffix(fragment.Before, candidate.Scope):
-			case len(steps) == 0 || len(candidate.Scope) > len(steps[0].Scope):
-				steps = []identifierReconcileStep{candidate}
-			case len(candidate.Scope) == len(steps[0].Scope):
-				steps = append(steps, candidate)
-			}
-		}
+		steps := identifierFragmentSteps(fragment, pass.Steps)
 		if len(steps) == 0 {
 			return identifierPassPrints{}, nil, fmt.Errorf("window [%s, %s] names no windowed step of its pass", fragment.From, fragment.To)
 		}
@@ -1124,6 +1176,98 @@ func identifierPassSamples(text string, pass *identifierReconcilePass) (identifi
 			pass.Lower.Wall.Format(time.RFC3339Nano), pass.Upper.Wall.Format(time.RFC3339Nano), strings.Join(printed, " "))
 	}
 	return identifierPassPrints{fragments, created}, feasible, nil
+}
+
+// identifierFragmentSteps is every step of steps that writes the longest scope ending the text
+// before fragment: a workflow's listing and its backfills write one (identifierPassSteps).
+func identifierFragmentSteps(fragment identifierWindowFragment, steps []identifierReconcileStep) []identifierReconcileStep {
+	var out []identifierReconcileStep
+	for _, candidate := range steps {
+		switch {
+		case !strings.HasSuffix(fragment.Before, candidate.Scope):
+		case len(out) == 0 || len(candidate.Scope) > len(out[0].Scope):
+			out = []identifierReconcileStep{candidate}
+		case len(candidate.Scope) == len(out[0].Scope):
+			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
+// identifierFragmentWalk is how one step of a pass reaches a window fragment a text prints: for a
+// regular step, the halvings walkWindowed made from the step's top-level window, true for a second
+// half, and each window the walk asked for from that one down; for a runs backfill, the window it
+// stopped at as walkWindowed reads it. The windows are those of the earliest sample that explains
+// the text, and Samples is every such sample.
+type identifierFragmentWalk struct {
+	Fragment identifierWindowFragment
+	Step     string
+	Backfill bool
+	Halves   []bool
+	Windows  []identifierSampleInterval
+	Samples  identifierSampleSet
+}
+
+// identifierFragmentWalks is every walk of a step of pass that reaches a window fragment text
+// prints for a sample that explains every window the text prints (identifierPassSamples): a
+// regular step's window from stepSince's since to the sample, whole or halved as walkWindowed halves
+// it (identifierFragmentHalvings), and the window a runs backfill stopped at, which walkWindowed
+// reads as [since, until - 1s] (backfillWindow). A fragment no walk reaches is an error.
+func identifierFragmentWalks(text string, pass *identifierReconcilePass) ([]identifierFragmentWalk, error) {
+	prints, feasible, err := identifierPassSamples(text, pass)
+	if err != nil {
+		return nil, err
+	}
+	within := identifierSampleInterval{pass.Lower.Wall, pass.Upper.Wall}
+	var walks []identifierFragmentWalk
+	for _, fragment := range prints.Fragments {
+		reached := len(walks)
+		for _, step := range identifierFragmentSteps(fragment, pass.Steps) {
+			if step.Backfill != nil {
+				samples, err := identifierStepSamples(fragment, step, within, false)
+				if err != nil {
+					return nil, err
+				}
+				_, stopped, _, _ := identifierBackfillWindows(step, within)
+				if samples = samples.intersect(feasible); len(samples) > 0 && stopped != nil {
+					walks = append(walks, identifierFragmentWalk{Fragment: fragment, Step: step.Step, Backfill: true,
+						Windows: []identifierSampleInterval{{stopped.From, stopped.To.Add(-time.Second)}}, Samples: samples})
+				}
+				continue
+			}
+			halvings, err := identifierFragmentHalvings(fragment, step, within)
+			if err != nil {
+				return nil, err
+			}
+			for _, halves := range append([][]bool{nil}, halvings...) {
+				walked := fragment
+				walked.Halves = halves
+				samples, err := identifierFragmentSamples(walked, step, within)
+				if err != nil {
+					return nil, err
+				}
+				if samples = samples.intersect(feasible); len(samples) == 0 {
+					continue
+				}
+				earliest := samples[0].From
+				for _, interval := range samples[1:] {
+					if interval.From.Before(earliest) {
+						earliest = interval.From
+					}
+				}
+				walk := identifierFragmentWalk{Fragment: fragment, Step: step.Step, Halves: halves, Samples: samples}
+				for depth := range len(halves) + 1 {
+					lo, hi, _ := identifierWindowAt(step, earliest, halves[:depth])
+					walk.Windows = append(walk.Windows, identifierSampleInterval{lo, hi})
+				}
+				walks = append(walks, walk)
+			}
+		}
+		if len(walks) == reached {
+			return nil, fmt.Errorf("window [%s, %s] is reached by no walk of a step of its pass", fragment.From, fragment.To)
+		}
+	}
+	return walks, nil
 }
 
 // identifierRunsTargetPattern is a workflow runs listing's request target as fetchWorkflowRunsPage
@@ -1297,14 +1441,18 @@ func (p *identifierReconcilePass) summary(feasible identifierSampleSet) string {
 	var steps []string
 	for _, step := range p.Steps {
 		if rows := step.Backfill; rows != nil {
-			steps = append(steps, step.Step+" before="+row(rows.Before)+" after="+row(rows.After))
+			from := "its row's through"
+			if rows.Before == nil {
+				from = "sample-28d to the second"
+			}
+			steps = append(steps, step.Step+" before="+row(rows.Before)+" after="+row(rows.After)+" from="+from)
 			continue
 		}
-		through := "none"
+		through, since := "none", "sample-28d"
 		if step.Through != nil {
-			through = step.Through.UTC().Format(time.RFC3339Nano)
+			through, since = step.Through.UTC().Format(time.RFC3339Nano), "max(through-1h, sample-28d)"
 		}
-		steps = append(steps, step.Step+" through="+through)
+		steps = append(steps, step.Step+" through="+through+" since="+since)
 	}
 	text := fmt.Sprintf("pass pid=%d L=%s (%s) U=%s (%s) width=%s steps=[%s]", p.DispatchPID,
 		p.Lower.Wall.Format(time.RFC3339Nano), p.LowerSource, p.Upper.Wall.Format(time.RFC3339Nano), p.UpperSource,
@@ -1324,6 +1472,22 @@ func (p *identifierReconcilePass) summary(feasible identifierSampleSet) string {
 	}
 	if feasible != nil {
 		text += " explaining samples=" + feasible.String()
+	}
+	return text
+}
+
+// sinceSource names the product code each window p's steps walk starts from, at the build p's
+// process ran (the since and from summary gives each step): a regular step's since
+// (identifierStepSince), the 28-day floor wherever the step read no stored progress, and a runs
+// backfill's first row (identifierBackfillWindows), each from the sample (*Reconcile).runOnce
+// takes.
+func (p *identifierReconcilePass) sinceSource() string {
+	text := "since from delivery/reconcile.go (*Reconcile).stepSince: floor := now.Add(-BackfillWindow) with BackfillWindow = 28 * 24 * time.Hour, " +
+		"the since of a step with no delivery_reconcile_progress row, else through.Add(-reconcileOverlap) where that is after floor; " +
+		"a backfill's first row from delivery/reconcile_backfill.go backfillRuns: StartBackfillProgress at now.Add(-BackfillWindow).Truncate(time.Second); " +
+		"now is the pass sample, delivery/reconcile.go (*Reconcile).runOnce's now := r.clock.Now()"
+	if p.Alignment != nil && p.Alignment.BuildCommit != "" {
+		text += "; build " + p.Alignment.BuildCommit
 	}
 	return text
 }
@@ -2367,6 +2531,110 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		_, _, err := identifierPassSamples(halvedFromProgress(true, -time.Second), resumedRuns)
 		if err == nil || !strings.Contains(err.Error(), "no single sample") {
 			t.Fatalf("a halved resumed window one second off gave %v", err)
+		}
+	})
+	// The walk of a halved window names each window walkWindowed asked for, from the step's
+	// top-level window down to the one the text prints, at the earliest sample that prints it.
+	t.Run("halved-window-walks-name-each-window", func(t *testing.T) {
+		for _, form := range []struct {
+			name        string
+			text        string
+			pass        *identifierReconcilePass
+			since       func(sample time.Time) time.Time
+			secondFirst bool
+		}{
+			{"28-day-window-without-progress", capText(leftSample, 0), runsPass(leftPID, leftSample, leftRows),
+				func(sample time.Time) time.Time { return sample.Add(-28 * 24 * time.Hour) }, false},
+			{"second-half-from-stored-progress", halvedFromProgress(true, 0), resumedRuns, func(time.Time) time.Time { return through.Add(-time.Hour) }, true},
+		} {
+			t.Run(form.name, func(t *testing.T) {
+				walks, err := identifierFragmentWalks(form.text, form.pass)
+				if err != nil || len(walks) != 1 {
+					t.Fatalf("walks %+v (%v); want one", walks, err)
+				}
+				walk := walks[0]
+				if walk.Step != "runs/deploy" || walk.Backfill || len(walk.Halves) == 0 || walk.Halves[0] != form.secondFirst ||
+					slices.Contains(walk.Halves[1:], true) || len(walk.Windows) != len(walk.Halves)+1 || len(walk.Samples) == 0 {
+					t.Fatalf("walk %+v; want runs/deploy's halvings, the first a second half only where %v", walk, form.secondFirst)
+				}
+				sample := walk.Samples[0].From
+				for _, interval := range walk.Samples {
+					if interval.From.Before(sample) {
+						sample = interval.From
+					}
+				}
+				top, last := walk.Windows[0], walk.Windows[len(walk.Windows)-1]
+				if !top.From.Equal(form.since(sample)) || !top.To.Equal(sample) || bound(last.From) != walk.Fragment.From || bound(last.To) != walk.Fragment.To ||
+					last.To.Sub(last.From) >= 2*time.Second {
+					t.Fatalf("walk windows run from %v to %v at sample %s; want the top-level window down to the printed one", top, last, stamp(sample))
+				}
+			})
+		}
+	})
+	t.Run("halved-window-walk-off-by-one-second", func(t *testing.T) {
+		_, err := identifierFragmentWalks(capText(leftSample, -time.Second), runsPass(leftPID, leftSample, leftRows))
+		if err == nil || !strings.Contains(err.Error(), "no single sample") {
+			t.Fatalf("a halved window one second off gave walk error %v", err)
+		}
+	})
+	// Each request a stand-in received from a pass's launch until the next launch is listed with
+	// its step key, the steps that send it, the pass it is attributed to and its receipt.
+	t.Run("pass-requests-list-key-steps-pass-and-receipt", func(t *testing.T) {
+		const otherPath = ".github/workflows/other.yml"
+		steps := runsPass(leftPID, leftSample, leftRows).Steps
+		launch := harness(leftSample.Add(-100 * time.Millisecond))
+		at := func(offset time.Duration) identifierClockReading { return harness(launch.Wall.Add(offset)) }
+		requests := []identifierStandInRequest{
+			{"search", at(5 * time.Millisecond)}, {"", at(time.Millisecond)},
+			{identifierRunsStepKey(runsPath), at(3 * time.Millisecond)}, {identifierRunsStepKey(otherPath), at(7 * time.Millisecond)},
+		}
+		if got := identifierStepRequests(steps, requests); len(got) != 2 || got[0].Key != "search" || got[1].Key != identifierRunsStepKey(runsPath) {
+			t.Fatalf("step requests %v; want the search and the listing of the pass's workflow", got)
+		}
+		lines := identifierPassRequestLines("pass pid=4200", steps, launch, requests)
+		want := [][]string{
+			{"request 1 of 4, attributed to pass pid=4200: key=none received " + stamp(at(time.Millisecond).Wall) + ", launch+1ms: no step"},
+			{"request 2 of 4, attributed to pass pid=4200: key=" + strconv.Quote(identifierRunsStepKey(runsPath)), "launch+3ms: the earliest request",
+				"(runs/deploy, backfill/runs/deploy, backfill/created_at/deploy)"},
+			{"request 3 of 4", `key="search"`, "launch+5ms: a later request", "(merged_pull_requests/installation/1)"},
+			{"request 4 of 4", "key=" + strconv.Quote(identifierRunsStepKey(otherPath)), "launch+7ms: a listing of a workflow no step of the pass reads"},
+		}
+		if len(lines) != len(want) {
+			t.Fatalf("listed %d requests, want %d: %q", len(lines), len(want), lines)
+		}
+		for index, parts := range want {
+			for _, part := range parts {
+				if !strings.Contains(lines[index], part) {
+					t.Fatalf("line %q lacks %q", lines[index], part)
+				}
+			}
+			if strings.Contains(lines[index], runsPath) || strings.Contains(lines[index], otherPath) {
+				t.Fatalf("line %q names a workflow path; a request line holds only fixed text and digests", lines[index])
+			}
+		}
+	})
+	t.Run("pass-witness-names-the-source-of-each-window-start", func(t *testing.T) {
+		witnessed := runsPass(leftPID, leftSample, leftRows)
+		witnessed.Steps = append([]identifierReconcileStep{{Scope: scope, Step: "merged_pull_requests/installation/1", Through: &through}}, witnessed.Steps[1:]...)
+		summary, source := witnessed.summary(nil), witnessed.sinceSource()
+		for _, want := range []string{
+			"merged_pull_requests/installation/1 through=" + stamp(through) + " since=max(through-1h, sample-28d)",
+			"runs/deploy through=none since=sample-28d",
+			"backfill/runs/deploy before=none after=",
+			" from=sample-28d to the second",
+		} {
+			if !strings.Contains(summary, want) {
+				t.Fatalf("pass witness %q lacks %q", summary, want)
+			}
+		}
+		for _, want := range []string{
+			"delivery/reconcile.go (*Reconcile).stepSince: floor := now.Add(-BackfillWindow)",
+			"delivery/reconcile_backfill.go backfillRuns: StartBackfillProgress at now.Add(-BackfillWindow).Truncate(time.Second)",
+			"build " + strings.Repeat("c", 40),
+		} {
+			if !strings.Contains(source, want) {
+				t.Fatalf("source of the pass's window starts %q lacks %q", source, want)
+			}
 		}
 	})
 
