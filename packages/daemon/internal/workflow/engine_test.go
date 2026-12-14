@@ -89,7 +89,7 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 	// phase worker are written in internal/admit, never here. The registration binds the spec step
 	// to its document, which moves the issue's step-to-document pairs, so it queues the publication
 	// of that set as well (record.PublishChangedGates).
-	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "supervise", "notice"})
+	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "supervise"})
 }
 
 // A child entering an open gate is recorded by its own fact and starts planning when the waiting
@@ -242,7 +242,7 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			if gotPhase != string(phase.Testing) {
 				t.Fatalf("issue phase = %q, want testing", gotPhase)
 			}
-			assertOutboxKinds(t, pool, []string{"dispatch_status", "supervise", "notice"})
+			assertOutboxKinds(t, pool, []string{"dispatch_status", "supervise"})
 		})
 	}
 }
@@ -308,8 +308,8 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		}
 		return gotPhase == string(phase.Accepting) && status == "needs_review"
 	})
-	// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
-	assertOutboxKinds(t, pool, []string{"notice", "notice"})
+	// The owner-step tells the owner its acceptance.
+	assertOutboxKinds(t, pool, []string{"notice"})
 	mu.Lock()
 	defer mu.Unlock()
 	if want := []string{"sjawhar/legion reviewer"}; !slices.Equal(asked, want) {
@@ -339,7 +339,7 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact review: %v", err)
 	}
-	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
+	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise"})
 	if rounds := implementerRounds(t, pool); rounds != 3 {
 		t.Fatalf("implementer rounds = %d, want 3", rounds)
 	}
@@ -390,10 +390,8 @@ func TestAReviewerIsToldTheTestersVerdictAsTheTesters(t *testing.T) {
 	}
 }
 
-// The architect learns what a phase produced from its phase-finished notice: the worker's own
-// summary, and beside it the verdict the tester gave. Neither stands in for the other; a notice
-// that carried the verdict in its summary told the architect "pass" and nothing the tester wrote.
-func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T) {
+// The tester's summary and verdict remain in its phase row without a notice.
+func TestTheTestersSummaryAndVerdictRemainInItsPhaseRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -405,16 +403,15 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T)
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact tester completion: %v", err)
 	}
-	var payload []byte
-	if err := pool.QueryRow(ctx, "select payload from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&payload); err != nil {
-		t.Fatalf("read the phase-finished notice: %v", err)
+	var summary, verdict string
+	if err := pool.QueryRow(ctx, "select summary, verdict from phases where issue = 'LEGION-208' and role = 'tester'").Scan(&summary, &verdict); err != nil {
+		t.Fatalf("read the tester's phase row: %v", err)
 	}
-	var notice map[string]any
-	if err := json.Unmarshal(payload, &notice); err != nil {
-		t.Fatalf("decode notice %s: %v", payload, err)
+	if summary != "twelve scenarios pass against the head" || verdict != "pass" {
+		t.Fatalf("tester summary %q, verdict %q", summary, verdict)
 	}
-	if notice["role"] != "tester" || notice["phase"] != "testing" || notice["summary"] != "twelve scenarios pass against the head" || notice["verdict"] != "pass" {
-		t.Fatalf("phase-finished notice = %s, want the tester's summary and its verdict pass", payload)
+	if got := noticesOf(t, pool, "LEGION-208", "phase-finished"); len(got) != 0 {
+		t.Fatalf("phase-finished notices = %+v, want none", got)
 	}
 }
 
@@ -585,21 +582,21 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func() intake.Fact {
 				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RolePlanner, Claim: "claim", HandoffRecord: "plan", HandoffVersion: 1}
 			},
-			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"supervise", "notice"},
+			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"supervise"},
 		},
 		{
 			name: "tester pass", current: phase.Testing, role: claim.RoleTester,
 			fact: func() intake.Fact {
 				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Verdict: "pass", HandoffRecord: "test", HandoffVersion: 1}
 			},
-			wantPhase: phase.Reviewing, wantStatus: "needs_review", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
+			wantPhase: phase.Reviewing, wantStatus: "needs_review", wantOutbox: []string{"dispatch_status", "supervise"},
 		},
 		{
 			name: "tester fail", current: phase.Testing, role: claim.RoleTester,
 			fact: func() intake.Fact {
 				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Verdict: "fail", HandoffRecord: "test", HandoffVersion: 1}
 			},
-			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
+			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"dispatch_status", "supervise"},
 		},
 		{
 			name: "approved review", current: phase.Reviewing, role: claim.RoleReviewer,
@@ -613,15 +610,15 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func() intake.Fact {
 				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
 			},
-			// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
-			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
+			// The owner-step tells the owner its acceptance.
+			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice"},
 		},
 		{
 			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,
 			fact: func() intake.Fact {
 				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "claim", Commit: "retro"}
 			},
-			wantPhase: phase.Merging, wantStatus: "retro", wantOutbox: []string{"supervise", "notice"},
+			wantPhase: phase.Merging, wantStatus: "retro", wantOutbox: []string{"supervise"},
 		},
 		{
 			name: "sign-off", current: phase.Accepting,
@@ -1124,13 +1121,8 @@ func capPosts(t *testing.T, pool *pgxpool.Pool) (messages []string, blocked int)
 	return messages, blocked
 }
 
-// A worker's own backward move (request_backward_move) tells the architect under the same
-// phase-finished kind its prompt routes on, and the handoff row such a move writes is empty — no
-// summary, no verdict. Without a reason of its own the architect reads that notice as a completion
-// that said nothing, which is how a tester's return to implementing looked like a phase that
-// finished with no verdict. So the notice names the move: the phase it went back to, the role that
-// asked, and that role's own words.
-func TestABackwardMovesNoticeNamesTheMoveAndItsReason(t *testing.T) {
+// A backward move keeps its reason for the new worker and sends no phase-finished notice.
+func TestABackwardMoveStartsTheWorkerWithoutANotice(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -1142,19 +1134,11 @@ func TestABackwardMovesNoticeNamesTheMoveAndItsReason(t *testing.T) {
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the tester's backward move: %v", err)
 	}
-	var payload []byte
-	if err := pool.QueryRow(ctx, "select payload from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&payload); err != nil {
-		t.Fatalf("read the phase-finished notice: %v", err)
+	if got := noticesOf(t, pool, "LEGION-208", "phase-finished"); len(got) != 0 {
+		t.Fatalf("phase-finished notices = %+v, want none", got)
 	}
-	var notice map[string]any
-	if err := json.Unmarshal(payload, &notice); err != nil {
-		t.Fatalf("decode notice %s: %v", payload, err)
-	}
-	want := "moved back to implementing by the tester: the harness needs a fixture the plan does not name"
-	if notice["role"] != "tester" || notice["phase"] != "testing" || notice["reason"] != want {
-		t.Fatalf("the backward move's notice = %s, want the tester's phase-finished for testing reading %q", payload, want)
-	}
-	if notice["summary"] != nil || notice["verdict"] != nil {
-		t.Fatalf("the backward move's notice = %s, want no summary and no verdict: the row a move writes is empty", payload)
+	starts := roleStartsOf(t, pool, "LEGION-208", claim.RoleImplementer)
+	if len(starts) != 1 || !strings.Contains(starts[0].Task, "the harness needs a fixture the plan does not name") {
+		t.Fatalf("implementer starts = %+v, want one with the reason", starts)
 	}
 }

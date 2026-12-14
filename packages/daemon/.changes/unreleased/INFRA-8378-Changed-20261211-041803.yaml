@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The daemon no longer sends a phase-finished notice on a move. The owner-step starts an acceptance
+  and names its open pull requests. Notices queued by an earlier release finish without publishing.
+time: 2026-12-11T04:18:03Z
+custom:
+    Issue: INFRA-8378

@@ -3672,10 +3672,25 @@ func RetryBackoff(attempts int) time.Duration {
 	return time.Second << min(max(attempts, 0), retryBackoffDoublings)
 }
 
+// RetiredNotice reports kinds accepted from older releases but no longer queued.
+func RetiredNotice(kind NoticeKind) bool {
+	return kind == "phase-finished"
+}
+
 // NewOutboxRow encodes one validated payload for durable delivery at nextAt.
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {
 	if err := validateOutboxPayload(issue, payload); err != nil {
 		return OutboxRow{}, err
+	}
+	var kind NoticeKind
+	switch value := payload.(type) {
+	case Notice:
+		kind = value.Kind
+	case ControllerNotice:
+		kind = value.Kind
+	}
+	if RetiredNotice(kind) {
+		return OutboxRow{}, fmt.Errorf("outbox notice kind %q is retired", kind)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {

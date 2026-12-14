@@ -12,7 +12,7 @@ An upload of `plan.md` over a plan the issue already holds replaces every word o
 
 ## A departure from the spec
 
-When what you measure or read makes the plan build something differently from the spec's design, the plan departs from the spec; never edit the issue's spec document and never change its Verification document. Record each departure in `plan.md`'s `## Departures from the spec`: what the spec says, what the plan does instead, the measurement or reading behind it, and what it changes of the spec's Summary, its requirements, the issue's checks, the scope and the decisions a person settled, or that it changes none of them, and name each one in your completion summary: the architect decides whether the spec changes.
+When what you measure or read makes the plan build differently from the spec's design, the plan departs from the spec. Never edit the issue's spec or Verification document. Record each departure in `plan.md` under `## Departures from the spec`: what the spec says, what the plan does, the evidence, and what it changes of the Summary, requirements, checks, scope and settled decisions, or that it changes none. Send each departure to the architect as `skill://legion-worker`'s headless part sends one: a comment on the issue and a message. The architect decides whether the spec changes.
 
 ## Workspace restrictions
 
@@ -49,4 +49,3 @@ Write the plan handoff, as the daemon part below says: a JSON object of `head` (
 
 The plan's own records are in `plan.md`, never in the handoff. `## Plan checks` holds each finding of the gap analysis with how the plan answers it, or the error its call returned. It also holds the plan reviews that did not approve. For each one, record its findings, the error its call returned, or the architect's answer that ended the loop. Record no `## Plan checks` entry for the review that approves. `dispatch plan-approve` records that review, and any entry written after that review makes a new plan version it did not read. `## Departures from the spec` holds each departure, as above, or says there is none. The roles after yours read `plan.md`, so a missing or wrong record there is yours to catch before you complete. `handoff_complete` reports the newest `plan` record on the issue, and refuses when there is none, so do not report completion before `dispatch handoff-write` has printed the version it recorded.
 
-When either check's call failed, the architect ended the loop without an approval, or a round repeated an earlier round's finding, say so in your completion summary.

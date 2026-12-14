@@ -4024,7 +4024,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return err
 	}
 	if held.code != "" {
-		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended)
+		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held)
 	}
 	// A merge whose close waits stands the issue in verifying, where no role works and nothing
 	// starts (enterVerifying). Only the task that merges walks the merge (plan.Line), so s is that
@@ -4060,11 +4060,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// starts the next role the same way: that role keeps its turn, its jobs, its process and its
 	// session, and the start waits for none of them.
 	//
-	// The rest of the move is the part a move into a phase shares with the release of a parent held
-	// before its retro (startMove): the end of the waits on an issue the move accepts, the clear of
-	// the starting role's handoff, the start of the phase's step, the retro beside the merge, the
-	// news, the move's notice, which the release has none of, the merge forward and the take of a
-	// merge already made.
+	// The rest of the move starts the next step, queues news and applies the merge policy.
 	//
 	// starting is the role the move starts and whose handoff startMove clears, read after arrive, on
 	// the walk moveTask moved: the role the step at the task's new place names (Walk.endingRole, the
@@ -4089,23 +4085,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if err != nil {
 		return err
 	}
-	// The notice that hands the architect its acceptance names each open pull request of the
-	// issue's set (acceptancePart); the release of a held parent enters no acceptance.
-	notice := noticeFor(trigger, issue, from, row.To, handoff, reason, ended)
-	if row.To == phase.Accepting && notice.Kind != "" {
-		pulls, err := e.acceptancePart(ctx, tx, issue, pr)
-		if err != nil {
-			return err
-		}
-		if notice.Reason != "" && pulls != "" {
-			notice.Reason = strings.TrimSuffix(notice.Reason, ".") + "."
-		}
-		notice.Reason = strings.TrimSpace(notice.Reason + pulls)
-	}
+	// The owner-step tells the owner when the move starts an acceptance.
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting,
 		start: record.WaitedStart{StartReport: report,
-			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
-		notice: notice}); err != nil {
+			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack}}); err != nil {
 		return err
 	}
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
@@ -4130,15 +4113,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 // what the start tells and raises (record.WaitedStart: the report of the step that ended with the
 // pull request, the move's reason, the phase the move left and whether it went back,
 // Walk.MovesBack), which a step that waits for its agent keeps whole for the start after the wait;
-// notice, the notice of the move, which Engine.notice sends after the news and which the zero
-// Notice leaves unsent; and skipsMergeForward, a move that leaves the record's merge forward as it
-// stands, where every other move applies the merge policy of the phase it entered
-// (mergeForwardOnEntry).
+// skipsMergeForward leaves the merge forward as it stands; every other move applies the
+// merge policy of the phase it entered (mergeForwardOnEntry).
 type moveStart struct {
 	into              phase.Phase
 	role              claim.Role
 	start             record.WaitedStart
-	notice            record.Notice
 	skipsMergeForward bool
 }
 
@@ -4239,9 +4219,6 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		}
 	}
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
-		return err
-	}
-	if err := e.notice(ctx, tx, issue.Key, move.notice); err != nil {
 		return err
 	}
 	if !move.skipsMergeForward {
@@ -4504,28 +4481,19 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 // hold is from merging, and the parent is held before its merge and its retro, which its release
 // starts together (StartHeldRetro).
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
-	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role) error {
-	from, _, err := e.arrive(ctx, tx, &s, trigger, to, place, &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)
+	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold) error {
+	_, _, err := e.arrive(ctx, tx, &s, trigger, to, place, &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)
 	if err != nil {
 		return err
 	}
 	issue, w := s.issue, s.walk
 	e.logOnCommit(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
 		"task", w.Task, "hold", held.code, "holding", held.names)
-	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, to, handoff, reason, ended)); err != nil {
-		return err
-	}
 	return e.tellRetroHeld(ctx, tx, issue, w, held, trigger)
 }
 
-// queueMovedNews queues the reconcile of issue's tree's news of its approved design
-// (record.QueueDesignNews) when the move just written leaves the holder of issue's phase owed news
-// (record.OwedNews over the record as the move leaves it). A phase worker's start carries what its
-// holder is owed (the daemon's start executor), but no start carries news into accepting, since
-// the engine starts no architect (start): the reconcile is what sends an owed member in accepting
-// its news, as a task to the architect that owns it, beside the phase-finished notice. A move into
-// any other phase queues it too, so news whose change set no start could carry yet is sent once
-// the reconcile has recorded it.
+// queueMovedNews queues the reconcile of the tree's approved design news when this move leaves
+// the phase's holder owing news. The reconcile sends news to an owner in accepting.
 //
 // Each release out of held calls it after the start of the phase it releases into, as a move does
 // (startAtFirstStep, retryPhase, StartHeldRetro): a hold owes the issue nothing (record.OwedNews names a
@@ -4541,44 +4509,6 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return record.QueueDesignNews(ctx, e.store, tx, issue.Tree, e.now())
 	}
 	return nil
-}
-
-// noticeFor is what a transition of issue on trigger out of from into to tells the architect: that
-// from finished, with its worker's handoff. Three moves tell it nothing (a notice of no kind, which
-// notice drops). The first is its own sign-off, whose only recipient would be the architect that
-// just acted. The second is the merge that closes the issue, whose close tells the architect above
-// a child child-closed itself (leave) and closes the child's own architect with its other claims,
-// and suspends a root's architect with the rest of its tree. The third is a child's gate opening,
-// the move out of admitted that starts the child's first phase (StartFirstPhase). That start tells
-// the architect above the child with a child-status (ChildStartedNotice), and the child's own
-// architect, which the move starts (gateOpened), learns of the child from its catch-up.
-//
-// The gate's opening is the one move out of admitted (Table). On a tree's own root it tells the
-// root's own architect, and its notice names no role: a phase-finished names the worker whose phase
-// ended, and admitted has none, since its role is the architect, the role that reads this notice.
-//
-// A worker's own backward move (TriggerBackward, request_backward_move) keeps the phase-finished
-// kind the architect's prompt routes on, and says in its reason what happened and who asked: the
-// phase it moved the issue to, the role that moved it and the words that role gave. The handoff
-// row a move writes is empty, so without that reason the architect reads a completion with no
-// summary and no verdict and cannot tell it from a worker that finished its phase.
-//
-// ended is the role whose step the move ends, read on the moved task's walk before the move
-// (Walk.endingRole).
-func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role) record.Notice {
-	switch trigger {
-	case TriggerGateOpened:
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			return record.Notice{}
-		}
-		return record.Notice{Kind: "phase-finished", Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}
-	case TriggerBackward:
-		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
-			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, reason)}
-	case TriggerSignOff, TriggerPullRequestMerged:
-		return record.Notice{}
-	}
-	return record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}
 }
 
 // StartFirstPhase starts the first phase of one issue the waiting line has just given a slot to.
@@ -4624,10 +4554,7 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 //
 // waited is every issue the mirror row still names, in Dispatch's own order, all of them done by
 // now — or empty, when the issue named none or someone took its blocked-by links off while it
-// waited, which the notice's reason says instead. A child's move out of admitted tells nobody
-// (noticeFor), so this child-status is the one notice of its start. A tree's own root gets no
-// notice here: the architect this would tell is the root's own, which the phase-finished of the
-// move out of admitted already tells (noticeFor).
+// waited, which the notice's reason says instead. A tree's own root gets no notice here.
 //
 // A first step whose role the engine's deployment no longer defines starts nothing: the move into
 // it (startReady) stops the task where it stands, at admitted, and holds the issue where no other

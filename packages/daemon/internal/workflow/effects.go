@@ -381,8 +381,7 @@ func backwardReasonRefusal(from, to phase.Phase, reason string) (string, string)
 	return "BACKWARD_REASON_TOO_LONG", fmt.Sprintf("the reason makes a message Dispatch refuses: %s; the move was not applied, so ask again with a shorter reason", over)
 }
 
-// notice tells the architect that owns the issue; a notice of no kind (noticeFor's, for a move
-// that tells it nothing) enqueues nothing.
+// notice tells the architect that owns the issue; a notice of no kind enqueues nothing.
 func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice) error {
 	if notice.Kind == "" {
 		return nil
@@ -2166,11 +2165,7 @@ func ChildReenteredNotice(child, root string) record.Notice {
 // architect's worker-died and worker-stalled, and, while that architect does not hold its role,
 // every other notice of the child too (record.OwningArchitect).
 //
-// A start nobody hears of is the silent state the hold's report exists to remove, so no child
-// starts without one. It is the same child-status kind a child's leave and a re-entry are told
-// with — the daemon's notice routing starts the walk for one at the child's parent, so it reaches
-// the architect above the child — and not phase-finished: no phase of the child ended, it is
-// beginning its first.
+// The child-status tells the architect above the child that its first step started.
 func ChildStartedNotice(child, root string, first phase.Phase, waited []string) record.Notice {
 	why := fmt.Sprintf("every issue it waited on (%s) is done", strings.Join(waited, ", "))
 	if len(waited) == 0 {

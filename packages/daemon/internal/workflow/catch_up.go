@@ -496,21 +496,15 @@ func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issu
 // child's own generation: a child registers no gate and no hand-over creates one, so its catch-up
 // states no step and is neither handed over nor carried.
 //
-// With it comes the notice's reason, which says whose issues these are and names, in key order,
-// the listed issues waiting for this architect's acceptance (awaitingAcceptance). No worker runs
-// in accepting, and the one phase-finished notice that moved an issue there went to the architect
-// that owned the issue then: a root's ends undelivered while the root's architect claim has failed
-// (the outbox's notice), and a child's went past its failed architect to the architect above it
-// (the owner walk). So an architect that comes back learns of the wait from its catch-up alone;
-// the reason names these keys so that the catch-up, which a revived architect reads as its issues
-// already running, says what is the architect's own to do.
+// With it comes the notice's reason, which names the listed issues waiting for this architect's
+// acceptance (awaitingAcceptance). No worker runs in accepting. A catch-up tells a returning
+// architect which issues await its decision.
 //
 // The reason also names, for each listed issue still in the workflow, in key order, the roots
 // that rest on its approval and are still in the workflow (record.RestingRoots,
 // dispatch://INFRA-3320 R8), read for all of them at once (record.RestingRootsOn): their work holds
-// that issue's acceptance and its close, and a resting-root notice that told of one is ended
-// undelivered when the architect's claim has failed, as the phase-finished notice is, so the
-// reason names them beside the accepting list (restingClause).
+// that issue's acceptance and its close. The reason names them beside the accepting list
+// (restingClause).
 //
 // It is a pure read of the record in tx and writes nothing: the generation and the launch, and the
 // kept decisions a catch-up names and claims, are QueueCatchUp's. It is called twice for one
@@ -610,10 +604,9 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	return catchUp, reason, nil
 }
 
-// awaitingAcceptance is the keys, in the order given, of accepting — issues of issue's tree that
-// wait in accepting and are still in the workflow — whose acceptance is issue's architect's: the
-// architect the phase-finished notice that moved each there goes to, which is the owner walk from
-// the issue itself over the architect claims this transaction reads (record.ReadOwnerWalk). So a
+// awaitingAcceptance is the keys, in the order given, of issues in the workflow and accepting
+// whose acceptance is issue's architect's, as the owner walk determines from the architect claims
+// this transaction reads (record.ReadOwnerWalk). So a
 // root's architect is not asked to accept an issue whose own architect, or an architect between
 // the two, holds its role, and is asked to accept one whose architects up to the root have all
 // failed, retired, never started, or been suspended by anyone but the idle release — the workflow,

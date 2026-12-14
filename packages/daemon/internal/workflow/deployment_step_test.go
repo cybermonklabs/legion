@@ -99,8 +99,7 @@ func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key string, step int) recor
 // once. The role's fail returns the task to the first step of the type implementation before it,
 // whose task carries the role's report under its own name, not the tester's, and the failed
 // step's record says failed, returned to 1. The role's pass, of the task's last step, moves the
-// task to its merge, starts the merger, gives the implementer the retro beside the merge as a task
-// of no phase, and tells the architect in a phase-finished notice that names the role.
+// task to its merge, starts the merger and gives the implementer the retro beside the merge.
 func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -154,9 +153,8 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			stepVerdict(t, pool, engine, root.Key, tc.role, "pass", "All clear.")
 			assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 			assertMergerBesideTheRetro(t, pool, root.Key, root.Generation, mark)
-			finished := noticesOf(t, pool, root.Key, "phase-finished")
-			if last := finished[len(finished)-1]; last.Role != tc.role || last.Phase != phase.Step || last.Verdict != "pass" {
-				t.Fatalf("the notice of the %s's pass = %+v, want a phase-finished of step naming the %s with its verdict pass", tc.role, last, tc.role)
+			if finished := noticesOf(t, pool, root.Key, "phase-finished"); len(finished) != 0 {
+				t.Fatalf("phase-finished notices = %+v, want none", finished)
 			}
 		})
 	}

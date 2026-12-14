@@ -25,10 +25,8 @@ import (
 // pass (StopForChildren) — what the move says, and the return the admission pass makes once no
 // open child is left (ReturnFromChildren).
 
-// AwaitingChildrenNoticeKind is the kind of the notice a parent's architect is told when the
-// parent enters awaiting_children (awaitingChildrenNotice). It replaces the phase-finished notice
-// of the start the move held, since that notice tells the architect that a phase started
-// (dispatch://INFRA-3320 R10).
+// AwaitingChildrenNoticeKind is the notice a parent's architect receives when the parent waits
+// for its open children.
 const AwaitingChildrenNoticeKind = record.NoticeKind("awaiting-children")
 
 // waitingOnChildren is the refusal code of request_backward_move, sign_off and stop_task on a
@@ -74,8 +72,7 @@ type childrenHold struct {
 	// above it a blocked_by link of its own names (record.OpenChild, Engine.childrenOpen). A move
 	// names at least one.
 	Open []record.OpenChild
-	// Summary and Verdict are the worker's summary and the tester's verdict the replaced
-	// phase-finished notice carried, and empty where it carried none.
+	// Summary and Verdict are the ended worker's summary and verdict.
 	Summary, Verdict string
 	// Ended is the role whose phase the move ends and that is told so on the topic of the agent
 	// that worked that phase (record.PhaseEnded, its Claim): the worker the admission pass stops in
@@ -132,8 +129,7 @@ type childrenHold struct {
 //   - drops the merge forward the record holds on the pull request of each task of the issue
 //     (clearMergeForward), as a move into implementing drops its task's, so every queued message of
 //     them finishes undelivered (MergeForwardAt) and wakes no role of the waiting parent (R11);
-//   - tells the parent's architect once (awaitingChildrenNotice), in place of the phase-finished
-//     notice the start would have sent (R10);
+//   - tells the parent's architect once (awaitingChildrenNotice);
 //   - tells the role whose phase the move ends, where there is one, that its phase ended
 //     and no task of it follows (record.PhaseEnded into awaiting_children);
 //   - and, where the merge forward it drops on the pull request of s's task, the task whose start
@@ -447,11 +443,8 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 // and the children that merged (ReturnFromChildren, start). So the testing task the return builds
 // for a held testing that the implementer's completion raised opens with the held task, since both
 // are built over the implementer's handoff. The release of a hold (retryPhase) holds the task the
-// same way, built on the issue it has put back in the held phase. The notice it sends carries what
-// the one it replaces (noticeFor) would have carried, with ended, the role whose step the move
-// ends. It tells no role that its phase ended: each move it holds is the completion or the move
-// back of the role it leaves, or the daemon's own move on a review it read, which leaves the
-// reviewer that has just made that review.
+// same way, built on the issue it has put back in the held phase. The hold keeps the ended
+// step's summary, verdict and reason. It tells no role that its phase ended.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase,
 	place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
 ) error {
@@ -459,7 +452,7 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	if err := e.nameMoveEnd(ctx, s.walk, issue, trigger, placeNamed(place, to), handoff); err != nil {
 		return err
 	}
-	replaced := noticeFor(trigger, issue, issue.Phase, to, handoff, reason, ended)
+	replaced := endedStepOf(trigger, issue, to, handoff, reason, ended)
 	moved := s
 	if err := e.moveTask(ctx, tx, &moved, to, place, record.TaskRunning); err != nil {
 		return err
@@ -480,11 +473,27 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 		Summary: replaced.Summary, Verdict: replaced.Verdict, Readmission: readmissionIn(ctx, issue.Key)})
 }
 
-// heldCause is what a start the transition's guard held was for (childrenHold.Cause): the reason
-// the notice the move replaces carried — a worker's own move back, with the phase it asked for, the
-// role and its words (noticeFor) — and otherwise the completion or the review that raised the
-// start, with the review's own words where it asked for changes.
-func heldCause(trigger TriggerKind, from phase.Phase, replaced record.Notice, reason string) string {
+// endedStep is the ended step's information that a hold for children keeps.
+type endedStep struct {
+	Summary, Verdict, Reason string
+}
+
+func endedStepOf(trigger TriggerKind, issue record.Issue, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role) endedStep {
+	switch trigger {
+	case TriggerGateOpened:
+		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+			return endedStep{}
+		}
+	case TriggerBackward:
+		return endedStep{Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, reason)}
+	case TriggerSignOff, TriggerPullRequestMerged:
+		return endedStep{}
+	}
+	return endedStep{Summary: handoff.Summary, Verdict: handoff.Verdict}
+}
+
+// heldCause names the completion, review or backward move that raised the held start.
+func heldCause(trigger TriggerKind, from phase.Phase, replaced endedStep, reason string) string {
 	switch {
 	case replaced.Reason != "":
 		return replaced.Reason
@@ -519,8 +528,8 @@ func openChildNames(open []record.OpenChild) string {
 // for, each open child with its Dispatch status, each child whose own blocked_by link names an
 // issue above it on its parent chain (ChildCycleReason), since that wait never ends by itself,
 // what ends the wait, and the step the return goes to where that is not the held start
-// (childrenHold.Back). It carries the summary and the verdict the phase-finished notice it
-// replaces carried, and the phase the parent left. The architect's levers are the children: the
+// (childrenHold.Back). It carries the ended step's summary and verdict and the phase the parent left.
+// The architect's levers are the children: the
 // notice names no move of a child under another started issue, which would make that issue wait
 // too (dispatch://INFRA-3320 R11).
 func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) record.Notice {

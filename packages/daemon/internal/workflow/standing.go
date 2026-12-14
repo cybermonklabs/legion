@@ -497,17 +497,49 @@ func (e *Engine) pullRequestText(ctx context.Context, tx pgx.Tx, s TaskScope, ow
 	return pullRequestPart(s.issue, own, pulls), linkedPart(s.issue, pulls), nil
 }
 
-// acceptancePart is the `Pull request:` line of the phase-finished notice that hands the architect
-// its acceptance of issue (transition, dispatch://INFRA-5910 decision 21): each open pull request
-// of the issue's set (pullRequestSet), each named as owner/name#number at its head, own first where
-// it is open, and a pull request the issue links marked so; then each link that holds the issue's
-// close with no row to name a head of (setHolds). "" where it names none.
-func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (string, error) {
-	set, err := e.pullRequestSet(ctx, tx, issue.Key)
+// AcceptancePart reads the issue-wide pull request line for the owner-step of task.
+func AcceptancePart(ctx context.Context, records record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, task string) (string, error) {
+	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return "", err
 	}
-	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	scope := noPlanScope(issue)
+	if stored != nil {
+		var ok bool
+		scope, ok = scopeOn(issue, stored, task)
+		if !ok {
+			return "", fmt.Errorf("the plan of %s has no owner-step task %q", issue.Key, task)
+		}
+	}
+	return acceptancePartForScope(ctx, records, renames, tx, issue, scope)
+}
+
+// acceptancePartForScope reads the task's own pull request before the issue-wide set.
+func acceptancePartForScope(ctx context.Context, records record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, scope TaskScope) (string, error) {
+	prs, err := records.TaskPullRequestRows(ctx, tx, scope.issue.Key)
+	if err != nil {
+		return "", err
+	}
+	var own *record.PullRequest
+	task := scope.pullRequestTask()
+	for i := range prs {
+		if prs[i].Task == task {
+			own = &prs[i]
+			break
+		}
+	}
+	return acceptancePart(ctx, records, renames, tx, issue, own)
+}
+
+// acceptancePart is the Pull request line of the owner-step: each open pull request of the issue's
+// set, its own first and a linked pull request marked so, followed by links that hold the close.
+func acceptancePart(ctx context.Context, records record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (string, error) {
+	sets, err := records.PullRequestSetsOf(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return "", err
+	}
+	set := sets[issue.Key]
+	holds, err := setHolds(ctx, records, renames, tx, issue.Key)
 	if err != nil {
 		return "", err
 	}
@@ -523,7 +555,7 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 		named = append(named, at(*own))
 	}
 	for _, pr := range set {
-		if pr.State == record.PullRequestOpen && (own == nil || !e.samePullRequest(pr, *own)) {
+		if pr.State == record.PullRequestOpen && (own == nil || pr.Number != own.Number || !renames.Same(pr.Repo, own.Repo)) {
 			named = append(named, at(pr))
 		}
 	}
