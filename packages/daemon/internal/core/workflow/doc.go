@@ -210,8 +210,8 @@
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report.
-//   - stop: a task stopped, or a report met its stop: Notice tells To (the Owner) of Kind
-//     "task-stopped" or "late-report" why, naming the Task and Place.
+//   - stop: a task stopped: Notice tells To (the Owner) of Kind "task-stopped" why, naming the Task
+//     and Place.
 //   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck" or "pr-blocked" why. A
 //     review-stuck notice's Summary names the fact that wrote it (the reviewer's completion) and its
 //     Topic the reviewer's role topic, "" for a round stuck on a merge state. Of Kind
@@ -371,7 +371,7 @@
 //     stoodAt(T) is reported, stepOfRole(T, r.Role) is T's place, a step place, and r ran
 //     unreported. Neither: refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent.
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
-//  12. Late: stop (late-report, T's place) to Owner, then refuse 409 TASK_STOPPED; spent.
+//  12. Late: refuse 409 TASK_STOPPED, telling no one, as the engine's lateReport does; spent.
 //  13. r.ReturnTo above 0, judged from site, T's place where current and stepOfRole(T, r.Role)
 //     otherwise: site 0, ReturnTo past T's last step, or ReturnTo not before site: refuse 409
 //     RETURN_REFUSED; spent.

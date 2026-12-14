@@ -99,15 +99,6 @@ func lateReportWords(issue, task, reason string, place int64, role string) strin
 		stoppedSentence(issue, task, reason), place, role, issue)
 }
 
-func lateReportNoticeWords(issue, task, reason string, place int64, role, record string, version int64) string {
-	words := fmt.Sprintf("the %s reported step %d of task %s of %s after the stop that ended its run: %s. Its report moved nothing.",
-		role, place, task, issue, stoppedSentence(issue, task, reason))
-	if record != "" {
-		words += fmt.Sprintf(" Read it as handoff record %s version %d.", record, version)
-	}
-	return words
-}
-
 func returnNoStepWords(n int64, task, issue string, reported Phase, roles string) string {
 	return fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing",
 		n, task, issue, reported, roles)

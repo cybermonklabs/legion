@@ -822,14 +822,12 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a report of a step its stop ended tells the owner and is refused",
-			control: "the late branch emits the refusal alone, with no stop to the owner",
+			name:    "a report of a step its stop ended is refused and tells no one",
+			control: "the late branch tells the owner",
 			start:   stopped,
 			steps: []step{
-				{NewReport(200, testerPass()), spent(stopped, 2, testerPass()), []Effect{
-					{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeLateReport, Task: "a", Place: 3,
-						Why: "the tester reported step 3 of task a of LEG-7 after the stop that ended its run: task a of LEG-7 was stopped by LEG-1/architect: the plan changed. Its report moved nothing. Read it as handoff record rec-test version 1."}},
-					refuse(2, 409, "TASK_STOPPED", "task a of LEG-7 was stopped by LEG-1/architect: the plan changed. Step 3 (tester) has ended. This report moved nothing. dispatch steps --issue LEG-7 shows how that run ended."),
+				{NewReport(200, testerPass()), spent(stopped, 1, testerPass()), []Effect{
+					refuse(1, 409, "TASK_STOPPED", "task a of LEG-7 was stopped by LEG-1/architect: the plan changed. Step 3 (tester) has ended. This report moved nothing. dispatch steps --issue LEG-7 shows how that run ended."),
 				}},
 			},
 		},
