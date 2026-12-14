@@ -85,11 +85,28 @@ var _ = declareRow(func(s *server) routeRow {
 			"A result's commit can head a pull request opened after recording. Dispatch can learn it through GitHub's /repos/{owner}/{repo}/commits/{sha}/pulls read. " +
 			"It uses commit_repo, or the check issue's repository when none was stored. The write tries this lookup once, and later reads can learn missing heads. " +
 			"A writer stores learned heads, their branch-commit facts and attribution events. A read-only caller uses learned facts only for that request. " +
+			"A failed discovery of a result commit's pull requests makes a before_merge check whose heads it could add answer unknown with read_failed, whatever its subjects answer, " +
+			"except that a subject holding a pass and a fail keeps pass_and_fail. Each subject keeps its own state, and each result no basis names is unknown with read_failed, " +
+			"except that a result of an unreadable linked repository keeps repository_unreadable. " +
+			"For an after_merge or default_branch check with no known merge in any repository, a failed discovery in any repository leaves every result and pass_stands " +
+			"unknown with read_failed, also where the check holds no result, with the same repository_unreadable exception. That check keeps every basis it would name, " +
+			"and an after_merge check, which then names none, carries compared_nothing=read_failed instead of not_merged. " +
+			"A branch check whose ci_repo names the issue's own repository counts only that repository's merges and failed discoveries. " +
+			"With a known merge, only results of a repository whose discovery failed become unknown with read_failed. Other repositories' results, " +
+			"and checks with no result in the failed repository, keep their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes it (not_placed). " +
+			"A result left unknown with read_failed by a failed discovery names a linked repository in repo only where the result is of that repository and its discovery failed, " +
+			"and names none for the issue's own repository. " +
 			"A writer claims each repository and commit for a " + countWord(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) +
-			"-minute interval before applying its answer. An existing claim or settle holds later reads of that pair " +
-			"until its deadline. Reads planned before any claim can each fetch the pair from GitHub. Only the writer " +
-			"whose claim succeeds stores that answer. Read-only requests claim no lookup. " +
-			"A known open or merged head skips lookup regardless of issue. If returned pull requests have no matching head, that pair waits " +
+			"-minute interval before applying its answer. The claim is in flight until its holder completes it with GitHub's stored answer, " +
+			"settles it, fails it where its ask of GitHub failed, or releases it where nothing was stored for a reason that says nothing about GitHub, " +
+			"which lets the next read ask at once. A read refused by a claim in flight answers that commit for its own request alone, " +
+			"from its own speculative fetch or one ask of its own, and stores nothing. A read refused by a claim completed after it began reads " +
+			"the stored rows and its bases again, and a read refused by a failed claim asks GitHub nothing and reads the discovery as failed. " +
+			"Reads planned before any claim can each fetch the pair from GitHub. Only the writer whose claim succeeds stores that answer. " +
+			"A read-only request takes no claim: it reads what holds the pair as a refused writer's read does, and where nothing holds it, " +
+			"answers the commit for its own request alone. A known open or merged head skips lookup regardless of issue, unless that row's " +
+			"attribution was stored from a read missing a source (attribution_complete false) and names another issue or none. " +
+			"If returned pull requests have no matching head, that pair waits " +
 			countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " before retrying. " +
 			"\n\nA check is CI-proved only with ci_check, when=before_merge, no run, a negative_control and no recorded result. " +
 			"Otherwise ci_check leaves it an ordinary check. CI reads every open head, or the newest merged final head if none is open. " +
