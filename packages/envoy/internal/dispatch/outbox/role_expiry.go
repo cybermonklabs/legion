@@ -162,39 +162,57 @@ func lockPublisherHold(ctx context.Context, tx pgx.Tx, instance uuid.UUID) (bool
 // instance at either read it writes nothing and answers errNotTheHolder. For a test,
 // Deps.holdRead runs once the first read found the hold this process's, and Deps.holdLocked once
 // the final lock found it so.
-func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, write func(pgx.Tx) ([]model.Event, error)) error {
-	tx, err := deps.Store.Pool.Begin(ctx)
+//
+// The transaction holds hold's locks from before it begins (store.Pool.BeginHolding): the owner
+// whose lock write takes first, which it then takes at once. Beside an earlier build, an owner
+// call that finds the owner's row held rolls the transaction back and answers a busy
+// (store.HoldRowsBusy), and the transaction waits for that row holding nothing and runs again
+// (store.RetryHeld), on ctx, which bounds the waits.
+func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, hold store.HoldStep, write func(pgx.Tx) ([]model.Event, error)) error {
+	appended, err := store.RetryHeld(ctx, deps.Store.Pool, func() ([]model.Event, error) {
+		return inHolderTransactionOnce(ctx, deps, instance, hold, write)
+	})
 	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if mine, err := holdsPublisherHold(ctx, tx, instance); err != nil {
-		return err
-	} else if !mine {
-		return errNotTheHolder
-	}
-	if deps.holdRead != nil {
-		deps.holdRead()
-	}
-	appended, err := write(tx)
-	if err != nil {
-		return err
-	}
-	if mine, err := lockPublisherHold(ctx, tx, instance); err != nil {
-		return err
-	} else if !mine {
-		return errNotTheHolder
-	}
-	if deps.holdLocked != nil {
-		deps.holdLocked()
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	for _, event := range appended {
 		deps.Broker.Publish(event)
 	}
 	return nil
+}
+
+// inHolderTransactionOnce is one attempt of inHolderTransaction, which answers the events it
+// committed.
+func inHolderTransactionOnce(ctx context.Context, deps Deps, instance uuid.UUID, hold store.HoldStep, write func(pgx.Tx) ([]model.Event, error)) ([]model.Event, error) {
+	tx, err := deps.Store.Pool.BeginHolding(ctx, pgx.TxOptions{}, hold)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if mine, err := holdsPublisherHold(ctx, tx, instance); err != nil {
+		return nil, err
+	} else if !mine {
+		return nil, errNotTheHolder
+	}
+	if deps.holdRead != nil {
+		deps.holdRead()
+	}
+	appended, err := write(tx)
+	if err != nil {
+		return nil, err
+	}
+	if mine, err := lockPublisherHold(ctx, tx, instance); err != nil {
+		return nil, err
+	} else if !mine {
+		return nil, errNotTheHolder
+	}
+	if deps.holdLocked != nil {
+		deps.holdLocked()
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return appended, nil
 }
 
 // oneEvent is the events of a write that appends one event at most, appended (nil for none), as
@@ -625,7 +643,7 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 // later pass claimed is not written. The caller runs it under recordTimeout.
 func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row cannotKeep) error {
 	held := row.held
-	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
+	return inHolderTransaction(ctx, deps, instance, store.HoldOwners(), func(tx pgx.Tx) ([]model.Event, error) {
 		var carried bool
 		if err := tx.QueryRow(ctx, `
 			select exists (
