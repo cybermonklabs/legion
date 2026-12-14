@@ -287,8 +287,8 @@ harness_test(
     src = "test-postgres.test.sh",
     data = [
         ":files",
-        "//.github/scripts:postgres-service-settings.sh",
         "//:.github/workflows/ci-job-envoy-go-race-api.yaml",
+        "//.github/scripts:postgres-service-settings.sh",
     ],
     tags = ["x86_64"],
 )
