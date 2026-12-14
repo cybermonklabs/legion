@@ -679,21 +679,31 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 // OwedBlockNode built it, whose Text the caller set to its whole text at the owed version, the
 // last change the block-index reconciliation records for it when it indexes that version, by
 // the byte rule: a stored row with the same text sum supplies its changed version, time and
-// authors. Otherwise the node keeps the owed version OwedBlockNode gave it. Reconciliation can
-// also keep a changed version by comparing readings in place (planReadings), or by KeepRespelled
-// when an unknown block's changed version was stored by another renderer. This read makes neither
-// comparison, so those blocks answer the owed version while the index is owed.
-// Authors that do not decode (storedActors) fail.
-func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode) error {
+// authors. Where the sums differ, the index stands at the version just before the owed one, the
+// two versions carry different renderer stamps, and the row names a node at the top level, the
+// read compares the block's readings in those two versions as the indexing of the owed version
+// does (VersionTexts.readsSameAfter, through cache), so a block whose text only that renderer's
+// spelling moved keeps the row's change. Otherwise the node keeps the owed version OwedBlockNode
+// gave it. Reconciliation can also keep a changed version by comparing readings through more
+// versions or in other places (planReadings), or by KeepRespelled when an unknown block's changed
+// version was stored by another renderer. This read makes neither comparison, so those blocks
+// answer the owed version while the index is owed. Authors that do not decode (storedActors) fail.
+func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode, cache *VersionTexts) error {
 	var sum string
 	var changed int
 	var changedAt time.Time
 	var authors []byte
+	var compare bool
 	err := q.QueryRow(ctx, `
-		select b.text_sha256, b.changed_version, b.changed_at, v.authors
+		select b.text_sha256, b.changed_version, b.changed_at, v.authors,
+		       coalesce(b.node_kind is not null and coalesce(b.node_address, '') <> '' and coalesce(b.parent_block_id, '') = ''
+		           and (select max(i.version) from document_indexed_versions i where i.artifact_id = b.artifact_id) = $3::integer - 1
+		           and (select o.renderer_version from artifact_versions o where o.artifact_id = b.artifact_id and o.number = $3::integer - 1)
+		               is distinct from (select o.renderer_version from artifact_versions o where o.artifact_id = b.artifact_id and o.number = $3::integer),
+		           false)
 		from document_blocks b
 		left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
-		where b.artifact_id = $1::uuid and b.block_id = $2`, node.Parent.ID, node.BlockID).Scan(&sum, &changed, &changedAt, &authors)
+		where b.artifact_id = $1::uuid and b.block_id = $2`, node.Parent.ID, node.BlockID, node.ChangedVersion).Scan(&sum, &changed, &changedAt, &authors, &compare)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -701,7 +711,13 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.Grap
 		return fmt.Errorf("read the indexed row of block %s: %w", node.ID, err)
 	}
 	if sum != BlockTextSum(node.Text) {
-		return nil
+		if !compare {
+			return nil
+		}
+		same, err := cache.readsSameAfter(ctx, q, node.Parent.ID, node.ChangedVersion, node.BlockID, sum)
+		if err != nil || !same {
+			return err
+		}
 	}
 	changers, err := storedActors(authors)
 	if err != nil {

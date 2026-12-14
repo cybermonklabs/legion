@@ -58,7 +58,9 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	t.Parallel()
 	const document = "00000000-0000-4000-8000-000000000001"
 	key := func(version int) versionKey { return versionKey{artifactID: document, version: version} }
-	texts := func(version int) map[string]string { return map[string]string{"b": "version " + strconv.Itoa(version)} }
+	texts := func(version int) versionParse {
+		return versionParse{texts: map[string]string{"b": "version " + strconv.Itoa(version)}}
+	}
 	var cache VersionTexts
 	for version := 1; version <= versionTextsHeld+1; version++ {
 		cache.put(key(version), texts(version))

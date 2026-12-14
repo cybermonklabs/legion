@@ -67,6 +67,9 @@ func (r *VersionRead) SameReading(i int, other *VersionRead, j int) bool {
 	return sameBlockReading(r.nodes[i], other.nodes[j])
 }
 
+// ReadsAs reports whether r's block i reads as node, as SameReading compares two blocks.
+func (r *VersionRead) ReadsAs(i int, node *Node) bool { return sameBlockReading(r.nodes[i], node) }
+
 // ReadingDigests is a digest of each block's reading, by its index in Blocks. Two blocks that read
 // the same (SameReading) have one digest, so a caller can group blocks by digest before it
 // compares readings. Blocks of one digest can still read otherwise: the digest leaves out every
