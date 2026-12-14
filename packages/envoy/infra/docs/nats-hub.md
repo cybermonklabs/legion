@@ -594,12 +594,18 @@ is singular: `1 message a minute`, `after 1 second`. The request's log line has 
 
 A counted message costs one when the listener stores it, may have stored it (any answer after an
 earlier forward of the same role send, or a `503` after the listener sent the message to the
-stream and the write's acknowledgement did not arrive in time, or the connection's loss took it)
-or reports a wake for it. `/v1/messages/send` and `/v1/messages/publish` send ordinary inbox and topic
-publishes once, excluding role-keep retries, and answer such a loss `503` with
-`code: "maybe_stored"` and `Retry-After: 1`.
-A retry under the same event-naming key answers the stored copy with `duplicate: true` and costs
-nothing if the first send landed. Otherwise it stores the first copy and costs one. A role
+stream and no acknowledgement came: the write's did not arrive in time, or the connection's loss
+took it and no resend answered) or reports a wake for it. When the connection's loss takes a
+publish's acknowledgement, the bus sends the publish again under the same `Nats-Msg-Id` once the
+connection is back, within the request's budget, so the stream keeps one copy. A write under an
+expected sequence and a write with no `Nats-Msg-Id` are sent once and answer the loss. Under a
+held lock, or on the session consumers' client, whose callers all hold one, the caller sends the
+publish again itself once the connection is back; a send there that went to a connection the
+client had already replaced sent nothing, and is made at once on the current connection when it is
+up, or answers the loss, unsent, when it is down. `/v1/messages/send` and `/v1/messages/publish`
+answer that `503` with `code: "maybe_stored"` and `Retry-After: 1`. A retry under the same
+event-naming key answers the stored copy with `duplicate: true` and costs nothing if the first send
+landed. Otherwise it stores the first copy and costs one. A role
 send's `504` costs one whether or not a forward went out, also when the window ended before the
 first forward. The listener does not tell a `504` that forwarded nothing from one whose forward
 the stream may hold. A refusal before any store or wake report, such as a `400`, `403`, `413` or
@@ -607,12 +613,11 @@ a `503` before the listener sent anything (one while it waits for NATS to reconn
 nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer, a
 repeat of a role message kept for the role's next holder, and a repeat of a role forward the route
 made in the last 10 minutes. So does an echo, a role message from the session that holds the role.
-The bus sends each ordinary inbox or topic publish once, excluding role-keep retries, so its duplicate
-verdict cannot name a copy an earlier send of that call stored. The listener can publish again
-after an in-process refusal of an unanswered send. A duplicate on that retry costs one because
-the unanswered send may have stored it.
-A role send's echo, repeat or `403` costs nothing only while the send has made no forward, since
-an earlier forward may have stored the message. A repeat that finds the count at 0 is refused as a new
+A `duplicate` that answers the listener's own second send, the bus's resend after the connection's
+loss took the first send's answer or a publish made again after an unanswered send was refused as
+still in process, costs one, since the first may have stored the message. A role send's
+echo, repeat or `403` costs nothing only while the send has made no forward, since an earlier
+forward may have stored the message. A repeat that finds the count at 0 is refused as a new
 message is. The clients show the sentence and do not send the message again by themselves, except
 the Legion stall notice, whose sender waits the seconds and sends it again at most 3 times
 ([The listener's sender limit](../README.md#the-listeners-sender-limit)).
