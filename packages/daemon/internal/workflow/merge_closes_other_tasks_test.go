@@ -14,25 +14,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// mergesAfterTwo is LEGION-208 standing in merging on a plan of three tasks: a needs b and c, so a
-// is the task that merges, and stands at its merge, its pull request #42 on the issue's branch; b
-// and c are done, b's pull request #45 open on legion/LEGION-208.b and c's #46 open on
-// legion/LEGION-208.c.
-func mergesAfterTwo(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
+// mergesAfterTwo is LEGION-208 standing in merging on a plan of three tasks and the tasks beside:
+// a needs b and c, so a merges by itself, and stands at its merge, its pull request #42 on the
+// issue's branch; b and c are done, b's pull request #45 open on legion/LEGION-208.b and c's #46
+// open on legion/LEGION-208.c. Each task beside holds legion/LEGION-208.<id> and no pull request.
+func mergesAfterTwo(t *testing.T, beside ...planTask) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Merging)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b", "c"},
+	seedTasks(t, pool, root.Key, root.Generation, append([]planTask{
+		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b", "c"},
 			state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskDone},
-		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskDone})
+		{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskDone},
+		{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskDone},
+	}, beside...)...)
 	seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
 	for task, number := range map[string]int{"b": 45, "c": 46} {
 		branch := claim.IssueBranch(root.Key) + "." + task
 		seedTaskBranch(t, pool, root.Key, task, branch)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: number,
 			Branch: branch, HeadSHA: "head-" + task, Failing: []string{}})
+	}
+	for _, task := range beside {
+		seedTaskBranch(t, pool, root.Key, task.id, claim.IssueBranch(root.Key)+"."+task.id)
 	}
 	return pool, applyFacts(t, pool, noCheckEngine())
 }
@@ -58,35 +62,49 @@ func toldNoClose(t *testing.T, pool *pgxpool.Pool, key, after string) {
 }
 
 // The merge of the pull request of the task that merges queues the close of each other task's open
-// pull request, and Legion closes them itself (closeOtherTaskPullRequests). The close GitHub then
+// pull request, and Legion closes them itself (closeNeededPullRequests). The close GitHub then
 // reports for each is no close without a merge: the work it holds merged in #42. So neither the
 // close of #45, while #46 is still open, nor the close of #46, the last one, tells the architect
 // anything, and neither queues the read of the task branches that decides a close without a merge.
-// A person's close of #45 before the merge is a close without a merge, and the architect is told as
-// before, in pr-closed-others-open, naming #45 closed and #42 and #46 still open.
+// It is the same beside task d, which needs nothing and so merges by itself after a: the closes
+// are of a's merge, whatever task the issue's last merge names. A person's close of #45 before the
+// merge is a close without a merge, and the architect is told as before, in pr-closed-others-open,
+// naming #45 closed and #42 and #46 still open.
 //
 // The fault it catches is the close of a pull request that the merge queued, told to the owner as
 // a close without a merge, and the last one decided as one (its control is the person's close,
-// which a closed handler that told nobody of any close would also leave untold).
+// which a closed handler that told nobody of any close would also leave untold), and that close
+// judged on the issue's last merge, d's, rather than on the merge of the task that needs the
+// closed one (its control: closingMerge reading record.Store.MergeRunPullRequestRow, under which
+// Legion's close of #45 beside d tells the architect pr-closed-others-open).
 func TestLegionsCloseOfTheOtherTasksPullRequestsAfterTheMergeTellsNobody(t *testing.T) {
 	t.Parallel()
 
-	t.Run("Legion's own close after the merge", func(t *testing.T) {
-		t.Parallel()
-		pool, apply := mergesAfterTwo(t)
-		mustTake(t, "the merge of #42", apply("merged-42", ownMergedFact()))
-		want := []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{45, 46}, Comment: "Merged in #42."}}
-		if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, want) {
-			t.Fatalf("premise: the rows that close pull requests after the merge of #42 = %+v, want %+v", closes, want)
-		}
-		mustTake(t, "Legion's close of #45", apply("closed-45", closeOf(45, 2)))
-		toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
-		mustTake(t, "Legion's close of #46", apply("closed-46", closeOf(46, 3)))
-		toldNoClose(t, pool, "LEGION-208", "Legion's close of #46")
-		if pr := storedPullRequest(t, pool, "sjawhar/legion", 46); pr == nil || pr.State != record.PullRequestClosed {
-			t.Fatalf("after Legion's close of #46 the record holds %+v, want it closed", pr)
-		}
-	})
+	for _, tc := range []struct {
+		name   string
+		beside []planTask
+	}{
+		{name: "Legion's own close after the merge"},
+		{name: "Legion's own close after the merge, beside a task that merges by itself later", beside: []planTask{
+			{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-4"}, state: record.TaskRunning, place: stepPlace(1)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, apply := mergesAfterTwo(t, tc.beside...)
+			mustTake(t, "the merge of #42", apply("merged-42", ownMergedFact()))
+			want := []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{45, 46}, Comment: "Merged in #42."}}
+			if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, want) {
+				t.Fatalf("premise: the rows that close pull requests after the merge of #42 = %+v, want %+v", closes, want)
+			}
+			mustTake(t, "Legion's close of #45", apply("closed-45", closeOf(45, 2)))
+			toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
+			mustTake(t, "Legion's close of #46", apply("closed-46", closeOf(46, 3)))
+			toldNoClose(t, pool, "LEGION-208", "Legion's close of #46")
+			if pr := storedPullRequest(t, pool, "sjawhar/legion", 46); pr == nil || pr.State != record.PullRequestClosed {
+				t.Fatalf("after Legion's close of #46 the record holds %+v, want it closed", pr)
+			}
+		})
+	}
 
 	t.Run("a person's close before the merge", func(t *testing.T) {
 		t.Parallel()

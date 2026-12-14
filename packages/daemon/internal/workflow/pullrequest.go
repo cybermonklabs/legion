@@ -1438,10 +1438,10 @@ func (e *Engine) endEarlierMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr
 // way, linkReadChangedAt) and says whether it repeats the close the record holds. A close with no
 // clock is of the run.
 //
-// The close of another task's pull request after the own pull request of the task that merges has
-// merged is the close that merge queued, which Legion makes itself (closeOtherTaskPullRequests,
-// closingMerge): no close without a merge, so it tells nobody and reads no branch
-// (closedAfterMerge).
+// The close of another task's pull request after the own pull request of a task that merges by
+// itself and needs it has merged is the close that merge queued, which Legion makes itself
+// (closeNeededPullRequests, closingMerge): no close without a merge, so it tells nobody and reads
+// no branch (closedAfterMerge).
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1476,7 +1476,7 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err != nil {
 		return intake.Result{}, err
 	}
-	merging, err := e.closingMerge(ctx, tx, *pr)
+	merging, err := e.closingMerge(ctx, tx, s, *pr)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1489,19 +1489,38 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	return intake.Result{}, e.queueBranchRead(ctx, tx, s, *pr)
 }
 
-// closingMerge is the own pull request of the task that merges of closed's issue, merged, whose
-// merge queued the close of closed, the pull request of another task of the plan
-// (closeOtherTaskPullRequests reads the same row, record.Store.MergeRunPullRequestRow): nil where
-// closed is no task's, is that pull request itself, or that pull request has not merged.
-func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.PullRequest) (*record.PullRequest, error) {
-	if closed.Task == "" {
+// closingMerge is the merged own pull request of a task that merges by itself whose merge queued
+// the close of closed (closeNeededPullRequests): a task of s's plan, the plan closed's issue runs,
+// that is closed's task or needs it (plan.MergeEffects.Closes), its own pull request read on its
+// scope (scopePullRequestRow). Another task that merges by itself is no such task, whatever the
+// issue's last merge names. Nil where closed is no task's, or no such task's own pull request but
+// closed itself has merged.
+func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, s TaskScope, closed record.PullRequest) (*record.PullRequest, error) {
+	if closed.Task == "" || s.plan == nil {
 		return nil, nil
 	}
-	own, err := e.store.MergeRunPullRequestRow(ctx, tx, closed.Issue)
-	if err != nil || own == nil || own.State != record.PullRequestMerged || e.samePullRequest(*own, closed) {
-		return nil, err
+	state := s.plan.MergeState()
+	for _, task := range state.Merging() {
+		if _, merge := plan.MergeStep(state, plan.TaskMerged{Task: task}); task != closed.Task && !slices.Contains(merge.Closes, closed.Task) {
+			continue
+		}
+		merging, ok := scopeOn(s.issue, s.plan, task)
+		if !ok {
+			continue
+		}
+		merging, err := scopeWithRun(ctx, e.store, tx, merging)
+		if err != nil {
+			return nil, err
+		}
+		own, err := e.scopePullRequestRow(ctx, tx, merging)
+		if err != nil {
+			return nil, err
+		}
+		if own != nil && own.State == record.PullRequestMerged && !e.samePullRequest(*own, closed) {
+			return own, nil
+		}
 	}
-	return own, nil
+	return nil, nil
 }
 
 // closedAfterMerge applies the close of closed, the pull request of another task of issue's plan,
@@ -1839,21 +1858,23 @@ func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.
 }
 
 // MergingAt reads in tx what the merging rule judges issue key by: the issue, whether its tree has
-// left the workflow (record.TreeLeft) and the pull request whose merge is judged: the pull request
-// of its merge, the task that merges, which the merger merges and the merge queue holds, the one
-// the merger's run names where that task's place has a run, ended or not, and the one the record
-// ranks where it has none (record.Store.MergeRunPullRequestRow), and where that is not repo#number,
-// a linked pull request of the issue (PullRequestRowByNumber). repoOf names the repository of the
-// pull request number names, given the issue's own (record.Issue.GitHubRepo): the RepoOf of the
-// merge-queue row its caller writes or runs (record.MergeQueueRead.RepoOf,
-// MergeQueueRemoval.RepoOf). It returns the issue and that pull request, with why the workflow no
-// longer works the issue's merging phase at head of pull request number (leftMergingAt), "" while
-// it does. An issue the record does not hold is a nil issue, no pull request and no reason. The
-// facts that write the read and the merger's message (dequeued, mergeQueueReadDone) and the
-// daemon's outbox rows that read the pull request and deliver the message read the issue through
-// this one read, so all four judge it from the same records. It is exported for those outbox rows
-// (the daemon's mergingAt). The pull request is its row alone: no caller writes it back, and none
-// reads what it remembers of its settled heads.
+// left the workflow (record.TreeLeft) and the pull request whose merge is judged. That pull request
+// is read on the task repo#number is of (pullRequestScope: the task whose branch it is on, else the
+// task the issue's merge names, as for a linked pull request or one the record does not hold for
+// the issue): that task's own pull request, the one its run names where its place has a run, ended
+// or not, and its own by the record's ranking where it has none (scopePullRequestRowIn), and where
+// that is not repo#number, repo#number itself where the issue links it. So the removal of one
+// task's pull request from the merge queue is judged on that task, whatever another task that
+// merges by itself stands at. repoOf names the repository of the pull request number names, given
+// the issue's own (record.Issue.GitHubRepo): the RepoOf of the merge-queue row its caller writes or
+// runs (record.MergeQueueRead.RepoOf, MergeQueueRemoval.RepoOf). It returns the issue and that pull
+// request, with why the workflow no longer works that task's merging phase at head of pull request
+// number (leftMergingAt), "" while it does. An issue the record does not hold is a nil issue, no
+// pull request and no reason. The facts that write the read and the merger's message (dequeued,
+// mergeQueueReadDone) and the daemon's outbox rows that read the pull request and deliver the
+// message read the issue through this one read, so all four judge it from the same records. It is
+// exported for those outbox rows (the daemon's mergingAt). The pull request is its row alone: no
+// caller writes it back, and none reads what it remembers of its settled heads.
 func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, repoOf func(issueRepo string) string, number int, head string) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -1864,45 +1885,52 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 		return nil, nil, "", err
 	}
 	repo := repoOf(issue.GitHubRepo)
-	names := func(pr *record.PullRequest) bool {
-		return pr != nil && pr.Number == number && strings.EqualFold(pr.Repo, repo)
-	}
-	pr, err := store.MergeRunPullRequestRow(ctx, tx, key)
+	named, err := store.PullRequestRowByNumber(ctx, tx, repo, number)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if !names(pr) {
-		linked, err := store.PullRequestRowByNumber(ctx, tx, repo, number)
-		if err != nil {
-			return nil, nil, "", err
-		}
-		if linked != nil && linked.Issue == key && linked.Linked {
-			pr = linked
-		}
+	if named == nil || named.Issue != key {
+		named = &record.PullRequest{Issue: key, Repo: repo, Number: number}
 	}
-	return issue, pr, leftMergingAt(*issue, treeLeft, pr, repo, number, head), nil
+	s, err := pullRequestScope(ctx, store, tx, *issue, *named)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	pr, err := scopePullRequestRowIn(ctx, store, tx, s)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if !namesPullRequest(pr, repo, number) && named.Linked {
+		pr = named
+	}
+	return issue, pr, leftMergingAt(s, treeLeft, pr, repo, number, head), nil
 }
 
-// leftMergingAt says why the workflow no longer works issue's merging phase at head of pull
+// leftMergingAt says why the workflow no longer works the merging phase of s's task at head of pull
 // request number of repo, or "" while it does.
-func leftMergingAt(issue record.Issue, treeLeft bool, pr *record.PullRequest, repo string, number int, head string) string {
-	switch {
-	case issue.Phase != phase.Merging:
-		return fmt.Sprintf("the issue stands in %s, not merging", issue.Phase)
-	case record.OutOfWorkflow(issue.Status):
-		return fmt.Sprintf("the issue is out of the workflow at status %s", issue.Status)
+func leftMergingAt(s TaskScope, treeLeft bool, pr *record.PullRequest, repo string, number int, head string) string {
+	switch at := s.at(); {
+	case at != phase.Merging:
+		return fmt.Sprintf("the pull request's task stands in %s, not merging", at)
+	case record.OutOfWorkflow(s.issue.Status):
+		return fmt.Sprintf("the issue is out of the workflow at status %s", s.issue.Status)
 	case treeLeft:
 		return "the issue's tree left the workflow"
 	case pr == nil:
-		return "the record holds no pull request for the issue"
-	case pr.Number != number || !strings.EqualFold(pr.Repo, repo):
-		return fmt.Sprintf("the record holds pull request %s for the issue", prName(pr.Repo, pr.Number))
+		return "the record holds no pull request for the pull request's task"
+	case !namesPullRequest(pr, repo, number):
+		return fmt.Sprintf("the record holds pull request %s for the pull request's task", prName(pr.Repo, pr.Number))
 	case pr.State != record.PullRequestOpen:
 		return fmt.Sprintf("the pull request is %s", pr.State)
 	case pr.HeadSHA != head:
 		return fmt.Sprintf("the record holds the pull request at %s", pr.HeadSHA)
 	}
 	return ""
+}
+
+// namesPullRequest says whether pr is number of repo, the repository compared without case.
+func namesPullRequest(pr *record.PullRequest, repo string, number int) bool {
+	return pr != nil && pr.Number == number && strings.EqualFold(pr.Repo, repo)
 }
 
 // GitHub is read before this fact is applied, so the task or its handoff may have changed.

@@ -18,7 +18,9 @@ import (
 // and the issue is done after both merges (the spec's check v-merge; R22). Tasks a and b of
 // LEGION-208 run at one time, each at its retro: a's pull request is #42 on the issue's branch and
 // b's is #45 on legion/LEGION-208.b. Each retro's completion moves its own task into its merge,
-// and b's merge waits for the issue's one merger while a's merge holds it. The merge of #42 ends a
+// and b's merge waits for the issue's one merger while a's merge holds it. GitHub's removal of
+// #42 from its merge queue is read once and then told to the merger, as for the issue's one merge,
+// while a removal at a head the record does not hold reads nothing. The merge of #42 ends a
 // alone and hands the merger on to b's merge: b stays at its merge with #45 open and no close of
 // it queued, the
 // issue stays in merging, out of verifying and not done, with no merge snapshot and no production
@@ -31,7 +33,9 @@ import (
 // alone (its control: mergesOfRun without the own merge of each task that merges, under which the
 // read opens the check of #45 alone), and two merges given to the one merger at once, the second
 // replacing the first's start (its control: stepAgentsAt reserving no agent for a merge, under
-// which b's merge waits for nothing).
+// which b's merge waits for nothing), and a removal from the merge queue judged on the issue's
+// last merge rather than on the task whose pull request left (its control: MergingAt reading
+// record.Store.MergeRunPullRequestRow, b's #45, under which the removal of #42 reads nothing).
 func TestEachOfTwoTopLevelTasksMergesByItselfAndTheIssueClosesAfterBoth(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -58,6 +62,24 @@ func TestEachOfTwoTopLevelTasksMergesByItselfAndTheIssueClosesAfterBoth(t *testi
 	assertTask(t, tasks, "b", record.TaskRunning, merge)
 	if wait := tasks["b"].StepWait; wait != record.StepWaitAgent {
 		t.Fatalf("while a's merge runs, b's merge waits for %q, want %q: the issue has one merger", wait, record.StepWaitAgent)
+	}
+
+	clock.now = clock.now.Add(time.Minute)
+	mustSpend(t, "a removal of #42 at a head the record does not hold", apply("dequeued-42-stale",
+		intake.PullRequestDequeued{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-stale"}))
+	if reads := issueOutboxOf(t, pool, key, string(record.OutboxKindMergeQueueRead)); len(reads) != 0 {
+		t.Fatalf("after a removal of #42 at a head the record does not hold %s holds %d merge-queue read(s), want none", key, len(reads))
+	}
+	mustSpend(t, "the removal of #42 from the merge queue", apply("dequeued-42",
+		intake.PullRequestDequeued{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head"}))
+	if reads := issueOutboxOf(t, pool, key, string(record.OutboxKindMergeQueueRead)); len(reads) != 1 {
+		t.Fatalf("after the removal of #42 from the merge queue %s holds %d merge-queue read(s), want one: #42 is the merge a's merger works while b's merge waits for that merger",
+			key, len(reads))
+	}
+	mustSpend(t, "the end of the read of #42", apply("merge-queue-read-42",
+		intake.MergeQueueReadDone{Issue: key, Repo: "sjawhar/legion", Number: 42, Head: "head"}))
+	if told := issueOutboxOf(t, pool, key, string(record.OutboxKindMergeQueueRemoval)); len(told) != 1 {
+		t.Fatalf("after the read of #42 found no merge %s holds %d merge-queue message(s) for the merger, want one", key, len(told))
 	}
 
 	clock.now = clock.now.Add(time.Minute)
@@ -96,6 +118,59 @@ func TestEachOfTwoTopLevelTasksMergesByItselfAndTheIssueClosesAfterBoth(t *testi
 		if check := checks[at]; !check.Open() || check.Task != task {
 			t.Fatalf("after both merges the check of #%d = %+v, want it open and recording task %s, whose own merge it is", check.Number, check, task)
 		}
+	}
+}
+
+// A task's move into a merge GitHub already made of its own pull request runs no merger, whatever
+// another task that merges by itself still awaits. Tasks a and b of LEGION-208 each merge by
+// themselves and stand at their retro; a person merged a's #42 while a was at its retro, and b's
+// #45 is open, so b, the last unfinished task in id order, is the task the issue's last merge
+// names. a's retro completion moves a into its merge, which takes #42 there: a is done at its
+// merge, its merge step counts no start, and its record names no agent (recordMadeMerge).
+//
+// The fault it catches is the start of a task's merge judged on the pull request of the issue's
+// last merge (its control: startAgent reading phaseFinishedBy, b's open #45, under which the merger
+// runs a's merge that GitHub made).
+func TestAMoveIntoAMergeGitHubMadeRunsNoMergerBesideAnotherTaskThatMerges(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Retro)
+	retro := record.TaskPlace{Kind: record.PlaceRetro}
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: retro},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: retro})
+	seedTaskBranch(t, pool, key, "a", claim.IssueBranch(key))
+	seedTaskBranch(t, pool, key, "b", "legion/LEGION-208.b")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(key), HeadSHA: "head", MergeSHA: "merge-a", MergedAt: stepClock, Failing: []string{}})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 45,
+		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
+
+	taskMoves(t, pool, engine, key, "a", TriggerRetroCompleted, "")
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	tasks := tasksOf(t, pool, engine, key)
+	assertTask(t, tasks, "a", record.TaskDone, merge)
+	assertTask(t, tasks, "b", record.TaskRunning, retro)
+	starts, err := startRows(t.Context(), pool)
+	if err != nil {
+		t.Fatalf("read the counts of starts: %v", err)
+	}
+	if count, ok := starts[key+" a merge 0"]; ok {
+		t.Fatalf("a's merge, which GitHub made, counts starts %q, want none: no merger runs it", count)
+	}
+	var recorded bool
+	for _, write := range stepWrites(t, pool, key) {
+		if write.Task == "a" && write.Kind == merge.Kind {
+			recorded = true
+			if write.Agent != "" {
+				t.Fatalf("a's merge, which GitHub made, has the record %+v, want one that names no agent", write)
+			}
+		}
+	}
+	if !recorded {
+		t.Fatal("a's merge, which GitHub made, has no record, want the merge's record that names no agent")
 	}
 }
 

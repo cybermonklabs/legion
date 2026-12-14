@@ -48,7 +48,7 @@ func PhaseFinished(ctx context.Context, store record.Store, renames ghrepo.Renam
 // phaseFinishedBy is the pull request whose merge finished the phase at of the issue keyed key by
 // PhaseFinished's rule, under renames, read once, nil where that phase is not finished, for a
 // reader that asks it of a phase the issue's copy does not name yet, the step it is about to start
-// before any run of it has (startAgent, recordUpgradedMerge): it reads the row the record ranks for
+// before any run of it has (recordUpgradedMerge): it reads the row the record ranks for
 // the merge (record.Store.MergePullRequestRow).
 func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
 	if at != phase.Merging {

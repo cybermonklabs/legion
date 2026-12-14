@@ -526,10 +526,11 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step
 
 // startAgent is the agent a start of the step s's task stands in at names: for accepting, the
 // owner of the acceptance, the issue's own architect (record.OwnerClaim), nobody ("") for a merge
-// GitHub has already made, where no merger starts and no run is started (startNamedStep, which
-// writes its record whole: recordMadeMerge), and otherwise the claim the step at s's task's place
-// runs on, of the role of that step (placeClaim, record.StepRunClaim), never another task's at the
-// same phase.
+// GitHub has already made of the task's own pull request (scopePullRequestRow, mergeFinishedBy),
+// whatever another task that merges by itself stands at, where no merger starts and no run is
+// started (startNamedStep, which writes its record whole: recordMadeMerge), and otherwise the claim
+// the step at s's task's place runs on, of the role of that step (placeClaim,
+// record.StepRunClaim), never another task's at the same phase.
 //
 // The owner is the issue's own architect whether its claim holds its role or not: the acceptance
 // is that architect's step, the owner-step that tells it goes to that architect alone and waits
@@ -544,7 +545,11 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	case phase.Accepting:
 		return record.OwnerClaim(issue)
 	case phase.Merging:
-		merged, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)
+		pr, err := e.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return "", err
+		}
+		merged, err := mergeFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, pr)
 		if err != nil || merged != nil {
 			return "", err
 		}

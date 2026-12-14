@@ -876,14 +876,20 @@ func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (
 // sign_off route's judgement, SignOffRefusal, and the merge-state read after a reviewer's
 // completion, askMergeState).
 func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	pr, ran, err := runPullRequestRow(ctx, e.store, tx, s)
+	return scopePullRequestRowIn(ctx, e.store, tx, s)
+}
+
+// scopePullRequestRowIn is scopePullRequestRow read through store, for a reader outside the engine
+// (MergingAt, which the daemon's merge-queue rows call).
+func scopePullRequestRowIn(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
+	pr, ran, err := runPullRequestRow(ctx, store, tx, s)
 	switch {
 	case err != nil || ran:
 		return pr, err
 	case s.taskID != (record.TaskID{}):
-		return e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+		return store.PullRequestRowOfTask(ctx, tx, s.taskID)
 	}
-	return e.store.MergePullRequestRow(ctx, tx, s.issue.Key)
+	return store.MergePullRequestRow(ctx, tx, s.issue.Key)
 }
 
 // runPullRequestRow is the row of the pull request s's applicable run names, and whether s has

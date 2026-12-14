@@ -490,8 +490,8 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 // and it names after that what the move leaves for that architect to act on
 // (dispatch://INFRA-3178/spec R4). The first is each pull request of the child's set that is
 // still open, names (leave's read, toldPullRequests): the leave closes no pull request, and a
-// merge of one later closes only the open pull requests of the issue's other tasks (merged,
-// closeOtherTaskPullRequests). The second is each recorded issue under the child that is not
+// merge of one later closes only the open pull requests of the tasks the merged task needs (merged,
+// closeNeededPullRequests). The second is each recorded issue under the child that is not
 // done, with its status, in key order: the move ends the child alone, so an issue under it in the
 // workflow runs on, and one out of the workflow stays out (record.Beneath, over members, the
 // tree's records). A child with nothing to name gets the first sentence alone, so every reader of
