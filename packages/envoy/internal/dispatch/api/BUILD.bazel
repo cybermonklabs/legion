@@ -160,9 +160,16 @@ go_library(
         "live_socket.go",
         "live_subscriptions.go",
         "maintenance.go",
+<<<<<<< conflict 1 of 3
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
         "markdown_display_tree_hook.go",
         "markdown_engine_calls.go",
         "markdown_parse_hook.go",
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
++        "markdown_display_tree_hook.go",
++        "markdown_parse_hook.go",
+>>>>>>> conflict 1 of 3 ends
         "markdown_round_trip.go",
         "markdown_writes.go",
         "merge_bot.go",
@@ -1403,9 +1410,16 @@ go_test(
         "lone_cr_writes_test.go",
         "lostedit_test.go",
         "maintenance_test.go",
+<<<<<<< conflict 2 of 3
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
         "markdown_display_tree_hook_test.go",
         "markdown_engine_calls_test.go",
         "markdown_parse_hook_test.go",
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
++        "markdown_display_tree_hook_test.go",
++        "markdown_parse_hook_test.go",
+>>>>>>> conflict 2 of 3 ends
         "markdown_round_trip_test.go",
         "markdown_writes_test.go",
         "merge_bot_groups_test.go",
@@ -1458,6 +1472,7 @@ go_test(
         "openapi_project_scope_codes_test.go",
         "openapi_serve_test.go",
         "openapi_test.go",
+        "owed_read_continuity_test.go",
         "own_dismiss_rule_test.go",
         "own_dismiss_test.go",
         "own_dismiss_wait_test.go",
@@ -1870,7 +1885,13 @@ go_test(
         "v2_status_option_false_test.go",
         "v2_step_experiment_test.go",
         "v2_upload_precondition_test.go",
-        "version_tree_blocks_test.go",
+<<<<<<< conflict 3 of 3
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
++        "version_tree_blocks_test.go",
++++++++ kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
+        "version_typed_blocks_test.go",
+>>>>>>> conflict 3 of 3 ends
         "visual_shot_reads_test.go",
         "waits_test.go",
         "who_waits_test.go",

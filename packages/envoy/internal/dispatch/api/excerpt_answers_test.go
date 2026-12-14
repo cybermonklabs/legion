@@ -157,8 +157,9 @@ func readExcerptFreshness(t *testing.T, database *store.Store, artifactID string
 // GET /api/v2/references answer every excerpt state for a reader who sees all (alice) and a reader
 // who may not see the citing document (bob): an unmentioned target, a recorded artifact mention
 // and rendered block mention, a version that leaves excerpts unchanged, one that changes an
-// excerpt, an upload over 2,000 blocks before and after its drains, an edit of a document over
-// 2,000 blocks through POST /api/v1/artifacts/{id}/edits, an unrendered upload before and after
+// excerpt, an upload over the block bound before and after its drains, an edit of a document over
+// that bound through POST /api/v1/artifacts/{id}/edits before and after the block-index pass, an
+// unrendered upload before and after
 // its drains, a deleted target block, and a document behind its latest version before and after
 // MarkStaleExcerpts and reconciliation.
 func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
@@ -288,7 +289,8 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("notes v3 stored row = %+v, want version 3 and text %q", row, smallText3)
 	}
 
-	// State 5 (and State 2's artifact mentions edge): an upload of a version over 2,000 blocks.
+	// State 5 (and State 2's artifact mentions edge): an upload of a version over the block bound
+	// (docs' deferBlockIndexBlocks).
 	// Before its drains, no block_refs exist and excerpt_version is null, so the routes list the
 	// document's artifact mentions edge with the document's name; after excerpt reconciliation
 	// (before block index), the routes serve the artifact mentions edge with the block's text;
@@ -335,10 +337,13 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	assertMention("large upload after drains (keep)", largeKeepRef, heavy.RefKey, "block", heavy.ID, keepBlock, largeKeepText)
 	assertMention("large upload after drains (edit)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditBefore)
 
-	// State 6: an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits.
-	// The edit renders and records in its own request: new text right after it, nothing owed
-	// (DriftedExcerptsAt lists no document), the row whose cut changed is stamped at the edit's
-	// version (2) while the unchanged row keeps its stamp (1), and freshness moves to 2.
+	// State 6: an edit of a document over the block bound through POST /api/v1/artifacts/{id}/edits.
+	// The edit's version holds more blocks than a write indexes in its own request, so it leaves
+	// its blocks to the block-index reconciliation as an upload does (docs' indexDocument): the
+	// edited target's block edge keeps the text the index holds until the block-index pass, which
+	// gives it the new text. Then nothing is owed (DriftedExcerptsAt lists no document), the row
+	// whose cut changed is stamped at the edit's version (2) while the unchanged row keeps its stamp
+	// (1), and freshness moves to 2.
 	editedLarge := editDocument(t, handler, heavy.ID, map[string]any{
 		"ops":     []map[string]any{{"op": "replace", "find": "Initial passage", "with": "Edited passage"}},
 		"summary": "Edit one cited paragraph of a large document",
@@ -346,6 +351,14 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	if editedLarge.Code != http.StatusOK {
 		t.Fatalf("edit large document: status=%d body=%s", editedLarge.Code, editedLarge.Body.String())
 	}
+	if indexed := blockIndexVersion(t, database, heavy.ID); indexed != nil {
+		t.Fatalf("large edit indexed blocks at %d, want nil (deferred past %d)", *indexed, itemsOverTheBlockBound)
+	}
+	assertMention("large document edit before the block-index pass (edited target)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditBefore)
+	if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
+		t.Fatalf("reconcile large edit block index = %+v, %v; want 1 document", tick, err)
+	}
+	requireIndexedAt(t, database, heavy.ID, 2)
 	assertMention("large document edit (unchanged target)", largeKeepRef, heavy.RefKey, "block", heavy.ID, keepBlock, largeKeepText)
 	assertMention("large document edit (edited target)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditAfter)
 	if drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 50, nil); err != nil || len(drifted) != 0 {
@@ -366,10 +379,11 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 
 	// State 7: an unrendered upload (identical markdown replacement), before and after its drains.
 	// The identical upload owes the document's excerpts in one row (reference_excerpt_owed), leaves
-	// its mention row's stamp as it was, and leaves its block index owed. The test deletes version
-	// 1's block_refs first, so the routes list the document's artifact mentions edge across the
-	// upload: the document's name while the document is owed, the block's text after the excerpt
-	// reconciliation, and the block edge after the block-index pass.
+	// its mention row's stamp as it was, and leaves its block index owed with the version's own block
+	// listing recorded. The test deletes version 1's block_refs first, so the routes list the
+	// document's artifact mentions edge across the upload: the document's name while the document is
+	// owed, the block's text after the excerpt reconciliation, and the block edge after the
+	// block-index pass.
 	tUnrendered := newTarget("unrendered")
 	unrenderedRef := "dispatch://" + tUnrendered.Key
 	unrenderedText := "Unrendered line cites " + unrenderedRef + "."
@@ -391,6 +405,10 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	var owedVersion int
 	if err := database.Pool.QueryRow(ctx, `select coalesce(max(version), 0) from reference_excerpt_owed where artifact_id = $1::uuid`, sameDoc.ID).Scan(&owedVersion); err != nil || owedVersion != 2 {
 		t.Fatalf("unrendered upload owed row = %d, %v; want version 2", owedVersion, err)
+	}
+	var listed bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from document_version_listings where artifact_id = $1::uuid and version = 2 and not carried)`, sameDoc.ID).Scan(&listed); err != nil || !listed {
+		t.Fatalf("unrendered upload listing of version 2 = %t, %v; want its own listing recorded", listed, err)
 	}
 	assertMention("unrendered upload before drains", unrenderedRef, sameDoc.RefKey, "artifact", sameDoc.ID, "", "same.md")
 	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
@@ -646,10 +664,11 @@ func latestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventT
 //     unchanged updates that row once, changing source_seq alone (and no other row), and a ?since=
 //     read before that version's event lists the block edge holding the bare key in place of the
 //     document's artifact mention.
-//  2. A document version over 2,000 blocks leaves its block index and forms queue owed; after the
-//     target issue is created, the forms drain (ReconcileRefsForms) inserts the mention and
-//     publishes it at its own event, so the next rendered version leaving its excerpt unchanged
-//     changes no column of that row.
+//  2. A document version over the block bound (docs' deferBlockIndexBlocks) leaves its block index
+//     and forms queue owed; after the target issue is created, the forms drain (ReconcileRefsForms)
+//     inserts the mention and publishes it at its own event, so the next version leaving its
+//     excerpt unchanged, which also leaves its blocks to the block-index pass, changes no column
+//     of that row, in its own request or in that pass.
 //  3. Same as (2), using a block-index pass (ReconcileBlockIndex) instead of the forms drain.
 func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.T) {
 	t.Parallel()
@@ -914,9 +933,11 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				t.Fatalf("after drain, excerpt = (%v, %v), want (1, %q)", row.Version, row.Text, citedLine)
 			}
 
-			// Next rendered version leaving the mention's excerpt as it was (edit the uncited
-			// paragraph through POST /api/v1/artifacts/{id}/edits, which renders at any size):
-			// no column of that row is changed.
+			// Next version leaving the mention's excerpt as it was (edit the uncited paragraph
+			// through POST /api/v1/artifacts/{id}/edits). It holds more blocks than a write indexes
+			// in its own request, so it leaves them to the block-index reconciliation as an upload
+			// does (docs' indexDocument). Neither the edit nor the pass that indexes it changes a
+			// column of that row.
 			seq := latestAPIRefsUpdateSeq(t, database)
 			edited := editDocument(t, handler, doc.ID, map[string]any{
 				"ops":     []map[string]any{{"op": "replace", "find": "Uncited paragraph one.", "with": "Uncited paragraph two."}},
@@ -925,12 +946,19 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit uncited paragraph: status=%d body=%s", edited.Code, edited.Body.String())
 			}
+			if indexed := blockIndexVersion(t, database, doc.ID); indexed != nil {
+				t.Fatalf("the edit indexed its blocks at %d, want nil (owed)", *indexed)
+			}
+			if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
+				t.Fatalf("reconcile the edit's block index = %+v, %v; want 1 document", tick, err)
+			}
+			requireIndexedAt(t, database, doc.ID, 2)
 			updates := apiRefsUpdatesSince(t, database, seq)
 			if len(updates) != 0 {
-				t.Fatalf("next rendered version updated %d refs rows, want 0: %+v", len(updates), updates)
+				t.Fatalf("the next version updated %d refs rows, want 0: %+v", len(updates), updates)
 			}
 			if fresh := readExcerptFreshness(t, database, doc.ID); fresh == nil || *fresh != 2 {
-				t.Fatalf("freshness after rendered edit = %v, want 2", fresh)
+				t.Fatalf("freshness after the edit's block index = %v, want 2", fresh)
 			}
 		})
 	}

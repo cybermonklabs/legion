@@ -870,7 +870,11 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+		owed, err := owedPinOf(ctx, pool, &s.owedVersionTexts, who, query.ID, ref.Block)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref, owed)
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
 	if err != nil || current {
@@ -906,7 +910,7 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 		return model.GraphNode{}, false, blockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
 	}
 	node.Text = text
-	err = refs.KeepUnchangedVersion(ctx, pool, &node)
+	err = refs.KeepUnchangedVersion(ctx, pool, &s.owedVersionTexts, &node)
 	return node, true, err
 }
 
@@ -929,6 +933,34 @@ func (s *server) owedBlockText(ctx context.Context, artifactID string, version i
 	return s.owedVersionTexts.BlockText(ctx, s.deps.Store.Pool, artifactID, version, blockID)
 }
 
+// owedPin is how the version a document's block index owes holds one block, for a pinned read of
+// the block while the index is owed (pinnedBlockNode): the version, its time and authors, and the
+// block's whole text there, held false where that version does not hold the block.
+type owedPin struct {
+	version int
+	at      time.Time
+	by      []model.Actor
+	text    string
+	held    bool
+	texts   *refs.VersionTexts
+}
+
+// owedPinOf is the owedPin of block blockID of the document whose block address is address, read
+// for who, nil where that document's block index is not owed or who may not see the document. The
+// text is the owed version's stored markdown's, read through texts as the unpinned read reads it
+// (owedBlockText).
+func owedPinOf(ctx context.Context, q store.Queryer, texts *refs.VersionTexts, who model.Actor, address, blockID string) (*owedPin, error) {
+	block, owed, err := refs.OwedBlockNode(ctx, q, who, address)
+	if err != nil || !owed || !block.Seen {
+		return nil, err
+	}
+	text, held, err := texts.BlockText(ctx, q, block.Node.Parent.ID, block.Version, blockID)
+	if err != nil {
+		return nil, err
+	}
+	return &owedPin{version: block.Version, at: block.VersionAt, by: block.VersionBy, text: text, held: held, texts: texts}, nil
+}
+
 // pinnedBlockNode is block nodeID of document read at the version ref pins (ref.Pin is not 0), as
 // a reference pinned to it reads it (blockReferenceNode), where node and current are what refs.Node
 // answered for nodeID: the block with what that version recorded of it (model.BlockPin). A
@@ -936,10 +968,36 @@ func (s *server) owedBlockText(ctx context.Context, artifactID string, version i
 // document lacks, to one whose blocks are not on record or to one that did not hold the block
 // answers 404, each saying which. The lens read reads a pinned address the same way
 // (lensReadNode).
-func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
+//
+// owed, where it is not nil, is the version the document's block index owes, which the block index
+// rows behind it do not record yet: the block then answers as that version holds it, as the
+// unpinned read answers it (blockWithText), so the read never reports an earlier change than the
+// block-index reconciliation records when it indexes that version. A block that version does not
+// hold is removed where the reconciliation, indexing the owed versions in order, records its
+// deletion, part of the latest version it indexes that holds the block (refs.LatestHolder), and
+// gone, as the pass that indexes the deletion states it; a block it holds takes its text there
+// and the last change refs.KeepUnchangedVersion gives it, which is the owed version unless every
+// version since the one the index holds kept the block's bytes. A block the index no longer holds
+// and that version holds again is built as RemovedBlockNode builds a block, live, last changed by
+// that version and part of it.
+func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref, owed *owedPin) (model.GraphNode, error) {
 	at, err := refs.BlockTextAt(ctx, q, document.ID, ref.Block, ref.Pin)
 	if err != nil {
 		return model.GraphNode{}, err
+	}
+	removedVersion := at.RemovedVersion
+	readded := owed != nil && !current && owed.held
+	owedRemoval := owed != nil && current && !owed.held
+	var partOf *int
+	if owedRemoval {
+		current, removedVersion = false, owed.version
+		holder, removed, recorded, err := refs.LatestHolder(ctx, q, owed.texts, document.ID, ref.Block, owed.version)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		if recorded {
+			removedVersion, partOf = removed, &holder
+		}
 	}
 	// refs.Node answers a block reserved for another author exactly as it answers one no current
 	// version holds, so such a block reaches the branch below as removed, and BlockTextAt reads a
@@ -948,7 +1006,7 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 	// not see answers what an address nobody holds answers, the 404 of a version that did not
 	// hold it, and its text, its removal and its existence stay unsaid.
 	hidden := false
-	if !current && at.Text != nil {
+	if (!current || readded) && at.Text != nil {
 		if err := q.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
 			nodeID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
 			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", nodeID, err)
@@ -966,16 +1024,34 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 	}
 	blockRef := refs.BlockRef(document.Ref, ref.Block)
 	pin := &model.BlockPin{Version: ref.Pin, Ref: blockRef + "@v" + strconv.Itoa(ref.Pin), Text: *at.Text}
+	if readded {
+		if node, err = refs.RemovedBlockNode(ctx, q, document, nodeID, ref.Block, owed.version); err != nil {
+			return model.GraphNode{}, err
+		}
+		node.State, current = graphstore.StateLive, true
+	}
 	if !current {
-		pin.State, pin.RemovedVersion = "removed", at.RemovedVersion
-		removed, err := refs.RemovedBlockNode(ctx, q, document, nodeID, ref.Block, at.RemovedVersion)
+		pin.State, pin.RemovedVersion = "removed", removedVersion
+		removed, err := refs.RemovedBlockNode(ctx, q, document, nodeID, ref.Block, removedVersion)
 		if err != nil {
 			return model.GraphNode{}, err
+		}
+		if owedRemoval {
+			removed.State = graphstore.StateGone
+			if partOf != nil {
+				removed.ParentVersion = partOf
+			}
 		}
 		removed.Pin = pin
 		return removed, nil
 	}
-	if node.Text, err = refs.CurrentBlockText(ctx, q, document.ID, ref.Block); err != nil {
+	if owed != nil {
+		node.Text = owed.text
+		node.ChangedVersion, node.ChangedAt, node.ChangedBy, node.ParentVersion = owed.version, &owed.at, owed.by, &owed.version
+		if err := refs.KeepUnchangedVersion(ctx, q, owed.texts, &node); err != nil {
+			return model.GraphNode{}, err
+		}
+	} else if node.Text, err = refs.CurrentBlockText(ctx, q, document.ID, ref.Block); err != nil {
 		return model.GraphNode{}, err
 	}
 	pin.State = "unchanged"

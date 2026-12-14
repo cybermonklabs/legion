@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // POST /api/v2/body-checks answers each body exactly as the comment and message routes answer
@@ -59,6 +60,38 @@ func TestTheBodyCheckAcceptsAnEmptyOrMissingBody(t *testing.T) {
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/body-checks", input, "alice")
 		if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "{}" {
 			t.Errorf("body check of %v = %d %s, want 200 {}", input, response.Code, response.Body.String())
+		}
+	}
+}
+
+// The body check and the Markdown write store nothing, and still take only a credential that may
+// write: a request with none is 401, and a read-only personal token is 403 READ_ONLY_TOKEN, while
+// a personal token that may write is answered. The table walks hold every other limited token
+// (approve-only, results-only, a cut) to its refusal on every row.
+func TestTheBodyCheckAndTheMarkdownWriteTakeOnlyACredentialThatMayWrite(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	reader := mintPersonalToken(t, handler, "alice", "reader", []string{model.ScopeRead}).Token
+	writer := mintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson}).Token
+	doc := map[string]any{"type": "doc", "content": []any{
+		map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": "Hello."}}},
+	}}
+	for _, route := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/api/v2/body-checks", map[string]any{"body": "Hello."}},
+		{"/api/v2/markdown-writes", map[string]any{"doc": doc}},
+	} {
+		if response := dispatchRequest(t, handler, http.MethodPost, route.path, route.body, ""); response.Code != http.StatusUnauthorized {
+			t.Errorf("POST %s with no credential = %d %s, want 401", route.path, response.Code, response.Body.String())
+		}
+		response := agentRequest(t, handler, http.MethodPost, route.path, route.body, reader)
+		if refusal := decodeBody[refusalAnswer](t, response); response.Code != http.StatusForbidden || refusal.Code != contracts.DispatchReadOnlyToken {
+			t.Errorf("POST %s with a read-only token = %d %s, want 403 %s", route.path, response.Code, response.Body.String(), contracts.DispatchReadOnlyToken)
+		}
+		if response := agentRequest(t, handler, http.MethodPost, route.path, route.body, writer); response.Code != http.StatusOK {
+			t.Errorf("POST %s with a token that may write = %d %s, want 200", route.path, response.Code, response.Body.String())
 		}
 	}
 }

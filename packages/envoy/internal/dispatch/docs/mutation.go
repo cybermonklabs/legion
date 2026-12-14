@@ -478,13 +478,18 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// text the fork was stored as before the write, where that tree was inside the schema
 	// (batchWrite.judgeStored). A write that leaves the text as it was stores nothing to judge.
 	// The blocks the judgement excused are logged only once it has refused nothing, so a batch it
-	// refuses logs none of them.
+	// refuses logs none of them. The judgement's read of markdown is kept for the settlement after
+	// this write, which stores those bytes and indexes them in its own request (versionReads),
+	// unless the text holds more blocks than a write indexes itself (indexDocument).
 	if opts.refuse != nil && !unchanged {
-		excused, err := opts.refuse.judgeStored(weighedFrom != nil, beforeMarkdown, tree.Node(), markdown)
+		excused, read, err := opts.refuse.judgeStored(weighedFrom != nil, beforeMarkdown, tree.Node(), markdown)
 		if err != nil {
 			return err
 		}
 		s.logExcusedBlocks(artifactID, excused)
+		if read != nil && len(read.Blocks) <= s.blockIndexBound {
+			s.versionReads.put(artifactID, read)
+		}
 	}
 	// An agent's or API write is refused when a check block it introduces breaks a rule of a check
 	// CI proves or of `ci_repo`, a block pointer it introduces names a block of a type its
@@ -942,6 +947,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// its layout, which a warm operation hands the room's commit note with it
 	// (layoutRendering), so taking it costs the note no render either.
 	var written renderedTree
+	// stored is a rendering of the markdown this write stores whose blocks carry the ids the live
+	// document holds: the live tree, rendered once already for the comparison, where the upload
+	// changes nothing, and the replacement otherwise. A version left with no rendering of its own
+	// records its block listing from it (Ledger.textRenderingOf).
+	var stored renderedTree
 	// roomRead is the tree the write read, the room's browser edits no settlement has versioned
 	// among it, nil for a repair, whose tree has no readable blocks.
 	var roomRead *pmdoc.Node
@@ -950,8 +960,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		valid, err := startTree(start, doc)
 		current := valid.Node()
 		var currentMarkdown string
+		var currentOffsets []pmdoc.BlockOffset
 		if err == nil {
-			currentMarkdown, err = documentMarkdownValid(valid)
+			currentMarkdown, currentOffsets, err = documentMarkdownValidWithOffsets(valid)
 		}
 		// A tree outside the Proof schema - one treeOf refuses, or one it reads that does not
 		// render - has no readable text to compare or reanchor against: this replacement repairs it.
@@ -1024,8 +1035,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			return &textRefusalError{err}
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
+		stored = written
 		if !repairing && currentMarkdown == canonical {
 			unchanged = true
+			stored = renderedTree{tree: current, markdown: currentMarkdown, offsets: currentOffsets}
 			return nil
 		}
 		type reanchor struct {
@@ -1152,8 +1165,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	}
 	// The parse read its markdown back already, to refuse a document that reads back otherwise;
 	// the rest of the request reads the rendering through that parse rather than making a second
-	// one of it (Ledger.ReadBackOf).
-	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	// one of it (Ledger.ReadBackOf), and lists the version's blocks from stored where the write
+	// left no rendering of the version (Ledger.textRenderingOf).
+	ledger := ledgerFrom(ctx)
+	ledger.wroteReadBack(artifactID, read)
+	ledger.wroteTextRendering(artifactID, stored)
 	return canonical, nil
 }
 
@@ -1824,7 +1840,9 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 // the version otherwise. Only typed blocks are listed, because only a typed block has the same id
 // in every read of the version and in every later version that keeps it: an untyped block's id
 // is named from the version's text and its place (VersionRenderingBlocks), so it is the same in
-// each read of one version and moves with any other change of the text.
+// each read of one version and moves with any other change of the text. Each typed block carries
+// its content range in the same rendering, as this build's parser reads its fence lines
+// (pmdoc.TypedBlockContents), matched by where the block's opening fence stands.
 func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, err := VersionRenderingBlocks(stored)
 	if err != nil {
@@ -1833,9 +1851,9 @@ func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	typed := slices.DeleteFunc(blocks, func(block model.ArtifactBlock) bool {
 		return !pmdoc.IsTypedBlock(block.Type)
 	})
-	// Each typed block's content range comes from the parser's reading of the same rendering
-	// (pmdoc.TypedBlockContents), matched by where the block's opening line starts, so a reader
-	// of a block's text cuts no opening line or fence itself.
+	if len(typed) == 0 {
+		return markdown, typed, nil
+	}
 	contents, err := pmdoc.TypedBlockContents(markdown)
 	if err != nil {
 		return "", nil, documentSchemaError(err)
@@ -2503,29 +2521,29 @@ func (w *batchWrite) options() liveWriteOptions {
 }
 
 // judgeStored judges markdown, the text the write stores as after, as an upload of it would be
-// judged (pmdoc.RefuseMisreadStored), and answers the blocks that judgement excused, or its
-// refusal named by the operation that wrote the refused block (editBatch.storedRefusal).
-// previous is the text the document was stored as before the write. It is compared with the tree
-// the batch started from (editBatch.beforeTree), not the one the operation read: a block a
-// browser added has no id until settlement stamps it, and the edit stamps it first
-// (stampAskBlockIDs), so only the batch's tree names it with the id the fork holds it under after
-// the write, which the judgement matches the two texts' blocks by. Where the tree the operation
-// read before the write was outside the schema (beforeValid false), no text of it excuses
-// anything, and the judgement is against nothing.
-func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, error) {
+// judged (pmdoc.RefuseMisreadStored), and answers the blocks that judgement excused and the whole
+// read it made of markdown, or its refusal named by the operation that wrote the refused block
+// (editBatch.storedRefusal). previous is the text the document was stored as before the write. It
+// is compared with the tree the batch started from (editBatch.beforeTree), not the one the
+// operation read: a block a browser added has no id until settlement stamps it, and the edit
+// stamps it first (stampAskBlockIDs), so only the batch's tree names it with the id the fork holds
+// it under after the write, which the judgement matches the two texts' blocks by. Where the tree
+// the operation read before the write was outside the schema (beforeValid false), no text of it
+// excuses anything, and the judgement is against nothing.
+func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, *pmdoc.VersionRead, error) {
 	var before *pmdoc.Node
 	if beforeValid {
 		before = w.batch.beforeTree
 	}
 	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if verdict.Refusal != nil {
-		return nil, w.batch.storedRefusal(w.ops, w.valid, verdict)
+		return nil, nil, w.batch.storedRefusal(w.ops, w.valid, verdict)
 	}
 	w.readBack = verdict.Read
-	return verdict.Excused, nil
+	return verdict.Excused, verdict.Read.Read, nil
 }
 
 // finishBatch is the tail both edit routes run once their batch has applied (ApplyOps,

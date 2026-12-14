@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch's OpenAPI contracts describe the body-check and Markdown-write computations and the
+  test-gated display-tree, parse and durable-tree hooks in both API versions, including their input
+  and answer shapes, authentication, write scopes and refusals. A document version's answer
+  describes `typed_blocks` (`VersionTypedBlock`, `VersionBlockRef`), and a block describes the
+  optional `content_from` and `content_to` that a version's typed blocks carry.
+time: 2026-12-12T23:30:00Z
+custom:
+    Issue: pr9376

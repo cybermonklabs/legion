@@ -309,9 +309,14 @@ type VersionBlocks struct {
 	// PublicationSeq is set only by a late index: its own publication event, rather than the
 	// indexed version's cause, supplies the position of a previously unlisted mention.
 	PublicationSeq *int64
-	// Syntax is the syntax tree the caller already read of Markdown, where it has one; the plan
-	// reads what it needs itself where it is nil or of other bytes (SourceSyntax).
-	Syntax *SourceSyntax
+	// Read is a whole read a write already made of this version's text: its read-back, or the read
+	// an edit's judgement made of the text its settlement stores (pmdoc.StoredVerdict.Read). It is
+	// used only for these exact bytes.
+	Read *pmdoc.VersionRead
+	// Carried is where the index's rows stand at version Number-1 where the index does not hold
+	// that version and the block-index reconciliation carried them through it (CarryRows): the
+	// version is compared with those places, and a row Carried does not name takes this version.
+	Carried *CarriedRows
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -328,6 +333,9 @@ type BlockIndexing struct {
 	firstIndexing  bool
 	publicationSeq *int64
 	won            bool
+	// parses counts the versions the plan read whole itself (pmdoc.ReadVersion), not from a read
+	// it was handed (Parses).
+	parses int
 	// rule is the marking rule of the build planning the pass (BlockIndexMarkingRule), which the
 	// fence decides the pass's win at the version the row stands at on, and whether its stand
 	// clears the document's mark (queueStand).
@@ -346,8 +354,7 @@ type BlockIndexing struct {
 	texts                                        []*string
 	since, textVersions                          []int32
 	sinceAt                                      []time.Time
-	// readings counts how the plan answered the blocks it compared in place (ReadingCounts).
-	readings ReadingCounts
+	readings                                     ReadingCounts
 	// candidates are the blocks among ids whose changed version another renderer version stored
 	// or none stamped and that aloneCandidates keeps, which KeepRespelled reads and decides;
 	// respelledIDs, respelledSums and respelledExcerpts are those it keeps the changed version of,
@@ -535,7 +542,11 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
 	nodes, fits := indexing.indexedNodes(version.Blocks)
-	texts, err := indexing.planBlockTexts(ctx, q, index, version.Markdown, version.Syntax, version.Origins, nodes, fits, now)
+	readings, err := indexing.planReadings(ctx, q, index, version.Markdown, version.Read, version.Carried, nodes, fits)
+	if err != nil {
+		return BlockIndexing{}, err
+	}
+	texts, err := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, fits, now, readings)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
@@ -563,7 +574,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 		indexing.stated.Tuples = append(indexing.stated.Tuples, graphstore.UncausedTuple{Tuple: tuple})
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
-	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: heldLinks, stand: index.stand.indexedAt(version.Number, rule), placed: placed, source: texts.source}
+	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: heldLinks, stand: index.stand.indexedAt(version.Number, rule), placed: placed, source: readings.source}
 	return indexing, nil
 }
 
@@ -592,7 +603,10 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 // version changed, with their types, sums, excerpts (BlockExcerpt, around the dashboard URLs of
 // origins) and texts, and the blocks it deleted, and answers what the later steps read of them
 // (blockTexts). now is the transaction's now(), the time a row the pass inserts is dated by.
-func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, index BlockIndex, markdown string, current *SourceSyntax, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) (blockTexts, error) {
+//
+// Equal readings keep the changed version even when their bytes differ. An unknown reading can
+// still be a KeepRespelled candidate when another renderer stored its changed version.
+func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time, planned plannedReadings) (blockTexts, error) {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
 	b.firstIndexing = len(stored) == 0
 	// The blocks whose text this version changed (new, changed or restored), and those it
@@ -600,43 +614,12 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 	// document in this transaction plans against (Held): a row the pass writes names its node
 	// wherever its address fits, since the parents' projection names it on every placed row.
 	// A block the index holds whose changed version another renderer version stored, or none
-	// stamped, may hold its tree in that renderer's spelling, and is a candidate for
-	// KeepRespelled; every other block whose text moved takes this version, which this build
-	// renders, so the index holds it as respellable no longer.
+	// stamped, may hold its tree in that renderer's spelling, and where its reading cannot be had
+	// is a candidate for KeepRespelled; every other block whose text moved takes this version, or
+	// keeps its own where it reads the same, so the index holds it as respellable no longer.
 	held := make(map[string]storedBlock, len(nodes))
 	respellable := maps.Clone(index.respellable)
-	parents := blockParents(nodes)
-	sums := make([]blockSumHex, len(nodes))
-	changedContexts := make([]bool, len(nodes))
-	var moved []movedBlock
-	for at, block := range nodes {
-		body := markdown[block.From:block.To]
-		blockTextSum(&sums[at], body)
-		previous, held := stored[block.ID]
-		parent := ""
-		if above := parents[at]; above >= 0 {
-			parent = nodes[above].ID
-			ancestor, known := stored[parent]
-			changedContexts[at] = changedContexts[above] || !known || ancestor.sum != string(sums[above][:])
-		}
-		changedContexts[at] = changedContexts[at] || !held || previous.parent != parent
-		if held && fits[at] && previous.node != "" &&
-			(previous.sum != string(sums[at][:]) || changedContexts[at] && strings.Contains(body, "\n")) {
-			moved = append(moved, movedBlock{position: at, previous: previous})
-		}
-	}
-	source := newIndexedSource(b.version, markdown, current)
-	var readings []blockReading
-	if len(moved) > 0 {
-		answers, err := b.movedReadings(ctx, q, index, source, nodes, parents, moved)
-		if err != nil {
-			return blockTexts{}, err
-		}
-		readings = make([]blockReading, len(nodes))
-		for at, block := range moved {
-			readings[block.position] = answers[at]
-		}
-	}
+	sums, containers, readings := planned.sums, planned.containers, planned.readings
 	// The blocks of this version whose row names no node, each with the time that row was
 	// written: a pre-store row, which the node step (planBlockNodes) gives its node and its
 	// membership.
@@ -645,27 +628,17 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 	// the pass inserts its row: such a block joins the document here and states its membership
 	// of it, dated as the insert dates the row, by its column's default, now.
 	var written []writtenBlock
-	// A block whose text no version moved needs no string of its sum: the comparison against
-	// the sum the index holds reads the hex out of one buffer this loop keeps, and only a
-	// block this version writes a row for takes a string of its own.
 	for position, block := range nodes {
 		body := markdown[block.From:block.To]
-		parent := ""
-		if above := parents[position]; above >= 0 {
-			parent = nodes[above].ID
-		}
 		sum := &sums[position]
 		previous, kept := stored[block.ID]
 		delete(stored, block.ID)
 		if kept && previous.node == "" {
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, typ: block.Type, joined: previous.joined, fits: fits[position]})
 		}
-		reading := readingUnknown
-		if readings != nil {
-			reading = readings[position]
-		}
+		reading := readings[position]
 		if kept && previous.sum == string(sum[:]) && reading != readingDifferent {
-			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position]), parent: parent}
+			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position]), parent: containers[position]}
 			continue
 		}
 		hexSum := string(sum[:])
@@ -673,7 +646,7 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 		if kept {
 			joined = previous.joined
 		}
-		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits[position]), parent: parent}
+		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits[position]), parent: containers[position]}
 		excerpt, err := BlockExcerpt(body, origins)
 		if err != nil {
 			return blockTexts{}, err
@@ -704,39 +677,81 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 	for _, id := range b.ids {
 		changed[id] = struct{}{}
 	}
-	return blockTexts{held: held, respellable: respellable, nodeless: nodeless, written: written, changed: changed, source: source}, nil
+	return blockTexts{held: held, respellable: respellable, nodeless: nodeless, written: written, changed: changed}, nil
 }
 
 // KeepUnchangedVersion gives node, a block of a document whose block index is owed as
-// OwedBlockNode built it, whose Text the caller set to its whole text at the owed version, the
-// last change the block-index reconciliation records for it when it indexes that version, by
-// the rule planBlockTexts keeps a row's changed version by: where the index holds a row of the
-// block (document_blocks) whose text_sha256 is that text's sha256 (BlockTextSum), the block answers
-// the row's changed version, that change's time and that version's authors, and belongs to its
-// document at that version; a block the index holds no row of, or one whose text the owed version
-// moved, keeps the owed version OwedBlockNode gave it. The reconciliation also keeps the changed
-// version of a block whose text only another renderer version's spelling moved (KeepRespelled), by
-// reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown; this
-// read makes neither, so such a block answers the owed version while the index is owed.
+// OwedBlockNode built it, whose Text the caller set to its whole text at the owed version
+// (node.ChangedVersion), the last change the block-index reconciliation records for it when it
+// indexes that version, by the byte rule: a stored row with the same text sum supplies its changed
+// version, time and authors, where every version after the one the index holds, up to the owed
+// one, holds the block in those same bytes (unchangedSince). The reconciliation indexes those
+// versions in order, so a block that one of them changed and a later one restored takes the
+// version that restored it, which this read then answers as the owed version; so does a block
+// whose history between does not read. Otherwise the node keeps the owed version OwedBlockNode
+// gave it. Reconciliation can also keep a changed version by comparing readings in place
+// (planReadings), or by KeepRespelled when an unknown block's changed version was stored by
+// another renderer. This read makes neither comparison, so those blocks answer the owed version
+// while the index is owed. texts holds the versions it parses whose write recorded no listing.
 // Authors that do not decode (storedActors) fail.
-func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode) error {
+func KeepUnchangedVersion(ctx context.Context, q store.Queryer, texts *VersionTexts, node *model.GraphNode) error {
 	var sum string
 	var changed int
 	var changedAt time.Time
 	var authors []byte
-	err := q.QueryRow(ctx, `
-		select b.text_sha256, b.changed_version, b.changed_at, v.authors
-		from document_blocks b
-		left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
-		where b.artifact_id = $1::uuid and b.block_id = $2`, node.Parent.ID, node.BlockID).Scan(&sum, &changed, &changedAt, &authors)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
+	var indexed *int
+	owedSum := BlockTextSum(node.Text)
+	held := texts.heldSourcesOf(node.Parent.ID)
+	heldVersions, heldXmins, heldStored := heldArrays(held)
+	// One statement, so the row, the version the index holds, the listings the reconciliation
+	// has not deleted yet and the sums the deployment recorded of versions with no listing are one
+	// snapshot: one row for each record, or one with none. The records are read only where the
+	// row's sum is the owed text's, the one case that compares them, and a record texts holds
+	// already comes with no blocks.
+	rows, err := q.Query(ctx, `
+		with row as (
+			select b.artifact_id, b.text_sha256, b.changed_version, b.changed_at, v.authors,
+			       (select max(i.version) from document_indexed_versions i where i.artifact_id = b.artifact_id) as indexed
+			from document_blocks b
+			left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
+			where b.artifact_id = $1::uuid and b.block_id = $2
+		)
+		select row.text_sha256, row.changed_version, row.changed_at, row.authors, row.indexed,
+		       record.version, record.kind, record.xmin, record.blocks
+		from row
+		left join lateral (
+			select l.version, case when l.carried then 'carried' else 'written' end as kind, l.xmin::text as xmin,
+			       `+listingBlocksUnlessHeld(5, 6)+` as blocks
+			from document_version_listings l
+			where row.text_sha256 = $4 and l.artifact_id = row.artifact_id and l.version > row.indexed and l.version <= $3
+			union all
+			select s.version, 'stored', '', case when s.version = any($7::int[]) then null else s.blocks end
+			from document_version_sums s
+			where row.text_sha256 = $4 and s.artifact_id = row.artifact_id and s.version > row.indexed and s.version <= $3
+			  and not exists (select 1 from document_version_listings l where l.artifact_id = s.artifact_id and l.version = s.version)
+		) record on true
+		order by record.version`, node.Parent.ID, node.BlockID, node.ChangedVersion, owedSum, heldVersions, heldXmins, heldStored)
 	if err != nil {
 		return fmt.Errorf("read the indexed row of block %s: %w", node.ID, err)
 	}
-	if sum != BlockTextSum(node.Text) {
+	records, found, err := scanFactsRows(rows, &sum, &changed, &changedAt, &authors, &indexed)
+	if err != nil {
+		return fmt.Errorf("read the indexed row of block %s: %w", node.ID, err)
+	}
+	if !found || sum != owedSum {
 		return nil
+	}
+	// An index with no record of the version it holds (IndexedThrough) is compared with the
+	// latest version directly, so there is no history to read.
+	if indexed != nil {
+		listed, stored, err := texts.historyFacts(node.Parent.ID, *indexed, records, held)
+		if err != nil {
+			return err
+		}
+		unchanged, err := unchangedSince(ctx, q, texts, node.Parent.ID, node.BlockID, sum, *indexed, node.ChangedVersion, listed, stored)
+		if err != nil || !unchanged {
+			return err
+		}
 	}
 	changers, err := storedActors(authors)
 	if err != nil {
@@ -744,6 +759,115 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.Grap
 	}
 	node.ChangedVersion, node.ChangedAt, node.ChangedBy, node.ParentVersion = changed, &changedAt, changers, &changed
 	return nil
+}
+
+// listingBlocksUnlessHeld is the SQL of the blocks of listing l, or null where the read holds that
+// listing already: its version and row xmin are among those the statement takes as the parameters
+// numbered versions and xmins (heldArrays). The xmin names the row as written, so a listing
+// written again since sends its blocks.
+func listingBlocksUnlessHeld(versions, xmins int) string {
+	return fmt.Sprintf(`case when exists (
+			select 1 from unnest($%d::int[], $%d::text[]) cached(version, xmin) where cached.version = l.version and cached.xmin = l.xmin::text
+		) then null else l.blocks end`, versions, xmins)
+}
+
+// unchangedSince reports whether every version of document artifactID after indexed, the version
+// the block index holds, up to owed holds block blockID in bytes whose sum is sum. listed is the
+// facts of those versions' listings, and stored the sums the deployment recorded of the others
+// (VersionTexts.historyFacts). A version its write listed holds
+// the block where its listing gives that block that sum. A version the reconciliation carried rows
+// through holds it unchanged where it carried the block's row, which it does only where the block
+// reads the same in its place there (CarryRows). Any other version, an earlier build's, is read
+// from its recorded sums, else from its stored markdown (VersionTexts.storedFacts), as the owed
+// version's own text is; one with
+// no markdown, one that does not read back, and one that holds no block of that id or holds it
+// more than once, as a paste of the block beside itself leaves it, does not hold it, since the
+// reconciliation carries no row whose group of identical siblings changed its count there. The
+// listings are checked first, so a change they show parses nothing. texts holds each version's
+// facts, so the reads of every block of a document, however many writes follow, read each listing
+// once in a process and parse each earlier build's version once in the deployment.
+func unchangedSince(ctx context.Context, q store.Queryer, texts *VersionTexts, artifactID, blockID, sum string, indexed, owed int, listed []historyVersion, stored map[int]*versionBlockFacts) (bool, error) {
+	var want [sha256.Size]byte
+	if len(sum) != hex.EncodedLen(sha256.Size) {
+		return false, nil
+	}
+	if _, err := hex.Decode(want[:], []byte(sum)); err != nil {
+		return false, nil
+	}
+	known := make(map[int]bool, len(listed))
+	for _, version := range listed {
+		if !version.facts.holdsUnchanged(blockID, want) {
+			return false, nil
+		}
+		known[version.version] = true
+	}
+	for version := indexed + 1; version <= owed; version++ {
+		if known[version] {
+			continue
+		}
+		facts, found := stored[version]
+		if !found {
+			var err error
+			if facts, err = texts.storedFacts(ctx, q, artifactID, version); err != nil {
+				return false, err
+			}
+		}
+		if !facts.holdsUnchanged(blockID, want) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// LatestHolder is, for block blockID of document artifactID, which the block index holds and its
+// owed version does not, where the block-index reconciliation records its deletion once it indexes
+// the owed versions in order: removed, the first version it indexes that does not hold the block
+// after the latest that does, and holder, that latest one, which a removed block is part of. The
+// reconciliation indexes the version the index holds and each version whose write recorded its
+// listing (document_version_listings), and carries the index's rows through a version with no
+// listing without indexing it (CarryRows), so it records no deletion there and a removed block is
+// part of no such version: LatestHolder reads the listings alone and parses nothing, each listing
+// once in a process (texts). Where no listed version follows the holder below owed, removed is
+// owed. Where the index records no version it holds (IndexedThrough), the reconciliation compares
+// the owed version with the rows directly, and recorded is false.
+func LatestHolder(ctx context.Context, q store.Queryer, texts *VersionTexts, artifactID, blockID string, owed int) (holder, removed int, recorded bool, err error) {
+	var indexed *int
+	held := texts.heldSourcesOf(artifactID)
+	heldVersions, heldXmins, _ := heldArrays(held)
+	rows, err := q.Query(ctx, `
+		with held as (
+			select max(i.version) as version from document_indexed_versions i where i.artifact_id = $1::uuid
+		)
+		select held.version, l.version, case when l.carried then 'carried' else 'written' end, l.xmin::text, `+listingBlocksUnlessHeld(3, 4)+`
+		from held
+		left join document_version_listings l
+		  on l.artifact_id = $1::uuid and not l.carried and l.version > held.version and l.version < $2
+		order by l.version`, artifactID, owed, heldVersions, heldXmins)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("read the listed versions of %s that may hold block %s: %w", artifactID, blockID, err)
+	}
+	records, _, err := scanFactsRows(rows, &indexed)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("read the listed versions of %s that may hold block %s: %w", artifactID, blockID, err)
+	}
+	if indexed == nil {
+		return 0, 0, false, nil
+	}
+	listed, _, err := texts.historyFacts(artifactID, *indexed, records, held)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	holder, removed = *indexed, owed
+	for _, version := range listed {
+		_, holds := version.facts.find(blockID)
+		switch {
+		case holds:
+			holder, removed = version.version, owed
+		case removed == owed:
+			removed = version.version
+		}
+	}
+	return holder, removed, true, nil
 }
 
 // planTextSince is the step of a pass that dates the texts planBlockTexts recorded: a changed
@@ -781,7 +905,6 @@ type blockTexts struct {
 	nodeless    []nodelessBlock
 	written     []writtenBlock
 	changed     map[string]struct{}
-	source      *indexedSource
 }
 
 // writtenBlock is one block whose document_blocks row the pass writes: whether its address fits
@@ -917,6 +1040,12 @@ func (b BlockIndexing) Stated() graphstore.Uncaused {
 // read names the same targets the written index would.
 func (b BlockIndexing) Cited(ctx context.Context, q store.Queryer) ([]Target, error) {
 	return citedBlocks(ctx, q, b.artifactID, b.textIDs)
+}
+
+// Parses is how many versions b's plan read whole itself (pmdoc.ReadVersion), not from a read it
+// was handed (VersionBlocks.Read).
+func (b BlockIndexing) Parses() int {
+	return b.parses
 }
 
 // Held is what the document's block index holds once the indexing is written.
@@ -2171,8 +2300,11 @@ type OwedBlock struct {
 	// empty.
 	Seen bool
 	// Version is the owed version: the document's newest version holding markdown, the one the
-	// block-index reconciliation indexes (owedVersionJoin).
-	Version int
+	// block-index reconciliation indexes (owedVersionJoin). VersionAt and VersionBy are its time
+	// and its authors.
+	Version   int
+	VersionAt time.Time
+	VersionBy []model.Actor
 	// Stated is whether the store holds the node the block resolves through while the index is
 	// owed (writeStatedBlock) and the reader may see it, by the block's predicate (VisibleKind). A
 	// node the reader may not see is not Stated, and nothing of it is answered, so its block
@@ -2250,7 +2382,11 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 		return OwedBlock{}, true, nil
 	}
 	parent := document.parent()
-	block = OwedBlock{Seen: true, Version: version, Stated: stated, Node: model.GraphNode{
+	versionBy, err := storedActors(authors)
+	if err != nil {
+		return OwedBlock{}, true, fmt.Errorf("decode the authors of version %d of %s: %w", version, refKey, err)
+	}
+	block = OwedBlock{Seen: true, Version: version, VersionAt: versionAt, VersionBy: versionBy, Stated: stated, Node: model.GraphNode{
 		Kind: BlockNodeKind, ID: nodeID, BlockID: blockID, IssueKey: document.issueKey, Project: document.project,
 		Ref: BlockRef(parent.Ref, blockID), Document: parent.Ref, Parent: parent,
 	}}
@@ -2264,10 +2400,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	if node.MadeBy, node.MadeAt, err = first.maker(); err != nil {
 		return OwedBlock{}, true, fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
 	}
-	if node.ChangedBy, err = storedActors(authors); err != nil {
-		return OwedBlock{}, true, fmt.Errorf("decode the authors of version %d of %s: %w", version, refKey, err)
-	}
-	node.ChangedVersion, node.ChangedAt, node.ParentVersion = version, &versionAt, &version
+	node.ChangedBy, node.ChangedVersion, node.ChangedAt, node.ParentVersion = versionBy, version, &versionAt, &version
 	setStored(node, stored)
 	return block, true, nil
 }
@@ -2304,7 +2437,7 @@ func owedVersionJoin(alias, document string) string {
 // block index as owed, which OwedBlockNode and OwedDocuments both read: the predicate that the
 // document of the artifacts row document owes its block index at version, the SQL of its newest
 // version holding markdown (owedVersionJoin). No document_block_versions row of it holds a
-// version, as a write of more than 2,000 blocks leaves the index (docs' deferBlockIndexBlocks) to
+// version, as a write of more than 1,500 blocks leaves the index (docs' deferBlockIndexBlocks) to
 // the block-index reconciliation, and the index holds no record of that version
 // (document_indexed_versions). A document whose newest version the index recorded owes nothing
 // here although its row holds no version, as rebuild-refs leaves every document (RebuildAll) and

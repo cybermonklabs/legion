@@ -1,0 +1,42 @@
+{
+  "rendererVersion": 12,
+  "versions": [
+    {
+      "name": "corpus a-quote-ending-in-marker-only-lines.md",
+      "markdown": "first\n\n> quoted\n>\n> more\n\nClosing paragraph, reworded.\n",
+      "blocks": [
+        { "type": "paragraph", "from": 0, "to": 5 },
+        { "type": "blockquote", "from": 7, "to": 24 },
+        { "type": "paragraph", "from": 9, "to": 15 },
+        { "type": "paragraph", "from": 20, "to": 24 },
+        { "type": "paragraph", "from": 26, "to": 54 }
+      ]
+    },
+    {
+      "name": "corpus identical-lists.md",
+      "markdown": "first\n\n- x\n- y\n\nmiddle\n\n- x\n- y\n\nClosing paragraph, reworded.\n",
+      "blocks": [
+        { "type": "paragraph", "from": 0, "to": 5 },
+        { "type": "bullet_list", "from": 7, "to": 14 },
+        { "type": "paragraph", "from": 9, "to": 10 },
+        { "type": "paragraph", "from": 13, "to": 14 },
+        { "type": "paragraph", "from": 16, "to": 22 },
+        { "type": "bullet_list", "from": 24, "to": 31 },
+        { "type": "paragraph", "from": 26, "to": 27 },
+        { "type": "paragraph", "from": 30, "to": 31 },
+        { "type": "paragraph", "from": 33, "to": 61 }
+      ]
+    },
+    {
+      "name": "corpus identical-rules.md",
+      "markdown": "first\n\n***\n\nmiddle\n\n***\n\nClosing paragraph, reworded.\n",
+      "blocks": [
+        { "type": "paragraph", "from": 0, "to": 5 },
+        { "type": "hr", "from": 7, "to": 10 },
+        { "type": "paragraph", "from": 12, "to": 18 },
+        { "type": "hr", "from": 20, "to": 23 },
+        { "type": "paragraph", "from": 25, "to": 53 }
+      ]
+    }
+  ]
+}

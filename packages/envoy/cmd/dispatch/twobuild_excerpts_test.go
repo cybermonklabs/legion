@@ -62,10 +62,17 @@ const (
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
 	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
 
-	// excerptItemsOverBlockBound is 2,000 list items (2,001 blocks, one over
-	// deferBlockIndexBlocks in docs/reference_excerpts.go), matching
-	// api/block_index_deferral_test.go.
+	// excerptItemsOverBlockBound is 2,000 list items (2,001 blocks), over the block bound
+	// (deferBlockIndexBlocks in docs/reference_excerpts.go) of each build this suite pairs: 1,500
+	// in this tree and 2,000 in the deployed release it rolls from. So each build leaves such an
+	// upload's block index to its block-index reconciliation.
 	excerptItemsOverBlockBound = 2_000
+
+	// excerptItemsBetweenBounds is 1,750 list items (1,751 blocks): over this tree's bound and
+	// under the deployed release's, so this build leaves such a write's block index to its
+	// reconciliation where that release indexes it in the request. A build of this tree paired
+	// with itself defers both.
+	excerptItemsBetweenBounds = 1_750
 
 	// excerptHiddenReader is a person other than dispatchTestLogin ("alice") who may not see a
 	// document reserved for its author (graphstore.VisibilityAuthor).
@@ -946,7 +953,13 @@ func largeListTail(items int) string {
 //   - a recorded mention, a version changing no excerpt, and a version changing an excerpt;
 //   - an upload of a version over 2,000 blocks before and after its drains (held by taking the
 //     advisory leases of the reference-excerpts, block-index and forms drains);
-//   - an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits;
+//   - an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits, read once
+//     each side has settled;
+//   - an upload and an edit of a document between the bounds (over this build's 1,500 blocks and
+//     under the deployed release's 2,000): before its drains this build answers the document's
+//     mention under its name, as each build answers an upload over its own bound, and a release
+//     that indexed it in the request answers the block holding each mention; once each side has
+//     settled, both answer alike;
 //   - an unrendered upload (identical markdown replacement) before and after its drains;
 //   - an owed mention inserted by rebuild-refs before and after its drains;
 //   - a deleted target block (before deletion, unpinned 404 after deletion, pinned @v1 removed);
@@ -1187,16 +1200,15 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	})
 
 	// State 6: an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits.
-	// Renders and records in its own request, owing nothing.
+	// A build whose bound covers every write leaves the version's blocks to its block-index
+	// reconciliation, as it does an upload over the bound (docs' indexDocument), and a release
+	// before that renders and records the edit in its own request; so each side is compared once
+	// it has settled.
 	largeEditOps := []map[string]any{{"op": "replace", "find": "Initial passage", "with": "Edited passage"}}
 	editExcerptDoc(t, prev.process, heavyPrev.ID, largeEditOps, "Edit one cited paragraph of a large document")
 	editExcerptDoc(t, curr.process, heavyCurr.ID, largeEditOps, "Edit one cited paragraph of a large document")
-	for _, side := range []*excerptSide{prev, curr} {
-		withOwed := hasTable(t, side.database, "reference_excerpt_owed")
-		if drifted, err := driftedExcerptsOn(t, side.database, withOwed, 50); err != nil || len(drifted) != 0 {
-			t.Fatalf("%s: DriftedExcerptsAt after large document edit = %+v (%v), want none", side.name, drifted, err)
-		}
-	}
+	waitForExcerptSettlement(t, prev.name, prev.database, []string{heavyPrev.ID}, prev.process)
+	waitForExcerptSettlement(t, curr.name, curr.database, []string{heavyCurr.ID}, curr.process)
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large document edit (unchanged target)",
 		toRef:           largeKeepRef,
@@ -1229,6 +1241,93 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	}
 	if fresh := readFreshnessVersion(t, curr.name, curr.database, heavyCurr.ID); fresh == nil || *fresh != 2 {
 		t.Fatalf("current build large edit freshness = %v, want 2", fresh)
+	}
+
+	// States 5 and 6 between the bounds: a document of excerptItemsBetweenBounds items, over this
+	// build's bound and under the deployed release's. This build leaves its upload's block index
+	// to the reconciliation and so answers, before the drains, what each build answers for an
+	// upload over its own bound (State 5): the document's mention under the document's name. A
+	// release whose bound is above the document indexes the upload in its request and answers the
+	// block that holds each mention, with the block's text; a build of this tree in the previous
+	// slot defers it too. Once each database settles, both answer alike, the edit included.
+	tMidKeep := newTarget("middle-keep")
+	tMidEdit := newTarget("middle-edit")
+	midKeepRef := "dispatch://" + tMidKeep
+	midEditRef := "dispatch://" + tMidEdit
+	midKeepText := "Kept middle passage cites " + midKeepRef + "."
+	midEditBefore := "Initial middle passage cites " + midEditRef + "."
+	midEditAfter := "Edited middle passage cites " + midEditRef + "."
+	const midName = "middle.md"
+	midMarkdown := "# Middle\n\n" + midKeepText + "\n\n" + midEditBefore + "\n\n" + largeListTail(excerptItemsBetweenBounds)
+	midTexts := map[string]string{tMidKeep: midKeepText, tMidEdit: midEditBefore}
+	// requireOneSide requires side's routes to answer each middle target with one edge of
+	// nodeKind whose excerpt is excerpts' text for it: compareAcrossSides of the side with itself.
+	requireOneSide := func(stage string, side *excerptSide, docID, refKey, nodeKind string, excerpts map[string]string) {
+		t.Helper()
+		for _, target := range []string{tMidKeep, tMidEdit} {
+			compareAcrossSides(t, side, side, crossSideCheck{
+				stage:           stage + " (" + side.name + ", " + target + ")",
+				toRef:           "dispatch://" + target,
+				targetKind:      "issue",
+				targetID:        target,
+				citingRefKey:    refKey,
+				prevDocID:       docID,
+				currDocID:       docID,
+				insertVersion:   1,
+				wantNodeKind:    nodeKind,
+				wantExcerptText: excerpts[target],
+			})
+		}
+	}
+	releasePrev = holdExcerptWorkerLeases(t, prev.name, prev.database, prev.process)
+	releaseCurr = holdExcerptWorkerLeases(t, curr.name, curr.database, curr.process)
+	midPrev := uploadExcerptDoc(t, prev.process, holderKey, midName, midMarkdown)
+	midCurr := uploadExcerptDoc(t, curr.process, holderKey, midName, midMarkdown)
+	if idx := readDocumentBlockIndexVersion(t, curr.name, curr.database, midCurr.ID); idx != nil {
+		t.Fatalf("%s: upload between the bounds indexed at %d before drains, want nil: it holds more blocks than this build's bound", curr.name, *idx)
+	}
+	requireOneSide("upload between the bounds before drains", curr, midCurr.ID, midCurr.RefKey, "artifact", map[string]string{tMidKeep: midName, tMidEdit: midName})
+	if idx := readDocumentBlockIndexVersion(t, prev.name, prev.database, midPrev.ID); idx != nil {
+		requireOneSide("upload between the bounds, indexed in its request", prev, midPrev.ID, midPrev.RefKey, "block", midTexts)
+	} else {
+		requireOneSide("upload between the bounds before drains", prev, midPrev.ID, midPrev.RefKey, "artifact", map[string]string{tMidKeep: midName, tMidEdit: midName})
+	}
+	releasePrev()
+	releaseCurr()
+	waitForExcerptSettlement(t, prev.name, prev.database, []string{midPrev.ID}, prev.process)
+	waitForExcerptSettlement(t, curr.name, curr.database, []string{midCurr.ID}, curr.process)
+	for _, target := range []string{tMidKeep, tMidEdit} {
+		compareAcrossSides(t, prev, curr, crossSideCheck{
+			stage:           "upload between the bounds after drains (" + target + ")",
+			toRef:           "dispatch://" + target,
+			targetKind:      "issue",
+			targetID:        target,
+			citingRefKey:    midCurr.RefKey,
+			prevDocID:       midPrev.ID,
+			currDocID:       midCurr.ID,
+			insertVersion:   1,
+			wantNodeKind:    "block",
+			wantExcerptText: midTexts[target],
+		})
+	}
+	midEditOps := []map[string]any{{"op": "replace", "find": "Initial middle passage", "with": "Edited middle passage"}}
+	editExcerptDoc(t, prev.process, midPrev.ID, midEditOps, "Edit one cited paragraph of a document between the bounds")
+	editExcerptDoc(t, curr.process, midCurr.ID, midEditOps, "Edit one cited paragraph of a document between the bounds")
+	waitForExcerptSettlement(t, prev.name, prev.database, []string{midPrev.ID}, prev.process)
+	waitForExcerptSettlement(t, curr.name, curr.database, []string{midCurr.ID}, curr.process)
+	for target, text := range map[string]string{tMidKeep: midKeepText, tMidEdit: midEditAfter} {
+		compareAcrossSides(t, prev, curr, crossSideCheck{
+			stage:           "edit between the bounds after drains (" + target + ")",
+			toRef:           "dispatch://" + target,
+			targetKind:      "issue",
+			targetID:        target,
+			citingRefKey:    midCurr.RefKey,
+			prevDocID:       midPrev.ID,
+			currDocID:       midCurr.ID,
+			insertVersion:   1,
+			wantNodeKind:    "block",
+			wantExcerptText: text,
+		})
 	}
 
 	// State 7: an unrendered upload (identical markdown replacement), before and after its drains.
@@ -1688,6 +1787,10 @@ func compareBothBuildsOnShared(
 //   - both builds take turns writing versions of the same document: edits of uncited and cited
 //     blocks, an upload over 2,000 blocks (read before and after its drains under held worker
 //     leases), edits of that large document, and an unrendered upload (before and after drains);
+//   - a document between the bounds (over this build's 1,500 blocks and under the deployed
+//     release's 2,000) is uploaded by this build and edited by each, this build's writes read
+//     under held drains while its block index is owed: both builds answer it alike at every step,
+//     and its latest cut once the database settles;
 //   - this build writes a rendered version that changes no excerpt (rows keep older stamps while
 //     freshness advances), then both processes stop, a reference_excerpt_backoff row is written an
 //     hour away, the previous build restarts and runs its first excerpt pass, and this build
@@ -1866,13 +1969,14 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		[]string{tKeep, tEdit, tSecond}, map[string]string{tKeep: keepText, tEdit: editV5, tSecond: secondV5})
 
 	// v6 and v7: edits of the large document (> 2,000 blocks) in turn by previous and current
-	// builds; each renders and records in its own request, owing nothing.
+	// builds. A build whose bound covers every write leaves each such version's blocks to the
+	// block-index reconciliation (docs' indexDocument), and a release before that renders and
+	// records it in its own request; so both databases are read once they have settled.
 	v6Ops := []map[string]any{{"op": "replace", "find": "version five.", "with": "version six."}}
 	editExcerptDoc(t, prev, rollDoc.ID, v6Ops, "Edit large document on previous")
 	editExcerptDoc(t, twin.process, twinDoc.ID, v6Ops, "Edit large document on previous")
-	if drifted, err := refs.DriftedExcerptsAt(ctx, builds.database.Pool, 50, nil); err != nil || len(drifted) != 0 {
-		t.Fatalf("shared database DriftedExcerptsAt after v6 large edit = %+v (%v), want none", drifted, err)
-	}
+	waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
+	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareBothBuildsOnShared(t, "v6 large edit by previous", builds.database, prev, curr,
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit, tSecond}, map[string]string{tKeep: keepText, tEdit: editV6, tSecond: secondV5})
@@ -1880,12 +1984,60 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	v7Ops := []map[string]any{{"op": "replace", "find": "version six.", "with": "version seven."}}
 	editExcerptDoc(t, curr, rollDoc.ID, v7Ops, "Edit large document on current")
 	editExcerptDoc(t, twin.process, twinDoc.ID, v7Ops, "Edit large document on current")
-	if drifted, err := refs.DriftedExcerptsAt(ctx, builds.database.Pool, 50, nil); err != nil || len(drifted) != 0 {
-		t.Fatalf("shared database DriftedExcerptsAt after v7 large edit = %+v (%v), want none", drifted, err)
-	}
+	waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
+	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareBothBuildsOnShared(t, "v7 large edit by current", builds.database, prev, curr,
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit, tSecond}, map[string]string{tKeep: keepText, tEdit: editV7, tSecond: secondV5})
+
+	// A document between the bounds, on the shared database alone, written by each build in turn:
+	// over this build's bound and under the deployed release's. Both builds read the one stored
+	// index, and neither build's reads take a block bound (docs' deferBlockIndexBlocks sizes a
+	// write's own index alone). So while this build has left a version's block index owed, the
+	// previous build answers it as it answers a document over its own bound that is owed, alike
+	// with this build, and once the database settles both answer its latest cut. The deployed
+	// release's own edit indexes it in its request.
+	tMidKeep := newTarget("middle-keep")
+	tMidEdit := newTarget("middle-edit")
+	midTargets := []string{tMidKeep, tMidEdit}
+	midKeepText := "Keep dispatch://" + tMidKeep + " in the middle."
+	midEditOne := "Edit dispatch://" + tMidEdit + " middle one."
+	midEditTwo := "Edit dispatch://" + tMidEdit + " middle two."
+	midEditThree := "Edit dispatch://" + tMidEdit + " middle three."
+	releaseShared = holdExcerptWorkerLeases(t, "shared database", builds.database, prev, curr)
+	midDoc := uploadExcerptDoc(t, curr, holderKey, "middle.md",
+		"# Middle\n\n"+midKeepText+"\n\n"+midEditOne+"\n\n"+largeListTail(excerptItemsBetweenBounds))
+	if idx := readDocumentBlockIndexVersion(t, "shared database", builds.database, midDoc.ID); idx != nil {
+		t.Fatalf("upload between the bounds by current indexed at %d before drains, want nil", *idx)
+	}
+	compareBothBuildsOnShared(t, "upload between the bounds by current, drains held", builds.database, prev, curr,
+		builds.previousName(), builds.currentName(), midDoc.RefKey, midDoc.ID, midTargets, nil)
+	releaseShared()
+	waitForExcerptSettlement(t, "shared database", builds.database, []string{midDoc.ID}, prev, curr)
+	compareBothBuildsOnShared(t, "upload between the bounds by current after drains", builds.database, prev, curr,
+		builds.previousName(), builds.currentName(), midDoc.RefKey, midDoc.ID, midTargets,
+		map[string]string{tMidKeep: midKeepText, tMidEdit: midEditOne})
+
+	editExcerptDoc(t, prev, midDoc.ID, []map[string]any{{"op": "replace", "find": "middle one.", "with": "middle two."}},
+		"Edit a document between the bounds on previous")
+	waitForExcerptSettlement(t, "shared database", builds.database, []string{midDoc.ID}, prev, curr)
+	compareBothBuildsOnShared(t, "edit between the bounds by previous", builds.database, prev, curr,
+		builds.previousName(), builds.currentName(), midDoc.RefKey, midDoc.ID, midTargets,
+		map[string]string{tMidKeep: midKeepText, tMidEdit: midEditTwo})
+
+	releaseShared = holdExcerptWorkerLeases(t, "shared database", builds.database, prev, curr)
+	editExcerptDoc(t, curr, midDoc.ID, []map[string]any{{"op": "replace", "find": "middle two.", "with": "middle three."}},
+		"Edit a document between the bounds on current")
+	if idx := readDocumentBlockIndexVersion(t, "shared database", builds.database, midDoc.ID); idx != nil {
+		t.Fatalf("edit between the bounds by current indexed at %d before drains, want nil", *idx)
+	}
+	compareBothBuildsOnShared(t, "edit between the bounds by current, drains held", builds.database, prev, curr,
+		builds.previousName(), builds.currentName(), midDoc.RefKey, midDoc.ID, midTargets, nil)
+	releaseShared()
+	waitForExcerptSettlement(t, "shared database", builds.database, []string{midDoc.ID}, prev, curr)
+	compareBothBuildsOnShared(t, "edit between the bounds by current after drains", builds.database, prev, curr,
+		builds.previousName(), builds.currentName(), midDoc.RefKey, midDoc.ID, midTargets,
+		map[string]string{tMidKeep: midKeepText, tMidEdit: midEditThree})
 
 	// v8: unrendered upload (identical markdown replacement) by this build, before and after drains.
 	var v7MDShared, v7MDTwin string
@@ -1918,14 +2070,18 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit, tSecond}, map[string]string{tKeep: keepText, tEdit: editV7, tSecond: secondV5})
 
-	// v9: this build writes one rendered version that changes no excerpt, so every mention row
-	// keeps its older stamp (8) while reference_excerpt_freshness advances to 9.
+	// v9: this build writes one version that changes no excerpt. It holds more blocks than this
+	// build indexes in a write's own request, so once the block-index reconciliation has indexed
+	// it, every mention row keeps its older stamp (8) while reference_excerpt_freshness advances
+	// to 9.
 	v9Ops := []map[string]any{{"op": "replace", "find": "Uncited large marker five.", "with": "Uncited large marker nine."}}
 	v9Num := editExcerptDoc(t, curr, rollDoc.ID, v9Ops, "Uncited edit leaving older stamps")
 	v9TwinNum := editExcerptDoc(t, twin.process, twinDoc.ID, v9Ops, "Uncited edit leaving older stamps")
 	if v9Num != 9 || v9TwinNum != 9 {
 		t.Fatalf("v9 version numbers shared=%d twin=%d, want 9", v9Num, v9TwinNum)
 	}
+	waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
+	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	for _, target := range []string{tKeep, tEdit, tSecond} {
 		row, ok := readStoredExcerptRow(t, "shared database", builds.database, rollDoc.ID, "issue", target)
 		if !ok || row.Version == nil || *row.Version >= v9Num {
@@ -2083,12 +2239,16 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 //     block_refs are deleted under held drains, as the unrendered state of
 //     TestEachBuildAloneAnswersTheReferencesRoutesAlike deletes them, so the routes list each
 //     mention's artifact edge, which serves the mention's stored excerpt or the document's name.
-//     Version 2, an upload over 2,000 blocks, changes one cited paragraph and cites a third
-//     target, and version 3 is an unrendered upload of version 2's markdown;
+//     Version 2, an upload over this build's bound, changes one cited paragraph and cites a third
+//     target, and version 3 is an unrendered upload of version 2's markdown. The test runs with a
+//     version 2 over both builds' bounds and with one between them (over this build's 1,500 blocks
+//     and under the deployed release's 2,000), which that release's twin indexes in its request;
 //   - on the shared database the document is owed whole: the two older mention rows keep their
 //     stamps, the third is null, as every build inserts a mention, and the owed row is above the
 //     freshness (excerptRowOwed), while this build's routes answer the document's name for each
-//     mention, as the previous build answers on the twin before its drains;
+//     mention, as the previous build answers on the twin before its drains where the twin also
+//     left version 2 owed. Where the twin indexed it, the twin holds version 2's blocks, so this
+//     build is held to that answer alone, and so is the rolled-back build below;
 //   - with the block-index and forms drains still held, and a reference_excerpt_backoff row
 //     an hour away holding the reconciliation, this build's process stops and leaves the
 //     registry, and the previous build starts on the shared database and runs its first excerpt
@@ -2109,6 +2269,13 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 // the comparison with the twin both fail. Were this build to set the rows null with the gate off,
 // the stamps read before the rollback would be null, and that check fails.
 func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *testing.T) {
+	t.Run("over both bounds", func(t *testing.T) { rolledBackOwedWhole(t, excerptItemsOverBlockBound) })
+	t.Run("between the bounds", func(t *testing.T) { rolledBackOwedWhole(t, excerptItemsBetweenBounds) })
+}
+
+// rolledBackOwedWhole is TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole
+// with a version 2 of items list items, which this build leaves to its reconciliation.
+func rolledBackOwedWhole(t *testing.T, items int) {
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 
@@ -2208,6 +2375,25 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 			})
 		}
 	}
+	// compareWithSelf requires side's routes to answer each target with one edge of nodeKind whose
+	// excerpt is excerpts' text for it: compareAcrossSides of side with itself.
+	compareWithSelf := func(stage string, side *excerptSide, nodeKind string, excerpts map[string]string) {
+		t.Helper()
+		for _, target := range targets {
+			compareAcrossSides(t, side, side, crossSideCheck{
+				stage:           stage + " (" + target + ")",
+				toRef:           "dispatch://" + target,
+				targetKind:      "issue",
+				targetID:        target,
+				citingRefKey:    doc.RefKey,
+				prevDocID:       doc.ID,
+				currDocID:       doc.ID,
+				insertVersion:   insertedAt[target],
+				wantNodeKind:    nodeKind,
+				wantExcerptText: excerpts[target],
+			})
+		}
+	}
 	// requireOwedLikeTwin requires side's null-stamped mentions to be the twin's.
 	requireOwedLikeTwin := func(stage string, side *excerptSide) {
 		t.Helper()
@@ -2238,12 +2424,22 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 			byRow, err, builds.currentName())
 	}
 
-	// Version 2, an upload over 2,000 blocks, and version 3, an unrendered upload of version 2's
-	// stored markdown: neither write cuts its excerpts.
+	// Version 2, an upload over this build's bound, and version 3, an unrendered upload of version
+	// 2's stored markdown: neither write of this build cuts its excerpts. A twin whose release's
+	// bound is above version 2 indexes it in the request (twinIndexedV2), and its version 3 owes
+	// the document again.
 	v2MD := "# Owed\n\n" + keepText + "\n\n" + editV2 + "\n\n" + secondV2 + "\n\nUncited large marker two.\n\n" +
-		largeListTail(excerptItemsOverBlockBound)
+		largeListTail(items)
+	var twinIndexedV2 bool
 	for _, s := range sides {
 		uploadExcerptDoc(t, s.side.process, holderKey, docName, v2MD)
+		indexed := readDocumentBlockIndexVersion(t, s.side.name, s.side.database, s.docID) != nil
+		switch {
+		case s.side == twin:
+			twinIndexedV2 = indexed
+		case indexed:
+			t.Fatalf("%s: version 2 of %d items indexed in its request, want it left to the reconciliation", s.side.name, items)
+		}
 		var v2Stored string
 		if err := s.side.database.Pool.QueryRow(ctx,
 			`select markdown from artifact_versions where artifact_id = $1::uuid and number = 2`, s.docID).Scan(&v2Stored); err != nil {
@@ -2284,7 +2480,14 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	if fresh := readFreshnessVersion(t, alone.name, alone.database, doc.ID); fresh == nil || *fresh != 1 {
 		t.Fatalf("%s: the freshness of %s = %v, want 1", alone.name, docName, fresh)
 	}
-	compareWithTwin("owed whole while this build serves alone, drains held", alone, "artifact", named)
+	// Where the twin indexed version 2 in its request, its database holds that version's blocks and
+	// this build's holds none, so this build is held to what each build answers for a document over
+	// its own bound left owed (the run over both bounds compares it with the twin there).
+	if twinIndexedV2 {
+		compareWithSelf("owed whole while this build serves alone, drains held", alone, "artifact", named)
+	} else {
+		compareWithTwin("owed whole while this build serves alone, drains held", alone, "artifact", named)
+	}
 
 	// The rollback. The block-index and forms drains stay held, and a backoff row of the
 	// latest version an hour away holds the reconciliation of the document without holding the
@@ -2326,8 +2529,14 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 			t.Fatalf("%s: after its first excerpt pass the mention of %s is served, want its document owed whole", rolledBack.name, target)
 		}
 	}
-	compareWithTwin("after the rollback's first excerpt pass, drains held", rolledBack, "artifact", named)
-	requireOwedLikeTwin("after the rollback's first excerpt pass, drains held", rolledBack)
+	// The rolled-back release reads the document this build owed as it reads one over its own
+	// bound, whatever its size: its reads take no block bound.
+	if twinIndexedV2 {
+		compareWithSelf("after the rollback's first excerpt pass, drains held", rolledBack, "artifact", named)
+	} else {
+		compareWithTwin("after the rollback's first excerpt pass, drains held", rolledBack, "artifact", named)
+		requireOwedLikeTwin("after the rollback's first excerpt pass, drains held", rolledBack)
+	}
 
 	// Delete the backoff row, wake the reconciliation and give back every drain: once each
 	// database settles, the rolled-back build answers the latest version's cut of each mention as

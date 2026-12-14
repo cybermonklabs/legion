@@ -1,0 +1,55 @@
+kind: Changed
+body: |-
+  The block index compares changed blocks by how they read in place in the two versions.
+  Equal readings keep their changed version, including identical siblings when their candidate
+  count matches the stored rows and every candidate reads alike. Earlier candidates are grouped
+  once by parent and text sum, rather than scanned for every block.
+  Unknown or ambiguous readings use the byte rule. A block whose changed version another renderer
+  stored can still be checked by KeepRespelled when its in-place reading is unknown.
+  An owed pass indexes another build's stored bytes when they read as this build's rendering.
+  A write indexes its blocks in its own request only up to 1,500 blocks, down from 2,000, and a
+  settlement's version and a named version now keep that bound as an upload does, so the in-place
+  comparison keeps each write's in-request index inside 100 ms; a larger document's blocks reach
+  the index through the block-index reconciliation. A write's block index reads the version it
+  writes from the read the write already made of it, rather than parsing it again: an upload's
+  read-back, or the read an agent edit's stored-text check made of the text its settlement
+  stores, which the server holds only until that settlement indexes it. The block index log line
+  counts the versions the indexing still parsed (parsed=).
+  A write that leaves its version to the block-index reconciliation, because the version has more
+  blocks than a write indexes itself, because the index does not hold the version before it, or
+  because an upload changed nothing in the live document, records the version's block listing
+  (`document_version_listings`) with the ids the live document holds, and the reconciliation then
+  indexes each owed version in order, one per transaction. A version with no listing, which only an
+  earlier build writes, carries forward only the rows whose blocks read the same in their places
+  there, so every other block takes a new version even where a later version restores its bytes.
+  The `dispatch: block index` log line counts the same, different, unknown and ambiguous readings.
+  The references read of a block of a document whose block index is owed answers the changed
+  version the reconciliation records or the owed version, never an earlier one: it keeps the
+  indexed row's version only where every version since the indexed one holds the block in the
+  same bytes, as each write's listing, a carried listing or an earlier build's stored text shows
+  it, so a block that one owed version changed and a later one restored, or that a version holds
+  twice beside itself, answers no earlier version than the reconciliation records. Each write's
+  listing records its blocks' text sums for that read. A process reads each listing once for all
+  of a document's blocks, not again for each block read or after each later write, and an earlier
+  build's version is parsed once for the whole deployment: the read that parses it records its
+  block sums in a new table, `document_version_sums`, which every later read in any process takes
+  them from, and whose rows go once the block index holds their version. A read that stops part
+  way keeps the versions it read. The block-index reconciliation records those sums for a retired
+  document, which it does not index, and the `dispatch: block index` log line counts the owed
+  documents a read would still parse a version of (`owed_unlisted`) and the versions it recorded
+  sums of (`sums`). A pinned reference to such a block, and the lens read of one, read it as the
+  owed version holds it: changed to its text there, current again where that version holds it
+  again, or removed and gone where the reconciliation will record its deletion, part of the latest
+  version it indexes that holds the block.
+  The Markdown parser finds each code span's closing backticks through one index of a block's
+  backtick runs, so a paragraph of many unmatched runs parses in linear time. The serializer's
+  respelling search reads back writings whose backtick runs are given short lengths that keep how
+  the parser pairs them, then writes the spelling it keeps once at its true lengths, so a run of
+  many code spans before a long backtick run no longer writes each fence that long in every
+  writing it tries, and it counts how far each mark reaches once per writing rather than at
+  every text. `POST /api/v2/markdown-writes` stops writing once the Markdown passes the 1 MiB
+  document bound rather than at an 11 MiB construction ceiling, and writes every tree whose
+  Markdown fits as `pmdoc.Render` does.
+time: 2026-12-13T04:00:00Z
+custom:
+  Issue: pr9376

@@ -19,6 +19,14 @@ go_library(
         "block_views_generated.go",
         "blocks.go",
         "carry_block_ids.go",
+<<<<<<< conflict 1 of 6
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
+-        "code_text.go",
++++++++ kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
+        "code_span_index.go",
+        "code_text.go",
+>>>>>>> conflict 1 of 6 ends
         "decision_card.go",
         "directive.go",
         "display.go",
@@ -53,7 +61,14 @@ go_library(
         "multiblock.go",
         "nesting.go",
         "node.go",
+<<<<<<< conflict 2 of 6
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
         "node_json.go",
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
+         "node_exchange.go",
++        "node_json.go",
+>>>>>>> conflict 2 of 6 ends
         "panic.go",
         "parse.go",
         "pointers.go",
@@ -64,8 +79,21 @@ go_library(
         "readback_stored.go",
         "removal.go",
         "render.go",
+<<<<<<< conflict 3 of 6
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
         "render_built_tree.go",
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
++        "render_built_tree.go",
++        "render_code_fence.go",
+         "render_html_line.go",
+         "render_inline.go",
++        "render_link_label.go",
+         "render_list_spacing.go",
+         "render_scope.go",
+>>>>>>> conflict 3 of 6 ends
         "render_table.go",
+        "render_trial.go",
         "retype.go",
         "schema.go",
         "schema_generated.go",
@@ -79,6 +107,7 @@ go_library(
         "typed_block_contents.go",
         "update.go",
         "valid_document.go",
+        "version_read.go",
         "version_source.go",
         "walk.go",
         "work.go",
@@ -119,6 +148,7 @@ go_test(
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
         "code_held_lines_test.go",
+        "code_span_index_test.go",
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
@@ -135,8 +165,14 @@ go_test(
         "display_encode_test.go",
         "display_html_provenance_test.go",
         "display_json_test.go",
+<<<<<<< conflict 4 of 6
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
         "display_reading_placement_test.go",
         "display_soft_breaks_test.go",
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
++        "display_soft_breaks_test.go",
+>>>>>>> conflict 4 of 6 ends
         "display_test.go",
         "display_tree_version_test.go",
         "edit_quote_finder_test.go",
@@ -186,6 +222,14 @@ go_test(
         "mentions_syntax_test.go",
         "multiblock_test.go",
         "nesting_test.go",
+<<<<<<< conflict 5 of 6
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
+         "node_exchange_line_endings_test.go",
+         "node_exchange_test.go",
++        "node_json_test.go",
+>>>>>>> conflict 5 of 6 ends
         "node_test.go",
         "node_token_test.go",
         "nonfinite_json_test.go",
@@ -209,12 +253,24 @@ go_test(
         "readback_test.go",
         "reanchor_test.go",
         "refusals_test.go",
+<<<<<<< conflict 6 of 6
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
+-        "render_blocks_test.go",
++        "render_built_tree_test.go",
++++++++ kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
+        "render_blocks_test.go",
+        "render_built_tree_cost_test.go",
         "render_built_tree_test.go",
+        "render_code_fence_test.go",
+        "render_link_label_test.go",
+>>>>>>> conflict 6 of 6 ends
         "render_lone_cr_test.go",
         "render_nul_test.go",
         "render_readback_test.go",
         "render_table_test.go",
         "render_test.go",
+        "render_trial_test.go",
         "render_written_test.go",
         "renderer_version_test.go",
         "run_segments_test.go",
@@ -244,6 +300,7 @@ go_test(
         "valid_methods_bench_test.go",
         "valid_methods_equivalence_test.go",
         "valid_methods_test.go",
+        "version_read_test.go",
         "version_source_test.go",
         "waiting_type_choices_test.go",
         "waiting_type_install_test.go",
@@ -490,4 +547,10 @@ filegroup(
     name = "head_build_inputs",
     srcs = glob(["testdata/corpus/**"]) + ["schema/blocks.json"],
     visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["testdata/engine-spelled-versions.json"],
+    visibility = ["//packages/envoy/internal/dispatch/refs/refstest:__pkg__"],
 )

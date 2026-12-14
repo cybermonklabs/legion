@@ -29,8 +29,9 @@ func quotedCode(lines int) *Node {
 }
 
 // A built tree is refused before anything is written where its markdown would nest more blocks
-// than a reader reads back (maxNesting), and is written as Render writes it at that bound. The
-// unbounded Render writes the deeper tree, so the refusal is the bound's.
+// than a reader reads back (maxNesting), or more typed blocks (maxTypedNesting), and is written as
+// Render writes it at that bound. The unbounded Render writes the deeper tree, so the refusal is
+// the bound's.
 func TestRenderBuiltTreeRefusesATreeNestedPastTheReadersBound(t *testing.T) {
 	t.Parallel()
 	paragraph := func() *Node {
@@ -58,6 +59,28 @@ func TestRenderBuiltTreeRefusesATreeNestedPastTheReadersBound(t *testing.T) {
 	}
 	if _, err := RenderBuiltTree(past); !errors.Is(err, ErrSchema) || errors.Is(err, ErrRenderTooLarge) || !strings.Contains(err.Error(), blockBound) {
 		t.Fatalf("a tree nesting %d blocks: %v, want ErrSchema naming the bound", maxNesting+1, err)
+	}
+
+	callouts := func(depth int) *Node {
+		block := `{"type":"paragraph","content":[{"type":"text","text":"nested"}]}`
+		for i := range depth {
+			block = fmt.Sprintf(`{"type":"callout","attrs":{"blockId":"callout-%d"},"content":[%s]}`, i, block)
+		}
+		doc, err := FromJSON([]byte(`{"type":"doc","content":[` + block + `]}`))
+		if err != nil {
+			t.Fatalf("decode %d callouts: %v", depth, err)
+		}
+		return doc
+	}
+	written, err = RenderBuiltTree(callouts(maxTypedNesting))
+	if err != nil {
+		t.Fatalf("%d typed blocks: %v, want them written", maxTypedNesting, err)
+	}
+	if _, err := Parse(written); err != nil {
+		t.Fatalf("%d typed blocks do not read back: %v", maxTypedNesting, err)
+	}
+	if _, err := RenderBuiltTree(callouts(maxTypedNesting + 1)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), typedBlockBound) {
+		t.Fatalf("%d typed blocks: %v, want ErrSchema naming the typed-block bound", maxTypedNesting+1, err)
 	}
 }
 
@@ -456,5 +479,34 @@ func TestRenderBuiltTreeKeepsTheFirstWritingWhereTheSecondPassesTheCap(t *testin
 	}
 	if _, err := RenderBuiltTree(larger); !errors.Is(err, ErrRenderTooLarge) {
 		t.Fatalf("RenderBuiltTree at 3,000 rows answered %v, want ErrRenderTooLarge", err)
+	}
+}
+
+// An empty code block in a typed block in a spread list item, after a paragraph that pads the
+// tree's markdown to exactly MaxDocumentBytes, is written as Render writes it: no writing the
+// serializer makes on its way to that markdown refuses a tree whose kept markdown fits.
+func TestRenderBuiltTreeWritesATreeWhoseBareRenderingFits(t *testing.T) {
+	t.Parallel()
+	shape, err := Parse("- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n-\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	padded := func(filler int) *Node {
+		return &Node{Type: "doc", Children: append([]*Node{
+			{Type: "paragraph", Children: []*Node{{Type: "text", Text: strings.Repeat("a", filler)}}},
+		}, shape.Children...)}
+	}
+	one, err := Render(padded(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := padded(1 + MaxDocumentBytes - len(one))
+	want, err := Render(doc)
+	if err != nil || len(want) != MaxDocumentBytes {
+		t.Fatalf("the padded tree renders %d bytes (%v), want exactly %d", len(want), err, MaxDocumentBytes)
+	}
+	built, err := RenderBuiltTree(doc)
+	if err != nil || built != want {
+		t.Fatalf("RenderBuiltTree of a tree whose markdown is exactly %d bytes = %d bytes, %v; want Render's markdown", MaxDocumentBytes, len(built), err)
 	}
 }

@@ -38,21 +38,21 @@ var _ = declareRoute(routeDecl{
 		"Use exactly ?blocks=true on a document JSON read to include its typed blocks. Each block gives the " +
 		"opening line's id, type, attributes, token and from and to byte offsets in the returned markdown. " +
 		"The response member blocks holds the list. Each block also gives content_from and content_to, the " +
-		"byte range of its content in the same markdown as the parser read its fence lines: from the line " +
-		"after its opening line to the end of the last line before its closing fence, or to its end where no " +
-		"fence closes it. " +
+		"byte range of its content in the same markdown as the parser read its fence lines: from the start of " +
+		"the line after its opening line to the end of the last line before its closing fence's line, or to its " +
+		"end where no fence closes it, and content_from equals content_to where it holds no content line. " +
 		"Dispatch renders the version with this build, then returns its matching sha256 and size. An element " +
 		"this build cannot read gives 409 DOC_NEWER_CONTENT. Untyped blocks are not listed. Version blocks " +
 		"have zero references and no embedding because those values belong to the live document.\n\n" +
 		"A document JSON read that sent Dispatch-Trees: 1 also carries markdown_tree, the version as the " +
 		"tree a reader is shown, and typed_blocks, the typed blocks of that tree in document order as the " +
 		"installed schema reads them. Each gives the id its Markdown writes (empty where it writes none), " +
-		"its type, and refs: every reference its block[] attributes hold, with the attribute's name, the " +
-		"reference as written, and the issue or project, the document (primary for an issue's primary " +
-		"document, else its slug), the block id and the pinned version (0 for none) it names. A typed " +
-		"block that repeats the id of one before it is not listed. An empty document answers an empty " +
-		"list, and a version whose tree Dispatch could not build carries neither member. A version part " +
-		"of which the strict read refuses carries no typed_blocks.",
+		"its type, and refs, left out when empty: every reference its block[] attributes hold, with the " +
+		"attribute's name, the reference as written, the issue or the project it names where it names one, " +
+		"primary (true only for an issue's primary document), the document's slug where primary is false, " +
+		"the block id, and pin, the pinned version or 0 for none. A typed block that repeats the non-empty " +
+		"id of one before it is not listed. An empty document answers an empty list. A version whose tree " +
+		"Dispatch could not build, or any part of which the strict read refuses, carries no typed_blocks.",
 	Handler:   (*server).getArtifactVersion,
 	Successor: successorIs(http.MethodGet, "/artifacts/{id}/versions/{number}"),
 	ID:        &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

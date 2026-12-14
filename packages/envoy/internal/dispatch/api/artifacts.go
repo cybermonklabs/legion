@@ -1642,9 +1642,9 @@ type artifactVersionText struct {
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
 	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
-	// TypedBlocks is the installed schema's typed blocks in MarkdownTree, in document order,
-	// with block[] references decoded. It is present, even when empty, with MarkdownTree only,
-	// and left out where the strict read refuses part of Markdown (versionTreeBlocks).
+	// TypedBlocks is the installed schema's typed blocks in MarkdownTree, in document order, with
+	// block[] references decoded (versionTreeBlocks). It comes only with MarkdownTree, an empty
+	// list for an empty text, and is left out where that tree is no whole reading of Markdown.
 	TypedBlocks *[]model.VersionTypedBlock `json:"typed_blocks,omitempty"`
 	model.Version
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
@@ -1811,7 +1811,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		var exact *bool
 		reader.textExact(&answer.MarkdownTree, &exact, markdown)
 		reader.resolve()
-		if wantsDisplayTrees(r) {
+		if reader != nil {
 			answer.TypedBlocks = versionTreeBlocks(r.Context(), markdown, answer.MarkdownTree, exact != nil && *exact)
 		}
 		WriteJSON(w, http.StatusOK, answer)

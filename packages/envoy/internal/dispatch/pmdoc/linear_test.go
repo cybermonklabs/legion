@@ -393,6 +393,8 @@ func bareURLShapes() []countedShape {
 	return withRecordedSizes(shapes, bareURLSizes)
 }
 
+<<<<<<< conflict 1 of 1
++++++++ pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
 // The small builder size each bare URL leaf was recorded at.
 var bareURLSizes = map[string]int{
 	" \"'https://-a.b/ParseRendering+Render":                          16,
@@ -427,6 +429,45 @@ var bareURLSizes = map[string]int{
 	"x;www.a_/ParseRendering+Render":                                  256,
 	"é+a@b-/ParseRendering+Render":                                    36,
 	"éhttps://-a./ParseRendering+Render":                              32,
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
+ // Bare URL readings (Go 1.27.3).
+ var bareURLReadings = map[string]linearReading{
+ 	" \"'https://-a.b/ParseRendering+Render":                          {16, countedReading{past: 5194, most: 5568.375, scanMost: 30.25, pastMost: 5827.18431503296, bytesPastMost: 5371.70810546875, targetC: 4.067780208587647, bytesTargetC: 4.016563415527344}},
+ 	" \".www.a/ParseRendering+Render":                                 {32, countedReading{past: 3789, most: 3969.84375, scanMost: 16.125, pastMost: 4328.7124703125, bytesPastMost: 5111.24925, targetC: 1.5806808268229167, bytesTargetC: 1.997609592013889}},
+ 	"&amp;https://-a./ParseRendering+Render":                          {16, countedReading{past: 2896, most: 3475.625, scanMost: 28.3125, pastMost: 3211.7588265625, bytesPastMost: 726.1645857142857, targetC: 2.436410698784722, bytesTargetC: 1.0151935763888889}},
+ 	"&lt;!-- a@b.cc …-->/ParseRendering+Render":                       {32, countedReading{past: 6353, most: 6633.5, searchedMost: 65.8125, scanMost: 45.34375, pastMost: 8297, bytesPastMost: 6089.464285714285, targetC: 7.5, bytesTargetC: 7.5}},
+ 	"&lt;!X a@b.cc …>/ParseRendering+Render":                          {16, countedReading{past: 5754, most: 6270.8125, searchedMost: 33.8046875, scanMost: 43.4375, pastMost: 6661.2, bytesPastMost: 5075.828571428571, targetC: 7, bytesTargetC: 7}},
+ 	"&lt;![CDATA[ a@b.cc …]]>/ParseRendering+Render":                  {24, countedReading{past: 14200.886904761905, most: 13471.75, searchedMost: 165.57291666666666, scanMost: 73.08333333333333, pastMost: 16144.886904761903, bytesPastMost: 22728.333333333336, targetC: 10, bytesTargetC: 10}},
+ 	"&lt;?x;https://a.bc/ …?>/ParseRendering+Render":                  {6, countedReading{past: 4982, most: 6430, searchedMost: 41.416666666666664, scanMost: 41.5, pastMost: 5492.3, bytesPastMost: 4661.409523809523, targetC: 10.5, bytesTargetC: 10.5}},
+ 	"&lt;a b=\"x;a@b.cc …\">/ParseRendering+Render":                   {908, countedReading{past: 20823, most: 20832.35682819383, searchedMost: 14, scanMost: 178.03303964757708, pastMost: 83292, bytesPastMost: 32150.907488986784, targetC: 9, bytesTargetC: 9}},
+ 	"&lt;a b='&lt;a c=\"x;a@b.cc …'>/ParseRendering+Render":           {604, countedReading{past: 31926, most: 31932.688741721853, searchedMost: 26, scanMost: 217.0496688741722, pastMost: 97973.40000000001, bytesPastMost: 33592.310312204354, targetC: 13.5, bytesTargetC: 13.5}},
+ 	"(\"\"www.a_/ParseRendering+Render":                               {28, countedReading{past: 2771.015306122449, most: 3045.6785714285716, scanMost: 19.178571428571427, pastMost: 3066.717274860242, bytesPastMost: 1104.8784725386638, targetC: 1.3038005676269528, bytesTargetC: 0.5524219665527342}},
+ 	"(https://-a.b\\/ParseRendering+Render":                           {32, countedReading{past: 2658, most: 2947.28125, scanMost: 27.15625, pastMost: 3164.181048925781, bytesPastMost: 662.8236776785715, targetC: 1.9528589850531688, bytesTargetC: 0.6093537597656251}},
+ 	"-www.x_/ParseRendering+Render":                                   {36, countedReading{past: 3556.0158730158732, most: 3878.5555555555557, scanMost: 31.27777777777778, pastMost: 3935.499469086735, bytesPastMost: 1179.8425186709449, targetC: 1.3013840743170848, bytesTargetC: 0.4616205342610678}},
+-	".www.a&/ParseRendering+Render":                                   {64, countedReading{past: 1318, most: 1409.125, scanMost: 7.046875, pastMost: 1568.4951059570312, bytesPastMost: 364.51008861607147, targetC: 0.4832081519232857, bytesTargetC: 0.14069339667426217}},
++	".www.a&/ParseRendering+Render":                                   {64, countedReading{past: 1318, most: 1409.125, scanMost: 7.046875, pastMost: 1561.4951059570312, bytesPastMost: 338.68866004464286, targetC: 0.4832081519232857, bytesTargetC: 0.14069339667426217}},
+ 	".www/ParseRendering+Render":                                      {64, countedReading{past: 811, most: 931.390625, scanMost: 8.078125, pastMost: 899.209, bytesPastMost: 85.62677142857143, targetC: 0.17015625, bytesTargetC: 0.029455729166666667}},
+ 	";;/ParseRendering+Render":                                        {128, countedReading{past: 334, most: 368.8515625, scanMost: 2.0234375, pastMost: 370.25166953125, bytesPastMost: 17.4221, targetC: 0.03496495903862847, bytesTargetC: 0.004255750868055555}},
+ 	";a_a@/ParseRendering+Render":                                     {50, countedReading{past: 2018, most: 2171.68, scanMost: 10.1, pastMost: 2231.3809838294983, bytesPastMost: 1056.2506365094866, targetC: 0.5268666267395019, bytesTargetC: 0.29275970458984374}},
+ 	";https://-a.b/ParseRendering+Render":                             {32, countedReading{past: 2572, most: 2859.59375, scanMost: 26.15625, pastMost: 3026.4302394531255, bytesPastMost: 552.3180497767858, targetC: 1.7532030843098965, bytesTargetC: 0.4778809204101564}},
+ 	"HTTP://a /ParseRendering+Render":                                 {56, countedReading{past: 2204, most: 2332.4464285714284, scanMost: 18.089285714285715, pastMost: 2674.0919169006347, bytesPastMost: 4036.397856377551, targetC: 1.036357841491699, bytesTargetC: 1.7377558593749998}},
+ 	"\\*/ParseRendering+Render":                                       {128, countedReading{past: 216, most: 284.0078125, scanMost: 4.0625, pastMost: 239.67852539062503, bytesPastMost: 20.585121428571433, targetC: 0.022838083902994792, bytesTargetC: 0.005188313802083334}},
+ 	"\\*https://-a/ParseRendering+Render":                             {20, countedReading{past: 2706, most: 3091.8, scanMost: 24.25, pastMost: 2981.731564086914, bytesPastMost: 365.00260267857146, targetC: 1.7020466918945312, bytesTargetC: 0.341486328125}},
+ 	"_www.a/ParseRendering+Render":                                    {42, countedReading{past: 5082, most: 5622.238095238095, scanMost: 40.26190476190476, pastMost: 5608.981412460328, bytesPastMost: 3255.171540579826, targetC: 1.5960652923583984, bytesTargetC: 0.903929931640625}},
+ 	"http\\://-a./ParseRendering+Render":                              {40, countedReading{past: 2074, most: 2295.375, scanMost: 21.125, pastMost: 2462.226240112305, bytesPastMost: 508.00103250558044, targetC: 1.1982291361490889, bytesTargetC: 0.36786072794596364}},
+ 	"unreadableRun before repeated lorem ipsum/ParseRendering+Render": {160, countedReading{past: 165728, most: 197302.975, scanMost: 886.58125, pastMost: 184368.56322265626, bytesPastMost: 13575.803339285714, targetC: 14.383150634765625, bytesTargetC: 7.2700673828125}},
+ 	"www./ParseRendering+Render":                                      {64, countedReading{past: 420, most: 562.015625, scanMost: 8.078125, pastMost: 466.09274765624997, bytesPastMost: 193.59205357142858, targetC: 0.08891347927517361, bytesTargetC: 0.046702745225694446}},
+ 	"www\\./ParseRendering+Render":                                    {50, countedReading{past: 1008, most: 1215.24, scanMost: 14.14, pastMost: 1115.3319282531738, bytesPastMost: 213.4150451660156, targetC: 0.2650171067979601, bytesTargetC: 0.07504179212782118}},
+ 	"www\\.a /ParseRendering+Render":                                  {73, countedReading{past: 2885, most: 2984.876712328767, scanMost: 13.068493150684931, pastMost: 3508.017211088181, bytesPastMost: 5178.648440299208, targetC: 1.0536397955152725, bytesTargetC: 1.5634479539659292}},
+-	"www\\.a@/ParseRendering+Render":                                  {36, countedReading{past: 639, most: 790.3611111111111, scanMost: 7.083333333333333, pastMost: 707.6776111221315, bytesPastMost: 227.9793958612351, targetC: 0.23551992840237093, bytesTargetC: 0.10941492377387155}},
++	"www\\.a@/ParseRendering+Render":                                  {36, countedReading{past: 639, most: 790.3611111111111, scanMost: 7.083333333333333, pastMost: 701.6776111221315, bytesPastMost: 208.67780855964787, targetC: 0.23551992840237093, bytesTargetC: 0.10941492377387155}},
+ 	"www\\.a_/ParseRendering+Render":                                  {36, countedReading{past: 3313, most: 3580.0833333333335, scanMost: 20.25, pastMost: 3666.1632139953613, bytesPastMost: 1803.605547059462, targetC: 1.2111221330430775, bytesTargetC: 0.6637731153700088}},
+ 	"x\"www.a_/ParseRendering+Render":                                 {32, countedReading{past: 2529, most: 2768.71875, scanMost: 16.1875, pastMost: 2803.15266328125, bytesPastMost: 1171.5008285714287, targetC: 1.057687744140625, bytesTargetC: 0.4836345486111111}},
+ 	"x;www.a_/ParseRendering+Render":                                  {256, countedReading{past: 2529, most: 2558.96484375, scanMost: 16.0234375, pastMost: 4722.22130625, bytesPastMost: 2023.8661714285713, targetC: 1.057687744140625, bytesTargetC: 0.4836358506944444}},
+ 	"é+a@b-/ParseRendering+Render":                                    {36, countedReading{past: 1515, most: 1735.388888888889, scanMost: 14.13888888888889, pastMost: 1677.13495814209, bytesPastMost: 137.35021178075397, targetC: 0.5560183749728734, bytesTargetC: 0.09020817057291669}},
+ 	"éhttps://-a./ParseRendering+Render":                              {32, countedReading{past: 2548, most: 2795.46875, scanMost: 26.15625, pastMost: 2997.6789340087894, bytesPastMost: 286.8156254464286, targetC: 1.7348724305894645, bytesTargetC: 0.3113897433810765}},
+>>>>>>> conflict 1 of 1 ends
 }
 
 // TestUnclosedRawHTMLShapesParseAndRenderLinearly holds a read and its render as one operation,

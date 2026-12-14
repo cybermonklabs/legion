@@ -99,10 +99,10 @@ type Deps struct {
 	MaxLiveRooms      int
 	MaxDocConnections int
 	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
-	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
-	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
+	// index to the block-index reconciliation (deferBlockIndexBlocks, indexDocument).
+	// Zero or less means deferBlockIndexBlocks, 1,500, and a deployment leaves it zero. Only a
 	// test sets another, so that a write past the bound needs a document of a few blocks rather
-	// than two thousand.
+	// than fifteen hundred.
 	DeferBlockIndexBlocks int
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
@@ -262,9 +262,16 @@ type Service struct {
 	// a build of that rule beside this one.
 	markingRule int
 	// blockIndexBound is Deps.DeferBlockIndexBlocks, deferBlockIndexBlocks when that is zero or
-	// less: the number of blocks above which IndexDocumentReferences leaves a version's blocks to
-	// the block-index reconciliation.
+	// less: the number of blocks above which a write leaves a version's blocks to the block-index
+	// reconciliation (indexDocument).
 	blockIndexBound int
+	// readings is how this process's block indexing answered the blocks it compared in place, and
+	// how many versions it read whole itself, since the block-index tick last logged them
+	// (readingTally).
+	readings readingTally
+	// versionReads holds the read an edit made of the text its settlement stores, until the
+	// document's next block indexing takes it (applyLiveOperation, planBlockIndex).
+	versionReads versionReads
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once

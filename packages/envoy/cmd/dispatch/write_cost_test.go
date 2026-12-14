@@ -36,8 +36,8 @@ const (
 	// create is measured on it.
 	writeCostEarlierComments = 2_000
 	// The two document shapes: one block under the count a write indexes in its own request
-	// (docs' deferBlockIndexBlocks, 2,000) and one far past it.
-	writeCostUnderBlocks = 1_999
+	// (docs' deferBlockIndexBlocks, 1,500) and one far past it.
+	writeCostUnderBlocks = 1_499
 	writeCostOverBlocks  = 8_001
 	// writeCostNesting is how deep each document nests, and writeCostPointersPerThousand how
 	// many pointers at blocks of another document it holds for each 1,000 blocks of its own.
@@ -81,8 +81,8 @@ const (
 // on another machine and are no arm of this comparison: what a reader takes from them is the
 // shape of the cost, never a figure to hold this pod's to.
 var writeCostRecorded = []string{
-	"1,999 blocks, indexed in its own write: 234, 239 and 252 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
-	"2,001 blocks, whose index the write defers: 144, 145 and 157 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
+	"a settlement of 1,500 blocks near 1 MiB, indexed in its own write: 255.8 ms median (docs/reference_excerpts.go, deferBlockIndexBlocks)",
+	"a settlement of 1,501 blocks near 1 MiB, whose index the write defers: 190.0 ms median (docs/reference_excerpts.go, deferBlockIndexBlocks)",
 	"8,001 blocks: 347 ms inside IndexDocumentReferences, of a request total of 939-1,130 ms (sjawhar/legion#2519, docs/reference_excerpts.go)",
 }
 

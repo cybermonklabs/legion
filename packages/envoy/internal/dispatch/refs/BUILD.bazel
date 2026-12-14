@@ -11,7 +11,14 @@ go_library(
         "block_stand.go",
         "block_texts.go",
         "blocks.go",
+<<<<<<< conflict 1 of 1
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
++        "blocks_moved.go",
++++++++ kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
+        "blocks_carried.go",
         "blocks_moved.go",
+>>>>>>> conflict 1 of 1 ends
         "blocks_respelled.go",
         "catalogue_nodes.go",
         "closure.go",
@@ -45,6 +52,7 @@ go_library(
         "target_prefixes.go",
         "target_texts.go",
         "typed_facts.go",
+        "version_facts.go",
         "version_texts.go",
         "visibility.go",
     ],

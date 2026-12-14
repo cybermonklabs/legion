@@ -9,19 +9,22 @@ import (
 )
 
 // RenderBuiltTree is Render of a tree a client built rather than one read from markdown, held to
-// what one document may hold. A tree whose markdown would nest more than maxNesting blocks inside
-// one another, which no reader reads back as written, is refused as ErrSchema before anything is
-// written. Markdown past MaxDocumentBytes is refused as ErrRenderTooLarge, and the serializer's
-// writing stops at builtTreeCeiling, having assembled no more than that: each line of a
-// container's content repeats the container's prefix, and a table pads every row to its widest
-// cells, so a small tree can write far more markdown than it holds.
+// what one document may hold. A tree whose markdown would nest more than maxNesting blocks, or
+// more than maxTypedNesting typed blocks, inside one another, which no reader reads back as
+// written, is refused as ErrSchema before anything is written (treeNestingRefusal). Markdown past
+// MaxDocumentBytes is refused as ErrRenderTooLarge, and the serializer's writing stops at
+// builtTreeCeiling, having assembled no more than that: each line of a container's content repeats
+// the container's prefix, and a table pads every row to its widest cells, so a small tree can
+// write far more markdown than it holds.
 func RenderBuiltTree(doc *Node) (string, error) {
 	if doc != nil {
 		if err := doc.Validate(); err != nil {
 			return "", err
 		}
-		if nesting := blockNesting(doc, false); nesting > maxNesting {
-			return "", fmt.Errorf("%w: the tree nests %d blocks inside one another; %s", ErrSchema, nesting, blockBound)
+		for _, typed := range []bool{false, true} {
+			if err := treeNestingRefusal(doc, typed); err != nil {
+				return "", err
+			}
 		}
 	}
 	r, err := renderViaEngine(doc, maxSpanCells, engineWriting{ceiling: builtTreeCeiling, cap: MaxDocumentBytes})

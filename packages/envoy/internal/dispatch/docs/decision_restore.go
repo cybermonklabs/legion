@@ -799,13 +799,18 @@ func (r *issueRestore) moveRows(ctx context.Context) error {
 // references, and states the block index's facts under the artifact.version event.
 // It returns NoEvent if no version was written. Where it settles and writes no version, because
 // the latest version holds the live document, it brings the document's block index current at that
-// version from the rendering the settlement compared (indexHeldVersion).
+// version from the rendering the settlement compared (indexHeldVersion). Before it settles, it moves
+// the document's block index through every version an earlier write left owed (advanceToLatest), so
+// the version the settlement writes is compared with the one before it and indexed in this pass.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument, number *int, settles bool) (int64, error) {
 	var written VersionResult
 	var err error
 	if settles {
+		if err := r.service.advanceToLatest(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id); err != nil {
+			return graphstore.NoEvent, fmt.Errorf("index the versions %s owes before its settlement: %w", document.address, err)
+		}
 		written, err = r.service.SettleVersion(ctx, document.id, DecisionStepActor)
 	} else {
 		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, false, r.stepCasesFor(document.id))

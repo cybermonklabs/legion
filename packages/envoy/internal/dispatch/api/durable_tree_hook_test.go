@@ -21,16 +21,16 @@ func durableTreeHookPaths(artifactID string) []string {
 	return []string{"/api/v1/artifacts/" + artifactID + "/_test/durable-tree", "/api/v2/_test/artifacts/" + artifactID + "/durable-tree"}
 }
 
-// newDurableTreeServer serves the API, with its test hooks mounted where testHooks says, over a
-// document service with its own test hooks on and a socket a browser peer can join.
-func newDurableTreeServer(t *testing.T, testHooks bool) (http.Handler, *docs.Service, *store.Store) {
+// newDurableTreeServer serves the API with a browser socket and independently gated API and document
+// service test hooks, so a mounted hook can be tested against a service that has none.
+func newDurableTreeServer(t *testing.T, apiHooks, serviceHooks bool) (http.Handler, *docs.Service, *store.Store) {
 	t.Helper()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, Identity: headerIdentity(database), TestHooks: true})
+		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, Identity: headerIdentity(database), TestHooks: serviceHooks})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
-	}, func(input *DepsInput) { input.TestHooksEnabled = testHooks })
+	}, func(input *DepsInput) { input.TestHooksEnabled = apiHooks })
 	return handler, documentService, database
 }
 
@@ -41,7 +41,7 @@ func newDurableTreeServer(t *testing.T, testHooks bool) (http.Handler, *docs.Ser
 // one and a resident room after.
 func TestTheDurableTreeHookReadsTheStoredUpdatesNotTheRoom(t *testing.T) {
 	t.Parallel()
-	handler, documentService, database := newDurableTreeServer(t, true)
+	handler, documentService, database := newDurableTreeServer(t, true, true)
 	artifactID := createInteractionIssue(t, handler, "DURA", "Durable tree", "Stored text.\n").PrimaryArtifactID
 	for _, path := range durableTreeHookPaths(artifactID) {
 		requireDurableTree(t, handler, path, "Stored text.\n", 0, false)
@@ -100,7 +100,7 @@ func requireDurableTree(t *testing.T, handler http.Handler, path, markdown strin
 // request with no credential is refused, at both paths.
 func TestTheDurableTreeHookReadsOnlyADocumentTheCallerMayRead(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newDurableTreeServer(t, true)
+	handler, _, _ := newDurableTreeServer(t, true, true)
 	artifactID := createInteractionIssue(t, handler, "DURB", "Durable tree reads", "Stored text.\n").PrimaryArtifactID
 	for _, path := range durableTreeHookPaths(uuid.NewString()) {
 		if response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"); response.Code != http.StatusNotFound {
@@ -117,7 +117,7 @@ func TestTheDurableTreeHookReadsOnlyADocumentTheCallerMayRead(t *testing.T) {
 // A server without test hooks mounts neither path, whatever its document service holds.
 func TestTheDurableTreeHookIsAbsentWithoutTestHooks(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newDurableTreeServer(t, false)
+	handler, _, _ := newDurableTreeServer(t, false, true)
 	artifactID := createInteractionIssue(t, handler, "DURC", "Durable tree off", "Stored text.\n").PrimaryArtifactID
 	for _, path := range durableTreeHookPaths(artifactID) {
 		if response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"); response.Code != http.StatusNotFound {
@@ -131,11 +131,7 @@ func TestTheDurableTreeHookIsAbsentWithoutTestHooks(t *testing.T) {
 // same answer as a document, where reading the artifact first would answer ARTIFACT_NOT_FOUND.
 func TestTheDurableTreeHookAnswersTestHooksOffForAServiceWithoutThem(t *testing.T) {
 	t.Parallel()
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService := docs.New(docs.Deps{Store: database, Settle: time.Hour, Identity: headerIdentity(database)})
-		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
-		return documentService
-	}, func(input *DepsInput) { input.TestHooksEnabled = true })
+	handler, _, _ := newDurableTreeServer(t, true, false)
 	artifactID := createInteractionIssue(t, handler, "DURD", "Durable tree without service hooks", "Stored text.\n").PrimaryArtifactID
 	for _, id := range []string{artifactID, uuid.NewString()} {
 		for _, path := range durableTreeHookPaths(id) {

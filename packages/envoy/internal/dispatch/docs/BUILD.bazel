@@ -107,7 +107,14 @@ go_library(
         "tree.go",
         "typed_sources.go",
         "upload_rebuild.go",
-        "version_tree_store.go",
+<<<<<<< conflict 1 of 2
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
++        "version_tree_store.go",
++++++++ kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
+        "version_listings.go",
+        "version_reads.go",
+>>>>>>> conflict 1 of 2 ends
         "websocket.go",
         "write_queue.go",
     ],
@@ -211,6 +218,7 @@ go_test(
         "block_index_event_log_reset_test.go",
         "block_index_fence_test.go",
         "block_index_older_read_test.go",
+        "block_index_respelled_test.go",
         "block_index_roll_owner_lock_test.go",
         "block_index_test.go",
         "block_index_writers_test.go",
@@ -424,6 +432,7 @@ go_test(
         "settle_depth_test.go",
         "settle_search_vector_test.go",
         "settlement_credit_test.go",
+        "settlement_deferral_test.go",
         "settlement_lock_steps_test.go",
         "settlement_read_invariant_test.go",
         "settlement_render_once_test.go",
@@ -472,7 +481,15 @@ go_test(
         "upload_render_once_test.go",
         "version_block_contents_test.go",
         "version_line_feeds_test.go",
-        "version_tree_store_test.go",
+<<<<<<< conflict 2 of 2
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
++        "version_tree_store_test.go",
++++++++ kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
+        "version_listings_test.go",
+        "version_reads_test.go",
+        "version_sums_test.go",
+>>>>>>> conflict 2 of 2 ends
         "waits_on_person_test.go",
         "websocket_test.go",
         "write_corpus_reads_test.go",

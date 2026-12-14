@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,6 +22,8 @@ import (
 // blockIndexDocumentBatch is how many owed documents one block-index tick reads,
 // blockIndexItemBatch how many items owed an index with the block grammar and, separately, how
 // many comments, messages and asks owed a block index of their own blocks;
+// blockIndexSumsBatch how many versions of retired documents it records the block sums of, each
+// one parse of a stored version, about 100 ms for 1 MiB, so a tick spends a few seconds on them;
 // blockIndexWindowBatch how many owners with blocks and no embedding window it gives windows
 // to and blockIndexRetireBatch the most window owners one kind's pass of the whole-text
 // retirement reads, and the most rows the retirement deletes in one tick across the kinds;
@@ -35,6 +38,7 @@ import (
 const (
 	blockIndexDocumentBatch     = 20
 	blockIndexItemBatch         = 200
+	blockIndexSumsBatch         = 32
 	blockIndexWindowBatch       = 200
 	blockIndexRetireBatch       = 500
 	blockIndexStep              = 2 * time.Second
@@ -77,6 +81,12 @@ type BlockIndexTick struct {
 	// index for the documents batch to write, or one document's whole scope re-indexed, which is
 	// the one row a `scope` row is counted as.
 	Texts int
+	// Sums is how many versions of retired documents it recorded the block sums of
+	// (refs.RecordVersionSums), and OwedUnlisted how many documents whose block index is owed still
+	// hold, after the tick, a version a read of one of their blocks would parse: one with neither
+	// a listing nor recorded sums (refs.OwedUnsummedDocuments), retired documents included.
+	Sums         int
+	OwedUnlisted int
 	// Windows is how many owners with blocks and no embedding window it gave windows to, and
 	// Retired how many whole-text embeddings rows it deleted behind a current window.
 	Windows int
@@ -206,12 +216,15 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	if err != nil {
 		s.log().Error("dispatch: block index reconciliation", "error", err)
 	}
+	readings := s.readings.take()
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
-		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
+		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 || tick.Sums > 0 ||
 		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||
+		readings != (tallied{}) ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
+		tick.OwedUnlisted != logged.OwedUnlisted ||
 		!tick.OldestOwedDocumentAt.Equal(logged.OldestOwedDocumentAt) {
 		// The backlog goes in the line that says what the tick did, so an operator reading the
 		// log sees a growing one: the count, the oldest debt's own timestamp and its age now.
@@ -224,12 +237,20 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		// their nodes, the orphaned document nodes it stated gone and the nodes of stale lenses it
 		// stated gone, and another_build= whether a live server process
 		// of another build served, which decides nothing of which events the tick reads and makes
-		// it owe the object pass (readEventsAfterCursor).
+		// it owe the object pass (readEventsAfterCursor). same=, different=, unknown= and
+		// ambiguous= are how every block indexing of this process, in a request or in a tick,
+		// answered the blocks it compared in place since the last line, and parsed= how many
+		// versions those indexings read whole themselves rather than from a read handed to them
+		// (readingTally). sums= is how many versions of retired documents the tick recorded the
+		// block sums of, and owed_unlisted= how many owed documents still hold a version a read of
+		// one of their blocks would parse; once it is zero no read parses a stored version again.
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
 			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
-			"stale_lenses_gone", tick.StaleLensesGone,
+			"stale_lenses_gone", tick.StaleLensesGone, "sums", tick.Sums, "owed_unlisted", tick.OwedUnlisted,
+			"same", readings.Same, "different", readings.Different,
+			"unknown", readings.Unknown, "ambiguous", readings.Ambiguous, "parsed", readings.Parses,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
 			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
@@ -241,6 +262,36 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		return blockIndexStep, tick.Cursor
 	}
 	return BlockIndexReconcileInterval, tick.Cursor
+}
+
+// readingTally sums how the block indexings of one process answered the blocks they compared in
+// place (refs.ReadingCounts) and how many versions they read whole themselves, across the request
+// goroutines and the block-index tick that index.
+type readingTally struct {
+	mu     sync.Mutex
+	counts tallied
+}
+
+// tallied is a readingTally's sum.
+type tallied struct {
+	refs.ReadingCounts
+	// Parses is how many versions the indexings read whole themselves (refs.BlockIndexing.Parses).
+	Parses int
+}
+
+func (t *readingTally) add(counts refs.ReadingCounts, parses int) {
+	t.mu.Lock()
+	t.counts = tallied{ReadingCounts: t.counts.Add(counts), Parses: t.counts.Parses + parses}
+	t.mu.Unlock()
+}
+
+// take answers the sum since the last take and starts a new one.
+func (t *readingTally) take() tallied {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	counts := t.counts
+	t.counts = tallied{}
+	return counts
 }
 
 // owedDocument is a document owed a block index as it was listed: its latest version and the
@@ -366,6 +417,25 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		tick.Cursor.Documents = ""
 	}
 
+	// No pass indexes a retired document, so the reads of its blocks would parse each version an
+	// earlier build stored in its owed range for ever; the tick records those versions' sums
+	// instead, which writes no block row, ref, node or event of the document.
+	unsummed, err := refs.RetiredUnsummedVersions(ctx, s.store.Pool, blockIndexSumsBatch)
+	if err != nil {
+		return tick, err
+	}
+	for _, version := range unsummed {
+		if err := refs.RecordVersionSums(ctx, s.store.Pool, version.ArtifactID, version.Version); err != nil {
+			if ctx.Err() != nil {
+				return tick, ctx.Err()
+			}
+			s.log().Error("dispatch: block index could not record the block sums of a retired document's version",
+				"artifact", version.ArtifactID, "version", version.Version, "error", LoggedError(err))
+			continue
+		}
+		tick.Sums++
+	}
+
 	items, err := refs.ListOwed(ctx, s.store.Pool, refs.BlockGrammarOwed, blockIndexItemBatch)
 	if err != nil {
 		return tick, err
@@ -430,7 +500,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	if err := s.retireWholeText(ctx, cursors.Retire, &tick); err != nil {
 		return tick, err
 	}
-	tick.Full = documentsFull || len(items) == blockIndexItemBatch ||
+	tick.Full = documentsFull || len(unsummed) == blockIndexSumsBatch || len(items) == blockIndexItemBatch ||
 		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
 		windowsFull || tick.Retired > 0 || eventsFull
 
@@ -462,8 +532,9 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		       (select count(*) from refs_grammar_owed),
 		       (select count(*) from comment_block_state where owed_at is not null) +
 		       (select count(*) from message_block_state where owed_at is not null) +
-		       (select count(*) from ask_block_state where owed_at is not null)
-	`, s.markingRule).Scan(&tick.OwedDocuments, &oldestOwed, &tick.OwedItems, &tick.OwedTexts, &tick.OwedItemBlocks); err != nil {
+		       (select count(*) from ask_block_state where owed_at is not null),
+		       (`+refs.OwedUnsummedDocuments+`)
+	`, s.markingRule).Scan(&tick.OwedDocuments, &oldestOwed, &tick.OwedItems, &tick.OwedTexts, &tick.OwedItemBlocks, &tick.OwedUnlisted); err != nil {
 		return tick, fmt.Errorf("count what is owed a block index: %w", err)
 	}
 	if oldestOwed != nil {
@@ -1278,6 +1349,12 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
+	// Every version below the latest that the index does not hold is taken first, in order and
+	// each in its own transaction (indexRecordedVersions), so this pass compares the latest with the
+	// version just before it.
+	if err := s.indexRecordedVersions(ctx, document.id); err != nil {
+		return false, false, err
+	}
 	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
 	var unreadable error
 	switch {
@@ -1332,7 +1409,15 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if version != document.version || !owed {
 		return false, false, nil
 	}
+	listed, recorded, err := versionListing(queued, tx, document.id, version)
+	if err != nil {
+		return false, false, err
+	}
 	switch {
+	case recorded:
+		// The write that stored the version recorded the blocks it rendered, ids included, so the
+		// version is indexed in its own bytes even while the live document is ahead of it.
+		markdown, blocks = stored, listed
 	case unreadable != nil || !hasState:
 		if unreadable != nil {
 			s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
@@ -1346,6 +1431,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			"artifact", document.id, "version", version)
 		return false, false, nil
 	}
+	markdown, blocks = refs.StoredVersionBlocks(stored, markdown, blocks)
 	if settle != nil {
 		owes, err := refs.StillOwed(queued, tx, *settle)
 		if err != nil || !owes {
@@ -1354,6 +1440,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
 	if err != nil {
+		return false, false, err
+	}
+	if err := writeExec(queued, tx, fmt.Sprintf("delete the block listings of %s through version %d", document.id, version), deleteListingsThrough, document.id, version); err != nil {
 		return false, false, err
 	}
 	if s.afterBlockIndexWrite != nil {

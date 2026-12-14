@@ -85,6 +85,18 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   `internal/dispatch/text/plain` is its leaf of byte and UTF-16 cuts, PostgreSQL-storable text and component ids: it imports the standard library alone.
   The model, the store's GitHub-read record and the architecture-note reader take those rules from `plain`, so the standalone check and connection-sizing commands link no Markdown engine.
 
+- `internal/dispatch/refs` owns the block index's changed-version policy.
+  It compares a block's reading in place through `pmdoc.ReadVersion`, which owns Markdown parsing and source ranges.
+  Equal readings keep the block's changed version, including identical siblings whose candidate count matches the stored rows and whose readings agree.
+  Unknown or ambiguous readings use the byte rule, with the existing `KeepRespelled` check still available when another renderer stored the block's changed version.
+  A write that leaves its version owed records the version's block listing (`document_version_listings`), and `internal/dispatch/docs`'s reconciliation indexes owed versions in order, one per transaction, so each comparison is between a version and the one before it.
+  A version with no listing, which only an earlier build writes, carries forward only the rows whose blocks read the same in their places there (`refs.CarryRows`), and every other row takes a new version.
+  While a document's block index is owed, the references read of one of its blocks answers the changed version the reconciliation records or the owed version, never an earlier one (`refs.KeepUnchangedVersion`): it keeps the indexed row's version only where every version since the indexed one holds the block in the same bytes, as each write's listing (whose first block of that id is the one the reconciliation indexes), each carried listing (a carried row) or an earlier build's stored text (with no sibling that reads the same, as a paste of the block beside itself leaves) shows it, and answers the owed version otherwise.
+  A pinned reference to one of its blocks, and the lens read of one, read the block as the owed version holds it: a block that version no longer holds is removed where the reconciliation will record its deletion, part of the latest version it indexes that holds the block (`refs.LatestHolder`), which the owed writes' listings show, since the reconciliation indexes no version an earlier build wrote without one.
+  Both reads answer from what the server process holds of each version between the indexed and the owed one (`refs.VersionTexts`): each block's text sum from its listing or its stored text, keyed by that source, so a process reads each listing once.
+  The read that parses an earlier build's version records its block sums in `document_version_sums`, which every later read in any process takes them from, so the deployment parses such a version once; the rows go once the index holds their version.
+  `internal/dispatch/docs`'s reconciliation, which indexes no retired document, records those sums for a retired document's owed versions instead, and its log line counts the owed documents a read would still parse a version of (`owed_unlisted`).
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).
 
 - Dispatch delivers a comment's role mention to its holder and retries undelivered mentions (`internal/dispatch/api/comment_delivery.go`).

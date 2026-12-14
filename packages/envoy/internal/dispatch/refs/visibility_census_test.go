@@ -189,6 +189,8 @@ var readsWithoutAViewer = map[string]string{
 		"store's type nodes declare, which only a migration writes, to bind them as a parameter of its own read of the store's tuples",
 	"BlockTargets": serverWork + " - the write of a document checks the block pointers it holds against the blocks they name",
 	"BlockTextAt":  nodeDetail,
+	"CarryRows": serverWork + " - the block-index reconciliation reads the text of the version before an owed version " +
+		"that holds no listing, to carry the index's rows through it for the next version's comparison",
 	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
 		"reads, under those comments' owner locks, which of their rows name no node",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
@@ -199,6 +201,8 @@ var readsWithoutAViewer = map[string]string{
 	"DocumentsOwedWindows": serverWork,
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
+	"IndexedThrough": serverWork + " - the block-index reconciliation reads whether the index already holds a version, " +
+		"to index the versions an earlier write left owed in order",
 	"IssueAncestors": "every caller is a rule of a write - a reparent's cycle refusal, an issue event's ancestors, the near-copy " +
 		"gate's exclusion, a block pointer's ancestor rule, the scope a result's check resolves in and a status change's " +
 		"include_parent plan, which moves each ancestor that is not in work into work so that the parent status rule (R24) " +
@@ -218,7 +222,10 @@ var readsWithoutAViewer = map[string]string{
 	"ItemIndexRead.Index": serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
 	"ItemsOwedWindows":    serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
-		"read through OwedBlockNode, read off the index's row of that block",
+		"read through OwedBlockNode, read off the index's row of that block and that document's versions between the indexed and the owed one",
+	"LatestHolder": nodeDetail + " - the versions where the block-index reconciliation will record the deletion of a block of a " +
+		"document whose index is owed, which its caller read through Node and OwedBlockNode (the API's pinnedBlockNode), read off that " +
+		"document's listings: two version numbers of that one block",
 	"ListOwed":         serverWork,
 	"ListOwedAfter":    serverWork + " - the forms drain walks its queue by a keyset cursor, a batch a pass",
 	"NextExcerptRetry": serverWork,
@@ -255,11 +262,14 @@ var readsWithoutAViewer = map[string]string{
 	"ReadItemIndex":       serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
-	"RecordExcerpts":   serverWork,
-	"RemovedBlockNode": nodeDetail,
-	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
-	"StillOwed":        serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"RecordExcerpts":    serverWork,
+	"RecordVersionSums": serverWork + " - the block-index reconciliation records the block sums of a retired document's version",
+	"RemovedBlockNode":  nodeDetail,
+	"RetiredUnsummedVersions": serverWork + " - the block-index reconciliation lists the versions of retired documents whose " +
+		"block sums it records",
+	"ScopeSources": serverWork,
+	"SourceText":   serverWork,
+	"StillOwed":    serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
 	"Unstamped": serverWork + " - a late index pass reads, inside the transaction that then stamps, whether its stamp has rows of the " +
 		"source to fill; it answers a yes or no and no node",
 	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +

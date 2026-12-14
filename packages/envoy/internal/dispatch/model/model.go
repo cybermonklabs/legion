@@ -2225,16 +2225,36 @@ type ArtifactHumanEditedEventPayload struct {
 // the block (BlockEmbedded, BlockEmbeddingPending, BlockNotEmbedded), which the blocks route
 // sets and nothing that only indexes blocks does.
 type ArtifactBlock struct {
+<<<<<<< conflict 1 of 2
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
+-	ID            string                `json:"id"`
+-	Type          string                `json:"type"`
+-	From          int                   `json:"from"`
+-	To            int                   `json:"to"`
++	ID   string `json:"id"`
++	Type string `json:"type"`
++	From int    `json:"from"`
++	To   int    `json:"to"`
++	// ContentFrom and ContentTo are a typed block's content in the same markdown, as the parser
++	// read it: from the line after its opening line to the end of the last line before its closing
++	// fence's line, or to the block's end where no fence closes it. Only a document version's
++	// typed blocks carry them (docs.VersionBlocks); every other answer leaves both out.
++	ContentFrom   *int                  `json:"content_from,omitempty"`
++	ContentTo     *int                  `json:"content_to,omitempty"`
++++++++ kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
 	ID   string `json:"id"`
 	Type string `json:"type"`
 	From int    `json:"from"`
 	To   int    `json:"to"`
-	// ContentFrom and ContentTo are a typed block's content in the same markdown, as the parser
-	// read it: from the line after its opening line to the end of the last line before its closing
-	// fence's line, or to the block's end where no fence closes it. Only a document version's
-	// typed blocks carry them (docs.VersionBlocks); every other answer leaves both out.
+	// ContentFrom and ContentTo are a typed block's content in the same markdown, as this build's
+	// parser read its fence lines (pmdoc.TypedBlockContents): from the start of the line after its
+	// opening line to the end of the last line before its closing fence's line, or to the block's
+	// end where no fence closes it. Only a document version's typed blocks carry them
+	// (docs.VersionBlocks); every other answer leaves both out.
 	ContentFrom   *int                  `json:"content_from,omitempty"`
 	ContentTo     *int                  `json:"content_to,omitempty"`
+>>>>>>> conflict 1 of 2 ends
 	Token         string                `json:"token"`
 	References    BlockReferences       `json:"references"`
 	Attributes    []BlockAttributeValue `json:"attributes,omitempty"`
@@ -2243,9 +2263,37 @@ type ArtifactBlock struct {
 	DescendantIDs []string              `json:"-"`
 }
 
+<<<<<<< conflict 2 of 2
+%%%%%%% diff from: vzrnrzml e8f2b35d "test(listener): the listener's test rigs hold their routes' bounds, so a slow runner fails no behavior row (INFRA-6469) (#9497)"
+\\\\\\\        to: pzyxmrsk 4f778736 "Merge main a1394b1a into legion/LINUX-3461 (LINUX-3461)"
++// VersionTypedBlock is one typed block of a version's display tree, in document order. A later
++// typed block repeating an earlier typed block's id is left out, as the block index leaves it.
++// Refs holds each canonical reference of the block's block[] attributes, attributes by name.
++type VersionTypedBlock struct {
++	ID   string            `json:"id"`
++	Type string            `json:"type"`
++	Refs []VersionBlockRef `json:"refs,omitempty"`
++}
++
++// VersionBlockRef is one canonical block reference of a typed block's block[] attribute. Primary
++// names an issue's primary document; Slug names every other document. Block is the decoded block
++// id, and Pin is 0 for an unpinned reference.
++type VersionBlockRef struct {
++	Attribute string `json:"attribute"`
++	Text      string `json:"text"`
++	Issue     string `json:"issue,omitempty"`
++	Project   string `json:"project,omitempty"`
++	Primary   bool   `json:"primary"`
++	Slug      string `json:"slug,omitempty"`
++	Block     string `json:"block"`
++	Pin       int    `json:"pin"`
++}
++
++++++++ kqlqzsmy b1b98da9 "fix(dispatch): the merged head's text runs read no mark reach outside its order, and the fixtures follow main's corpus"
 // VersionTypedBlock is one typed block of a version's display tree, in document order. A later
-// typed block repeating an earlier typed block's id is left out, as the block index leaves it.
-// Refs holds each canonical reference of the block's block[] attributes, attributes by name.
+// typed block that repeats an earlier typed block's non-empty id is left out, as the block index
+// leaves it; a typed block whose text names no id has the empty ID and is always listed. Refs holds
+// each canonical reference of the block's own block[] attributes, attributes by name.
 type VersionTypedBlock struct {
 	ID   string            `json:"id"`
 	Type string            `json:"type"`
@@ -2266,6 +2314,7 @@ type VersionBlockRef struct {
 	Pin       int    `json:"pin"`
 }
 
+>>>>>>> conflict 2 of 2 ends
 // TextAsk is one entry of the asks member the text routes answer (GET
 // /api/v1/artifacts/{id}/text and its issue and project slug variants): an ask block of the
 // markdown they serve, in document order, with its answer as the ask's node holds it - its
