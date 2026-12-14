@@ -909,6 +909,8 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race.yaml",
         "//packages/envoy:go.mod",
+        "//packages/envoy/scripts:database-skips.sh",
+        "//packages/envoy/scripts:database-skips-targets.py",
     ],
 )
 
