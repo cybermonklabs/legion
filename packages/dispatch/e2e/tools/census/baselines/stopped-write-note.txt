@@ -7,7 +7,6 @@ packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	sto
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { method: "POST", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { stopped: new SendStoppedError(), })	#6606
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { stopped: new SendStoppedError(), })	#7045
-packages/dispatch/web/src/features/artifacts/DocumentWayBack.test.tsx	stoppedWriteNote("the removal of “Lauch notes”", "made", { again: "Remove", method: "DELETE", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/artifacts/DocumentWayBack.test.tsx	stoppedWriteNote("the removal of “Lauch notes”", "made", { again: "Remove", stopped: new SendStoppedError(), })	#6606
 packages/dispatch/web/src/features/artifacts/DocumentWayBack.test.tsx	stoppedWriteNote("the removal of “Lauch notes”", "made", { again: "Remove", stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx	stoppedWriteNote("the dismissal of this request", "made", { anew: "Pressing Dismiss again sends a new dismissal.", })

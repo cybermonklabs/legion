@@ -1,9 +1,8 @@
-packages/dispatch/web/src/__tests__/ask-card.test.tsx	16
+packages/dispatch/web/src/__tests__/ask-card.test.tsx	14
 packages/dispatch/web/src/__tests__/ask-card.test.tsx	19	#6606
 packages/dispatch/web/src/__tests__/ask-card.test.tsx	19	#7045
 packages/dispatch/web/src/__tests__/draft-matrix-fixture.tsx	8
 packages/dispatch/web/src/__tests__/event-feed-socket.test.tsx	1
-packages/dispatch/web/src/__tests__/event-feed-socket.test.tsx	2	#7125
 packages/dispatch/web/src/__tests__/event-feed.test.ts	1
 packages/dispatch/web/src/__tests__/issue-cache.test.ts	1
 packages/dispatch/web/src/__tests__/proof-document.tsx	1
@@ -11,19 +10,17 @@ packages/dispatch/web/src/__tests__/question-answers.ts	2
 packages/dispatch/web/src/__tests__/search-tier-route.test.tsx	1
 packages/dispatch/web/src/__tests__/send-answers.ts	2
 packages/dispatch/web/src/__tests__/settings.test.tsx	51
-packages/dispatch/web/src/__tests__/settings.test.tsx	90	#2813
 packages/dispatch/web/src/__tests__/sidebar.test.ts	16
 packages/dispatch/web/src/api/corrected-post-families.test.ts	2
 packages/dispatch/web/src/api/reference-targets.test.ts	4
 packages/dispatch/web/src/app-sign-out-fixture.tsx	6
 packages/dispatch/web/src/app-sign-out.test.tsx	3
 packages/dispatch/web/src/app-sign-out.test.tsx	5	#3924
-packages/dispatch/web/src/app-sign-out.test.tsx	6	#2813
 packages/dispatch/web/src/app.test.tsx	73
 packages/dispatch/web/src/app.test.tsx	74	#6606
 packages/dispatch/web/src/app.test.tsx	74	#7045
 packages/dispatch/web/src/app.test.tsx	81	#3924
-packages/dispatch/web/src/components/focus-hand-off-inventory.test.tsx	16
+packages/dispatch/web/src/components/focus-hand-off-inventory.test.tsx	14
 packages/dispatch/web/src/draft-matrix.sign-in.test.tsx	13
 packages/dispatch/web/src/features/activity/ActivityLine.test.tsx	2
 packages/dispatch/web/src/features/activity/ActivityTab.test.tsx	7
@@ -32,7 +29,7 @@ packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx	23
 packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx	24	#7045
 packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx	25	#6606
 packages/dispatch/web/src/features/agent-view/AgentThread.refs.test.tsx	5
-packages/dispatch/web/src/features/agent-view/MountedLiveViews.test.tsx	4
+packages/dispatch/web/src/features/agent-view/MountedLiveViews.test.tsx	3
 packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	18
 packages/dispatch/web/src/features/agents/BroadcastPage.test.tsx	4
 packages/dispatch/web/src/features/agents/BroadcastsPage.test.tsx	2
@@ -42,7 +39,6 @@ packages/dispatch/web/src/features/agents/pins.test.ts	1
 packages/dispatch/web/src/features/agents/unread.test.ts	1
 packages/dispatch/web/src/features/answers/AnswersPage.test.tsx	16
 packages/dispatch/web/src/features/architecture/ArchitecturePage.test.tsx	3
-packages/dispatch/web/src/features/architecture/ArchitecturePage.test.tsx	4	#7125
 packages/dispatch/web/src/features/artifacts/ArtifactDetails.test.tsx	8
 packages/dispatch/web/src/features/artifacts/ArtifactDetails.test.tsx	9	#6606
 packages/dispatch/web/src/features/artifacts/ArtifactDetails.test.tsx	9	#7045
@@ -51,7 +47,6 @@ packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	30
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.test.tsx	19
 packages/dispatch/web/src/features/artifacts/ArtifactsTab.test.tsx	11
 packages/dispatch/web/src/features/artifacts/DocumentWayBack.test.tsx	29
-packages/dispatch/web/src/features/artifacts/IssueReferenceClosure.test.tsx	2	#2813
 packages/dispatch/web/src/features/artifacts/artifact-fixture.ts	1	#6606
 packages/dispatch/web/src/features/artifacts/artifact-fixture.ts	1	#7045
 packages/dispatch/web/src/features/ask-body/AskBody.test.tsx	2
@@ -78,20 +73,19 @@ packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	50
 packages/dispatch/web/src/features/credentials/MachineLoginsSection.test.tsx	23
 packages/dispatch/web/src/features/credentials/RevocableList.test.tsx	8
 packages/dispatch/web/src/features/credentials/pending.test.tsx	1
-packages/dispatch/web/src/features/dashboard/ThreadItem.test.tsx	10
+packages/dispatch/web/src/features/dashboard/ThreadItem.test.tsx	8
 packages/dispatch/web/src/features/dashboard/draft-matrix.thread-item.test.tsx	6
 packages/dispatch/web/src/features/dashboard/useDashboardNames.test.tsx	1
-packages/dispatch/web/src/features/dashboard/waiting-timing.test.tsx	14
+packages/dispatch/web/src/features/dashboard/waiting-timing.test.tsx	12
 packages/dispatch/web/src/features/delivery/DeliveryPage.test.tsx	3
 packages/dispatch/web/src/features/delivery/DeliverySettingsForm.test.tsx	38
 packages/dispatch/web/src/features/delivery/SessionGroupsEditor.test.tsx	26
-packages/dispatch/web/src/features/doc/ApprovalChip.test.tsx	20
-packages/dispatch/web/src/features/doc/AskBlockCard.test.tsx	4
+packages/dispatch/web/src/features/doc/ApprovalChip.test.tsx	1
+packages/dispatch/web/src/features/doc/AskBlockCard.test.tsx	1
 packages/dispatch/web/src/features/doc/DocumentRefPicker.test.tsx	5
 packages/dispatch/web/src/features/doc/ProofDocument.admission.test.tsx	15
-packages/dispatch/web/src/features/doc/ProofDocument.admission.test.tsx	16	#7125
 packages/dispatch/web/src/features/doc/ProofDocument.compact.test.tsx	2
-packages/dispatch/web/src/features/doc/ProofDocument.decisions.test.tsx	9
+packages/dispatch/web/src/features/doc/ProofDocument.decisions.test.tsx	6
 packages/dispatch/web/src/features/doc/ProofDocument.spec-marks.test.tsx	6
 packages/dispatch/web/src/features/doc/ProofDocument.test.tsx	8
 packages/dispatch/web/src/features/document/DocumentPage.test.tsx	36
@@ -105,32 +99,29 @@ packages/dispatch/web/src/features/going/SidePanel.test.tsx	16	#3924
 packages/dispatch/web/src/features/going/WaitingPlans.test.tsx	14	#3924
 packages/dispatch/web/src/features/going/going-store.test.ts	10	#3924
 packages/dispatch/web/src/features/inbox/AskAnswerArea.test.tsx	7
-packages/dispatch/web/src/features/inbox/AskCard.stopped-writes.test.tsx	11
+packages/dispatch/web/src/features/inbox/AskCard.stopped-writes.test.tsx	6
 packages/dispatch/web/src/features/inbox/AskCard.test.tsx	18
 packages/dispatch/web/src/features/inbox/AskRecipients.stopped-writes.test.tsx	3
 packages/dispatch/web/src/features/inbox/AskRecipients.test.tsx	10
 packages/dispatch/web/src/features/inbox/AskThread.test.tsx	4
-packages/dispatch/web/src/features/inbox/AssigneeFilter.test.tsx	1	#2813
 packages/dispatch/web/src/features/inbox/AssigneeFilter.test.tsx	1	#3924
 packages/dispatch/web/src/features/inbox/AssigneeFilter.test.tsx	1	#6606
 packages/dispatch/web/src/features/inbox/AssigneeFilter.test.tsx	1	#7089
 packages/dispatch/web/src/features/inbox/AssigneeFilter.test.tsx	1	#7119
-packages/dispatch/web/src/features/inbox/AssigneeFilter.test.tsx	1	#7125
-packages/dispatch/web/src/features/inbox/AssigneeFilter.test.tsx	1	#7142
 packages/dispatch/web/src/features/inbox/DeclineControl.test.tsx	5
 packages/dispatch/web/src/features/inbox/Inbox.no-broker.test.tsx	4
 packages/dispatch/web/src/features/inbox/Inbox.reading-view.test.tsx	40
 packages/dispatch/web/src/features/inbox/Inbox.test.tsx	246
 packages/dispatch/web/src/features/inbox/InboxDrawer.test.tsx	9
 packages/dispatch/web/src/features/inbox/PaneDocument.test.tsx	4
-packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx	39
+packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx	33
 packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx	40	#6606
 packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx	40	#7045
 packages/dispatch/web/src/features/inbox/ThreadBody.test.tsx	5
 packages/dispatch/web/src/features/inbox/ThreadPane.test.tsx	3
 packages/dispatch/web/src/features/inbox/ask-card-fixture.tsx	3
 packages/dispatch/web/src/features/inbox/ask-recipients-fixture.tsx	3
-packages/dispatch/web/src/features/inbox/dismiss.test.tsx	9
+packages/dispatch/web/src/features/inbox/dismiss.test.tsx	4
 packages/dispatch/web/src/features/inbox/draft-matrix.message-box.test.tsx	5
 packages/dispatch/web/src/features/inbox/draft-matrix.thread-box.test.tsx	8
 packages/dispatch/web/src/features/inbox/inbox-fixture.ts	6
@@ -151,7 +142,7 @@ packages/dispatch/web/src/features/issue-page/IssueClaimControl.test.tsx	45
 packages/dispatch/web/src/features/issue-page/IssueCollaboratorList.test.tsx	2
 packages/dispatch/web/src/features/issue-page/IssueComposer.test.tsx	25
 packages/dispatch/web/src/features/issue-page/IssueContents.test.ts	1
-packages/dispatch/web/src/features/issue-page/IssueHeader.test.tsx	21
+packages/dispatch/web/src/features/issue-page/IssueHeader.test.tsx	19
 packages/dispatch/web/src/features/issue-page/IssueHistory.test.tsx	80
 packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx	105
 packages/dispatch/web/src/features/issue-page/IssueOutlinePage.test.tsx	1	#6606
@@ -163,7 +154,7 @@ packages/dispatch/web/src/features/issue-page/LegionBlock.test.tsx	4
 packages/dispatch/web/src/features/issue-page/NodeRow.drawn.test.tsx	7
 packages/dispatch/web/src/features/issue-page/RowText.drawn.test.tsx	2
 packages/dispatch/web/src/features/issue-page/address-target.test.tsx	1
-packages/dispatch/web/src/features/issue-page/composer-fixture.tsx	10
+packages/dispatch/web/src/features/issue-page/composer-fixture.tsx	9
 packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx	23
 packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-entries.test.tsx	8
 packages/dispatch/web/src/features/issue-page/decisions-filter/view-decisions-slot.test.tsx	24
@@ -172,19 +163,19 @@ packages/dispatch/web/src/features/issue-page/details-reads-fixture.ts	13
 packages/dispatch/web/src/features/issue-page/details-reads-fixture.ts	14	#6606
 packages/dispatch/web/src/features/issue-page/details-reads-fixture.ts	14	#7045
 packages/dispatch/web/src/features/issue-page/handoff-body-loader.test.ts	1
-packages/dispatch/web/src/features/issue-page/margin-reads.test.tsx	6
+packages/dispatch/web/src/features/issue-page/margin-reads.test.tsx	5
 packages/dispatch/web/src/features/issue-page/node-references/NodeReferences.test.tsx	5
 packages/dispatch/web/src/features/issue-page/outline-reads.test.tsx	17
 packages/dispatch/web/src/features/issue-page/outline-writer.test.tsx	4
 packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.test.tsx	12
 packages/dispatch/web/src/features/issue-page/referenced-by-page.test.tsx	6
-packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	36
+packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	19
 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	41	#6606
 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	41	#7045
 packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx	19
 packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx	20	#6606
 packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx	20	#7045
-packages/dispatch/web/src/features/issue-page/shared-writes.test.ts	7
+packages/dispatch/web/src/features/issue-page/shared-writes.test.ts	6
 packages/dispatch/web/src/features/issue-page/slots/stage-fixtures.tsx	11
 packages/dispatch/web/src/features/issue-page/slots/stage.test.tsx	1
 packages/dispatch/web/src/features/issue-page/slots/view-address.test.tsx	22
@@ -215,55 +206,39 @@ packages/dispatch/web/src/features/issue/ClaimChip.test.tsx	38	#3924
 packages/dispatch/web/src/features/issue/ClaimChip.test.tsx	38	#6606
 packages/dispatch/web/src/features/issue/ClaimChip.test.tsx	38	#7089
 packages/dispatch/web/src/features/issue/ClaimChip.test.tsx	38	#7119
-packages/dispatch/web/src/features/issue/ClaimChip.test.tsx	38	#7125
-packages/dispatch/web/src/features/issue/ClaimChip.test.tsx	38	#7142
 packages/dispatch/web/src/features/issue/CollaboratorsTab.test.tsx	2
 packages/dispatch/web/src/features/issue/CreateIssueDialog.test.tsx	2
-packages/dispatch/web/src/features/issue/DecisionActions.test.tsx	1	#2813
 packages/dispatch/web/src/features/issue/DecisionsPanel.test.tsx	29
 packages/dispatch/web/src/features/issue/GitHubLink.test.tsx	4
-packages/dispatch/web/src/features/issue/IssueCollaboratorList.test.tsx	2	#2813
 packages/dispatch/web/src/features/issue/IssueComponentsLine.test.tsx	3
 packages/dispatch/web/src/features/issue/IssueHeader.test.tsx	6
-packages/dispatch/web/src/features/issue/IssueHistory.test.tsx	6	#2813
 packages/dispatch/web/src/features/issue/IssueLabels.test.tsx	5
 packages/dispatch/web/src/features/issue/IssuePage.test.tsx	73
-packages/dispatch/web/src/features/issue/IssueTree.test.tsx	4	#2813
-packages/dispatch/web/src/features/issue/NodeMenu.test.tsx	4	#2813
 packages/dispatch/web/src/features/issue/RelatedItems.test.tsx	1
 packages/dispatch/web/src/features/issue/RelatedItems.test.tsx	3	#6606
 packages/dispatch/web/src/features/issue/RelatedItems.test.tsx	3	#7045
 packages/dispatch/web/src/features/issue/RelatedItems.test.tsx	3	#7089
 packages/dispatch/web/src/features/issue/RepoControl.test.tsx	3
-packages/dispatch/web/src/features/issue/SpecRequirements.test.tsx	1
 packages/dispatch/web/src/features/issue/assignee-repo-picks.test.tsx	2
-packages/dispatch/web/src/features/issue/decisions-filter/DecisionsFilterBody.drawn.test.tsx	4	#2813
 packages/dispatch/web/src/features/issue/header-fixture.ts	1
 packages/dispatch/web/src/features/issue/issue-field-writes.test.tsx	4
-packages/dispatch/web/src/features/issue/issue-writes.test.tsx	18	#2813
 packages/dispatch/web/src/features/issue/issue-writes.test.tsx	8
-packages/dispatch/web/src/features/issue/node-references/NodeReferences.test.tsx	1	#2813
 packages/dispatch/web/src/features/issue/parent-status/status-writers.test.tsx	15
 packages/dispatch/web/src/features/issue/pin-write.test.ts	6
 packages/dispatch/web/src/features/issue/pin-write.test.ts	7	#6606
 packages/dispatch/web/src/features/issue/pin-write.test.ts	7	#7045
-packages/dispatch/web/src/features/issue/spec-filter/SpecFilterBody.drawn.test.tsx	1	#2813
 packages/dispatch/web/src/features/issue/useIssueComponents.test.tsx	12
-packages/dispatch/web/src/features/issue/useIssueTree.test.tsx	9	#2813
 packages/dispatch/web/src/features/machines/MachinePage.test.tsx	4
 packages/dispatch/web/src/features/machines/MachinesPage.test.tsx	3
 packages/dispatch/web/src/features/machines/WindowDrawing.test.tsx	10
 packages/dispatch/web/src/features/margin/DecisionCard.test.tsx	4
 packages/dispatch/web/src/features/margin/Margin.arriving.test.tsx	3
 packages/dispatch/web/src/features/margin/Margin.landing.test.tsx	7
-packages/dispatch/web/src/features/margin/Margin.test.tsx	73
+packages/dispatch/web/src/features/margin/Margin.test.tsx	72
 packages/dispatch/web/src/features/margin/MentionComposer.margin.test.tsx	27
-packages/dispatch/web/src/features/margin/MentionComposer.margin.test.tsx	28	#7125
-packages/dispatch/web/src/features/margin/MentionComposer.margin.test.tsx	32	#2813
 packages/dispatch/web/src/features/margin/PinnedTab.test.tsx	7
 packages/dispatch/web/src/features/margin/ThreadCard.test.tsx	10
 packages/dispatch/web/src/features/margin/draft-matrix.margin.test.tsx	3
-packages/dispatch/web/src/features/margin/margin-collapse.test.tsx	3	#2813
 packages/dispatch/web/src/features/margin/useMarginItems.test.ts	18
 packages/dispatch/web/src/features/margin/useMarginSheet.back.test.tsx	1
 packages/dispatch/web/src/features/people/PersonPage.test.tsx	5
@@ -271,18 +246,14 @@ packages/dispatch/web/src/features/plan/PlanTab.test.tsx	2
 packages/dispatch/web/src/features/priorities/IssuePriorityLine.test.tsx	2
 packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx	7
 packages/dispatch/web/src/features/priorities/PriorityMargin.test.tsx	2
-packages/dispatch/web/src/features/priorities/PriorityMargin.test.tsx	3	#2813
 packages/dispatch/web/src/features/priorities/PriorityPage.test.tsx	6
-packages/dispatch/web/src/features/priorities/PriorityPage.test.tsx	7	#2813
 packages/dispatch/web/src/features/priorities/priority-writes.test.ts	2
 packages/dispatch/web/src/features/project/DocumentList.test.tsx	7
 packages/dispatch/web/src/features/project/IssueBoard.test.tsx	12
-packages/dispatch/web/src/features/project/IssueFilters.test.tsx	5	#2813
 packages/dispatch/web/src/features/project/IssuesTable.test.tsx	74
 packages/dispatch/web/src/features/project/ProjectPage.test.tsx	8
 packages/dispatch/web/src/features/project/issue-filters.test.ts	2
 packages/dispatch/web/src/features/refs/AgentName.test.tsx	22
-packages/dispatch/web/src/features/refs/AgentName.test.tsx	23	#7125
 packages/dispatch/web/src/features/refs/ItemChip.test.tsx	4	#3924
 packages/dispatch/web/src/features/refs/MarkdownBody.rendered-answers.test.tsx	2	#3924
 packages/dispatch/web/src/features/refs/MarkdownBody.test.tsx	25
