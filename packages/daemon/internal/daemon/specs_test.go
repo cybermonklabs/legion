@@ -280,7 +280,7 @@ func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *tes
 		{"the checker on an older contract", claimOf("checker", older, ""), true, true, 0},
 	} {
 		reads = nil
-		if got, err := supervise.StaleRefusesCalls(call, tc.claim, api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
+		if got, err := supervise.RelaunchReplacesStalePlugin(call, tc.claim, api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
 			t.Errorf("%s: refused = %t, %v; want %t", tc.name, got, err, tc.refused)
 		}
 		if len(reads) != tc.reads {

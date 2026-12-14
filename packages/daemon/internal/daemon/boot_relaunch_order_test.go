@@ -49,8 +49,8 @@ const bootRigProbe = testWakeInterval / 2
 
 // bootRig is a boot's supervisor over n claims a previous daemon left launching with no process,
 // each holding a task, handed back newest-owed first, whose launches one pacer paces over one
-// limiter at the shipped pace, with no jitter, on a clock the test moves. Each of restored is
-// restored beside them, after them in claims.
+// limiter at the pace these tests chose, with no jitter, on a clock the test moves. Each of
+// restored is restored beside them, after them in claims.
 type bootRig struct {
 	t      *testing.T
 	sup    *supervisor
@@ -106,7 +106,6 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: bootRigProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 		WakePace:       wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), clock),
 	}
 	r.pacer = r.sup.deps.WakePace.Pacer
@@ -118,7 +117,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 	if len(unfinished) != n {
 		t.Fatalf("the unfinished launches = %v, want all %d claims", unfinished, n)
 	}
-	r.s = &supervision{log: quietLogger(), supervisor: r.sup, refreshGate: supervise.NewRefreshGate(0)}
+	r.s = &supervision{log: quietLogger(), supervisor: r.sup}
 	return r
 }
 
@@ -154,7 +153,7 @@ func (r *bootRig) wantWaitingAt(i, k int) {
 // gives up again, where it once read the limiter's next reservation.
 func (r *bootRig) wantNextTurn(k int) {
 	r.t.Helper()
-	probe := r.pacer.Join(wakepace.Second)
+	probe := r.pacer.Join(wakepace.Second, wakepace.Rank{})
 	defer probe.Leave()
 	if next, want := probe.Estimate(), r.start.Add(time.Duration(k)*testWakeInterval); !next.Equal(want) {
 		r.t.Fatalf("the next place is due at %s, want %s", next, want)
@@ -185,6 +184,37 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 	r.wantNextTurn(n)
 }
 
+// A restart places each queue's relaunches in the rank admission reads of their issues
+// (supervise.Deps.IssueRank), and the relaunches of one rank in the order their work was owed:
+// claims[i] is the tester of LEGION-(i+1), its work owed i+1 minutes before the rig's start, so the
+// owed order alone lets claims[3] out first. A pass that placed by owed order alone, or joined its
+// places with no rank, lets the lowest-ranked claim owed longest out first.
+func TestABootPlacesRelaunchesInTheRankOfTheirIssues(t *testing.T) {
+	t.Parallel()
+	const n = 4
+	r := newBootRig(t, n, &outboxClaimStore{})
+	ranks := map[string]wakepace.Rank{
+		"LEGION-1": {Ranked: true, Band: 3, Board: "a"},
+		"LEGION-2": {Ranked: true, Band: 1, Board: "b"},
+		"LEGION-3": {Ranked: true, Band: 3, Board: "a"},
+		"LEGION-4": {Ranked: true, Band: 3, Board: "c"},
+	}
+	r.sup.deps.IssueRank = func(_ context.Context, issue string) (wakepace.Rank, error) { return ranks[issue], nil }
+	if _, out := r.pacer.Join(wakepace.Second, wakepace.Rank{}).Let(); !out {
+		t.Fatal("the fresh pacer's first place waits, want it let out at its join")
+	}
+
+	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {
+		t.Fatalf("the relaunch refused %v", refused)
+	}
+
+	r.wantSpawned()
+	for turn, i := range []int{1, 2, 0, 3} {
+		r.wantWaitingAt(i, turn+1)
+	}
+	r.wantNextTurn(n + 1)
+}
+
 // A restart relaunches the charged deaths the previous daemon recorded ahead of the launches it
 // left unfinished, whatever their claims' work was owed: the relaunch of a role whose own process
 // died waits in the pacing's first queue (supervise.WakeQueue, dispatch://INFRA-5682 R2), and the
@@ -203,7 +233,7 @@ func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T)
 	// one. The first queue puts it ahead of all four.
 	r := newBootRig(t, n, &outboxClaimStore{}, recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second)))
 	dead := n
-	if _, out := r.pacer.Join(wakepace.Second).Let(); !out {
+	if _, out := r.pacer.Join(wakepace.Second, wakepace.Rank{}).Let(); !out {
 		t.Fatal("the fresh pacer's first place waits, want it let out at its join")
 	}
 

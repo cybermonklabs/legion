@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sessions",
+    srcs = [
+        "defaults.go",
+        "doc.go",
+        "effects.go",
+        "events.go",
+        "facts.go",
+        "lifecycle.go",
+        "line.go",
+        "ops.go",
+        "status.go",
+        "step.go",
+        "types.go",
+        "waits.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/sessions",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/core"],
+)
+
+go_test(
+    name = "sessions_test",
+    srcs = [
+        "controller_want_lean_test.go",
+        "defaults_test.go",
+        "episodes_test.go",
+        "late_admitted_lean_test.go",
+        "lifecycle_test.go",
+        "line_test.go",
+        "older_manifest_lean_test.go",
+        "ops_test.go",
+        "other_volume_lean_test.go",
+        "status_test.go",
+        "step_test.go",
+        "wait_subject_lean_test.go",
+        "waits_test.go",
+        "wake_stopped_task_test.go",
+        "wake_task_id_test.go",
+    ],
+    embed = [":sessions"],
+    deps = [
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/runtime",
+    ],
+)

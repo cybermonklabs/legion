@@ -377,8 +377,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readCapabilities, func(f *fileConfig, v *Capabilities) { f.Capabilities = v }),
 		},
 		{
-			Name: "worker_wakes_per_minute", Default: "`8`", RequiredBy: "no",
-			Description: "How many wakes a minute the daemon lets out — the role processes it starts, and the tasks and notices it queues to wake a session that already runs — so that a restart or a plugin wave does not push a provider organization over its per-minute uncached-input cap; `0` turns the pacing off, and a value below 0 is refused.",
+			Name: "worker_wakes_per_minute", RequiredBy: "no",
+			Description: "A bound on how many wakes a minute the daemon causes — the role processes it starts, and the tasks and notices it queues to wake a session that already runs. The pacing is off unless this key is set: with no key, or `0`, nothing is paced; a value below 0 is refused.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.WorkerWakesPerMinute = v }),
 		},
 		{
@@ -393,7 +393,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon notifies the architect of a running activity report or a turn/send hold on working-copy adoption. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "Hours a worker's own report of background work may stand before the daemon tells the issue's architect; the daemon prompts nobody for it. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{

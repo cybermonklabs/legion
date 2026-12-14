@@ -1,8 +1,8 @@
-// Package wakepace paces the wakes a Legion daemon causes — the role processes it launches, and
-// the tasks and notices it queues to wake a live session in place of a launch — so that a restart
-// or a wave of plugin deliveries does not push an Anthropic organization over its per-minute
-// uncached-input cap. A caller takes a place for every wake it is about to cause (Pacer.Join) and
-// holds that wake until the pacer lets the place out.
+// Package wakepace bounds the wakes a Legion daemon causes a minute — the role processes it
+// launches, and the tasks and notices it queues to wake a live session in place of a launch —
+// where a deployment sets a rate (`worker_wakes_per_minute`); with no rate set the daemon builds
+// no pacer, and every wake leaves when it is due. A caller takes a place for every wake it is
+// about to cause (Pacer.Join) and holds that wake until the pacer lets the place out.
 //
 // Neither the limiter nor the pacer holds a clock. The limiter is handed a now with each
 // reservation, and the pacer is built over its caller's now and its caller's timer, which is what

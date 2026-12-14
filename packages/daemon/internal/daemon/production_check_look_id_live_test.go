@@ -887,21 +887,12 @@ func (f *lookIDFixture) grant(session *liveSession) string {
 // boot relaunched, comes up ready and takes the implementing task the daemon sends it at that
 // ready (liveClaimant.takeTask), as an agent answers each prompt it reads, and in that task's turn
 // completes implementing at lookIDHead, naming a handoff record of its own, which hands the
-// testing phase to the tester; the turn then ends. A send of that task left unanswered would stay
-// in flight while the tester comes up, which holds the tester's testing task (supervise's
-// issueInTurn), and that send's end at its deadline is no turn's end (IssueTurnEnded), while the
-// fake runtime makes no sweep that would send the held task then. The tester registers, takes the
-// testing task and works it. It answers the tester, in the turn of that task.
+// testing phase to the tester; the turn then ends. The tester registers, takes the testing task
+// and works it. It answers the tester, in the turn of that task.
 func (f *lookIDFixture) toTesting() *lookIDAgent {
 	t := f.t
 	t.Helper()
 	imp := f.claimant(claim.RoleImplementer, "ses_implementer")
-	// The tester's pin of a race an earlier form of this fixture lost in 3 of 10 runs: once
-	// the implementer is ready, the daemon sends it its implementing task, and this pause lets that
-	// send start before the turn below, as it can in any run. The fixture must still bring the
-	// tester its testing task. The daemon holds the tester's phase task while the implementer's send
-	// is in flight (supervise's issueInTurn), and the fake runtime runs no sweep to send it later.
-	time.Sleep(time.Second)
 	implementing := imp.takeTask("Phase: implementing")
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
@@ -2842,7 +2833,7 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 // look it names on the daemon of the run, stops that daemon, writes into the store what a daemon of
 // the release before this change leaves there (bootOver, seedOlder), and boots the daemon at the
 // head on that store, as a deploy of this change boots it. The tester's claim of each part is one
-// that release registered (lookIDOldContract): the boot's stale-plugin lane relaunches its process,
+// that release registered (lookIDOldContract): the task the boot gives it relaunches its process,
 // or, where the operator holds it, the operator's resume launches it, or the boot's new start of
 // the look resumes it where the look's end suspended it, and its agent registers on this change's
 // contract (cameUpOnThisContract). The part passes when the boot gives the open look a look id of
@@ -2909,8 +2900,8 @@ func (r *lookIDLive) upgrade() {
 // entry report-gives-its-look-id (api/contract_20261127185859_report-gives-its-look-id.go), read
 // from the build's own numbering (api.NumberedEntries), since the entry's constant is a symbol the
 // base commit lacks. At the base commit, which has no such entry, it is the number below the base's
-// own contract. Either way it is not the running daemon's contract, so the boot's stale-plugin lane
-// relaunches a live claim registered on it.
+// own contract. Either way it is not the running daemon's contract, so the next task the daemon
+// hands a live idle claim registered on it relaunches that claim (supervise's StaleTask).
 func lookIDOldContract() int {
 	for _, entry := range api.NumberedEntries() {
 		if entry.Slug == "report-gives-its-look-id" {
@@ -3084,11 +3075,11 @@ func (f *lookIDFixture) olderLookStarts(check record.ProductionCheck, n int, rea
 // stop comes once every start row of the checked issue has run (awaitStartsRan), so the store
 // holds no row under the stopped daemon's lease, which would hold back each row of the issue until
 // the lease ran out. The pane tester's agent played, when not nil, is not reconnected: the claim's
-// next process is the one the boot's stale-plugin lane relaunches, or, for a claim the operator
-// holds, the one the operator's resume launches, or, for a claim the look's end suspended, the one
-// the boot's new start of the look resumes (cameUpOnThisContract). It answers the moment of the
-// stop, after which a part reads what reached a connection, and how many launches of the tester the
-// run had made by then.
+// next process is the one the task the boot gives it relaunches, which needs no hello, or, for a
+// claim the operator holds, the one the operator's resume launches, or, for a claim the look's end
+// suspended, the one the boot's new start of the look resumes (cameUpOnThisContract). It answers
+// the moment of the stop, after which a part reads what reached a connection, and how many
+// launches of the tester the run had made by then.
 func (r *lookIDLive) bootOver(f *lookIDFixture, tester *lookIDAgent, seed lookIDSeed, more func()) (time.Time, int) {
 	r.t.Helper()
 	f.awaitStartsRan("every start row of the checked issue to run before the daemon's stop")
@@ -3155,11 +3146,12 @@ func (r *lookIDLive) lookGivenAnID(f *lookIDFixture, n int, opened time.Time, st
 	r.note("the boot gave look %d a look id of its own, made for that look of the check, and kept the check open at look %d, the look open", n, n)
 }
 
-// cameUpOnThisContract is the tester the release before registered, come up again: the boot's
-// stale-plugin lane relaunches its session (supervise's refreshPlugin), or, for a claim the
-// operator held, the operator's resume launches it, or, for a claim the look's end suspended, the
-// boot's new start of the look resumes it (what names which), and its agent registers on the
-// running daemon's contract (register) and reports ready (resume). It answers that agent.
+// cameUpOnThisContract is the tester the release before registered, come up again: the task the
+// boot gives it relaunches its session (supervise's raiseStaleTaskRelaunchUnheard), or, for a
+// claim the operator held, the operator's resume launches it, or, for a claim the look's end
+// suspended, the boot's new start of the look resumes it (what names which), and its agent
+// registers on the running daemon's contract (register) and reports ready (resume). It answers
+// that agent.
 func (r *lookIDLive) cameUpOnThisContract(f *lookIDFixture, launched int, what string) *lookIDAgent {
 	r.t.Helper()
 	a := f.resume(claim.RoleTester, "ses_tester", launched, what)

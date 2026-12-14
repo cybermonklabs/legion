@@ -16,6 +16,7 @@ go_test(
         "estimate_test.go",
         "kept_test.go",
         "pacer_test.go",
+        "rank_test.go",
         "wakepace_test.go",
     ],
     embed = [":wakepace"],

@@ -1244,15 +1244,14 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
-- **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
-  causes: the role processes it starts, and the tasks and notices it queues to wake a session that
-  already runs. Each wake has its session read its whole context again, which the provider charges
-  as uncached input: a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of
-  1,327,888. Without the pacing, a restart or a plugin wave puts all of that on one minute, and an
-  Anthropic organization refuses the calls over its per-minute uncached-input cap. The rate is a
-  ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one
-  interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at
-  the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
+- **`worker_wakes_per_minute`** bounds the wakes the daemon causes a minute: the role processes it starts, and the tasks and notices it queues to wake a session that already runs.
+  The pacing is off unless a rate is set.
+  With no key, or a value of 0, every wake leaves when it is due.
+  **`worker_wake_burst`** (1 by default) is how many wakes may leave at once before the rate holds the next one back.
+  A deployment sets its rate from a measurement of its own waves of wakes; the rate is per daemon.
+  The rate is a ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one interval more, so a long wave sustains about two thirds of the rate.
+  Each paced wake waits in one of two queues.
+  The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
   every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
@@ -1280,8 +1279,8 @@ What each part is for:
   A let-out that wins the race with the suspension or stop spends the place.
 
   The place is memory-only and ends at the next let-out or ready agent. A daemon restart restores
-  launches in owed-work order instead. The operator's direct retry of a launch that still waits
-  runs immediately, without a paced turn.
+  launches in the rank of their issues and, within one rank, in owed-work order instead. The
+  operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
   A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
   Count from its join, a later message or sign-off mark, or the return of its kept place. The bound holds
@@ -1289,9 +1288,14 @@ What each part is for:
   interval, including returned kept places. An older kept place can delay a newer one. `joinedAt`
   and `turnsWaited` count from the original join.
 
-  The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
-  sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
-  rank goes first there.
+  Each queue is ordered by the rank admission reads of the wake's issue: the priority Dispatch
+  resolves it to, P0 first and none after P3, then its board rank, or the board rank alone under
+  `board_rank_alone`. Wakes of one rank keep their join order. The share between the queues reads
+  no rank.
+
+  A start that waits 10 minutes from when it was first owed leaves the pacing then, outside the
+  rate, and the daemon logs `supervise: an owed start waited past its bound in the wake pacing; it
+  runs now, outside the rate` at warning level with the claim, its `issue` and how long it `waited`.
 
   A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`,
   with its queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
@@ -1315,18 +1319,9 @@ What each part is for:
   It names `letOutAt` but no `joinedAt`, since its notice records no join.
   The line is a warning with `lateForMessage` for a message wake let out more than 45 minutes after the message that marked it.
 
-  The arithmetic behind the defaults: 8
-  a minute with a burst of 1 holds any
-  minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
-  organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
-  They also leave room beside the pod-update round rate: one round opening a minute costs up to
-  about 3.4M, which with 5.2M of wakes and a median minute of about 0.55M is about 9.2M over two
-  organizations. The rate is per daemon, so divide it when your contexts grow, and when two
-  deployments run against one Anthropic organization. A rate of 0 turns the pacing off: nothing is
-  paced then and no bound of this kind holds, which is what the repository's live proofs under
-  `scripts/e2e` set. A rate below 0, a burst below 1 and a value that is not a whole number are
-  each refused by name. What the pacing is holding right now is in the state's `wakesWaiting`
-  ([Observe](#observe)).
+  The pod-update round rate is a separate bound: `pod_update_rounds_per_minute` bounds new rounds, not wakes.
+  A rate below 0, a burst below 1 and a value that is not a whole number are each refused by name.
+  What the pacing is holding right now is in the state's `wakesWaiting` ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
   `worker_backends: {implementer: claude}`. Each key is an issue role or a role of `roles`, each value `omp` (the
   default) or `claude`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
@@ -2242,25 +2237,17 @@ Closing the terminal leaves the project without one, and the daemon logs
   to be installed on, one line each with why (`webhook App missing on <repo>: <reason>`), or say
   `none` ([The project's repositories](#the-projects-repositories)).
 
-  The `wakes waiting` line appears only while the daemon's pacing is holding a wake
-  (`worker_wakes_per_minute`, above): how many wait, and
-  each by claim token with the kind of wake it is — `launch`, a role process about to start;
-  `plugin-refresh`, the relaunch of a session whose plugin speaks an earlier daemon contract, which
-  the daemon replaces at that one wake and asks nothing of first; `catch-up`, the notice a start
-  writes to an architect that is already running — and the
-  pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues
-  (`wakes waiting: 2 —
-  legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`). A waiting wake
-  holds a place and no moment of its own. A change to the queues or to the pace can move that
-  moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
-  its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
-  moves it later. A returned kept place can also move the estimate. A controller's or operator's
-  suspend/resume, stop/retry or fresh-session keeps a restarted launch ahead of later joins of
-  its queue.
-  Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
-  ordinary read has no such line.
-  It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
-  the pacing's estimate of when the last of that wave goes.
+  The `wakes waiting` line appears only while the daemon's pacing is holding a wake (`worker_wakes_per_minute`, above).
+  With no rate set, no wake waits in the pacing and the line is absent.
+  It lists how many wait and each by claim token with its kind: `launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch at a turn's end; `catch-up`, the notice a start writes to an architect that is already running.
+  At a new plugin contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
+  The controller is exempt from the pacing.
+  The line gives the pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues (`wakes waiting: 2 — legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`).
+  A waiting wake holds a place and no moment of its own.
+  A change to the queues or to the pace can move that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later.
+  A returned kept place can also move the estimate.
+  A controller's or operator's suspend/resume, stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
+  The latest `due` of the paced wakes is the pacing's estimate of when the last wake currently waiting goes.
   A launch the daemon holds out of the pacing because its claim's launches failed
   `launch_failure_limit` times within the hour is not on the line: it holds no place and takes no
   turn. Its claim's `wake` in `legion state --json` names it as `launch-held`, with `dueAt` the
@@ -2268,14 +2255,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
   issue, launches the claim sooner.
 
-  The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
-  does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
-  relaunch onto this daemon's plugin.
-  The lane holds at most one minute of the pacing at a time, so its `plugin-refresh` wakes are the
-  share of that count the pacing holds now, not a second number beside it: a claim keeps its place
-  in the count until the wake it is reserved for has run.
-  It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
-  after a boot onto a new plugin contract.
+  `legion state --json | jq .claimsToRefresh` is how many sessions the stale-plugin lane still has to relaunch without a task.
+  It counts the daemon-managed controller and stale sessions in a turn that began before this daemon process started or carries a confirmed task.
+  It does not count an idle or ready stale session: its next task relaunches it and reaches the new process with the record of that relaunch in one prompt.
+  The daemon serves that session's calls until then, except its registration, which raises its relaunch and is refused.
+  A relaunch held for a turn's end holds no wake in `wakesWaiting`, so the count can be nonzero while the plain line is absent.
+  A count of 0 means the lane has no relaunch left without a task, not that every session is on the current plugin.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),

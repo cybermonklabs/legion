@@ -292,8 +292,9 @@ func TestABootRoundIsNotEndedWhileTheRecordCannotBeRead(t *testing.T) {
 }
 
 // An Oh My Pi claim on another plugin contract, in a pod whose only drift is its image and with no
-// round over it, is relaunched onto the daemon's plugins by the stale-plugin lane at the end of its
-// turn (it is ready), and no round opens over the pod through the sweeps of the case.
+// round over it, is posted nothing by the stale-plugin pass while it is ready, and is relaunched
+// onto the daemon's plugins by the next task the daemon hands it (supervise's StaleTask); no round
+// opens over the pod through the sweeps of the case.
 func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -308,7 +309,12 @@ func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 		t.Fatalf("read the claims for the lane: %v", err)
 	}
 	rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
-	rig.awaitClaim(claim.RoleImplementer, "the stale claim to be relaunched onto the daemon's plugins", func(c supervise.Claim) bool {
+	rig.sweepsSettled(1)
+	if c := rig.claimOf(claim.RoleImplementer); c.State != supervise.StateReady || len(rig.launchesOf(claim.RoleImplementer)) != 0 {
+		t.Fatalf("the ready stale implementer is %s with launches %+v after the pass, want it left ready until its next task", c.State, rig.launchesOf(claim.RoleImplementer))
+	}
+	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: rig.tokens[claim.RoleImplementer], Task: "implement the plan"})
+	rig.awaitClaim(claim.RoleImplementer, "the stale claim's task to relaunch it onto the daemon's plugins", func(c supervise.Claim) bool {
 		return c.State == supervise.StateLaunching || c.PluginContract == api.DaemonAPIVersion()
 	})
 	if resumes := rig.launchesOf(claim.RoleImplementer); len(resumes) == 0 {

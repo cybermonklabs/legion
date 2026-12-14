@@ -64,9 +64,9 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 // of admitted (workflow's defaultPlan), so the walk to the retro, which this daemon makes, writes
 // one, and the deploy deletes it from Dispatch's store, its node and its tuples, once the outbox
 // holds no row of it. Dispatch then holds what the release before wrote of the run: its step
-// records and no plan. This daemon relaunches a stale claim onto its own plugin, but it holds the
-// relaunch of a claim in a turn for that turn's end and serves the turn until then
-// (refreshStalePlugins, supervise's holdStaleRelaunch, api's staleClaim). So the old plugin's
+// records and no plan. This daemon's pass posts the relaunch of a stale claim in a turn that began
+// before the daemon started, and the claim holds that relaunch for its turn's end and is served
+// until then (refreshStalePlugins, supervise's holdStaleRelaunch, api's staleClaim). So the old plugin's
 // completion of the retro, which carries no rating, is taken: the issue moves to merging, the
 // relaunch comes at the turn's end, the walk ends at done, and the read by project lists the issue
 // with no plan and no rating. The merge's record ends after the retro's completion, and a lane runs

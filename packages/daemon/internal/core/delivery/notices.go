@@ -1,0 +1,262 @@
+package delivery
+
+import (
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
+
+func (st *stepping) noticeReady(ev NoticeReady) {
+	st.addNotice(ev.Notice, ev.To, ev.Issue, ev.Cause, ev.Telling)
+}
+
+// addNotice owes the notice id to to, unless a notice of that id is owed already. Its wait opens,
+// except for a telling notice: the composed step made that one to tell an owner of a wait it holds.
+func (st *stepping) addNotice(id, to, issue, cause string, telling bool) {
+	if _, ok := st.noticeIndex(id); ok {
+		return
+	}
+	st.s.LastSeq++
+	st.s.Notices = append(st.s.Notices, Notice{ID: id, To: to, Issue: issue, Seq: st.s.LastSeq, Phase: NoticeWaiting,
+		Telling: telling, Cause: cause})
+	if telling {
+		return
+	}
+	st.s.LastEpisode++
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: KindNotice, Subject: id, Episode: st.s.LastEpisode, Owner: to,
+		WorkLimit: core.NoticeBound}})
+	st.owe(Owed{Kind: KindNotice, Subject: id, Episode: st.s.LastEpisode})
+}
+
+func (st *stepping) noticeWithdrawn(ev Withdrawn) {
+	ni, ok := st.noticeIndex(ev.ID)
+	if !ok {
+		return
+	}
+	n := st.s.Notices[ni]
+	st.unneed(n)
+	st.endOwed(noticeWait(n.ID), mooting(core.TaskWithdrawn))
+	if n.Phase == NoticePublishing {
+		st.cancel(n.Attempt.Effect)
+	}
+	st.s.Notices = without(st.s.Notices, ni)
+}
+
+func (st *stepping) published(ev Published) {
+	if !st.takePending(ev.Effect) {
+		return
+	}
+	for ni := range st.s.Notices {
+		n := &st.s.Notices[ni]
+		if n.Attempt.Effect != ev.Effect {
+			continue
+		}
+		n.Attempt.Effect = 0
+		if ev.Outcome == PublishAccepted {
+			n.Phase, n.Attempt.AcceptedAt = NoticeAccepted, st.s.Now
+			return
+		}
+		n.Phase, n.Attempt, n.RetryAt = NoticeWaiting, Attempt{}, st.s.Now+st.l.PublishRetry
+		return
+	}
+}
+
+// noticeShown is the recipient's report that a turn of its launch showed the notice's attempt: only
+// that report carries the notice. It may come before the publish's result, which then finds no
+// notice and only leaves Pending.
+func (st *stepping) noticeShown(ev NoticeShown) {
+	ni, ok := st.noticeIndex(ev.Notice)
+	if !ok {
+		return
+	}
+	n := st.s.Notices[ni]
+	if n.Phase == NoticeWaiting || n.Attempt.N != ev.Attempt || n.Attempt.Recipient != ev.Agent || n.Attempt.Launch != ev.Launch {
+		return
+	}
+	st.unneed(n)
+	st.endOwed(noticeWait(n.ID), closing("carried"))
+	st.emit(Effect{Kind: EffectNoticeCarried, NoticeCarried: NoticeCarried{Notice: n.ID, Agent: ev.Agent, Launch: ev.Launch}})
+	st.s.Notices = without(st.s.Notices, ni)
+}
+
+func noticeWait(id string) func(Owed) bool {
+	return func(o Owed) bool { return o.Kind == KindNotice && o.Subject == id }
+}
+
+// downNotices voids each attempt of a notice to the launch that ended: the notice goes again.
+func (st *stepping) downNotices(agent string, launch int64) {
+	for ni := range st.s.Notices {
+		n := &st.s.Notices[ni]
+		if n.Attempt.Recipient != agent || n.Attempt.Launch != launch {
+			continue
+		}
+		switch n.Phase {
+		case NoticePublishing:
+			if st.cancel(n.Attempt.Effect) {
+				n.Phase, n.Attempt = NoticeWaiting, Attempt{}
+			}
+		case NoticeAccepted:
+			n.Phase, n.Attempt = NoticeWaiting, Attempt{}
+		}
+	}
+}
+
+// dispatchNotice takes the next step of the notice at ni: its route, the attempt its recipient no
+// longer takes, its publish, or the need of its route's session. It says whether it changed anything.
+func (st *stepping) dispatchNotice(ni int) bool {
+	changed := false
+	n := &st.s.Notices[ni]
+	if n.Phase == NoticeWaiting {
+		if r := st.route(n.To); r != n.Route {
+			st.unneed(*n)
+			n.Route = r
+			changed = true
+		}
+	}
+	r := n.Attempt.Recipient
+	switch n.Phase {
+	case NoticePublishing:
+		if !st.blocked(r) && st.recipient(r) {
+			break
+		}
+		if pi := st.pendingIndex(n.Attempt.Effect); pi >= 0 && st.s.Pending[pi].Cancel {
+			break
+		}
+		changed = true
+		if st.cancel(n.Attempt.Effect) {
+			n.Phase, n.Attempt = NoticeWaiting, Attempt{}
+		}
+	case NoticeAccepted:
+		if st.blocked(r) || !st.recipient(r) || st.launchOf(r) != n.Attempt.Launch {
+			n.Phase, n.Attempt = NoticeWaiting, Attempt{}
+			changed = true
+		}
+	}
+	if n.Phase != NoticeWaiting || n.Route == operator {
+		return changed
+	}
+	for _, m := range st.s.Notices[:ni] {
+		if m.Route == n.Route && (m.Phase == NoticeWaiting || m.Phase == NoticePublishing) {
+			return changed
+		}
+	}
+	if n.RetryAt != 0 && n.RetryAt > st.s.Now {
+		return changed
+	}
+	if st.reachable(n.Route) {
+		n.Attempts++
+		n.Attempt = Attempt{N: n.Attempts, Recipient: n.Route, Launch: st.launchOf(n.Route)}
+		n.Attempt.Effect = st.emitAwaited(Effect{Kind: EffectPublish, Publish: Publish{Notice: n.ID, Attempt: n.Attempt.N,
+			Recipient: n.Route, Launch: n.Attempt.Launch, Telling: n.Telling, Cause: n.Cause}})
+		n.Phase = NoticePublishing
+		return true
+	}
+	if st.recipient(n.Route) && !st.needs(n.Route, n.ID) {
+		si, _ := st.session(n.Route)
+		needs := st.s.Sessions[si].Needs
+		i, _ := slices.BinarySearch(needs, n.ID)
+		st.s.Sessions[si].Needs = slices.Insert(needs, i, n.ID)
+		st.emit(Effect{Kind: EffectNeed, Need: Need{Agent: n.Route, Ref: n.ID}})
+		return true
+	}
+	return changed
+}
+
+// operator is the route of a notice for a person, the word the sessions core gives as the owner of
+// what no agent owns. A notice routed there is never published or needed, even where an agent has
+// that key: it waits for the composed step to take it to a person.
+const operator = "operator"
+
+// route is the agent a notice to to goes to: operator for a notice to operator; the controller where
+// to is blocked or unknown; else the first of to and its owners that takes notices, else the
+// controller.
+func (st *stepping) route(to string) string {
+	if to == operator {
+		return operator
+	}
+	f, known := st.knownFacts(to)
+	if !known || f.Blocked != "" {
+		return st.controllerKey()
+	}
+	for _, c := range append([]string{to}, f.Owners...) {
+		if st.recipient(c) {
+			return c
+		}
+	}
+	return st.controllerKey()
+}
+
+// controllerKey is the project's controller agent, operator where no known session says Controller.
+func (st *stepping) controllerKey() string {
+	for _, sess := range st.s.Sessions {
+		if sess.Known && sess.Facts.Controller {
+			return sess.Agent
+		}
+	}
+	return operator
+}
+
+func (st *stepping) knownFacts(agent string) (Facts, bool) {
+	si, ok := st.session(agent)
+	if !ok || !st.s.Sessions[si].Known {
+		return Facts{}, false
+	}
+	return st.s.Sessions[si].Facts, true
+}
+
+func (st *stepping) blocked(agent string) bool {
+	f, ok := st.knownFacts(agent)
+	return ok && f.Blocked != ""
+}
+
+func (st *stepping) recipient(agent string) bool {
+	f, ok := st.knownFacts(agent)
+	return ok && f.Recipient
+}
+
+func (st *stepping) launchOf(agent string) int64 {
+	f, _ := st.knownFacts(agent)
+	return f.Launch
+}
+
+// reachable says whether a publish to agent reaches a session that takes notices now: one the core
+// saw come up, on the launch its facts name, ready.
+func (st *stepping) reachable(agent string) bool {
+	si, ok := st.session(agent)
+	if !ok {
+		return false
+	}
+	sess := st.s.Sessions[si]
+	return sess.Known && sess.Up && sess.Launch == sess.Facts.Launch && sess.Facts.Ready && sess.Facts.Recipient
+}
+
+// needs says whether the sessions core was told that agent's session is needed for the notice id.
+func (st *stepping) needs(agent, id string) bool {
+	si, ok := st.session(agent)
+	if !ok {
+		return false
+	}
+	_, found := slices.BinarySearch(st.s.Sessions[si].Needs, id)
+	return found
+}
+
+// unneed takes back the need the notice's route was told of, where there is one.
+func (st *stepping) unneed(n Notice) {
+	if !st.needs(n.Route, n.ID) {
+		return
+	}
+	si, _ := st.session(n.Route)
+	needs := st.s.Sessions[si].Needs
+	i, _ := slices.BinarySearch(needs, n.ID)
+	st.s.Sessions[si].Needs = without(needs, i)
+	st.emit(Effect{Kind: EffectNoNeed, Need: Need{Agent: n.Route, Ref: n.ID}})
+}
+
+func (st *stepping) noticeIndex(id string) (int, bool) {
+	for i, n := range st.s.Notices {
+		if n.ID == id {
+			return i, true
+		}
+	}
+	return 0, false
+}
