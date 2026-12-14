@@ -49,16 +49,17 @@ const (
 // remote helper hands send-pack the source the hook was given, and send-pack matches that name
 // against the local refs before it reads it as an object name, as git's push did for the hook.
 // `legion leak-check pre-push` reads each source the same way once more, after every check and
-// after the trusted destination's push step, and refuses one that names another object then:
+// after the trusted destination's push step, and for a push to a local path, which it clears with
+// no check, after that clearing; it refuses one that names another object then:
 // the refusal names the source's object when checked and now, says nothing was sent and to push
 // again, and the remote receives nothing. A source that names what it named when checked goes
 // out as checked, and a source that two refs of the class that decides now match, which git's
 // push refuses as well, is refused as a setup failure. Each row pushes its source to
-// refs/heads/result while a check, or the push step of a trusted destination, holds the push, and
-// changes the repository in that time, after which it expects one outcome of the reread
-// (sourceOutcome). The pre-push hook runs this test binary as `legion` (TestMain), and a trusted
-// row names it a push step and a trusted list of the row's own (testPrepushListEnv,
-// testPrepushCheckEnv).
+// refs/heads/result while a check, the push step of a trusted destination, or for a push to a
+// local path the hook itself holds the push, and changes the repository in that time, after which
+// it expects one outcome of the reread (sourceOutcome). The pre-push hook runs this test binary as
+// `legion` (TestMain), and a trusted row names it a push step and a trusted list of the row's own
+// (testPrepushListEnv, testPrepushCheckEnv).
 func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 	t.Parallel()
 	head := func(sourceCommits) string { return "HEAD" }
@@ -74,6 +75,10 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 		// trusted lists the destination, so the push step holds the push after a check that
 		// passes at once.
 		trusted bool
+		// local makes the destination the bare repository's path, which the hook clears with no
+		// check, so the hook holds the push before the command starts, and a check that ran would
+		// refuse the push.
+		local bool
 	}{
 		{name: "an unchanged source", source: head},
 		{
@@ -174,6 +179,14 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			},
 		},
 		{name: "an unchanged source passes the trusted push step", source: head, trusted: true},
+		{
+			name: "a commit made while the hook holds a push to a local path", source: head, local: true,
+			during: func(git fixturegit.Runner, repo string, _ sourceCommits) sourceOutcome {
+				git.Run(repo, "git", "commit", "--allow-empty", "-qm", "during the hook")
+				return sourceOutcome{kind: sourceMoves, now: git.Run(repo, "git", "rev-parse", "HEAD")}
+			},
+		},
+		{name: "an unchanged source pushed to a local path", source: head, local: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, repo := t.TempDir(), t.TempDir()
@@ -196,17 +209,23 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			source := tc.source(c)
 			// A full object name beside refs/<name> would draw git's ambiguity warning into the answer.
 			checked := git.Run(repo, "git", "-c", "core.warnAmbiguousRefs=false", "rev-parse", "--verify", source)
-			backend := filepath.Join(git.Run(repo, "git", "--exec-path"), "git-http-backend")
-			server := httptest.NewServer(&cgi.Handler{Path: backend, Root: "/", Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}})
-			t.Cleanup(server.Close)
-			url := server.URL + "/remote.git"
+			url := remote
+			if !tc.local {
+				backend := filepath.Join(git.Run(repo, "git", "--exec-path"), "git-http-backend")
+				server := httptest.NewServer(&cgi.Handler{Path: backend, Root: "/", Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}})
+				t.Cleanup(server.Close)
+				url = server.URL + "/remote.git"
+			}
 			git.Run(repo, "git", "remote", "add", "origin", url)
 			marker, release := filepath.Join(root, "holding"), filepath.Join(root, "release")
 			holds := "cat > " + shellprefix.Literal(marker+".tmp") + "\nmv " + shellprefix.Literal(marker+".tmp") + " " + shellprefix.Literal(marker) + "\nwhile [ ! -f " + shellprefix.Literal(release) + " ]; do sleep 0.05; done\n"
 			check := leakguardtest.Write(t, t.TempDir(), holds)
 			// The hook's `legion` is this test binary (TestMain), bounded by its deadline.
 			env := slices.Concat(git.Env, []string{"GIT_ALLOW_PROTOCOL=http:file", testMainEnv + "=1"}, testDeadlineEnviron())
-			if tc.trusted {
+			command := "exec " + shellprefix.Literal(legionCopy(t)) + " leak-check pre-push \"$@\""
+			hook := command + "\n"
+			switch {
+			case tc.trusted:
 				check = leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
 				step, list := filepath.Join(root, "prepush-check"), filepath.Join(root, "prepush-repositories.txt")
 				if err := execfile.Write(step, []byte("#!/bin/sh\n"+holds), 0o700); err != nil {
@@ -216,8 +235,11 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 					t.Fatal(err)
 				}
 				env = append(env, testPrepushListEnv+"="+list, testPrepushCheckEnv+"="+step)
+			case tc.local:
+				check = leakguardtest.Write(t, t.TempDir(), leakguardtest.Refuses)
+				hook = holds + command + " < " + shellprefix.Literal(marker) + "\n"
 			}
-			if err := execfile.Write(filepath.Join(repo, ".git", "hooks", "pre-push"), []byte("#!/bin/sh\nexec "+shellprefix.Literal(legionCopy(t))+" leak-check pre-push \"$@\"\n"), 0o700); err != nil {
+			if err := execfile.Write(filepath.Join(repo, ".git", "hooks", "pre-push"), []byte("#!/bin/sh\n"+hook), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.CommandContext(testwait.Context(t), "git", "push", "origin", source+":refs/heads/result")

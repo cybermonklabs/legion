@@ -49,10 +49,11 @@
 #
 # The hook clears a push that can only write to a path on this machine: `legion leak-check
 # pre-push` (runLeakCheckPrePush, packages/daemon/cmd/legion/leak_check.go) asks Guard.StaysLocal
-# (packages/daemon/internal/leakguard/local.go) before the guard runs, and a push it clears exits 0
-# with no check found or run and nothing printed, since it copies bytes already on this machine's
-# disk and a later push of them to a host through this wrapper meets the hook again (a hook of the
-# destination's own that pushes onward runs the real git, with no wrapper). StaysLocal reads the
+# (packages/daemon/internal/leakguard/local.go) before the guard runs. A push it clears gets no
+# check found or run, since it copies bytes already on this machine's disk and a later push of them
+# to a host through this wrapper meets the hook again (a hook of the destination's own that pushes
+# onward runs the real git, with no wrapper); it gets only the source reread every push the hook
+# lets go gets, and exits 0 with nothing printed where no source moved. StaysLocal reads the
 # URL git hands the hook, the repository's remotes, its configuration and git's exec path, but not
 # the command line, and `--receive-pack=<program>` and `--exec=<program>` make git run that program
 # in place of git-receive-pack, which can write somewhere other than that URL, a host included.

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The pre-push hook now rereads the sources of a push that can only write to a local path, which it clears with no check, as it rereads every other push's, and refuses one whose source moved after git named it to the hook.
+    Such a push was cleared with no reread; git's native transport still sent the object the hook was given, so nothing unread was sent.
+    The refusal now says the source ref moved after git named it to the hook, not during the checks.
+time: 2026-12-14T18:52:57Z
+custom:
+    Issue: leakguard-local-path-reread

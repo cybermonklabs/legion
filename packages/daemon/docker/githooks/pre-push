@@ -17,6 +17,6 @@
 # push step (packages/daemon/docker/githooks/prepush-check), as its child, and a nonzero status of
 # that script's is the command's: 1 for a pushed commit that is a FAIL of its own bazel/prepush.sh,
 # and 128 plus the signal for a SIGINT, SIGTERM or SIGHUP that stopped it, which the command sends
-# on to the script. After every check, and after a script that exits 0, the command reads each of
-# the push's sources again, and refuses one that moved, 3.
+# on to the script. Last, for every push it lets go, one it cleared as local with no check
+# included, the command reads each of the push's sources again, and refuses one that moved, 3.
 exec '/opt/legion/bin/legion' leak-check pre-push "$@"

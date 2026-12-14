@@ -15,7 +15,7 @@ const (
 	byRules           RefusedBy = "the deployment's private-name rules match it"
 	bySharedCheck     RefusedBy = "the shared public leak check refused it"
 	byCredentialRules RefusedBy = "the credential rules match it"
-	byMovedRef        RefusedBy = "the source ref moved during the checks"
+	byMovedRef        RefusedBy = "the source ref moved after git named it to the hook"
 )
 
 // Refusal is a write refused because of its text or a moved source ref. The other two answers are
