@@ -56,6 +56,8 @@ import {
   type LegionRegistration,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionReviewSubmitRequest,
+  LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
@@ -208,6 +210,13 @@ export interface LegionDaemonClient {
   readonly handoffComplete: (
     input: z.input<typeof LegionHandoffCompleteRequest>
   ) => Promise<z.output<typeof LegionHandoffCompleteResponse>>;
+  /** `submit_review` (the review-submission entry): the daemon posts the review as the review App
+   * on the pull request of the grant's task, or the one `pullRequest` names, at the head its record
+   * holds for it, and records whose review it is and that head. The answer is GitHub's id of the
+   * review and the head it was posted at; a retry after a lost reply posts no second review. */
+  readonly reviewSubmit: (
+    input: z.input<typeof LegionReviewSubmitRequest>
+  ) => Promise<z.output<typeof LegionReviewSubmitResponse>>;
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -675,7 +684,8 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * nothing), `register_gate` (its fact is keyed by the gate's issue, generation, document,
  * version and Dispatch sequence, and by its basis's document and version where it names one; a
  * repeat after the sequence moved is a new fact, which the gate takes as a re-registration of the
- * same document and tells no one again), `register_plan` (the daemon judges every give against its
+ * same document and tells no one again), `submit_review` (the daemon posts no second review for a
+ * submission it already took), `register_plan` (the daemon judges every give against its
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
  * writes nothing; its answer names the same plan, and the act each running task stands at
  * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
@@ -1078,6 +1088,13 @@ export function createLegionDaemonClient(
         "/legion/v1/handoff/complete",
         LegionHandoffCompleteRequest,
         LegionHandoffCompleteResponse,
+        input
+      ),
+    reviewSubmit: (input) =>
+      post(
+        "/legion/v1/reviews/submit",
+        LegionReviewSubmitRequest,
+        LegionReviewSubmitResponse,
         input
       ),
     issueStatus: (input) =>

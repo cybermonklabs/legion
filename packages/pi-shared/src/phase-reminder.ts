@@ -131,7 +131,9 @@ export interface PhaseReminder {
   readonly restore: (entry: PhaseStallEntry | undefined) => void;
   /** `session_start`, once the claim bootstrap has returned: the resume reminder, armed at every
    * phase worker's boot, for a worker that owes work nothing else will wake it for. The daemon's
-   * answer when it is due decides whether it goes out. */
+   * answer decides twice: at the boot, where a standing declared wait it names keeps the timer
+   * off, since the daemon wakes the worker at that wait's time; and when the timer is due, whether
+   * the reminder goes out. */
   readonly armResumeReminder: () => Promise<void>;
   /** Message storage can happen without a run, so only actual work invalidates armed timers. */
   readonly turnStarted: () => void;
@@ -148,7 +150,7 @@ export interface PhaseReminder {
    * no continuation — its reminder comes from the timer this arms instead — and Claude Code's
    * `StopFailure`, the one settle it ignores the answer of, is exactly a refused turn. A settle
    * whose `backgroundWork` is set is a turn ending with the session's own background job still
-   * running, which buys the same quiet wait a WAITING line does. */
+   * running, which buys a quiet wait of `reminderMs` before the next reminder. */
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
   /** Terminal `agent_end`: retry a `session_stop` continuation that started no turn. The host
    * takes no continuation on a route that refuses one (`AgentSession.#emitSessionStopEvent`).
@@ -772,7 +774,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     // carries the one this settling message earned, for when the wait has been long enough.
     if (!remind) {
       continued = false;
-      if (stall.state === "waiting") armReminder(text, deps.limits.waitingMs);
+      if (stall.state === "waiting") armReminder(text, deps.limits.reminderMs);
       return undefined;
     }
     // The continuation is the first reminder of a run and the only one of it: the worker has
@@ -801,8 +803,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // The run of reminders the restored count belongs to keeps its notice: a relaunch mid-run
       // neither repeats one the listener accepted nor mints a second key for one it refused. No
       // record holds `awaiting-update` (`recordedPhaseStall`): the relaunch this session resumed
-      // on is the update round ending, so a restored `waiting` is a WAITING reply's, which the
-      // reminder times out as it always did.
+      // on is the update round ending, so a restored `waiting` is a quiet wait the reminder ends.
       reported = entry?.reported ?? false;
       reportKey = entry?.reportKey;
       lastMessage = entry?.lastMessage ?? "";
@@ -812,16 +813,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     },
     armResumeReminder: async () => {
       const startedAt = generation;
-      // A wait this process restored or declared is its copy of the daemon's, which may have
-      // ended while the process was away, so only the daemon's answer keeps the timer off. With
-      // no wait known, the timer's own read is the only one, and any kept news goes now.
-      let quiet = false;
-      if (standing === undefined) await sendNews();
-      else {
-        const check = await owedCheck();
-        quiet = check.reminds && check.quiet;
-      }
-      if (startedAt !== generation || turnRunning || quiet) return;
+      // The daemon's answer names the run's standing wait whether or not this process holds a
+      // copy of it: a copy may name a wait that ended while the process was away, and a
+      // declaration whose answer was lost left no copy at all.
+      const check = await owedCheck();
+      if (startedAt !== generation || turnRunning || (check.reminds && check.quiet)) return;
       armReminder("", deps.limits.resumeMs);
     },
     turnStarted: () => {

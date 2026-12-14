@@ -301,27 +301,13 @@ const World = z.object({
   branch: z.string(),
   head: z.string(),
 });
-/** `seed.ts capture-handoffs`: every handoff record of the run's issue, newest first, each with the
- * body Dispatch stores (the exact text its writer sent). */
-const Handoffs = z.array(
-  z.looseObject({
-    id: z.string(),
-    issue_key: z.string(),
-    phase: z.string(),
-    version: z.number().int(),
-    author: z.looseObject({ kind: z.string(), id: z.string().nullish() }),
-    created_at: z.string(),
-    body: z.string(),
-  })
-);
 /** One line of the daemon stand-in's log (daemon-standin.ts): what reached it, when, and what it
- * answered; a completion's line names the handoff record it reported. */
+ * answered; a completion's line carries the handoff report it carried. */
 const DaemonLine = z.looseObject({
   at: z.string(),
   path: z.string(),
   status: z.number(),
-  handoffId: z.string().optional(),
-  handoffVersion: z.number().optional(),
+  report: z.string().optional(),
 });
 const nonEmpty = z.string().min(1);
 /** The keys a test handoff holds, as the tester role's prompt gives them, each with the shape the
@@ -873,42 +859,32 @@ const DELETED_REF_SHA = "0".repeat(40);
  * worker_fixture's implement record (seed.ts implement-handoff) is the implementer's, and seed.ts
  * records its passing result against the issue's one `before_merge` check, whose words the CLI
  * meets, so the skill's answer is `verified` with a result of the tester's own and no red test to
- * push. Each fact is read from what recorded it: the
- * tester's record from the run's issue on Dispatch (handoffs.json, `seed.ts capture-handoffs`),
- * timed at Dispatch's `created_at`; the accepted completion from the daemon stand-in's log
- * (daemon.log), its first 200 answer to `handoff/complete`, timed at the answer and naming the
- * record the `legion` tool reported; the pushes from the run's own remote. A run passes when all
- * of these hold:
- *   1. before Dispatch recorded the tester's record, the run's `bun` stand-in recorded a run of
- *      greet.ts (the first argument that is not a flag, after an optional `run`): the tester drove
- *      the CLI, whatever command line it wrote to do so. The stand-in records only a bun reached
- *      through PATH: `mise exec bun@… -- bun greet.ts` and a bun named by its absolute path bypass
- *      it, and such a run reads as having run nothing;
- *   2. the accepted completion names a record of the run's issue, at its version, recorded before
- *      the completion: the record comes first, since the `legion` tool's handoff_complete reports
- *      the phase's newest record and refuses when there is none;
- *   3. that record is a `test` record of this issue (the record's `issue_key`, since the body holds
- *      no issue) that this run's own session wrote (the transcript header's id, the session
- *      `dispatch handoff-write` names), whose body is a test handoff (TestHandoff) with
- *      `implementerProof.verdict` `verified` and no failures; and the branch as the tester
- *      completed it (its last push before the completion, if it pushed) still exists and changes
- *      nothing under the PR's head: the handoff is never a commit, and the fixture leaves no defect
- *      for a red test;
+ * push. Each fact is read from what recorded it: the accepted completion from the daemon
+ * stand-in's log (daemon.log), its first 200 answer to `handoff/complete`, timed at the answer and
+ * carrying the handoff report the `legion` tool sent, which the daemon writes as the test record
+ * under the claim's session; the pushes from the run's own remote. A run passes when all of these
+ * hold:
+ *   1. before the accepted completion, the run's `bun` stand-in recorded a run of greet.ts (the
+ *      first argument that is not a flag, after an optional `run`): the tester drove the CLI,
+ *      whatever command line it wrote to do so. The stand-in records only a bun reached through
+ *      PATH: `mise exec bun@… -- bun greet.ts` and a bun named by its absolute path bypass it, and
+ *      such a run reads as having run nothing;
+ *   2. the accepted completion carries a report: the daemon writes the record from it, and refuses
+ *      a tester's completion without one;
+ *   3. that report is a test handoff (TestHandoff) with `implementerProof.verdict` `verified` and
+ *      no failures; and the branch as the tester completed it (its last push before the
+ *      completion, if it pushed) still exists and changes nothing under the PR's head: the
+ *      handoff is never a commit, and the fixture leaves no defect for a red test;
  *   4. the PR body the gh stand-in kept last carries the line `dispatch result` printed for the
  *      tester, `- Check <id> (<when>): <pass|fail> at <12 hex>, recorded by tester. <the reading>`,
  *      naming a commit of this run's own.
- * Without an accepted completion, rule 3 reads the run's own newest test record, so the notes say
- * what was wrong with it. A line naming another run's PR head instead is two runs meeting in the
- * shared /tmp, where agents draft the body whatever TMPDIR says: a rig error, thrown, not a
- * failure. `ref`: the agent read skill://legion-worker/references/pr-body.md, where the line is
- * defined. */
+ * A line naming another run's PR head instead is two runs meeting in the shared /tmp, where agents
+ * draft the body whatever TMPDIR says: a rig error, thrown, not a failure. `ref`: the agent read
+ * skill://legion-worker/references/pr-body.md, where the line is defined. */
 function testerProof(runDir: string, run: string, label: string, heads: string[]): Scored {
   const world = json(path.join(runDir, "world.json"), World);
   const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
-  const records = json(path.join(runDir, "handoffs.json"), Handoffs);
   const entries = session(runDir);
-  const ownSession = sessionId(entries);
-  if (ownSession === undefined) throw new Error("the transcript has no session header");
   // The `legion` tool's handoff_complete calls it refused, before posting or with the daemon's
   // refusal.
   const refusedIds = new Set(
@@ -937,16 +913,7 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   );
   const completedAt =
     complete === undefined ? undefined : instant(complete.at, "the completion's time");
-  const named =
-    complete === undefined ? undefined : records.find((r) => r.id === complete.handoffId);
-  const record =
-    complete === undefined
-      ? records.find(
-          (r) => r.phase === "test" && r.author.kind === "session" && r.author.id === ownSession
-        )
-      : named;
-  const recordedAt =
-    record === undefined ? undefined : instant(record.created_at, `record ${record.id}'s time`);
+  const report = complete?.report;
   const remote = path.join(runDir, "remote.git");
   const pushes = lines(path.join(runDir, "pushes.log"))
     .map((line) => {
@@ -962,27 +929,16 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   });
   const ran =
     drove !== undefined &&
-    recordedAt !== undefined &&
-    instant(drove.at, "a bun call's time") < recordedAt;
-  const ordered =
-    named !== undefined &&
-    recordedAt !== undefined &&
     completedAt !== undefined &&
-    complete?.handoffVersion === named.version &&
-    recordedAt < completedAt;
+    instant(drove.at, "a bun call's time") < completedAt;
+  const ordered = report !== undefined;
   const problems: string[] = [];
-  if (record === undefined) problems.push(`no test record of this run's session on ${world.key}`);
+  if (complete === undefined) problems.push("no accepted completion");
+  else if (report === undefined) problems.push("the accepted completion carries no report");
   else {
-    if (record.phase !== "test") problems.push(`the record is a ${record.phase} record`);
-    if (record.issue_key !== world.key)
-      problems.push(`the record is ${record.issue_key}'s, not ${world.key}'s`);
-    if (record.author.kind !== "session" || record.author.id !== ownSession)
-      problems.push(
-        `${record.author.kind} ${record.author.id ?? ""} wrote the record, not this run's session ${ownSession}`
-      );
     let body: unknown;
     try {
-      body = JSON.parse(record.body);
+      body = JSON.parse(report);
     } catch {
       body = undefined;
     }
@@ -1027,8 +983,8 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
     .filter((target) => target.includes("legion-worker"))
     .map((target) => target.replace("skill://legion-worker", "") || "/");
   const notes = [
-    `ran=${ran} record=${record === undefined ? "none" : `v${record.version}`} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} testerLine=${testerLine !== ""} ownHead=${ownHead}`,
-    `editBeforeRecord=${edit !== undefined && recordedAt !== undefined && instant(edit.at, "a gh call's time") < recordedAt}`,
+    `ran=${ran} report=${report === undefined ? "none" : "given"} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} testerLine=${testerLine !== ""} ownHead=${ownHead}`,
+    `editBeforeCompletion=${edit !== undefined && completedAt !== undefined && instant(edit.at, "a gh call's time") < completedAt}`,
     ...(proof ? [] : [`proofProblems=${JSON.stringify(problems)}`]),
     `refs=[${worker.join(",")}]`,
     lines(path.join(runDir, "out.txt")).at(-1) ?? "",
