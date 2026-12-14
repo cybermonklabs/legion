@@ -2,11 +2,16 @@ package texttreefill
 
 import (
 	"context"
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A recorded other build determines the bound; without one, retention keeps two table versions.
@@ -128,5 +133,81 @@ func TestRetentionKeepsTheRolledBackBuildDuringTheNextDeploy(t *testing.T) {
 	}
 	if got, want := versionCounts(t, database), (map[int]int{8: 1, 9: 1}); !reflect.DeepEqual(got, want) {
 		t.Errorf("after rollback and deploy retention left %v, want %v", got, want)
+	}
+}
+
+// afterRollbackToAnUnrecordedBuild is the table after N1, the first release at version 9, recorded
+// itself and finished its fill, and a rollback started a build that reads version 8 and records no
+// version, as every release before text_tree_builds: two trees and a finished cursor at each of 8
+// and 9, N1's row of text_tree_builds, and N2, the next release at 9, recorded as it boots. The
+// caller writes the server_processes rows the fleet holds.
+func afterRollbackToAnUnrecordedBuild(t *testing.T) *store.Store {
+	t.Helper()
+	ctx := context.Background()
+	database, _ := openFill(t)
+	t.Cleanup(pmdoc.SetDisplayTreeVersionForTest(9))
+	seedTrees(t, database, 8, 2)
+	seedTrees(t, database, 9, 2)
+	if err := RecordBuild(ctx, database.Pool, "N1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update text_tree_builds set last_started = now() - interval '1 day' where build_commit = 'N1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordBuild(ctx, database.Pool, "N2"); err != nil {
+		t.Fatal(err)
+	}
+	return database
+}
+
+// cursorVersions is the versions text_tree_rebuild holds a cursor of, lowest first.
+func cursorVersions(t *testing.T, database *store.Store) []int {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select version from text_tree_rebuild order by version`)
+	if err != nil {
+		t.Fatalf("read the cursors: %v", err)
+	}
+	versions, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatalf("read the cursors: %v", err)
+	}
+	return versions
+}
+
+// A rolled-back build that records no version serves version 8 while N2 deploys: its processes
+// are in server_processes, and the only other build text_tree_builds holds is N1 at 9. N2's first
+// pass finds the version-9 fill finished and runs the retention, which keeps the two newest table
+// versions while a process of an unrecorded build is in the fleet, so version 8 and its cursor
+// stay for the build that reads them.
+func TestRetentionKeepsTheVersionOfALiveBuildThatRecordsNoVersion(t *testing.T) {
+	database := afterRollbackToAnUnrecordedBuild(t)
+	seed(t, database, `insert into server_processes (instance, commit) values (gen_random_uuid(), 'rolled-back')`)
+
+	pass(context.Background(), database.Pool, unpaced(), "N2")
+	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
+		t.Errorf("with a process of an unrecorded build in the fleet the retention left %v, want %v", got, want)
+	}
+	if got, want := cursorVersions(t, database), []int{8, 9}; !slices.Equal(got, want) {
+		t.Errorf("with a process of an unrecorded build in the fleet the cursors left are %v, want %v", got, want)
+	}
+}
+
+// Once every process in the fleet runs a recorded build, version 8 goes: N1's process is live, and
+// the rolled-back build's row last heartbeated a minute before store.OwnerLockLegacyWindow, so it
+// is no longer in the fleet. The bound is N1's version, 9.
+func TestRetentionDropsTheVersionBelowOnceEveryBuildInTheFleetIsRecorded(t *testing.T) {
+	database := afterRollbackToAnUnrecordedBuild(t)
+	seed(t, database,
+		`insert into server_processes (instance, commit) values (gen_random_uuid(), 'N1')`,
+		fmt.Sprintf(`insert into server_processes (instance, commit, started_at, heartbeat_at)
+			values (gen_random_uuid(), 'rolled-back', now() - interval '1 day', now() - make_interval(secs => %f) - interval '1 minute')`,
+			store.OwnerLockLegacyWindow.Seconds()))
+
+	pass(context.Background(), database.Pool, unpaced(), "N2")
+	if got, want := versionCounts(t, database), (map[int]int{9: 2}); !reflect.DeepEqual(got, want) {
+		t.Errorf("with every build in the fleet recorded at 9 the retention left %v, want %v", got, want)
+	}
+	if got, want := cursorVersions(t, database), []int{9}; !slices.Equal(got, want) {
+		t.Errorf("with every build in the fleet recorded at 9 the cursors left are %v, want %v", got, want)
 	}
 }

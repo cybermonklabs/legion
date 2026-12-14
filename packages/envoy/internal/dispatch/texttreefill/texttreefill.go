@@ -1,6 +1,7 @@
 // Package texttreefill is the background pass that gives every stored text written before its
 // display tree was stored one, and the retention that keeps the versions read by this build and
-// the most recently started other build, or the two newest table versions if none is recorded.
+// the most recently started other build, and the two newest table versions as well while a build
+// that may be running has no recorded version (retainBoundQuery).
 //
 // Every path of the server that stores a text stores that text's display tree beside it
 // (api/text_trees.go, docs/ledger.go, architecture/importer.go), so a read of it copies the stored
@@ -314,9 +315,8 @@ func RecordBuild(ctx context.Context, pool *store.Pool, commit string) error {
 }
 
 // Run fills the display trees of the stored texts that have none at this build's display parser
-// version, and then retains the versions read by this build and the most recently started other
-// recorded build, once an aligned hour across every process that serves the database and across
-// restarts (duty.Exclusive, fillLease), at the pace
+// version, and then retains the versions retainBoundQuery keeps, once an aligned hour across every
+// process that serves the database and across restarts (duty.Exclusive, fillLease), at the pace
 // newPacer gives it on the wall clock, logging to the default logger. It runs until ctx ends.
 //
 // Its ticks are duty.RunLeased's, a ticker's of fillPeriod, the first at the moment it starts: a
@@ -762,17 +762,35 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 	return group.Wait()
 }
 
-// retainBoundQuery keeps this build's version and the most recently started other build's version.
-// A rolling deploy can run both builds at once, and a rollback starts the older build again.
-// A read that misses a deleted tree parses and stores it again.
-// With no other recorded build, the release before this one may not record itself, so the bound
-// keeps the two newest table versions. In either case it never rises above this build's version.
+// retainBoundQuery is the oldest version retention keeps. It keeps this build's version ($1) and
+// the version of the most recently started other build recorded in text_tree_builds (not $2): a
+// rolling deploy runs both builds at once, and a rollback starts the older build again. In two
+// cases a build that may be running has no recorded version, so the bound keeps the two newest
+// table versions as well: no other build is recorded, as on the first release that records
+// builds; or a server process of a build with no text_tree_builds row is in the fleet, as after a
+// rollback to such a release. A process is in the fleet while its server_processes row has
+// heartbeated within $3 seconds of the database's now(): store.OwnerLockLegacyWindow, the window
+// in which processes.EarlierLegionIntake and the owner lock count a process of an earlier build.
+// It is wider than processes.LiveWindow, so a heartbeat that lapses while the database is loaded
+// does not drop a build that still serves, and the row of a process that died keeps one more
+// version only until its heartbeat is that old. A read that misses a deleted tree parses and
+// stores it again. The bound never rises above this build's version.
 const retainBoundQuery = `
-	select least($1::integer, coalesce(
-	  (select version from text_tree_builds where build_commit <> $2 order by last_started desc, build_commit desc limit 1),
-	  (select max(version) from text_trees where version < (select max(version) from text_trees)),
-	  (select max(version) from text_trees),
-	  $1::integer))`
+	with fallback as (
+	  select coalesce(
+	    (select max(version) from text_trees where version < (select max(version) from text_trees)),
+	    (select max(version) from text_trees),
+	    $1::integer) as version)
+	select least($1::integer,
+	  coalesce(
+	    (select version from text_tree_builds where build_commit <> $2 order by last_started desc, build_commit desc limit 1),
+	    fallback.version),
+	  case when exists (
+	    select from server_processes p
+	     where p.heartbeat_at > now() - make_interval(secs => $3)
+	       and not exists (select from text_tree_builds b where b.build_commit = p.commit))
+	  then fallback.version end)
+	  from fallback`
 
 // retainBatchQuery deletes at most $2 rows of the versions below $1: the first rows the version
 // index holds below that bound, lowest version first, by their row addresses. The order by keeps
@@ -806,7 +824,7 @@ type retained struct {
 func retain(ctx context.Context, fill *store.Pool, version int, commit string, pace pacer) (retained, error) {
 	began := pace.now()
 	var done retained
-	if err := fill.QueryRow(ctx, retainBoundQuery, version, commit).Scan(&done.keptFrom); err != nil {
+	if err := fill.QueryRow(ctx, retainBoundQuery, version, commit, store.OwnerLockLegacyWindow.Seconds()).Scan(&done.keptFrom); err != nil {
 		return done, fmt.Errorf("read the oldest display tree version to keep: %w", err)
 	}
 	started, logged := began, began
