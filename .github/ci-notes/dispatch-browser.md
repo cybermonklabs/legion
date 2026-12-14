@@ -29,10 +29,10 @@ The merge queue, a workflow_dispatch and the nightly run run the full lane's slo
 The reference rows are a preview on a pull request that gates nothing; the pull-request lane's own legs run them after their rows ([their section](#the-third-lane-references)).
 
 All eighteen shard targets carry `daily-compare`, the shared comparator's registration tag, and `external`.
-The tag registers the targets; it does not prove that a scheduled cached/fresh pair has run.
-Each target stays external until its own matching daily-main pair supports a later eligibility change.
+They stay `external` until the daily uncached run on main exists.
+Then a test whose services start inside its target from declared inputs, as each shard's file store and Postgres do, may be served from the cache, and a test that reads the network or a service outside its declared inputs never is.
 The configured catalog owns the shard invocation flags and output downloads; each public target owns tool activation through `with_tools_test` and the existing checkout runner.
-Before that configured run, the job projects its supplied browser bytes with `runtime-inputs browser <lane>` and writes the existing `services` command's two identity assignments to `GITHUB_ENV`; `.bazelrc` forwards them into each test.
+Before that configured run, the step "Declare the browser runtime inputs" builds `//tools/bazelci/cmd/runtime-inputs` itself, so a job without the remote cache (the nightly's, a fork's) runs it too, projects the job-supplied browser bytes with `runtime-inputs browser <lane>` and writes the `services` command's two identity assignments to `GITHUB_ENV`; `.bazelrc` forwards them into each test, on the configured run and on the by-name run alike.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include

@@ -82,6 +82,8 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#shard-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
+      # The step builds runtime-inputs itself, as setup-bazel does only in a job with the remote
+      # cache: the nightly's jobs and a fork's have none, and their shards run all the same.
       - name: Declare the browser runtime inputs
         id: browser-inputs
         shell: bash
@@ -89,9 +91,9 @@ jobs:
           BROWSER_IMAGE: *browser_image
           BROWSER_CONTAINER_OPTIONS: *browser_options
         run: |
-          runtime_inputs="$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+          bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
+          runtime_inputs="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)"
           projection=$("$runtime_inputs" browser "${{ inputs.lane }}")
-          printf '%s\n' "$projection" >> "$GITHUB_OUTPUT"
           while IFS='=' read -r name value; do
             case "$name" in
               images) images=$value ;;
@@ -125,9 +127,6 @@ jobs:
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 34
         shell: bash
-        env:
-          SERVICE_IMAGES_JSON: ${{ steps.browser-inputs.outputs.images }}
-          SERVICE_SETTINGS_JSON: ${{ steps.browser-inputs.outputs.settings }}
         run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}" "${{ inputs.lane }}"
       - name: Restore the shard's test outputs
         if: &shard_ran always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)

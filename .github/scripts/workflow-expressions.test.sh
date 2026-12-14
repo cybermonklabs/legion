@@ -767,34 +767,55 @@ class BrowserProducerAdmission(unittest.TestCase):
         self.assertEqual(sum(runs(step, Evaluator(shards), "normal shard step") for step in normal), 1)
         self.assertTrue(all(runs(step, Evaluator(shards), "normal upload") for step in uploads))
 
-    def test_shard_runtime_projection_reaches_the_configured_run(self):
+    def test_shard_runtime_projection_builds_its_own_program(self):
+        # A job with no remote cache, a fork's or the nightly's, gets no runtime-inputs from
+        # setup-bazel, so $RUNNER_TEMP holds none here: the step must build the program itself.
         step = next(step for step in self.document["jobs"]["shard"]["steps"]
                     if step.get("id") == "browser-inputs")
-        images = '{"dispatch-browser":{"binary":"bytes=and-mode"}}'
-        settings = '{"dispatch-browser":{"connections":100}}'
+        images = '{"dispatch-browser":"image@sha256:aa"}'
+        settings = '{"dispatch-browser":{"tools":{}}}'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            binary = root / "legion-runtime-inputs/runtime-inputs"
-            binary.parent.mkdir()
-            binary.write_text(
+            (root / "runner-temp").mkdir()
+            execution_root = root / "execroot"
+            program = execution_root / "bazel-out/bin/runtime-inputs"
+            program.parent.mkdir(parents=True)
+            program.write_text(
                 "#!/bin/bash\nset -eu\n"
                 "case \"$1\" in\n"
                 "browser) printf 'images=%s\\nsettings=%s\\n' \"$IMAGES\" \"$SETTINGS\" ;;\n"
                 "services) printf '%s\\n' \"$@\" > \"$CALLS\"; "
                 "printf 'LEGION_SERVICE_IMAGES=images-key\\nLEGION_SERVICE_SETTINGS=settings-key\\n' ;;\n"
                 "*) exit 1 ;;\nesac\n")
-            binary.chmod(0o755)
-            output, environment, calls = (root / name for name in ("output", "environment", "calls"))
-            command = interpolate(step["run"], Evaluator(self.context("pull-request", "shard")))
+            program.chmod(0o755)
+            fake_bin = root / "fake-bin"
+            fake_bin.mkdir()
+            bazel = fake_bin / "bazel"
+            bazel.write_text(
+                "#!/bin/bash\nset -eu\n"
+                "printf '%s\\n' \"$*\" >> \"$BAZEL_CALLS\"\n"
+                "case \"$1\" in\n"
+                "build) ;;\n"
+                "info) printf '%s\\n' \"$EXECUTION_ROOT\" ;;\n"
+                "cquery) printf 'bazel-out/bin/runtime-inputs\\n' ;;\n"
+                "*) exit 1 ;;\nesac\n")
+            bazel.chmod(0o755)
+            output, environment, calls, bazel_calls = (
+                root / name for name in ("output", "environment", "calls", "bazel-calls"))
+            command = interpolate(step["run"], Evaluator(self.context("full", direct=True)))
             shell = step.get("shell", "sh")
             shell_flags = ["-euo", "pipefail"] if shell == "bash" else ["-eu"]
             result = subprocess.run([shell, *shell_flags, "-c", command],
-                                    env={**os.environ, "RUNNER_TEMP": directory,
+                                    env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                                         "RUNNER_TEMP": str(root / "runner-temp"),
                                          "GITHUB_OUTPUT": str(output), "GITHUB_ENV": str(environment),
-                                         "CALLS": str(calls), "IMAGES": images, "SETTINGS": settings},
+                                         "CALLS": str(calls), "BAZEL_CALLS": str(bazel_calls),
+                                         "EXECUTION_ROOT": str(execution_root),
+                                         "IMAGES": images, "SETTINGS": settings},
                                     text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(output.read_text(), f"images={images}\nsettings={settings}\n")
+            self.assertIn("build --config=ci //tools/bazelci/cmd/runtime-inputs",
+                          bazel_calls.read_text().splitlines())
             self.assertEqual(calls.read_text().splitlines(),
                              ["services", "--images-json", images, "--settings-json", settings])
             self.assertEqual(environment.read_text(),
