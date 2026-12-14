@@ -232,7 +232,8 @@ func show(value any) string {
 }
 
 // mainIntervals is the half-open intervals of the window during which pr stood open on main,
-// replaying its historical base changes, closes and reopens.
+// replaying its historical base changes, closes and reopens up to the window's end: a later event
+// changes no interval of the window, so a later gap in its base history is not read.
 func mainIntervals(pr history) ([]span, error) {
 	events := slices.Clone(pr.Events)
 	slices.SortStableFunc(events, func(a, b event) int { return strings.Compare(a.CreatedAt.text, b.CreatedAt.text) })
@@ -262,6 +263,9 @@ func mainIntervals(pr history) ([]span, error) {
 		at := e.CreatedAt.at
 		if opened && base == "main" && max(cursor, windowStart) < min(at, windowEnd) {
 			spans = append(spans, span{max(cursor, windowStart), min(at, windowEnd)})
+		}
+		if at >= windowEnd {
+			return spans, nil
 		}
 		switch e.Typename {
 		case "BaseRefChangedEvent":

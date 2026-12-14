@@ -87,6 +87,25 @@ func TestStallRatesBaseChangeAndReopenChangeConcurrency(t *testing.T) {
 	}
 }
 
+// A pull request's history can skip a base: a change from main can follow a change to another
+// branch with no change to main between them. Only the window's part of the history decides the
+// intervals, so such a gap after the window refuses nothing, and one inside it is UNKNOWN.
+func TestStallRatesAGapInTheBaseHistoryAfterTheWindowIsNoUnknown(t *testing.T) {
+	t.Parallel()
+	pr := history{Number: 5603, CreatedAt: instantOf(t, "2026-11-26T00:54:29Z"), BaseRefName: "legion/INFRA-8576", Events: []event{
+		{Typename: "BaseRefChangedEvent", CreatedAt: instantOf(t, "2026-12-01T22:08:24Z"), PreviousRefName: "legion/INFRA-3199", CurrentRefName: "legion/INFRA-7203"},
+		{Typename: "BaseRefChangedEvent", CreatedAt: instantOf(t, "2026-12-09T06:27:11Z"), PreviousRefName: "main", CurrentRefName: "legion/INFRA-8576"},
+	}}
+	if spans, err := mainIntervals(pr); err != nil || len(spans) != 0 {
+		t.Fatalf("a pull request on another base through the window gave %v, %v; want no interval and no error", spans, err)
+	}
+	pr.Events[0].CreatedAt = instantOf(t, "2026-11-27T22:08:24Z")
+	pr.Events[1].CreatedAt = instantOf(t, "2026-11-28T06:27:11Z")
+	if _, err := mainIntervals(pr); err == nil || !strings.Contains(err.Error(), "discontinuous base history") {
+		t.Fatalf("a gap inside the window gave %v; want the history refused", err)
+	}
+}
+
 func TestStallRatesHalfOpenWindowExcludesItsEnd(t *testing.T) {
 	t.Parallel()
 	if inWindow(instantOf(t, endText).at) {
