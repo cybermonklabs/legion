@@ -996,7 +996,21 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	if resume := delivery.Resume; resume != nil && resume.Seq != nil && resume.StreamID == streamID {
 		startSeq = *resume.Seq + 1
 	}
-	unlock := m.locks.lock(body.SessionID)
+	// The wait for the session's lock is the consumer call's own budget: a relay restart, a
+	// consumer delete, a filter write or another registration of the session can hold the lock,
+	// and a wait with no end would hold this registration past its budget and its client's
+	// attempt. A lock not free within it is a registration refused before any call was sent, so
+	// nothing was filtered and the registration settles nothing.
+	unlock, err := m.locks.lockWithin(ctx, body.SessionID)
+	if err != nil {
+		m.logger.Warn("session consumer call not made: the session's lock was not free within the consumer call's budget; the registration is refused",
+			slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
+		return sessionDeliveryOutcome{}, &deliveryRefusal{
+			status: http.StatusServiceUnavailable,
+			Error:  "the session consumer of " + body.SessionID + " could not be read or created: another call held the session's lock for the whole of the consumer call's budget",
+			Reason: deliveryReasonConsumerError,
+		}, noUnlock
+	}
 	ensure := m.consumers.Ensure
 	if wasStopped {
 		ensure = m.consumers.EnsureAfterStop
@@ -1275,10 +1289,11 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
 // The one failure it returns is a write whose last pass went unanswered because NATS is
 // reconnecting, or the request was lost with its connection and the connection was not back within
 // its budget (unanswered, storedFilterWrite), with the fence's end after it where
-// storedFilterWrite names one. Every other end storedFilterWrite answers - the session's lock not
-// free within the budget, the fence's own ends - is logged there and not returned here. The route
-// answers the unanswered call as store work the bus did not answer (writeStoreError), as a
-// registration's consumer call that fails the same way is answered (deliveryRefusal.unanswered).
+// storedFilterWrite names one. Every other end storedFilterWrite answers - a budget that had ended
+// before the write began, the session's lock not free within the budget, the fence's own ends - is
+// logged there and not returned here. The route answers the unanswered call as store work the bus
+// did not answer (writeStoreError), as a registration's consumer call that fails the same way is
+// answered (deliveryRefusal.unanswered).
 // envoy-client's retry removes the same topics again and sets the filter; a caller whose retry
 // finds the topics already gone, as Dispatch's unsubscribeSession does, calls this route no more,
 // and the filter waits for the session's next registration. ctx bounds the write:
@@ -1368,14 +1383,16 @@ func (l *sessionLocks) lock(sessionID string) (unlock func()) {
 }
 
 // lockWithin is lock waiting no longer than ctx: it answers ctx's error, holding nothing and no
-// longer counted among the lock's callers, when the lock is not free before ctx ends, so a caller
-// that gave up waits on nobody and nobody waits on it. A ctx that has ended takes no lock, a free
-// one included, so a caller told nil holds the lock with ctx still running.
+// longer counted among the lock's callers, only when the lock is held by another call when it asks
+// and is not freed before ctx ends, so a caller that gave up waits on nobody and nobody waits on
+// it. A free lock is taken whatever ctx is.
 func (l *sessionLocks) lockWithin(ctx context.Context, sessionID string) (unlock func(), err error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	held := l.join(sessionID)
+	select {
+	case held.token <- struct{}{}:
+		return l.releaser(sessionID, held), nil
+	default:
+	}
 	select {
 	case held.token <- struct{}{}:
 		if err := ctx.Err(); err != nil {

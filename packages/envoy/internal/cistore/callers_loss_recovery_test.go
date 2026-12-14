@@ -186,7 +186,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			logs := &logtest.Buffer{}
 			w.store.logger = logging.NewWithWriter("test", logs)
 			if err := r.lose(t, ciWrites+verifyKeyPrefix+".", func() error {
-				w.store.dropRequest(h.key(), revision)
+				w.store.dropRequest(r.ctx, h.key(), revision)
 				return nil
 			}); err != nil {
 				t.Fatalf("dropRequest answered %v", err)
@@ -194,7 +194,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			if lines := logs.Lines("checks verify request not deleted"); !strings.Contains(lines, `"level":"WARN"`) || !strings.Contains(lines, bus.ErrRequestLostWithConnection.Error()) {
 				t.Fatalf("a verify request delete the drop lost logged %q, want a WARN naming %q", logs.String(), bus.ErrRequestLostWithConnection)
 			}
-			w.store.dropRequest(h.key(), revision)
+			w.store.dropRequest(r.ctx, h.key(), revision)
 			if n := strings.Count(logs.String(), "checks verify request not deleted"); n != 1 {
 				t.Fatalf("the delete made again once the connection was back logged %d WARNs in all, want only the lost one's:\n%s", n, logs)
 			}
