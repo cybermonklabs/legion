@@ -354,11 +354,13 @@ func r4NativeCaseTargetReadReplyRoleHolder(t *testing.T, h *identifierRefusalsHa
 }
 
 // r4NativeReplySide is what one build served the reply routes of one role case, by reply
-// (<post kind>_reply), with the ids of the posts they answered.
+// (<post kind>_reply), with the ids of the posts they answered and the Idempotency-Key each reply's
+// counted try sent, which its answer names back.
 type r4NativeReplySide struct {
 	role     string
 	absent   bool
 	ids      map[string]string
+	keys     map[string]string
 	answers  map[string]identifierObservedAnswer
 	lines    map[string][]string
 	reqLogs  map[string]r4OutputsRequestLog
@@ -374,13 +376,19 @@ func (side r4NativeReplySide) observation() r4Observation {
 	return obs
 }
 
-// r4NativeReplyBinder binds the comment and message ids left's and right's replies name.
+// r4NativeReplyBinder binds the comment and message ids left's and right's replies name, and the
+// Idempotency-Key each side's counted try sent: a missed try is retried under a key of its own, so
+// the two sides' counted tries can differ.
 func r4NativeReplyBinder(t *testing.T, left, right r4NativeReplySide) *identifierIDBinder {
 	t.Helper()
 	binder := newIdentifierIDBinder()
 	for _, kind := range r4NativePostKinds {
 		if err := binder.BindPair(left.ids[kind.name], right.ids[kind.name], kind.source); err != nil {
 			t.Fatalf("bind %s: %v", kind.source, err)
+		}
+		name := kind.name + "_reply"
+		if err := binder.BindPair(left.keys[name], right.keys[name], name+" request Idempotency-Key"); err != nil {
+			t.Fatalf("bind %s's Idempotency-Key: %v", name, err)
 		}
 	}
 	return binder
@@ -465,7 +473,7 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 		defer rr.eph.stop(t)
 		s := rr.eph.Stack
 		out := r4NativeReplySide{
-			role: side, ids: map[string]string{}, answers: map[string]identifierObservedAnswer{},
+			role: side, ids: map[string]string{}, keys: map[string]string{}, answers: map[string]identifierObservedAnswer{},
 			lines: map[string][]string{}, reqLogs: map[string]r4OutputsRequestLog{},
 			logs: map[string]r4NativeLogs{}, probes: map[string]int64{},
 		}
@@ -521,6 +529,7 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 					continue
 				}
 				out.answers[name], out.lines[name], out.reqLogs[name] = observed, lines, reqLog
+				out.keys[name] = key
 				out.logs[name] = mark.collect(t, nil, r4NativeLogRoleLines(role)...)
 				out.probes["role_reads/"+name] = int64(reads)
 				out.probes["request_keys/"+name] = r4NativeRequestKeyRows(t, s, key)
