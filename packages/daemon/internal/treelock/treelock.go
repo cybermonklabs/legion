@@ -897,16 +897,33 @@ func ProjectReadOfBase(ctx context.Context, repo, branch string) error {
 // since every writer of a step resting on an ancestor holds that key (the design_gates fence);
 // ProjectRead otherwise.
 func ProjectReadOfAncestors(ctx context.Context, tx pgx.Tx, ancestors ...string) error {
+	return projectReadOfIssueTrees(ctx, tx, "ancestors", ancestors)
+}
+
+// ProjectReadOfIssues guards a read of rows of issues of any tree that decides a write of the held
+// scope's own trees (workflow's stackedBaseRow: the pull requests on a stacked base branch, which
+// decide the wait of a merged pull request's production check): nil where the held shared scope
+// holds, for each issue, its tree's key, or its issue key where it is not recorded, so that this
+// fact and a fact that changes those rows (a merge of one of those pull requests) exclude each
+// other; ProjectRead otherwise, and for no issue.
+func ProjectReadOfIssues(ctx context.Context, tx pgx.Tx, issues ...string) error {
+	return projectReadOfIssueTrees(ctx, tx, "issues", issues)
+}
+
+// projectReadOfIssueTrees is the guard of ProjectReadOfAncestors and ProjectReadOfIssues: nil where
+// the held shared scope holds, for each of issues (named what in an error), its tree's key, or its
+// issue key where it is not recorded; ProjectRead otherwise, and for no issue.
+func projectReadOfIssueTrees(ctx context.Context, tx pgx.Tx, what string, issues []string) error {
 	h := HeldOf(ctx)
-	if len(ancestors) == 0 || h == nil || h.taken == nil || h.taken.kind != KindTrees || h.taken.unfenced {
+	if len(issues) == 0 || h == nil || h.taken == nil || h.taken.kind != KindTrees || h.taken.unfenced {
 		return ProjectRead(ctx)
 	}
 	var uncovered int
 	if err := tx.QueryRow(ctx, `select count(*) from unnest($1::text[]) a
 		where not exists (select 1 from issues i where i.key = a and i.tree = any($2::text[]))
 		  and not (a = any($3::text[]) and not exists (select 1 from issues i where i.key = a))`,
-		ancestors, nonNil(h.taken.roots), nonNil(h.taken.issueKeys)).Scan(&uncovered); err != nil {
-		return fmt.Errorf("read the trees of the ancestors %v: %w", ancestors, err)
+		issues, nonNil(h.taken.roots), nonNil(h.taken.issueKeys)).Scan(&uncovered); err != nil {
+		return fmt.Errorf("read the trees of the %s %v: %w", what, issues, err)
 	}
 	if uncovered == 0 {
 		return nil
