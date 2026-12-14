@@ -338,6 +338,25 @@ func TestMergeBotGroupCheckBindsAnEarlierGroupThroughCumulativeMembers(t *testin
 	h.step()
 	h.assertVerdict("earlier_part", 0)
 }
+func TestMergeBotGroupCheckFailsAnEarlierGroupOfTheLandingBeforeItsLaterEntries(t *testing.T) {
+	for _, inFlight := range []bool{true, false} {
+		t.Run(map[bool]string{true: "in_flight", false: "ended"}[inFlight], func(t *testing.T) {
+			h := newTreeHarness(t)
+			id := h.staging([]mergebot.Member{{Number: 1, Head: "one"}, {Number: 8338, Head: memberHead}, {Number: 3, Head: "three"}}, "tree", "passed")
+			h.exec(`update merge_bot_stagings set tested_at=ended_at,tree_heads_recorded_at=now() where repo=$1 and id=$2`, treeRepo, id)
+			if inFlight {
+				h.exec(`update merge_bot_stagings set ended_at=null where repo=$1 and id=$2`, treeRepo, id)
+			}
+			h.group([]mergebot.QueueGroup{{GroupSHA: "first", Entries: []mergebot.QueueEntry{{Number: 1, Head: "one"}}}, {GroupSHA: groupCommit, Entries: treeQueue()[0].Entries}})
+			h.step()
+			if inFlight {
+				h.assertVerdict("earlier_part", 0)
+			} else {
+				h.assertVerdict("runs_ci", 1)
+			}
+		})
+	}
+}
 func TestMergeBotGroupCheckWaitsForTheQueueReadThatNamesTheGroup(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		t.Run(fmt.Sprint(late), func(t *testing.T) {

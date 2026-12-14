@@ -328,9 +328,13 @@ matches their exact ordered numbers and heads to a staging whose recorded verdic
 `tested_tree` only when the merge group's root tree equals the recorded staging tree.
 
 An applicable earlier prefix of a tested group receives a failing `merge-bot` check immediately
-and starts no CI. A different or unproven final tree receives an in-progress check and its own
-workflow dispatch. Missing group membership can wait **10 minutes** before taking that CI path.
-The canonical dispatched run must complete before its `ci-ok (dispatch)` job can decide the check.
+and starts no CI. A larger group that has ended applies only when its later members entered the
+queue after it passed. The landing staging stays in flight while the bot enters its members one
+at a time, so a queue read taken between two entries holds none of its later members; while it is
+in flight, a merge group whose members are a strict prefix of it is its earlier part without that
+evidence. A different or unproven final tree receives an in-progress check and its own workflow
+dispatch. Missing group membership can wait **10 minutes** before taking that CI path. The
+canonical dispatched run must complete before its `ci-ok (dispatch)` job can decide the check.
 Only that job's completed `success` conclusion passes `merge-bot`; a missing, unfinished,
 `skipped`, `neutral` or other conclusion fails it.
 
