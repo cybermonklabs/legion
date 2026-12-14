@@ -77,29 +77,29 @@ def OpenShape (o : Core.Open) : Prop :=
     ((o.kind = KindDeliver ∧ (o.workLimit = Core.DeliverBound ∨ o.workLimit = Core.StartBound)) ∨
       (o.kind = KindNotice ∧ o.workLimit = Core.NoticeBound))
 
-/-- `delivery_opens_at_trigger`. The triggering events: a `task_ready` of a new task for an agent
-the sessions core told of, not blocked and not waiting, holding no task and no obligation of that
-subject, opens first the task's deliver obligation, owed by the agent's owner, under the deliver
-bound when the agent's session is up and the start bound when it is not; a `notice_ready` of a new
-notice that tells no obligation opens first the notice's obligation, owed by its recipient, under
-the notice bound; and a `notice_ready` of a notice the state holds, or of a telling notice, opens
-no notice obligation. -/
+/-- `delivery_opens_at_trigger`. The triggering events: a `task_ready` for an agent the sessions
+core told of, not blocked and not waiting, holding no task and no obligation of that subject, opens
+first the task's deliver obligation, owed by the agent's owner, under the deliver bound when the
+agent's session is up and the start bound when it is not; a `notice_ready` of a new notice that
+tells no obligation opens first the notice's obligation, owed by its recipient, under the notice
+bound; and a `notice_ready` of a notice the state holds, or of a telling notice, opens no notice
+obligation, so a repeated `notice_ready` opens nothing twice. -/
 def OpensAtTrigger (f : StepFn) : Prop :=
   ∀ l s e, Reach f l s →
-    let r := f l s e
-    (e.kind = EventTaskReady → (∀ u ∈ s.tasks, u.id ≠ e.taskReady.task ∧ u.agent ≠ e.taskReady.agent) →
-      (∀ o ∈ s.owed, o.kind = KindDeliver → o.subject ≠ e.taskReady.task) →
+    (e.kind = EventTaskReady → (∀ u ∈ s.tasks, u.agent ≠ e.taskReady.agent) →
+      (∀ o ∈ s.owed, o.kind = KindDeliver → o.subject ≠ deliverSubject e.taskReady.agent e.taskReady.task) →
       (s.sessOf e.taskReady.agent).known = true → (s.sessOf e.taskReady.agent).facts.blocked = "" →
       (s.sessOf e.taskReady.agent).facts.waiting = false → e.taskReady.entry ≤ 0 →
-      ((opens r.2).head?).map (·.«open») = some
-        ⟨KindDeliver, e.taskReady.task, s.lastEpisode + 1, (s.sessOf e.taskReady.agent).facts.owner,
+      ((opens (f l s e).2).head?).map (·.«open») = some
+        ⟨KindDeliver, deliverSubject e.taskReady.agent e.taskReady.task, s.lastEpisode + 1,
+          (s.sessOf e.taskReady.agent).facts.owner,
           if (s.sessOf e.taskReady.agent).up then Core.DeliverBound else Core.StartBound, 0⟩) ∧
     (e.kind = EventNoticeReady → e.noticeReady.telling = false →
       (∀ n ∈ s.notices, n.id ≠ e.noticeReady.notice) →
-      ((opens r.2).head?).map (·.«open») = some
+      ((opens (f l s e).2).head?).map (·.«open») = some
         ⟨KindNotice, e.noticeReady.notice, s.lastEpisode + 1, e.noticeReady.to, Core.NoticeBound, 0⟩) ∧
     (e.kind = EventNoticeReady → (e.noticeReady.telling = true ∨ ∃ n ∈ s.notices, n.id = e.noticeReady.notice) →
-      ∀ x ∈ r.2, x.kind = EffectOpen → x.«open».kind ≠ KindNotice)
+      ∀ x ∈ (f l s e).2, x.kind = EffectOpen → x.«open».kind ≠ KindNotice)
 
 /-- `delivery_opens_shaped`: every Open the step emits has the shape of `OpenShape`, and the Opens
 name the next episodes, one after another from the state's last, so no episode is opened twice. -/
@@ -164,17 +164,16 @@ def CarriedOnlyAtShow (f : StepFn) : Prop :=
       e.kind = EventNoticeShown ∧ x.noticeCarried.notice = e.noticeShown.notice ∧
         x.noticeCarried.agent = e.noticeShown.agent ∧ x.noticeCarried.launch = e.noticeShown.launch
 
-/-- `delivery_show_carries`: a `notice_shown` of the attempt a notice's recipient accepted, by that
-recipient's launch, emits `notice_carried` for it, and the notice leaves the state. -/
+/-- `delivery_show_carries`: a `notice_shown` of the attempt that a notice's recipient was sent,
+by that recipient's launch, emits `notice_carried` for it, whatever phase past waiting the notice
+is in (an accepted or a still publishing attempt). -/
 def ShowCarries (f : StepFn) : Prop :=
   ∀ l s e, Reach f l s →
-    let r := f l s e
     e.kind = EventNoticeShown → ∀ n, s.notices.find? (·.id == e.noticeShown.notice) = some n →
-      n.phase = NoticeAccepted → n.attempt.n = e.noticeShown.attempt →
+      n.phase ≠ NoticeWaiting → n.attempt.n = e.noticeShown.attempt →
       n.attempt.recipient = e.noticeShown.agent → n.attempt.launch = e.noticeShown.launch →
-      (∃ x ∈ r.2, x.kind = EffectNoticeCarried ∧
-        x.noticeCarried = ⟨n.id, e.noticeShown.agent, e.noticeShown.launch⟩) ∧
-      ∀ m ∈ r.1.notices, m.id ≠ n.id
+      ∃ x ∈ (f l s e).2, x.kind = EffectNoticeCarried ∧
+        x.noticeCarried = ⟨n.id, e.noticeShown.agent, e.noticeShown.launch⟩
 
 /-- `delivery_work_point_keeps`: at a `work_point` the core may send again, but ends no obligation:
 the step emits no Close and no Moot, and every obligation the core held, by its kind, subject and
