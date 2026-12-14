@@ -26,7 +26,7 @@
 //
 // The state is the core's own tables, which the core's adapter loads for an event's subject and to
 // which it writes the difference to the next state. Beside them the runner keeps three tables
-// (store migration 20261214084206_core_runner):
+// (store migration 20261214120540_core_runner):
 //
 //   - core_subjects: per subject, the runner time of its last apply and the last effect id its state
 //     minted. Its row is the lock every apply of the subject takes.

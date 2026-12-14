@@ -18,7 +18,7 @@
 -- drop table if exists core_effects;
 -- drop table if exists core_events;
 -- drop table if exists core_subjects;
--- delete from schema_version where version = 20261214084206;
+-- delete from schema_version where version = 20261214120540;
 -- commit;
 create table core_subjects (
   core text not null,
