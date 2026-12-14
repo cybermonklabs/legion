@@ -139,8 +139,10 @@ func deployStatus(created bool) int {
 // (deployWriterOf), and answers the deploy and whether it is new. Both versions of POST deploys
 // make it. It refuses 400 DEPLOY_INPUT for a repository, program, commit, deployed_at, generation,
 // image_digest or config_fingerprint it does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves
-// the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the
-// program's current one, or a generation below the program's newest.
+// a repository the caller may read (repositoryVisible) holds no such commit, and 409
+// DEPLOY_NOT_NEWEST for a deploy older than the program's current one, or a generation below the
+// program's newest. GitHub is not asked about a repository the caller may not read: the deploys
+// policy refuses its write, which answers as a row the caller does not see.
 func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployInput) (displaymodel.Deploy, bool, error) {
 	ctx := r.Context()
 	repo, err := deployRepository(input.Repo)
@@ -171,16 +173,24 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if deployedAt.After(now.Add(5 * time.Minute)) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
 	}
-	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
-	if readErr == nil && !held {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
-	}
-	// As refuseUnknownCommit does, refuse a proof of absence, not a read that failed.
-	if readErr != nil {
-		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
-	}
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return displaymodel.Deploy{}, false, errorf(apicode.DatabaseUnavailable, "database unavailable")
+	}
+	// The commit read would ask GitHub about the repository on this caller's behalf, and its proof
+	// of absence would answer before the deploys policy refuses the write.
+	visible, err := s.repositoryVisible(ctx, repo)
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	if visible {
+		held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
+		if readErr == nil && !held {
+			return displaymodel.Deploy{}, false, errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
+		}
+		// As refuseUnknownCommit does, refuse a proof of absence, not a read that failed.
+		if readErr != nil {
+			slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
+		}
 	}
 	deploy, created, err := delivery.RecordDeploy(ctx, s.deps.Store.Pool, displaymodel.Deploy{
 		Repo: repo, Program: input.Program, Commit: input.Commit, DeployedAt: deployedAt,
