@@ -275,18 +275,20 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 		}
 	}
 	// The merge bot admits a head by the stored open (mergebotstore.DesignGate), and the verdict is
-	// the daemon's gate's, so open is kept only from the daemon's own broker token
-	// (provesIssueDaemon); anyone else's publication is stored as one that carried none.
-	open, carried := publication.open, publication.carried
-	if !publication.daemon {
-		open, carried = nil, false
-	}
+	// the daemon's gate's, so only the daemon's own broker token (provesIssueDaemon) writes it.
+	// Anyone else's publication records one that carried no open where the issue has none, and
+	// leaves a stored one, the daemon's closed verdict included, as it was.
 	by, err := encodeJSON(publication.by)
 	if err != nil {
 		return err
 	}
+	if !publication.daemon {
+		_, err = tx.Exec(ctx, `insert into design_gate_publications(issue,published_at,open,open_present,published_by) values($1,clock_timestamp(),null,false,$2)
+			on conflict(issue) do nothing`, issue, by)
+		return err
+	}
 	if _, err := tx.Exec(ctx, `insert into design_gate_publications(issue,published_at,open,open_present,published_by) values($1,clock_timestamp(),$2,$3,$4)
-		on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by`, issue, open, carried, by); err != nil {
+		on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by`, issue, publication.open, publication.carried, by); err != nil {
 		return err
 	}
 	return nil

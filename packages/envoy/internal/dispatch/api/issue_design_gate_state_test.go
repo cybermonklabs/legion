@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -63,8 +64,9 @@ func publishGates(t *testing.T, rig *legionStatusRig, credential string, body ma
 
 // The merge bot admits a head by the open its issue's publication stored
 // (mergebotstore.DesignGate), so Dispatch stores open only from the issue's Legion daemon's own
-// broker token. Any other publication, a bearer whose body names the daemon's session included,
-// is stored as one that carried no open. Every publication records who published it.
+// broker token. Any other publication on an issue with no verdict, a bearer whose body names the
+// daemon's session included, is stored as one that carried no open. Each stored publication
+// records who published it.
 func TestDesignGatePublicationStoresOpenOnlyFromTheDaemonsOwnToken(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -116,23 +118,42 @@ func TestDesignGatePublicationDistinguishesMissingAndNullOpen(t *testing.T) {
 	}
 }
 
-// PATCH /api/v2/issues/{key} with design_gates carries no open, so it replaces the daemon's
-// verdict with a publication that carried none, recorded as the patch's writer.
-func TestGatePatchInvalidatesPublishedOpenVerdict(t *testing.T) {
+// The merge bot admits a head by its issue's stored verdict, so no write but the daemon's own
+// changes it: a later publication by another credential, whatever open it carries, and a PATCH
+// /api/v2/issues/{key} of design_gates leave the daemon's closed verdict, its presence and its
+// publisher as they were.
+func TestOnlyTheDaemonChangesAStoredGateVerdict(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
-	key := publishGates(t, rig, legionDaemonToken, map[string]any{"gates": []any{}, "open": true})
-	if open, present := storedVerdict(t, rig.database, key); open != "true" || !present {
-		t.Fatalf("the daemon's publication stored open=%s open_present=%t, want true true", open, present)
+	daemon := legionDaemonSessionPrefix + brokerTestProject
+	put := func(credential string, body map[string]any) func(*testing.T, string) *httptest.ResponseRecorder {
+		return func(t *testing.T, key string) *httptest.ResponseRecorder {
+			return rig.credential(t, credential).send(t, http.MethodPut, "/api/v1/issues/"+key+"/design-gates", body)
+		}
 	}
-	response := rig.credential(t, legionBrowserSignIn).send(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"design_gates": []any{}})
-	if response.Code != http.StatusOK {
-		t.Fatalf("patch: %d %s", response.Code, response.Body.String())
-	}
-	if open, present := storedVerdict(t, rig.database, key); open != "null" || present {
-		t.Fatalf("the patch stored open=%s open_present=%t, want null false", open, present)
-	}
-	if kind, id := storedPublisher(t, rig.database, key); kind != "user" || id != brokerTestPerson {
-		t.Fatalf("published_by %s %q, want user %q", kind, id, brokerTestPerson)
+	for _, tc := range []struct {
+		name  string
+		write func(*testing.T, string) *httptest.ResponseRecorder
+	}{
+		{"shared token, no open", put(legionSharedToken, map[string]any{"gates": []any{}})},
+		{"shared token, open false", put(legionSharedToken, map[string]any{"gates": []any{}, "open": false})},
+		{"shared token, open true", put(legionSharedToken, map[string]any{"gates": []any{}, "open": true})},
+		{"browser sign-in", put(legionBrowserSignIn, map[string]any{"gates": []any{}})},
+		{"browser sign-in, v2 patch", func(t *testing.T, key string) *httptest.ResponseRecorder {
+			return rig.credential(t, legionBrowserSignIn).send(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"design_gates": []any{}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := publishGates(t, rig, legionDaemonToken, map[string]any{"gates": []any{}, "open": false})
+			if response := tc.write(t, key); response.Code != http.StatusOK {
+				t.Fatalf("write: %d %s", response.Code, response.Body.String())
+			}
+			if open, present := storedVerdict(t, rig.database, key); open != "false" || !present {
+				t.Fatalf("after the write the stored verdict is open=%s open_present=%t, want the daemon's false true", open, present)
+			}
+			if kind, id := storedPublisher(t, rig.database, key); kind != "session" || id != daemon {
+				t.Fatalf("published_by %s %q, want the daemon's session %q", kind, id, daemon)
+			}
+		})
 	}
 }
