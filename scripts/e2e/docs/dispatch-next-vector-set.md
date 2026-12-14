@@ -16,7 +16,7 @@ A run in a Legion pod, with both builds already in the Go cache, passed in 926 s
 The search answer names no vector set until INFRA-5536's search record, so the proof reads which set a search read three ways.
 The stub's `GET /calls` counts the query batches of each deployment, and a search's one query goes to the embedder of the set its snapshot reads.
 The query is a message's window text as one set holds it (`embeddings.text_snapshot` at text version 1, `embedding_set_rows.text_snapshot` at text version 2), and since the stub's vector of a text is a hash of it, only the set holding that exact text answers the message with its `block_id`, which the meaning leg alone sets.
-The target is a message and not a comment because a search of the present reads no comment or document window by meaning (`packages/envoy/cmd/dispatch/README.md`, "Meaning search of the present reads no comment or document window"), so either set would answer a comment by its words alone, with no `block_id`.
+The target is a message because a search of the present finds a message by meaning, through the meaning leg of the set its snapshot reads, while it finds a comment or a document by its words alone (`packages/envoy/cmd/dispatch/README.md`, "A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows").
 And the move is read from the coverage answer's `last_move` and from `embedding_set_moves`.
 A search before the move is judged only between two coverage answers that carry no `last_move`.
 
