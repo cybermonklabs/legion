@@ -476,6 +476,10 @@ func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey st
 
 // linkedBranchBases chooses the branches of one linked repository, each naming its repository
 // and the merge a result there must hold. The memo is per issue, when and repository.
+// With a known merge, only this repository's discovery can leave its requirements unread
+// (branchesIn). With none, a failed discovery in any repository marks mergeUnread, as the outer
+// comparison does (branchBases), because a check scoped to this repository uses this comparison
+// directly. An `after_merge` check then reads read_failed in place of not_merged.
 func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
@@ -491,16 +495,25 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 		return noBases(model.ReasonReadFailed)
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
-	if !merged && check.When == checkWhenAfterMerge {
-		return noBases(model.ReasonNotMerged)
-	}
-	compared := c.branchesIn(ctx, check, repo, true, merged)
-	if len(compared.bases) == 0 && compared.reason == "" {
-		reason := model.ReasonReadFailed
-		if c.defaultBranchIn(ctx, repo).unreadable() {
-			reason = model.ReasonRepositoryUnreadable
+	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
+	var compared comparison
+	switch {
+	case !merged && check.When == checkWhenAfterMerge && missed:
+		compared = noBases(model.ReasonReadFailed)
+	case !merged && check.When == checkWhenAfterMerge:
+		compared = noBases(model.ReasonNotMerged)
+	default:
+		compared = c.branchesIn(ctx, check, repo, true, merged)
+		if len(compared.bases) == 0 && compared.reason == "" {
+			reason := model.ReasonReadFailed
+			if c.defaultBranchIn(ctx, repo).unreadable() {
+				reason = model.ReasonRepositoryUnreadable
+			}
+			compared = noBases(reason)
 		}
-		compared = noBases(reason)
+	}
+	if missed {
+		compared.mergeUnread = model.ReasonReadFailed
 	}
 	c.linkedBases[key] = compared
 	return compared

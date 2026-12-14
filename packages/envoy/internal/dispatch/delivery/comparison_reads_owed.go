@@ -413,12 +413,15 @@ func (r *Reconcile) readOwedComparisonReads(ctx context.Context, now time.Time) 
 	}
 	var landed, failed int
 	var stepErr error
+	// One memo of the commit-message reads for this pass alone, so two owed reads that name one
+	// pull request page its commits once (CommitMessageReads); nothing of it outlives the pass.
+	var messages CommitMessageReads
 	for _, row := range owed {
 		if err := ctx.Err(); err != nil {
 			stepErr = err
 			break
 		}
-		err := r.readOwed(ctx, row, now)
+		err := r.readOwed(ctx, row, now, &messages)
 		if err == nil {
 			landed++
 			continue
@@ -484,12 +487,12 @@ func standingAnswer(changed bool) storedAnswer {
 
 // readOwed reads one owed row from GitHub and settles it with the answer (settleOwedRead), and
 // answers the failure that keeps it owed.
-func (r *Reconcile) readOwed(ctx context.Context, row owedReadRow, now time.Time) error {
+func (r *Reconcile) readOwed(ctx context.Context, row owedReadRow, now time.Time, messages *CommitMessageReads) error {
 	var answer owedAnswer
 	var err error
 	switch row.key.kind {
 	case OwedCommitPulls:
-		answer, err = r.readOwedCommitPulls(ctx, row.key, now)
+		answer, err = r.readOwedCommitPulls(ctx, row.key, now, messages)
 	case OwedDefaultBranch:
 		answer, err = r.readOwedDefaultBranch(ctx, row.key, now)
 	case OwedCommitOnBranch:
@@ -497,7 +500,7 @@ func (r *Reconcile) readOwed(ctx context.Context, row owedReadRow, now time.Time
 	case OwedCommitHolds:
 		answer, err = r.readOwedCommitHolds(ctx, row.key, now)
 	case OwedMergedPullRequest:
-		answer, err = r.readOwedMergedPullRequest(ctx, row.key, now)
+		answer, err = r.readOwedMergedPullRequest(ctx, row.key, now, messages)
 	default:
 		err = fmt.Errorf("an owed GitHub read of kind %q, which this build does not read", row.key.kind)
 	}
@@ -508,41 +511,47 @@ func (r *Reconcile) readOwed(ctx context.Context, row owedReadRow, now time.Time
 }
 
 // readOwedCommitPulls reads the pull requests GitHub names for the owed commit and writes each
-// one's head row (Attributor.readThroughCommitPulls, on the reconcile's clock), before the
-// settlement and in the head writer's own transactions. The settlement records the answered read in
-// commit_pull_reads, which the results read reads before it owes the commit again
-// (ReadStoredCommitPulls): for CommitPullSettledFor where GitHub named pull requests and none of
-// them heads the commit, and for CommitPullReadStaleAfter otherwise. That answered read stands once
-// stored: answerChanged where a pull request GitHub named heads the commit, which no stored head did
-// when the read was owed (the results read owes the read of a commit no stored head names), or
-// where no answered read was stored before, since a first answer that names no pull request, or
-// none headed at the commit, turns the result's unknown into an answer; answerSame otherwise. A head
-// row written again counts among the rows written, so that count says nothing of a change; a head
-// write that moved an attribution appended its own event.
-func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
-	written, atHead, err := r.attributor.readThroughCommitPulls(ctx, r.clock, r.pool, r.github, r.events, key.repo, key.sha, now)
+// one's head row (Attributor.readThroughCommitPulls, on the reconcile's clock and through the
+// pass's commit-message memo), before the settlement and in the head writer's own transactions.
+// The settlement records the answered read in commit_pull_reads, which the results read reads
+// before it owes the commit again (ReadStoredCommitPullsAnswer): for CommitPullSettledFor where
+// GitHub named pull requests and none of them heads the commit, and for CommitPullReadStaleAfter
+// otherwise, or where one of them is headed past the commit with an attribution its read could not
+// complete. Those are recorded beside the read (incomplete_past, incompletePastCredits), so the
+// results read reads the commit's discovery failed for every issue but the one each credits until
+// a later read completes them. That answered read stands once stored: answerChanged where a pull
+// request GitHub named heads the commit, which no stored head did when the read was owed (the
+// results read owes the read of a commit no stored head names), where no answered read was stored
+// before, since a first answer that names no pull request, or none headed at the commit, turns the
+// result's unknown into an answer, or where the incomplete heads past the commit changed;
+// answerSame otherwise. A head row written again counts among the rows written, so that count says
+// nothing of a change; a head write that moved an attribution appended its own event.
+func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, now time.Time, messages *CommitMessageReads) (owedAnswer, error) {
+	written, pulls, err := r.attributor.readThroughCommitPulls(ctx, r.clock, r.pool, r.github, r.events, messages, key.repo, key.sha, now)
 	if err != nil {
 		if cannotSeeRepository(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
+	past := incompletePastCredits(pulls, key.sha)
 	notBefore := now.Add(CommitPullReadStaleAfter)
-	if written > 0 && !atHead {
+	if written > 0 && !pulls.AtHead && len(past) == 0 {
 		notBefore = now.Add(CommitPullSettledFor)
 	}
 	return func(ctx context.Context, tx pgx.Tx) (storedAnswer, error) {
-		before, err := ReadStoredCommitPulls(ctx, tx, key.repo, key.sha, now)
+		before, err := ReadStoredCommitPullsAnswer(ctx, tx, key.repo, key.sha, now)
 		if err != nil {
 			return answerNone, err
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into commit_pull_reads (repo, sha, not_before, answered) values (lower($1), $2, $3, true)
-			on conflict (repo, sha) do update set not_before = excluded.not_before, answered = true
-		`, key.repo, key.sha, notBefore); err != nil {
+			insert into commit_pull_reads (repo, sha, not_before, answered, incomplete_past) values (lower($1), $2, $3, true, $4)
+			on conflict (repo, sha) do update
+				set not_before = excluded.not_before, answered = true, incomplete_past = excluded.incomplete_past
+		`, key.repo, key.sha, notBefore, past); err != nil {
 			return answerNone, fmt.Errorf("record the read of the pull requests of %s@%s: %w", key.repo, key.sha, err)
 		}
-		return standingAnswer(atHead || before == AnswerMissing), nil
+		return standingAnswer(pulls.AtHead || before.Freshness == AnswerMissing || !slices.Equal(before.IncompletePast, past)), nil
 	}, nil
 }
 
@@ -674,8 +683,9 @@ func (r *Reconcile) readOwedCommitHolds(ctx context.Context, key owedReadKey, no
 }
 
 // readOwedMergedPullRequest reads the owed pull request and writes its head row
-// (Attributor.refreshPullRequestHead, on the reconcile's clock), before the settlement and in the
-// head writer's own transaction, under the spelling of the repository its stored row has. The
+// (Attributor.freshPullRequestHead, on the reconcile's clock and through the pass's commit-message
+// memo), before the settlement and in the head writer's own transaction, under the spelling of
+// the repository its stored row has. The
 // results read owes the read only of a merged row that lacks its merge time or its merge commit
 // (api's mergeCommitOf and mergesOrdered), so an answer stands where the merged row the settlement
 // reads holds both (mergeStored); a row the refresh leaves without one of them is answerNone. That
@@ -686,7 +696,7 @@ func (r *Reconcile) readOwedCommitHolds(ctx context.Context, key owedReadKey, no
 // issues held as missing. The answer is answerChanged only where the row lacked one of them when
 // the read began, and answerSame where it held both. The settlement reads the row with a plain
 // read, and takes none of the head writer's locks.
-func (r *Reconcile) readOwedMergedPullRequest(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
+func (r *Reconcile) readOwedMergedPullRequest(ctx context.Context, key owedReadKey, now time.Time, messages *CommitMessageReads) (owedAnswer, error) {
 	stored, found, err := MergedPullRequestOf(ctx, r.pool, key.repo, key.number)
 	if err != nil {
 		return nil, err
@@ -697,7 +707,7 @@ func (r *Reconcile) readOwedMergedPullRequest(ctx context.Context, key owedReadK
 		if found {
 			repo = stored.Repo
 		}
-		if _, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, repo, key.number, now, false); err != nil {
+		if _, _, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, messages, repo, key.number, now, false); err != nil {
 			if cannotSeeRepository(err) {
 				return nil, nil
 			}

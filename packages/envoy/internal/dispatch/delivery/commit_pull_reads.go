@@ -41,25 +41,44 @@ const CommitPullReadStaleAfter = 5 * time.Minute
 // `at_basis`, where never is a restart away.
 const CommitPullSettledFor = time.Hour
 
+// StoredCommitPulls is how the last read of the pull requests of a commit that GitHub answered
+// stands (ReadStoredCommitPullsAnswer): its Freshness, and IncompletePast, the issue each open or
+// merged pull request that read named credits, "" for none, where its head is past the commit and
+// its read could not complete its attribution (incompletePastCredits), sorted.
+type StoredCommitPulls struct {
+	Freshness      Freshness
+	IncompletePast []string
+}
+
 // ReadStoredCommitPulls is how the last read of the pull requests of sha in repoFull that GitHub
-// answered stands at now (commit_pull_reads, which readOwedCommitPulls writes): fresh while its
-// not_before, CommitPullReadStaleAfter or CommitPullSettledFor past the read, is after now; stale
-// once it has passed; and missing where no answered read of the commit is stored. The repository
-// is compared in lower case, as the row keeps it.
+// answered stands at now (ReadStoredCommitPullsAnswer), its freshness alone.
 func ReadStoredCommitPulls(ctx context.Context, q store.Queryer, repoFull, sha string, now time.Time) (Freshness, error) {
+	answer, err := ReadStoredCommitPullsAnswer(ctx, q, repoFull, sha, now)
+	return answer.Freshness, err
+}
+
+// ReadStoredCommitPullsAnswer is how the last read of the pull requests of sha in repoFull that
+// GitHub answered stands at now (commit_pull_reads, which readOwedCommitPulls writes): fresh while
+// its not_before, CommitPullReadStaleAfter or CommitPullSettledFor past the read, is after now;
+// stale once it has passed; and missing where no answered read of the commit is stored. Beside it,
+// the incomplete heads past the commit that read named (incomplete_past); a row the release before
+// this one wrote holds none. The repository is compared in lower case, as the row keeps it.
+func ReadStoredCommitPullsAnswer(ctx context.Context, q store.Queryer, repoFull, sha string, now time.Time) (StoredCommitPulls, error) {
 	var answered, stands bool
+	var past []string
 	if err := q.QueryRow(ctx, `
-		select coalesce(bool_or(answered), false), coalesce(bool_or(answered and not_before > $3), false)
+		select coalesce(bool_or(answered), false), coalesce(bool_or(answered and not_before > $3), false),
+			coalesce(max(incomplete_past) filter (where answered), '{}')
 		from commit_pull_reads where repo = lower($1) and sha = $2
-	`, repoFull, sha, now).Scan(&answered, &stands); err != nil {
-		return AnswerMissing, fmt.Errorf("read whether the pull requests of %s@%s were read: %w", repoFull, sha, err)
+	`, repoFull, sha, now).Scan(&answered, &stands, &past); err != nil {
+		return StoredCommitPulls{Freshness: AnswerMissing}, fmt.Errorf("read whether the pull requests of %s@%s were read: %w", repoFull, sha, err)
 	}
 	switch {
 	case stands:
-		return AnswerFresh, nil
+		return StoredCommitPulls{Freshness: AnswerFresh, IncompletePast: past}, nil
 	case answered:
-		return AnswerStale, nil
+		return StoredCommitPulls{Freshness: AnswerStale, IncompletePast: past}, nil
 	default:
-		return AnswerMissing, nil
+		return StoredCommitPulls{Freshness: AnswerMissing}, nil
 	}
 }

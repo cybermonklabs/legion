@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync"
@@ -59,6 +60,10 @@ type serverHooks struct {
 	// writeAttemptDelay replaces the random wait before a write's next attempt
 	// (testWriteAttemptWait); only a test sets it, and nil leaves the wait random.
 	writeAttemptDelay func() time.Duration
+	// storedHeadsRead replaces the context the results read reads the stored pull request heads of
+	// one commit of one repository under (storedHeadsReadContext); only a test sets it, and nil
+	// leaves the request's own context.
+	storedHeadsRead func(ctx context.Context, repo, sha string) context.Context
 }
 
 // decodeJSONTestHook is decodeJSON for a route this tree alone calls: the test hooks, mounted only

@@ -431,6 +431,16 @@ func typeOver(t *testing.T, peer *docstest.Peer, old, replacement string) {
 	}
 }
 
+// Replacing the whole document through editAsBrowser strips server-owned block attributes
+// (parseReplacing, asUploaded); the one-node keystroke must keep them.
+func typeOverRecorded(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, old, replacement string) {
+	t.Helper()
+	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, peer)
+	defer unsubscribe()
+	typeOver(t, peer, old, replacement)
+	testwait.Receive(t, "the room to record the browser's keystroke", recorded)
+}
+
 // waitForSettlementOwed waits for the document's pending-settlement row.
 func waitForSettlementOwed(t *testing.T, service *Service, artifactID string) {
 	t.Helper()

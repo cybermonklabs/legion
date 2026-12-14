@@ -1,0 +1,22 @@
+-- 20261214080000_commit_pull_reads_incomplete_past.up.sql
+--
+-- What an answered read of a commit's pull requests named that leaves the commit's discovery open:
+--
+--   incomplete_past  the issue each open or merged pull request the read named credits, '' for
+--                    none, where its head is past the commit and the read could not complete its
+--                    attribution (delivery.incompletePastCredits), sorted and each once. Such a pull
+--                    request may be any issue's, since the source its read missed may name that
+--                    issue, and the commit is then behind one of that issue's heads, which no row
+--                    at the commit shows. The results read reads the commit's discovery failed for
+--                    every issue but the one an element credits (api's owePulls), and the delivery
+--                    reconcile records such a read for CommitPullReadStaleAfter rather than settling
+--                    it (readOwedCommitPulls). Null or empty is none.
+--
+-- Expand only: the column is nullable with no default, so the statement writes the catalog alone
+-- and holds commit_pull_reads' ACCESS EXCLUSIVE lock for milliseconds, rewriting no row. Every row
+-- stored before it reads null, none, as a read of the release before named. That release neither
+-- reads nor writes the column, and its upsert names its columns, so a row it writes keeps the
+-- column as this release last wrote it until this release reads the commit again. Rolling back past
+-- this migration is an image rollback alone, with no down step (cmd/dispatch/README.md, "Database
+-- migrations").
+alter table commit_pull_reads add column incomplete_past text[];

@@ -2,8 +2,7 @@ name: CI job envoy-go-build
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-build` and its stable OpenAPI proof job.
 # ci.yaml's job of the same id calls this file and keeps `needs: changes` and the `if:` that
-# decides whether the call runs; the own `if:` of each of the jobs envoy-go-build,
-# envoy-go-build-production-vet and envoy-go-build-vet-darwin skips it on a pull request.
+# decides whether the call runs.
 # The proof job's own `if:` permits evaluation after a producer failure.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
@@ -13,8 +12,9 @@ name: CI job envoy-go-build
 # Merge groups request the full required eligible population; native fallbacks run whole.
 #
 # envoy's Go build, vet, format, generated-code and migration checks, and the package tests that
-# need no database: held on pull requests, run in the merge group and on the daily run. Its
-# script tests are envoy-go-checks', which a pull request runs when Bazel reaches them.
+# need no database: run on a pull request when Bazel reaches them, in the merge group and on the
+# daily run. Its script tests are envoy-go-checks', which a pull request runs when Bazel reaches
+# them.
 #
 # The build and vet steps are in three jobs that run beside each other, each on a runner and a
 # Bazel server of its own: envoy-go-build runs the units envoy-go-build and services and every
@@ -91,7 +91,6 @@ env:
 jobs:
   envoy-go-build:
     name: envoy-go-build-share
-    if: github.event_name != 'pull_request'
     # ubuntu-24.04, the runner release-envoy-listener.yaml builds the release's listener archives
     # on. The pack step below builds those archives as the release does, with no CGO_ENABLED, and
     # Go turns cgo on for a native build where gcc is present and off for a cross build: on this
@@ -405,11 +404,9 @@ jobs:
   # in a job of their own so that their Bazel commands run in a Bazel server of their own, beside
   # envoy-go-build's Bazel steps and the darwin vet rather than after them
   # (.github/ci-notes/ci-job-envoy-go-build.md#which-job-runs-which-unit-and-why-the-three-run-beside-each-other).
-  # The job's `if:` holds it on a pull request, as envoy-go-build's holds the work it came from
-  # (.github/ci/pull-request-held-back.json); the vet's step keeps the `if:` that reads its unit in
-  # bazel_units, and the OpenAPI check runs on every other run of the caller.
+  # The vet's step runs when bazel_units names its unit, and the OpenAPI check runs on every run of
+  # the caller.
   envoy-go-build-production-vet:
-    if: github.event_name != 'pull_request'
     # envoy-go-build's runner, so the restores below read the entries filled for it: go-envoy's
     # x64 leg, and the disk cache bazel/cache-fill.sh builds per ci.yaml job and runner, which
     # holds this job's unit beside the other three units of the ci.yaml job envoy-go-build.
@@ -478,11 +475,8 @@ jobs:
   # in a Bazel server of its own, beside envoy-go-build's Bazel steps rather than after them
   # (.github/ci-notes/ci-job-envoy-go-build.md#which-job-runs-which-unit-and-why-the-three-run-beside-each-other).
   # The go-envoy-darwin-vet restore is this job's too: the vet is the one step that reads it. The
-  # job's `if:` holds it on a pull request, as envoy-go-build's holds the work it came from
-  # (.github/ci/pull-request-held-back.json), and the vet's step keeps the `if:` that reads its
-  # unit in bazel_units.
+  # vet's step runs when bazel_units names its unit.
   envoy-go-build-vet-darwin:
-    if: github.event_name != 'pull_request'
     # envoy-go-build's runner, so the restores below read the entries filled for it: the x64 legs
     # of go-envoy and go-envoy-darwin-vet, and the disk cache bazel/cache-fill.sh builds per
     # ci.yaml job and runner, which holds this job's unit beside the other three units of the

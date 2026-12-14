@@ -55,12 +55,9 @@
 // the webhook's own mapping, contracts.GithubCIObservation, ends in. Both mappings take each field
 // they read of a check from the same field, and the typed ones write an id in decimal
 // (restGitHubID) and a time in RFC 3339 (restGitHubTime), which for GitHub's ids and its
-// whole-second UTC times is the text the webhook's mapping writes. So a read over a run the
-// listener already recorded, which GitHub still holds as it was, changes nothing, except to
-// restore App metadata an earlier writer dropped. Restoring only that metadata writes the record
-// without re-arming the head or changing its quiet period. Reads write with a cistore writer,
-// which binds the listener's bucket and creates none (cistore.OpenWriter), so one record per head
-// is shared by both processes.
+// whole-second UTC times is the text the webhook's mapping writes. Reads write with a cistore
+// writer, which binds the listener's bucket and creates none (cistore.OpenWriter), so one record
+// per head is shared by both processes.
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
 // statuses of the head as well. Each status in success, failure or error is mapped through
