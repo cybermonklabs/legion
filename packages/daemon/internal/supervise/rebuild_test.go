@@ -891,7 +891,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		if held := h.m.View().WakeWaiting; held != nil {
 			t.Fatalf("the claim still names wake %+v, want none", *held)
 		}
-		probe := h.deps.WakePace.Pacer.Join(wakepace.Second)
+		probe := h.deps.WakePace.Pacer.Join(wakepace.Second, wakepace.Rank{})
 		defer probe.Leave()
 		if next := probe.Estimate(); !next.Equal(waiting.At) {
 			t.Fatalf("the next place in the pacing is due at %s, want the refresh wake's, %s: its place was not given up", next, waiting.At)

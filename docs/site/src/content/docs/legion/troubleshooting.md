@@ -1221,7 +1221,9 @@ A wake for a role that has an Envoy message waiting, the relaunch of a role whos
 The line `supervise: wake ran` of a wake that queue let out names its current `reason` (`message`,
 `death` or `sign-off`) when one stands; a restored first-queue position whose old reason cleared
 names none.
-An issue's numeric priority gives no wake a preference.
+Each queue is ordered by the rank admission reads of the wake's issue (its resolved priority, then its board rank, or the board rank alone under `board_rank_alone`), and wakes of one rank keep their join order.
+A start that waits 10 minutes from when it was first owed leaves the pacing then, outside the rate, with a warning line `supervise: an owed start waited past its bound in the wake pacing; it runs now, outside the rate`.
+When a pod goes, only the claims that owe work are relaunched: one that owes nothing keeps its session and starts with the next start or delivery of its step.
 
 A controller's or operator's suspension or stop keeps a waiting launch's queue position in memory.
 The machine saves its queue, join sequence, original join time and original join turn.
@@ -1232,9 +1234,7 @@ suspension or stop spends the place.
 
 The place ends at the claim's next let-out or ready agent.
 The operator's direct retry of a launch that still waits runs immediately, without a paced turn.
-The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
-sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
-rank goes first there.
+The pacing's share between its two queues reads no rank.
 
 A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
 The entry is its join, a later message or sign-off mark, or the return of a kept place. The bound

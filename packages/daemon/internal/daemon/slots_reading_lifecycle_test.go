@@ -87,7 +87,7 @@ func (r *onItsWayRig) machine(role claim.Role, state supervise.ClaimState, shape
 func (h *onItsWayMachine) open(c supervise.Claim) {
 	h.r.t.Helper()
 	h.deps.WakePace = wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), h.clock)
-	if _, out := h.deps.WakePace.Pacer.Join(wakepace.Second).Let(); !out {
+	if _, out := h.deps.WakePace.Pacer.Join(wakepace.Second, wakepace.Rank{}).Let(); !out {
 		h.r.t.Fatal("the fresh bucket did not let its burst out")
 	}
 	ctx, cancel := context.WithCancel(h.r.ctx)
