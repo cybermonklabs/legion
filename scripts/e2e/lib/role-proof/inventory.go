@@ -82,7 +82,8 @@ type checkerEntry struct {
 
 // runner holds the inputs of one run, the findings each row has gathered so far, the base path of
 // each changed file the base held, and what it has read of the head's Go: each Go file it parsed,
-// on one file set, each import's package name and each logic package.
+// on one file set, each import's package name, each logic package and each module's odatrace
+// workspace.
 type runner struct {
 	headTree, baseTree, out string
 	head, base              *noteSet
@@ -93,6 +94,7 @@ type runner struct {
 	parsed                  map[string]parsedFile
 	packageNames            map[string]string
 	logic                   map[string]logicInfo
+	prepared                map[module]*prepared
 }
 
 func main() { os.Exit(run()) }
@@ -126,7 +128,7 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "role-proof-inventory: -checker-exit is required")
 		return 2
 	}
-	r := &runner{headTree: headTree, baseTree: baseTree, out: out, findings: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}}
+	r := &runner{headTree: headTree, baseTree: baseTree, out: out, findings: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}}
 	rep, err := r.build(base, head, diffFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "role-proof-inventory: %v\n", err)

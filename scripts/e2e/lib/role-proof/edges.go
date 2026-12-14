@@ -181,31 +181,45 @@ func (r *runner) goList(mod module, importPaths []string) map[string]listedPacka
 // output and exit status under logs/ as <prefix><module>.args, .out, .err and .exit. It answers
 // the standard output.
 func (r *runner) runGo(mod module, prefix string, env, args []string) []byte {
-	cmd := exec.Command("go", args...)
-	cmd.Dir = filepath.Join(r.headTree, filepath.FromSlash(mod.dir))
-	work := "off"
+	stdout, _ := r.runLogged(mod, prefix, append([]string{r.goWork(mod)}, env...), "go", args)
+	return stdout
+}
+
+// goWork is the GOWORK setting of a go command in the module's directory of the head tree: the
+// head's go.work where it uses that module, and off otherwise.
+func (r *runner) goWork(mod module) string {
 	if r.tree.workUses[mod.dir] || (mod.path == "" && r.tree.hasWork) {
-		work = filepath.Join(r.headTree, "go.work")
+		return "GOWORK=" + filepath.Join(r.headTree, "go.work")
 	}
-	cmd.Env = append(append(os.Environ(), "GOWORK="+work), env...)
+	return "GOWORK=off"
+}
+
+// runLogged runs one command in the module's directory of the head tree, with env beside the
+// environment, and keeps its arguments, output and exit status under logs/ as
+// <prefix><module>.args, .out, .err and .exit. It answers the standard output and the exit status,
+// -1 where the command did not run.
+func (r *runner) runLogged(mod module, prefix string, env []string, name string, args []string) ([]byte, int) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = filepath.Join(r.headTree, filepath.FromSlash(mod.dir))
+	cmd.Env = append(os.Environ(), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	exit := 0
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
-			fmt.Fprintf(&stderr, "\nrole-proof-inventory: go did not run: %v\n", err)
+			fmt.Fprintf(&stderr, "\nrole-proof-inventory: %s did not run: %v\n", name, err)
 			exit = -1
 		} else {
 			exit = exitErr.ExitCode()
 		}
 	}
-	settings := strings.Join(append([]string{"GOWORK=" + strings.ReplaceAll(work, r.headTree, "<head>")}, env...), " ")
-	r.writeLog(goRunLog(prefix, mod, "args"), []byte(fmt.Sprintf("cd %s && %s go %s\n", mod.dir, settings, strings.Join(args, " "))))
+	shown := strings.ReplaceAll(fmt.Sprintf("cd %s && %s %s %s\n", mod.dir, strings.Join(env, " "), name, strings.Join(args, " ")), r.headTree, "<head>")
+	r.writeLog(goRunLog(prefix, mod, "args"), []byte(shown))
 	r.writeLog(goRunLog(prefix, mod, "out"), stdout.Bytes())
 	r.writeLog(goRunLog(prefix, mod, "err"), stderr.Bytes())
 	r.writeLog(goRunLog(prefix, mod, "exit"), []byte(strconv.Itoa(exit)+"\n"))
-	return stdout.Bytes()
+	return stdout.Bytes(), exit
 }
 
 // goRunLog names a log of one go command run in one module.

@@ -35,6 +35,7 @@ Every list is sorted, every path is relative to the repository or to `<out>`, an
 
 `<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-ls-tree-base`, `git-archive-base`, `tar-base`, `architecture-check`, `head-go-version`, `inventory-build` and `inventory`.
 Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-deps-<module>.*` for the default build's listing of the logic packages and the affected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
+So does each run of `forced-order-prepare.sh` for an `odatrace` build, as `forced-order-prepare-<module>.*`.
 `<out>/run-times.txt` holds how long each step took.
 
 The run exits 0 when every row passes.
@@ -96,24 +97,34 @@ A third-party package's own imports are not followed; the repository's are, so a
 A directory whose build `go list` cannot read gives no answer, and a test there that reaches real NATS is a finding that says so.
 
 A test of a logic package that reaches real NATS is a finding.
-A test reaches real NATS when its walk reaches a reference to `testnats.Start*`, `testnats.URL`, `testnats.Connect`, `testnats.JetStream` (of a package whose import path ends in `/testnats`), `bustest.HeldClient` (of one that ends in `/bustest`), the NATS client's `Connect`, the NATS server's `NewServer` or `test.Run*`, or an `exec.Command` or `exec.CommandContext` whose constant argument names `natsd` or `nats-server`.
+A test reaches real NATS when its reach (see "The test and helper inventory") holds a reference to `testnats.Start*`, `testnats.URL`, `testnats.Connect`, `testnats.JetStream` (of a package whose import path ends in `/testnats`), `bustest.HeldClient` (of one that ends in `/bustest`), the NATS client's `Connect`, the NATS server's `NewServer` or `test.Run*`, or a call of `exec.Command` or `exec.CommandContext` whose constant argument names `natsd` or `nats-server`.
 Each marker is the package-level object the type checker resolves the name to, so a local of the same name as a package or a helper, in any scope, hides nothing.
 
 A logic package whose test binary (the listing's `P.test`) links no `github.com/nats-io/` package cannot reach real NATS, and its tests need no more for this row.
-Otherwise every call in the reach of each affected test of the package must resolve by the rules of the clock section, and each that does not is a finding naming its `file:line`, the call and why: the test's `logic_unresolved`.
+Otherwise each call in the reach of each affected test of the package that does not resolve is a finding naming its `file:line`, the call and why: the test's `logic_unresolved`.
 
 ### clock
 
 A socket operation reached in a `testing/synctest` bubble is a finding: a socket deadline test uses `clocktest.Fake`.
 So is each call in a bubble that does not resolve, since what it reaches cannot be judged.
 
-A call that resolves to `testing/synctest`'s `Test` or `Run` starts a bubble, and its callback, argument 1 of `Test` and argument 0 of `Run`, resolves by the rules below and is walked in the bubble.
-A wrapper such as `testwait.Bubble` that passes its own parameter to `synctest.Test` is followed through that parameter's binding, so the callback its caller gives it is walked in the bubble, while a setup callback the wrapper calls before `synctest.Test` stays outside it.
-A callback that does not resolve is a finding.
-A bubble the walk cannot see cannot be judged, so three more are findings.
-One is a call that passes `synctest.Test` or `synctest.Run` itself to code outside the repository.
-Another is a bubble whose callback resolves to a value made outside the repository, such as an unbound parameter of a body walked as a value, since the walk cannot see what runs in it.
-The third is, in a test whose test binary links `testing/synctest`, a call outside a bubble that does not resolve and whose callee's type has the signature of `synctest.Test` or `synctest.Run`, a named function type of that underlying signature included.
+A call that resolves to `testing/synctest`'s `Test` or `Run` starts a bubble.
+Its callback, argument 1 of `Test` and argument 0 of `Run`, resolves as any value does (see "The test and helper inventory").
+The bubble holds each body the callback resolves to, and each body the test's call graph reaches from those.
+The callback is where the clock question starts inside the test's reach; it is no root of its own.
+A wrapper such as `testwait.Bubble` that passes its own parameter to `synctest.Test` is followed through that parameter's call sites, so the callback its caller gives it is in the bubble, while a setup callback the wrapper calls before `synctest.Test` stays outside it.
+The call graph has one edge for each callee of a body, whatever the calling context, so a body in a bubble brings into it each body it calls anywhere in the test's reach.
+
+A bubble the walk cannot see cannot be judged, so three more are findings:
+
+- A bubble whose callback holds a value the walk cannot see: one made outside the repository, or one that does not resolve, such as what code outside the repository passes a parameter of a function it is handed.
+
+- A call that passes `synctest.Test` or `synctest.Run` itself to code outside the repository: a function or method outside it, a function value made outside it, or one the walk cannot see.
+
+- A call outside a bubble that does not resolve, where a function the test's reach uses as a value, with the signature of the call's callee, reaches `synctest.Test` or `synctest.Run`.
+  A function used as a value is one named and not called, `synctest.Test` and `synctest.Run` included, or a function literal not called where it is written.
+  It reaches them when it, or a body it reaches through its direct calls, the function values it names and the calls the test's fixpoint resolved, calls one or names one as a value.
+  So a table entry of type `func(*testing.T)` whose body calls `synctest.Test`, called through a value the walk cannot see, is a finding, though its type is neither of `synctest`'s signatures.
 
 A socket operation is a call of a function or method outside the repository, by its package, receiver type and name:
 
@@ -126,57 +137,20 @@ A socket operation is a call of a function or method outside the repository, by 
 
 - `net/http/httptest`: `NewServer`, `NewTLSServer` and `NewUnstartedServer`, and `Start` and `StartTLS` of `Server`.
 
-- Passing a value whose static type is one of these socket types to a function or method outside the repository: `net`'s `Conn`, `Listener`, `PacketConn` and its conn and listener types, `*tls.Conn` and `*nats.Conn`, such as `bufio.NewReader(conn)`, `io.Copy(w, conn)` or `jetstream.New(nc)`.
+- Passing a value whose static type is one of these socket types to code outside the repository (a function or method outside it, a function value made outside it, or one the walk cannot see): `net`'s `Conn`, `Listener`, `PacketConn` and its conn and listener types, `*tls.Conn` and `*nats.Conn`, such as `bufio.NewReader(conn)`, `io.Copy(w, conn)` or `jetstream.New(nc)`.
 
-- The NATS client, `github.com/nats-io/nats.go`: a connection is a socket operation unless it is made with `nats.InProcessServer`, which connects through an in-memory pipe and opens no operating-system socket.
+- The NATS client, `github.com/nats-io/nats.go` and the packages below it such as `jetstream`: a connection is a socket operation unless it is made with `nats.InProcessServer`, which connects through an in-memory pipe and opens no operating-system socket.
   So `nats.Connect` is one unless one of its option arguments resolves only to calls of `nats.InProcessServer`, and `Options.Connect` always is.
-  A method of `*nats.Conn`, and passing a `*nats.Conn` to code outside the repository, is one unless the connection resolves, by the rules below, only to `nats.Connect` calls made with `nats.InProcessServer`.
+  Every method of a type of those packages called on a value of a connection that is not in-process is one: `*nats.Conn`'s, `JetStream`, `KeyValue`, `Subscription`, `Msg.Ack` and the rest.
+  A NATS value belongs to the connections of the NATS values it was made from: `jetstream.New(nc)` and `nc.JetStream()` to `nc`'s, a message a subscription on `nc` delivers to its callback to `nc`'s, and a field read from a NATS value to that value's.
+  A NATS value made from none, such as a message the test builds, belongs to no connection, and its methods are none; one whose origin the walk cannot see belongs to a connection that is not in-process.
+  A method of such a type called through a method value, with no receiver at the call, is one whatever its connection.
+  So is a call of a method of an interface the repository declares on a value that holds a NATS value of a connection that is not in-process, and passing a `*nats.Conn` of one to code outside the repository.
   A `nats.Connect` to a server's address in a bubble is a finding.
 
-Every call the walk reaches resolves through one of these rules, recursively, and through nothing else:
-
-- A function or method the type checker names, an instance by its generic declaration.
-  A callee of the repository is walked in the caller's context; one outside the repository is classified, as above, and not entered.
-
-- A function-typed parameter bound to the caller's argument: walking a callee binds each of its function-typed and `*nats.Conn` parameters, and such a receiver, to the caller's argument resolved in the caller's context, and a variadic one to each of its arguments.
-
-- A local whose every assignment is known: `:=`, `=`, `var`, one result of a call by its index, and a `range` over a bound variadic parameter, a composite literal, an `append` of these or a local that only ever holds one.
-  A local whose address is taken, or one assignment that does not resolve, does not resolve.
-
-- A function's result, through each `return` of the callee's own body, closures in it left out, resolved with the callee's parameters bound to this call's arguments.
-  A returned closure carries that context, so its captured locals resolve where it is called.
-
-- A struct field or a package-level variable, through every assignment to it in the loaded repository packages: keyed and positional composite literals, assignments and initializers.
-  Each is resolved in the walk's context where the walk holds the function the assignment is in, and with that function's parameters unbound otherwise.
-
-- A function value made outside the repository: the result of a call of a function outside it, a variable or field of a package outside it, or a parameter of a body that code outside the repository calls.
-  It resolves, and where it names a function or method outside the repository, such as a method value `conn.Close`, it is classified as that function.
-
-- A method of an interface the repository declares, through the method of each named type `T` or `*T` of the loaded repository packages that implements the interface, and of each generic type with a method of that name.
-  An interface method no loaded type implements does not resolve.
-
-Any other call does not resolve: an index into a slice or map of functions, a value received from a channel, a type assertion, a conversion these rules cannot follow, or a parameter bound to no argument in a value being resolved.
-In a bubble it is a finding: the test's `synctest_unresolved` names its `file:line`, the call and why.
-
-Where these rules are silent, the walk reads code as follows:
-
-- A call through an interface the repository does not declare, such as `context.Context`, `io.Writer`, `error` or `testing.TB`, is a call into code outside the repository: a socket operation where the list above names it, as `net.Conn`'s methods, and otherwise a call the walk does not enter.
-  So that no repository type hides behind such an interface, a value of a repository type that becomes a value of an interface declared outside the repository in reached code (a call's argument, an assignment or a `var` of that interface type, a `return`, a composite literal's element or a channel send) has each method that interface names walked in the current context.
-
-- A function literal is walked where it is written, in the context of the body that holds it, so a goroutine, a deferred call and a `t.Run` or `t.Cleanup` callback run in that context, and again wherever a call resolves to it, with that call's bindings.
-  Walked where it is written, a call through its own unbound function-typed parameters calls a value made outside the repository, since whoever calls the literal supplies them.
-
-- A function or method of the repository that is named and not called, a function or method value, is walked in the current context, since anything may call it.
-
-- A context is whether the walk is in a bubble and what the parameters are bound to.
-  Each body is walked once for each context, a walk met again while it runs links to the same walk, and each test's evidence is the union over every walk its own reaches.
-  A value is resolved once for each context, and a value that a cycle cut short is not kept.
-
-- A body already four times on the walk's stack, met again in a new context, and a value built through more than 200 nested steps, are not followed further: such a call does not resolve, with that reason.
-
 The inventory records each test's `clocktest.Fake` too: a reference to `clocktest.New`, `clocktest.Held` or `clocktest.Fake` of a package whose import path ends in `/clock/clocktest`.
-`socket` lists every socket operation the test's walk reaches, in a bubble or not, and `synctest` every reference to `synctest.Test` or `synctest.Run`.
-`synctest_socket` lists those reached in a bubble, and `synctest_unresolved` the calls in a bubble that do not resolve and the bubbles the walk cannot see; the clock row judges both.
+`socket` lists every socket operation the test's reach holds, in a bubble or not, and `synctest` every reference to `synctest.Test` or `synctest.Run`.
+`synctest_socket` lists those in a bubble, and `synctest_unresolved` the calls in a bubble that do not resolve and the bubbles the walk cannot see; the clock row judges both.
 
 ### engine
 
@@ -211,7 +185,59 @@ A `_test.go` file the default build leaves out, by a `//go:build` line or a `_GO
 
 - A file no build satisfies, and one whose build's listing does not compile it or does not type-check, is a finding on the boundary and clock rows.
 
-From each test, which the testing package calls with no bindings, the walk follows every call it reaches by the clock section's rules, across the repository's packages, and lists as its helpers the functions and methods of its own directory it walks, each as its name or `Receiver.Name`, with its `file:line`.
+A file whose build needs the `odatrace` tag builds only against the hooked nats-server that `packages/envoy/scripts/forced-order.sh` prepares, so that build's listing runs in the workspace the head tree's own `packages/envoy/scripts/forced-order-prepare.sh` prepares, with no exception.
+For each module whose `odatrace` build it needs, the inventory runs that script once, as `bash <head>/packages/envoy/scripts/forced-order-prepare.sh -C <module> -out <dir>` with the `GOWORK` of the module's default listing and `<dir>` a new directory in the run's scratch directory, and keeps its arguments, output, standard error and exit status as `logs/forced-order-prepare-<module>.*`.
+The listing then runs with each line of `<dir>/go.env` added to its environment and the lines of `<dir>/go.flags` before its `-tags`.
+A preparation that fails leaves that build's inventory incomplete, one finding on the boundary and clock rows naming the script's log, and so does a listing or a type check in the prepared workspace that fails.
+
+### The reach of a test
+
+Each test's reach is computed by Rapid Type Analysis with one context-insensitive fixpoint, written with the standard library alone.
+Its roots are the test function, its test binary's `TestMain`, and each `init` function and the package-level variable initializers of each repository package the binary links, by the listing of `P.test`'s `Deps`.
+The reach is each body the roots reach through calls, the bodies handed to code outside the repository, and the methods of the types converted to an interface in it.
+A function named or written as a value and never called, or handed to no code outside the repository, adds nothing to it.
+The test's helpers are the functions and methods of its own directory in its reach, each as its name or `Receiver.Name`, with its `file:line`, so a test of a directory whose changed non-test file changed an `init` function is selected.
+
+The fixpoint runs over calls, stores and conversions together, until no location gains a value.
+It follows values of three kinds of type: functions, the NATS client's types, and interfaces the repository declares.
+Its locations are each variable, parameter and result; each struct field, one location for that field of every value of the struct type; one location for each element or key type, shared by the elements of every slice, array, map and channel and the keys of every map of that type, so aliasing, `copy`, `slices.Clone`, a comma-ok lookup and passing a container to a callee hide no value; and each call's results.
+Its values are a function or method, a function literal, a value code outside the repository made (by the call that made it), a NATS connection (by its `Connect` call), the dynamic type of a value converted to an interface the repository declares, and a value the walk cannot see, with why.
+
+A call resolves through these rules, and through nothing else:
+
+- A function or method the type checker names, an instance by its generic declaration.
+  A callee of the repository joins the reach, with its parameters and receiver taking the call's arguments and receiver; one outside the repository is classified, as the clock and boundary rows say, and not entered.
+
+- A function value, through each value its location holds.
+  A parameter holds the arguments of each call site of its function in the call graph as the fixpoint builds it, calls through values and interfaces included, and a variadic one each of its arguments.
+  A variable holds each `:=`, `=`, `var` and `range` assignment to it in the reach, a result each `return` of its body, a field each store into it in the reach, keyed and positional composite literals included, and an element or a key each store into a container of its type.
+
+- A method of an interface: that method of each type the reach converts to an interface, from any package (the repository's, the standard library's or the NATS client's), and of each dynamic type the receiver holds.
+  A type argument a generic function or type is instantiated with counts as converted to its type parameter's constraint, and a method promoted from an embedded interface field is that field's interface's.
+  A method of the standard library or the NATS client reached this way is classified as a call outside the repository.
+
+- A value made outside the repository: the result of a call of a function outside it, a variable or a field of a package outside it, and a method value of a method outside it.
+  It resolves, and where it names a function or method outside the repository, such as a method value `conn.Close`, it is classified as that function.
+  A function value that a call of code outside the repository returns may call each function value that call was handed, so a body handed to `sync.OnceFunc` runs where the function `sync.OnceFunc` returns is called.
+
+Any other value does not resolve: a type assertion, a type switch's variable, a value read through a pointer, a variable, a field or an element whose address is taken, a value a range over a function yields, a call of a value of a type parameter's type, and what code outside the repository passes a parameter of a function it is handed.
+A call through such a value does not resolve, and neither does a call of a method of an interface the repository declares on such a value, since the walk cannot see its dynamic type.
+
+Where these rules are silent, the inventory reads code as follows:
+
+- A call through an interface the repository does not declare, such as `context.Context`, `io.Writer`, `error` or `testing.TB`, is a call into code outside the repository: a socket operation where the clock row names it, as `net.Conn`'s methods, and otherwise one the walk does not enter.
+  It reaches that method of each type the reach converts to an interface too, so no repository type hides behind such an interface.
+  A value of a repository type converted to an interface declared outside the repository has each method that interface names join the reach from the body that converts it, since code outside may call them, with a function-typed receiver holding the converted value.
+
+- A function or method handed to code outside the repository joins the reach from the body that hands it out, and the call graph has an edge from that body to it: an argument of a call of code outside, an element of such an argument, a value stored in a variable or a field of a package outside the repository, and an argument of a call of a function value made outside.
+  So a goroutine, a deferred call and a `t.Run` or `t.Cleanup` callback run where they are handed out.
+  Its parameters hold what code outside passes, which the walk cannot see, except that a NATS value a NATS call passes it belongs to that call's connections.
+  Its receiver holds what the method value or the conversion that handed it out was taken from.
+
+- Another test or `TestMain` can leave a value in a package-level variable, so what a package-level variable holds comes from each store in each body, literals included, of the repository packages the binary links, not from the reach alone.
+  So does what the fields, elements and keys of the values it holds hold, through pointers, struct fields and containers, for each value of those struct, element and key types.
+  A value of an interface the repository declares carries its dynamic type with it; for an interface with methods declared outside the repository that such a value holds, each type converted to it anywhere in that code is one that a call of that interface's methods in the reach reaches.
+
 Each piece of evidence is `file:line: <what>`, with ` in <function>` where the declaration that holds it is not the test; an unresolved call is `file:line: <call>: <why>`.
 Every list is sorted, so the same range gives the same bytes.
 
@@ -354,6 +380,7 @@ It exits 1 when a row fails, prints each finding as `<row>: <finding>`, and prin
 
 `roles-v-architecture` needs a clone whose history holds both commits: a shallow CI checkout holds none but its head, and a clone made with `--filter=blob:none` fetches the blobs it lacks.
 It needs `go`, `git`, `tar` and `date` on `PATH`: `go` builds the inventory, runs `go list` in the head's modules, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`.
+A range that affects a test file needing the `odatrace` tag needs `jq` and `patch` too, for `forced-order-prepare.sh`, which copies nats-server's source out of the module cache, or fetches it from the module proxy where the cache holds none.
 It needs about half a gigabyte under `${TMPDIR:-/tmp}` for the head's tree.
 It starts no NATS, reads no database and reaches no deployed service.
 

@@ -229,8 +229,12 @@ func (r *runner) testInventory(changes []change) []testEntry {
 
 // inventoryOf type-checks the test packages of each root of a listing, the package with its own
 // _test.go files and the external test package, and inventories the tests their _test.go files
-// declare: every one, or with only set, those of the files it names.
+// declare: every one, or with only set, those of the files it names. An unlisted listing has
+// nothing to read beyond the finding that says why.
 func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[string]bool, changedTests map[string]bool, changedSymbols map[string]map[string]string) []testEntry {
+	if l.unlisted {
+		return nil
+	}
 	rootIDs := map[string]bool{}
 	for _, importPath := range roots {
 		rootIDs[importPath] = true
@@ -266,7 +270,8 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 		}
 	}
 	l.reportTypeErrors()
-	w := newWalker(l)
+	p := newProgram(l)
+	bases := map[string]*state{}
 	var entries []testEntry
 	for _, tf := range files {
 		var links []string
@@ -274,7 +279,11 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 			links = main.Deps
 		}
 		linksNATS := slices.ContainsFunc(links, func(dep string) bool { return strings.HasPrefix(dep, "github.com/nats-io/") })
-		linksSynctest := slices.Contains(links, "testing/synctest")
+		base := bases[tf.importPath]
+		if base == nil {
+			base = p.binaryBase(tf.importPath, links)
+			bases[tf.importPath] = base
+		}
 		info := r.logic[tf.dir]
 		for _, declared := range tf.file.Decls {
 			fn, ok := declared.(*ast.FuncDecl)
@@ -282,7 +291,7 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 				continue
 			}
 			obj, _ := tf.pkg.info.Defs[fn.Name].(*types.Func)
-			node := w.decls[obj]
+			node := p.decls[obj]
 			if node == nil {
 				continue
 			}
@@ -291,17 +300,17 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 			if changedTests[at.Filename] {
 				because = append(because, "declared in a changed test file")
 			}
-			found := w.reachOf(node, changedSymbols[tf.dir])
+			reach := newState(p, base)
+			reach.activate(node)
+			reach.solve()
+			found := reach.reachOf(node, changedSymbols[tf.dir])
 			if len(found.touched) > 0 {
 				because = append(because, "reaches what the change altered: "+strings.Join(slices.Sorted(maps.Keys(found.touched)), ", "))
 			}
 			if len(because) == 0 {
 				continue
 			}
-			clockUnresolved := maps.Clone(found.bubbleUnresolved)
-			if linksSynctest {
-				maps.Copy(clockUnresolved, found.hidden)
-			}
+			clockUnresolved := found.bubbleUnresolved
 			logicUnresolved := map[string]bool{}
 			if info.logic && linksNATS {
 				logicUnresolved = found.unresolved
