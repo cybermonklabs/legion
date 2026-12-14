@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -69,14 +70,17 @@ func famReplayRun(t *testing.T, h *identifierRefusalsHarness) {
 			if beforeRow != c.RowDigest {
 				t.Fatalf("%s: W-seeded request_keys row changed across upgrade", c.Name)
 			}
+			if c.RunHeader != "" {
+				famReplayRunRefusedRun(t, h, upgraded, c)
+				return
+			}
 
 			ans, logLines := famKeyedSendRaw(t, upgraded, c.Method, c.Path, c.Headers, c.Body, h.nextUserAgent("replay-"+c.Template))
 			afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, c.Login, c.Key, true)
 			if afterRow != beforeRow {
 				t.Errorf("%s: repeat modified held request_keys row", c.Name)
 			}
-
-			if c.Early != nil && c.RunHeader == "" {
+			if c.Early != nil {
 				famKeyedAssertPreClaimRefusal(t, "keyed/legacy-refusal-replay/"+c.Name, c.Early.Status, c.Early.Code, c.Early.Field, c.Tokens, ans, logLines)
 				return
 			}
@@ -158,31 +162,8 @@ func famReplayAssertStoredReplay(t *testing.T, c famReplayCase, ans httpAnswer, 
 	}
 	gotErr, _ := gotMap["error"].(string)
 	storedErr, _ := storedMap["error"].(string)
-
-	if c.Question {
-		wantQuoted := strconv.Quote(famKeyedQuestionPlaceholder)
-		if !strings.Contains(gotErr, wantQuoted) {
-			t.Errorf("%s: T35 replay error missing whole-question placeholder (sha256=%s)", c.Name, sha256HexString(gotErr))
-		}
-		if strings.Contains(gotErr, "Approve ") {
-			t.Errorf("%s: T35 replay leaked original question prefix", c.Name)
-		}
-	} else if !strings.Contains(gotErr, famKeyedValuePlaceholder) {
-		t.Errorf("%s: replay error missing placeholder (sha256=%s)", c.Name, sha256HexString(gotErr))
-	}
-	if gotErr == storedErr {
-		t.Errorf("%s: replay error was not corrected (sha256=%s)", c.Name, sha256HexString(gotErr))
-	}
-	if famReplayHoldsRawLoneCR(gotErr) {
-		t.Errorf("%s: replay error still holds raw lone CR (sha256=%s)", c.Name, sha256HexString(gotErr))
-	}
-	if famReplayHoldsEscapedLoneCR(gotErr) {
-		t.Errorf("%s: replay error still holds escaped lone CR (sha256=%s)", c.Name, sha256HexString(gotErr))
-	}
-	for _, rawVal := range c.SlotValues {
-		if strings.Contains(gotErr, rawVal) || strings.Contains(gotErr, strconv.Quote(rawVal)) {
-			t.Errorf("%s: replay error still carries original slot value (sha256=%s)", c.Name, sha256HexString(gotErr))
-		}
+	for _, problem := range famReplayErrorCorrectionProblems(c, storedErr, gotErr) {
+		t.Errorf("%s: %s", c.Name, problem)
 	}
 	if len(c.Tokens) > 0 {
 		if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
@@ -206,6 +187,113 @@ func famReplayAssertStoredReplay(t *testing.T, c famReplayCase, ans httpAnswer, 
 	}
 	if c.SpecForm {
 		famReplayAssertSpecFormMembers(t, c.Name, storedMap, gotMap)
+	}
+}
+
+// famReplayErrorCorrectionProblems is each way gotErr, the error a replay answered, fails to be
+// storedErr with its lone-CR identifier slots replaced; empty when it is that correction.
+func famReplayErrorCorrectionProblems(c famReplayCase, storedErr, gotErr string) []string {
+	var problems []string
+	if c.Question {
+		if !strings.Contains(gotErr, strconv.Quote(famKeyedQuestionPlaceholder)) {
+			problems = append(problems, fmt.Sprintf("T35 replay error missing whole-question placeholder (sha256=%s)", sha256HexString(gotErr)))
+		}
+		if strings.Contains(gotErr, "Approve ") {
+			problems = append(problems, "T35 replay leaked original question prefix")
+		}
+	} else if !strings.Contains(gotErr, famKeyedValuePlaceholder) {
+		problems = append(problems, fmt.Sprintf("replay error missing placeholder (sha256=%s)", sha256HexString(gotErr)))
+	}
+	if gotErr == storedErr {
+		problems = append(problems, fmt.Sprintf("replay error was not corrected (sha256=%s)", sha256HexString(gotErr)))
+	}
+	if famReplayHoldsRawLoneCR(gotErr) {
+		problems = append(problems, fmt.Sprintf("replay error still holds raw lone CR (sha256=%s)", sha256HexString(gotErr)))
+	}
+	if famReplayHoldsEscapedLoneCR(gotErr) {
+		problems = append(problems, fmt.Sprintf("replay error still holds escaped lone CR (sha256=%s)", sha256HexString(gotErr)))
+	}
+	for _, rawVal := range c.SlotValues {
+		if strings.Contains(gotErr, rawVal) || strings.Contains(gotErr, strconv.Quote(rawVal)) {
+			problems = append(problems, fmt.Sprintf("replay error still carries original slot value (sha256=%s)", sha256HexString(gotErr)))
+		}
+	}
+	return problems
+}
+
+// famReplayStoredErrorPermissions is the one B-to-H difference a replay of a stored refusal may
+// hold: H's error is B's, the stored error, with its lone-CR identifier slots replaced.
+func famReplayStoredErrorPermissions(c famReplayCase) []identifierR4Permission {
+	if !c.SlotLoneCR {
+		return nil
+	}
+	var stored struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(c.StoredBody, &stored)
+	return []identifierR4Permission{{
+		RuleID: "R4-stored-refusal-replay",
+		Path:   "$.error",
+		Check: func(left, right any) error {
+			bErr, bOK := left.(string)
+			hErr, hOK := right.(string)
+			if !bOK || !hOK {
+				return fmt.Errorf("error members are %T and %T, want strings", left, right)
+			}
+			if bErr != stored.Error {
+				return fmt.Errorf("B's error is not the stored error (sha256=%s)", sha256HexString(bErr))
+			}
+			if problems := famReplayErrorCorrectionProblems(c, bErr, hErr); len(problems) > 0 {
+				return errors.New(strings.Join(problems, "; "))
+			}
+			return nil
+		},
+	}}
+}
+
+var famReplayRefusedRunTables = []string{
+	"artifacts", "artifact_versions", "issue_external_links", "broadcasts", "messages", "message_deliveries",
+	"delivery_session_groups", "delivery_session_group_members", "going_requests", "going_events",
+}
+
+// famReplayRunRefusedRun repeats a W-stored refusal whose run withinGoingRun refuses, on
+// migration-compatible B and then on H against the same row: B's answer is today's
+// answerRefusedRun, which H must give but for the stored error's corrected slots, each repeat
+// with no effect.
+func famReplayRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded *identifierRoleStack, c famReplayCase) {
+	t.Helper()
+	base := h.ensureBaseOn(t, upgraded.DatabaseURL)
+	label := "keyed/legacy-refusal-replay/" + c.Name
+	observe := func(stack *identifierRoleStack) (httpAnswer, identifierObservedAnswer, []string) {
+		t.Helper()
+		ctx := context.Background()
+		stack.quiesce(t, label+"/"+stack.Role)
+		before := captureEffectSnapshot(t, ctx, stack.Pool, stack.Probes, famReplayRefusedRunTables)
+		ans, obs, logLines := famKeyedSendObserved(t, stack, c.Method, c.Path, c.Headers, c.Body, h.nextUserAgent("replay-run-"+c.Template))
+		after := captureEffectSnapshot(t, ctx, stack.Pool, stack.Probes, famReplayRefusedRunTables)
+		assertEffectSnapshotEqual(t, label+"/"+stack.Role, before, after)
+		if famKeyedKeyRowDigest(t, stack.Pool, c.Login, c.Key, true) != c.RowDigest {
+			t.Errorf("%s: %s's refused-run repeat modified the held request_keys row", label, stack.Role)
+		}
+		return ans, obs, logLines
+	}
+
+	bAns, bObs, _ := observe(base)
+	if bAns.status != c.StoredStatus || !bytes.Equal(bAns.body, c.StoredBody) {
+		t.Errorf("%s: B answered %d sha256=%s, want the stored %d sha256=%s",
+			label, bAns.status, sha256HexString(string(bAns.body)), c.StoredStatus, sha256HexString(string(c.StoredBody)))
+	}
+	if bAns.header.Get(contracts.IdempotencyKeyHeader) != c.Key || bAns.header.Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Errorf("%s: B did not replay the stored answer under its key", label)
+	}
+
+	hAns, hObs, hLogs := observe(upgraded)
+	famReplayAssertStoredReplay(t, c, hAns, hLogs)
+	if res := compareIdentifierAnswers(bObs, hObs, identifierComparisonConfig{
+		Mode:          compareBToH,
+		R4Permissions: famReplayStoredErrorPermissions(c),
+	}); !res.Equal {
+		t.Errorf("%s: B-to-H comparison found %d differences: %s", label, len(res.Differences), famKeyedComparisonSummary(res))
 	}
 }
 

@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,11 +18,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() {
@@ -38,34 +44,93 @@ func init() {
 	})
 }
 
+// famClientAttemptRecord is one upload attempt the CLI sent through the proxy. key is the raw
+// Idempotency-Key, kept unexported so no failure message or log line prints it.
 type famClientAttemptRecord struct {
-	TargetRole  string
-	Method      string
-	Path        string
-	ContentType string
-	KeySHA256   string
-	HasKey      bool
-	BodySHA256  string
-	RawBody     []byte
-	Status      int
-	Code        string
-	KeyEchoed   bool
-	Dropped     bool
+	TargetRole       string
+	Method           string
+	Path             string
+	Query            string
+	ContentType      string
+	RunSHA256        string
+	KeySHA256        string
+	HasKey           bool
+	BodySHA256       string
+	RawBody          []byte
+	Forwarded        bool
+	Status           int
+	Code             string
+	KeyEchoed        bool
+	Replayed         string
+	Header           http.Header
+	TransferEncoding []string
+	Answer           []byte
+	Window           identifierTimeWindow
+	Dropped          bool
+	key              string
 }
 
+// famClientStep routes one upload attempt. A Gate holds the attempt until the test opens it and
+// sends it to the stack it opens with; an attempt its client gives up on first is recorded and
+// never forwarded. Detach forwards on a context of its own and hangs up on the client once Held
+// returns, a transport fault while the target still runs the write; the target's answer is
+// recorded when it arrives. Hooks run on the proxy's goroutines, so a test hands them a
+// famClientHandoff and makes its checks on its own goroutine.
 type famClientStep struct {
 	Target        *identifierRoleStack
+	Gate          *famClientGate
 	Drop          bool
-	BeforeForward func()
+	Detach        bool
+	BeforeForward func(famClientAttemptRecord)
+	Held          func(famClientAttemptRecord)
+	AfterAnswer   func(famClientAttemptRecord)
+}
+
+type famClientGate struct {
+	opened chan struct{}
+	target *identifierRoleStack
+}
+
+func newFamClientGate() *famClientGate {
+	return &famClientGate{opened: make(chan struct{})}
+}
+
+func (g *famClientGate) open(target *identifierRoleStack) {
+	g.target = target
+	close(g.opened)
+}
+
+type famClientHandoff struct {
+	reached chan famClientAttemptRecord
+	resume  chan struct{}
+}
+
+func newFamClientHandoff() *famClientHandoff {
+	return &famClientHandoff{reached: make(chan famClientAttemptRecord, 1), resume: make(chan struct{})}
+}
+
+func (hf *famClientHandoff) hook(rec famClientAttemptRecord) {
+	hf.reached <- rec
+	<-hf.resume
+}
+
+type famClientAnswer struct {
+	status           int
+	header           http.Header
+	transferEncoding []string
+	body             []byte
+	window           identifierTimeWindow
 }
 
 type famClientProxy struct {
 	server        *httptest.Server
-	defaultTarget *identifierRoleStack
 	uploadPath    string
 	steps         []famClientStep
+	quit          chan struct{}
 	mu            sync.Mutex
+	defaultTarget *identifierRoleStack
 	attempts      []famClientAttemptRecord
+	settled       []chan struct{}
 }
 
 func famClientStartProxy(t *testing.T, defaultTarget *identifierRoleStack, uploadPath string, steps []famClientStep) *famClientProxy {
@@ -74,6 +139,7 @@ func famClientStartProxy(t *testing.T, defaultTarget *identifierRoleStack, uploa
 		defaultTarget: defaultTarget,
 		uploadPath:    uploadPath,
 		steps:         steps,
+		quit:          make(chan struct{}),
 	}
 	client := &http.Client{
 		Transport:     &http.Transport{DisableCompression: true},
@@ -88,132 +154,263 @@ func famClientStartProxy(t *testing.T, defaultTarget *identifierRoleStack, uploa
 			http.Error(w, "read request body", http.StatusBadGateway)
 			return
 		}
-		isUpload := r.Method == http.MethodPost && r.URL.Path == p.uploadPath
-		target := p.defaultTarget
-		drop := false
-		var beforeForward func()
-		attemptIdx := -1
-		if isUpload {
+		method, uri, header := r.Method, r.URL.RequestURI(), r.Header.Clone()
+		if method != http.MethodPost || r.URL.Path != p.uploadPath {
 			p.mu.Lock()
-			attemptIdx = len(p.attempts)
-			if attemptIdx < len(p.steps) {
-				target = p.steps[attemptIdx].Target
-				drop = p.steps[attemptIdx].Drop
-				beforeForward = p.steps[attemptIdx].BeforeForward
-			} else if len(p.steps) > 0 {
-				target = p.steps[len(p.steps)-1].Target
-			}
+			target := p.defaultTarget
 			p.mu.Unlock()
-		}
-		if beforeForward != nil {
-			beforeForward()
-		}
-
-		outURL := target.Process.url(r.URL.RequestURI())
-		outReq, err := http.NewRequestWithContext(r.Context(), r.Method, outURL, bytes.NewReader(bodyBytes))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		outReq.Host = idRefCanonicalHost
-		for k, vals := range r.Header {
-			for _, v := range vals {
-				outReq.Header.Add(k, v)
+			ans, err := famClientForward(r.Context(), client, target, method, uri, header, bodyBytes)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
 			}
-		}
-		outReq.Header.Set("Accept-Encoding", "identity")
-		resp, err := client.Do(outReq)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		respBody, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			famClientWriteAnswer(w, ans)
 			return
 		}
 
-		if isUpload {
-			key := r.Header.Get("Idempotency-Key")
-			keySHA := ""
-			if key != "" {
-				sum := sha256.Sum256([]byte(key))
-				keySHA = hex.EncodeToString(sum[:])
+		idx, step, rec := p.arrive(r, bodyBytes)
+		target := step.Target
+		if step.Gate != nil {
+			select {
+			case <-step.Gate.opened:
+				target = step.Gate.target
+			case <-r.Context().Done():
+				p.settle(idx, rec)
+				return
+			case <-p.quit:
+				p.settle(idx, rec)
+				return
 			}
-			bodySum := sha256.Sum256(bodyBytes)
-			code := ""
-			if rb, parseErr := parseRefusalBody(respBody); parseErr == nil {
-				code = rb.Code
-			}
-			p.mu.Lock()
-			p.attempts = append(p.attempts, famClientAttemptRecord{
-				TargetRole:  target.Role,
-				Method:      r.Method,
-				Path:        r.URL.Path,
-				ContentType: r.Header.Get("Content-Type"),
-				KeySHA256:   keySHA,
-				HasKey:      key != "",
-				BodySHA256:  hex.EncodeToString(bodySum[:]),
-				RawBody:     bytes.Clone(bodyBytes),
-				Status:      resp.StatusCode,
-				Code:        code,
-				KeyEchoed:   resp.Header.Get("Idempotency-Key") != "",
-				Dropped:     drop,
-			})
-			p.mu.Unlock()
+		}
+		rec.TargetRole = target.Role
+		if !p.call(step.BeforeForward, rec) {
+			p.settle(idx, rec)
+			return
 		}
 
-		if drop {
-			if hj, ok := w.(http.Hijacker); ok {
-				if conn, _, hErr := hj.Hijack(); hErr == nil {
-					_ = conn.Close()
-					return
+		if step.Detach {
+			detached := rec
+			go func() {
+				ans, err := famClientForward(context.Background(), client, target, method, uri, header, bodyBytes)
+				if err == nil {
+					detached = famClientWithAnswer(detached, ans, true)
 				}
-			}
+				p.settle(idx, detached)
+			}()
+			p.call(step.Held, rec)
+			famClientHangUp(w)
 			return
 		}
 
-		for k, vals := range resp.Header {
-			if strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Transfer-Encoding") {
-				continue
-			}
-			for _, v := range vals {
-				w.Header().Add(k, v)
-			}
+		ans, err := famClientForward(r.Context(), client, target, method, uri, header, bodyBytes)
+		if err != nil {
+			p.settle(idx, rec)
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
 		}
-		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(respBody)
+		rec = famClientWithAnswer(rec, ans, step.Drop)
+		p.settle(idx, rec)
+		if !p.call(step.AfterAnswer, rec) || step.Drop {
+			famClientHangUp(w)
+			return
+		}
+		famClientWriteAnswer(w, ans)
 	}))
+	// Cleanups run last-registered first: quit unblocks a handler parked in a gate or a hook, so
+	// the server's Close, which waits for every handler, can return after a failed test.
 	t.Cleanup(p.server.Close)
+	t.Cleanup(func() { close(p.quit) })
 	return p
+}
+
+func (p *famClientProxy) arrive(r *http.Request, body []byte) (int, famClientStep, famClientAttemptRecord) {
+	key := r.Header.Get(contracts.IdempotencyKeyHeader)
+	bodySum := sha256.Sum256(body)
+	rec := famClientAttemptRecord{
+		Method:      r.Method,
+		Path:        r.URL.Path,
+		Query:       r.URL.RawQuery,
+		ContentType: r.Header.Get("Content-Type"),
+		HasKey:      key != "",
+		BodySHA256:  hex.EncodeToString(bodySum[:]),
+		RawBody:     bytes.Clone(body),
+		key:         key,
+	}
+	if key != "" {
+		rec.KeySHA256 = sha256HexString(key)
+	}
+	if runs := r.Header.Values(contracts.GoingRunHeader); len(runs) > 0 {
+		rec.RunSHA256 = sha256HexString(strings.Join(runs, ", "))
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	idx := len(p.attempts)
+	step := famClientStep{Target: p.defaultTarget}
+	if idx < len(p.steps) {
+		step = p.steps[idx]
+	} else if len(p.steps) > 0 {
+		step = p.steps[len(p.steps)-1]
+	}
+	p.attempts = append(p.attempts, rec)
+	p.settled = append(p.settled, make(chan struct{}))
+	return idx, step, rec
+}
+
+func (p *famClientProxy) settle(idx int, rec famClientAttemptRecord) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.attempts[idx] = rec
+	close(p.settled[idx])
+}
+
+// call runs a hook, and gives up waiting once the test has ended, so a hook a failed test never
+// released cannot hold the server's Close.
+func (p *famClientProxy) call(hook func(famClientAttemptRecord), rec famClientAttemptRecord) bool {
+	if hook == nil {
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		hook(rec)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-p.quit:
+		return false
+	}
+}
+
+func (p *famClientProxy) setDefaultTarget(target *identifierRoleStack) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.defaultTarget = target
+}
+
+// settledAttempt waits for upload attempt i (from 0) to arrive and settle: answered, or given up.
+func (p *famClientProxy) settledAttempt(t *testing.T, i int) famClientAttemptRecord {
+	t.Helper()
+	settled := testwait.Until(t, fmt.Sprintf("upload attempt %d to reach the proxy", i+1), func() (<-chan struct{}, bool) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if i < len(p.settled) {
+			return p.settled[i], true
+		}
+		return nil, false
+	})
+	testwait.Receive(t, fmt.Sprintf("upload attempt %d to settle", i+1), settled)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.attempts[i]
 }
 
 func (p *famClientProxy) recordedAttempts() []famClientAttemptRecord {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	out := make([]famClientAttemptRecord, len(p.attempts))
-	copy(out, p.attempts)
-	return out
+	return slices.Clone(p.attempts)
+}
+
+func famClientForward(ctx context.Context, client *http.Client, target *identifierRoleStack, method, uri string, header http.Header, body []byte) (famClientAnswer, error) {
+	outReq, err := http.NewRequestWithContext(ctx, method, target.Process.url(uri), bytes.NewReader(body))
+	if err != nil {
+		return famClientAnswer{}, err
+	}
+	outReq.Host = idRefCanonicalHost
+	for k, vals := range header {
+		for _, v := range vals {
+			outReq.Header.Add(k, v)
+		}
+	}
+	outReq.Header.Set("Accept-Encoding", "identity")
+	start := time.Now().UTC().Add(-100 * time.Millisecond)
+	resp, err := client.Do(outReq)
+	if err != nil {
+		return famClientAnswer{}, err
+	}
+	respBody, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return famClientAnswer{}, err
+	}
+	return famClientAnswer{
+		status:           resp.StatusCode,
+		header:           resp.Header,
+		transferEncoding: slices.Clone(resp.TransferEncoding),
+		body:             respBody,
+		window:           identifierTimeWindow{Start: start, End: time.Now().UTC().Add(100 * time.Millisecond)},
+	}, nil
+}
+
+func famClientWithAnswer(rec famClientAttemptRecord, ans famClientAnswer, dropped bool) famClientAttemptRecord {
+	rec.Forwarded = true
+	rec.Status = ans.status
+	if rb, err := parseRefusalBody(ans.body); err == nil {
+		rec.Code = rb.Code
+	}
+	echoed := ans.header.Get(contracts.IdempotencyKeyHeader)
+	rec.KeyEchoed = echoed != "" && echoed == rec.key
+	rec.Replayed = ans.header.Get(contracts.IdempotencyReplayedHeader)
+	rec.Header = ans.header
+	rec.TransferEncoding = ans.transferEncoding
+	rec.Answer = ans.body
+	rec.Window = ans.window
+	rec.Dropped = dropped
+	return rec
+}
+
+func famClientWriteAnswer(w http.ResponseWriter, ans famClientAnswer) {
+	for k, vals := range ans.header {
+		if strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Transfer-Encoding") {
+			continue
+		}
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	w.WriteHeader(ans.status)
+	_, _ = w.Write(ans.body)
+}
+
+func famClientHangUp(w http.ResponseWriter) {
+	if hj, ok := w.(http.Hijacker); ok {
+		if conn, _, err := hj.Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}
+}
+
+func famClientObserved(rec famClientAttemptRecord, buildCommit string) identifierObservedAnswer {
+	return identifierObservedAnswer{
+		Method:           rec.Method,
+		Status:           rec.Status,
+		Header:           rec.Header,
+		TransferEncoding: rec.TransferEncoding,
+		Body:             rec.Answer,
+		Window:           rec.Window,
+		BuildCommit:      buildCommit,
+	}
 }
 
 type famClientCLIRun struct {
 	ExitCode int
 	Stdout   []byte
 	Stderr   []byte
+	Err      error
 }
 
-func famClientRunCLI(t *testing.T, cliPath, serverURL, token string, args ...string) famClientCLIRun {
+// famClientStartCLI starts the real dispatch command and answers its run once it exits; within
+// bounds it, and the test's end stops it.
+func famClientStartCLI(t *testing.T, within time.Duration, cliPath, serverURL, token string, args ...string) <-chan famClientCLIRun {
 	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("bun not found on PATH: %v", err)
 	}
 	home := t.TempDir()
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	cmdArgs := append([]string{cliPath}, args...)
-	cmd := exec.CommandContext(ctx, bun, cmdArgs...)
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, bun, append([]string{cliPath}, args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -228,32 +425,47 @@ func famClientRunCLI(t *testing.T, cliPath, serverURL, token string, args ...str
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err = cmd.Run()
-	exitCode := 0
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			exitCode = ee.ExitCode()
-		} else {
-			t.Fatalf("run dispatch CLI %v: %v", args, err)
+	done := make(chan famClientCLIRun, 1)
+	go func() {
+		err := cmd.Run()
+		run := famClientCLIRun{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+		var exitErr *exec.ExitError
+		switch {
+		case errors.As(err, &exitErr):
+			run.ExitCode = exitErr.ExitCode()
+		case err != nil:
+			run.Err = err
 		}
+		done <- run
+	}()
+	return done
+}
+
+func famClientRunCLI(t *testing.T, cliPath, serverURL, token string, args ...string) famClientCLIRun {
+	t.Helper()
+	run := <-famClientStartCLI(t, 90*time.Second, cliPath, serverURL, token, args...)
+	if run.Err != nil {
+		t.Fatalf("run dispatch CLI %v: %v", args, run.Err)
 	}
-	return famClientCLIRun{
-		ExitCode: exitCode,
-		Stdout:   stdout.Bytes(),
-		Stderr:   stderr.Bytes(),
-	}
+	return run
 }
 
 // famClientServiceUnsettledRe matches DispatchWriteUnsettledError when its last error is a
 // DispatchServiceError (such as an enforcing pre-claim 400 refusal with no Idempotency-Key echo).
 var famClientServiceUnsettledRe = regexp.MustCompile(`^([A-Z][A-Z0-9_]+): (.+) \(the last of (\d+) attempts\), and an earlier attempt of the write may have reached Dispatch, so it may or may not have taken effect\.`)
 
+// famClientUnsettledKeyRe matches the advice DispatchWriteUnsettledError prints only when the
+// write carried an Idempotency-Key (its key field is set), so it shows the error kept the key.
+var famClientUnsettledKeyRe = regexp.MustCompile(`may or may not have taken effect\. Dispatch finishes an attempt it received whatever this command does, so read the write back before you send it again: a new command sends it under a new key\.`)
+
 type famClientParsedOutcome struct {
-	Kind      string
-	Code      string
-	Attempts  int
-	Unsettled bool
-	Message   string
+	Kind       string
+	ErrorClass string
+	Code       string
+	Attempts   int
+	Unsettled  bool
+	KeyCarried bool
+	Message    string
 }
 
 func famClientParseOutcome(stdout, stderr []byte, exitCode int) (famClientParsedOutcome, error) {
@@ -268,11 +480,13 @@ func famClientParseOutcome(stdout, stderr []byte, exitCode int) (famClientParsed
 				return famClientParsedOutcome{}, err
 			}
 			return famClientParsedOutcome{
-				Kind:      "unsettled-refusal",
-				Code:      m[1],
-				Attempts:  n,
-				Unsettled: true,
-				Message:   combined,
+				Kind:       "unsettled-refusal",
+				ErrorClass: "DispatchWriteUnsettledError",
+				Code:       m[1],
+				Attempts:   n,
+				Unsettled:  true,
+				KeyCarried: famClientUnsettledKeyRe.MatchString(combined),
+				Message:    combined,
 			}, nil
 		}
 	}
@@ -280,13 +494,237 @@ func famClientParseOutcome(stdout, stderr []byte, exitCode int) (famClientParsed
 	if err != nil {
 		return famClientParsedOutcome{}, err
 	}
-	return famClientParsedOutcome{
+	out := famClientParsedOutcome{
 		Kind:      base.Kind,
 		Code:      base.Code,
 		Attempts:  base.Attempts,
 		Unsettled: base.Unsettled,
 		Message:   base.Message,
-	}, nil
+	}
+	switch {
+	case base.Unsettled:
+		out.ErrorClass = "DispatchWriteUnsettledError"
+		out.KeyCarried = famClientUnsettledKeyRe.MatchString(combined)
+	case base.Kind == "refusal":
+		out.ErrorClass = "DispatchServiceError"
+	default:
+		out.ErrorClass = "none"
+	}
+	return out, nil
+}
+
+// famClientOutcome parses the CLI's printed outcome and logs it by digest, exit status and error
+// class, never by value.
+func famClientOutcome(t *testing.T, label string, run famClientCLIRun) (famClientParsedOutcome, error) {
+	t.Helper()
+	out, err := famClientParseOutcome(run.Stdout, run.Stderr, run.ExitCode)
+	t.Logf("%s: CLI exit=%d class=%s kind=%s code=%s attempts=%d key_carried=%t stdout_sha256=%s stderr_sha256=%s parse_err=%v",
+		label, run.ExitCode, out.ErrorClass, out.Kind, out.Code, out.Attempts, out.KeyCarried,
+		sha256HexString(string(run.Stdout)), sha256HexString(string(run.Stderr)), err)
+	return out, err
+}
+
+// famClientCheckNoLeak scans the enforcing answer the proxy recorded, the stack's log lines since
+// beforeLog, and the CLI's printed output for either side token.
+func famClientCheckNoLeak(t *testing.T, label string, stack *identifierRoleStack, beforeLog int, rec famClientAttemptRecord, run famClientCLIRun, tokens []identifierSideTokenPair) {
+	t.Helper()
+	var logLines []string
+	if out := stack.Process.Output.String(); beforeLog <= len(out) {
+		parsed, err := parseDispatchLogOutput([]byte(out[beforeLog:]))
+		if err != nil {
+			t.Fatalf("%s: parse %s logs: %v", label, stack.Role, err)
+		}
+		logLines = parsed.AllLines
+	}
+	if findings := scanIdentifierLeaks(rec.Answer, rec.Header, logLines, identifierLeakScanConfig{CaseID: label, Tokens: tokens}); len(findings) != 0 {
+		t.Errorf("%s: layered R4 scanner detected leak in %s's answer or logs: %s", label, stack.Role, formatLeakFindingsSummary(findings))
+	}
+	printed := []string{string(run.Stdout), string(run.Stderr)}
+	if findings := scanIdentifierLeaks(nil, nil, printed, identifierLeakScanConfig{CaseID: label + "/cli", Tokens: tokens}); len(findings) != 0 {
+		t.Errorf("%s: CLI output leaked a lone-CR identifier side token: %s", label, formatLeakFindingsSummary(findings))
+	}
+}
+
+// famClientSDKDriverSource is a separately labelled SDK process, not the dispatch command: the
+// unchanged DispatchClient keyed upload (projectArtifact with the caller's key), given through its
+// declared fetchImpl seam an adapter that adds one fixed Dispatch-Going-Run header to every send
+// and records a clone of each answer, and otherwise hands the request to fetch and the response or
+// error back unchanged. No production client sends that header (envoy-client has no sender of
+// GOING_RUN_HEADER; api.GoingCaller has no production builder), so no stock client can reach
+// withinGoingRun's refused-run branch. The two %s are the client's bearer.ts and dispatch-http.ts.
+const famClientSDKDriverSource = `import { bearerCredential } from %s;
+import { DispatchClient } from %s;
+
+const call = JSON.parse(process.env.FAM_CLIENT_SDK_CALL ?? "{}");
+const seen: Promise<Record<string, unknown>>[] = [];
+const adapter = Object.assign(
+  async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+    const headers = new Headers(init?.headers);
+    headers.set("Dispatch-Going-Run", call.run);
+    const response = await fetch(input, { ...init, headers });
+    const copy = response.clone();
+    seen.push(
+      copy.arrayBuffer().then((body) => ({
+        status: copy.status,
+        headers: Object.fromEntries(copy.headers),
+        body: Buffer.from(body).toString("base64"),
+      }))
+    );
+    return response;
+  },
+  { preconnect: fetch.preconnect }
+);
+
+const client = new DispatchClient(call.url, bearerCredential(call.token), adapter);
+let outcome: Record<string, unknown>;
+try {
+  const result = await client.projectArtifact(
+    call.project,
+    { name: call.name, content: call.content },
+    call.key
+  );
+  outcome = { kind: "returned", result: Buffer.from(JSON.stringify(result)).toString("base64") };
+} catch (error) {
+  const fields = (error ?? {}) as Record<string, unknown>;
+  outcome = {
+    kind: "threw",
+    class: error instanceof Error ? error.constructor.name : typeof error,
+    code: typeof fields.code === "string" ? fields.code : "",
+    status: typeof fields.status === "number" ? fields.status : 0,
+    key_matches: fields.key === call.key,
+    attempts: typeof fields.attempts === "number" ? fields.attempts : 0,
+  };
+}
+console.log(JSON.stringify({ outcome, observed: await Promise.all(seen) }));
+`
+
+type famClientSDK struct {
+	bun    string
+	dir    string
+	driver string
+}
+
+// famClientSDKCall is one projectArtifact call; the driver reads it from FAM_CLIENT_SDK_CALL.
+type famClientSDKCall struct {
+	URL     string `json:"url"`
+	Token   string `json:"token"`
+	Run     string `json:"run"`
+	Project string `json:"project"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	Key     string `json:"key"`
+}
+
+type famClientSDKAnswer struct {
+	Status  int               `json:"status"`
+	Headers map[string]string `json:"headers"`
+	Body    []byte            `json:"body"`
+}
+
+type famClientSDKOutcome struct {
+	Kind       string `json:"kind"`
+	Result     []byte `json:"result"`
+	Class      string `json:"class"`
+	Code       string `json:"code"`
+	Status     int    `json:"status"`
+	KeyMatches bool   `json:"key_matches"`
+	Attempts   int    `json:"attempts"`
+}
+
+type famClientSDKRun struct {
+	ExitCode int
+	Stdout   []byte
+	Stderr   []byte
+	Outcome  famClientSDKOutcome
+	Observed []famClientSDKAnswer
+}
+
+// famClientWriteSDKDriver writes the driver to a directory of its own and binds it, by digest, to
+// the exact client modules of the tree whose dispatch command cliPath is, and to bun's version.
+func famClientWriteSDKDriver(t *testing.T, cliPath string) famClientSDK {
+	t.Helper()
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatalf("bun not found on PATH: %v", err)
+	}
+	pkg := filepath.Dir(filepath.Dir(cliPath))
+	bearerModule := filepath.Join(pkg, "src", "bearer.ts")
+	httpModule := filepath.Join(pkg, "src", "dispatch-http.ts")
+	digests := make([]string, 0, 2)
+	for _, module := range []string{bearerModule, httpModule} {
+		raw, err := os.ReadFile(module)
+		if err != nil {
+			t.Fatalf("read client module beside the dispatch command: %v", err)
+		}
+		digests = append(digests, sha256HexString(string(raw)))
+	}
+	source := fmt.Sprintf(famClientSDKDriverSource, strconv.Quote(bearerModule), strconv.Quote(httpModule))
+	driver := filepath.Join(t.TempDir(), "keyed-sdk-driver.ts")
+	if err := os.WriteFile(driver, []byte(source), 0o600); err != nil {
+		t.Fatalf("write SDK driver: %v", err)
+	}
+	version, err := exec.Command(bun, "--version").Output()
+	if err != nil {
+		t.Fatalf("bun --version: %v", err)
+	}
+	t.Logf("SDK process: driver sha256=%s bearer.ts sha256=%s dispatch-http.ts sha256=%s bun=%s",
+		sha256HexString(source), digests[0], digests[1], strings.TrimSpace(string(version)))
+	return famClientSDK{bun: bun, dir: pkg, driver: driver}
+}
+
+func famClientRunSDK(t *testing.T, sdk famClientSDK, call famClientSDKCall, tokens []identifierSideTokenPair) famClientSDKRun {
+	t.Helper()
+	config, err := json.Marshal(call)
+	if err != nil {
+		t.Fatalf("encode SDK call: %v", err)
+	}
+	home := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, sdk.bun, sdk.driver)
+	cmd.Dir = sdk.dir
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + home,
+		"TMPDIR=" + home,
+		"FAM_CLIENT_SDK_CALL=" + string(config),
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	run := famClientSDKRun{}
+	var exitErr *exec.ExitError
+	switch err := cmd.Run(); {
+	case errors.As(err, &exitErr):
+		run.ExitCode = exitErr.ExitCode()
+	case err != nil:
+		t.Fatalf("run SDK driver: %v", err)
+	}
+	run.Stdout, run.Stderr = stdout.Bytes(), stderr.Bytes()
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	var report struct {
+		Outcome  famClientSDKOutcome  `json:"outcome"`
+		Observed []famClientSDKAnswer `json:"observed"`
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &report); run.ExitCode != 0 || err != nil {
+		t.Fatalf("SDK driver exit=%d report err=%v stdout_sha256=%s stderr=%q",
+			run.ExitCode, err, sha256HexString(stdout.String()), famClientScrub(stderr.String(), tokens))
+	}
+	run.Outcome, run.Observed = report.Outcome, report.Observed
+	return run
+}
+
+// famClientScrub replaces each side token, so a failure can show a process's own words.
+func famClientScrub(text string, tokens []identifierSideTokenPair) string {
+	for _, tok := range tokens {
+		for _, side := range []string{tok.Left, tok.Right} {
+			if side != "" {
+				text = strings.ReplaceAll(text, side, "<side-token>")
+			}
+		}
+	}
+	return text
 }
 
 func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
@@ -747,73 +1185,81 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 	fieldRowEnsureProject(t, head, proj)
 
 	t.Run("first-attempt-refused", func(t *testing.T) {
+		const label = "client/first-attempt-refused"
+		const leftTok, rightTok = "CLIFIRSTL", "CLIFIRSTR"
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Client first attempt refused")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
-		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head, Drop: false}})
-		head.quiesce(t, "client/first-attempt-refused")
+		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head}})
+		head.quiesce(t, label)
+		beforeLog := len(head.Process.Output.String())
 		before := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
 
 		res := famClientRunCLI(t, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
-			"artifact", "--issue", issueKey, "--name", "CLIFIRSTL\rCLIFIRSTR.md", "--content", "First attempt refused.\n", "--force")
+			"artifact", "--issue", issueKey, "--name", leftTok+"\r"+rightTok+".md", "--content", "First attempt refused.\n", "--force")
 		after := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
+		out, err := famClientOutcome(t, label, res)
 
 		attempts := proxy.recordedAttempts()
-		if len(attempts) != 1 {
-			t.Fatalf("first-attempt-refused: got %d attempts, want 1", len(attempts))
+		if len(attempts) != 1 || !attempts[0].HasKey {
+			t.Fatalf("%s: got %d keyed attempts, want 1", label, len(attempts))
 		}
 		if attempts[0].TargetRole != head.Role || attempts[0].Status != http.StatusBadRequest || attempts[0].Code != "INVALID_ARTIFACT" {
-			t.Errorf("first-attempt-refused: attempt 1 role=%s status=%d code=%q, want %s 400 INVALID_ARTIFACT",
-				attempts[0].TargetRole, attempts[0].Status, attempts[0].Code, head.Role)
+			t.Errorf("%s: attempt 1 role=%s status=%d code=%q, want %s 400 INVALID_ARTIFACT",
+				label, attempts[0].TargetRole, attempts[0].Status, attempts[0].Code, head.Role)
 		}
-		if attempts[0].KeyEchoed {
-			t.Errorf("first-attempt-refused: enforcing refusal must not echo Idempotency-Key")
+		if attempts[0].KeyEchoed || attempts[0].Replayed != "" {
+			t.Errorf("%s: enforcing refusal must not echo Idempotency-Key or mark a replay", label)
 		}
-		out, err := famClientParseOutcome(res.Stdout, res.Stderr, res.ExitCode)
-		if err != nil || res.ExitCode == 0 || out.Unsettled || out.Kind != "refusal" || out.Code != "INVALID_ARTIFACT" {
-			t.Errorf("first-attempt-refused: CLI exit=%d outcome=%+v err=%v, want settled refusal INVALID_ARTIFACT", res.ExitCode, out, err)
+		if err != nil || res.ExitCode == 0 || out.Unsettled || out.ErrorClass != "DispatchServiceError" || out.Code != "INVALID_ARTIFACT" {
+			t.Errorf("%s: CLI exit=%d class=%s code=%q err=%v, want settled refusal INVALID_ARTIFACT", label, res.ExitCode, out.ErrorClass, out.Code, err)
 		}
-		if strings.Contains(string(res.Stdout), "CLIFIRSTL") || strings.Contains(string(res.Stdout), "CLIFIRSTR") ||
-			strings.Contains(string(res.Stderr), "CLIFIRSTL") || strings.Contains(string(res.Stderr), "CLIFIRSTR") {
-			t.Errorf("first-attempt-refused: CLI output leaked lone-CR identifier side tokens")
+		if keys, steps, msgKeys := famKeyedKeyCount(t, head.Pool, attempts[0].key); keys != 0 || steps != 0 || msgKeys != 0 {
+			t.Errorf("%s: refused write left key rows (request_keys=%d steps=%d message_send_request_keys=%d)", label, keys, steps, msgKeys)
 		}
-		assertEffectSnapshotEqual(t, "client/first-attempt-refused", before, after)
+		famClientCheckNoLeak(t, label, head, beforeLog, attempts[0], res, []identifierSideTokenPair{{FieldID: "name", Left: leftTok, Right: rightTok}})
+		assertEffectSnapshotEqual(t, label, before, after)
 	})
 
 	t.Run("lost-refusal", func(t *testing.T) {
+		const label = "client/lost-refusal"
+		const leftTok, rightTok = "CLILOSTRL", "CLILOSTRR"
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Client lost refusal")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
 		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{
 			{Target: head, Drop: true},
-			{Target: head, Drop: false},
+			{Target: head},
 		})
-		head.quiesce(t, "client/lost-refusal")
+		head.quiesce(t, label)
+		beforeLog := len(head.Process.Output.String())
 		before := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
 
 		res := famClientRunCLI(t, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
-			"artifact", "--issue", issueKey, "--name", "CLILOSTRL\rCLILOSTRR.md", "--content", "Lost refusal retry.\n", "--force")
+			"artifact", "--issue", issueKey, "--name", leftTok+"\r"+rightTok+".md", "--content", "Lost refusal retry.\n", "--force")
 		after := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
+		out, err := famClientOutcome(t, label, res)
 
 		attempts := proxy.recordedAttempts()
 		if len(attempts) != 2 {
-			t.Fatalf("lost-refusal: got %d attempts, want 2 (attempt 1 dropped, attempt 2 enforcing)", len(attempts))
+			t.Fatalf("%s: got %d attempts, want 2 (attempt 1 dropped, attempt 2 enforcing)", label, len(attempts))
 		}
 		if !attempts[0].HasKey || attempts[0].KeySHA256 != attempts[1].KeySHA256 || attempts[0].BodySHA256 != attempts[1].BodySHA256 {
-			t.Errorf("lost-refusal: retry did not reuse identical Idempotency-Key and body")
+			t.Errorf("%s: retry did not reuse identical Idempotency-Key and body", label)
 		}
 		for i, a := range attempts {
-			if a.TargetRole != head.Role || a.Status != http.StatusBadRequest || a.Code != "INVALID_ARTIFACT" || a.KeyEchoed {
-				t.Errorf("lost-refusal: attempt %d role=%s status=%d code=%q keyEchoed=%v, want %s 400 INVALID_ARTIFACT keyEchoed=false",
-					i+1, a.TargetRole, a.Status, a.Code, a.KeyEchoed, head.Role)
+			if a.TargetRole != head.Role || a.Status != http.StatusBadRequest || a.Code != "INVALID_ARTIFACT" || a.KeyEchoed || a.Replayed != "" {
+				t.Errorf("%s: attempt %d role=%s status=%d code=%q keyEchoed=%v replayed=%q, want %s 400 INVALID_ARTIFACT with no key echo",
+					label, i+1, a.TargetRole, a.Status, a.Code, a.KeyEchoed, a.Replayed, head.Role)
 			}
 		}
-		out, err := famClientParseOutcome(res.Stdout, res.Stderr, res.ExitCode)
-		if err != nil || res.ExitCode == 0 || !out.Unsettled || out.Kind != "unsettled-refusal" || out.Code != "INVALID_ARTIFACT" || out.Attempts != 2 {
-			t.Errorf("lost-refusal: CLI exit=%d outcome=%+v err=%v, want DispatchWriteUnsettledError (unsettled-refusal, INVALID_ARTIFACT, 2 attempts)", res.ExitCode, out, err)
+		if err != nil || res.ExitCode == 0 || !out.Unsettled || out.Kind != "unsettled-refusal" || !out.KeyCarried || out.Code != "INVALID_ARTIFACT" || out.Attempts != 2 {
+			t.Errorf("%s: CLI exit=%d outcome=%s/%s code=%q keyCarried=%t attempts=%d err=%v, want DispatchWriteUnsettledError with its key after INVALID_ARTIFACT (2 attempts)",
+				label, res.ExitCode, out.ErrorClass, out.Kind, out.Code, out.KeyCarried, out.Attempts, err)
 		}
-		if strings.Contains(string(res.Stdout), "CLILOSTRL") || strings.Contains(string(res.Stdout), "CLILOSTRR") {
-			t.Errorf("lost-refusal: CLI output leaked lone-CR identifier side tokens")
+		if keys, steps, msgKeys := famKeyedKeyCount(t, head.Pool, attempts[0].key); keys != 0 || steps != 0 || msgKeys != 0 {
+			t.Errorf("%s: refused write left key rows (request_keys=%d steps=%d message_send_request_keys=%d)", label, keys, steps, msgKeys)
 		}
-		assertEffectSnapshotEqual(t, "client/lost-refusal", before, after)
+		famClientCheckNoLeak(t, label, head, beforeLog, attempts[1], res, []identifierSideTokenPair{{FieldID: "name", Left: leftTok, Right: rightTok}})
+		assertEffectSnapshotEqual(t, label, before, after)
 	})
 
 	if sharedBase == nil {
@@ -821,93 +1267,103 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 	}
 
 	t.Run("lost-warning-build-answer", func(t *testing.T) {
+		const label = "client/lost-warning-build-answer"
+		const leftTok, rightTok = "CLILOSTWL", "CLILOSTWR"
+		ctx := context.Background()
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Client lost warning build answer")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
-		var beforeRetry identifierEffectSnapshot
+		retry := newFamClientHandoff()
 		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{
 			{Target: sharedBase, Drop: true},
-			{
-				Target: head,
-				Drop:   false,
-				BeforeForward: func() {
-					head.quiesce(t, "client/lost-warning-build-answer")
-					beforeRetry = captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
-				},
-			},
+			{Target: head, BeforeForward: retry.hook},
 		})
 
-		const leftTok, rightTok = "CLILOSTWL", "CLILOSTWR"
-		res := famClientRunCLI(t, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
+		cliDone := famClientStartCLI(t, 3*time.Minute, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
 			"artifact", "--issue", issueKey, "--name", leftTok+"\r"+rightTok+".md", "--content", "Committed on warning build.\n", "--force")
-		afterRetry := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
+		first := proxy.settledAttempt(t, 0)
+		testwait.Receive(t, label+": the CLI's retry to reach the proxy", retry.reached)
+		login := famKeyedKeyLogin(t, head.Pool, first.key)
+		head.quiesce(t, label)
+		rowBefore := famKeyedKeyRowDigest(t, head.Pool, login, first.key, true)
+		versionsBefore, writeBefore := famKeyedArtifactWriteDigest(t, head.Pool, issueKey)
+		beforeLog := len(head.Process.Output.String())
+		beforeRetry := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
+		close(retry.resume)
+
+		res := testwait.Receive(t, label+": the CLI to end", cliDone)
+		if res.Err != nil {
+			t.Fatalf("%s: run dispatch CLI: %v", label, res.Err)
+		}
+		head.quiesce(t, label)
+		afterRetry := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
+		out, err := famClientOutcome(t, label, res)
 
 		attempts := proxy.recordedAttempts()
 		if len(attempts) != 2 {
-			t.Fatalf("lost-warning-build-answer: got %d attempts, want 2", len(attempts))
+			t.Fatalf("%s: got %d attempts, want 2", label, len(attempts))
 		}
 		if !attempts[0].HasKey || attempts[0].KeySHA256 != attempts[1].KeySHA256 || attempts[0].BodySHA256 != attempts[1].BodySHA256 {
-			t.Errorf("lost-warning-build-answer: retry did not reuse identical Idempotency-Key and body")
+			t.Errorf("%s: retry did not reuse identical Idempotency-Key and body", label)
 		}
-		if attempts[0].TargetRole != sharedBase.Role || attempts[0].Status != http.StatusCreated || !attempts[0].Dropped {
-			t.Errorf("lost-warning-build-answer: attempt 1 role=%s status=%d dropped=%v, want %s 201 dropped=true",
-				attempts[0].TargetRole, attempts[0].Status, attempts[0].Dropped, sharedBase.Role)
+		if attempts[0].TargetRole != sharedBase.Role || attempts[0].Status != http.StatusCreated || !attempts[0].KeyEchoed || !attempts[0].Dropped {
+			t.Errorf("%s: attempt 1 role=%s status=%d keyEchoed=%v dropped=%v, want %s 201 with key echo, dropped",
+				label, attempts[0].TargetRole, attempts[0].Status, attempts[0].KeyEchoed, attempts[0].Dropped, sharedBase.Role)
 		}
-		if attempts[1].TargetRole != head.Role || attempts[1].Status != http.StatusBadRequest || attempts[1].Code != "INVALID_ARTIFACT" || attempts[1].KeyEchoed {
-			t.Errorf("lost-warning-build-answer: attempt 2 role=%s status=%d code=%q keyEchoed=%v, want %s 400 INVALID_ARTIFACT keyEchoed=false",
-				attempts[1].TargetRole, attempts[1].Status, attempts[1].Code, attempts[1].KeyEchoed, head.Role)
+		if attempts[1].TargetRole != head.Role || attempts[1].Status != http.StatusBadRequest || attempts[1].Code != "INVALID_ARTIFACT" || attempts[1].KeyEchoed || attempts[1].Replayed != "" {
+			t.Errorf("%s: attempt 2 role=%s status=%d code=%q keyEchoed=%v replayed=%q, want %s 400 INVALID_ARTIFACT with no key echo",
+				label, attempts[1].TargetRole, attempts[1].Status, attempts[1].Code, attempts[1].KeyEchoed, attempts[1].Replayed, head.Role)
 		}
-		out, err := famClientParseOutcome(res.Stdout, res.Stderr, res.ExitCode)
-		if err != nil || res.ExitCode == 0 || !out.Unsettled || out.Kind != "unsettled-refusal" || out.Code != "INVALID_ARTIFACT" || out.Attempts != 2 {
-			t.Errorf("lost-warning-build-answer: CLI exit=%d outcome=%+v err=%v, want DispatchWriteUnsettledError (unsettled-refusal, INVALID_ARTIFACT, 2 attempts)", res.ExitCode, out, err)
+		if err != nil || res.ExitCode == 0 || !out.Unsettled || out.Kind != "unsettled-refusal" || !out.KeyCarried || out.Code != "INVALID_ARTIFACT" || out.Attempts != 2 {
+			t.Errorf("%s: CLI exit=%d outcome=%s/%s code=%q keyCarried=%t attempts=%d err=%v, want DispatchWriteUnsettledError with its key after INVALID_ARTIFACT (2 attempts)",
+				label, res.ExitCode, out.ErrorClass, out.Kind, out.Code, out.KeyCarried, out.Attempts, err)
 		}
-		if strings.Contains(string(res.Stdout), leftTok) || strings.Contains(string(res.Stdout), rightTok) {
-			t.Errorf("lost-warning-build-answer: CLI output leaked lone-CR identifier side tokens")
+		famClientCheckNoLeak(t, label, head, beforeLog, attempts[1], res, []identifierSideTokenPair{{FieldID: "name", Left: leftTok, Right: rightTok}})
+		assertEffectSnapshotEqual(t, label+"(post-attempt1)", beforeRetry, afterRetry)
+		if got := famKeyedKeyRowDigest(t, head.Pool, login, first.key, true); got != rowBefore {
+			t.Errorf("%s: B's held request_keys row changed on the H retry", label)
 		}
-		assertEffectSnapshotEqual(t, "client/lost-warning-build-answer(post-attempt1)", beforeRetry, afterRetry)
-
-		var committedCount int
-		if err := head.Pool.QueryRow(context.Background(),
-			`SELECT COUNT(*) FROM artifacts WHERE issue_key = $1 AND name = $2`,
-			issueKey, leftTok+"\r"+rightTok+".md").Scan(&committedCount); err != nil || committedCount != 1 {
-			t.Errorf("lost-warning-build-answer: B's committed artifact row should remain intact (count=%d err=%v)", committedCount, err)
+		if versions, write := famKeyedArtifactWriteDigest(t, head.Pool, issueKey); versionsBefore != 1 || versions != 1 || write != writeBefore {
+			t.Errorf("%s: B's committed upload changed (versions before=%d after=%d)", label, versionsBefore, versions)
 		}
 	})
 
 	t.Run("lost-refusal-retried-on-warning-build", func(t *testing.T) {
+		const label = "client/lost-refusal-retried-on-warning-build"
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Client lost refusal retried on warning build")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
 		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{
 			{Target: head, Drop: true},
-			{Target: sharedBase, Drop: false},
+			{Target: sharedBase},
 		})
 
 		const leftTok, rightTok = "CLIROLLL", "CLIROLLR"
 		res := famClientRunCLI(t, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
 			"artifact", "--issue", issueKey, "--name", leftTok+"\r"+rightTok+".md", "--content", "Retried on warning build.\n", "--force")
+		out, err := famClientOutcome(t, label, res)
 
 		attempts := proxy.recordedAttempts()
 		if len(attempts) != 2 {
-			t.Fatalf("lost-refusal-retried-on-warning-build: got %d attempts, want 2", len(attempts))
+			t.Fatalf("%s: got %d attempts, want 2", label, len(attempts))
 		}
 		if !attempts[0].HasKey || attempts[0].KeySHA256 != attempts[1].KeySHA256 || attempts[0].BodySHA256 != attempts[1].BodySHA256 {
-			t.Errorf("lost-refusal-retried-on-warning-build: retry did not reuse identical Idempotency-Key and body")
+			t.Errorf("%s: retry did not reuse identical Idempotency-Key and body", label)
 		}
 		if attempts[0].TargetRole != head.Role || attempts[0].Status != http.StatusBadRequest || attempts[0].Code != "INVALID_ARTIFACT" || attempts[0].KeyEchoed {
-			t.Errorf("lost-refusal-retried-on-warning-build: attempt 1 role=%s status=%d code=%q keyEchoed=%v, want %s 400 INVALID_ARTIFACT keyEchoed=false",
-				attempts[0].TargetRole, attempts[0].Status, attempts[0].Code, attempts[0].KeyEchoed, head.Role)
+			t.Errorf("%s: attempt 1 role=%s status=%d code=%q keyEchoed=%v, want %s 400 INVALID_ARTIFACT keyEchoed=false",
+				label, attempts[0].TargetRole, attempts[0].Status, attempts[0].Code, attempts[0].KeyEchoed, head.Role)
 		}
 		if attempts[1].TargetRole != sharedBase.Role || attempts[1].Status != http.StatusCreated || !attempts[1].KeyEchoed {
-			t.Errorf("lost-refusal-retried-on-warning-build: attempt 2 role=%s status=%d keyEchoed=%v, want %s 201 keyEchoed=true",
-				attempts[1].TargetRole, attempts[1].Status, attempts[1].KeyEchoed, sharedBase.Role)
+			t.Errorf("%s: attempt 2 role=%s status=%d keyEchoed=%v, want %s 201 keyEchoed=true",
+				label, attempts[1].TargetRole, attempts[1].Status, attempts[1].KeyEchoed, sharedBase.Role)
 		}
-		if res.ExitCode != 0 {
-			t.Errorf("lost-refusal-retried-on-warning-build: CLI exit=%d, want 0 (stdout=%s stderr=%s)", res.ExitCode, string(res.Stdout), string(res.Stderr))
+		if err != nil || res.ExitCode != 0 || out.ErrorClass != "none" {
+			t.Errorf("%s: CLI exit=%d class=%s err=%v, want exit 0 with no error", label, res.ExitCode, out.ErrorClass, err)
 		}
 		var storedCount int
 		if err := head.Pool.QueryRow(context.Background(),
 			`SELECT COUNT(*) FROM artifacts WHERE issue_key = $1 AND name = $2`,
 			issueKey, leftTok+"\r"+rightTok+".md").Scan(&storedCount); err != nil || storedCount != 1 {
-			t.Errorf("lost-refusal-retried-on-warning-build: warning-build retry should have stored artifact (count=%d err=%v)", storedCount, err)
+			t.Errorf("%s: warning-build retry should have stored artifact (count=%d err=%v)", label, storedCount, err)
 		}
 	})
 }
