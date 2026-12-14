@@ -163,7 +163,10 @@ Each tree is the whole repository with its packages installed and its engine bun
 needs clang with libc++ for the cgo build, as scripts/engine-parity does, and a machine past the
 issue pod's size. `--seeded <seed.json> --server <postgres-url>` makes a database on that server
 from `__fixtures__/reading-change-census-seed.json` and holds the report to the counts the fixture
-expects; it writes, so never point `--server` at production. `__tests__/reading-change-census.test.ts`
+expects; it writes, so never point `--server` at production.
+The seed runs in the selected base tree so its block index and live Yjs state represent data stored
+before the change, even when the checkout that launches the census already carries the corrected readers.
+`__tests__/reading-change-census.test.ts`
 tests the classing, the report and the cleanup without a database or the engine.
 
 ## Comment delivery

@@ -53,6 +53,47 @@ type seedOption struct {
 
 const seedActor = `{"kind":"person","id":"seed@example.com","name":"Seed"}`
 
+func (item seedItem) replyTarget(blocks map[string]string) (any, error) {
+	if item.RepliesTo == "" {
+		return nil, nil
+	}
+	node, ok := blocks[item.RepliesTo]
+	if !ok {
+		return nil, fmt.Errorf("seed item %s: reply block %q was not seeded", item.Name, item.RepliesTo)
+	}
+	return node, nil
+}
+
+func TestReadingCensusSeedReplyTargets(t *testing.T) {
+	t.Parallel()
+	blocks := map[string]string{
+		"comment-answered#0": "comment/c#b-code",
+		"comment-answered#1": "comment/c#b-list",
+	}
+	for _, tc := range []struct {
+		name      string
+		reference string
+		want      any
+		wantError bool
+	}{
+		{name: "no reply"},
+		{name: "indexed block", reference: "comment-answered#0", want: "comment/c#b-code"},
+		{name: "missing block", reference: "comment-answered#2", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			item := seedItem{Name: "reply", RepliesTo: tc.reference}
+			got, err := item.replyTarget(blocks)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("reply target error = %v, want error %v", err, tc.wantError)
+			}
+			if got != tc.want {
+				t.Fatalf("reply target = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestReadingCensusSeed(t *testing.T) {
 	dsn, path := os.Getenv("READING_CENSUS_SEED_DSN"), os.Getenv("READING_CENSUS_SEED_FILE")
 	if dsn == "" || path == "" {
@@ -106,9 +147,9 @@ func TestReadingCensusSeed(t *testing.T) {
 			} else {
 				artifact = artifacts[item.Artifact]
 			}
-			var repliesTo any
-			if item.RepliesTo != "" {
-				repliesTo = blocks[item.RepliesTo]
+			repliesTo, err := item.replyTarget(blocks)
+			if err != nil {
+				t.Fatal(err)
 			}
 			if err := conn.QueryRow(ctx, `insert into comments (issue_key, artifact_id, author, body, replies_to_block)
 				values ($1, $2, $3, $4, $5) returning id`, issueKey, artifact, seedActor, item.Body, repliesTo).Scan(&id); err != nil {
@@ -128,14 +169,15 @@ func TestReadingCensusSeed(t *testing.T) {
 			}
 		case "issue-message", "direct-message":
 			var id string
-			var issueKey, target, repliesTo any
+			var issueKey, target any
 			if item.Source == "issue-message" {
 				issueKey = issue
 			} else {
 				target = "session:seed"
 			}
-			if item.RepliesTo != "" {
-				repliesTo = blocks[item.RepliesTo]
+			repliesTo, err := item.replyTarget(blocks)
+			if err != nil {
+				t.Fatal(err)
 			}
 			if err := conn.QueryRow(ctx, `insert into messages (issue_key, target, author, body, replies_to_block)
 				values ($1, $2, $3, $4, $5) returning id`, issueKey, target, seedActor, item.Body, repliesTo).Scan(&id); err != nil {

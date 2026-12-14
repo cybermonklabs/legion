@@ -100,6 +100,7 @@ const REPO = join(import.meta.dir, "..", "..");
 const ENVOY = "packages/envoy";
 const ENGINE_BUILD = "packages/proof-editor";
 const HARNESS = "packages/envoy/internal/dispatch/readingcensus/dump_test.go";
+const SEEDER = "packages/envoy/internal/dispatch/readingcensus/seed_test.go";
 const ASK_READER = "scripts/dispatch/reading-change-census-asks.ts";
 const ENGINE_READER = "scripts/dispatch/reading-change-census-engine.ts";
 /** What is copied into each tree: the harnesses, and this file, whose jsonLines the readers use. */
@@ -1523,7 +1524,13 @@ export async function census(options: RunOptions): Promise<CensusReport> {
       held.push(join(options.work, name));
       storedText.add(join(options.work, name));
     }
-    return await readAndClass(options.rows, options.work, specs);
+    const corpus = readRows(options.rows, options.work);
+    const go = goEnvironment();
+    const trees: [string, string] = [
+      await prepareTree(specs[0], options.work),
+      await prepareTree(specs[1], options.work),
+    ];
+    return await readAndClass(corpus, options.work, trees, go);
   } finally {
     removeStoredText(held);
   }
@@ -1538,13 +1545,11 @@ function removeStoredText(paths: Iterable<string>): void {
 }
 
 async function readAndClass(
-  rows: string,
+  corpus: Corpus,
   work: string,
-  specs: readonly [TreeSpec, TreeSpec]
+  trees: readonly [string, string],
+  go: Readonly<Record<string, string>>
 ): Promise<CensusReport> {
-  const corpus = readRows(rows, work);
-  const go = goEnvironment();
-  const trees = await Promise.all(specs.map((spec) => prepareTree(spec, work)));
   const tally = new Tally();
   const splits = new Map<
     string,
@@ -1683,15 +1688,12 @@ export function seedMismatches(report: CensusReport, seed: SeedExpectations): st
 }
 
 /**
- * The seeded run: a database made on the server `options.server` names, migrated and seeded by
- * TestReadingCensusSeed from options.seeded in this checkout, read by censusSql as the production
- * read runs it, and classed; the database and the rows read from it are removed at the end. The
- * seed reads its Markdown through pmdoc and itemblocks, which run the engine, so it is a cgo
- * build, and the engine bundle is built in this checkout first.
+ * The block index and Yjs state must predate the change, even when this checkout already has it.
+ * Seed with the base tree's readers, then reuse that tree for comparison.
  */
 async function seededRun(options: RunOptions & { seeded: string }): Promise<number> {
   if (options.server === undefined) throw new Error("--seeded needs --server, a PostgreSQL URL");
-  treeSpecs(options);
+  const specs = treeSpecs(options);
   const go = goEnvironment();
   privateDirectory(options.work);
   const database = `reading_census_seed_${process.pid}`;
@@ -1699,8 +1701,10 @@ async function seededRun(options: RunOptions & { seeded: string }): Promise<numb
   target.pathname = `/${database}`;
   const log = (name: string) => join(options.work, `seeded-${name}.log`);
   const rows = join(options.work, "rows.txt");
-  storedText.add(rows);
-  await run(["bun", "run", "build:engine"], join(REPO, ENGINE_BUILD), log("engine"));
+  const held = [rows, ...[TEXTS, ISSUES, SHARDS].map((name) => join(options.work, name))];
+  for (const path of held) storedText.add(path);
+  const baseTree = await prepareTree(specs[0], options.work);
+  cpSync(join(REPO, SEEDER), join(baseTree, SEEDER));
   await run(
     ["psql", options.server, "-X", "-q", "-c", `create database ${database}`],
     REPO,
@@ -1716,7 +1720,7 @@ async function seededRun(options: RunOptions & { seeded: string }): Promise<numb
         "^TestReadingCensusSeed$",
         "-count=1",
       ],
-      join(REPO, ENVOY),
+      join(baseTree, ENVOY),
       log("seed"),
       {
         ...go,
@@ -1733,7 +1737,9 @@ async function seededRun(options: RunOptions & { seeded: string }): Promise<numb
       log("read"),
       { PGOPTIONS: "-c default_transaction_read_only=on" }
     );
-    const report = await census({ ...options, rows });
+    const corpus = readRows(rows, options.work);
+    const correctedTree = await prepareTree(specs[1], options.work);
+    const report = await readAndClass(corpus, options.work, [baseTree, correctedTree], go);
     if (options.json) console.log(JSON.stringify(report));
     else printReport(report);
     const seed = JSON.parse(readFileSync(options.seeded, "utf8")) as SeedExpectations;
@@ -1743,7 +1749,7 @@ async function seededRun(options: RunOptions & { seeded: string }): Promise<numb
       console.error("seeded run: the report is incomplete, so the run does not pass");
     return mismatches.length === 0 && report.complete ? 0 : 1;
   } finally {
-    removeStoredText([rows]);
+    removeStoredText(held);
     await run(
       ["psql", options.server, "-X", "-q", "-c", `drop database if exists ${database}`],
       REPO,

@@ -7,6 +7,8 @@ body: |-
   renderer version 13).
   Both Markdown writers write the blank line between a list that ends in an empty item and the next
   block of the item that holds it, so that item reads back spread, as it was written, not tight.
+  The reading-change census seeds historical reply targets and live document trees with the selected
+  base reading, rather than the reading of the checkout that launches its verification run.
 time: 2026-12-13T20:15:58Z
 custom:
   Issue: LINUX-3830

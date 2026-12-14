@@ -147,7 +147,9 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/dispatch-outbox.md`: the event outbox.
 
-- `.dispatch/architecture/dispatch-pmdoc.md`: the Proof document schema.
+- `.dispatch/architecture/dispatch-pmdoc.md`: the Proof document schema and the test-only `internal/dispatch/readingcensus` harness.
+  `scripts/dispatch/reading-change-census.ts` at the repository root runs the harness in archived reader trees to compare stored-text readings.
+  The Dispatch server does not import it.
 
 - `.dispatch/architecture/dispatch-redeliver.md`: GitHub webhook redelivery.
 
