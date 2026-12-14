@@ -326,6 +326,32 @@ func lostStop(id core.EffectID, result string, returnedTo int64) []Effect {
 		Why: "task a of LEG-7 was stopped: " + lostWhy}}, openNotice(id+1, "LEG-7/a", int64(id)), testerEnd(id+2, 1, result, returnedTo)}
 }
 
+// busyReviewer is atTesting with task m's step, the reviewer's, under the reviewer's claim, so the
+// claim of task a's step 4 is busy; waits is m's step's wait.
+func busyReviewer(waits string) State {
+	return with(atTesting(), func(s *State) {
+		s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning, Wait: waits, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}})
+	})
+}
+
+// waitsForReviewer is start once the tester's pass at 200 moved task a to step 4, which waits for
+// its busy agent.
+func waitsForReviewer(start State) State {
+	return with(start, func(s *State) {
+		s.Applied = []Applied{{Key: "tester-pass", Report: testBody}}
+		s.Rows = append(s.Rows, testedRow(200))
+		s.MovedAt = 200
+		s.Tasks[0].At, s.Tasks[0].Wait = 4, WaitAgent
+		s.LastEffect = 3
+	})
+}
+
+func awaitReviewer() []Effect {
+	return []Effect{{ID: 1, Kind: EffectAwaitAgent, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing,
+		Report: testHandoff(VerdictPass, "tests pass", testBody)}},
+		finished(2, "a", 3, Tester, Testing, "tests pass", VerdictPass), testerEnd(3, 1, ResultPassed, 0)}
+}
+
 // reviewerEnd is the end, with result, of task a's reviewer run of entry 1, its completion's record
 // rec-review, at the head its decision names (h2), the work returning to returnedTo (0 for none).
 func reviewerEnd(id core.EffectID, result string, returnedTo int64) Effect {
@@ -900,6 +926,18 @@ func sequences() []sequence {
 			}), []Effect{{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "a", Place: 3, Role: Implementer, Phase: Testing,
 				Why: "task a of LEG-7 was stopped: step 2 names the role implementer, which the deployment no longer defines"}},
 				openNotice(2, "LEG-7/a", 1), testerEnd(3, 1, ResultFailed, 2)}}},
+		},
+		{
+			name:    "a move into a step whose agent works another task's step waits for the agent: no entry, no run, no task owed",
+			control: "a step whose agent is busy is owed its task",
+			start:   busyReviewer(""),
+			steps:   []step{{NewReport(200, testerPass()), waitsForReviewer(busyReviewer("")), awaitReviewer()}},
+		},
+		{
+			name:    "a move into a step whose agent another task already waits for waits behind it",
+			control: "a task that waits for the agent does not hold it",
+			start:   busyReviewer(WaitAgent),
+			steps:   []step{{NewReport(200, testerPass()), waitsForReviewer(busyReviewer(WaitAgent)), awaitReviewer()}},
 		},
 		{
 			name:    "a restart between events keeps every record and owed task",
