@@ -149,6 +149,10 @@ func runtimeDispatchCI(t *testing.T) {
 			s := h.awaitStaging("dispatch staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			h.assert("dispatch-verdict", "c-staging-runtime", nil, s.Verdict == tc.verdict, s.Verdict)
 			h.assert("pushed-staging-ref", "c-staging-runtime", nil, h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+s.Pushes[0].Ref) == s.SHA, s.Pushes)
+			var dispatchIntent string
+			if err := h.database.Pool.QueryRow(t.Context(), `select dispatch_intent::text from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=1`, runtimeRepo, s.ID).Scan(&dispatchIntent); err != nil {
+				t.Fatal(err)
+			}
 			found, foundJob := false, false
 			for _, request := range h.recorder.all() {
 				if request.Method == "POST" && strings.HasSuffix(request.URL, "/actions/workflows/ci.yaml/dispatches") {
@@ -161,7 +165,7 @@ func runtimeDispatchCI(t *testing.T) {
 					}
 					if json.Unmarshal([]byte(request.Body), &body) == nil && json.Unmarshal([]byte(request.Answer), &answer) == nil &&
 						body.Ref == s.Pushes[0].Ref && answer.Run == s.Pushes[0].Run && answer.Run > 0 &&
-						len(body.Inputs) == 2 && body.Inputs["migration-base"] == s.BaseSHA && body.Inputs["merge-bot-staging"] == "true" {
+						len(body.Inputs) == 3 && body.Inputs["migration-base"] == s.BaseSHA && body.Inputs["merge-bot-staging"] == "true" && body.Inputs["merge-bot-intent"] == dispatchIntent {
 						found = true
 					}
 				}

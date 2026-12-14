@@ -43,12 +43,12 @@ func (w LandWrites) StartCI(ctx context.Context, repo, ref, migrationBase, inten
 	}
 	return w.client.DispatchWorkflow(ctx, token, owner, name, ref, migrationBase, intent)
 }
-func (w LandWrites) Start(ctx context.Context, repo, ref, migrationBase string) (int64, error) {
+func (w LandWrites) Start(ctx context.Context, repo, ref, migrationBase, intent string) (int64, error) {
 	ctx, owner, name, token, err := w.actionsWrite(ctx, repo)
 	if err != nil {
 		return 0, err
 	}
-	return w.client.DispatchStagingWorkflow(ctx, token, owner, name, ref, migrationBase)
+	return w.client.DispatchStagingWorkflow(ctx, token, owner, name, ref, migrationBase, intent)
 }
 
 func (w LandWrites) Runs(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {

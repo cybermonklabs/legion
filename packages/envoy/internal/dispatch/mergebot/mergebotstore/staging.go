@@ -237,12 +237,21 @@ func (s *Store) MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n i
 		return tag.RowsAffected() == 1, err
 	})
 }
-func (s *Store) ClaimStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int) (bool, time.Time, error) {
+
+// ClaimStagingDispatch persists the send time and one UUIDv7 intent before the request. A
+// definite refusal releases the send time but leaves the intent for the next claim.
+func (s *Store) ClaimStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int, proposed uuid.UUID) (bool, time.Time, uuid.UUID, error) {
+	if proposed.Version() != 7 {
+		return false, time.Time{}, uuid.Nil, errors.New("dispatch intent must be UUIDv7")
+	}
 	var started time.Time
+	var intent uuid.UUID
 	claimed, err := s.transition(ctx, repo, id, n, 0, func(tx pgx.Tx) (bool, error) {
-		err := tx.QueryRow(ctx, `update merge_bot_staging_pushes set dispatch_started_at=now() where repo=$1 and staging=$2 and n=$3 and sent_at is not null and dispatch_started_at is null returning dispatch_started_at`, repo, id, n).Scan(&started)
+		err := tx.QueryRow(ctx, `update merge_bot_staging_pushes set dispatch_started_at=now(),dispatch_intent=coalesce(dispatch_intent,$4)
+ where repo=$1 and staging=$2 and n=$3 and sent_at is not null and dispatch_started_at is null returning dispatch_started_at,dispatch_intent`, repo, id, n, proposed).Scan(&started, &intent)
 		if errors.Is(err, pgx.ErrNoRows) {
-			err = tx.QueryRow(ctx, `select dispatch_started_at from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=$3 and dispatch_started_at is not null`, repo, id, n).Scan(&started)
+			err = tx.QueryRow(ctx, `select dispatch_started_at,dispatch_intent from merge_bot_staging_pushes
+ where repo=$1 and staging=$2 and n=$3 and dispatch_started_at is not null`, repo, id, n).Scan(&started, &intent)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return false, nil
 			}
@@ -250,7 +259,7 @@ func (s *Store) ClaimStagingDispatch(ctx context.Context, repo string, id uuid.U
 		}
 		return err == nil, err
 	})
-	return claimed, started, err
+	return claimed, started, intent, err
 }
 
 // RefuseStagingDispatch releases push n's dispatch claim after GitHub definitely refused the

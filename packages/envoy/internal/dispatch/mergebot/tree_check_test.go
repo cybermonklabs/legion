@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -150,7 +151,10 @@ func newTreeDispatch(h *treeHarness, ciOK string) *treeDispatch {
 	h.bot.CIMode, h.bot.StagingDispatch = "dispatch", d
 	return d
 }
-func (d *treeDispatch) Start(_ context.Context, repo, ref, base string) (int64, error) {
+func (d *treeDispatch) Start(_ context.Context, repo, ref, base, intent string) (int64, error) {
+	if parsed, err := uuid.Parse(intent); err != nil || parsed.Version() != 7 {
+		return 0, errors.New("dispatch intent must be UUIDv7")
+	}
 	d.gh.mu.Lock()
 	defer d.gh.mu.Unlock()
 	d.starts = append(d.starts, stagingDispatchCall{repo, ref, base})
@@ -177,6 +181,100 @@ func (d *treeDispatch) assertStartedOnce(t *testing.T) {
 	t.Helper()
 	if want := (stagingDispatchCall{treeRepo, groupRef, "base"}); len(d.starts) != 1 || d.starts[0] != want {
 		t.Fatalf("staging-route starts = %+v; want one %+v", d.starts, want)
+	}
+}
+
+// identifiedTreeReads models the GitHub reader's contract: IntentRuns returns only dispatches
+// whose display title contains exactly the requested durable intent. Runs on the same SHA and
+// branch without that title or with another intent remain visible to the broad dispatch listing.
+type identifiedTreeReads struct {
+	*treeGitHub
+	titles map[int64]string
+}
+
+func (g *identifiedTreeReads) IntentRuns(_ context.Context, _, _, intent string) ([]mergebot.StagingRun, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var runs []mergebot.StagingRun
+	for _, run := range g.runs {
+		if g.titles[run.ID] == "merge-bot check "+intent {
+			runs = append(runs, run)
+		}
+	}
+	return runs, nil
+}
+
+func TestMergeBotGroupCheckDispatchRecoveryRejectsForeignRuns(t *testing.T) {
+	for _, foreignTitle := range []string{"manual workflow dispatch", "merge-bot check 019404f0-0000-7000-8000-000000000099"} {
+		t.Run(foreignTitle, func(t *testing.T) {
+			h := newTreeHarness(t)
+			newTreeDispatch(h, "success")
+			h.group(treeQueue())
+			id := uuid.Must(uuid.NewV7())
+			h.bot.TreeGitHub = &identifiedTreeReads{treeGitHub: h.gh, titles: map[int64]string{700: foreignTitle}}
+			h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Attempt: 1, Completed: true}, Branch: strings.TrimPrefix(groupRef, "refs/heads/")}}
+			h.gh.jobsByRun[700] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: groupCommit, Status: "completed", Conclusion: "success"}}
+			if ok, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: mergebot.TreeKindMergeGroup,
+				HeadSHA: groupCommit, HeadRef: groupRef, BaseSHA: "base", Verdict: mergebot.TreeRunsCI, State: mergebot.TreeCISending, CheckRun: 501, CISends: 1}); err != nil || !ok {
+				t.Fatalf("insert: %t %v", ok, err)
+			}
+			h.exec(`update merge_bot_tree_checks set sending_at=clock_timestamp() where id=$1`, id)
+			h.step()
+			got := h.row()
+			if got.CIRun != 0 || got.Conclusion == "success" || len(h.w.cancels) != 0 || len(h.w.completions) != 0 {
+				t.Fatalf("foreign run was bound, cancelled or used for a verdict: row=%+v cancels=%v completions=%v", got, h.w.cancels, h.w.completions)
+			}
+		})
+	}
+}
+
+func TestMergeBotGroupCheckDispatchCancelsOnlyMatchingIntentDuplicates(t *testing.T) {
+	h := newTreeHarness(t)
+	newTreeDispatch(h, "success")
+	h.group(treeQueue())
+	id := uuid.Must(uuid.NewV7())
+	branch := strings.TrimPrefix(groupRef, "refs/heads/")
+	h.bot.TreeGitHub = &identifiedTreeReads{treeGitHub: h.gh, titles: map[int64]string{
+		700: "merge-bot check " + id.String(), 701: "merge-bot check " + id.String(),
+		702: "manual workflow dispatch", 703: "merge-bot check 019404f0-0000-7000-8000-000000000099",
+	}}
+	h.gh.runs = []mergebot.StagingRun{
+		{GroupRun: mergebot.GroupRun{ID: 700, Attempt: 1, Completed: true}, Branch: branch},
+		{GroupRun: mergebot.GroupRun{ID: 701, Attempt: 1}, Branch: branch},
+		{GroupRun: mergebot.GroupRun{ID: 702, Attempt: 1}, Branch: branch},
+		{GroupRun: mergebot.GroupRun{ID: 703, Attempt: 1}, Branch: branch},
+	}
+	h.gh.jobsByRun[700] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: groupCommit, Status: "completed", Conclusion: "success"}}
+	if ok, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: mergebot.TreeKindMergeGroup,
+		HeadSHA: groupCommit, HeadRef: groupRef, BaseSHA: "base", Verdict: mergebot.TreeRunsCI, State: mergebot.TreeCISending, CheckRun: 501, CISends: 1}); err != nil || !ok {
+		t.Fatalf("insert: %t %v", ok, err)
+	}
+	h.step()
+	h.step()
+	got := h.row()
+	if got.CIRun != 700 || got.Conclusion != "success" || !slices.Equal(h.w.cancels, []int64{701}) {
+		t.Fatalf("wrong canonical or duplicate cancellation: row=%+v cancelled=%v", got, h.w.cancels)
+	}
+}
+
+func TestMergeBotGroupCheckDispatchRefusesAmbiguousCIOK(t *testing.T) {
+	h := newTreeHarness(t)
+	newTreeDispatch(h, "success")
+	h.group(treeQueue())
+	id := uuid.Must(uuid.NewV7())
+	h.bot.TreeGitHub = &identifiedTreeReads{treeGitHub: h.gh, titles: map[int64]string{700: "merge-bot check " + id.String()}}
+	h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Attempt: 1, Completed: true}, Branch: strings.TrimPrefix(groupRef, "refs/heads/")}}
+	h.gh.jobsByRun[700] = []mergebot.RunJob{
+		{Name: "ci-ok (dispatch)", HeadSHA: groupCommit, Status: "completed", Conclusion: "success"},
+		{Name: "ci-ok (dispatch)", HeadSHA: groupCommit, Status: "completed", Conclusion: "failure"},
+	}
+	if ok, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: mergebot.TreeKindMergeGroup,
+		HeadSHA: groupCommit, HeadRef: groupRef, BaseSHA: "base", Verdict: mergebot.TreeRunsCI, State: mergebot.TreeCIRunning, CheckRun: 501, CIRun: 700}); err != nil || !ok {
+		t.Fatalf("insert: %t %v", ok, err)
+	}
+	h.step()
+	if got := h.row(); got.Conclusion == "success" {
+		t.Fatalf("ambiguous ci-ok jobs passed the group: %+v", got)
 	}
 }
 
@@ -625,9 +723,8 @@ func TestMergeBotGroupCheckResumesEveryState(t *testing.T) {
 }
 
 // A persisted CI intent resumes in dispatch CI mode through the staging route and follows its run.
-// A claim whose run GitHub accepted (the stop came before the run was recorded) binds that run by
-// its exact commit and merge-group branch and starts no second one; a claim whose dispatch was
-// never sent starts the one run after DispatchGrace.
+// A claim whose run GitHub accepted binds it by the durable intent, exact commit and merge-group
+// branch and starts no second one; a claim whose dispatch was never sent starts one after grace.
 func TestMergeBotGroupCheckDispatchResumesAPersistedCIIntent(t *testing.T) {
 	type resume struct {
 		state    mergebot.TreeCheckState
@@ -656,7 +753,7 @@ func TestMergeBotGroupCheckDispatchResumesAPersistedCIIntent(t *testing.T) {
 					c.CISends = 1
 				}
 				if r.accepted {
-					if _, err := d.Start(t.Context(), treeRepo, groupRef, "base"); err != nil {
+					if _, err := d.Start(t.Context(), treeRepo, groupRef, "base", id.String()); err != nil {
 						t.Fatal(err)
 					}
 					d.starts = nil
@@ -762,7 +859,7 @@ func TestMergeBotGroupCheckDispatchRefusedStartSendsAtMostThrice(t *testing.T) {
 // dispatch left: the request never reaches GitHub.
 type stopBeforeStart struct{}
 
-func (stopBeforeStart) Start(context.Context, string, string, string) (int64, error) {
+func (stopBeforeStart) Start(context.Context, string, string, string, string) (int64, error) {
 	return 0, errors.New("process stopped before the dispatch was sent")
 }
 func (stopBeforeStart) Runs(context.Context, string, string) ([]mergebot.StagingRun, error) {

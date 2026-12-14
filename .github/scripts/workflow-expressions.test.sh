@@ -248,6 +248,17 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
                                           sha=OLD_SHA, run_id="7654321", inputs={"formal-models-deep": True}),
                          ("ci-formal-models-deep-7654321", False))
+        # A recovery resend of the same durable intent must not cancel its first run. Each run
+        # gets its own group; the bot binds one by intent and cancels only same-intent extras.
+        intent = "019404f0-0000-7000-8000-000000000001"
+        bot_inputs = {"merge-bot-staging": "true", "merge-bot-intent": intent}
+        first = eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
+                                 run_id="41", inputs=bot_inputs)
+        second = eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
+                                  run_id="42", inputs=bot_inputs)
+        self.assertNotEqual(first[0], second[0])
+        self.assertFalse(first[1])
+        self.assertFalse(second[1])
         self.assertEqual(eval_concurrency(CI_DOC, "schedule", sha=OLD_SHA, run_id="46000000001"),
                          ("ci-schedule-46000000001", False))
         self.assertEqual(eval_concurrency(CI_DOC, "schedule", sha=OLD_SHA, run_id="46000000002"),
@@ -361,8 +372,8 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         # Negative broken-copy controls against the real scope step and specialized outputs.
         no_refusal = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]', 'false'))
         self.assertFalse(run_changes_prefix(no_refusal, "workflow_dispatch", ref="refs/heads/main")["refused"])
-        no_input = mutate_ci(("          MIGRATION_BASE: ${{ inputs.migration-base }}\n          BOT_STAGING: ${{ inputs.merge-bot-staging }}\n        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]",
-                              "          BOT_STAGING: ${{ inputs.merge-bot-staging }}\n        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]"))
+        no_input = mutate_ci(("          MIGRATION_BASE: ${{ inputs.migration-base }}\n          BOT_STAGING: ${{ inputs.merge-bot-staging }}\n          BOT_INTENT: ${{ inputs.merge-bot-intent }}\n        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]",
+                              "          BOT_STAGING: ${{ inputs.merge-bot-staging }}\n          BOT_INTENT: ${{ inputs.merge-bot-intent }}\n        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]"))
         self.assertTrue(run_changes_prefix(no_input, "workflow_dispatch", ref="refs/heads/main",
                                            inputs={"migration-base": NAMED_BASE})["refused"])
         deep_refused = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]',
@@ -717,6 +728,28 @@ class StagingDispatch(unittest.TestCase):
             result = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
                                         inputs={"merge-bot-staging": good, "migration-base": NAMED_BASE})
             self.assertFalse(result["refused"], f"expected acceptance for merge-bot-staging={good!r}")
+
+    def test_scope_binds_staging_dispatch_to_uuid_intent(self):
+        ref = "refs/heads/automation/merge-bot/example/1"
+        valid = "019404f0-0000-7000-8000-000000000001"
+        for intent, staging, refused in (
+            (valid, "true", False),
+            ("019404F0-0000-7000-8000-000000000001", "true", False),
+            ("", "true", False),
+            (valid, "false", True),
+            (valid, "", True),
+            ("not-a-uuid", "true", True),
+            ("019404f0-0000-7000-8000-00000000000Z", "true", True),
+        ):
+            with self.subTest(intent=intent, staging=staging):
+                result = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
+                    inputs={"merge-bot-intent": intent, "merge-bot-staging": staging,
+                            "migration-base": NAMED_BASE})
+                self.assertEqual(refused, result["refused"], result)
+        self.assertIn("merge-bot-intent", CI_DOC.get("on", CI_DOC.get(True))["workflow_dispatch"]["inputs"])
+        ctx = make_context(CI_DOC, "workflow_dispatch", ref=ref,
+                           inputs={"merge-bot-staging": "true", "merge-bot-intent": valid})
+        self.assertEqual("merge-bot check " + valid, interpolate(CI_DOC["run-name"], Evaluator(ctx)))
 
     def test_staging_base_requires_ancestry(self):
         step = next(s for s in CI_DOC["jobs"]["changes"]["steps"] if s.get("id") == "base")

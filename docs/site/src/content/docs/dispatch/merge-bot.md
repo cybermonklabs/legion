@@ -332,19 +332,18 @@ An applicable earlier prefix of a tested group receives a failing `merge-bot` ch
 and starts no CI. A different or unproven final tree receives an in-progress check and its own
 CI run. In staging CI mode, that run is `ci.yaml`'s workflow dispatch with the check's intent. In
 dispatch CI mode, it is the staging route's dispatch of `ci.yaml` on the merge-group ref, with
-`merge-bot-staging: true` and the group's base as `migration-base`; GitHub answers that run's ID,
-which the claimed send records at once. Missing group membership can wait **10 minutes** before
-the decision. For a dispatched final-tree run, only the canonical run's completed attempt-1
-`ci-ok (dispatch)` success passes the check; in dispatch CI mode that job must also have run at
-the merge group's commit.
+`merge-bot-staging: true`, the group's base as `migration-base`, and the check's durable dispatch
+identity. GitHub answers that run's ID, which the claimed send records at once. Missing group
+membership can wait **10 minutes** before the decision. For a dispatched final-tree run, only the
+canonical run's completed attempt-1 `ci-ok (dispatch)` success at the group's commit passes.
 
-`treeCIRun` binds one canonical run: in staging CI mode the run that carries the durable intent,
-in dispatch CI mode a claimed send's answered run, or, after a stop between the claim and the
-answer, the dispatched run at the merge group's commit on its branch, so the stop starts no second
-run. Later visible duplicates do not become new subjects, and extra unfinished runs can be
-cancelled. A send with no visible run waits **5 minutes** before another send, with at most
-**3 sends**. Check posts also have persisted claims and read-before-post recovery rather than
-relying on process memory.
+`treeCIRun` binds one canonical run: its workflow dispatch must have the exact commit, durable
+identity in its run name, and, in dispatch CI mode, the merge-group branch. A run with no matching
+identity is never bound or cancelled. If the response was lost, the bot finds the run by identity;
+if none is visible after **5 minutes**, it may send again with the same identity. Where several
+matching runs exist, the first binding stays canonical, and only matching unfinished extras can be
+cancelled. A send is attempted at most **3 times**. Check posts also have persisted claims and
+read-before-post recovery rather than relying on process memory.
 
 [NewMergeGroups](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/tree_checks.go)
 creates head intents only for `passed` or `lands` stagings that ended in land mode. A stage-mode

@@ -171,7 +171,7 @@ type Bot struct {
 	outcomes map[string]*outcomeState
 }
 type StagingDispatch interface {
-	Start(ctx context.Context, repo, ref, migrationBase string) (int64, error)
+	Start(ctx context.Context, repo, ref, migrationBase, intent string) (int64, error)
 	Runs(ctx context.Context, repo, sha string) ([]StagingRun, error)
 }
 

@@ -321,12 +321,16 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
 	if b.CIMode == "dispatch" && push.Run == 0 {
-		claimed, started, err := b.Stagings.ClaimStagingDispatch(ctx, s.Repo, s.ID, push.N)
+		proposed, err := uuid.NewV7()
+		if err != nil {
+			return false, err
+		}
+		claimed, started, intent, err := b.Stagings.ClaimStagingDispatch(ctx, s.Repo, s.ID, push.N, proposed)
 		if err != nil {
 			return false, err
 		}
 		if claimed {
-			run, err := b.StagingDispatch.Start(ctx, s.Repo, push.Ref, s.BaseSHA)
+			run, err := b.StagingDispatch.Start(ctx, s.Repo, push.Ref, s.BaseSHA, intent.String())
 			if err != nil {
 				if definiteDispatchRefusal(err) {
 					return b.refuseStagingDispatch(ctx, s, push, err)

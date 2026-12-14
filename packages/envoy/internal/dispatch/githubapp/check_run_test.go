@@ -234,11 +234,11 @@ func TestDispatchStagingWorkflowReturnsStartedRun(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprint(w, `{"workflow_run_id":123,"run_url":"https://example.test/run/123"}`)
 	})
-	run, err := client.DispatchStagingWorkflow(t.Context(), "actions-token", "acme", "web", "automation/merge-bot/unique/1", "base")
+	run, err := client.DispatchStagingWorkflow(t.Context(), "actions-token", "acme", "web", "automation/merge-bot/unique/1", "base", "019404f0-0000-7000-8000-000000000001")
 	if err != nil || run != 123 {
 		t.Fatalf("started run = %d, %v", run, err)
 	}
-	want := map[string]any{"ref": "automation/merge-bot/unique/1", "inputs": map[string]any{"migration-base": "base", "merge-bot-staging": "true"}, "return_run_details": true}
+	want := map[string]any{"ref": "automation/merge-bot/unique/1", "inputs": map[string]any{"migration-base": "base", "merge-bot-staging": "true", "merge-bot-intent": "019404f0-0000-7000-8000-000000000001"}, "return_run_details": true}
 	if !reflect.DeepEqual(body, want) {
 		t.Fatalf("dispatch body=%v, want %v", body, want)
 	}
@@ -250,7 +250,7 @@ func TestDispatchStagingWorkflowRefusesUnidentifiedRun(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 				_, _ = fmt.Fprint(w, body)
 			})
-			run, err := client.DispatchStagingWorkflow(t.Context(), "token", "acme", "web", "ref", "base")
+			run, err := client.DispatchStagingWorkflow(t.Context(), "token", "acme", "web", "ref", "base", "019404f0-0000-7000-8000-000000000001")
 			if err == nil || run != 0 {
 				t.Fatalf("run=%d err=%v, want refusal", run, err)
 			}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -19,6 +20,7 @@ type stagingDispatchCall struct {
 type stagingDispatchFake struct {
 	builder    *stagingBuilder
 	calls      []stagingDispatchCall
+	intents    []string
 	runs       []mergebot.StagingRun
 	conclusion string
 	completed  bool
@@ -28,13 +30,17 @@ type stagingDispatchFake struct {
 	refuse     error // answered to every Start, which starts no run
 }
 
-func (d *stagingDispatchFake) Start(_ context.Context, repo, ref, base string) (int64, error) {
+func (d *stagingDispatchFake) Start(_ context.Context, repo, ref, base, intent string) (int64, error) {
+	if parsed, err := uuid.Parse(intent); err != nil || parsed.Version() != 7 {
+		return 0, fmt.Errorf("dispatch intent is not UUIDv7")
+	}
 	d.builder.mu.Lock()
 	defer d.builder.mu.Unlock()
 	if len(d.builder.sent) == 0 || d.builder.sent[len(d.builder.sent)-1].Ref != ref {
 		return 0, errors.New("dispatch before staging push")
 	}
 	d.calls = append(d.calls, stagingDispatchCall{repo, ref, base})
+	d.intents = append(d.intents, intent)
 	if d.refuse != nil {
 		return 0, d.refuse
 	}
@@ -77,6 +83,27 @@ func restartDispatchBot(r *stagingRig, d *stagingDispatchFake) {
 
 func dispatchJobs(conclusion string) []mergebot.RunJob {
 	return []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: conclusion}}
+}
+
+func TestDispatchStagingPersistsFreshIntentBeforeDispatch(t *testing.T) {
+	r, d := dispatchStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "in_progress"}}
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 1 || len(d.calls) != 1 {
+		t.Fatalf("expected one dispatch: pushes=%+v calls=%+v", s.Pushes, d.calls)
+	}
+	var intent string
+	if err := r.p.QueryRow(t.Context(), `select dispatch_intent::text from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=1`, stagingRepo, s.ID).Scan(&intent); err != nil {
+		t.Fatalf("dispatch intent was not persisted: %v", err)
+	}
+	parsed, err := uuid.Parse(intent)
+	if err != nil || parsed.Version() != 7 {
+		t.Fatalf("dispatch intent %q is not UUIDv7: %v", intent, err)
+	}
+	if len(d.intents) != 1 || d.intents[0] != intent {
+		t.Fatalf("sent intent does not match the persisted claim")
+	}
 }
 
 func TestDispatchStagingStartsOnceOnPushedRefAndResumesRecordedRun(t *testing.T) {
@@ -345,6 +372,11 @@ func TestDispatchStagingRefusedStartReleasesTheClaimWithoutACancel(t *testing.T)
 	s := r.first(t)
 	if n, _ := refusals(); n != mergebot.CISendLimit || s.Verdict != mergebot.StagingStalled || len(s.Pushes) != 1 || len(s.Cancels) != 0 || len(d.calls) != mergebot.CISendLimit {
 		t.Fatalf("refused dispatch did not end stalled without a cancel: refusals=%d calls=%+v staging=%+v; %s", n, d.calls, s, r.logs.String())
+	}
+	for _, intent := range d.intents {
+		if intent != d.intents[0] {
+			t.Fatal("retry of the same claim changed its durable intent")
+		}
 	}
 	var reason string
 	if err := r.p.QueryRow(t.Context(), `select unknown_reason from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, s.ID).Scan(&reason); err != nil || !strings.Contains(reason, "GitHub refused the staging CI dispatch 3 times") || !strings.Contains(reason, "Unexpected inputs provided") {

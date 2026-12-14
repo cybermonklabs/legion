@@ -312,13 +312,19 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 				return err
 			}
 			to.State, to.Conclusion = TreeCompleteIntended, "failure"
-			// In dispatch CI mode the run is bound by its commit and branch, so its ci-ok must
-			// also be at the group's head.
+			// One attempt-1 ci-ok is authoritative; duplicates are ambiguous and cannot pass.
+			count := 0
+			passed := false
 			for _, job := range jobs {
-				if job.Name == "ci-ok (dispatch)" && job.Status == "completed" && cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassPass &&
-					(b.CIMode != "dispatch" || job.HeadSHA == c.HeadSHA) {
-					to.Conclusion = "success"
+				if job.Name != "ci-ok (dispatch)" {
+					continue
 				}
+				count++
+				passed = job.Status == "completed" && cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassPass &&
+					(b.CIMode != "dispatch" || job.HeadSHA == c.HeadSHA)
+			}
+			if count == 1 && passed {
+				to.Conclusion = "success"
 			}
 		case TreeCompleteIntended:
 			title := "CI completed on this merge group"
@@ -362,7 +368,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			if b.CIMode == "dispatch" {
 				// The staging route answers the run it started, so the claim binds it at once.
 				// A stop before this write leaves the claim, and the lookup above binds that run.
-				run, err := b.StagingDispatch.Start(ctx, c.Repo, c.HeadRef, c.BaseSHA)
+				run, err := b.StagingDispatch.Start(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String())
 				if err != nil {
 					return err
 				}
@@ -413,22 +419,18 @@ func (b *treePass) postTreeCheck(ctx context.Context, c TreeCheck) (TreeCheck, e
 	return c, nil
 }
 
-// treeCIRuns lists the runs that can be c's CI: in staging CI mode the runs that carry its intent,
-// and in dispatch CI mode the workflow_dispatch runs at its exact commit on its merge-group branch,
-// where only the bot dispatches.
+// treeCIRuns lists only workflow dispatches carrying this check's durable intent. In dispatch CI
+// mode the merge-group branch must also match; SHA and title are checked by IntentRuns.
 func (b *treePass) treeCIRuns(ctx context.Context, c TreeCheck) ([]StagingRun, error) {
-	if b.CIMode != "dispatch" {
-		return b.TreeGitHub.IntentRuns(ctx, c.Repo, c.HeadSHA, c.ID.String())
-	}
-	if err := b.reads.take(); err != nil {
-		return nil, err
-	}
-	runs, err := b.StagingDispatch.Runs(ctx, c.Repo, c.HeadSHA)
+	runs, err := b.TreeGitHub.IntentRuns(ctx, c.Repo, c.HeadSHA, c.ID.String())
 	if err != nil {
 		return nil, err
 	}
-	branch := strings.TrimPrefix(c.HeadRef, "refs/heads/")
-	return slices.DeleteFunc(runs, func(run StagingRun) bool { return run.Branch != branch }), nil
+	if b.CIMode == "dispatch" {
+		branch := strings.TrimPrefix(c.HeadRef, "refs/heads/")
+		runs = slices.DeleteFunc(runs, func(run StagingRun) bool { return run.Branch != branch })
+	}
+	return runs, nil
 }
 
 // The first follow fixes the canonical run. A later-visible earlier id is still an extra.
