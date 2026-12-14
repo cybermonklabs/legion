@@ -4865,6 +4865,11 @@ may not subscribe; only `create --break-glass` runs as one
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
+With `ENVOY_METRICS_ADDR` set, a run serves its JetStream API counts on that address at
+`/metrics`, from before it connects until it exits: the run's lifetime and the counter bank of
+`packages/envoy/docs/architecture.md`, "JetStream API requests". `create --break-glass` counts in
+the same way.
+
 `create` creates every copied bucket that is missing (or each `--bucket`), with its configuration
 (file storage, `--replicas` copies or else `ENVOY_NATS_REPLICAS`, each 1 to 5 and refused with exit
 2 outside it, and the session bucket's 2 hours, the known sessions' 30 days and the CI state's 7
@@ -4996,7 +5001,7 @@ An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
 
-Both commands read `ENVOY_CONSUMER_NAMES` once.
+Both commands read `ENVOY_CONSUMER_NAMES` and `ENVOY_METRICS_ADDR` once.
 Unset or `fixed` selects fixed names: `apply` creates the declared durable when absent.
 With `fresh`, Dispatch creates its durable under a fresh name and records that selection.
 The topology command creates no consumer in that mode.
@@ -5006,6 +5011,10 @@ without counting it as a difference.
 Publication must wait for Dispatch's durable in this mode.
 Any other setting value is a usage error.
 A value containing an nkey seed is refused without printing the value.
+
+With `ENVOY_METRICS_ADDR` set, the command serves its JetStream API counts there at `/metrics`,
+from before it connects until it exits.
+Each request counts as a raw request of the caller `topology`.
 
 `--admit-wait <duration>` defaults to `0`.
 On an authorization refusal, the command logs the refusal and its time.
