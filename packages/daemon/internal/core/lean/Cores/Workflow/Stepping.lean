@@ -1,0 +1,394 @@
+import Cores.Workflow.Words
+
+/-!
+# `Workflow` stepping: the part of `internal/core/workflow/step.go` that moves no task
+
+`step.go`'s helpers, its lists and lookups, and Go's `stepping` (`Stepping`) with the methods that
+emit effects but move no task. The functions that move a task call into `attest.go`, `review.go`,
+`tree.go` and `held.go`, whose copies call these, so they are in `Step.lean`, after every group.
+
+One definition per Go function, of the same name in lowerCamel, with Go's branches in Go's order;
+a helper comes before its first use. A Go `int` index is a `Nat`, and every `int64` an `Int64`,
+whose arithmetic wraps as Go's does. A Go `(T, bool)` answer is `T × Bool`, with `T`'s zero value
+where Go returns it. Where Go indexes a line itself (`t.Line[i-1]`), the copy reads
+`(stepAt t i).1`: the same step wherever Go's index is in range, and the zero step where Go panics.
+-/
+
+namespace Workflow
+
+/-! ## The constants of `tree.go` that `standing` reads -/
+
+def AwaitingChildren : Phase := "awaiting_children"
+def TaskHeldForChildren : TaskState := "held_for_children"
+def TaskAwaitingChildren : TaskState := "awaiting_children"
+
+/-! ## Sorted lists -/
+
+/--
+Go's `slices.BinarySearchFunc`. Each pass of Go's `for i < j` lowers `j - i` by at least one, so the
+list's length bounds the passes, sorted or not.
+-/
+def binarySearchFunc [Inhabited α] (x : List α) (target : β) (cmp : α → β → Ordering) : Nat × Bool := Id.run do
+  let n := x.length
+  let mut i := 0
+  let mut j := n
+  for _ in x do
+    if !(i < j) then
+      break
+    let h := (i + j) / 2
+    if cmp (x.getD h default) target == .lt then
+      i := h + 1
+    else
+      j := h
+  return (i, i < n && cmp (x.getD i default) target == .eq)
+
+def put [Inhabited α] (list : List α) (v : α) (compare : α → α → Ordering) : List α :=
+  let (i, found) := binarySearchFunc list v compare
+  if found then list.set i v
+  else list.take i ++ v :: list.drop i
+
+def putTask (tasks : List Task) (i : Nat) (t : Task) : List Task :=
+  tasks.set i t
+
+def putApplied (applied : List Applied) (a : Applied) : List Applied :=
+  put applied a fun x y => compare x.key y.key
+
+def putRow (rows : List Row) (row : Row) : List Row :=
+  put rows row fun x y =>
+    (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role)
+
+def putRun (runs : List Run) (run : Run) : List Run :=
+  put runs run fun x y =>
+    (compare x.task y.task).then <| (compare x.place y.place).then <|
+      (compare x.role y.role).then (compare x.entry y.entry)
+
+/-! ## Lookups -/
+
+def taskIndex (tasks : List Task) (id : String) : Nat × Bool := Id.run do
+  let mut i := 0
+  for t in tasks do
+    if t.id == id then
+      return (i, true)
+    i := i + 1
+  return (0, false)
+
+def appliedOf (applied : List Applied) (key : String) : Applied × Bool := Id.run do
+  for a in applied do
+    if a.key == key then
+      return (a, true)
+  return (default, false)
+
+def rowOf (rows : List Row) (task : String) (place : Int64) (role : String) : Row × Bool := Id.run do
+  for row in rows do
+    if row.task == task && row.place == place && row.role == role then
+      return (row, true)
+  return (default, false)
+
+def rowAt (rows : List Row) (task : String) (place : Int64) (role : String) : Row :=
+  let (row, ok) := rowOf rows task place role
+  if ok then row
+  else { (default : Row) with task, place, role }
+
+def entryRun (runs : List Run) (task : String) (place : Int64) (role : String) : Run × Bool := Id.run do
+  let mut found : Run := default
+  let mut ran := false
+  for run in runs do
+    if run.task == task && run.place == place && run.role == role && (!ran || run.entry > found.entry) then
+      found := run
+      ran := true
+  return (found, ran)
+
+/-- Go's `roleEntryRun`: `role`'s run of its highest entry on the issue; equal entries prefer the
+later task, then the later place. -/
+def roleEntryRun (runs : List Run) (role : String) : Run × Bool := Id.run do
+  let mut found : Run := default
+  let mut ran := false
+  for run in runs do
+    if run.role == role &&
+        (!ran || ((compare run.entry found.entry).then <| (compare run.task found.task).then
+          (compare run.place found.place)) == .gt) then
+      found := run
+      ran := true
+  return (found, ran)
+
+def highestEntry (runs : List Run) (role : String) : Int64 := Id.run do
+  let mut high : Int64 := 0
+  for run in runs do
+    if run.role == role && run.entry > high then
+      high := run.entry
+  return high
+
+def roleEntry (entries : List RoleEntry) (role : String) : Int64 :=
+  let (i, found) := binarySearchFunc entries role fun e r => compare e.role r
+  if found then (entries.getD i default).entry else 0
+
+def owes (owed : List Owed) (claim : String) (run : Run) : Bool := Id.run do
+  for o in owed do
+    if o.claim == claim && o.task == run.task && o.place == run.place && o.entry == run.entry then
+      return true
+  return false
+
+/-! ## A task's line -/
+
+def handoffOf (p : Phase) : String × String :=
+  if p == Planning then ("plan", Planner)
+  else if p == Implementing then ("implement", Implementer)
+  else if p == Testing then ("test", Tester)
+  else if p == Reviewing then ("review", Reviewer)
+  else ("", "")
+
+def stepAt (t : Task) (place : Int64) : LineStep × Bool :=
+  if place < 1 || place > Int64.ofNat t.line.length then (default, false)
+  else (t.line.getD (place - 1).toNatClampNeg default, true)
+
+def isStepPlace (t : Task) (place : Int64) : Bool :=
+  let (step, ok) := stepAt t place
+  ok && step.phase != Retro && step.phase != Merging
+
+def standing (t : Task) : Phase :=
+  if t.state == TaskRunning || t.state == TaskPassed then
+    let (step, ok) := stepAt t t.«at»
+    if ok then step.phase else Admitted
+  else if t.state == TaskStopped || t.state == TaskHeldForChildren || t.state == TaskHeld then Held
+  else if t.state == TaskAwaitingChildren then AwaitingChildren
+  else if t.state == TaskVerifying then Verifying
+  else Done
+
+def stoodAt (t : Task) : Phase :=
+  let (step, ok) := stepAt t t.«at»
+  if ok && (t.state == TaskStopped || t.state == TaskHeldForChildren) then step.phase else standing t
+
+def runsAt (tasks : List Task) (p : Phase) (role : String) : Bool := Id.run do
+  for t in tasks do
+    let (step, ok) := stepAt t t.«at»
+    if ok && t.state == TaskRunning && step.phase == p && step.role == role then
+      return true
+  return false
+
+def workingRoles (tasks : List Task) (t : Task) (p : Phase) : List String := Id.run do
+  let mut roles : List String := []
+  for u in tasks do
+    let (step, ok) := stepAt u u.«at»
+    if ok && (u.state == TaskRunning || u.state == TaskHeldForChildren) && step.phase == p then
+      roles := roles ++ [step.role]
+  let (step, ok) := stepAt t t.«at»
+  if ok && t.state == TaskStopped && step.phase == p then
+    roles := roles ++ [step.role]
+  return roles
+
+def rolePlace (t : Task) (role : String) : Int64 := Id.run do
+  let (step, ok) := stepAt t t.«at»
+  if ok && step.role == role then
+    return t.«at»
+  let mut p : Int64 := 1
+  for step in t.line do
+    if step.role == role then
+      return p
+    p := p + 1
+  return 0
+
+def stepOfRole (t : Task) (role : String) : Int64 := Id.run do
+  let mut p : Int64 := 1
+  for step in t.line do
+    if step.role == role && isStepPlace t p then
+      return p
+    p := p + 1
+  return 0
+
+def stepCount (t : Task) : Int64 := Id.run do
+  let mut n : Int64 := 0
+  let mut p : Int64 := 1
+  for _ in t.line do
+    if isStepPlace t p then
+      n := n + 1
+    p := p + 1
+  return n
+
+def returnTarget (t : Task) : Int64 := Id.run do
+  let mut p : Int64 := 1
+  for step in t.line do
+    if !(p < t.«at») then
+      break
+    if step.implements && isStepPlace t p then
+      return p
+    p := p + 1
+  return 0
+
+def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) (n : Int64) : String := Id.run do
+  if t.id == "" then
+    return returnNoPlanWords n issue
+  if site == 0 then
+    let mut roles : List String := []
+    let mut p : Int64 := 1
+    for step in t.line do
+      if isStepPlace t p then
+        roles := roles ++ [step.role]
+      p := p + 1
+    return returnNoStepWords n t.id issue reported (" ".intercalate roles)
+  let mut sent := s!"step {site} ({(stepAt t site).1.role})"
+  if (stepAt t site).1.phase == Retro then
+    sent := "retro"
+  else if (stepAt t site).1.phase == Merging then
+    sent := "merge"
+  let steps := stepCount t
+  if n > steps then
+    return returnPastWords n t.id issue steps sent
+  else if n >= site then
+    return returnNotBeforeWords n (stepAt t n).1.role t.id issue sent
+  return ""
+
+/-! ## The phase a report is of -/
+
+def ranUnreported (row : Row) (entry : Run) (claim : String) : Bool :=
+  claim != "" && row.completed == 0 && entry.given && !entry.beforeWait
+
+def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool := Id.run do
+  let «at» := stoodAt t
+  if r.role == Merger && «at» == Verifying && s.mergerOwed then
+    return ranUnreported row entry r.claim
+  if «at» == Admitted then
+    return false
+  let works := workingRoles s.tasks t «at»
+  if works.length == 0 || works.contains r.role then
+    return false
+  return ranUnreported row entry r.claim
+
+def reportedRun (s : State) (r : Report) : Run × Bool := Id.run do
+  if r.claim == "" then
+    return (default, false)
+  let mut found : Option Run := none
+  for run in s.runs do
+    if run.claim == r.claim && run.role == r.role && run.entry == r.entry && r.entry > 0 then
+      found := some run
+      break
+  if found.isNone then
+    for run in s.runs do
+      if run.claim == r.claim && found.all (fun f => run.entry > f.entry) then
+        found := some run
+  match found with
+  | none => return (default, false)
+  | some run => return (run, true)
+
+def reportedPhase (s : State) (r : Report) (stands : Phase) : Phase := Id.run do
+  let (found, ok) := reportedRun s r
+  if !ok then
+    return stands
+  if found.phase != "" then
+    return found.phase
+  let (ti, ok) := taskIndex s.tasks found.task
+  if ok then
+    let (step, ok) := stepAt (s.tasks.getD ti default) found.place
+    if ok then
+      return step.phase
+  return stands
+
+def scopeTask (s : State) (r : Report) : String := Id.run do
+  if s.tasks.length == 1 && (s.tasks.getD 0 default).id == "" then
+    return ""
+  if r.task != "" then
+    return r.task
+  if r.claim == "" then
+    for t in s.tasks do
+      let (step, ok) := stepAt t t.«at»
+      if ok && t.state == TaskRunning && step.role == r.role then
+        return t.id
+    return ""
+  let mut latest : Option Run := none
+  for run in s.runs do
+    if run.claim == r.claim && latest.all (fun l => run.entry > l.entry) then
+      latest := some run
+  if let some run := latest then
+    return run.task
+  for t in s.tasks do
+    let (step, ok) := stepAt t t.«at»
+    if ok && (t.state == TaskStopped || t.state == TaskHeld || t.state == TaskHeldForChildren) && step.role == r.role then
+      return t.id
+  if r.ownClaim then
+    for t in s.tasks do
+      if t.line.any (fun step => step.phase == Merging) then
+        return t.id
+  return ""
+
+def subjectOf (issue task : String) (place : Int64) (role : String) (entry : Int64) : String :=
+  s!"{issue}/{task}/{place}/{role}/{entry}"
+
+/-! ## One step under way -/
+
+/-- Go's `stepping`: the state the step writes, the effects it emitted in emission order, and the
+time of its event. -/
+structure Stepping where
+  s : State
+  effects : List Effect
+  «at» : Core.Time
+
+def emit (st : Stepping) (e : Effect) : Core.EffectID × Stepping :=
+  let st := { st with s.lastEffect := st.s.lastEffect + 1 }
+  let e := { e with id := st.s.lastEffect }
+  (e.id, { st with effects := st.effects ++ [e] })
+
+def refuse (st : Stepping) (status : Int64) (code words : String) : State × List Effect :=
+  let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words } }
+  (st.s, st.effects)
+
+def spend (st : Stepping) (r : Report) : Stepping :=
+  { st with s.applied := putApplied st.s.applied { key := r.key, report := r.body } }
+
+def refuseSpent (st : Stepping) (r : Report) (code words : String) : State × List Effect :=
+  refuse (spend st r) 409 code words
+
+def owe (st : Stepping) (kind : EffectKind) (o : Owe) : Stepping :=
+  let (id, st) := emit st { (default : Effect) with kind, owe := o }
+  let (_, st) := emit st { (default : Effect) with
+    kind := EffectOpen
+    «open» := { kind := ObligationStep, subject := subjectOf st.s.issue o.task o.place o.role o.entry,
+                episode := id, owner := st.s.owner, workLimit := Core.DeliverBound, «until» := 0 } }
+  { st with s.owed := st.s.owed ++ [{ effect := id, claim := o.claim, task := o.task, place := o.place,
+                                      role := o.role, entry := o.entry }] }
+
+def closeOwed (st : Stepping) («match» : Owed → Bool) (outcome : Core.Outcome) : Stepping := Id.run do
+  let mut st := st
+  let mut kept : List Owed := []
+  for o in st.s.owed do
+    if !«match» o then
+      kept := kept ++ [o]
+      continue
+    st := (emit st { (default : Effect) with
+      kind := EffectClose
+      close := { kind := ObligationStep, subject := subjectOf st.s.issue o.task o.place o.role o.entry,
+                 episode := o.effect, outcome } }).2
+  if kept.length != st.s.owed.length then
+    st := { st with s.owed := kept }
+  return st
+
+def mootOwed (st : Stepping) («match» : Owed → Bool) («by» : Core.Withdrawal) : Stepping := Id.run do
+  let mut st := st
+  let mut kept : List Owed := []
+  for o in st.s.owed do
+    if !«match» o then
+      kept := kept ++ [o]
+      continue
+    st := (emit st { (default : Effect) with
+      kind := EffectMoot
+      moot := { kind := ObligationStep, subject := subjectOf st.s.issue o.task o.place o.role o.entry,
+                episode := o.effect, by_ := «by» } }).2
+  if kept.length != st.s.owed.length then
+    st := { st with s.owed := kept }
+  return st
+
+def tellEnded (st : Stepping) (ended : Notice) : Stepping :=
+  if ended.kind != "" then (emit st { (default : Effect) with kind := EffectNotice, notice := ended }).2
+  else st
+
+def endingOf (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord := Id.run do
+  let (ending, _) := stepAt t t.«at»
+  let ended : Notice := { (default : Notice) with
+    to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at», role := ending.role, phase := stands,
+    summary := row.summary, verdict := row.verdict }
+  let mut endCommit := row.commit
+  if stands == Reviewing && row.decision.state != "" then
+    endCommit := row.decision.head
+  return (ended, { (default : StepRecord) with
+    task := t.id, place := t.«at», role := ending.role, claim := row.claim, entry := entry.entry, record := row.record,
+    commit := endCommit })
+
+end Workflow

@@ -1,11 +1,15 @@
 {
   "id": "step-daemon",
-  "protocol": "the composed step's obligation table: StepTable (internal/core/daemon)",
+  "protocol": "the composed step's obligation table, workflow core, and workflow stop-notice delivery route (internal/core/daemon)",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": [
     "packages/daemon/internal/core/daemon/",
     "packages/daemon/internal/core/core.go",
+    "packages/daemon/internal/core/workflow/",
+    "packages/daemon/internal/core/delivery/",
+    "packages/daemon/internal/core/lean/Cores/Workflow/",
+    "packages/daemon/internal/core/lean/Cores/Delivery/",
     "packages/daemon/internal/core/lean/Cores/Daemon/",
     "packages/daemon/internal/core/lean/Cores/Core.lean",
     "packages/daemon/internal/core/lean/Cores/Codec.lean",
@@ -34,15 +38,26 @@
       "Cores.Daemon.Faults.DropOwnerNotice",
       "Cores.Daemon.Faults.DropControllerNotice",
       "Cores.Daemon.Faults.DropOutageJoin",
-      "Cores.Daemon.Faults.IgnoreBadMoot"
+      "Cores.Daemon.Faults.IgnoreBadMoot",
+      "Cores.Daemon.Faults.NoticeDischarge",
+      "Cores.Daemon.Faults.AcceptInvalidOutcome",
+      "Cores.Daemon.WorkflowProofs",
+      "Cores.Daemon.Faults.WorkflowStartBound",
+      "Cores.Daemon.Faults.WorkflowDropsOpen",
+      "Cores.Daemon.Faults.WorkflowMootPassed",
+      "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
+      "Cores.Daemon.Faults.WorkflowSkipsOutage",
+      "Cores.Daemon.Faults.WorkflowNoticePublish",
+      "Cores.Daemon.WorkflowDeliveryProofs",
+      "Cores.Daemon.Faults.WorkflowDeliveryNotice"
     ],
-    "archive": "Cores.Daemon.TableLink"
+    "archive": "Cores.Daemon.WorkflowLink"
   },
   "go": {
     "packages": ["./internal/core/daemon/..."],
     "fuzz": {
       "package": "./internal/core/daemon",
-      "target": "FuzzStepAgreesWithLean"
+      "target": "FuzzWorkflowStepAgreesWithLean"
     }
   },
   "theorems": [
@@ -100,9 +115,121 @@
       "name": "Daemon.Witness.outageWrap_reached",
       "module": "Cores.Daemon.TableWitnesses",
       "test": "TestLean_outageWrap_reached"
+    },
+    {
+      "name": "Daemon.notice_discharge",
+      "module": "Cores.Daemon.TableProofs",
+      "test": "TestLean_notice_discharge"
+    },
+    {
+      "name": "Daemon.notice_carried_ends",
+      "module": "Cores.Daemon.TableProofs",
+      "test": "TestLean_notice_carried_ends"
+    },
+    {
+      "name": "Daemon.workflow_obligation_created",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_obligation_created"
+    },
+    {
+      "name": "Daemon.workflow_obligation_kept",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_obligation_kept"
+    },
+    {
+      "name": "Daemon.workflow_owner_told_at_check",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_owner_told_at_check"
+    },
+    {
+      "name": "Daemon.workflow_outage_item_holds",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_outage_item_holds"
+    },
+    {
+      "name": "Daemon.workflow_notice_kept",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_notice_kept"
+    },
+    {
+      "name": "Daemon.workflow_notice_carried",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_notice_carried"
     }
   ],
   "faults": [
+    {
+      "id": "close-discharges-notice",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.NoticeDischarge",
+      "refutes": "Daemon.notice_discharge",
+      "witness": "Daemon.Faults.close_breaks_notice_discharge",
+      "test": "TestLean_close_breaks_notice_discharge"
+    },
+    {
+      "id": "publish-discharges-notice",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.NoticeDischarge",
+      "refutes": "Daemon.notice_discharge",
+      "witness": "Daemon.Faults.publish_breaks_notice_discharge",
+      "test": "TestLean_publish_breaks_notice_discharge"
+    },
+    {
+      "id": "accept-invalid-outcome",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.AcceptInvalidOutcome",
+      "refutes": "Daemon.obligation_kept",
+      "witness": "Daemon.Faults.accept_invalid_outcome_breaks_kept",
+      "test": "TestLean_accept_invalid_outcome_breaks_kept"
+    },
+    {
+      "id": "workflow-start-bound",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowStartBound",
+      "refutes": "Daemon.workflow_obligation_created",
+      "witness": "Daemon.Faults.start_bound_breaks_workflow_obligation_created",
+      "test": "TestLean_start_bound_breaks_workflow_obligation_created"
+    },
+    {
+      "id": "workflow-drops-open",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDropsOpen",
+      "refutes": "Daemon.workflow_obligation_created",
+      "witness": "Daemon.Faults.drops_open_breaks_workflow_obligation_created",
+      "test": "TestLean_drops_open_breaks_workflow_obligation_created"
+    },
+    {
+      "id": "workflow-moot-passed",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowMootPassed",
+      "refutes": "Daemon.workflow_obligation_kept",
+      "witness": "Daemon.Faults.moot_passed_breaks_workflow_obligation_kept",
+      "test": "TestLean_moot_passed_breaks_workflow_obligation_kept"
+    },
+    {
+      "id": "workflow-no-owner-check",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
+      "refutes": "Daemon.workflow_owner_told_at_check",
+      "witness": "Daemon.Faults.no_owner_check_breaks_workflow_owner_told_at_check",
+      "test": "TestLean_no_owner_check_breaks_workflow_owner_told_at_check"
+    },
+    {
+      "id": "workflow-skips-outage",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowSkipsOutage",
+      "refutes": "Daemon.workflow_outage_item_holds",
+      "witness": "Daemon.Faults.skips_outage_breaks_workflow_outage_item_holds",
+      "test": "TestLean_skips_outage_breaks_workflow_outage_item_holds"
+    },
+    {
+      "id": "workflow-notice-publish",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowNoticePublish",
+      "refutes": "Daemon.workflow_notice_kept",
+      "witness": "Daemon.Faults.notice_publish_breaks_workflow_notice_kept",
+      "test": "TestLean_notice_publish_breaks_workflow_notice_kept"
+    },
     {
       "id": "drop-on-restart",
       "kind": "lean",

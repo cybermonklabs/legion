@@ -1,0 +1,211 @@
+{
+  "id": "step-sessions",
+  "protocol": "the sessions core's step: agents' starts, stops and relaunches, their pods and the park and replacement of a pod, declared waits (internal/core/sessions)",
+  "owner": "INFRA-6532",
+  "limit": "5m",
+  "code": ["packages/daemon/internal/core/sessions/", "packages/daemon/internal/core/core.go"],
+  "lean": {
+    "modules": [
+      "Cores.Sessions.Codec",
+      "Cores.Sessions.Step",
+      "Cores.Sessions.Link",
+      "Cores.Sessions.Properties",
+      "Cores.Sessions.Faults.L7",
+      "Cores.Sessions.Faults.L8",
+      "Cores.Sessions.Faults.L12",
+      "Cores.Sessions.Faults.LateAdmitted",
+      "Cores.Sessions.Faults.B9EarlyRelease",
+      "Cores.Sessions.Faults.B9SlotTooSoon",
+      "Cores.Sessions.Faults.B9OtherVolume",
+      "Cores.Sessions.Faults.WaitOutlivesIssue",
+      "Cores.Sessions.Faults.BlockedDeclareOpens",
+      "Cores.Sessions.Proofs"
+    ],
+    "archive": "Cores.Sessions.Link"
+  },
+  "go": {
+    "packages": ["./internal/core/sessions/..."],
+    "fuzz": {
+      "package": "./internal/core/sessions",
+      "target": "FuzzStepAgreesWithLean"
+    }
+  },
+  "theorems": [
+    {
+      "name": "Sessions.state_decode_encode",
+      "module": "Cores.Sessions.Codec",
+      "test": "TestLean_state_decode_encode"
+    },
+    {
+      "name": "Sessions.event_decode_encode",
+      "module": "Cores.Sessions.Codec",
+      "test": "TestLean_event_decode_encode"
+    },
+    {
+      "name": "Sessions.effect_decode_encode",
+      "module": "Cores.Sessions.Codec",
+      "test": "TestLean_effect_decode_encode"
+    },
+    {
+      "name": "Sessions.limits_decode_encode",
+      "module": "Cores.Sessions.Codec",
+      "test": "TestLean_limits_decode_encode"
+    },
+    {
+      "name": "Sessions.c5_waits",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_c5_waits"
+    },
+    {
+      "name": "Sessions.no_idle_pod_stop",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_no_idle_pod_stop"
+    },
+    {
+      "name": "Sessions.relaunch_started_wanted",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_relaunch_started_wanted"
+    },
+    {
+      "name": "Sessions.relaunch_only_desired",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_relaunch_only_desired"
+    },
+    {
+      "name": "Sessions.slot_holders_justified",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_slot_holders_justified"
+    },
+    {
+      "name": "Sessions.late_admission_returned",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_late_admission_returned"
+    },
+    {
+      "name": "Sessions.backlog_starts_nothing",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_backlog_starts_nothing"
+    },
+    {
+      "name": "Sessions.kept_volume_kept",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_kept_volume_kept"
+    },
+    {
+      "name": "Sessions.Witness.restoring_justified",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_restoring_justified"
+    },
+    {
+      "name": "Sessions.Witness.only_then_admits",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_only_then_admits"
+    },
+    {
+      "name": "Sessions.no_wait_outlives_its_issue",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_no_wait_outlives_its_issue"
+    },
+    {
+      "name": "Sessions.blocked_declare_opens_nothing",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_blocked_declare_opens_nothing"
+    }
+  ],
+  "faults": [
+    {
+      "id": "l7-idle-release",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.L7",
+      "refutes": "Sessions.NoIdlePodStop",
+      "witness": "Sessions.Faults.L7.refutes"
+    },
+    {
+      "id": "l8-suspension-keeps-slot",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.L8",
+      "refutes": "Sessions.SlotHoldersJustified",
+      "witness": "Sessions.Faults.L8.refutes"
+    },
+    {
+      "id": "l12-displaced-owes-nothing",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.L12",
+      "refutes": "Sessions.RelaunchOnlyDesired",
+      "witness": "Sessions.Faults.L12.owed_refutes"
+    },
+    {
+      "id": "l12-second-queue",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.L12",
+      "refutes": "Sessions.RelaunchOnlyDesired",
+      "witness": "Sessions.Faults.L12.queue_refutes"
+    },
+    {
+      "id": "late-admitted",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.LateAdmitted",
+      "refutes": "Sessions.SlotHoldersJustified",
+      "witness": "Sessions.Faults.LateAdmitted.refutes"
+    },
+    {
+      "id": "b9-early-release",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.B9EarlyRelease",
+      "refutes": "Sessions.KeptVolumeKept",
+      "witness": "Sessions.Faults.B9EarlyRelease.refutes"
+    },
+    {
+      "id": "b9-slot-too-soon",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.B9SlotTooSoon",
+      "refutes": "Sessions.KeptVolumeKept",
+      "witness": "Sessions.Faults.B9SlotTooSoon.refutes"
+    },
+    {
+      "id": "b9-other-volume",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.B9OtherVolume",
+      "refutes": "Sessions.KeptVolumeKept",
+      "witness": "Sessions.Faults.B9OtherVolume.refutes"
+    },
+    {
+      "id": "wait-outlives-issue",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.WaitOutlivesIssue",
+      "refutes": "Sessions.NoWaitOutlivesItsIssue",
+      "witness": "Sessions.Faults.WaitOutlivesIssue.refutes"
+    },
+    {
+      "id": "blocked-declare-opens",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.BlockedDeclareOpens",
+      "refutes": "Sessions.BlockedDeclareOpensNothing",
+      "witness": "Sessions.Faults.BlockedDeclareOpens.refutes"
+    },
+    {
+      "id": "go-wait-owner-is-the-agent",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/wait-owner-is-the-agent",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-now-not-advanced",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/now-not-advanced",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-kept-volume-released",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/kept-volume-released",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-other-volume-released",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/other-volume-released",
+      "refutes": "TestStepAgreesWithLean"
+    }
+  ]
+}

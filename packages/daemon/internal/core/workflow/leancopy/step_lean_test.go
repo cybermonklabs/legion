@@ -1,0 +1,2863 @@
+package leancopy_test
+
+import (
+	"bytes"
+	"cmp"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"os"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
+	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
+)
+
+// The fixed seeds TestStepAgreesWithLean compares, so the ci depth compares the same events on every
+// run.
+const (
+	stepSeedBase  uint64 = 6532
+	stepSeedCount        = 1024
+)
+
+func requireLean(tb testing.TB) {
+	tb.Helper()
+	if !leanlink.Available {
+		tb.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
+	}
+}
+
+// goCore is the Go side of a comparison: workflow.Step and workflow.Recorded, or a planted fault
+// around one of them.
+type goCore struct {
+	step     func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect)
+	recorded func(workflow.State, workflow.Report) bool
+}
+
+var goWorkflow = goCore{workflow.Step, workflow.Recorded}
+
+// disagreement is the first event after which Go and the copy answer differently, and the first field
+// of the next state, or else of an effect, where they do.
+type disagreement struct {
+	event     int
+	kind      workflow.EventKind
+	field     string
+	goValue   string
+	leanValue string
+}
+
+func (d *disagreement) String() string {
+	return fmt.Sprintf("events[%d] (%s): %s is %s in Go and %s in the copy", d.event, d.kind, d.field, d.goValue,
+		d.leanValue)
+}
+
+// compareWithLean applies events from start to Go and to lean, and answers the first event at which
+// they differ, or nil: first Recorded of its report against the state before it (the runner asks it
+// before it steps; leancopy.Recorded answers the copy's), then the encodings of the next state and
+// the effects. answered, where not nil, is given each event both agree on with Go's answer.
+func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, events []workflow.Event,
+	answered func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect)) (*disagreement, error) {
+	h, err := lean.Load(leancopy.EncodeState(start))
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	rh, err := leancopy.Recorded.Load(leancopy.EncodeState(start))
+	if err != nil {
+		return nil, err
+	}
+	defer rh.Close()
+	s := start
+	for i, e := range events {
+		event := leancopy.EncodeEvent(e)
+		got, err := rh.Step(event)
+		if err != nil {
+			return nil, fmt.Errorf("events[%d] (%s): %w", i, e.Kind, err)
+		}
+		r := leancodec.NewReader(got)
+		leanRecorded := r.Bool()
+		if err := r.Done(); err != nil {
+			return nil, fmt.Errorf("events[%d] (%s): the copy's Recorded: %w", i, e.Kind, err)
+		}
+		if goRecorded := e.Kind == workflow.EventReport && core.recorded(s, e.Report); goRecorded != leanRecorded {
+			return &disagreement{event: i, kind: e.Kind, field: "Recorded", goValue: strconv.FormatBool(goRecorded),
+				leanValue: strconv.FormatBool(leanRecorded)}, nil
+		}
+		next, effects := core.step(s, e)
+		got, err = h.Step(event)
+		if err != nil {
+			return nil, fmt.Errorf("events[%d] (%s): %w", i, e.Kind, err)
+		}
+		if want := leancopy.EncodeStep(next, effects); !bytes.Equal(got, want) {
+			d, err := differ(want, got)
+			if err != nil {
+				return nil, fmt.Errorf("events[%d] (%s): %w", i, e.Kind, err)
+			}
+			d.event, d.kind = i, e.Kind
+			return &d, nil
+		}
+		if answered != nil {
+			answered(s, e, next, effects)
+		}
+		s = next
+	}
+	return nil, nil
+}
+
+func differ(goBytes, leanBytes []byte) (disagreement, error) {
+	goState, goEffects, err := leancopy.DecodeStep(goBytes)
+	if err != nil {
+		return disagreement{}, fmt.Errorf("Go's encoding of its own answer does not decode: %w", err)
+	}
+	leanState, leanEffects, err := leancopy.DecodeStep(leanBytes)
+	if err != nil {
+		return disagreement{field: "the copy's encoding", goValue: "a step", leanValue: err.Error()}, nil
+	}
+	if d, ok := firstDifference("State", reflect.ValueOf(goState), reflect.ValueOf(leanState)); ok {
+		return d, nil
+	}
+	if d, ok := firstDifference("effects", reflect.ValueOf(goEffects), reflect.ValueOf(leanEffects)); ok {
+		return d, nil
+	}
+	return disagreement{field: "the encoding", goValue: fmt.Sprintf("%x", goBytes), leanValue: fmt.Sprintf("%x", leanBytes)}, nil
+}
+
+// firstDifference walks two decoded values field by field, so a list Go answers nil and the copy
+// empty differs in no element, as their encodings do not.
+func firstDifference(path string, g, l reflect.Value) (disagreement, bool) {
+	switch g.Kind() {
+	case reflect.Struct:
+		for i := range g.NumField() {
+			if d, ok := firstDifference(path+"."+g.Type().Field(i).Name, g.Field(i), l.Field(i)); ok {
+				return d, true
+			}
+		}
+	case reflect.Slice:
+		for i := range max(g.Len(), l.Len()) {
+			at := fmt.Sprintf("%s[%d]", path, i)
+			switch {
+			case i >= l.Len():
+				return disagreement{field: at, goValue: fmt.Sprintf("%+v", g.Index(i)), leanValue: "absent"}, true
+			case i >= g.Len():
+				return disagreement{field: at, goValue: "absent", leanValue: fmt.Sprintf("%+v", l.Index(i))}, true
+			}
+			if d, ok := firstDifference(at, g.Index(i), l.Index(i)); ok {
+				return d, true
+			}
+		}
+	default:
+		if !g.Equal(l) {
+			return disagreement{field: path, goValue: fmt.Sprintf("%#v", g), leanValue: fmt.Sprintf("%#v", l)}, true
+		}
+	}
+	return disagreement{}, false
+}
+
+const (
+	genIssue   = "LEG-7"
+	genTree    = "LEG-1"
+	genOwner   = "LEG-1/architect"
+	genOwnArch = "LEG-7/architect"
+	genAuditor = "auditor"
+	genBuilder = "builder"
+	genCritic  = "critic"
+	genRepo    = "acme/widgets"
+	genHexA    = "1111111111111111111111111111111111111111"
+	genHexB    = "abcdef0123456789abcdef0123456789abcdef01"
+	// A SHA-256 head, which GitHub spells in 64 hex characters: no head of this core (isHead).
+	genHexC   = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	genChecks = "GitHub reported on head h2: unit success"
+)
+
+var (
+	genHeads     = []string{"h1", "h2", "h3", genHexA, genHexB, genHexC}
+	genBodies    = []string{`{"head":"h2"}`, `{"verdict":"pass"}`, `{"note":"é"}`, `{"note":"日本"}`}
+	genSummaries = []string{"done", "tests pass", "réviewed", ""}
+)
+
+func genClaim(role string) string { return genIssue + "/" + role }
+
+func genDefaultLine(typed bool) []workflow.LineStep {
+	line := []workflow.LineStep{
+		{Phase: workflow.Planning, Role: workflow.Planner, Claim: genClaim(workflow.Planner)},
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)},
+		{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)},
+		{Phase: workflow.Retro, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer)},
+		{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+	}
+	if typed {
+		for i, typ := range []string{workflow.TypePlanning, workflow.TypeImplementation, workflow.TypeTesting, workflow.TypeReview} {
+			line[i].Type = typ
+		}
+	}
+	return line
+}
+
+// genSteps are the steps another line draws from: a role may work two of its steps, a step typed
+// step may implement, and a step of the type review counts review rounds.
+var genSteps = []workflow.LineStep{
+	{Phase: workflow.Planning, Role: workflow.Planner, Type: workflow.TypePlanning},
+	{Phase: workflow.Implementing, Role: workflow.Implementer, Implements: true, Type: workflow.TypeImplementation},
+	{Phase: workflow.Testing, Role: workflow.Tester, Type: workflow.TypeTesting},
+	{Phase: workflow.Reviewing, Role: workflow.Reviewer, Type: workflow.TypeReview},
+	{Phase: workflow.StepPhase, Role: genAuditor, Type: workflow.TypeReview},
+	{Phase: workflow.StepPhase, Role: genBuilder, Implements: true, Type: workflow.TypeImplementation},
+	{Phase: workflow.StepPhase, Role: workflow.Tester, Type: workflow.TypeTesting},
+	{Phase: workflow.StepPhase, Role: genCritic, Type: workflow.TypeReview},
+}
+
+// genWriter is the role that writes the handoff record phase p ends with, as internal/phase holds it:
+// the generator sends a report body where the phase takes one, so that most reports are taken.
+func genWriter(p workflow.Phase) string {
+	switch p {
+	case workflow.Planning:
+		return workflow.Planner
+	case workflow.Implementing:
+		return workflow.Implementer
+	case workflow.Testing:
+		return workflow.Tester
+	case workflow.Reviewing:
+		return workflow.Reviewer
+	}
+	return ""
+}
+
+func genIsStep(l workflow.LineStep) bool {
+	return l.Phase != workflow.Retro && l.Phase != workflow.Merging
+}
+
+func genImplements(t workflow.Task) bool {
+	return slices.ContainsFunc(t.Line, func(l workflow.LineStep) bool { return l.Implements })
+}
+
+func genLatest(runs []workflow.Run, task string, place int64, role string) (int, bool) {
+	at, found := 0, false
+	for i, u := range runs {
+		if u.Task == task && u.Place == place && u.Role == role && (!found || u.Entry > runs[at].Entry) {
+			at, found = i, true
+		}
+	}
+	return at, found
+}
+
+func genStepAt(t workflow.Task, u workflow.Run) (workflow.LineStep, bool) {
+	if u.Place < 1 || u.Place > int64(len(t.Line)) {
+		return workflow.LineStep{}, false
+	}
+	return t.Line[u.Place-1], true
+}
+
+func genTask(tasks []workflow.Task, id string) (workflow.Task, bool) {
+	i := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.ID == id })
+	if i < 0 {
+		return workflow.Task{}, false
+	}
+	return tasks[i], true
+}
+
+func genPutInput(inputs []workflow.Input, key, head string) []workflow.Input {
+	i, found := slices.BinarySearchFunc(inputs, key, func(in workflow.Input, key string) int { return cmp.Compare(in.Key, key) })
+	if found {
+		inputs[i].Head = head
+		return inputs
+	}
+	return slices.Insert(inputs, i, workflow.Input{Key: key, Head: head})
+}
+
+type genRun struct {
+	task  string
+	place int64
+	role  string
+	entry int64
+}
+
+// stepGen draws one seed's start state and events. The start state is built by the moves a runner
+// makes (entries raised, rows completed, places entered again, the daemon's other moves around them),
+// so it is one a runner can hold. Each event is drawn against the state Go's step leaves after the
+// events before it, so most reports name a run the issue holds and reach the rules past the first
+// refusals. A seed draws one of the shapes the groups of doc.go need: a plan that attests its tasks'
+// inputs, a tree that holds its starts, the merger's receipts, a held implementation, a rich review
+// round.
+type stepGen struct {
+	r     *rand.Rand
+	s     workflow.State
+	at    core.Time
+	keys  int
+	high  map[string]int64
+	last  core.EffectID
+	owing map[genRun]core.EffectID
+	held  bool
+	// place puts each task history draws at that place, running, and beforeRetro at the step before
+	// its retro: a shape that needs its task to move out of one place draws it there.
+	place       int64
+	beforeRetro bool
+	verifying   bool
+	// inTree and merger say the seed's shape: a tree, whose linked pull requests would hold its
+	// approvals stuck, and a merge waiting in verifying, whose merger sends its completion again.
+	inTree bool
+	merger bool
+	shape  string
+}
+
+// genShapes are the shapes stepGen.start draws a seed's start state in.
+var genShapes = []string{"attesting plan", "tree", "review round", "review step", "one task", "stop", "acceptance", "several tasks"}
+
+func newStepGen(seed uint64) *stepGen {
+	return &stepGen{r: rand.New(rand.NewPCG(seed, 6532)), high: map[string]int64{}, owing: map[genRun]core.EffectID{}}
+}
+
+func seedShape(seed uint64) string {
+	g := newStepGen(seed)
+	g.start()
+	return g.shape
+}
+
+// generateSteps draws seed's start state and events. The events end after a few once no running task
+// is one a report moves on: past that point every report meets the same refusals.
+func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
+	g := newStepGen(seed)
+	start := g.start()
+	var events []workflow.Event
+	for most, idle := 24+g.r.IntN(41), 0; len(events) < most && idle < 8; {
+		e := g.event()
+		events = append(events, e)
+		g.s, _ = workflow.Step(g.s, e)
+		idle++
+		if slices.ContainsFunc(g.s.Tasks, g.moves) {
+			idle = 0
+		}
+	}
+	return start, events
+}
+
+func (g *stepGen) pick(words ...string) string { return words[g.r.IntN(len(words))] }
+
+func (g *stepGen) head() string { return genHeads[g.r.IntN(len(genHeads))] }
+
+func (g *stepGen) key() string {
+	g.keys++
+	if g.r.IntN(8) == 0 {
+		return fmt.Sprintf("ké-%d", g.keys)
+	}
+	return fmt.Sprintf("k-%d", g.keys)
+}
+
+func (g *stepGen) tick() core.Time {
+	g.at += core.Time(1 + g.r.IntN(20))
+	return g.at
+}
+
+func (g *stepGen) start() workflow.State {
+	r := g.r
+	g.s = workflow.State{Issue: genIssue, Tree: genTree, Generation: 1 + r.Int64N(3), Owner: genOwner,
+		Lingers: r.IntN(12) == 0, OutOfWorkflow: r.IntN(10) == 0, OwnArchitect: genOwnArch,
+		Implementer: g.pick("", genClaim(workflow.Implementer), "legion-infra-LEG-7-impl")}
+	if r.IntN(10) == 0 {
+		g.s.Issue = "legion"
+	}
+	for _, role := range []string{genAuditor, genCritic} {
+		if r.IntN(2) == 0 {
+			g.s.PlanRoles = append(g.s.PlanRoles, role)
+		}
+	}
+	g.s.RoundCap = []int64{0, 0, 1, 2, 3}[r.IntN(5)]
+	g.at = g.epoch()
+	g.held = r.IntN(4) == 0
+	var tasks []workflow.Task
+	switch k := r.IntN(8); {
+	case k < 2:
+		g.s.Attests, g.shape = true, "attesting plan"
+		tasks = g.attestingPlan()
+		g.s.Tasks = tasks
+		owner := tasks[r.IntN(len(tasks))]
+		row, _ := g.rowOf("c", 1, workflow.Reviewer)
+		approved := row.Decision.State == workflow.DecisionApproved && r.IntN(4) != 0
+		if c, ok := genTask(tasks, "c"); ok && (approved || r.IntN(2) == 0) {
+			// The attester's own pull request, at the head its review decided on, lets its rounds move.
+			owner = c
+		}
+		g.s.PullRequest = g.pullRequest(owner.ID)
+		if g.s.PullRequest.State != "" && owner.PullHead != "" && r.IntN(3) != 0 {
+			g.s.PullRequest.Head = owner.PullHead
+		}
+		if approved {
+			// An approval the round moves on: the record's pull request is open at the head it approved,
+			// in a merge state that ends the round.
+			pr := &g.s.PullRequest
+			pr.State, pr.Head, pr.MergeState, pr.Pushes, pr.MergedIntoIssueBase = workflow.PullRequestOpen, "c1",
+				workflow.MergeStateClean, nil, false
+		}
+	default:
+		g.s.Attests = r.IntN(8) == 0
+		g.s.PullRequest = g.pullRequest("")
+		tree, review := k < 4, k < 6
+		switch {
+		case tree:
+			if r.IntN(2) == 0 {
+				g.s.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: g.head(), Repo: genRepo, Number: 42,
+					MergeState: workflow.MergeStateClean}
+			}
+			tasks = []workflow.Task{{Line: genDefaultLine(r.IntN(2) == 0)}}
+			if r.IntN(3) == 0 {
+				tasks = []workflow.Task{{ID: "a", Line: g.line()}}
+			}
+			g.beforeRetro, g.inTree, g.shape = r.IntN(4) != 0, true, "tree"
+		case review:
+			if r.IntN(3) == 0 {
+				// A round past year 9999: the hold's words name a five-digit year.
+				g.at = core.Time(300_000_000_000_000 + r.Int64N(86_400_000))
+			}
+			g.reviewRound()
+			tasks = []workflow.Task{{ID: g.pick("", "a"), Line: genDefaultLine(r.IntN(3) != 0)}}
+			g.place, g.shape = 4, "review round"
+			if r.IntN(3) == 0 {
+				tasks = []workflow.Task{{ID: "a", Line: g.reviewStepLine()}}
+				g.place, g.shape = 2, "review step"
+			}
+		case r.IntN(2) == 0:
+			tasks = []workflow.Task{{Line: genDefaultLine(r.IntN(2) == 0)}}
+			g.beforeRetro, g.verifying, g.shape = r.IntN(3) == 0, r.IntN(3) == 0, "one task"
+			switch r.IntN(5) {
+			case 0:
+				tasks = []workflow.Task{{ID: "a", Line: g.line()}}
+			case 1:
+				tasks = []workflow.Task{{ID: "a", Line: g.ownersRetroLine()}}
+			case 2:
+				// A step with no implementation before it, whose fail stops the task.
+				tasks = []workflow.Task{{ID: "a", Line: []workflow.LineStep{
+					{Phase: workflow.StepPhase, Role: genAuditor, Claim: genClaim(genAuditor), Type: workflow.TypeReview},
+					{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true,
+						Type: workflow.TypeImplementation},
+					{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Type: workflow.TypeTesting},
+				}}}
+				g.place, g.beforeRetro, g.verifying, g.shape = 1, false, false, "stop"
+			case 3:
+				tasks = []workflow.Task{{ID: "a", Line: []workflow.LineStep{
+					{Phase: workflow.Planning, Role: workflow.Planner, Claim: genClaim(workflow.Planner), Type: workflow.TypePlanning},
+					{Phase: workflow.StepPhase, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Type: workflow.TypeTesting},
+					{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Type: "acceptance", Owner: true},
+					{Phase: workflow.Retro, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer)},
+				}}}
+				g.place, g.beforeRetro, g.verifying, g.shape = 2, false, false, "acceptance"
+			}
+			g.merger = g.verifying
+		default:
+			g.shape = "several tasks"
+			for _, id := range []string{"a", "b", "c", "d", "é"} {
+				if len(tasks) == 0 || r.IntN(2) == 0 {
+					tasks = append(tasks, workflow.Task{ID: id, Line: g.line()})
+				}
+			}
+		}
+		for i := range tasks {
+			g.history(&tasks[i])
+		}
+		g.place, g.beforeRetro, g.verifying = 0, false, false
+		g.s.Tasks = tasks
+		switch {
+		case tree:
+			g.tree()
+		case review:
+			g.reviewDecisions()
+		}
+	}
+	g.receipts()
+	if !g.inTree {
+		g.linked()
+	}
+	for _, t := range g.s.Tasks {
+		if t.State != workflow.TaskRunning || t.At < 1 || r.IntN(2) == 0 {
+			continue
+		}
+		if i, ok := genLatest(g.s.Runs, t.ID, t.At, t.Line[t.At-1].Role); ok && g.s.Runs[i].Given {
+			g.owe(g.s.Runs[i])
+		}
+	}
+	slices.SortFunc(g.s.Owed, func(x, y workflow.Owed) int { return cmp.Compare(x.Effect, y.Effect) })
+	for _, t := range g.s.Tasks {
+		if t.State == workflow.TaskVerifying && r.IntN(5) != 0 {
+			g.s.MergerOwed = true
+		}
+	}
+	slices.SortFunc(g.s.Runs, func(x, y workflow.Run) int {
+		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role),
+			cmp.Compare(x.Entry, y.Entry))
+	})
+	slices.SortFunc(g.s.Rows, func(x, y workflow.Row) int {
+		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role))
+	})
+	slices.SortFunc(g.s.Applied, func(x, y workflow.Applied) int { return cmp.Compare(x.Key, y.Key) })
+	slices.SortFunc(g.s.Evidence, func(x, y workflow.Attestation) int {
+		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Attester, y.Attester), cmp.Compare(x.Position, y.Position))
+	})
+	g.s.LastEffect = g.last + core.EffectID(r.IntN(3))
+	if r.IntN(16) == 0 {
+		// Ids minted past the largest int64 wrap, as Go's and the copy's Int64 do.
+		g.s.LastEffect = math.MaxInt64 - core.EffectID(r.IntN(2))
+	}
+	return g.s
+}
+
+// pullRequest draws the record's pull request of task: none, or one in a state with what the review
+// round and the merge forward's fence read of it.
+func (g *stepGen) pullRequest(task string) workflow.PullRequest {
+	r := g.r
+	if r.IntN(6) == 0 {
+		return workflow.PullRequest{}
+	}
+	pr := workflow.PullRequest{Head: g.head(), Repo: genRepo, Number: 42, Task: task, Branch: "legion/LEG-7",
+		WorkingCopy: `"$LEGION_WORKSPACE"`,
+		State: g.pick(workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen,
+			workflow.PullRequestOpen, workflow.PullRequestMerged, workflow.PullRequestMerged, workflow.PullRequestClosed)}
+	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
+	if r.IntN(2) == 0 {
+		g.mergeState(&pr)
+	}
+	if r.IntN(4) == 0 {
+		pr.ConflictingHead = pr.Head
+	}
+	if r.IntN(6) == 0 {
+		pr.ConflictRead = pr.Head
+	}
+	switch r.IntN(8) {
+	case 0:
+		pr.Pushes = []workflow.Push{{Before: pr.Head, SHA: g.head()}}
+	case 1:
+		pr.Pushes = []workflow.Push{{SHA: g.head()}}
+	case 2:
+		pr.Pushes = []workflow.Push{{Before: pr.Head, SHA: "0000000000000000000000000000000000000000"}}
+	}
+	if r.IntN(4) == 0 {
+		pr.MergeForward = g.mergeForward(pr.Head)
+	}
+	return pr
+}
+
+// mergeState draws what GitHub last reported of a pull request's merge state, read near the time the
+// events start, so a run of null `mergeable` reads can outlive its bounds. The run's first read is
+// mostly near that read, else on another day or year, before 1970, before year 1, or an int64
+// extreme: Go names it as a date in its words, and subtracts it from the event's time.
+func (g *stepGen) mergeState(pr *workflow.PullRequest) {
+	r := g.r
+	pr.MergeState = g.pick("", workflow.MergeStateClean, workflow.MergeStateUnstable, workflow.MergeStateHasHooks,
+		workflow.MergeStateBlocked, workflow.MergeStateBlocked, workflow.MergeStateUnknown, "behind", "dirty")
+	pr.Mergeability = g.pick("", workflow.MergeabilityUnknown, workflow.MergeabilityMergeable, workflow.MergeabilityMergeable)
+	pr.HeadChecks = g.pick("", workflow.HeadChecksRunning, "concluded", "concluded")
+	pr.Checks = g.pick("", genChecks, genChecks)
+	pr.ReviewRequests = r.Int64N(3)
+	pr.ReviewRequestsRead = r.IntN(3) != 0
+	pr.StateReadAt = core.Time(max(1, int64(g.at)-100_000+r.Int64N(200_000)))
+	pr.EvidenceReadAt = pr.StateReadAt
+	if r.IntN(4) == 0 {
+		pr.EvidenceReadAt = pr.StateReadAt / 2
+	}
+	pr.NullMergeableReads = r.Int64N(4)
+	if pr.NullMergeableReads > 0 {
+		pr.NullMergeableSince = g.since(pr.StateReadAt)
+	}
+}
+
+func (g *stepGen) since(read core.Time) core.Time {
+	r := g.r
+	switch r.IntN(10) {
+	case 0:
+		return core.Time(-1 - r.Int64N(2_208_988_800_000))
+	case 1:
+		return core.Time(-62_135_596_800_001 - r.Int64N(100_000_000_000_000))
+	case 2:
+		return core.Time(g.pick64(math.MinInt64+r.Int64N(1000), math.MaxInt64-r.Int64N(1000)))
+	case 3:
+		return read - core.Time(r.Int64N(400*86_400_000))
+	}
+	return read - core.Time([]int64{0, 60000, 120000}[r.IntN(3)])
+}
+
+// holdingMergeState makes pr's merge state hold an approved round, told: GitHub's null `mergeable`
+// on reads since a first one, or review requests still open, each read with its evidence.
+func (g *stepGen) holdingMergeState(pr *workflow.PullRequest) {
+	r := g.r
+	pr.State, pr.MergedIntoIssueBase, pr.ConflictRead, pr.ConflictingHead, pr.Pushes = workflow.PullRequestOpen, false, "", "", nil
+	pr.MergeState, pr.Checks, pr.HeadChecks, pr.EvidenceReadAt = workflow.MergeStateBlocked, genChecks, "concluded", pr.StateReadAt
+	if r.IntN(3) != 0 {
+		pr.MergeState = g.pick(workflow.MergeStateBlocked, workflow.MergeStateUnknown)
+		pr.Mergeability, pr.NullMergeableReads, pr.NullMergeableSince = workflow.MergeabilityUnknown, 1+r.Int64N(3), g.since(pr.StateReadAt)
+		if r.IntN(2) == 0 {
+			pr.NullMergeableSince = core.Time(g.pick64(int64(pr.StateReadAt)-86_400_000-r.Int64N(400*86_400_000),
+				-1-r.Int64N(2_208_988_800_000), -62_135_596_800_001-r.Int64N(100_000_000_000_000)))
+		}
+		if pr.NullMergeableSince > pr.StateReadAt-90_000 {
+			// Reads 90 s apart or more outlive the floor, so the round tells the hold at once.
+			pr.NullMergeableReads, pr.NullMergeableSince = 2+r.Int64N(2), pr.StateReadAt-90_000-core.Time(r.Int64N(60_000))
+		}
+		return
+	}
+	pr.Mergeability, pr.ReviewRequestsRead, pr.ReviewRequests = workflow.MergeabilityMergeable, true, 1+r.Int64N(2)
+}
+
+func (g *stepGen) pick64(values ...int64) int64 { return values[g.r.IntN(len(values))] }
+
+// epoch is the runner time a seed's events start from: the first milliseconds since the Unix epoch,
+// a time now, a minute or two before a date's day, month and year turn over (a leap day, the century
+// years 2000 and 2100, the end of year 9999), or a time past year 9999.
+func (g *stepGen) epoch() core.Time {
+	r := g.r
+	switch r.IntN(6) {
+	case 0:
+		return core.Time(1 + r.IntN(100))
+	case 1, 2:
+		return core.Time(1_700_000_000_000 + r.Int64N(400*86_400_000))
+	case 3, 4:
+		turn := g.pick64(951_868_800_000, 1_709_251_200_000, 1_798_761_600_000, 1_835_481_600_000, 4_107_542_400_000,
+			253_402_300_800_000)
+		return core.Time(turn - 60_000 - r.Int64N(60_000))
+	}
+	return core.Time(300_000_000_000_000 + r.Int64N(86_400_000))
+}
+
+// mergeForward draws the record's ask to merge a base forward onto head: landed already, asked after
+// earlier merges of the same work landed, or asked alone.
+func (g *stepGen) mergeForward(head string) workflow.MergeForward {
+	r := g.r
+	other := g.pick("h0", "h1", "h3")
+	mf := workflow.MergeForward{Head: head, Base: "main", Role: g.pick("", workflow.Implementer, workflow.Merger, workflow.Tester),
+		Phase: workflow.Phase(g.pick(string(workflow.Implementing), string(workflow.Testing), string(workflow.Reviewing), string(workflow.Merging))),
+		Own:   r.IntN(3) == 0, Withdrawn: r.IntN(8) == 0}
+	switch r.IntN(3) {
+	case 0:
+		mf.Head, mf.Landed = other, head
+	case 1:
+		mf.Earlier = []workflow.LandedMergeForward{{Head: other, Landed: head}}
+	}
+	return mf
+}
+
+func (g *stepGen) decision(head string) workflow.ReviewDecision {
+	r := g.r
+	var d workflow.ReviewDecision
+	switch r.IntN(7) {
+	case 1:
+		d = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: head, Body: g.pick("fix it", "fix the é")}
+	case 2, 3:
+		d = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: head}
+	case 4:
+		d = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: head, Person: true}
+	case 5:
+		d = workflow.ReviewDecision{Refused: "a review the daemon did not submit"}
+	case 6:
+		d = workflow.ReviewDecision{Deferred: workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: head, Record: "rec-review", Version: 1}}
+	}
+	if r.IntN(5) == 0 {
+		d.ToldHead, d.ToldState = head, workflow.MergeStateBlocked
+		if r.IntN(2) == 0 {
+			d.Told = []workflow.StuckTold{{Hold: "review-requested"}}
+		}
+	}
+	return d
+}
+
+// reviewRound draws the pull request a round is judged on with every fact the round reads, a cap on
+// the rounds and, at times, an open ask to merge its head forward, which makes a round a conflict
+// round.
+func (g *stepGen) reviewRound() {
+	r := g.r
+	pr := &g.s.PullRequest
+	if pr.State == "" || r.IntN(4) != 0 {
+		pr.State, pr.MergedIntoIssueBase = workflow.PullRequestOpen, false
+	}
+	if pr.Head == "" {
+		pr.Head, pr.Repo, pr.Number = g.head(), genRepo, 42
+	}
+	g.mergeState(pr)
+	if r.IntN(2) == 0 {
+		pr.MergeForward = workflow.MergeForward{Head: pr.Head, Base: "main"}
+		if r.IntN(2) == 0 {
+			// Earlier merges of this work landed: a report at the head one replaced is refused.
+			pr.MergeForward.Earlier = []workflow.LandedMergeForward{{Head: "h0", Landed: pr.Head}}
+		}
+	}
+	if r.IntN(2) == 0 {
+		pr.ConflictingHead = pr.Head
+		if r.IntN(3) != 0 {
+			pr.MergeForward = workflow.MergeForward{}
+		}
+	}
+	g.s.OutOfWorkflow = r.IntN(2) == 0
+	g.s.RoundCap = []int64{1, 1, 2, 3}[r.IntN(4)]
+}
+
+// reviewDecisions gives the reviewer's row of a task at reviewing a decision of the pull request's
+// head: an approval the round may move on, or a request for changes it returns.
+func (g *stepGen) reviewDecisions() {
+	r := g.r
+	for _, t := range g.s.Tasks {
+		if t.State != workflow.TaskRunning || t.At < 1 || t.Line[t.At-1].Phase != workflow.Reviewing {
+			continue
+		}
+		row := g.row(t.ID, t.At, t.Line[t.At-1].Role)
+		switch r.IntN(4) {
+		case 0, 1:
+			row.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: g.s.PullRequest.Head}
+			switch pr := &g.s.PullRequest; r.IntN(4) {
+			case 0:
+				// GitHub reports the approved head as one it will not merge from, which the round tells.
+				pr.State, pr.MergeState, pr.Checks, pr.ConflictRead, pr.ConflictingHead, pr.Pushes =
+					workflow.PullRequestOpen, g.pick("behind", "dirty"), genChecks, "", "", nil
+			default:
+				g.holdingMergeState(pr)
+			}
+		case 2:
+			row.Decision = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: g.s.PullRequest.Head, Body: "fix it"}
+		}
+		g.putRow(row)
+	}
+}
+
+// reviewStepLine is an implementation, then a step of the plan's type review, then a check.
+func (g *stepGen) reviewStepLine() []workflow.LineStep {
+	role := g.pick(genAuditor, genCritic)
+	if !slices.Contains(g.s.PlanRoles, role) && g.r.IntN(2) == 0 {
+		g.s.PlanRoles = append(g.s.PlanRoles, role)
+		slices.Sort(g.s.PlanRoles)
+	}
+	if g.r.IntN(2) == 0 {
+		g.s.PullRequest.Head = g.pick(genHexA, genHexB, genHexC)
+		if g.s.PullRequest.MergeForward.Head != "" {
+			g.s.PullRequest.MergeForward.Head = g.s.PullRequest.Head
+		}
+	}
+	line := []workflow.LineStep{
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true,
+			Type: workflow.TypeImplementation},
+		{Phase: workflow.StepPhase, Role: role, Claim: genClaim(role), Type: workflow.TypeReview},
+		{Phase: workflow.StepPhase, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Type: workflow.TypeTesting},
+	}
+	if g.r.IntN(2) == 0 {
+		line = append(line, workflow.LineStep{Phase: workflow.Retro, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer)},
+			workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)})
+	}
+	return line
+}
+
+func (g *stepGen) linked() {
+	r := g.r
+	for i := range r.IntN(3) {
+		head := g.pick("l1", "l2")
+		pr := workflow.PullRequest{Head: head, Repo: "o/r", Number: int64(9 + i),
+			State:    g.pick(workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestMerged, workflow.PullRequestClosed),
+			Decision: g.decision(g.pick(head, head, "l0"))}
+		g.mergeState(&pr)
+		if r.IntN(3) == 0 {
+			pr.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: head}
+			g.holdingMergeState(&pr)
+		}
+		g.s.Linked = append(g.s.Linked, pr)
+	}
+}
+
+// receipts keeps the merger's completions an earlier generation, or this one, took: most often where
+// a task waits in verifying, whose merger's completion sent again its receipt answers.
+func (g *stepGen) receipts() {
+	r := g.r
+	verifying := slices.ContainsFunc(g.s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskVerifying })
+	if !(verifying && r.IntN(3) != 0) && r.IntN(3) != 0 {
+		return
+	}
+	for range 1 + r.IntN(2) {
+		g.s.Receipts = append(g.s.Receipts, workflow.MergerReceipt{Claim: genClaim(workflow.Merger), Commit: g.pick("m1", "m2"),
+			Generation: max(1, g.s.Generation-r.Int64N(2)), Entry: 1 + r.Int64N(2)})
+	}
+	slices.SortFunc(g.s.Receipts, func(x, y workflow.MergerReceipt) int {
+		return cmp.Or(cmp.Compare(x.Claim, y.Claim), cmp.Compare(x.Commit, y.Commit), cmp.Compare(x.Generation, y.Generation),
+			cmp.Compare(x.Entry, y.Entry))
+	})
+	g.s.Receipts = slices.CompactFunc(g.s.Receipts, func(x, y workflow.MergerReceipt) bool { return x == y })
+}
+
+// ownersRetroLine is a review step and the retro and merge, with no step that implements, so the
+// issue's own architect works the retro.
+func (g *stepGen) ownersRetroLine() []workflow.LineStep {
+	return []workflow.LineStep{
+		{Phase: workflow.StepPhase, Role: genAuditor, Claim: genClaim(genAuditor), Type: workflow.TypeReview},
+		{Phase: workflow.Retro, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer)},
+		{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+	}
+}
+
+func (g *stepGen) line() []workflow.LineStep {
+	r := g.r
+	switch r.IntN(8) {
+	case 0, 1:
+		return genDefaultLine(r.IntN(2) == 0)
+	case 2:
+		return g.ownersRetroLine()
+	case 3:
+		return []workflow.LineStep{
+			{Phase: workflow.StepPhase, Role: genAuditor, Claim: genClaim(genAuditor), Type: workflow.TypeReview},
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true,
+				Type: workflow.TypeImplementation},
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Type: workflow.TypeTesting},
+		}
+	}
+	var line []workflow.LineStep
+	for range 1 + r.IntN(4) {
+		l := genSteps[r.IntN(len(genSteps))]
+		l.Claim = genClaim(l.Role)
+		if r.IntN(6) == 0 {
+			l.Claim = "legion-infra-LEG-7-" + l.Role
+		}
+		l.Attests = g.s.Attests && (l.Type == workflow.TypeTesting || l.Type == workflow.TypeReview) && r.IntN(4) != 0
+		line = append(line, l)
+	}
+	if r.IntN(3) == 0 {
+		line = append(line, workflow.LineStep{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Type: "acceptance", Owner: true})
+	}
+	if r.IntN(2) == 0 {
+		role := []string{workflow.Implementer, workflow.Planner}[r.IntN(2)]
+		line = append(line, workflow.LineStep{Phase: workflow.Retro, Role: role, Claim: genClaim(role)})
+	}
+	if r.IntN(2) == 0 {
+		line = append(line, workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)})
+	}
+	return line
+}
+
+// history draws where task t stands and writes the runs and rows its way there left: a climb from its
+// first place, and at times a move back from a later place, whose runs stay behind, to a step at or
+// before the place it stands at, then the climb again.
+func (g *stepGen) history(t *workflow.Task) {
+	r := g.r
+	n := int64(len(t.Line))
+	var steps []int64
+	for p := int64(1); p <= n; p++ {
+		if genIsStep(t.Line[p-1]) && t.Line[p-1].Phase != workflow.Accepting {
+			steps = append(steps, p)
+		}
+	}
+	t.OwnersRetro = !genImplements(*t) && r.IntN(4) != 0
+	t.State = workflow.TaskRunning
+	retro := slices.IndexFunc(t.Line, func(l workflow.LineStep) bool { return l.Phase == workflow.Retro })
+	switch k := r.IntN(20); {
+	case g.place > 0 && k < 16:
+		t.At = min(g.place, n)
+	case g.beforeRetro && retro > 0 && k < 16:
+		t.At = int64(retro)
+	case g.verifying && t.Line[n-1].Phase == workflow.Merging && k < 16:
+		t.At, t.State = n, workflow.TaskVerifying
+	case k < 1:
+		t.At = 0
+	case k < 3 && t.Line[n-1].Phase == workflow.Merging:
+		t.At, t.State = n, workflow.TaskVerifying
+	case k < 4:
+		t.At, t.State = n, workflow.TaskDone
+	case k < 5:
+		t.At, t.State = steps[r.IntN(len(steps))], workflow.TaskPassed
+	case k < 7:
+		t.At, t.State = steps[r.IntN(len(steps))], workflow.TaskStopped
+	default:
+		t.At = 1 + r.Int64N(n)
+	}
+	cur := int64(0)
+	climb := func(to int64) {
+		for cur < to {
+			if cur > 0 {
+				g.complete(t, cur, false)
+			}
+			cur++
+			g.enter(t, cur, false)
+		}
+	}
+	var targets []int64
+	for _, p := range steps {
+		if p <= t.At {
+			targets = append(targets, p)
+		}
+	}
+	if len(targets) > 0 && r.IntN(3) != 0 {
+		target := targets[r.IntN(len(targets))]
+		low := max(t.At, target+1)
+		if r.IntN(3) != 0 {
+			low = t.At + 1
+		}
+		if low <= n {
+			peak := low
+			if r.IntN(2) == 0 {
+				peak += r.Int64N(n - low + 1)
+			}
+			climb(peak)
+			if r.IntN(4) == 0 || g.place == 0 && r.IntN(3) == 0 {
+				g.complete(t, peak, true)
+			} else if i, ok := genLatest(g.s.Runs, t.ID, peak, t.Line[peak-1].Role); ok && g.s.Runs[i].Given && peak > t.At {
+				// Moved back with no report of the peak's run, whose task stays owed until its place is
+				// entered again or the task stops.
+				g.owe(g.s.Runs[i])
+			}
+			g.enter(t, target, true)
+			cur = target
+			t.Pass++
+			t.Rounds = t.Pass + r.Int64N(2)
+			t.ConflictRounds = r.Int64N(t.Rounds + 1)
+		}
+	}
+	climb(t.At)
+	if g.s.RoundCap > 0 && r.IntN(4) == 0 {
+		t.CapTold = g.s.RoundCap
+	}
+	switch t.State {
+	case workflow.TaskDone, workflow.TaskPassed:
+		g.complete(t, t.At, false)
+	case workflow.TaskStopped:
+		if r.IntN(2) == 0 {
+			t.StoppedReason = fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work",
+				t.At, t.Line[t.At-1].Role)
+			g.complete(t, t.At, true)
+		} else {
+			t.StoppedReason = fmt.Sprintf("task %s of %s was stopped by %s: the plan changed", t.ID, genIssue, genOwner)
+		}
+	case workflow.TaskRunning:
+		if t.At < 1 {
+			return
+		}
+		step := t.Line[t.At-1]
+		if step.Phase == workflow.Reviewing {
+			row := g.row(t.ID, t.At, step.Role)
+			head := g.s.PullRequest.Head
+			if head == "" || r.IntN(4) == 0 {
+				head = g.head()
+			}
+			row.Decision = g.decision(head)
+			if r.IntN(3) == 0 {
+				row.Commit, row.Record, row.Version = head, "rec-review", 1
+			}
+			g.putRow(row)
+		}
+		if r.IntN(12) == 0 {
+			if i, ok := genLatest(g.s.Runs, t.ID, t.At, step.Role); ok {
+				g.s.Runs[i].Given = false
+			}
+		}
+	}
+}
+
+func (g *stepGen) claimAt(t *workflow.Task, place int64) string {
+	step := t.Line[place-1]
+	if step.Phase == workflow.Retro && t.OwnersRetro {
+		return g.s.OwnArchitect
+	}
+	return step.Claim
+}
+
+func (g *stepGen) enter(t *workflow.Task, place int64, movedBack bool) {
+	step := t.Line[place-1]
+	claim := g.claimAt(t, place)
+	if step.Phase == workflow.Accepting {
+		accept := workflow.Run{Task: t.ID, Place: place, Role: step.Role, Claim: claim}
+		if i, ok := genLatest(g.s.Runs, t.ID, place, step.Role); ok {
+			g.s.Runs[i] = accept
+		} else {
+			g.s.Runs = append(g.s.Runs, accept)
+		}
+		return
+	}
+	g.high[step.Role]++
+	entry := g.high[step.Role]
+	g.s.Runs = append(g.s.Runs, workflow.Run{Task: t.ID, Place: place, Role: step.Role, Claim: claim, Entry: entry,
+		MovedBack: movedBack, Given: true, Phase: g.runPhase(step.Phase),
+		ReviewType: step.Phase == workflow.StepPhase && step.Type == workflow.TypeReview && g.r.IntN(4) != 0})
+	if row, ok := g.rowOf(t.ID, place, step.Role); ok {
+		g.putRow(workflow.Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim, ReviewedHead: row.ReviewedHead,
+			Reviews: row.Reviews})
+	}
+	g.last += 2
+	g.owing[genRun{t.ID, place, step.Role, entry}] = g.last - 1
+}
+
+// runPhase is the phase a start records: its step's, none where the record predates the field, or
+// another where a later version of the plan changed its step's phase after the start.
+func (g *stepGen) runPhase(p workflow.Phase) workflow.Phase {
+	switch g.r.IntN(10) {
+	case 0:
+		return ""
+	case 1:
+		return workflow.Phase(g.pick(string(workflow.Planning), string(workflow.Testing), string(workflow.Reviewing),
+			string(workflow.StepPhase)))
+	}
+	return p
+}
+
+func (g *stepGen) owe(u workflow.Run) {
+	g.s.Owed = append(g.s.Owed, workflow.Owed{Effect: g.owing[genRun{u.Task, u.Place, u.Role, u.Entry}], Claim: u.Claim,
+		Task: u.Task, Place: u.Place, Role: u.Role, Entry: u.Entry})
+}
+
+// complete writes the row a taken report of place left, and what its run proves it reviewed. The
+// owner's acceptance is its sign-off, which keeps no row here.
+func (g *stepGen) complete(t *workflow.Task, place int64, failed bool) {
+	r := g.r
+	step := t.Line[place-1]
+	if step.Phase == workflow.Accepting {
+		return
+	}
+	row := g.row(t.ID, place, step.Role)
+	i, ran := genLatest(g.s.Runs, t.ID, place, step.Role)
+	if ran {
+		row.Claim = g.s.Runs[i].Claim
+	}
+	row.Commit = g.head()
+	row.Summary = genSummaries[r.IntN(len(genSummaries))]
+	row.Completed = g.tick()
+	switch step.Phase {
+	case workflow.Testing, workflow.StepPhase:
+		row.Verdict = workflow.VerdictPass
+		if failed {
+			row.Verdict = workflow.VerdictFail
+		}
+	case workflow.Retro:
+		row.Rating, row.Reason = 1+r.Int64N(5), "fit"
+	case workflow.Reviewing:
+		row.Decision = g.decision(row.Commit)
+	}
+	if step.Type == workflow.TypeReview && step.Phase == workflow.StepPhase && r.IntN(2) == 0 {
+		row.ReviewedHead = row.Commit
+		if ran && r.IntN(2) == 0 {
+			g.s.Runs[i].Reviewed = row.Commit
+			if r.IntN(2) == 0 {
+				row.Reviews = []workflow.ReviewRead{{Claim: row.Claim, Head: row.Commit, Entry: g.s.Runs[i].Entry}}
+			}
+		}
+	}
+	key := g.key()
+	if genWriter(step.Phase) == step.Role {
+		row.Record, row.Version, row.Report, row.Session = "rec-"+key, 1+r.Int64N(2), genBodies[r.IntN(len(genBodies))], "s-"+step.Role
+	}
+	if g.s.Attests && genIsStep(step) && r.IntN(4) == 0 {
+		row.FailedTasks = []string{"b"}
+	}
+	g.putRow(row)
+	g.s.Applied = append(g.s.Applied, workflow.Applied{Key: key, Report: row.Report})
+	g.s.MovedAt = row.Completed
+}
+
+func (g *stepGen) rowOf(task string, place int64, role string) (workflow.Row, bool) {
+	for _, row := range g.s.Rows {
+		if row.Task == task && row.Place == place && row.Role == role {
+			return row, true
+		}
+	}
+	return workflow.Row{}, false
+}
+
+func (g *stepGen) row(task string, place int64, role string) workflow.Row {
+	if row, ok := g.rowOf(task, place, role); ok {
+		return row
+	}
+	return workflow.Row{Task: task, Place: place, Role: role}
+}
+
+func (g *stepGen) putRow(row workflow.Row) {
+	for i, o := range g.s.Rows {
+		if o.Task == row.Task && o.Place == row.Place && o.Role == row.Role {
+			g.s.Rows[i] = row
+			return
+		}
+	}
+	g.s.Rows = append(g.s.Rows, row)
+}
+
+// tree draws the issue's place in its tree: open Dispatch children, issues beneath it still in the
+// workflow, roots resting on its approval, a start the wait on its children holds, and a task held
+// before its retro.
+func (g *stepGen) tree() {
+	r := g.r
+	s := &g.s
+	if r.IntN(3) != 0 {
+		s.OpenChildren = append(s.OpenChildren, workflow.OpenChild{Key: "LEG-8", Status: "todo"})
+	}
+	if r.IntN(3) == 0 {
+		s.OpenChildren = append(s.OpenChildren, workflow.OpenChild{Key: "LEG-9", Status: "backlog", Cycle: genTree})
+	}
+	if r.IntN(4) == 0 {
+		s.Beneath = []string{"LEG-10"}
+	}
+	if r.IntN(2) == 0 {
+		steps := []string{"spec"}
+		if r.IntN(2) == 0 {
+			steps = nil
+		}
+		s.Resting = []workflow.RestingRoot{{Key: "LEG-20", Steps: steps, Phase: workflow.Implementing}}
+		if r.IntN(2) == 0 {
+			s.Resting = append(s.Resting, workflow.RestingRoot{Key: "LEG-21", Steps: []string{"criteria", "spec"}, Phase: workflow.Planning})
+		}
+	}
+	for i := range s.Tasks {
+		t := &s.Tasks[i]
+		if t.State != workflow.TaskRunning || t.At < 1 {
+			continue
+		}
+		step := t.Line[t.At-1]
+		switch {
+		case step.Phase == workflow.Retro && r.IntN(2) == 0:
+			t.State = workflow.TaskHeldForChildren
+			if r.IntN(2) == 0 {
+				t.RetroHeldTold = []string{"SIGNOFF_CHILD_OPEN"}
+			}
+		case genIsStep(step) && len(s.Tasks) == 1 && int64(len(t.Line)) > t.At && t.Line[t.At].Phase != workflow.Retro && r.IntN(3) == 0:
+			t.State = workflow.TaskAwaitingChildren
+			var keys []string
+			for _, child := range s.OpenChildren {
+				keys = append(keys, child.Key)
+			}
+			s.ChildrenWait = workflow.ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: "the tester completed testing", Since: g.at,
+				Children: keys}
+			s.ChildrenWaitedAt = g.at
+		}
+	}
+	hold := ""
+	switch {
+	case len(s.Beneath) > 0:
+		hold = "SIGNOFF_CHILD_IN_WORKFLOW"
+	case len(s.Resting) > 0:
+		hold = "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
+	case len(s.OpenChildren) > 0:
+		hold = "SIGNOFF_CHILD_OPEN"
+	}
+	for i := range s.Tasks {
+		t := &s.Tasks[i]
+		if t.State != workflow.TaskRunning || t.At < 1 {
+			continue
+		}
+		if hold != "" && r.IntN(2) == 0 {
+			t.RetroHeldTold = []string{hold}
+		}
+		if step := t.Line[t.At-1]; step.Phase == workflow.Reviewing && s.PullRequest.Head != "" && r.IntN(2) == 0 {
+			row := g.row(t.ID, t.At, step.Role)
+			row.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: s.PullRequest.Head}
+			if s.PullRequest.MergeState == "" {
+				s.PullRequest.MergeState = workflow.MergeStateClean
+			}
+			g.putRow(row)
+		}
+	}
+	if s.ChildrenWaitedAt == 0 && r.IntN(3) == 0 {
+		s.ChildrenWaitedAt = g.at
+	}
+	if s.ChildrenWaitedAt != 0 {
+		for i := range s.Runs {
+			s.Runs[i].BeforeWait = r.IntN(4) != 0
+		}
+	}
+}
+
+// attestingPlan draws a plan that attests its tasks' inputs: tasks a and b implement, c reads them at
+// a step that attests them, d implements and needs a, and m implements, attests its own work and
+// merges. Each stands where an attestation leaves it: passed at a head its read proved, running
+// again, waiting for its join, its agent or its attestation.
+func (g *stepGen) attestingPlan() []workflow.Task {
+	r := g.r
+	implementing := func(id, claim string) []workflow.LineStep {
+		return []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true,
+			Type: workflow.TypeImplementation}}
+	}
+	var tasks []workflow.Task
+	add := func(t workflow.Task, entries ...int64) {
+		for p := int64(1); p <= t.At; p++ {
+			step := t.Line[p-1]
+			for _, e := range entries {
+				g.high[step.Role] = max(g.high[step.Role], e)
+				g.s.Runs = append(g.s.Runs, workflow.Run{Task: t.ID, Place: p, Role: step.Role, Claim: step.Claim, Entry: e,
+					MovedBack: e > entries[0], Given: true, Phase: g.runPhase(step.Phase)})
+				g.last += 2
+				g.owing[genRun{t.ID, p, step.Role, e}] = g.last - 1
+			}
+		}
+		tasks = append(tasks, t)
+	}
+	implemented := func(id, claim string, entry int64) {
+		head := id + "1"
+		t := workflow.Task{ID: id, Line: implementing(id, claim), At: 1, State: workflow.TaskPassed, PassedHead: head, JoinedHead: head,
+			PullState: workflow.PullRequestOpen, PullHead: head}
+		if r.IntN(4) != 0 {
+			t.JoinedInputs = []workflow.Input{{Key: "head:" + id, Head: head}}
+		}
+		if r.IntN(3) != 0 {
+			t.PullMergeForward = workflow.MergeForward{Head: head, Base: "main", Withdrawn: r.IntN(4) == 0}
+		}
+		switch r.IntN(5) {
+		case 0:
+			t.State, t.Pass = workflow.TaskRunning, 1
+			add(t, entry, entry+10)
+			return
+		case 1:
+			t.State = workflow.TaskDone
+		}
+		add(t, entry)
+		g.s.Rows = append(g.s.Rows, workflow.Row{Task: id, Place: 1, Role: workflow.Implementer, Claim: claim, Commit: head,
+			Record: "rec-" + id, Version: 1, Report: `{"head":"` + head + `"}`, Session: "s-" + id, Completed: g.tick()})
+	}
+	implemented("a", "LEG-7/impl-a", 1)
+	inputs := []string{"a"}
+	if r.IntN(2) == 0 {
+		implemented("b", "LEG-7/impl-b", 2)
+		inputs = append(inputs, "b")
+	}
+	if r.IntN(4) != 0 {
+		phase, role := workflow.Testing, workflow.Tester
+		if r.IntN(3) != 0 {
+			phase, role = workflow.Reviewing, workflow.Reviewer
+		}
+		c := workflow.Task{ID: "c", At: 1, State: workflow.TaskRunning, Needs: inputs, JoinAttempt: 1, JoinedHead: "c1",
+			PullState: workflow.PullRequestOpen, PullHead: "c1",
+			Line: []workflow.LineStep{{Phase: phase, Role: role, Claim: genClaim(role), Attests: true, Type: workflow.TypeTesting}}}
+		if phase == workflow.Reviewing {
+			c.Line[0].Type = workflow.TypeReview
+		}
+		for _, id := range inputs {
+			head := id + "1"
+			if r.IntN(3) == 0 {
+				head = id + "0"
+			}
+			c.JoinedInputs = append(c.JoinedInputs, workflow.Input{Key: id, Head: head})
+		}
+		c.Wait = g.pick("", "", "", "", "", workflow.WaitJoin, workflow.WaitAgent, workflow.WaitAttestation)
+		// A late review: the reviewer's request for changes at c1 already failed the first input and
+		// returned its work, and the reviewer has not completed yet.
+		late := phase == workflow.Reviewing && r.IntN(2) == 0
+		if late {
+			c.Wait = workflow.WaitAttestation
+		}
+		add(c, 1)
+		switch {
+		case late:
+			g.s.Evidence = append(g.s.Evidence, workflow.Attestation{Task: inputs[0], Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+				SourceHead: inputs[0] + "1", ReadHead: "c1", Verdict: workflow.VerdictFail})
+		case r.IntN(2) == 0:
+			for _, id := range inputs {
+				g.s.Evidence = append(g.s.Evidence, workflow.Attestation{Task: id, Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+					SourceHead: id + "1", ReadHead: "c1", Verdict: g.pick(workflow.VerdictPass, workflow.VerdictFail, workflow.VerdictRead)})
+			}
+		}
+		if phase == workflow.Reviewing {
+			d := g.decision("c1")
+			switch {
+			case late || r.IntN(3) == 0:
+				d = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "c1", Body: "fix a"}
+			case r.IntN(2) == 0:
+				d = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1"}
+			}
+			g.s.Rows = append(g.s.Rows, workflow.Row{Task: "c", Place: 1, Role: role, Decision: d})
+			if i := len(tasks) - 1; d.State == workflow.DecisionApproved && r.IntN(4) != 0 {
+				tasks[i].Wait = ""
+			}
+		}
+	}
+	if r.IntN(3) == 0 {
+		add(workflow.Task{ID: "d", Line: implementing("d", "LEG-7/impl-d"), At: 1, State: workflow.TaskRunning, Needs: []string{"a"}}, 3)
+	}
+	if len(tasks) < 3 || r.IntN(3) == 0 {
+		m := workflow.Task{ID: "m", At: 2, State: workflow.TaskRunning, PassedHead: "m1", JoinedHead: "m1",
+			PullState: workflow.PullRequestOpen, PullHead: "m1", Line: []workflow.LineStep{
+				{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true, Type: workflow.TypeImplementation},
+				{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true, Type: workflow.TypeTesting},
+				{Phase: workflow.Retro, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer)},
+				{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+			}}
+		if r.IntN(3) != 0 {
+			m.JoinedInputs = []workflow.Input{{Key: "head:m", Head: "m1"}}
+		}
+		add(m, 4)
+		g.s.Rows = append(g.s.Rows, workflow.Row{Task: "m", Place: 1, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer),
+			Commit: "m1", Record: "rec-m", Version: 1, Report: `{"head":"m1"}`, Session: "s-m", Completed: g.tick()})
+	}
+	g.s.MovedAt = g.at
+	return tasks
+}
+
+func (g *stepGen) event() workflow.Event {
+	r := g.r
+	g.at += core.Time(1 + r.IntN(30))
+	switch r.IntN(40) {
+	case 0, 1:
+		g.at += 2_000_000
+	case 2:
+		g.at += 86_400_000
+	case 3:
+		g.at += 366 * 86_400_000
+	}
+	pulls := 18
+	if g.held {
+		pulls = 26
+	}
+	switch k := r.IntN(100); {
+	case k < 7:
+		return workflow.NewDelivered(g.at, g.effect())
+	case k < 9:
+		return workflow.NewRestart(g.at)
+	case k < 12:
+		return g.workPoint()
+	case k < pulls:
+		return g.pullRequestEvent()
+	case k < pulls+7 && len(g.s.Applied) > 0:
+		return workflow.NewReport(g.at, g.retry())
+	case k < pulls+11 || g.merger && k < pulls+20:
+		return workflow.NewReport(g.at, g.noRun())
+	}
+	return workflow.NewReport(g.at, g.report())
+}
+
+func (g *stepGen) effect() core.EffectID {
+	r := g.r
+	if len(g.s.Owed) > 0 && r.IntN(2) == 0 {
+		return g.s.Owed[r.IntN(len(g.s.Owed))].Effect
+	}
+	switch r.IntN(3) {
+	case 0:
+		return g.s.LastEffect + 1 + core.EffectID(r.IntN(3))
+	case 1:
+		return g.s.LastEffect
+	}
+	return 0
+}
+
+// workPoint names the wait of a task still owed, a stop's notice, or a wait this core never opened.
+func (g *stepGen) workPoint() workflow.Event {
+	r, s := g.r, g.s
+	switch k := r.IntN(4); {
+	case k < 2 && len(s.Owed) > 0:
+		o := s.Owed[r.IntN(len(s.Owed))]
+		return workflow.NewWorkPoint(g.at, workflow.ObligationStep,
+			fmt.Sprintf("%s/%s/%d/%s/%d", s.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))
+	case k < 3:
+		return workflow.NewWorkPoint(g.at, workflow.ObligationNotice, s.Issue+"/"+s.Tasks[r.IntN(len(s.Tasks))].ID,
+			int64(s.LastEffect))
+	}
+	return workflow.NewWorkPoint(g.at, "start", "LEG-9/x", int64(s.LastEffect)+7)
+}
+
+// pullRequestEvent draws an opened, a reopen or a synchronize of a pull request, mostly of a task
+// whose implementer completed and is held at implementing, at the commit that completion reported.
+func (g *stepGen) pullRequestEvent() workflow.Event {
+	r, s := g.r, g.s
+	t := s.Tasks[r.IntN(len(s.Tasks))]
+	commit := ""
+	for _, u := range s.Tasks {
+		place := slices.IndexFunc(u.Line, func(l workflow.LineStep) bool { return l.Role == workflow.Implementer }) + 1
+		if place == 0 {
+			continue
+		}
+		if row, ok := g.rowOf(u.ID, int64(place), workflow.Implementer); ok && row.Commit != "" && r.IntN(3) != 0 {
+			t, commit = u, row.Commit
+			break
+		}
+	}
+	pr := s.PullRequest
+	if pr.State == "" {
+		pr = workflow.PullRequest{Repo: genRepo, Number: 42, Branch: "legion/LEG-7"}
+	}
+	pr.Task, pr.Head, pr.Pushes = t.ID, g.head(), nil
+	if commit != "" && r.IntN(2) == 0 {
+		pr.Head = commit
+	}
+	pr.State = g.pick(workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestMerged,
+		workflow.PullRequestClosed)
+	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
+	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: t.ID, PullRequest: pr, Own: r.IntN(5) != 0, Tells: r.IntN(3) != 0})
+}
+
+func (g *stepGen) retry() workflow.Report {
+	a := g.s.Applied[g.r.IntN(len(g.s.Applied))]
+	rep := g.report()
+	rep.Key, rep.Body = a.Key, a.Report
+	if g.r.IntN(3) == 0 {
+		rep.Body += " "
+	}
+	return rep
+}
+
+// noRun is a report from a claim that serves no run: mostly the merger's completion sent again at a
+// commit a receipt may hold.
+func (g *stepGen) noRun() workflow.Report {
+	r, s := g.r, g.s
+	rep := workflow.Report{Key: g.key(), Claim: genClaim(workflow.Merger), Role: workflow.Merger, Generation: s.Generation,
+		Commit: g.pick("m1", "m2"), Summary: "merged", ClaimHolds: "this claim holds no task at all"}
+	if len(s.Receipts) > 0 && r.IntN(3) != 0 {
+		receipt := s.Receipts[r.IntN(len(s.Receipts))]
+		rep.Claim, rep.Commit = receipt.Claim, receipt.Commit
+	}
+	t := s.Tasks[r.IntN(len(s.Tasks))]
+	for _, u := range s.Tasks {
+		if u.State == workflow.TaskVerifying && r.IntN(4) != 0 {
+			t = u
+		}
+	}
+	rep.Task = t.ID
+	if r.IntN(5) == 0 {
+		rep.Role, rep.Claim = workflow.Tester, genClaim(workflow.Tester)
+	}
+	return rep
+}
+
+// report draws a report that the phase of its place takes, by the run there: mostly of a task the
+// report moves on, at the place it stands at, else of another running task, or of any task at its
+// place or at a place one of its runs left behind. One time in four it then breaks one field.
+func (g *stepGen) report() workflow.Report {
+	r := g.r
+	s := g.s
+	var running, moving []workflow.Task
+	for _, t := range s.Tasks {
+		if t.State == workflow.TaskRunning && t.At >= 1 {
+			running = append(running, t)
+		}
+		if g.moves(t) {
+			moving = append(moving, t)
+		}
+	}
+	if r.IntN(6) == 0 {
+		if rep, ok := g.leftReport(); ok {
+			return rep
+		}
+	}
+	t := s.Tasks[r.IntN(len(s.Tasks))]
+	switch k := r.IntN(8); {
+	case k < 6 && len(moving) > 0:
+		t = moving[r.IntN(len(moving))]
+	case k < 7 && len(running) > 0:
+		t = running[r.IntN(len(running))]
+	}
+	n := int64(len(t.Line))
+	place := t.At
+	if place < 1 || r.IntN(6) == 0 {
+		place = 1 + r.Int64N(n)
+		var places []int64
+		for _, u := range s.Runs {
+			if u.Task == t.ID {
+				places = append(places, u.Place)
+			}
+		}
+		if len(places) > 0 && r.IntN(4) != 0 {
+			place = places[r.IntN(len(places))]
+		}
+	}
+	step := t.Line[place-1]
+	rep := workflow.Report{Key: g.key(), Claim: g.claimAt(&t, place), Role: step.Role, Task: t.ID, Generation: s.Generation,
+		Serving: s.Generation, Summary: genSummaries[r.IntN(len(genSummaries))], MustRate: r.IntN(2) == 0}
+	if i, ok := genLatest(s.Runs, t.ID, place, step.Role); ok {
+		rep.Claim, rep.Entry = s.Runs[i].Claim, s.Runs[i].Entry
+	}
+	rep.Commit = g.head()
+	if s.PullRequest.Head != "" && r.IntN(4) != 0 {
+		rep.Commit = s.PullRequest.Head
+	}
+	switch step.Phase {
+	case workflow.Testing, workflow.StepPhase:
+		rep.Verdict = workflow.VerdictPass
+		if r.IntN(5) < 2 {
+			rep.Verdict = workflow.VerdictFail
+			if place > 1 && r.IntN(2) == 0 {
+				rep.ReturnTo = 1 + r.Int64N(place-1)
+			}
+		}
+	case workflow.Retro:
+		if r.IntN(2) == 0 {
+			rep.Rating, rep.Reason = 1+r.Int64N(5), "fit"
+		}
+	case workflow.Implementing:
+		if r.IntN(2) == 0 {
+			rep.GitHubUnread, rep.Commit = true, g.head()
+		}
+	}
+	if mf := s.PullRequest.MergeForward; mf.Head != "" && r.IntN(3) == 0 {
+		rep.Commit = g.pick(mf.Head, "h0", "")
+		if len(mf.Earlier) > 0 {
+			rep.Commit = g.pick(rep.Commit, mf.Earlier[0].Head)
+		}
+	}
+	if s.Attests {
+		g.attesting(&rep, t, place)
+	}
+	if genWriter(step.Phase) == step.Role {
+		g.written(&rep)
+	}
+	if r.IntN(10) == 0 {
+		rep.FailedTasks = []string{"b"}
+	}
+	if r.IntN(4) == 0 {
+		g.mutate(&rep, n)
+	}
+	return rep
+}
+
+// leftReport is a report of a run a move left behind: the latest run of its place, given, of a task
+// that no longer stands there, whose row its report has not completed.
+func (g *stepGen) leftReport() (workflow.Report, bool) {
+	s := g.s
+	var left []workflow.Run
+	for _, u := range s.Runs {
+		t, ok := genTask(s.Tasks, u.Task)
+		if !ok || !u.Given || u.BeforeWait || u.Place == t.At && t.State == workflow.TaskRunning {
+			continue
+		}
+		if i, latest := genLatest(s.Runs, u.Task, u.Place, u.Role); !latest || s.Runs[i].Entry != u.Entry {
+			continue
+		}
+		if row, ok := g.rowOf(u.Task, u.Place, u.Role); ok && row.Completed != 0 {
+			continue
+		}
+		left = append(left, u)
+	}
+	if len(left) == 0 {
+		return workflow.Report{}, false
+	}
+	u := left[g.r.IntN(len(left))]
+	t, _ := genTask(s.Tasks, u.Task)
+	step := t.Line[u.Place-1]
+	rep := workflow.Report{Key: g.key(), Claim: u.Claim, Role: u.Role, Task: u.Task, Generation: s.Generation, Serving: s.Generation,
+		Entry: u.Entry, Commit: g.head(), Summary: "left behind"}
+	if step.Phase == workflow.Testing || step.Phase == workflow.StepPhase {
+		rep.Verdict = workflow.VerdictPass
+	}
+	if genWriter(step.Phase) == u.Role {
+		g.written(&rep)
+	}
+	return rep, true
+}
+
+// attesting draws what a report on an attesting plan names: the head its step stands on, the inputs
+// it fails, and the route's ancestry read of that head, mostly the one the step must have read.
+func (g *stepGen) attesting(rep *workflow.Report, t workflow.Task, place int64) {
+	r := g.r
+	switch {
+	case t.Line[place-1].Phase == workflow.Implementing && r.IntN(2) == 0:
+		rep.Commit = t.ID + g.pick("1", "2")
+	case t.PullHead != "" && r.IntN(2) == 0:
+		rep.Commit = t.PullHead
+	case t.JoinedHead != "" && r.IntN(2) == 0:
+		rep.Commit = t.JoinedHead
+	}
+	if !genImplements(t) && len(t.Needs) > 0 && rep.Verdict == workflow.VerdictPass && r.IntN(2) == 0 {
+		rep.Verdict = workflow.VerdictFail
+	}
+	if rep.Role == workflow.Reviewer {
+		rep.Verdict = ""
+	}
+	inputs := slices.Clone(t.Needs)
+	if genImplements(t) || len(inputs) == 0 {
+		inputs = []string{t.ID}
+	}
+	approved := false
+	if row, ok := g.rowOf(t.ID, place, workflow.Reviewer); ok {
+		approved = row.Decision.State == workflow.DecisionApproved
+	}
+	if rep.Verdict == workflow.VerdictFail || rep.Role == workflow.Reviewer && !(approved && r.IntN(3) != 0) || r.IntN(6) == 0 {
+		switch r.IntN(6) {
+		case 0, 1:
+			rep.FailedTasks = inputs[:1]
+		case 2:
+			rep.FailedTasks = inputs
+		case 3:
+			rep.FailedTasks = []string{"z"}
+		case 4:
+			rep.FailedTasks = []string{inputs[0], inputs[0]}
+		}
+	}
+	if r.IntN(5) == 0 {
+		return
+	}
+	read := workflow.AttestationRead{Task: t.ID, Position: place, Entry: rep.Entry, Attempt: t.JoinAttempt, Head: rep.Commit,
+		Inputs: g.expected(t, place)}
+	switch r.IntN(8) {
+	case 0:
+		read.Attempt++
+	case 1:
+		read.Inputs = nil
+	}
+	rep.Read = read
+}
+
+// expected is the heads a completion of t's step at place must have read, as the generator reads its
+// own plans: the join that started an implementation's work and its own passed head, or each need's
+// passed head and the work joined beyond it.
+func (g *stepGen) expected(t workflow.Task, place int64) []workflow.Input {
+	var inputs []workflow.Input
+	if genImplements(t) {
+		for _, in := range t.JoinedInputs {
+			if !strings.HasPrefix(in.Key, "attestation:") && !strings.HasPrefix(in.Key, "head:") {
+				inputs = genPutInput(inputs, in.Key, in.Head)
+			}
+		}
+		if t.Line[place-1].Attests && t.PassedHead != "" {
+			inputs = genPutInput(inputs, t.ID, t.PassedHead)
+		}
+		return inputs
+	}
+	for _, id := range t.Needs {
+		need, ok := genTask(g.s.Tasks, id)
+		if !ok {
+			continue
+		}
+		inputs = genPutInput(inputs, id, need.PassedHead)
+		if need.JoinedHead != "" && need.JoinedHead != need.PassedHead {
+			inputs = genPutInput(inputs, "work:"+id, need.JoinedHead)
+		}
+	}
+	return inputs
+}
+
+// moves says whether a taken report of the step task t stands at moves t on: the generator draws most
+// reports where one does, since a task that never moves reaches no later rule.
+func (g *stepGen) moves(t workflow.Task) bool {
+	if g.s.Lingers || t.State != workflow.TaskRunning || t.At < 1 {
+		return false
+	}
+	step, pr := t.Line[t.At-1], g.s.PullRequest
+	switch step.Phase {
+	case workflow.Merging, workflow.Accepting:
+		return false
+	case workflow.Implementing:
+		return pr.State == workflow.PullRequestOpen || pr.State == workflow.PullRequestMerged
+	case workflow.Reviewing:
+		row, _ := g.rowOf(t.ID, t.At, step.Role)
+		return row.Decision.State == workflow.DecisionChangesRequested ||
+			row.Decision.State == workflow.DecisionApproved && row.Decision.Head == pr.Head
+	}
+	return true
+}
+
+func (g *stepGen) written(rep *workflow.Report) {
+	r := g.r
+	rep.Body = genBodies[r.IntN(len(genBodies))]
+	rep.Write, rep.Record, rep.Version, rep.Session = workflow.WriteWritten, "rec-"+rep.Key, 1+r.Int64N(3), "s-"+rep.Role
+}
+
+// mutate breaks one field of rep, each case aimed at a rule of doc.go.
+func (g *stepGen) mutate(rep *workflow.Report, places int64) {
+	r := g.r
+	switch r.IntN(17) {
+	case 0:
+		rep.Write = workflow.WriteKeyReused
+	case 1:
+		rep.Write = workflow.WriteFailed
+	case 2:
+		if r.IntN(2) == 0 {
+			rep.Serving--
+		} else {
+			rep.Generation++
+		}
+	case 3:
+		rep.Role, rep.Claim = workflow.Architect, genOwner
+	case 4:
+		rep.Task = "z"
+	case 5:
+		rep.Claim += "-2"
+	case 6:
+		rep.Claim = ""
+	case 7:
+		rep.Entry++
+	case 8, 9:
+		rep.Entry = max(rep.Entry-1, 0)
+		if rep.Entry > 1 {
+			rep.Entry = 1 + r.Int64N(rep.Entry)
+		}
+	case 10:
+		if rep.Body == "" {
+			g.written(rep)
+		} else {
+			rep.Body, rep.Write, rep.Record, rep.Version, rep.Session = "", workflow.WriteNone, "", 0, ""
+		}
+	case 11:
+		if rep.Rating != 0 {
+			rep.Rating, rep.Reason, rep.MustRate = 0, "", true
+		} else {
+			rep.Rating, rep.Reason = 3, "fit"
+		}
+	case 12:
+		rep.Commit = ""
+	case 13:
+		rep.Verdict, rep.ReturnTo = workflow.VerdictFail, 1+r.Int64N(places+1)
+		if r.IntN(3) == 0 {
+			rep.ReturnTo = -1 - r.Int64N(2)
+		}
+	case 14:
+		rep.Task, rep.OwnClaim = "", r.IntN(2) == 0
+		if r.IntN(2) == 0 {
+			rep.Claim = ""
+		}
+	case 15:
+		rep.Serving, rep.ClaimHolds = 0, "the task this claim holds is another phase's"
+	case 16:
+		g.placeless(rep)
+	}
+}
+
+// placeless makes rep the report of a run whose role rep's task gives no place: the entry Go reads
+// is then that role's latest on the issue.
+func (g *stepGen) placeless(rep *workflow.Report) {
+	t, ok := genTask(g.s.Tasks, rep.Task)
+	if !ok {
+		return
+	}
+	var runs []workflow.Run
+	for _, u := range g.s.Runs {
+		if !slices.ContainsFunc(t.Line, func(l workflow.LineStep) bool { return l.Role == u.Role }) {
+			runs = append(runs, u)
+		}
+	}
+	if len(runs) == 0 {
+		return
+	}
+	u := runs[g.r.IntN(len(runs))]
+	rep.Role, rep.Claim, rep.Entry, rep.Verdict, rep.ReturnTo = u.Role, u.Claim, u.Entry, "", 0
+	if g.r.IntN(2) == 0 {
+		rep.Entry = 0
+	}
+}
+
+// stepRules are what the fixed seeds must reach, as Go answers them: every refusal code, every effect
+// kind and its words, the outcomes of doc.go's rules and each group's taken paths. A rule no seed
+// reaches is a rule the copy is not compared on.
+var stepRules = []string{
+	"refuse INVALID_RETURN_TO",
+	"refuse HANDOFF_RETRY_CHANGED", "refuse DISPATCH_WRITE_FAILED", "refuse HANDOFF_NO_RUN", "refuse HANDOFF_STALE_GENERATION",
+	"refuse ACCEPTANCE_IS_SIGN_OFF", "refuse HANDOFF_NOT_CURRENT_PHASE", "refuse HANDOFF_NOT_THE_STEPS_WORKER",
+	"refuse HANDOFF_STALE_ENTRY", "refuse TREE_LINGERING", "refuse TASK_STOPPED", "refuse RETURN_REFUSED",
+	"refuse HANDOFF_HEAD_MERGED_FORWARD", "refuse FAILED_TASKS_UNEXPECTED", "refuse FAILED_TASKS_NEED_FAILURE",
+	"refuse FAILED_TASK_INVALID", "refuse FAILED_TASKS_REQUIRED", "refuse FAILED_TASKS_NEED_REJECTION",
+	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
+	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
+	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
+	"effect owe_task", "effect owe_entry", "effect stop", "effect notice", "effect refuse", "effect open", "effect close",
+	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect post", "effect role_message",
+	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
+	"effect join", "effect await_children",
+	"notice phase-finished", "notice task-stopped", "notice pull-request-missing",
+	"notice review-stuck", "notice pr-blocked", "notice retro-held", "notice awaiting-children",
+	"open step", "open notice", "close delivered", "close advanced", "moot task_stopped", "moot entry_superseded",
+	"taken, task at planning", "taken, task at implementing", "taken, task at testing", "taken, task at reviewing",
+	"taken, task at step", "taken, task at retro", "taken, task at merging", "taken, task at verifying",
+	"taken, task done", "taken, merger no longer owed", "taken, task moved into accepting", "return",
+	"return to the step the fail names", "stale entry owed again", "stale entry refused while owed",
+	"applied retry with the same body", "delivered of no owed task", "restart", "work point of an owed task",
+	"work point of no owed task",
+	"attestation evidence kept", "pass records its head", "task waits for attestation", "task done by its attestation",
+	"input returned with its failure",
+	"return carries the round's reason", "review round counted", "conflict round counted", "linked decisions cleared",
+	"review step keeps its reviewed head", "review history filed",
+	"merger receipt kept", "merger repeat recorded by its receipt", "no run, the completion recorded in an earlier generation",
+	"pull request event moves a held completion on", "pull request event tells another head",
+	"pull request event of another pull request", "pull request event changes nothing more",
+	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
+	"retro held under a resting root with no steps", "review round counted on an input", "conflict round counted on an input",
+	"report of a run whose start recorded another phase", "report of a role its task gives no place",
+	"review step completed at a commit of more than 40 hex characters",
+	"reviewer's completion at the conflicting head, out of the workflow",
+	"stuck round told for GitHub's null mergeable", "stuck round told for review requests",
+	"stuck round told on a linked pull request", "reviewer's approval attests its inputs",
+	"merged-forward refusal while the head's own ask holds the reporter",
+	"null-mergeable stuck words naming a day after 1970-01-01", "null-mergeable stuck words naming a day before 1970-01-01",
+	"null-mergeable stuck words naming a year before year 1", "null-mergeable stuck words naming a year after 9999",
+	"Recorded by the receipt of a merger's repeat", "Recorded not by a receipt for a merger's report that serves a run",
+}
+
+func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
+	return func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
+		refused, refusedWords, owedAgain, toldRetro := "", "", false, false
+		for _, f := range effects {
+			seen["effect "+string(f.Kind)] = true
+			switch f.Kind {
+			case workflow.EffectRefuse:
+				refused, refusedWords = f.Refuse.Code, f.Refuse.Words
+				seen["refuse "+f.Refuse.Code] = true
+			case workflow.EffectStop, workflow.EffectNotice:
+				seen["notice "+f.Notice.Kind] = true
+				toldRetro = toldRetro || f.Notice.Kind == workflow.NoticeRetroHeld
+			case workflow.EffectOpen:
+				seen["open "+f.Open.Kind] = true
+			case workflow.EffectClose:
+				seen["close "+string(f.Close.Outcome)] = true
+			case workflow.EffectMoot:
+				seen["moot "+string(f.Moot.By)] = true
+			case workflow.EffectOweEntry:
+				if f.Owe.Resent {
+					seen["stale entry refused while owed"] = true
+				}
+				owedAgain = !f.Owe.Resent
+			case workflow.EffectOweTask:
+				if f.Owe.MovedBack {
+					seen["return"] = true
+					if e.Report.ReturnTo > 0 {
+						seen["return to the step the fail names"] = true
+					}
+				}
+				if f.Owe.Reason != "" {
+					seen["return carries the round's reason"] = true
+				}
+				if f.Owe.Failed.Input != "" {
+					seen["input returned with its failure"] = true
+				}
+				if f.Owe.Phase == workflow.Retro && f.Owe.Claim == before.OwnArchitect {
+					seen["owner's retro owed to its own architect"] = true
+				}
+			}
+		}
+		for i, t := range before.Tasks {
+			u := after.Tasks[i]
+			if u.Wait == workflow.WaitAttestation && t.Wait != workflow.WaitAttestation {
+				seen["task waits for attestation"] = true
+			}
+			if t.State == workflow.TaskPassed && u.State == workflow.TaskDone {
+				seen["task done by its attestation"] = true
+			}
+			if u.PassedHead != t.PassedHead {
+				seen["pass records its head"] = true
+			}
+			if u.State == workflow.TaskHeldForChildren && t.State != workflow.TaskHeldForChildren {
+				seen["task held before its retro"] = true
+				if !toldRetro {
+					seen["retro hold told already"] = true
+				}
+				if len(before.Beneath) == 0 &&
+					slices.ContainsFunc(before.Resting, func(root workflow.RestingRoot) bool { return len(root.Steps) == 0 }) {
+					seen["retro held under a resting root with no steps"] = true
+				}
+			}
+			input := e.Kind == workflow.EventReport && t.ID != e.Report.Task
+			if input && u.Rounds > t.Rounds {
+				seen["review round counted on an input"] = true
+			}
+			if input && u.ConflictRounds > t.ConflictRounds {
+				seen["conflict round counted on an input"] = true
+			}
+			if u.Rounds > t.Rounds {
+				seen["review round counted"] = true
+			}
+			if u.ConflictRounds > t.ConflictRounds {
+				seen["conflict round counted"] = true
+			}
+		}
+		if !reflect.DeepEqual(before.Evidence, after.Evidence) {
+			seen["attestation evidence kept"] = true
+		}
+		if len(after.Receipts) > len(before.Receipts) {
+			seen["merger receipt kept"] = true
+		}
+		for i := range min(len(before.Linked), len(after.Linked)) {
+			if before.Linked[i].Decision.State != "" && reflect.DeepEqual(after.Linked[i].Decision, workflow.ReviewDecision{}) {
+				seen["linked decisions cleared"] = true
+			}
+		}
+		for _, row := range after.Rows {
+			old, _ := genRowOf(before.Rows, row)
+			if row.Completed == e.At && row.ReviewedHead != "" && row.ReviewedHead != old.ReviewedHead {
+				seen["review step keeps its reviewed head"] = true
+			}
+			if row.Completed == e.At && len(row.Reviews) > len(old.Reviews) {
+				seen["review history filed"] = true
+			}
+		}
+		// The merge state's holds (mergeOutcomeOf), told on the pull request whose decision gains
+		// them: the task's own, through a row, or a linked one.
+		told := map[string][]workflow.PullRequest{}
+		gained := func(was, now workflow.ReviewDecision, pr workflow.PullRequest) {
+			for _, hold := range []string{"mergeable-null", "review-requested"} {
+				if genHolds(now, hold) > genHolds(was, hold) {
+					told[hold] = append(told[hold], pr)
+				}
+			}
+		}
+		for _, row := range after.Rows {
+			old, _ := genRowOf(before.Rows, row)
+			gained(old.Decision, row.Decision, before.PullRequest)
+		}
+		for i := range min(len(before.Linked), len(after.Linked)) {
+			if len(after.Linked[i].Decision.Told) > len(before.Linked[i].Decision.Told) {
+				seen["stuck round told on a linked pull request"] = true
+			}
+			gained(before.Linked[i].Decision, after.Linked[i].Decision, before.Linked[i])
+		}
+		if len(told["review-requested"]) > 0 {
+			seen["stuck round told for review requests"] = true
+		}
+		for _, pr := range told["mergeable-null"] {
+			seen["stuck round told for GitHub's null mergeable"] = true
+			// Its words name NullMergeableSince as a date: one of 1970-01-01 tests no day, month or
+			// year arithmetic.
+			switch since := pr.NullMergeableSince; {
+			case since >= 253_402_300_800_000:
+				seen["null-mergeable stuck words naming a year after 9999"] = true
+			case since >= 86_400_000:
+				seen["null-mergeable stuck words naming a day after 1970-01-01"] = true
+			case since < -62_135_596_800_000:
+				seen["null-mergeable stuck words naming a year before year 1"] = true
+			case since < 0:
+				seen["null-mergeable stuck words naming a day before 1970-01-01"] = true
+			}
+		}
+		switch e.Kind {
+		case workflow.EventRestart:
+			seen["restart"] = true
+			return
+		case workflow.EventDelivered:
+			if len(effects) == 0 {
+				seen["delivered of no owed task"] = true
+			}
+			return
+		case workflow.EventWorkPoint:
+			if slices.ContainsFunc(before.Owed, func(o workflow.Owed) bool { return int64(o.Effect) == e.Point.Episode }) {
+				seen["work point of an owed task"] = true
+			} else {
+				seen["work point of no owed task"] = true
+			}
+			return
+		case workflow.EventPullRequest:
+			switch {
+			case !e.PullRequest.Own:
+				seen["pull request event of another pull request"] = true
+			case slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectEndStep }):
+				seen["pull request event moves a held completion on"] = true
+			case len(effects) > 0:
+				seen["pull request event tells another head"] = true
+			default:
+				seen["pull request event changes nothing more"] = true
+			}
+			return
+		}
+		rep := e.Report
+		if t, ok := genTask(before.Tasks, rep.Task); ok && rep.Role == workflow.Reviewer && t.At >= 1 {
+			// approveAttestation: the evidence a reviewer's approval adds; a request for changes adds
+			// pass evidence too (keepAttestations), so the decision must be an approval.
+			row, _ := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: workflow.Reviewer})
+			if row.Decision.State == workflow.DecisionApproved && slices.ContainsFunc(after.Evidence, func(a workflow.Attestation) bool {
+				return a.Verdict == workflow.VerdictPass && !slices.Contains(before.Evidence, a)
+			}) {
+				seen["reviewer's approval attests its inputs"] = true
+			}
+		}
+		// mergedForwardRefusal's hold of the reporter, which only its words tell: the record's ask is
+		// still owed and reaches r's role, which is not the role asked.
+		if refused == "HANDOFF_HEAD_MERGED_FORWARD" && strings.Contains(refusedWords, "Wait for the daemon's message that this merge landed") {
+			seen["merged-forward refusal while the head's own ask holds the reporter"] = true
+		}
+		if !slices.ContainsFunc(before.Applied, func(a workflow.Applied) bool { return a.Key == rep.Key }) &&
+			rep.Role == workflow.Merger && slices.ContainsFunc(before.Receipts, func(m workflow.MergerReceipt) bool {
+			return m.Claim == rep.Claim && m.Commit == rep.Commit && m.Generation == before.Generation
+		}) {
+			switch recorded := workflow.Recorded(before, rep); {
+			case recorded && rep.Serving == 0:
+				seen["Recorded by the receipt of a merger's repeat"] = true
+			case !recorded && rep.Serving != 0 && rep.Write != workflow.WriteKeyReused && rep.Write != workflow.WriteFailed:
+				seen["Recorded not by a receipt for a merger's report that serves a run"] = true
+			}
+		}
+		if !slices.Contains([]string{"INVALID_RETURN_TO", "HANDOFF_RETRY_CHANGED", "DISPATCH_WRITE_FAILED",
+			"HANDOFF_STALE_GENERATION", "ACCEPTANCE_IS_SIGN_OFF"}, refused) {
+			if t, ok := genTask(before.Tasks, rep.Task); ok {
+				for _, u := range before.Runs {
+					if u.Claim != rep.Claim || u.Role != rep.Role || rep.Entry > 0 && u.Entry != rep.Entry {
+						continue
+					}
+					if step, on := genStepAt(t, u); u.Task == t.ID && on && u.Phase != "" && u.Phase != step.Phase {
+						seen["report of a run whose start recorded another phase"] = true
+					}
+				}
+				if !slices.ContainsFunc(t.Line, func(l workflow.LineStep) bool { return l.Role == rep.Role }) &&
+					slices.ContainsFunc(before.Runs, func(u workflow.Run) bool { return u.Role == rep.Role }) {
+					seen["report of a role its task gives no place"] = true
+				}
+			}
+		}
+		recorded := len(effects) == 0 && reflect.DeepEqual(before, after)
+		retried := slices.ContainsFunc(before.Applied, func(a workflow.Applied) bool { return a.Key == rep.Key })
+		switch {
+		case recorded && retried:
+			seen["applied retry with the same body"] = true
+		case recorded && rep.Serving == 0:
+			seen["merger repeat recorded by its receipt"] = true
+		case refused == "HANDOFF_NO_RUN":
+			for _, receipt := range before.Receipts {
+				if receipt.Claim == rep.Claim && receipt.Commit == rep.Commit && receipt.Generation < before.Generation {
+					seen["no run, the completion recorded in an earlier generation"] = true
+				}
+			}
+		case refused == "HANDOFF_STALE_ENTRY" && owedAgain:
+			seen["stale entry owed again"] = true
+		case refused == "HANDOFF_STALE_ENTRY":
+		case refused == "":
+			i := slices.IndexFunc(before.Tasks, func(t workflow.Task) bool { return t.ID == rep.Task })
+			if i < 0 {
+				return
+			}
+			t := before.Tasks[i]
+			switch {
+			case t.State == workflow.TaskVerifying:
+				seen["taken, task at verifying"] = true
+			case t.State == workflow.TaskRunning && t.At >= 1:
+				seen["taken, task at "+string(t.Line[t.At-1].Phase)] = true
+			}
+			if after.Tasks[i].State == workflow.TaskDone && t.State != workflow.TaskDone {
+				seen["taken, task done"] = true
+			}
+			if u := after.Tasks[i]; u.At != t.At && u.At >= 1 && u.Line[u.At-1].Phase == workflow.Accepting {
+				seen["taken, task moved into accepting"] = true
+			}
+			if before.MergerOwed && !after.MergerOwed {
+				seen["taken, merger no longer owed"] = true
+			}
+			// isHead (reviewedHead): a commit GitHub never spells as a head, since a head is 40 hex
+			// characters, so the step's review keeps none of it.
+			if i, ran := genLatest(before.Runs, t.ID, t.At, rep.Role); ran && len(rep.Commit) > 40 &&
+				before.Runs[i].ReviewType && before.Runs[i].Given && before.Runs[i].Entry == rep.Entry &&
+				t.Line[t.At-1].Phase == workflow.StepPhase {
+				seen["review step completed at a commit of more than 40 hex characters"] = true
+			}
+			// technicalReadOwed's first test: out of the workflow, a reviewer's completion with no
+			// decision at the confirmed conflicting head owes no read of the merge state.
+			pr := before.PullRequest
+			if before.OutOfWorkflow && rep.Role == workflow.Reviewer && t.State == workflow.TaskRunning && t.At >= 1 &&
+				t.Line[t.At-1].Phase == workflow.Reviewing && pr.State == workflow.PullRequestOpen &&
+				pr.ConflictingHead != "" && pr.ConflictingHead == pr.Head && pr.MergeForward.Head == "" &&
+				rep.Commit == pr.Head && rep.Record != "" {
+				if old, _ := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: workflow.Reviewer}); old.Decision.State == "" {
+					seen["reviewer's completion at the conflicting head, out of the workflow"] = true
+				}
+			}
+		}
+	}
+}
+
+func genRowOf(rows []workflow.Row, row workflow.Row) (workflow.Row, bool) {
+	for _, o := range rows {
+		if o.Task == row.Task && o.Place == row.Place && o.Role == row.Role {
+			return o, true
+		}
+	}
+	return workflow.Row{}, false
+}
+
+func genHolds(d workflow.ReviewDecision, hold string) int {
+	n := 0
+	for _, f := range d.Told {
+		if f.Hold == hold {
+			n++
+		}
+	}
+	return n
+}
+
+type stepSeedPlan struct {
+	base     uint64
+	duration time.Duration
+	fixed    bool
+}
+
+// seedPlan is the fixed seeds, or the ones LEANCOPY_SEED and LEANCOPY_DURATION name: the deep depth
+// sets the base from its run and runs for as long as it was given.
+func seedPlan() (stepSeedPlan, error) {
+	plan := stepSeedPlan{base: stepSeedBase, fixed: true}
+	if v := os.Getenv("LEANCOPY_SEED"); v != "" {
+		base, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return plan, fmt.Errorf("LEANCOPY_SEED: %w", err)
+		}
+		plan.base, plan.fixed = base, false
+	}
+	if v := os.Getenv("LEANCOPY_DURATION"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return plan, fmt.Errorf("LEANCOPY_DURATION: %w", err)
+		}
+		plan.duration, plan.fixed = d, false
+	}
+	return plan, nil
+}
+
+func recordFailure(path string, seed uint64) error {
+	if path == "" {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(f, seed)
+	return cmp.Or(err, f.Close())
+}
+
+// stepCase is a named sequence the comparison runs beside the seeds, with the Go answer that makes it
+// the case it names.
+type stepCase struct {
+	name   string
+	start  workflow.State
+	events []workflow.Event
+	check  func(t *testing.T, states []workflow.State, effects [][]workflow.Effect)
+}
+
+const (
+	caseImplBody   = `{"head":"h2","note":"done"}`
+	caseTestBody   = `{"head":"h2","verdict":"pass"}`
+	caseFailBody   = `{"head":"h2","verdict":"fail"}`
+	caseReviewBody = `{"head":"h2"}`
+)
+
+func caseRun(task string, place int64, role string, entry int64) workflow.Run {
+	return workflow.Run{Task: task, Place: place, Role: role, Claim: genClaim(role), Entry: entry, Given: true}
+}
+
+func casePlanned() workflow.Row {
+	return workflow.Row{Task: "a", Place: 1, Role: workflow.Planner, Claim: genClaim(workflow.Planner), Commit: "h0",
+		Record: "rec-plan", Version: 1, Report: `{"head":"h0"}`, Session: "s-planner", Completed: 50}
+}
+
+func caseImplemented() workflow.Row {
+	return workflow.Row{Task: "a", Place: 2, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Commit: "h2",
+		Record: "rec-impl", Version: 1, Report: caseImplBody, Session: "s-impl", Completed: 100}
+}
+
+func caseTested() workflow.Row {
+	return workflow.Row{Task: "a", Place: 3, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Commit: "h2",
+		Verdict: workflow.VerdictPass, Summary: "tests pass", Record: "rec-test", Version: 1, Report: caseTestBody,
+		Session: "s-tester", Completed: 150}
+}
+
+// caseAt is task a of the default line standing at place with the runs of the places before it and
+// its own, each of entry 1, and the rows of the places before it completed.
+func caseAt(place int64, typed bool) workflow.State {
+	line := genDefaultLine(typed)
+	s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
+		Tasks:   []workflow.Task{{ID: "a", Line: line, At: place, State: workflow.TaskRunning}},
+		Applied: []workflow.Applied{{Key: "planner", Report: `{"head":"h0"}`}}}
+	for p := int64(1); p <= place; p++ {
+		s.Runs = append(s.Runs, caseRun("a", p, line[p-1].Role, 1))
+	}
+	for i, row := range []workflow.Row{casePlanned(), caseImplemented(), caseTested()} {
+		if int64(i+1) < place {
+			s.Rows = append(s.Rows, row)
+		}
+	}
+	return s
+}
+
+// caseReviewing is task a at its reviewing step, the reviewer's row holding d, on the pull request pr.
+func caseReviewing(d workflow.ReviewDecision, pr workflow.PullRequest, typed bool) workflow.State {
+	s := caseAt(4, typed)
+	s.PullRequest = pr
+	s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Decision: d})
+	return s
+}
+
+func caseReport(key, role string, entry int64, verdict, summary, body string) workflow.Report {
+	r := workflow.Report{Key: key, Claim: genClaim(role), Role: role, Task: "a", Generation: 3, Serving: 3, Entry: entry,
+		Commit: "h2", Verdict: verdict, Summary: summary, Body: body}
+	if body != "" {
+		r.Write, r.Record, r.Version, r.Session = workflow.WriteWritten, "rec-"+key, 1, "s-"+role
+	}
+	return r
+}
+
+func caseReviewer() workflow.Report {
+	r := caseReport("reviewer", workflow.Reviewer, 1, "", "reviewed", caseReviewBody)
+	r.Record = "rec-review"
+	return r
+}
+
+func kinds(effects []workflow.Effect) []workflow.EffectKind {
+	var out []workflow.EffectKind
+	for _, f := range effects {
+		out = append(out, f.Kind)
+	}
+	return out
+}
+
+func wantKinds(t *testing.T, what string, effects []workflow.Effect, want ...workflow.EffectKind) {
+	t.Helper()
+	if got := kinds(effects); !slices.Equal(got, want) {
+		t.Fatalf("%s answered %v, want %v", what, got, want)
+	}
+}
+
+// caseAttesting is LEG-7 on a plan that attests its tasks' inputs: tasks a and b implement and passed
+// at heads a1 and b1, each head proved; c needs both, implements nothing, and runs its testing step,
+// which attests them, its join of attempt 1 holding older heads; d implements and needs a.
+func caseAttesting() workflow.State {
+	impl := func(claim string) []workflow.LineStep {
+		return []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true}}
+	}
+	return workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, Attests: true,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "c1", Number: 12, Task: "c"}, MovedAt: 100,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: impl("LEG-7/impl-a"), At: 1, State: workflow.TaskPassed, PassedHead: "a1", JoinedHead: "a1",
+				JoinedInputs: []workflow.Input{{Key: "head:a", Head: "a1"}}},
+			{ID: "b", Line: impl("LEG-7/impl-b"), At: 1, State: workflow.TaskPassed, PassedHead: "b1", JoinedHead: "b1",
+				JoinedInputs: []workflow.Input{{Key: "head:b", Head: "b1"}}},
+			{ID: "c", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true}},
+				At: 1, State: workflow.TaskRunning, Needs: []string{"a", "b"}, JoinedHead: "c0",
+				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
+				PullState: workflow.PullRequestOpen, PullHead: "c1"},
+			{ID: "d", Line: impl("LEG-7/impl-d"), At: 1, State: workflow.TaskRunning, Needs: []string{"a"}},
+		},
+		Runs: []workflow.Run{
+			{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Entry: 1, Given: true},
+			{Task: "b", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-b", Entry: 2, Given: true},
+			{Task: "c", Place: 1, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Entry: 1, Given: true},
+			{Task: "d", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-d", Entry: 3, Given: true},
+		},
+		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Commit: "a1", Record: "rec-a",
+			Version: 1, Report: caseImplBody, Session: "s-impl-a", Completed: 50}},
+	}
+}
+
+// caseVerifying is task a merged, its issue waiting in verifying for the merger's completion, the
+// merger's task of its first entry still owed.
+func caseVerifying() workflow.State {
+	s := caseAt(6, false)
+	s.Tasks[0].State = workflow.TaskVerifying
+	s.MergerOwed = true
+	s.PullRequest.State = workflow.PullRequestMerged
+	s.Runs[4].Entry = 2
+	s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Commit: "h2",
+		Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer", Completed: 160,
+		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}})
+	s.Owed = []workflow.Owed{{Effect: 1, Claim: genClaim(workflow.Merger), Task: "a", Place: 6, Role: workflow.Merger, Entry: 1}}
+	s.LastEffect = 1
+	return s
+}
+
+func stepCases() []stepCase {
+	back := caseRun("a", 2, workflow.Implementer, 2)
+	back.MovedBack = true
+	// The tester of entry 1 was still at work when the issue moved back to implementing; the
+	// implementer's pass at h2 entered testing again on entry 2, no move back, still owed.
+	l15 := caseAt(3, false)
+	l15.Tasks[0].Pass = 1
+	l15.MovedAt = 180
+	l15.Runs = []workflow.Run{caseRun("a", 1, workflow.Planner, 1), caseRun("a", 2, workflow.Implementer, 1), back,
+		caseRun("a", 3, workflow.Tester, 1), caseRun("a", 3, workflow.Tester, 2)}
+	l15.Rows[1].Version, l15.Rows[1].Completed = 2, 180
+	l15.Applied = []workflow.Applied{{Key: "implementer-2", Report: caseImplBody}, {Key: "planner", Report: `{"head":"h0"}`}}
+	l15.Owed = []workflow.Owed{{Effect: 7, Claim: genClaim(workflow.Tester), Task: "a", Place: 3, Role: workflow.Tester, Entry: 2}}
+	l15.LastEffect = 8
+
+	auditing := caseAt(0, false)
+	auditing.Tasks = []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{
+		{Phase: workflow.StepPhase, Role: genAuditor, Claim: genClaim(genAuditor)},
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+	}}}
+	auditing.Runs = []workflow.Run{caseRun("a", 1, genAuditor, 1)}
+	auditing.Rows, auditing.Applied = nil, nil
+
+	testerPass := caseReport("tester-pass", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
+	testerFail := caseReport("tester-fail", workflow.Tester, 1, workflow.VerdictFail, "tests fail", caseFailBody)
+
+	failA := caseReport("c-fail", workflow.Tester, 1, workflow.VerdictFail, "tests fail", caseFailBody)
+	failA.Task, failA.Commit, failA.FailedTasks = "c", "c1", []string{"a"}
+	failA.Read = workflow.AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1",
+		Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}}
+
+	reviewPull := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
+	linkedRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
+	linkedRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
+		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
+
+	capped := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2", Body: "fix it"}, reviewPull, true)
+	capped.RoundCap = 2
+	capped.Tasks[0].Rounds = 1
+
+	conflicting := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo,
+		Number: 42, ConflictingHead: "h2"}, false)
+	conflicting.Owed = []workflow.Owed{{Effect: 1, Claim: genClaim(workflow.Reviewer), Task: "a", Place: 4, Role: workflow.Reviewer, Entry: 1}}
+	conflicting.LastEffect = 1
+
+	merger := caseReport("merger", workflow.Merger, 1, "", "merged", "")
+	merger.Commit = "m1"
+	repeat := merger
+	repeat.Key, repeat.Serving, repeat.Entry, repeat.ClaimHolds = "merger-again", 0, 0, "this claim holds no task at all"
+
+	heldPull := func(head string) workflow.PullRequest {
+		return workflow.PullRequest{State: workflow.PullRequestOpen, Head: head, Repo: genRepo, Number: 42, Branch: "legion/LEG-7",
+			WorkingCopy: `"$LEGION_WORKSPACE"`}
+	}
+	held := caseAt(2, false)
+	held.PullRequest, held.Implementer = heldPull("h1"), genClaim(workflow.Implementer)
+	unread := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
+	unread.GitHubUnread = true
+	pullAt := func(at core.Time, head string) workflow.Event {
+		return workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: heldPull(head), Own: true, Tells: true})
+	}
+
+	testingOpen := caseAt(3, false)
+	testingOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+	busy := caseAt(3, false)
+	busy.Tasks = append(busy.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
+		Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)}}})
+	lost := caseAt(3, false)
+	lost.Tasks[0].Line[3].Lost = "reviewer unavailable"
+	highEntry := caseAt(3, false)
+	highEntry.Entries = []workflow.RoleEntry{{Role: workflow.Reviewer, Entry: 9}}
+	resent := l15
+	stale := caseReport("stale", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
+	stale.Commit = "old"
+	merged := caseAt(3, false)
+	merged.Tasks[0].Line = append(merged.Tasks[0].Line[:3:3], workflow.LineStep{
+		Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)})
+	merged.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Repo: "o/r", Number: 7}
+	heldMerge := merged
+	heldMerge.CloseHeld = true
+	otherBase := merged
+	otherBase.PullRequest.MergedIntoIssueBase = true
+	treeMerge := merged
+	treeMerge.Beneath = []string{"LEG-8"}
+	lostReturn := caseAt(3, false)
+	lostReturn.Tasks[0].Line[1].Lost = "implementer unavailable"
+	lateStop := caseAt(3, false)
+	lateStop.Tasks[0].State = workflow.TaskStopped
+	lateStop.Tasks[0].StoppedReason = "stopped"
+
+	return []stepCase{
+		{
+			name: "merge_and_retro_held_by_child", start: treeMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "tree holds merge", effects[0], workflow.EffectNotice, workflow.EffectNotice, workflow.EffectEndStep)
+				if states[0].Tasks[0].State != workflow.TaskHeldForChildren ||
+					!strings.Contains(effects[0][1].Notice.Why, "before its merge and its retro") {
+					t.Fatalf("tree hold state/effects: %+v %+v", states[0].Tasks[0], effects[0])
+				}
+			},
+		},
+		{
+			name: "lost_return_step_stops", start: lostReturn, events: []workflow.Event{workflow.NewReport(200, testerFail)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "lost return", effects[0], workflow.EffectStop, workflow.EffectOpen, workflow.EffectEndStep)
+				if states[0].Tasks[0].State != workflow.TaskStopped || effects[0][2].Step.ReturnedTo != 2 {
+					t.Fatalf("lost return state/effects: %+v %+v", states[0].Tasks[0], effects[0])
+				}
+			},
+		},
+		{
+			name: "late_stopped_report_has_no_notice", start: lateStop, events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "late stopped report", effects[0], workflow.EffectRefuse)
+				if effects[0][0].Refuse.Code != "TASK_STOPPED" {
+					t.Fatalf("late stopped report refusal: %+v", effects[0])
+				}
+			},
+		},
+		{
+			name: "merged_pull_taken", start: merged, events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "take merge", effects[0], workflow.EffectNotice, workflow.EffectTakeMerge, workflow.EffectEndStep)
+				if states[0].Tasks[0].State != workflow.TaskVerifying || effects[0][1].Merge.Number != 7 {
+					t.Fatalf("take merge state/effects: %+v %+v", states[0].Tasks[0], effects[0])
+				}
+			},
+		},
+		{
+			name: "merged_pull_close_held", start: heldMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "held merge", effects[0], workflow.EffectOweTask, workflow.EffectOpen,
+					workflow.EffectNotice, workflow.EffectTellCloseHolds, workflow.EffectEndStep)
+				if states[0].Tasks[0].State != workflow.TaskRunning || effects[0][3].Merge.Number != 7 {
+					t.Fatalf("held merge state/effects: %+v %+v", states[0].Tasks[0], effects[0])
+				}
+			},
+		},
+		{
+			name: "merged_other_issue_base", start: otherBase, events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "other issue base", effects[0], workflow.EffectNotice, workflow.EffectEndStep)
+				if states[0].Tasks[0].State != workflow.TaskRunning || states[0].Tasks[0].At != 4 {
+					t.Fatalf("other issue base state: %+v", states[0].Tasks[0])
+				}
+			},
+		},
+		{
+			name: "busy_agent_holds_start", start: busy, events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "busy agent", effects[0], workflow.EffectAwaitAgent, workflow.EffectNotice, workflow.EffectEndStep)
+				if states[0].Tasks[0].Wait != workflow.WaitAgent || effects[0][0].Owe.Entry != 0 {
+					t.Fatalf("busy agent state and owe: %+v %+v", states[0].Tasks[0], effects[0][0].Owe)
+				}
+			},
+		},
+		{
+			name: "lost_step_stops", start: lost, events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "lost step", effects[0], workflow.EffectStop, workflow.EffectOpen, workflow.EffectEndStep)
+				if states[0].Tasks[0].State != workflow.TaskStopped || states[0].Tasks[0].At != 3 ||
+					states[0].Tasks[0].StoppedReason != "reviewer unavailable" {
+					t.Fatalf("lost step state: %+v", states[0].Tasks[0])
+				}
+			},
+		},
+		{
+			name: "recorded_entry_sets_floor", start: highEntry, events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "recorded entry", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
+				if effects[0][0].Owe.Entry != 10 {
+					t.Fatalf("entry = %d, want 10", effects[0][0].Owe.Entry)
+				}
+			},
+		},
+		{
+			name: "stale_entry_resent_without_open", start: resent, events: []workflow.Event{workflow.NewReport(200, stale)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "resent entry", effects[0], workflow.EffectOweEntry, workflow.EffectRefuse)
+				if !effects[0][0].Owe.Resent || !reflect.DeepEqual(states[0].Owed, resent.Owed) ||
+					effects[0][1].Refuse.Code != "HANDOFF_STALE_ENTRY" {
+					t.Fatalf("resent entry state/effects: %+v %+v", states[0], effects[0])
+				}
+			},
+		},
+		{
+			name:  "l15_behind_entry_answers",
+			start: l15,
+			events: []workflow.Event{workflow.NewReport(200, caseReport("tester-entry-1", workflow.Tester, 1, workflow.VerdictPass,
+				"tests pass", caseTestBody))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the report behind its entry", effects[0], workflow.EffectClose, workflow.EffectOweTask, workflow.EffectOpen,
+					workflow.EffectNotice, workflow.EffectEndStep)
+				s, closed, owed, finished := states[0], effects[0][0].Close, effects[0][1].Owe, effects[0][3].Notice
+				if s.Tasks[0].At != 4 || s.MovedAt != 200 || owed.Role != workflow.Reviewer || closed.Episode != 7 ||
+					closed.Outcome != core.Advanced || finished.Kind != workflow.NoticePhaseFinished ||
+					finished.Role != workflow.Tester || finished.Place != 3 {
+					t.Fatalf("the report behind its entry left task a at %d, moved at %d, owed %q, closed %+v and told %+v; want 4, 200, the reviewer, episode 7 advanced and the tester's place 3 finished",
+						s.Tasks[0].At, s.MovedAt, owed.Role, closed, finished)
+				}
+			},
+		},
+		{
+			name:   "n3_failed_report_stops_and_opens_notice",
+			start:  auditing,
+			events: []workflow.Event{workflow.NewReport(200, caseReport("auditor-fail", genAuditor, 1, workflow.VerdictFail, "audited", ""))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the fail with no step to return to", effects[0], workflow.EffectStop, workflow.EffectOpen, workflow.EffectEndStep)
+				stop, open := effects[0][0], effects[0][1]
+				if states[0].Tasks[0].State != workflow.TaskStopped || stop.Notice.Kind != workflow.NoticeTaskStopped ||
+					stop.Notice.To != genOwner || open.Open.Kind != workflow.ObligationNotice || open.Open.Episode != int64(stop.ID) ||
+					open.Open.Owner != genOwner {
+					t.Fatalf("the fail left task a %s and answered %+v then %+v; want it stopped, the stop told to %s, and its notice opened under the stop's id",
+						states[0].Tasks[0].State, stop, open, genOwner)
+				}
+			},
+		},
+		{
+			name:   "n3_applied_retry_changes_nothing",
+			start:  caseAt(3, false),
+			events: []workflow.Event{workflow.NewReport(200, testerPass), workflow.NewReport(300, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) == 0 || effects[1] != nil || !reflect.DeepEqual(states[1], states[0]) {
+					t.Fatalf("the report answered %v and its retry %v, the state changed %v; want the report taken and its retry to change nothing",
+						kinds(effects[0]), kinds(effects[1]), !reflect.DeepEqual(states[1], states[0]))
+				}
+			},
+		},
+		{
+			name:   "attest_failure_returns_input",
+			start:  caseAttesting(),
+			events: []workflow.Event{workflow.NewReport(200, failA)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the attester's failure of input a", effects[0], workflow.EffectTell, workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+				s, tell, owed := states[0], effects[0][0].Tell, effects[0][1].Owe
+				if tell.Claim != "LEG-7/impl-d" || tell.Task != "d" || owed.Task != "a" || owed.Failed.Input != "a" || owed.Failed.Head != "a1" ||
+					!owed.MovedBack || s.Tasks[0].State != workflow.TaskRunning || s.Tasks[2].Wait != workflow.WaitAttestation || len(s.Told) != 1 {
+					t.Fatalf("the failure told %+v, owed %+v and left a %s, c waiting %q, %d told; want d told, a's work owed back with its failure at a1, a running, c waiting for attestation and one head told",
+						tell, owed, s.Tasks[0].State, s.Tasks[2].Wait, len(s.Told))
+				}
+			},
+		},
+		{
+			name:   "review_linked_changes_return",
+			start:  linkedRejects,
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the round a linked pull request rejects", effects[0], workflow.EffectOweTask, workflow.EffectOpen,
+					workflow.EffectNotice, workflow.EffectEndStep)
+				s, owed, ended := states[0], effects[0][0].Owe, effects[0][3].Step
+				if owed.Reason != "fix the linked one" || owed.Place != 2 || !owed.MovedBack || s.Tasks[0].Rounds != 1 ||
+					ended.Result != workflow.ResultFailed || ended.ReturnedTo != 2 {
+					t.Fatalf("the rejected round owed %+v, ended %+v and counted %d rounds; want the implementer owed with the linked review's words, the reviewer's run ended failed to place 2, one round",
+						owed, ended, s.Tasks[0].Rounds)
+				}
+			},
+		},
+		{
+			name:   "review_cap_posts_and_prompts",
+			start:  capped,
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the round that reaches the cap", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice,
+					workflow.EffectPost, workflow.EffectNotice, workflow.EffectTell, workflow.EffectTell, workflow.EffectTell, workflow.EffectTell,
+					workflow.EffectEndStep)
+				if s := states[0]; s.Tasks[0].CapTold != 2 || s.Tasks[0].Rounds != 2 || effects[0][4].Notice.Kind != workflow.NoticePullRequestBlocked {
+					t.Fatalf("the capped round left CapTold %d, Rounds %d and told %q; want 2, 2 and pr-blocked",
+						s.Tasks[0].CapTold, s.Tasks[0].Rounds, effects[0][4].Notice.Kind)
+				}
+			},
+		},
+		{
+			name:   "techread_defers_stuck_notice",
+			start:  conflicting,
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose, workflow.EffectReadMergeState)
+				want := workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
+				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][1].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
+					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][1].Read, want, genRepo)
+				}
+			},
+		},
+		{
+			name:   "merger_receipt_answers_repeat",
+			start:  caseVerifying(),
+			events: []workflow.Event{workflow.NewReport(200, merger), workflow.NewReport(300, repeat)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the merger's completion at verifying", effects[0], workflow.EffectClose, workflow.EffectJudgeClose)
+				want := []workflow.MergerReceipt{{Claim: genClaim(workflow.Merger), Commit: "m1", Generation: 3, Entry: 1}}
+				if s := states[0]; s.MergerOwed || !reflect.DeepEqual(s.Receipts, want) || effects[1] != nil || !reflect.DeepEqual(states[1], s) {
+					t.Fatalf("the completion left MergerOwed %v and receipts %+v, and its repeat answered %v; want the merger no longer owed, %+v kept, and the repeat changing nothing",
+						s.MergerOwed, s.Receipts, kinds(effects[1]), want)
+				}
+			},
+		},
+		{
+			name:   "held_completion_resumes",
+			start:  held,
+			events: []workflow.Event{workflow.NewReport(200, unread), pullAt(300, "h3"), pullAt(400, "h2")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the completion GitHub could not be read for", effects[0], workflow.EffectNotice)
+				wantKinds(t, "the pull request at another head", effects[1], workflow.EffectNotice)
+				wantKinds(t, "the pull request at the completion's commit", effects[2], workflow.EffectOweTask, workflow.EffectOpen,
+					workflow.EffectNotice, workflow.EffectEndStep)
+				if states[1].Tasks[0].At != 2 || states[2].Tasks[0].At != 3 || effects[1][0].Notice.Kind != workflow.NoticePullRequestMissing ||
+					states[2].MovedAt != 400 {
+					t.Fatalf("the held completion stood at %d after the other head and %d after its own, told %q, moved at %d; want 2, 3, pull-request-missing and 400",
+						states[1].Tasks[0].At, states[2].Tasks[0].At, effects[1][0].Notice.Kind, states[2].MovedAt)
+				}
+			},
+		},
+		{
+			name:   "tree_open_child_holds_start",
+			start:  testingOpen,
+			events: []workflow.Event{workflow.NewReport(200, testerFail)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the tester's fail with an open child", effects[0], workflow.EffectAwaitChildren, workflow.EffectNotice,
+					workflow.EffectEndStep)
+				s := states[0]
+				if s.Tasks[0].State != workflow.TaskAwaitingChildren || s.ChildrenWait.Start != workflow.Implementing ||
+					s.ChildrenWaitedAt != 200 || effects[0][1].Notice.Kind != workflow.NoticeAwaitingChildren || !s.Runs[0].BeforeWait {
+					t.Fatalf("the fail left task a %s, the wait %+v at %d, told %q; want it awaiting children at implementing since 200, every run before the wait",
+						s.Tasks[0].State, s.ChildrenWait, s.ChildrenWaitedAt, effects[0][1].Notice.Kind)
+				}
+			},
+		},
+	}
+}
+
+func goAnswers(start workflow.State, events []workflow.Event) ([]workflow.State, [][]workflow.Effect) {
+	var states []workflow.State
+	var effects [][]workflow.Effect
+	s := start
+	for _, e := range events {
+		next, out := workflow.Step(s, e)
+		states, effects = append(states, next), append(effects, out)
+		s = next
+	}
+	return states, effects
+}
+
+func TestStepAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, c := range stepCases() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			states, effects := goAnswers(c.start, c.events)
+			c.check(t, states, effects)
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatalf("%s: %v", c.name, d)
+			}
+		})
+	}
+	t.Run("seeds", func(t *testing.T) {
+		t.Parallel()
+		plan, err := seedPlan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		failures := os.Getenv("LEANCOPY_FAILURES")
+		seen := map[string]bool{}
+		witness := reached(seen)
+		seeds, events := 0, 0
+		agreed := func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
+			events++
+			witness(before, e, after, effects)
+		}
+		began := time.Now()
+		for seed := plan.base; ; seed++ {
+			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == stepSeedCount {
+				break
+			}
+			start, evs := generateSteps(seed)
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, evs, agreed)
+			seeds++
+			if err == nil && d == nil {
+				continue
+			}
+			if d != nil {
+				t.Errorf("seed %d: %v", seed, d)
+			} else {
+				t.Errorf("seed %d: %v", seed, err)
+			}
+			if err := recordFailure(failures, seed); err != nil {
+				t.Errorf("LEANCOPY_FAILURES: %v", err)
+			}
+		}
+		t.Logf("compared %d seeds from %d: %d events agreed, in %s", seeds, plan.base, events, time.Since(began))
+		if !plan.fixed {
+			return
+		}
+		var missed []string
+		for _, rule := range stepRules {
+			if !seen[rule] {
+				missed = append(missed, rule)
+			}
+		}
+		if len(missed) > 0 {
+			t.Errorf("no fixed seed reaches these rules of doc.go: %q", missed)
+		}
+	})
+}
+
+// fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too: the
+// first seed from stepSeedBase of each of genShapes, in its order, so the fuzzer starts from every
+// shape and spends its time on new inputs, the fixed seeds being TestStepAgreesWithLean's.
+var fuzzSeeds = []uint64{6535, 6532, 6536, 6533, 6560, 6585, 6537, 6544}
+
+func FuzzStepAgreesWithLean(f *testing.F) {
+	requireLean(f)
+	var shapes []string
+	for _, seed := range fuzzSeeds {
+		shapes = append(shapes, seedShape(seed))
+		f.Add(seed)
+	}
+	if !slices.Equal(shapes, genShapes) {
+		f.Fatalf("the fuzz corpus starts the shapes %q, want one seed of each of %q in that order", shapes, genShapes)
+	}
+	f.Fuzz(func(t *testing.T, seed uint64) {
+		start, events := generateSteps(seed)
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+		if err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+		if d != nil {
+			t.Fatalf("seed %d: %v", seed, d)
+		}
+	})
+}
+
+// faultRun is the planted faults' events: a refusal that moves nothing, the implementer's pass that
+// moves task a on to testing, the delivery of the tester's task, and the tester's fail that returns
+// the work to the implementer, moved back.
+func faultRun() (workflow.State, []workflow.Event) {
+	oldRun := caseReport("implementer-old-run", workflow.Implementer, 1, "", "implemented", caseReviewBody)
+	oldRun.Serving = 2
+	return caseAt(2, false), []workflow.Event{
+		workflow.NewReport(150, oldRun),
+		workflow.NewReport(200, caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseReviewBody)),
+		workflow.NewDelivered(250, 2),
+		workflow.NewReport(300, caseReport("tester-fail", workflow.Tester, 1, workflow.VerdictFail, "tests fail", caseFailBody)),
+	}
+}
+
+// recordedFaultRun is the planted Recorded fault's events: the merger's completion at verifying,
+// which keeps its receipt, then the same completion under another key, still serving its run.
+func recordedFaultRun() (workflow.State, []workflow.Event) {
+	merger := caseReport("merger", workflow.Merger, 1, "", "merged", "")
+	merger.Commit = "m1"
+	again := merger
+	again.Key = "merger-again"
+	return caseVerifying(), []workflow.Event{workflow.NewReport(200, merger), workflow.NewReport(300, again)}
+}
+
+// servingIgnored is Recorded with the acceptance's mutant M4 in recoversByReceipt: a merger's report
+// that serves a run is taken for the repeat its receipt holds.
+func servingIgnored(s workflow.State, r workflow.Report) bool {
+	r.Serving = 0
+	return workflow.Recorded(s, r)
+}
+
+func passKeptOnReturn(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	for i := range min(len(s.Tasks), len(next.Tasks)) {
+		if next.Tasks[i].Pass != s.Tasks[i].Pass {
+			next.Tasks = slices.Clone(next.Tasks)
+			next.Tasks[i].Pass = s.Tasks[i].Pass
+		}
+	}
+	return next, effects
+}
+
+func bodyDroppedFromOwedTask(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	effects = slices.Clone(effects)
+	for i := range effects {
+		if effects[i].Kind == workflow.EffectOweTask {
+			effects[i].Owe.Report.Body = ""
+		}
+	}
+	return next, effects
+}
+
+// allocatorReset is the acceptance's resetAllocator (Cores/Workflow/Faults/RefusalReceipt's second
+// step): a taken report leaves the allocator where it found it, so the next effect takes an id this
+// step's effects already hold.
+func allocatorReset(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	if slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectOweTask }) {
+		next.LastEffect = s.LastEffect
+	}
+	return next, effects
+}
+
+// effectIDShifted mints the effects of a taken report from one id further on, the allocator ending
+// where Go leaves it.
+func effectIDShifted(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	if !slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectOweTask }) {
+		return next, effects
+	}
+	effects = slices.Clone(effects)
+	for i := range effects {
+		effects[i].ID++
+	}
+	return next, effects
+}
+
+func resentFlagDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	effects = slices.Clone(effects)
+	for i := range effects {
+		if effects[i].Kind == workflow.EffectOweEntry {
+			effects[i].Owe.Resent = false
+		}
+	}
+	return next, effects
+}
+
+func mergeKeyDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	effects = slices.Clone(effects)
+	for i := range effects {
+		if effects[i].Kind == workflow.EffectTakeMerge {
+			effects[i].Merge = workflow.PullRequestKey{}
+		}
+	}
+	return next, effects
+}
+
+func nonNil[T any](xs []T) []T {
+	if xs == nil {
+		return []T{}
+	}
+	return xs
+}
+
+// emptyForNil answers an empty list wherever Go answers nil: the encoding writes both alike, so the
+// comparison must pass it.
+func emptyForNil(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	next.Tasks, next.Runs, next.Applied, next.Owed = nonNil(next.Tasks), nonNil(next.Runs), nonNil(next.Applied), nonNil(next.Owed)
+	next.Receipts, next.Evidence, next.Told, next.Linked = nonNil(next.Receipts), nonNil(next.Evidence), nonNil(next.Told), nonNil(next.Linked)
+	next.PlanRoles, next.OpenChildren, next.Beneath, next.Resting = nonNil(next.PlanRoles), nonNil(next.OpenChildren), nonNil(next.Beneath),
+		nonNil(next.Resting)
+	next.Entries = nonNil(next.Entries)
+	next.Tasks = slices.Clone(next.Tasks)
+	for i := range next.Tasks {
+		t := &next.Tasks[i]
+		t.RetroHeldTold, t.Needs, t.JoinedInputs = nonNil(t.RetroHeldTold), nonNil(t.Needs), nonNil(t.JoinedInputs)
+	}
+	next.Rows = nonNil(slices.Clone(next.Rows))
+	for i := range next.Rows {
+		next.Rows[i].FailedTasks, next.Rows[i].Reviews = nonNil(next.Rows[i].FailedTasks), nonNil(next.Rows[i].Reviews)
+	}
+	return next, nonNil(effects)
+}
+
+func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	start, events := faultRun()
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil); err != nil || d != nil {
+		t.Fatalf("the Go step and the copy disagree on the planted faults' events before any fault: %v %v", d, err)
+	}
+	recordedStart, recordedEvents := recordedFaultRun()
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, recordedStart, recordedEvents, nil); err != nil || d != nil {
+		t.Fatalf("Go and the copy disagree on the planted Recorded fault's events before any fault: %v %v", d, err)
+	}
+	cases := stepCases()
+	resentCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "stale_entry_resent_without_open" })]
+	mergeCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "merged_pull_taken" })]
+	for _, c := range []struct {
+		name   string
+		lean   leanlink.Module
+		core   goCore
+		start  workflow.State
+		events []workflow.Event
+		event  int
+		field  string
+	}{
+		{"lean_moved_at", leancopy.FaultMovedAt, goWorkflow, start, events, 1, "State.MovedAt"},
+		{"lean_moved_back", leancopy.FaultMovedBack, goWorkflow, start, events, 3, "effects[0].Owe.MovedBack"},
+		{"go_state_field", leancopy.Copy, goCore{passKeptOnReturn, workflow.Recorded}, start, events, 3, "State.Tasks[0].Pass"},
+		{"go_effect_field", leancopy.Copy, goCore{bodyDroppedFromOwedTask, workflow.Recorded}, start, events, 1,
+			"effects[0].Owe.Report.Body"},
+		{"go_recorded_serving", leancopy.Copy, goCore{workflow.Step, servingIgnored}, recordedStart, recordedEvents, 1, "Recorded"},
+		{"go_allocator_reset", leancopy.Copy, goCore{allocatorReset, workflow.Recorded}, start, events, 1, "State.LastEffect"},
+		{"go_effect_id", leancopy.Copy, goCore{effectIDShifted, workflow.Recorded}, start, events, 1, "effects[0].ID"},
+		{"go_resent_flag", leancopy.Copy, goCore{resentFlagDropped, workflow.Recorded}, resentCase.start, resentCase.events, 0, "effects[0].Owe.Resent"},
+		{"go_merge_key", leancopy.Copy, goCore{mergeKeyDropped, workflow.Recorded}, mergeCase.start, mergeCase.events, 0, "effects[1].Merge.Repo"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d, err := compareWithLean(c.lean, c.core, c.start, c.events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d == nil {
+				t.Fatalf("the comparison passed the planted fault; want it to fail at events[%d] on %s", c.event, c.field)
+			}
+			if d.event != c.event || d.field != c.field {
+				t.Fatalf("the comparison failed at %v; want events[%d] on %s", d, c.event, c.field)
+			}
+			t.Logf("the comparison failed as planted: %v", d)
+		})
+	}
+	t.Run("go_no_behaviour", func(t *testing.T) {
+		t.Parallel()
+		runs := []stepCase{{name: "the planted faults' events", start: start, events: events}}
+		runs = append(runs, stepCases()...)
+		for i := range uint64(stepSeedCount) {
+			s, evs := generateSteps(stepSeedBase + i)
+			runs = append(runs, stepCase{name: fmt.Sprintf("seed %d", stepSeedBase+i), start: s, events: evs})
+		}
+		for _, c := range runs {
+			d, err := compareWithLean(leancopy.Copy, goCore{emptyForNil, workflow.Recorded}, c.start, c.events, nil)
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if d != nil {
+				t.Errorf("%s: an empty list for nil failed the comparison: %v", c.name, d)
+			}
+		}
+	})
+}
