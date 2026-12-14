@@ -41,9 +41,7 @@
     "archive": "Cores.Daemon.WorkflowLink"
   },
   "go": {
-    "packages": [
-      "./internal/core/daemon/..."
-    ],
+    "packages": ["./internal/core/daemon/..."],
     "fuzz": {
       "package": "./internal/core/daemon",
       "target": "FuzzWorkflowStepAgreesWithLean"
