@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"testing"
@@ -64,6 +67,10 @@ const (
 func TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers(t *testing.T) {
 	// Not parallel: testnats.Hook installs the linked server's process-wide hook.
 	h := startHub(t)
+	if os.Getenv("TOPOLOGY_FLAKE_REPRO") == "start" {
+		// Repro only: the forced cycle starts after every member's JetStream has run 10 s.
+		time.Sleep(10 * time.Second)
+	}
 	h.applied(t, topology.Declared())
 	hooks := testnats.Hook(t)
 	const (
@@ -197,8 +204,17 @@ type unansweredRelease struct {
 }
 
 func (a *unansweredRelease) AddConsumer(stream string, config *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+	forced := a.hold != nil && !a.hold.Released()
+	if forced && os.Getenv("TOPOLOGY_FLAKE_REPRO") == "read" {
+		// Repro only: the meta leader's copy of the deleted group passes its election timeout.
+		time.Sleep(10 * time.Second)
+		reproView(a.t, a.cluster, "before AddConsumer's read")
+	}
 	sent := time.Now()
 	info, err := a.JetStreamContext.AddConsumer(stream, config, opts...)
+	if forced {
+		reproView(a.t, a.cluster, fmt.Sprintf("after AddConsumer returned %v in %s", err, time.Since(sent).Round(time.Millisecond)))
+	}
 	if a.hold == nil || a.hold.Released() {
 		return info, err
 	}
@@ -246,4 +262,94 @@ func configJSON(t *testing.T, config nats.ConsumerConfig) string {
 		t.Fatalf("encode a consumer configuration: %v", err)
 	}
 	return string(data)
+}
+
+// reproView logs, for each member, its uptime, whether it holds Dispatch's durable, the durable's
+// leader as that member's copy names it, and its Raft state of the durable's group.
+func reproView(t *testing.T, cluster *testnats.Cluster, when string) {
+	t.Helper()
+	get := func(url string, into any) error {
+		resp, err := http.Get(url)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(body, into)
+	}
+	meta := cluster.MetaLeader()
+	for i, srv := range cluster.Servers {
+		base := srv.MonitorURL()
+		var varz struct {
+			Start time.Time `json:"start"`
+			Now   time.Time `json:"now"`
+		}
+		varzErr := get(base+"/varz", &varz)
+		var jsz struct {
+			Accounts []struct {
+				Name    string `json:"name"`
+				Streams []struct {
+					Name      string `json:"name"`
+					Consumers []struct {
+						Name    string `json:"name"`
+						Cluster *struct {
+							Leader string `json:"leader"`
+						} `json:"cluster"`
+					} `json:"consumer_detail"`
+					Groups []struct {
+						Name  string `json:"name"`
+						Group string `json:"raft_group"`
+					} `json:"consumer_raft_groups"`
+				} `json:"stream_detail"`
+			} `json:"account_details"`
+		}
+		jszErr := get(base+"/jsz?accounts=true&streams=true&consumers=true&raft=true", &jsz)
+		held, leader, group := false, "", ""
+		for _, acc := range jsz.Accounts {
+			for _, stream := range acc.Streams {
+				if stream.Name != topology.CIRevisionsStream {
+					continue
+				}
+				for _, c := range stream.Consumers {
+					if c.Name == topology.DispatchCIRevisionsDurable {
+						held = true
+						if c.Cluster != nil {
+							leader = c.Cluster.Leader
+						}
+					}
+				}
+				for _, g := range stream.Groups {
+					if g.Name == topology.DispatchCIRevisionsDurable {
+						group = g.Group
+					}
+				}
+			}
+		}
+		raft := "no group"
+		if group != "" {
+			for _, acc := range []string{"%24G", ""} {
+				var raftz map[string]map[string]struct {
+					State         string `json:"state"`
+					Leader        string `json:"leader"`
+					EverHadLeader bool   `json:"ever_had_leader"`
+					Term          uint64 `json:"term"`
+					Vote          string `json:"voted_for"`
+				}
+				if err := get(base+"/raftz?acc="+acc+"&group="+group, &raftz); err != nil {
+					raft = "raftz: " + err.Error()
+					continue
+				}
+				for _, groups := range raftz {
+					if g, ok := groups[group]; ok {
+						raft = fmt.Sprintf("state=%s leader=%q ever_had_leader=%t term=%d voted_for=%q", g.State, g.Leader, g.EverHadLeader, g.Term, g.Vote)
+					}
+				}
+			}
+		}
+		t.Logf("repro %s: %s meta_leader=%t uptime=%s (varz %v) holds_durable=%t its_leader=%q group=%s (jsz %v) raft: %s",
+			when, cluster.Name(i), i == meta, varz.Now.Sub(varz.Start).Round(time.Millisecond), varzErr, held, leader, group, jszErr, raft)
+	}
 }
