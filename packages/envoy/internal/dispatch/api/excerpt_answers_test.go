@@ -664,10 +664,11 @@ func latestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventT
 //     unchanged updates that row once, changing source_seq alone (and no other row), and a ?since=
 //     read before that version's event lists the block edge holding the bare key in place of the
 //     document's artifact mention.
-//  2. A document version over 2,000 blocks leaves its block index and forms queue owed; after the
-//     target issue is created, the forms drain (ReconcileRefsForms) inserts the mention and
-//     publishes it at its own event, so the next rendered version leaving its excerpt unchanged
-//     changes no column of that row.
+//  2. A document version over the block bound (docs' deferBlockIndexBlocks) leaves its block index
+//     and forms queue owed; after the target issue is created, the forms drain (ReconcileRefsForms)
+//     inserts the mention and publishes it at its own event, so the next version leaving its
+//     excerpt unchanged, which also leaves its blocks to the block-index pass, changes no column
+//     of that row, in its own request or in that pass.
 //  3. Same as (2), using a block-index pass (ReconcileBlockIndex) instead of the forms drain.
 func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.T) {
 	t.Parallel()
@@ -932,9 +933,11 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				t.Fatalf("after drain, excerpt = (%v, %v), want (1, %q)", row.Version, row.Text, citedLine)
 			}
 
-			// Next rendered version leaving the mention's excerpt as it was (edit the uncited
-			// paragraph through POST /api/v1/artifacts/{id}/edits, which renders at any size):
-			// no column of that row is changed.
+			// Next version leaving the mention's excerpt as it was (edit the uncited paragraph
+			// through POST /api/v1/artifacts/{id}/edits). It holds more blocks than a write indexes
+			// in its own request, so it leaves them to the block-index reconciliation as an upload
+			// does (docs' indexDocument). Neither the edit nor the pass that indexes it changes a
+			// column of that row.
 			seq := latestAPIRefsUpdateSeq(t, database)
 			edited := editDocument(t, handler, doc.ID, map[string]any{
 				"ops":     []map[string]any{{"op": "replace", "find": "Uncited paragraph one.", "with": "Uncited paragraph two."}},
@@ -943,12 +946,19 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit uncited paragraph: status=%d body=%s", edited.Code, edited.Body.String())
 			}
+			if indexed := blockIndexVersion(t, database, doc.ID); indexed != nil {
+				t.Fatalf("the edit indexed its blocks at %d, want nil (owed)", *indexed)
+			}
+			if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
+				t.Fatalf("reconcile the edit's block index = %+v, %v; want 1 document", tick, err)
+			}
+			requireIndexedAt(t, database, doc.ID, 2)
 			updates := apiRefsUpdatesSince(t, database, seq)
 			if len(updates) != 0 {
-				t.Fatalf("next rendered version updated %d refs rows, want 0: %+v", len(updates), updates)
+				t.Fatalf("the next version updated %d refs rows, want 0: %+v", len(updates), updates)
 			}
 			if fresh := readExcerptFreshness(t, database, doc.ID); fresh == nil || *fresh != 2 {
-				t.Fatalf("freshness after rendered edit = %v, want 2", fresh)
+				t.Fatalf("freshness after the edit's block index = %v, want 2", fresh)
 			}
 		})
 	}
