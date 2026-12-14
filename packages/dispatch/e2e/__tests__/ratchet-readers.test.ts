@@ -254,6 +254,41 @@ function commentBodies(path: string, source: string): string[] {
   );
 }
 
+const directive = /biome-ignore(?:-all|-start)?\s+([^:\r\n]+):\s*(.*)/u;
+
+function directiveLines(chunk: string, script: boolean): string[] {
+  const cleaned = chunk.replace(/\*\/.*|-->.*|\}\s*$/u, "");
+  return script
+    ? cleaned.split(/\r\n?|\n/u).map((line) => line.trim().replace(/^\*\s*/u, ""))
+    : [cleaned];
+}
+
+function directiveReason(first: string, following: readonly string[]): string {
+  const rest = [];
+  for (const line of following) {
+    if (directive.exec(line)?.index === 0) break;
+    rest.push(line);
+  }
+  return [first, ...rest].join(" ").trim().replace(/\s+/gu, " ");
+}
+
+function chunkRecords(path: string, lines: readonly string[], script: boolean): RatchetEntry[] {
+  const records: RatchetEntry[] = [];
+  for (const [index, line] of lines.entries()) {
+    const match = directive.exec(line);
+    if (!match || (script && match.index !== 0)) continue;
+    const reason = directiveReason(match[2], lines.slice(index + 1));
+    for (const rule of match[1].trim().split(/\s+/u)) {
+      records.push({
+        rule,
+        owner: rule === exhaustive ? "INFRA-7736" : null,
+        key: JSON.stringify([path, rule, reason]),
+      });
+    }
+  }
+  return records;
+}
+
 // Start from full directive lines, rather than scanning from the directive word into its reason.
 function referenceRecords(path: string, bytes: Buffer): RatchetEntry[] {
   const extension = extname(path);
@@ -261,33 +296,8 @@ function referenceRecords(path: string, bytes: Buffer): RatchetEntry[] {
   if (!script && !Object.hasOwn(textExtensions, extension) && bytes.includes(0)) return [];
   const source = bytes.toString("utf8").replace(/^\uFEFF/u, "");
   if (!source.includes("biome-ignore")) return [];
-  const directive = /biome-ignore(?:-all|-start)?\s+([^:\r\n]+):\s*(.*)/u;
   const chunks = script ? commentBodies(path, source) : source.split(/\r\n?|\n/u);
-  const records: RatchetEntry[] = [];
-  for (const chunk of chunks) {
-    const cleaned = chunk.replace(/\*\/.*|-->.*|\}\s*$/u, "");
-    const lines = script
-      ? cleaned.split(/\r\n?|\n/u).map((line) => line.trim().replace(/^\*\s*/u, ""))
-      : [cleaned];
-    for (const [index, line] of lines.entries()) {
-      const match = directive.exec(line);
-      if (!match || (script && match.index !== 0)) continue;
-      const rest = [];
-      for (const following of lines.slice(index + 1)) {
-        if (directive.exec(following)?.index === 0) break;
-        rest.push(following);
-      }
-      const reason = [match[2], ...rest].join(" ").trim().replace(/\s+/gu, " ");
-      for (const rule of match[1].trim().split(/\s+/u)) {
-        records.push({
-          rule,
-          owner: rule === exhaustive ? "INFRA-7736" : null,
-          key: JSON.stringify([path, rule, reason]),
-        });
-      }
-    }
-  }
-  return records;
+  return chunks.flatMap((chunk) => chunkRecords(path, directiveLines(chunk, script), script));
 }
 
 test(

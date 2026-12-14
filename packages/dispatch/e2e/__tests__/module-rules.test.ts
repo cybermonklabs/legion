@@ -458,33 +458,52 @@ function expectImport(modules: readonly CruiseModule[], row: ImportRow): void {
   if (row.kind) expect(edge.dependencyTypes, context).toContain(row.kind);
 }
 
+function plantImports(files: Map<string, string>): void {
+  for (const row of importRows) {
+    const written = row.written ?? relativeImport(row.from, row.to);
+    if (!files.has(row.to)) {
+      files.set(row.to, row.to.endsWith(".json") ? "{}" : "export type P = string;\n");
+    }
+    const text = `${row.statement ?? "import"} ${JSON.stringify(written)};\n`;
+    files.set(row.from, (files.get(row.from) ?? "") + text);
+  }
+}
+
+function plantCycles(files: Map<string, string>): void {
+  for (const [path, kind] of cycles) {
+    const first =
+      kind === "type"
+        ? 'import type { P as Peer } from "./b"; export type P = [Peer?];'
+        : kind === "dynamic"
+          ? 'export const load = () => import("./b");'
+          : 'import "./b";';
+    const second =
+      kind === "type"
+        ? 'import type { P as Peer } from "./a"; export type P = [Peer?];'
+        : 'import "./a";';
+    files.set(`${path}/a.ts`, first);
+    files.set(`${path}/b.ts`, second);
+  }
+}
+
+function expectCycles(modules: readonly CruiseModule[]): void {
+  for (const [path, kind] of cycles) {
+    const first = dependency(modules, `${path}/a.ts`, "./b");
+    const second = dependency(modules, `${path}/b.ts`, "./a");
+    const rules = [...new Set([...ruleNames(first), ...ruleNames(second)])];
+    expect(rules, path).toEqual([circular]);
+    if (kind === "type") expect(first.dependencyTypes, path).toContain("type-only");
+    if (kind === "dynamic") expect(first.dependencyTypes, path).toContain("dynamic-import");
+  }
+}
+
 test(
   "module rules check each import and cover test kinds and cycles throughout both packages",
   async () => {
     const fixture = fixtureRepository();
     const files = new Map<string, string>(Object.entries(npmFiles));
-    for (const row of importRows) {
-      const written = row.written ?? relativeImport(row.from, row.to);
-      if (!files.has(row.to)) {
-        files.set(row.to, row.to.endsWith(".json") ? "{}" : "export type P = string;\n");
-      }
-      const text = `${row.statement ?? "import"} ${JSON.stringify(written)};\n`;
-      files.set(row.from, (files.get(row.from) ?? "") + text);
-    }
-    for (const [path, kind] of cycles) {
-      const first =
-        kind === "type"
-          ? 'import type { P as Peer } from "./b"; export type P = [Peer?];'
-          : kind === "dynamic"
-            ? 'export const load = () => import("./b");'
-            : 'import "./b";';
-      const second =
-        kind === "type"
-          ? 'import type { P as Peer } from "./a"; export type P = [Peer?];'
-          : 'import "./a";';
-      files.set(`${path}/a.ts`, first);
-      files.set(`${path}/b.ts`, second);
-    }
+    plantImports(files);
+    plantCycles(files);
     const ambient = `${web}/features/a/ambient.d.ts`;
     const doc = `${web}/features/a/doc.js`;
     const testProbe = `${web}/__tests__/zz-probe.ts`;
@@ -526,14 +545,7 @@ test(
       kind: "jsdoc-import-tag",
     });
     expect(modules.find(({ source }) => source === `${web}/styles.css`)?.dependencies).toEqual([]);
-    for (const [path, kind] of cycles) {
-      const first = dependency(modules, `${path}/a.ts`, "./b");
-      const second = dependency(modules, `${path}/b.ts`, "./a");
-      const rules = [...new Set([...ruleNames(first), ...ruleNames(second)])];
-      expect(rules, path).toEqual([circular]);
-      if (kind === "type") expect(first.dependencyTypes, path).toContain("type-only");
-      if (kind === "dynamic") expect(first.dependencyTypes, path).toContain("dynamic-import");
-    }
+    expectCycles(modules);
   },
   rowLimit("short", "short", "short")
 );
