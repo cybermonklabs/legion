@@ -112,6 +112,7 @@ type planOptions struct {
 	deep                          bool
 	reached                       map[string]bool
 	changedWorkflows              map[string]bool
+	bazelrcOptionsChanged         bool
 }
 
 func gitOutput(root string, args ...string) (string, error) {
@@ -193,6 +194,9 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 			opts.reached, err = d.reach(resolvedBase, head)
 			if err == nil {
 				opts.changedWorkflows, err = changedWorkflows(*root, resolvedBase, head)
+			}
+			if err == nil {
+				opts.bazelrcOptionsChanged, err = bazelrcOptionsChanged(*root, resolvedBase, head)
 			}
 			if err != nil {
 				fmt.Fprintln(stderr, err)
@@ -341,7 +345,7 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 			}
 			flags = append(flags, "--test_filter="+filter)
 		}
-		whole := opts.reached == nil || opts.changedWorkflows[".github/workflows/ci.yaml"] || opts.changedWorkflows[c.Executor.Workflow]
+		whole := opts.reached == nil || opts.bazelrcOptionsChanged || opts.changedWorkflows[".github/workflows/ci.yaml"] || opts.changedWorkflows[c.Executor.Workflow]
 		if opts.reached["//.github/ci/jobs:"+caller+"_steps"] || opts.reached["//.github/ci/jobs:"+unit+"_steps"] {
 			whole = true
 		}

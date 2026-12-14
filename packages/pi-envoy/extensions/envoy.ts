@@ -254,7 +254,6 @@ import type {
   ToolResult,
 } from "@legion/pi-shared/pi-types";
 import {
-  type ControllerNoticeReading,
   type LegionNoticeSubscription,
   type LegionRoleClaim,
   type LegionRoleClaimInstance,
@@ -287,7 +286,7 @@ import {
   STARTUP_TURN_CAP_MS,
   startupTurnCap,
 } from "../src/card-wake";
-import { type ControllerInbound, controllerInbound, readBackTold } from "../src/controller-inbound";
+import { controllerInbound } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
@@ -841,18 +840,6 @@ function isRoleClaimEntry(entry: unknown): entry is RoleClaimEntry {
     return false;
   }
   return true;
-}
-
-/** Why a Legion controller is not told a daemon notice it could not read back (`deliver`). */
-function unreadNoticeWhy(hint: ControllerInbound, reading: ControllerNoticeReading): string {
-  if (reading.kind === "failed") return reading.why;
-  if (reading.kind === "unsupported") {
-    return "the daemon serves no read-back, and so marks no notice it publishes";
-  }
-  if (hint.kind === "unmarked") {
-    return "the daemon serves the read-back and marks every notice it publishes, and this one carries no mark";
-  }
-  return "the daemon published no such notice to this controller";
 }
 
 // Packed layout: this file is bundled to dist/envoy.js and prepack stages the repo skills/
@@ -3043,79 +3030,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     };
   };
 
+  // A Legion controller is told every frame Envoy delivers to it, so the renderer skips none for
+  // it (`skipNothing`): a quiet Dispatch event, its own, a follower change naming another session
+  // and a frame that is no envelope are each a card. Every other session renders as before.
+  const renderFrame = (raw: string, session: string, subject: string, wholeBody?: string) =>
+    renderInbound(raw, session, subject, wholeBody, {
+      skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
+    });
+
   // Validate, deduplicate and authorize in consumer order, under the fixed relayed recipient.
   // The ordered host work stays in the promise returned to the consumer, so a throw still goes
   // through the consumer's failure handling rather than acknowledging an unwritten frame.
   const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
     const session = owner.sessionID;
     const subject = relayed.subject;
-    let raw = relayed.data;
-    let rendered = renderInbound(raw, session, subject);
-    // A Legion controller receives a daemon notice only as the notice it reads back. A delivery
-    // is a hint naming the outbox key it was published under, and the notice shown is the one the
-    // daemon answers for that key to the controller's grant (`readControllerNotice`, set by
-    // pi-legion's controller session), never the hint's body: its event is that key, so every
-    // copy of one notice is one delivery, and the claim and the ledger below read that identity. A
-    // hint the daemon answers no notice of this project's controller for is dropped, and so is a
-    // hint while the daemon serves no read-back, since such a daemon marks no notice; one whose
-    // read failed goes back to the listener to be sent again. A notice the daemon answers as an
-    // alert is dropped too (`readBackTold`): the controller hears no alert. Either way nothing is
-    // claimed or recorded, and the line says which. An unmarked notice on a controller lane is
-    // shown as it came while the daemon serves no read-back, as it was before the read-back, and
-    // dropped once it does, since that daemon marks every notice it publishes.
-    const controller = publishedInterface?.roleClaim.controllerProcess === true;
-    const hint = controller
-      ? controllerInbound(rendered, { session, role: registrationState.heldRole() })
-      : undefined;
-    if (hint !== undefined && (hint.kind === "daemon" || hint.kind === "unmarked")) {
-      const key = hint.kind === "daemon" ? hint.key : undefined;
-      const read = publishedInterface?.roleClaim.readControllerNotice;
-      const reading: ControllerNoticeReading =
-        read === undefined
-          ? { kind: "failed", why: "no controller session reads notices back yet" }
-          : await read(key).catch(
-              (error: unknown): ControllerNoticeReading => ({
-                kind: "failed",
-                why: messageFor(error),
-              })
-            );
-      const shownAsItCame = hint.kind === "unmarked" && reading.kind === "unsupported";
-      if (!shownAsItCame && (hint.kind === "unmarked" || reading.kind !== "notice")) {
-        logger.warn(
-          "envoy: a Legion controller is not told a daemon notice it could not read back",
-          {
-            key: key ?? "none",
-            event_id: rendered.envelope?.event_id ?? "unknown",
-            why: unreadNoticeWhy(hint, reading),
-          }
-        );
-        if (reading.kind === "failed") relayed.nak();
-        else relayed.done();
-        return;
-      }
-      if (hint.kind === "daemon" && reading.kind === "notice") {
-        if (!readBackTold(reading.notice)) {
-          logger.info(
-            "envoy: a Legion controller is not told an alert its daemon answers on read-back",
-            {
-              key: hint.key,
-              event_id: rendered.envelope?.event_id ?? "unknown",
-              kind: String(reading.notice.kind),
-            }
-          );
-          relayed.done();
-          return;
-        }
-        raw = JSON.stringify({
-          ...rendered.envelope,
-          event_id: hint.key,
-          dedupe_key: hint.key,
-          payload_summary: `${String(reading.notice.kind)} on ${reading.issue}`,
-          payload: JSON.stringify(reading.notice),
-        });
-        rendered = renderInbound(raw, session, subject);
-      }
-    }
+    const raw = relayed.data;
+    let rendered = renderFrame(raw, session, subject);
     const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
     const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
     const btw = !rendered.skip && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined;
@@ -3171,32 +3101,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         : undefined;
     if (held !== undefined) owner.waitingHandoffs.set(held, returnBtw);
     try {
-      // A Legion controller is told daemon notices it read back, a person's input and the requests
-      // other agents address to it: a message to its session or on its role topic, and a Dispatch
-      // event that targets or mentions it. An event it is not told (`controllerInbound`'s `drop`:
-      // a GitHub event, Envoy's own notice, a bot's Slack post, an agent's message or Dispatch event
-      // addressed elsewhere) is decided here, before the accept, the inbox, any body or picture,
-      // and any card, turn or side turn, so no path shows it to the model. It is recorded in the
-      // delivery ledger and settled in the ordered handoff, so no redelivery shows it. Every
-      // targeted Dispatch delivery is addressed to the controller, so no dropped event holds a
-      // Dispatch attempt to answer. A person's targeted request must match a stored Dispatch
-      // delivery before Dispatch's accept spends its attempt (`checkControllerRequest`). An agent's
-      // request takes the path it takes in every other session. A run of a watched workflow is a
-      // GitHub event like any other, whatever subject carried it: the daemon alerts on those runs
-      // itself.
-      const inbound = held !== undefined && !repeat ? hint : undefined;
-      const controllerDrop = inbound?.kind === "drop";
-      if (controllerDrop) {
-        logger.info("envoy: a Legion controller is not told this event", {
-          why: inbound.why,
-          event_id: rendered.envelope?.event_id ?? "unknown",
-          source: rendered.envelope?.source ?? "unknown",
-          subject,
-        });
-      }
-      // The person a targeted Dispatch request comes from, as its frame names them.
+      // A Legion controller is told every event Envoy delivers to it, as it came, on the path
+      // every other session takes. A person's targeted Dispatch request to it must also match the
+      // copy Dispatch stored before Dispatch's accept spends its attempt (`checkControllerRequest`);
+      // the person is the one its frame names.
       const person =
-        inbound?.kind === "person" && rendered.envelope?.source === "dispatch"
+        !repeat &&
+        publishedInterface?.roleClaim.controllerProcess === true &&
+        controllerInbound(rendered).kind === "person"
           ? rendered.dispatchActor?.id
           : undefined;
       if (held !== undefined && person !== undefined && rendered.delivery !== undefined) {
@@ -3208,7 +3120,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           rendered.delivery
         );
         if (checked === undefined) return;
-        rendered = renderInbound(raw, session, subject, checked.body);
+        rendered = renderFrame(raw, session, subject, checked.body);
       }
       let accepted: AcceptedUserTurnDelivery | undefined;
       let input: PendingDispatchInput | undefined;
@@ -3365,15 +3277,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (accepted === undefined && resumedCommand === undefined && returnBtw === undefined)
           owner.waitingHandoffs.delete(held);
         if (repeat) {
-          held.settle();
-          relayed.done();
-          owner.delivery.persist();
-          return;
-        }
-        if (controllerDrop) {
-          if (identity !== undefined && ledger !== undefined) {
-            await ledger.recordDeliveredFor(session, identity);
-          }
           held.settle();
           relayed.done();
           owner.delivery.persist();
@@ -3629,7 +3532,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const body =
           dispatch === undefined ? undefined : await wholeCarriedBody(dispatch, cut, session);
         if (body !== undefined) {
-          rendered = renderInbound(relayed.data, session, relayed.subject, body);
+          rendered = renderFrame(relayed.data, session, relayed.subject, body);
         }
       }
       if (returnBtw?.() === true) return;
@@ -3642,7 +3545,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         );
         const rejected = rendered.rejectedDelivery;
         offWorker(() => refuse(rejected, "Invalid Dispatch targeted delivery frame"));
-      } else if (rendered.malformedDelivery === true) {
+      } else if (
+        rendered.malformedDelivery === true &&
+        publishedInterface?.roleClaim.controllerProcess !== true
+      ) {
         logger.warn("envoy: dropping malformed Dispatch targeted delivery without a reply address");
         claim.settle();
       } else if (rendered.delivery?.mode === "btw" && relayed.late === true) {
@@ -3717,6 +3623,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ) {
         goBack();
       } else {
+        // A Legion controller is shown a malformed targeted delivery with no reply address as a
+        // card of what its frame holds, where every other session drops it.
+        if (rendered.malformedDelivery === true) {
+          logger.warn(
+            "envoy: showing a Legion controller a malformed Dispatch targeted delivery without a reply address"
+          );
+        }
         // The pictures the delivered text embeds reach the model beside it, read with the
         // addressed session's own Dispatch bearer, each picture once in this session. They count
         // as shown only once the host took the send: one that throws releases the claim, and the
@@ -6000,13 +5913,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // entry, and a listener outage must not fail session start.
     // The role lanes (`notifications.role.<role>`) are not followed here: role deliveries arrive
     // on the agent subject, and a pass claims a role back once registered (`settleRole`).
-    // In the daemon-launched controller (the bridge's `slackRoleOwned`), every registered Slack
-    // topic is unsubscribed from the listener and never restored: a restored topic would be
-    // followed for as long as the session runs, outliving the controller role, and the controller
-    // hears its listed channels through the topics its role owns (pi-legion's
-    // controller-session.ts). In a controller of either launch form (the bridge's
-    // `controllerProcess`), remove every stored GitHub interest. An interest the edge cannot read
-    // would refuse the role claim and all other interests at registration.
+    // A resumed Legion controller keeps every topic it subscribed to itself, as any other session
+    // does, and retires only the stale topics of its stored row it did not subscribe to. The
+    // session's own topics are the ones the ledger remembers (`rememberedTopics`): the ledger
+    // records no subject the session followed only for its role (`registrationState.isRoleBound`),
+    // such as the controller notice lane and the Slack mention topics pi-legion's controller
+    // session subscribes through the bridge while it holds the role. In a controller of either
+    // launch form (the bridge's `controllerProcess`), a stored GitHub topic that is not its own is
+    // retired: an edge listener judges every GitHub topic of the row at each registration, so one
+    // the edge cannot read would refuse the role claim and all other interests. In the
+    // daemon-launched controller (the bridge's `slackRoleOwned`), a stored Slack topic that is not
+    // its own is retired too: followed as the session's own, it would outlive the controller role,
+    // and the controller hears its listed channels through the subscriptions its role owns.
     // The newest ledger state supplies remembered topics that an older listener reaped.
     // Current listeners can keep those interests for the next registration.
     //
@@ -6016,8 +5934,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     //    ledger does not remember as the session's own. A process that ended never closed it
     //    (`session_shutdown` deregisters, and a kill runs nothing), so the row still holds it.
     //    It is not followed as the session's own; the role this session wants opens it below.
-    //  - Retired: a Slack topic in the daemon-launched controller, or a GitHub topic in a
-    //    controller of either launch form.
+    //  - Retired: a GitHub topic in a controller of either launch form, or a Slack topic in the
+    //    daemon-launched controller, that the ledger does not remember as the session's own.
     //  - Followed again, so the registration that ends this pass carries it and the session's
     //    consumer relays what the stream kept for it.
     // A topic of the row the person unfollowed, whose release the ledger still owes
@@ -6035,12 +5953,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
       topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
         ? "lane"
-        : roleTopics.names(topic) && !own.has(topic)
-          ? "role"
-          : (slackRetired && slackTopicChannel(topic) !== undefined) ||
-              (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX))
-            ? "retired"
-            : "follow";
+        : own.has(topic)
+          ? "follow"
+          : roleTopics.names(topic)
+            ? "role"
+            : (slackRetired && slackTopicChannel(topic) !== undefined) ||
+                (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX))
+              ? "retired"
+              : "follow";
     const fates = new Map(
       [...new Set([...registered, ...remembered])].map((topic) => [topic, fate(topic)] as const)
     );
@@ -6051,8 +5971,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // did not answer and one for any other failure.
     if (retired.length > 0)
       await handle.unregisterTopics(sessionID, retired, {
-        failed: "envoy: could not unregister a resumed controller's retired role-owned topics",
-        busUnanswered: busUnansweredRemoval("a resumed controller's retired role-owned topics"),
+        failed: "envoy: could not unregister a resumed controller's stale topics",
+        busUnanswered: busUnansweredRemoval("a resumed controller's stale topics"),
       });
     // The person's unfollows the entry still holds (`releasedOnResume`), released as a step of
     // this pass too. A release that lands forgets their records; one that fails keeps them, so

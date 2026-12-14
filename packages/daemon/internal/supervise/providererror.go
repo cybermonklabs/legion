@@ -72,7 +72,8 @@ func promptRetryDelay(attempt int) time.Duration {
 // (Charges), since chargePrompt retires and then fails a claim past Limits.PromptFailures, which
 // would fail every claim at once in a provider outage, and R2 forbids an attempt limit — so the
 // claim counts its own run of such turns instead, and a turn that ends with no error puts that run
-// back to zero (promptResulted).
+// back to zero, unless the newest report the claim holds is a refused report numbered after it
+// (promptResulted).
 //
 // What that turn's confirmation told goes back to untold with it (takeBackPending, moveTelling),
 // so the re-sent task carries the abandoned session's sentence, the record of the last let-go, or
@@ -86,12 +87,19 @@ func promptRetryDelay(attempt int) time.Duration {
 // the task goes to the same session again on the ladder. Oh My Pi's Retryable flag is logged and
 // read by nothing: the status and the class decide.
 //
+// A result whose turn report the Claude Code bridge numbered before a clean report of another turn
+// already in the claim's window (StreamPromptResult.TurnSequence, cleanTurnAfter) is in no run, as
+// such a refused report is (unpromptedTurnEnded): the provider answered that later turn, so the
+// run this error was part of has ended. Its error is classified all the same: one that can clear
+// keeps the task and sends it again on its own retry count, and one that cannot fails the claim.
+//
 // The cause is named once here and handed to whoever writes it down, since one failed turn has
 // one cause and the words are the same in the claim's failure, in the prompt the task goes
 // behind and in the notice at providerErrorRunTold.
 func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) error {
+	beforeClean := r.TurnSequence != 0 && m.cleanTurnAfter(TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence})
 	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
-		status: r.HTTPStatus, code: r.Code, model: r.Model,
+		status: r.HTTPStatus, code: r.Code, model: r.Model, beforeCleanTurn: beforeClean,
 		line:  "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again",
 		attrs: []any{"delivery", r.DeliveryID, "retryable", r.Retryable, "provider", r.Provider, "code", r.Code},
 		turn:  "this claim's turn",
@@ -150,8 +158,8 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome)
 // it named none), the warning line's message and its own attributes, the failure sentence's words
 // for the turn, the notice's words for what the daemon does now, what runs before a failure, if
 // anything, and whether the turn ran before a clean turn whose report has already arrived, which
-// keeps it out of the run (unpromptedTurnEnded). A turn-outcome report carries the class only for a
-// cyber-policy refusal.
+// keeps it out of the run (unpromptedTurnEnded, providerErrored). A turn-outcome report carries the
+// class only for a cyber-policy refusal.
 type providerErrorTurn struct {
 	status          int
 	code            string
