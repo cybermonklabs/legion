@@ -1,0 +1,1372 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	personEmail        = "alice@example.test"
+	personGroup        = "dispatch-members"
+	signInClientID     = "dispatch-client"
+	oidcAudience       = "envoy-listener-e2e"
+	oidcPrincipal      = "system:serviceaccount:e2e:dispatch"
+	projectKey         = "CAPSESS"
+	personSessionBase  = "SIDEAAA-ACTING"
+	brokerOwnSession   = "SIDEBRK-OWNSES"
+	askerSessionID     = "SIDEASK-AUTHOR"
+	loneCRWarningProbe = "a write's identifier holds a lone carriage return"
+)
+
+type config struct {
+	outDir, pgURL, wCommit, bCommit, wCheckoutHead, bCheckoutHead, checkoutHead             string
+	natsdBin, bucketsBin, issuerBin, wListenerBin, wDispatchBin, bListenerBin, bDispatchBin string
+	buildTimings, rtStoreKey                                                                string
+}
+
+type recorder struct {
+	out       string
+	seq       int
+	manifest  map[string]any
+	exchanges []map[string]any
+	binaries  []map[string]any
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func digest(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, err := rand.Read(b)
+	must(err)
+	return hex.EncodeToString(b)
+}
+
+func save(path string, b []byte) {
+	must(os.MkdirAll(filepath.Dir(path), 0o700))
+	must(os.WriteFile(path, b, 0o600))
+}
+
+func saveJSON(path string, v any) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	must(err)
+	save(path, append(b, '\n'))
+}
+
+func fileDigest(path string) string {
+	f, err := os.Open(path)
+	must(err)
+	defer f.Close()
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	must(err)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func quotedTag(b []byte) string {
+	return `"` + digest(b) + `"`
+}
+
+func spellForm(base, form string) string {
+	mid := len(base) / 2
+	switch form {
+	case "interior":
+		return base[:mid] + "\r" + base[mid:]
+	case "leading":
+		return "\r" + base
+	case "trailing":
+		return base + "\r"
+	case "only":
+		return "\r"
+	case "ordinary":
+		return base
+	case "lf":
+		return base[:mid] + "\n" + base[mid:]
+	case "crlf":
+		return base[:mid] + "\r\n" + base[mid:]
+	default:
+		panic("unknown form: " + form)
+	}
+}
+
+func main() {
+	var c config
+	for _, p := range []struct {
+		p *string
+		n string
+	}{
+		{&c.outDir, "out"}, {&c.pgURL, "pg-url"}, {&c.wCommit, "w-commit"}, {&c.bCommit, "b-commit"},
+		{&c.wCheckoutHead, "w-checkout-head"}, {&c.bCheckoutHead, "b-checkout-head"}, {&c.checkoutHead, "checkout-head"},
+		{&c.natsdBin, "natsd"}, {&c.bucketsBin, "fixturebuckets"}, {&c.issuerBin, "issuer"},
+		{&c.wListenerBin, "w-listener"}, {&c.wDispatchBin, "w-dispatch"}, {&c.bListenerBin, "b-listener"}, {&c.bDispatchBin, "b-dispatch"},
+		{&c.buildTimings, "build-timings"}, {&c.rtStoreKey, "rt-store-key"},
+	} {
+		flag.StringVar(p.p, p.n, "", p.n)
+	}
+	flag.Parse()
+	if c.outDir == "" || c.pgURL == "" {
+		fmt.Fprintln(os.Stderr, "capture-added-ask-session-reads: -out and -pg-url are required")
+		os.Exit(2)
+	}
+
+	r := &recorder{
+		out: c.outDir,
+		manifest: map[string]any{
+			"kind":                      "new-native-w6ce-b9e78-added-ask-session-reads-evidence",
+			"base_equals_head_dev_mode": false,
+			"generated_at":              time.Now().UTC().Format(time.RFC3339Nano),
+			"w_commit":                  c.wCommit,
+			"b_commit":                  c.bCommit,
+			"w_checkout_head":           c.wCheckoutHead,
+			"b_checkout_head":           c.bCheckoutHead,
+			"driver_checkout_head":      c.checkoutHead,
+			"rt_store_key":              c.rtStoreKey,
+			"identifier_sha256": map[string]string{
+				"person_email":        digest([]byte(personEmail)),
+				"project_key":         digest([]byte(projectKey)),
+				"person_session_base": digest([]byte(personSessionBase)),
+				"broker_own_session":  digest([]byte(brokerOwnSession)),
+				"asker_session":       digest([]byte(askerSessionID)),
+			},
+		},
+	}
+	if c.buildTimings != "" {
+		b, err := os.ReadFile(c.buildTimings)
+		must(err)
+		var timings []json.RawMessage
+		for _, line := range bytes.Split(b, []byte{'\n'}) {
+			if len(line) > 0 {
+				timings = append(timings, append(json.RawMessage(nil), line...))
+			}
+		}
+		r.manifest["build_timings"] = timings
+	}
+
+	recordSelfIdentity(r, c.checkoutHead)
+
+	var runErr error
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				runErr = fmt.Errorf("capture panic: %v", v)
+			}
+		}()
+		for _, b := range []struct{ role, commit, listener, dispatch string }{
+			{"W", c.wCommit, c.wListenerBin, c.wDispatchBin},
+			{"B", c.bCommit, c.bListenerBin, c.bDispatchBin},
+		} {
+			if err := runBuild(c, r, b.role, b.commit, b.listener, b.dispatch); err != nil {
+				runErr = fmt.Errorf("%s: %w", b.role, err)
+				return
+			}
+		}
+	}()
+
+	r.manifest["exchanges"] = r.exchanges
+	r.manifest["binaries"] = r.binaries
+	if runErr != nil {
+		r.manifest["error"] = runErr.Error()
+	}
+	manifestPath := filepath.Join(r.out, "manifest-added-ask-session-reads.json")
+	saveJSON(manifestPath, r.manifest)
+	fmt.Printf("capture-added-ask-session-reads: exchanges=%d manifest_sha256=%s success=%t\n", len(r.exchanges), fileDigest(manifestPath), runErr == nil)
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "capture-added-ask-session-reads: failed error_sha256=%s\n", digest([]byte(runErr.Error())))
+		os.Exit(1)
+	}
+}
+
+func recordSelfIdentity(r *recorder, checkoutHead string) {
+	exePath, err := os.Executable()
+	must(err)
+	binSHA := fileDigest(exePath)
+	procSHA := fileDigest("/proc/self/exe")
+	if binSHA != procSHA {
+		panic("driver /proc/self/exe SHA mismatch")
+	}
+	info, err := exec.Command("go", "version", "-m", exePath).CombinedOutput()
+	must(err)
+	rel := "provenance/driver-self.go-version-m.txt"
+	save(filepath.Join(r.out, rel), info)
+	r.binaries = append(r.binaries, map[string]any{
+		"build": "driver", "phase": "driver", "program": "capture-added-ask-session-reads",
+		"source_commit": checkoutHead, "executable_sha256": binSHA, "proc_exe_sha256": procSHA,
+		"go_version_m_file": rel, "go_version_m_sha256": digest(info),
+		"identity_binding": "driver bound by /proc/self/exe sha256 and go version -m",
+	})
+	fmt.Printf("capture-added-ask-session-reads: driver executable_sha256=%s checkout=%s\n", binSHA, checkoutHead)
+}
+
+type process struct {
+	cmd  *exec.Cmd
+	log  *os.File
+	done chan error
+}
+
+func start(binary string, args, env []string, fd *os.File, dir, logPath string) *process {
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	must(err)
+	cmd := exec.Command(binary, args...)
+	cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = env, dir, f, f
+	if fd != nil {
+		cmd.ExtraFiles = []*os.File{fd}
+	}
+	must(cmd.Start())
+	p := &process{cmd: cmd, log: f, done: make(chan error, 1)}
+	go func() {
+		p.done <- cmd.Wait()
+		close(p.done)
+	}()
+	return p
+}
+
+func (p *process) stop() {
+	if p == nil {
+		return
+	}
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-p.done:
+	case <-time.After(15 * time.Second):
+		_ = p.cmd.Process.Kill()
+		<-p.done
+	}
+	_ = p.log.Close()
+}
+
+func holdPort() (net.Listener, *os.File, string) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(err)
+	f, err := l.(*net.TCPListener).File()
+	must(err)
+	return l, f, strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+}
+
+func await(label string, limit time.Duration, fn func() bool) error {
+	end := time.Now().Add(limit)
+	for {
+		if fn() {
+			return nil
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("timeout: %s", label)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func api(method, target string, h http.Header, body any) (int, []byte, http.Header, error) {
+	var raw []byte
+	var err error
+	if body != nil {
+		raw, err = json.Marshal(body)
+		if err != nil {
+			return 0, nil, nil, err
+		}
+	}
+	req, err := http.NewRequest(method, target, bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	if h != nil {
+		req.Header = h.Clone()
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, b, resp.Header, err
+}
+
+func bearer(value string) http.Header {
+	return http.Header{"Authorization": {"Bearer " + value}}
+}
+
+func isolatedDB(admin string) (string, func()) {
+	ctx := context.Background()
+	c, err := pgx.Connect(ctx, admin)
+	must(err)
+	defer c.Close(ctx)
+	name := "l3242_capsess_" + randomHex(6)
+	id := pgx.Identifier{name}.Sanitize()
+	_, err = c.Exec(ctx, "create database "+id+" template template1 strategy file_copy")
+	must(err)
+	_, err = c.Exec(ctx, "alter database "+id+" set jit = off")
+	must(err)
+	u, err := url.Parse(admin)
+	must(err)
+	u.Path = "/" + name
+	return u.String(), func() {
+		c, err := pgx.Connect(context.Background(), admin)
+		if err == nil {
+			defer c.Close(context.Background())
+			_, _ = c.Exec(context.Background(), "drop database if exists "+id+" with (force)")
+		}
+	}
+}
+
+func recordProcessIdentity(r *recorder, p *process, role, phase, program, commit, binary, health, binding string) {
+	bin := fileDigest(binary)
+	proc := fileDigest(fmt.Sprintf("/proc/%d/exe", p.cmd.Process.Pid))
+	if bin != proc {
+		panic(fmt.Sprintf("%s %s executable SHA mismatch", phase, program))
+	}
+	info, err := exec.Command("go", "version", "-m", binary).CombinedOutput()
+	must(err)
+	if !bytes.Contains(info, []byte("vcs.revision="+commit)) || !bytes.Contains(info, []byte("vcs.modified=false")) {
+		panic(fmt.Sprintf("%s %s build info missing clean revision %s", phase, program, commit))
+	}
+	rel := "provenance/" + strings.ToLower(phase) + "-" + program + ".go-version-m.txt"
+	save(filepath.Join(r.out, rel), info)
+	r.binaries = append(r.binaries, map[string]any{
+		"build": role, "phase": phase, "program": program, "source_commit": commit,
+		"executable_sha256": bin, "proc_exe_sha256": proc, "health_commit": health,
+		"go_version_m_file": rel, "go_version_m_sha256": digest(info), "identity_binding": binding,
+	})
+	fmt.Printf("capture-added-ask-session-reads: started phase=%s build=%s program=%s commit=%s executable_sha256=%s\n", phase, role, program, commit, bin)
+}
+
+func runFixtureBuckets(r *recorder, phase, commit, binary, natsURL, logPath string) error {
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	cmd := exec.Command(binary, "-url", natsURL, "-replicas", "1")
+	cmd.Stdout, cmd.Stderr = f, f
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// Open the executed image before Wait so the digest binds the running process image even after exit.
+	exe, openErr := os.Open(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid))
+	waitErr := cmd.Wait()
+	if openErr != nil {
+		return fmt.Errorf("open fixturebuckets process image: %w", openErr)
+	}
+	defer exe.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, exe); err != nil {
+		return err
+	}
+	if waitErr != nil {
+		return fmt.Errorf("fixturebuckets: %w", waitErr)
+	}
+	binSHA := fileDigest(binary)
+	procSHA := hex.EncodeToString(h.Sum(nil))
+	if binSHA != procSHA {
+		return fmt.Errorf("fixturebuckets process image sha=%s != file sha=%s", procSHA, binSHA)
+	}
+	info, err := exec.Command("go", "version", "-m", binary).CombinedOutput()
+	if err != nil {
+		return err
+	}
+	if !bytes.Contains(info, []byte("vcs.revision="+commit)) || !bytes.Contains(info, []byte("vcs.modified=false")) {
+		return fmt.Errorf("fixturebuckets build info missing clean revision %s", commit)
+	}
+	rel := "provenance/" + strings.ToLower(phase) + "-fixturebuckets.go-version-m.txt"
+	save(filepath.Join(r.out, rel), info)
+	r.binaries = append(r.binaries, map[string]any{
+		"build": "helper-B-source", "phase": phase, "program": "fixturebuckets", "source_commit": commit,
+		"executable_sha256": binSHA, "proc_exe_sha256": procSHA,
+		"go_version_m_file": rel, "go_version_m_sha256": digest(info),
+		"identity_binding": "process image descriptor opened after exec and before Wait; sha256 and go version -m",
+	})
+	fmt.Printf("capture-added-ask-session-reads: started phase=%s build=helper-B-source program=fixturebuckets commit=%s executable_sha256=%s\n", phase, commit, binSHA)
+	return nil
+}
+
+type listenerProxy struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	calls  []map[string]any
+	root   string
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func newListenerProxy(target, root string) *listenerProxy {
+	p := &listenerProxy{root: root}
+	u, err := url.Parse(target)
+	must(err)
+	rp := httputil.NewSingleHostReverseProxy(u)
+	rp.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		started := time.Now().UTC()
+		resp, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		b, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(b))
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		n := len(p.calls) + 1
+		rel := fmt.Sprintf("%04d", n)
+		save(filepath.Join(p.root, rel+".body"), b)
+		saveJSON(filepath.Join(p.root, rel+".headers.json"), resp.Header)
+		p.calls = append(p.calls, map[string]any{
+			"index": n, "method": req.Method, "path": req.URL.Path, "query": req.URL.RawQuery,
+			"status": resp.StatusCode, "body_sha256": digest(b), "body_file": rel + ".body",
+			"headers_file": rel + ".headers.json", "started_at": started.Format(time.RFC3339Nano),
+			"ended_at": time.Now().UTC().Format(time.RFC3339Nano),
+		})
+		return resp, nil
+	})
+	p.server = httptest.NewServer(rp)
+	return p
+}
+
+func (p *listenerProxy) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.calls)
+}
+
+func (p *listenerProxy) since(n int) []map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v := make([]map[string]any, len(p.calls)-n)
+	copy(v, p.calls[n:])
+	return v
+}
+
+type dpopSigner struct {
+	key             *ecdsa.PrivateKey
+	jkt, value, ath string
+}
+
+func newDPoPSigner() *dpopSigner {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(err)
+	jkt, err := (&jose.JSONWebKey{Key: &key.PublicKey}).Thumbprint(crypto.SHA256)
+	must(err)
+	value := randomHex(24)
+	sum := sha256.Sum256([]byte(value))
+	return &dpopSigner{
+		key:   key,
+		jkt:   base64.RawURLEncoding.EncodeToString(jkt),
+		value: value,
+		ath:   base64.RawURLEncoding.EncodeToString(sum[:]),
+	}
+}
+
+func (s *dpopSigner) headers(method, target string) (http.Header, error) {
+	u, err := url.Parse(target)
+	if err != nil {
+		return nil, err
+	}
+	j, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: s.key}, (&jose.SignerOptions{EmbedJWK: true}).WithType("dpop+jwt"))
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(map[string]any{
+		"jti": uuid.NewString(), "htm": method, "htu": u.Scheme + "://" + u.Host + u.Path,
+		"iat": time.Now().Unix(), "ath": s.ath,
+	})
+	if err != nil {
+		return nil, err
+	}
+	signed, err := j.Sign(b)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := signed.CompactSerialize()
+	if err != nil {
+		return nil, err
+	}
+	return http.Header{"Authorization": {"DPoP " + s.value}, "DPoP": {proof}}, nil
+}
+
+type brokerStandIn struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	calls  []map[string]any
+	signer *dpopSigner
+}
+
+func newBrokerStandIn() *brokerStandIn {
+	b := &brokerStandIn{signer: newDPoPSigner()}
+	b.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/oauth/introspect" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		must(r.ParseForm())
+		var ans any = map[string]any{"active": false}
+		if r.PostForm.Get("token") == b.signer.value {
+			ans = map[string]any{
+				"active": true, "session": brokerOwnSession, "person": personEmail,
+				"project_scope": "person", "scope": "dispatch.write",
+				"exp": time.Now().Add(2 * time.Hour).Unix(), "client_id": "dispatch-token-exchange",
+				"jkt": b.signer.jkt,
+			}
+		}
+		raw, err := json.Marshal(ans)
+		must(err)
+		raw = append(raw, '\n')
+		b.calls = append(b.calls, map[string]any{
+			"index": len(b.calls) + 1, "method": r.Method, "path": r.URL.Path,
+			"status": 200, "body_sha256": digest(raw), "at": time.Now().UTC().Format(time.RFC3339Nano),
+		})
+		_, _ = w.Write(raw)
+	}))
+	return b
+}
+
+func (b *brokerStandIn) count() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.calls)
+}
+
+func (b *brokerStandIn) since(n int) []map[string]any {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v := make([]map[string]any, len(b.calls)-n)
+	copy(v, b.calls[n:])
+	return v
+}
+
+type callerSpec struct {
+	name    string
+	headers func(method, target string) (http.Header, error)
+}
+
+type tableFingerprint struct {
+	Count  int64  `json:"count"`
+	SHA256 string `json:"sha256"`
+}
+
+type environment struct {
+	r               *recorder
+	role            string
+	commit          string
+	base            string
+	listenerURL     string
+	apiValue        string
+	sharedValue     string
+	dispatchLogPath string
+	conn            *pgx.Conn
+	proxy           *listenerProxy
+	broker          *brokerStandIn
+	cookie          *http.Cookie
+	personToken     string
+	personToken16   string
+	allTables       []string
+	dumpedTables    []string
+	fingerQuery     string
+	issueKey        string
+}
+
+func (e *environment) cookieHeaders() http.Header {
+	return http.Header{"Cookie": {e.cookie.Name + "=" + e.cookie.Value}, "Origin": {e.base}}
+}
+
+func (e *environment) signIn() error {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{
+		Jar: jar, Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	var first *http.Response
+	if err := await("sign-in discovery", 30*time.Second, func() bool {
+		resp, err := client.Get(e.base + "/auth/start")
+		if err != nil {
+			return false
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			return false
+		}
+		first = resp
+		return true
+	}); err != nil {
+		return err
+	}
+	if first.StatusCode != http.StatusFound {
+		return fmt.Errorf("sign-in start status=%d", first.StatusCode)
+	}
+	second, err := client.Get(first.Header.Get("Location"))
+	if err != nil {
+		return err
+	}
+	_, _ = io.ReadAll(second.Body)
+	_ = second.Body.Close()
+	if second.StatusCode != http.StatusFound {
+		return fmt.Errorf("authorize status=%d", second.StatusCode)
+	}
+	third, err := client.Get(second.Header.Get("Location"))
+	if err != nil {
+		return err
+	}
+	_, _ = io.ReadAll(third.Body)
+	_ = third.Body.Close()
+	for _, c := range third.Cookies() {
+		if c.Name == "dsession" && c.Value != "" && c.MaxAge >= 0 {
+			e.cookie = c
+			return nil
+		}
+	}
+	return fmt.Errorf("no dsession cookie status=%d", third.StatusCode)
+}
+
+func (e *environment) mintPersonToken() error {
+	st, body, _, err := api(http.MethodPost, e.base+"/api/v1/me/agent-tokens", e.cookieHeaders(), map[string]any{
+		"name": "cap-ask-sess-person", "scopes": []string{"person"},
+	})
+	if err != nil {
+		return err
+	}
+	if st != http.StatusCreated {
+		return fmt.Errorf("mint person token status=%d", st)
+	}
+	var out struct {
+		ID     string   `json:"id"`
+		Name   string   `json:"name"`
+		Scopes []string `json:"scopes"`
+		Token  string   `json:"token"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.Token == "" || out.ID == "" {
+		return fmt.Errorf("decode minted token err=%v", err)
+	}
+	e.personToken = out.Token
+	e.personToken16 = digest([]byte(out.Token))[:16]
+	saveJSON(filepath.Join(e.r.out, "token-resources", strings.ToLower(e.role)+"-mint-person.json"), map[string]any{
+		"status": st, "response_body_sha256": digest(body), "id_sha256": digest([]byte(out.ID)),
+		"name": out.Name, "scopes": out.Scopes, "presented_token_sha256_16hex": e.personToken16,
+	})
+	return nil
+}
+
+func (e *environment) initTables() error {
+	rows, err := e.conn.Query(context.Background(), `
+		select table_schema, table_name
+		from information_schema.tables
+		where table_type = 'BASE TABLE'
+		  and table_schema not in ('pg_catalog', 'information_schema')
+		  and table_schema not like 'pg\_temp\_%'
+		  and table_schema not like 'pg\_toast%'
+		order by table_schema, table_name
+	`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var parts []string
+	for rows.Next() {
+		var schema, name string
+		if err := rows.Scan(&schema, &name); err != nil {
+			return err
+		}
+		full := schema + "." + name
+		e.allTables = append(e.allTables, full)
+		ident := pgx.Identifier{schema, name}.Sanitize()
+		parts = append(parts, fmt.Sprintf(
+			"select %s::text as tbl, count(*)::bigint as cnt, encode(sha256(convert_to(coalesce(string_agg(to_jsonb(t)::text, E'\\n' order by to_jsonb(t)::text), ''), 'UTF8')), 'hex') as h from %s t",
+			"'"+strings.ReplaceAll(full, "'", "''")+"'", ident,
+		))
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	e.fingerQuery = strings.Join(parts, "\nunion all\n")
+
+	allowDump := []string{
+		"projects", "issues", "asks", "artifacts", "events", "route_roster",
+		"dpop_proofs", "user_ask_snooze", "request_keys", "request_key_steps",
+	}
+	tableSet := map[string]bool{}
+	for _, t := range e.allTables {
+		tableSet[t] = true
+	}
+	for _, name := range allowDump {
+		if tableSet["public."+name] {
+			e.dumpedTables = append(e.dumpedTables, name)
+		}
+	}
+	return nil
+}
+
+func (e *environment) snapshot(rel string) map[string]tableFingerprint {
+	tx, err := e.conn.BeginTx(context.Background(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	must(err)
+	defer tx.Rollback(context.Background())
+
+	var dbClock time.Time
+	must(tx.QueryRow(context.Background(), "select clock_timestamp()").Scan(&dbClock))
+
+	rows, err := tx.Query(context.Background(), e.fingerQuery)
+	must(err)
+	fp := map[string]tableFingerprint{}
+	for rows.Next() {
+		var tbl, h string
+		var cnt int64
+		must(rows.Scan(&tbl, &cnt, &h))
+		fp[tbl] = tableFingerprint{Count: cnt, SHA256: h}
+	}
+	must(rows.Err())
+	rows.Close()
+
+	// Record non-secret allowlisted tables and redacted token metadata separately so no table holds plaintext credentials.
+	for _, table := range e.dumpedTables {
+		var raw string
+		q := "select coalesce(jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text), '[]'::jsonb)::text from " + pgx.Identifier{table}.Sanitize() + " t"
+		must(tx.QueryRow(context.Background(), q).Scan(&raw))
+		save(filepath.Join(e.r.out, rel, table+".json"), []byte(raw+"\n"))
+	}
+	var tokenRows []map[string]any
+	for _, table := range []string{"agent_tokens", "agent_read_tokens"} {
+		if _, ok := fp["public."+table]; !ok {
+			continue
+		}
+		tr, err := tx.Query(context.Background(), "select id::text, owner, name, scopes, token_hash, created_at, last_used_at, revoked_at from "+pgx.Identifier{table}.Sanitize()+" order by id")
+		must(err)
+		for tr.Next() {
+			var id, owner, name string
+			var scopes []string
+			var hash []byte
+			var created time.Time
+			var used, revoked *time.Time
+			must(tr.Scan(&id, &owner, &name, &scopes, &hash, &created, &used, &revoked))
+			entry := map[string]any{
+				"table": table, "id_sha256": digest([]byte(id)), "owner_sha256": digest([]byte(owner)),
+				"name": name, "scopes": scopes, "token_hash_16hex": hex.EncodeToString(hash)[:16],
+				"created_at": created.UTC().Format(time.RFC3339Nano),
+			}
+			if used != nil {
+				entry["last_used_at"] = used.UTC().Format(time.RFC3339Nano)
+			}
+			if revoked != nil {
+				entry["revoked_at"] = revoked.UTC().Format(time.RFC3339Nano)
+			}
+			tokenRows = append(tokenRows, entry)
+		}
+		must(tr.Err())
+		tr.Close()
+	}
+	saveJSON(filepath.Join(e.r.out, rel, "token_tables_redacted.json"), tokenRows)
+	saveJSON(filepath.Join(e.r.out, rel, "snapshot.json"), map[string]any{
+		"database_clock": dbClock.UTC().Format(time.RFC3339Nano),
+		"table_count":    len(fp),
+		"tables":         fp,
+	})
+	must(tx.Commit(context.Background()))
+	return fp
+}
+
+func redactHeaderValue(name, value string) string {
+	switch http.CanonicalHeaderKey(name) {
+	case "Authorization":
+		scheme, rest, found := strings.Cut(value, " ")
+		if found {
+			return scheme + " <sha256:" + digest([]byte(rest))[:16] + ">"
+		}
+		return "<sha256:" + digest([]byte(value))[:16] + ">"
+	case "Cookie", "Dpop":
+		return "<sha256:" + digest([]byte(value))[:16] + ">"
+	default:
+		return value
+	}
+}
+
+func wireExchange(method, target string, h http.Header) (rawReq, redReq, rawResp []byte, status int, respHdr http.Header, body []byte, err error) {
+	u, err := url.Parse(target)
+	if err != nil {
+		return
+	}
+	var a, b bytes.Buffer
+	first := fmt.Sprintf("%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n", method, u.RequestURI(), u.Host)
+	a.WriteString(first)
+	b.WriteString(first)
+	names := make([]string, 0, len(h))
+	for k := range h {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		for _, v := range h[k] {
+			fmt.Fprintf(&a, "%s: %s\r\n", k, v)
+			fmt.Fprintf(&b, "%s: %s\r\n", k, redactHeaderValue(k, v))
+		}
+	}
+	a.WriteString("\r\n")
+	b.WriteString("\r\n")
+	rawReq, redReq = a.Bytes(), b.Bytes()
+
+	conn, err := net.DialTimeout("tcp", u.Host, 10*time.Second)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if err = conn.SetDeadline(time.Now().Add(60 * time.Second)); err != nil {
+		return
+	}
+	if _, err = conn.Write(rawReq); err != nil {
+		return
+	}
+	rawResp, err = io.ReadAll(conn)
+	if err != nil {
+		return
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(rawResp)), &http.Request{Method: method})
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	status, respHdr = resp.StatusCode, resp.Header
+	body, err = io.ReadAll(resp.Body)
+	return
+}
+
+func (e *environment) fileLen(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return st.Size()
+}
+
+func (e *environment) readLogSlice(offset int64, ua string) string {
+	_ = await("dispatch access log line", 5*time.Second, func() bool {
+		b, err := os.ReadFile(e.dispatchLogPath)
+		if err != nil || int64(len(b)) <= offset {
+			return false
+		}
+		return bytes.Contains(b[offset:], []byte("user_agent="+ua))
+	})
+	b, err := os.ReadFile(e.dispatchLogPath)
+	if err != nil || int64(len(b)) <= offset {
+		return ""
+	}
+	return string(b[offset:])
+}
+
+type exchangeOut struct {
+	status int
+	code   string
+	body   []byte
+	tag    string
+	dir    string
+}
+
+type exchangeInput struct {
+	kind        string
+	inventoryID string
+	route       string
+	version     string
+	method      string
+	path        string
+	branch      string
+	form        string
+	sessionSent string
+	caller      callerSpec
+	refGET      *exchangeOut
+}
+
+func (e *environment) runExchange(in exchangeInput) exchangeOut {
+	e.r.seq++
+	ua := fmt.Sprintf("l3242-capsess-%s-%04d", strings.ToLower(e.role), e.r.seq)
+	h, err := in.caller.headers(in.method, e.base+in.path)
+	must(err)
+	h.Set("User-Agent", ua)
+
+	label := fmt.Sprintf("%s__%s__%s__%s__%s__%s__%s", e.role, in.kind, in.version, in.method, in.route, in.branch, in.form)
+	rel := fmt.Sprintf("raw/%04d-%s", e.r.seq, label)
+
+	beforeFP := e.snapshot(rel + "/before")
+	li, bi := e.proxy.count(), e.broker.count()
+	logOffset := e.fileLen(e.dispatchLogPath)
+	started := time.Now().UTC()
+
+	rawReq, redReq, rawResp, status, respHdr, body, err := wireExchange(in.method, e.base+in.path, h)
+	must(err)
+	ended := time.Now().UTC()
+	logSlice := e.readLogSlice(logOffset, ua)
+	afterFP := e.snapshot(rel + "/after")
+	listenerCalls, brokerCalls := e.proxy.since(li), e.broker.since(bi)
+
+	save(filepath.Join(e.r.out, rel, "request.http"), redReq)
+	save(filepath.Join(e.r.out, rel, "response.http"), rawResp)
+	save(filepath.Join(e.r.out, rel, "response.body"), body)
+	saveJSON(filepath.Join(e.r.out, rel, "response.headers.json"), respHdr)
+	saveJSON(filepath.Join(e.r.out, rel, "listener.json"), listenerCalls)
+	saveJSON(filepath.Join(e.r.out, rel, "broker.json"), brokerCalls)
+	save(filepath.Join(e.r.out, rel, "dispatch-log.txt"), []byte(logSlice))
+
+	var parsedErr struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(body, &parsedErr)
+
+	var changedTables []string
+	for _, tbl := range e.allTables {
+		if beforeFP[tbl] != afterFP[tbl] {
+			changedTables = append(changedTables, tbl)
+		}
+	}
+
+	var warnLines []string
+	var accessLine string
+	for _, line := range strings.Split(logSlice, "\n") {
+		if strings.Contains(line, loneCRWarningProbe) {
+			warnLines = append(warnLines, line)
+		}
+		if strings.Contains(line, "user_agent="+ua) && strings.Contains(line, `msg="dispatch: request"`) {
+			accessLine = line
+		}
+	}
+	accessRoute := ""
+	if m := regexp.MustCompile(`\broute=([^ ]+)`).FindStringSubmatch(accessLine); len(m) == 2 {
+		accessRoute = m[1]
+	}
+
+	var sessionLeakedInLog, sessionLeakedInBody bool
+	if in.sessionSent != "" {
+		esc := url.QueryEscape(in.sessionSent)
+		jsonEsc, _ := json.Marshal(in.sessionSent)
+		for _, needle := range []string{in.sessionSent, esc, strings.Trim(string(jsonEsc), `"`)} {
+			if len(needle) < 4 {
+				continue
+			}
+			if strings.Contains(logSlice, needle) {
+				sessionLeakedInLog = true
+			}
+			if bytes.Contains(body, []byte(needle)) {
+				sessionLeakedInBody = true
+			}
+		}
+	}
+
+	tag := respHdr.Get("ETag")
+	recomputed := quotedTag(body)
+	rec := map[string]any{
+		"seq":                          e.r.seq,
+		"build":                        e.role,
+		"source_commit":                e.commit,
+		"kind":                         in.kind,
+		"inventory_id":                 in.inventoryID,
+		"route":                        in.route,
+		"version":                      in.version,
+		"method":                       in.method,
+		"path_template":                strings.SplitN(in.path, "?", 2)[0],
+		"has_session_query":            strings.Contains(in.path, "session="),
+		"branch":                       in.branch,
+		"caller":                       in.caller.name,
+		"form":                         in.form,
+		"session_value_sha256":         "",
+		"user_agent":                   ua,
+		"directory":                    rel,
+		"status":                       status,
+		"code":                         parsedErr.Code,
+		"etag":                         tag,
+		"cache_control":                respHdr.Get("Cache-Control"),
+		"request_sha256":               digest(rawReq),
+		"request_redacted_sha256":      digest(redReq),
+		"response_sha256":              digest(rawResp),
+		"body_sha256":                  digest(body),
+		"body_bytes":                   len(body),
+		"recomputed_identity_body_tag": recomputed,
+		"etag_matches_body":            tag != "" && tag == recomputed,
+		"listener_call_count":          len(listenerCalls),
+		"broker_call_count":            len(brokerCalls),
+		"request_keys_count_before":    beforeFP["public.request_keys"].Count,
+		"request_keys_count_after":     afterFP["public.request_keys"].Count,
+		"request_keys_sha256_before":   beforeFP["public.request_keys"].SHA256,
+		"request_keys_sha256_after":    afterFP["public.request_keys"].SHA256,
+		"all_tables_checked":           len(e.allTables),
+		"storage_changed_tables":       changedTables,
+		"access_log_matched":           accessLine != "",
+		"access_log_route":             accessRoute,
+		"lone_cr_warning_count":        len(warnLines),
+		"session_leaked_in_log":        sessionLeakedInLog,
+		"session_leaked_in_body":       sessionLeakedInBody,
+		"started_at":                   started.Format(time.RFC3339Nano),
+		"ended_at":                     ended.Format(time.RFC3339Nano),
+	}
+	if in.sessionSent != "" {
+		rec["session_value_sha256"] = digest([]byte(in.sessionSent))
+	}
+	if in.refGET != nil {
+		rec["reference_get_directory"] = in.refGET.dir
+		rec["reference_get_body_sha256"] = digest(in.refGET.body)
+		rec["etag_matches_reference_get"] = tag != "" && tag == quotedTag(in.refGET.body)
+	}
+	saveJSON(filepath.Join(e.r.out, rel, "exchange.json"), rec)
+	e.r.exchanges = append(e.r.exchanges, rec)
+	fmt.Printf("exchange seq=%d build=%s kind=%s version=%s method=%s route=%s branch=%s form=%s status=%d code=%s body_bytes=%d etag=%t warn=%d access_route=%s changed_tables=%d listener=%d broker=%d\n",
+		e.r.seq, e.role, in.kind, in.version, in.method, in.route, in.branch, in.form, status, parsedErr.Code, len(body), tag != "", len(warnLines), accessRoute, len(changedTables), len(listenerCalls), len(brokerCalls))
+	return exchangeOut{status: status, code: parsedErr.Code, body: body, tag: tag, dir: rel}
+}
+
+func (e *environment) suite() error {
+	anon := callerSpec{name: "unauthenticated", headers: func(_, _ string) (http.Header, error) { return http.Header{}, nil }}
+	personCaller := callerSpec{name: "person-token", headers: func(_, _ string) (http.Header, error) { return bearer(e.personToken), nil }}
+	brokerCaller := callerSpec{name: "broker-person", headers: e.broker.signer.headers}
+
+	// Route-index and mounted-route controls establish healthy boot and live authentication on both builds before reading absent routes on W.
+	v1Idx := e.runExchange(exchangeInput{kind: "control-index", route: "route-index-v1", version: "v1", method: "GET", path: "/api/v1", branch: "public", form: "absent", caller: anon})
+	if v1Idx.status != http.StatusOK {
+		return fmt.Errorf("%s GET /api/v1 status=%d", e.role, v1Idx.status)
+	}
+	v2Idx := e.runExchange(exchangeInput{kind: "control-index", route: "route-index-v2", version: "v2", method: "GET", path: "/api/v2", branch: "public", form: "absent", caller: anon})
+	if v2Idx.status != http.StatusOK {
+		return fmt.Errorf("%s GET /api/v2 status=%d", e.role, v2Idx.status)
+	}
+
+	for _, c := range []callerSpec{personCaller, brokerCaller} {
+		who := e.runExchange(exchangeInput{kind: "control-auth", route: "whoami", version: "v1", method: "GET", path: "/api/v1/whoami", branch: c.name, form: "absent", caller: c})
+		if who.status != http.StatusOK {
+			return fmt.Errorf("%s whoami %s status=%d", e.role, c.name, who.status)
+		}
+		me := e.runExchange(exchangeInput{kind: "control-auth", route: "me", version: "v2", method: "GET", path: "/api/v2/me", branch: c.name, form: "absent", caller: c})
+		if me.status != http.StatusOK {
+			return fmt.Errorf("%s v2/me %s status=%d", e.role, c.name, me.status)
+		}
+	}
+
+	for _, ctl := range []struct {
+		branch, base string
+		caller       callerSpec
+		wantStatus   int
+	}{
+		{"person-token", personSessionBase, personCaller, http.StatusOK},
+		{"broker-own-session", brokerOwnSession, brokerCaller, http.StatusOK},
+		{"broker-other-session", personSessionBase, brokerCaller, http.StatusForbidden},
+	} {
+		q := url.QueryEscape(ctl.base)
+		ans := e.runExchange(exchangeInput{
+			kind: "control-session", route: "inbox", version: "v1", method: "GET",
+			path: "/api/v1/inbox?session=" + q, branch: ctl.branch, form: "ordinary",
+			sessionSent: ctl.base, caller: ctl.caller,
+		})
+		if ans.status != ctl.wantStatus {
+			return fmt.Errorf("%s control inbox %s status=%d want %d", e.role, ctl.branch, ans.status, ctl.wantStatus)
+		}
+	}
+
+	anonInbox := e.runExchange(exchangeInput{kind: "control-unauth", route: "inbox", version: "v1", method: "GET", path: "/api/v1/inbox", branch: "unauthenticated", form: "absent", caller: anon})
+	if anonInbox.status != http.StatusUnauthorized {
+		return fmt.Errorf("%s unauth inbox status=%d", e.role, anonInbox.status)
+	}
+	e.runExchange(exchangeInput{kind: "control-unauth", route: "me-asks-by-session", version: "v1", method: "GET", path: "/api/v1/me/asks/by-session", branch: "unauthenticated", form: "absent", caller: anon})
+	e.runExchange(exchangeInput{kind: "control-unauth", route: "me-asks-by-session", version: "v2", method: "GET", path: "/api/v2/me/asks/by-session", branch: "unauthenticated", form: "absent", caller: anon})
+
+	routes := []struct {
+		name, slug, suffix string
+	}{
+		{"me-asks-by-session", "me-asks-by-session", "/me/asks/by-session"},
+		{"me-asks-waiting-count", "me-asks-waiting-count", "/me/asks/waiting-count"},
+		{"project-asks-waiting-count", "projects-key-asks-waiting-count", "/projects/" + projectKey + "/asks/waiting-count"},
+	}
+	branches := []struct {
+		name, base string
+		caller     callerSpec
+	}{
+		{"person-token", personSessionBase, personCaller},
+		{"broker-own-session", brokerOwnSession, brokerCaller},
+		{"broker-other-session", personSessionBase, brokerCaller},
+	}
+	forms := []string{"interior", "leading", "trailing", "only", "ordinary", "lf", "crlf"}
+
+	for _, rt := range routes {
+		for _, ver := range []string{"v1", "v2"} {
+			for _, br := range branches {
+				getByForm := map[string]exchangeOut{}
+				for _, form := range forms {
+					sent := spellForm(br.base, form)
+					path := "/api/" + ver + rt.suffix + "?session=" + url.QueryEscape(sent)
+					id := fmt.Sprintf("r02-get-api-%s-%s-q-session-%s", ver, rt.slug, br.name)
+					getByForm[form] = e.runExchange(exchangeInput{
+						kind: "retained-cell", inventoryID: id, route: rt.name, version: ver,
+						method: http.MethodGet, path: path, branch: br.name, form: form,
+						sessionSent: sent, caller: br.caller,
+					})
+				}
+				for _, form := range forms {
+					sent := spellForm(br.base, form)
+					path := "/api/" + ver + rt.suffix + "?session=" + url.QueryEscape(sent)
+					id := fmt.Sprintf("r02-head-api-%s-%s-q-session-%s", ver, rt.slug, br.name)
+					ref := getByForm[form]
+					e.runExchange(exchangeInput{
+						kind: "retained-cell", inventoryID: id, route: rt.name, version: ver,
+						method: http.MethodHead, path: path, branch: br.name, form: form,
+						sessionSent: sent, caller: br.caller, refGET: &ref,
+					})
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func runBuild(c config, r *recorder, role, commit, listenerBin, dispatchBin string) error {
+	work, err := os.MkdirTemp("", "l3242-capsess-"+strings.ToLower(role)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	db, drop := isolatedDB(c.pgURL)
+	defer drop()
+	logs := filepath.Join(r.out, "logs")
+	must(os.MkdirAll(logs, 0o700))
+	tag := strings.ToLower(role)
+
+	must(os.MkdirAll(filepath.Join(work, "nats-store"), 0o700))
+	natsLog := filepath.Join(logs, tag+"-nats.log")
+	nats := start(c.natsdBin, []string{"-a", "127.0.0.1", "-p", "-1", "-store_dir", filepath.Join(work, "nats-store"), "-envoy-stream"}, os.Environ(), nil, work, natsLog)
+	defer nats.stop()
+	var natsURL string
+	natsRe := regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:[0-9]+)`)
+	if err := await("NATS stream", 60*time.Second, func() bool {
+		b, _ := os.ReadFile(natsLog)
+		m := natsRe.FindSubmatch(b)
+		if bytes.Contains(b, []byte("natsd: provisioned ENVOY_NOTIFICATIONS")) && len(m) == 2 {
+			natsURL = "nats://" + string(m[1])
+			return true
+		}
+		return false
+	}); err != nil {
+		return err
+	}
+	recordProcessIdentity(r, nats, "helper-B-source", tag, "natsd", c.bCommit, c.natsdBin, "", "running helper bound by /proc/<pid>/exe sha256 and go version -m")
+
+	if err := runFixtureBuckets(r, tag, c.bCommit, c.bucketsBin, natsURL, filepath.Join(logs, tag+"-fixturebuckets.log")); err != nil {
+		return err
+	}
+
+	clientSecret, apiValue, sharedValue, signingKey := randomHex(20), randomHex(24), randomHex(24), randomHex(32)
+	secretFile, oidcFile, accountFile := filepath.Join(work, "signin-cred"), filepath.Join(work, "oidc-cred"), filepath.Join(work, "account-cred")
+	save(secretFile, []byte(clientSecret+"\n"))
+	save(accountFile, []byte(randomHex(24)+"\n"))
+	issuerLog := filepath.Join(logs, tag+"-issuer.log")
+	issuer := start(c.issuerBin, []string{
+		"--token", oidcAudience + "=" + oidcPrincipal + "=" + oidcFile,
+		"--code-flow", signInClientID + "=" + secretFile + "=http://127.0.0.1/auth/callback",
+		"--sign-in-as", personEmail, "--sign-in-group", personGroup,
+	}, os.Environ(), nil, work, issuerLog)
+	defer issuer.stop()
+	var issuerURL string
+	issuerRe := regexp.MustCompile(`issuer listening url=([^ \n]+)`)
+	if err := await("issuer", 30*time.Second, func() bool {
+		b, _ := os.ReadFile(issuerLog)
+		m := issuerRe.FindSubmatch(b)
+		st, err := os.Stat(oidcFile)
+		if len(m) == 2 && err == nil && st.Size() > 0 {
+			issuerURL = string(m[1])
+			return true
+		}
+		return false
+	}); err != nil {
+		return err
+	}
+	recordProcessIdentity(r, issuer, "helper-B-source", tag, "dev-oidc-issuer", c.bCommit, c.issuerBin, "", "running helper bound by /proc/<pid>/exe sha256 and go version -m")
+
+	broker := newBrokerStandIn()
+	defer broker.server.Close()
+
+	ln, fd, p := holdPort()
+	listenerURL := "http://127.0.0.1:" + p
+	lstEnv := []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "PORT=" + p,
+		"ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=cap-sess-machine",
+		"NATS_URLS=" + natsURL, "ENVOY_API_TOKEN=" + apiValue,
+		"ENVOY_OIDC_ISSUER=" + issuerURL, "ENVOY_OIDC_AUDIENCE=" + oidcAudience,
+		"ENVOY_DISPATCH_PRINCIPAL=" + oidcPrincipal,
+	}
+	listener := start(listenerBin, nil, lstEnv, fd, work, filepath.Join(logs, tag+"-listener.log"))
+	_ = fd.Close()
+	_ = ln.Close()
+	defer listener.stop()
+	if err := await("listener", 60*time.Second, func() bool {
+		st, _, _, err := api(http.MethodGet, listenerURL+"/v1/sessions", bearer(apiValue), nil)
+		return err == nil && st == http.StatusOK
+	}); err != nil {
+		return err
+	}
+	recordProcessIdentity(r, listener, role, tag, "envoy-listener", commit, listenerBin, "", "running listener bound by /proc/<pid>/exe sha256 and go version -m")
+
+	proxy := newListenerProxy(listenerURL, filepath.Join(r.out, "listener", role))
+	defer proxy.server.Close()
+
+	ln, fd, p = holdPort()
+	base := "http://127.0.0.1:" + p
+	home := filepath.Join(work, "home")
+	must(os.MkdirAll(home, 0o700))
+	dispLog := filepath.Join(logs, tag+"-dispatch.log")
+	dispEnv := []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
+		"TMPDIR=" + work, "DATABASE_URL=" + db,
+		"DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + p, "DISPATCH_LISTEN_FD=3",
+		"DISPATCH_SERVER_URL=" + base, "DISPATCH_WEB_DIST=" + home,
+		"DISPATCH_SIGNING_KEY=" + signingKey, "DISPATCH_IDENTITY=cookie", "DISPATCH_INSECURE_COOKIE=1",
+		"DISPATCH_SIGNIN_ISSUER=" + issuerURL, "DISPATCH_SIGNIN_CLIENT_ID=" + signInClientID,
+		"DISPATCH_SIGNIN_CLIENT_SECRET=" + clientSecret, "DISPATCH_SIGNIN_GROUP=" + personGroup,
+		"DISPATCH_AGENT_TOKEN=" + sharedValue,
+		"DISPATCH_AGENT_SECRETS_URL=" + broker.server.URL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + accountFile,
+		"NATS_URLS=" + natsURL, "ENVOY_URL=" + proxy.server.URL,
+		"ENVOY_TOKEN=" + apiValue, "ENVOY_ACCOUNT_TOKEN_FILE=" + oidcFile,
+	}
+	dispatch := start(dispatchBin, nil, dispEnv, fd, home, dispLog)
+	_ = fd.Close()
+	_ = ln.Close()
+	defer dispatch.stop()
+
+	var health string
+	if err := await("dispatch health", 120*time.Second, func() bool {
+		st, raw, _, err := api(http.MethodGet, base+"/healthz", nil, nil)
+		if err != nil || st != http.StatusOK {
+			return false
+		}
+		var v struct {
+			OK     bool    `json:"ok"`
+			Commit *string `json:"commit"`
+		}
+		if json.Unmarshal(raw, &v) == nil && v.OK && v.Commit != nil {
+			health = *v.Commit
+			return true
+		}
+		return false
+	}); err != nil {
+		return err
+	}
+	if health != commit {
+		return fmt.Errorf("%s health commit=%q want %q", role, health, commit)
+	}
+	recordProcessIdentity(r, dispatch, role, tag, "envoy-dispatch", commit, dispatchBin, health, "running dispatch bound by /proc/<pid>/exe sha256 and go version -m; /healthz stamp recorded beside it")
+
+	conn, err := pgx.Connect(context.Background(), db)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.Background())
+
+	e := &environment{
+		r: r, role: role, commit: commit, base: base, listenerURL: listenerURL,
+		apiValue: apiValue, sharedValue: sharedValue, dispatchLogPath: dispLog,
+		conn: conn, proxy: proxy, broker: broker,
+	}
+	if err := e.signIn(); err != nil {
+		return err
+	}
+	if err := e.mintPersonToken(); err != nil {
+		return err
+	}
+	if err := e.initTables(); err != nil {
+		return err
+	}
+
+	st, _, _, err := api(http.MethodPost, listenerURL+"/v1/interests/subscribe", bearer(apiValue), map[string]any{
+		"session_id": askerSessionID, "dir": "/work/capture-ask-session", "host": "capture-host",
+		"title": "Ask author session", "topics": []string{"notifications.dispatch.>"},
+		"capabilities": []string{"aside"}, "delivery": map[string]any{"consumer": true, "epoch": "ep-" + digest([]byte(askerSessionID))[:12]},
+	})
+	if err != nil || st != http.StatusOK {
+		return fmt.Errorf("register asker session status=%d err=%v", st, err)
+	}
+
+	st, rawProj, _, err := api(http.MethodPost, base+"/api/v1/projects", e.cookieHeaders(), map[string]any{"key": projectKey, "name": "Ask session read capture"})
+	if err != nil || st != http.StatusCreated {
+		return fmt.Errorf("seed project status=%d err=%v", st, err)
+	}
+	saveJSON(filepath.Join(r.out, "preparations", role+"-project.json"), map[string]any{"status": st, "body_sha256": digest(rawProj)})
+
+	st, rawIss, _, err := api(http.MethodPost, base+"/api/v1/issues", e.cookieHeaders(), map[string]any{"project": projectKey, "title": "Ask session read capture", "spec": ""})
+	if err != nil || st != http.StatusCreated {
+		return fmt.Errorf("seed issue status=%d err=%v", st, err)
+	}
+	var iss struct {
+		Key string `json:"key"`
+	}
+	must(json.Unmarshal(rawIss, &iss))
+	if iss.Key == "" {
+		return fmt.Errorf("missing seeded issue key")
+	}
+	e.issueKey = iss.Key
+	saveJSON(filepath.Join(r.out, "preparations", role+"-issue.json"), map[string]any{"status": st, "key": iss.Key, "body_sha256": digest(rawIss)})
+
+	st, rawAsk, _, err := api(http.MethodPost, base+"/api/v1/issues/"+iss.Key+"/asks", bearer(sharedValue), map[string]any{
+		"question": "Capture control ask for session read matrix?",
+		"actor":    map[string]any{"kind": "session", "id": askerSessionID},
+	})
+	if err != nil || st != http.StatusCreated {
+		return fmt.Errorf("seed ask status=%d err=%v", st, err)
+	}
+	saveJSON(filepath.Join(r.out, "preparations", role+"-ask.json"), map[string]any{"status": st, "body_sha256": digest(rawAsk)})
+
+	// Wait until background work on this isolated database finishes before starting read snapshots.
+	if err := await("database quiet after seed", 30*time.Second, func() bool {
+		var busy int
+		err := conn.QueryRow(context.Background(), `
+			select count(*) from pg_stat_activity
+			where datname = current_database() and pid <> pg_backend_pid() and backend_xid is not null
+		`).Scan(&busy)
+		return err == nil && busy == 0
+	}); err != nil {
+		return err
+	}
+
+	if err := e.suite(); err != nil {
+		return err
+	}
+	saveJSON(filepath.Join(r.out, "listener", role, "calls.json"), proxy.since(0))
+	saveJSON(filepath.Join(r.out, "broker", role, "calls.json"), broker.since(0))
+	return nil
+}
