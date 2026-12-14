@@ -880,7 +880,7 @@ func TestReadTokenMintsANarrowedTokenCachedApartFromToken(t *testing.T) {
 	// the implement App's write set.
 	want := []string{
 		`{"permissions":{"actions":"read","attestations":"read","checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"read"}}`,
-		`{"permissions":{"actions":"write","attestations":"read","checks":"read","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"read","statuses":"write","workflows":"write"}}`,
+		`{"permissions":{"actions":"write","attestations":"read","checks":"read","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"read","statuses":"read","workflows":"write"}}`,
 	}
 	if len(bodies) != len(want) || bodies[0] != want[0] || bodies[1] != want[1] {
 		t.Fatalf("exchange bodies = %q, want %q", bodies, want)
@@ -929,7 +929,7 @@ func TestGrantedWriteSetAsksForTheThreeTheInstallationGrants(t *testing.T) {
 		t.Errorf("the installation was read %v, want the one read before the exchange", github.permissionReads())
 	}
 	records := loggedRecords(t, &stderr)
-	for _, left := range []string{"actions", "issues", "pull_requests", "statuses", "workflows"} {
+	for _, left := range []string{"actions", "issues", "pull_requests", "workflows"} {
 		if _, named := asked[0].Permissions[left]; named {
 			t.Errorf("the request named %s, which the installation is granted none of", left)
 		}
@@ -937,6 +937,9 @@ func TestGrantedWriteSetAsksForTheThreeTheInstallationGrants(t *testing.T) {
 		if count := shortfallLogged(records, line, Implement, "cybermonklabs", left, "write", ""); count != 1 {
 			t.Errorf("the log holds %d warn records of %q with its fields, want exactly one:\n%s", count, line, stderr.String())
 		}
+	}
+	if count := shortfallLogged(records, "appauth: the implement App's installation on cybermonklabs is granted no statuses, where its token asks for statuses: read, so the token is minted without it; grant the App statuses: read and approve it on that account", Implement, "cybermonklabs", "statuses", "read", ""); count != 1 {
+		t.Errorf("status shortfall logged %d times, want one", count)
 	}
 }
 
@@ -967,7 +970,7 @@ func TestGrantedAccessBelowTheSetIsAskedForAtWhatIsGranted(t *testing.T) {
 	// contents and actions are granted read where the review set asks for write, so each is
 	// asked for at read; metadata is granted write where the set asks for read, and is asked for
 	// at the read the set names.
-	want := map[string]string{"actions": "read", "checks": "write", "contents": "read", "metadata": "read", "pull_requests": "write"}
+	want := map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read", "pull_requests": "write"}
 	if !maps.Equal(asked[0].Permissions, want) {
 		t.Errorf("the write request named permissions %v, want exactly %v", asked[0].Permissions, want)
 	}
@@ -1823,6 +1826,21 @@ func shortfallLogged(records []loggedRecord, line string, app AppRole, owner, pe
 	return count
 }
 
+func TestNoRoleSetWritesAChecksOrAStatus(t *testing.T) {
+	for role, permissions := range writePermissions {
+		for _, name := range []string{"checks", "statuses"} {
+			if got := permissions[name]; got != "read" {
+				t.Errorf("%s %s = %q, want read", role, name, got)
+			}
+		}
+	}
+	for _, name := range []string{"checks", "statuses"} {
+		if got := readPermissions[name]; got != "read" {
+			t.Errorf("read lease %s = %q, want read", name, got)
+		}
+	}
+}
+
 // Each lease asks GitHub for exactly its set and names no repository at all: what the token
 // reaches is what the account chose when it installed the App, and what the token may do there
 // is these permissions. Each App's write lease asks for that App's own set, issues: write among
@@ -1849,11 +1867,11 @@ func TestEachLeaseAsksForItsSetIssuesIncluded(t *testing.T) {
 	}{
 		{"implement write", Implement, "legion-implementer", false, map[string]string{
 			"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write",
-			"metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "write",
+			"metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read",
 			"workflows": "write",
 		}},
 		{"review write", Review, "legion-reviewer", false, map[string]string{
-			"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write",
+			"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write",
 			"metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read",
 			"workflows": "write",
 		}},
@@ -1946,7 +1964,7 @@ func TestNoMintEverNamesARepositoryToGitHub(t *testing.T) {
 // named, are served like any other lease and cached like any other lease.
 func TestAnAnswerNamingTheInstallationsRepositoriesIsServed(t *testing.T) {
 	expires := time.Date(2026, 11, 6, 13, 0, 0, 0, time.UTC).Format(time.RFC3339)
-	permissions := `{"actions":"write","checks":"read","contents":"write","metadata":"read","pull_requests":"write","statuses":"write","workflows":"write"}`
+	permissions := `{"actions":"write","checks":"read","contents":"write","metadata":"read","pull_requests":"write","statuses":"read","workflows":"write"}`
 	for _, tc := range []struct {
 		name   string
 		answer string
@@ -2121,7 +2139,7 @@ func TestA422ForAPermissionTheInstallationIsNotGrantedIsTheNarrowingRefusal(t *t
 	if lease.Token != "" || !errors.Is(err, ErrNarrowingRefused) || errors.As(err, &trouble) {
 		t.Fatalf("a 422 to a write mint = %q, %v; want no lease and the narrowing refusal", lease.Token, err)
 	}
-	for _, permission := range []string{"actions: write", "checks: read", "contents: write", "metadata: read", "pull_requests: write", "statuses: write", "workflows: write"} {
+	for _, permission := range []string{"actions: write", "checks: read", "contents: write", "metadata: read", "pull_requests: write", "statuses: read", "workflows: write"} {
 		if !strings.Contains(err.Error(), permission) {
 			t.Errorf("the refusal does not name %q, what the request carried: %v", permission, err)
 		}

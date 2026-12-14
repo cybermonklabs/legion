@@ -116,9 +116,9 @@ describe("app-logins.ts", () => {
     expect(code).toBe(1);
     expect(stdout).toBe("");
     // The implement role on the review App passes (contents: write); the review role on the
-    // implement App does not.
+    // implement App lacks pull request write.
     expect(stderr).toMatch(namesApp("review", "101"));
-    expect(stderr).toContain('answered permissions.checks "read", want write');
+    expect(stderr).toContain('answered permissions.pull_requests "read", want write');
     holdsNoToken(stderr);
   });
 
@@ -233,11 +233,7 @@ describe("app-logins.ts", () => {
     expect(stderr).toContain("both github_apps roles are the App example-review[bot]");
   });
 
-  // The daemon's own setting for a test deployment that runs one App in both roles, as the Claude
-  // Code test deployment's proxy route does (lib/github-apps.sh, write_github_apps --proxy). App 202
-  // holds contents and checks at write, as Legion's own implement App does on GitHub, so both roles'
-  // write checks pass and the one-App rule alone decides each run: the setting takes one login for
-  // both roles, and a block that sets it false, or not at all, is refused as above.
+  // Both roles can use the same App when the configuration enables that mode.
   test("two roles on one App are taken where github_apps sets one_app_for_both_roles: true, and refused where it does not", async () => {
     const oneApp = (setting: string) => {
       const path = join(dir, `legion-${++configs}.yaml`);
@@ -307,13 +303,12 @@ describe("app-logins.ts", () => {
   });
 
   test("an App without its role's write permission is refused from its key", async () => {
-    // The two Apps swapped, the review role on the implement App's key: GitHub answers that
-    // App's id, and checks: read.
+    // The review role uses an App without pull request write.
     const { code, stdout, stderr } = await run(config(app("202"), keyApp("101")));
     expect(code).toBe(1);
     expect(stdout).toBe("");
     expect(stderr).toMatch(namesApp("review", "101"));
-    expect(stderr).toContain('answered permissions.checks "read", want write');
+    expect(stderr).toContain('answered permissions.pull_requests "read", want write');
     holdsNoToken(stderr);
     holdsNoKey(stderr, keyIDs);
   });

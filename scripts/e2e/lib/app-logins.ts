@@ -51,17 +51,9 @@ import { writeSync } from "node:fs";
 export type AppRole = "implement" | "review";
 export type AppLogins = Partial<Record<AppRole, string>>;
 const appRoles: readonly AppRole[] = ["implement", "review"];
-/** The App permission each role's work cannot run without: the implement App pushes the issue's
- * branch, and the review App posts the tester's and architect's check runs. An App that lacks its
- * role's permission is refused here rather than hours later at the first push or check run.
- * Legion's own two Apps each hold both at write (GitHub's `GET /apps/legion-implementer` answers
- * `checks`, `contents`, `pull_requests` and `statuses` at write, and so does `GET
- * /apps/legion-reviewer`), so this tells neither from the other, which the configured id does,
- * and the implement App passes the review role's check where one App runs both roles
- * (`one_app_for_both_roles`). `GET /apps/<slug>` answers the App's declared permissions, not one
- * installation's granted set, so this catches a wrong App and not an installation that has not
- * accepted a permission the App has since asked for. */
-const roleWrites: Record<AppRole, string> = { implement: "contents", review: "checks" };
+/** The implement App pushes branches; the review App reviews pull requests.
+ * GET /apps/<slug> answers the App's declared permissions, not an installation's granted set. */
+const roleWrites: Record<AppRole, string> = { implement: "contents", review: "pull_requests" };
 
 /** The credential fields an App of `github_apps` may configure, in the order a message names
  * them. */
