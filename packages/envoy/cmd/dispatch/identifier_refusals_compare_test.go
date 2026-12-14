@@ -148,6 +148,9 @@ type identifierObservedAnswer struct {
 	// Clocks is each mapped clock value of the answer, by JSON path, with this side's witness of
 	// the operation that generated it.
 	Clocks map[string]identifierClockValue
+	// Exchange is the HTTP exchange the answer came back on, where its observer recorded it, so its
+	// framing can be derived from its own bytes (identifierExchangedGETFraming).
+	Exchange *identifierWitnessedExchange
 }
 
 type identifierEffectSnapshot struct {
@@ -426,10 +429,12 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 	if strings.EqualFold(left.Method, http.MethodHead) || strings.EqualFold(right.Method, http.MethodHead) {
 		pairedGETEqual, framing.head = verifyPairedGETs(left, right, cfg, &res)
 	}
-	framing.get = verifyWitnessedGETFramings(left, right, &res)
+	getsGoverned := verifyExchangedGETFramings(left, right, &res)
 	bodyDifferences := len(res.Differences)
 	compareBodies(left, right, cfg, &res)
 	bodyEqual := len(res.Differences) == bodyDifferences
+	// A framing difference is only the bodies' own where those bodies compare equal.
+	framing.get = getsGoverned && bodyEqual
 	compareHeaders(left, right, cfg, bodyEqual, pairedGETEqual, framing, &res)
 	compareStorageSnapshots(left.Storage, right.Storage, cfg, &res)
 	compareEffectCounters(left.Effects, right.Effects, &res)
@@ -1139,55 +1144,113 @@ type identifierGETFraming struct {
 	TransferEncoding string
 }
 
-// identifierWitnessedGETFraming is the framing compressAnswers and net/http give a GET answer
-// that carries a witnessed mapped value, derived from that answer's own bytes and the exchange its
-// witness recorded: Content-Encoding gzip where the caller accepts gzip and the uncompressed
-// answer is at least compressibleMinimum bytes, and a Content-Length of the bytes sent where they
-// fit net/http's buffer, chunked with none above it. governed is false for every other answer,
-// which keeps exact framing: one with no witnessed value in its body, or whose witness records no
-// HTTP exchange, as a live frame's does not.
-func identifierWitnessedGETFraming(obs identifierObservedAnswer) (want identifierGETFraming, exchange *identifierWitnessedExchange, governed bool, err error) {
-	if !strings.EqualFold(obs.Method, http.MethodGet) || len(obs.Clocks) == 0 {
+// identifierFramedRoutes are the GET routes whose answer's framing is derived from its own bytes,
+// each with the handler line that writes its answer at this head. Every one, refusals included
+// (writeError and writeHandlerError, api/server.go:2754-2771 and api/handler_errors.go:142-180),
+// writes its whole answer once, through WriteJSON's json.Encoder (api/server.go:2728-2738), and
+// sets no Content-Length of its own. No layer routeHandler puts between it and net/http
+// (api/server.go:1157-1340) flushes or sets one on a GET whose query names no as_of: typedWriter
+// passes each write on (api/response_compression.go:285-297) and compressingWriter compresses it
+// and drops any Content-Length (:202-218); taggingWriter holds a tagged read's JSON whole and
+// writes it once, before the handler net/http called returns (api/conditional_reads.go:251-264,
+// 333-363); the access-log recorder (accesslog/accesslog.go:254-264) and /api/v1's
+// successorWriter (api/v1_successor.go:350-353) pass each write on. pastAnswer, which a query
+// naming as_of brings in, holds and rewrites the answer (api/as_of_answer.go:230-311), so such a
+// query reaches no framed route.
+var identifierFramedRoutes = map[string]string{
+	"/api/v2/settings/delivery":           "api/settings_delivery.go:26,32 getDeliverySettings",
+	"/api/v1/references":                  "api/references.go:112 getReferences",
+	"/api/v1/projects/{key}/architecture": "api/architecture_tree.go:121 getArchitectureTree",
+	"/api/v2/projects/{key}/architecture": "api/v2_projects.go:350 getArchitectureTreeV2, through getArchitectureTree",
+	"/api/v1/projects/{key}/results":      "api/spec_results.go:261 listSpecCheckResults",
+	"/api/v1/delivery/timeline":           "api/delivery.go:192 getDeliveryTimeline",
+	"/api/v2/delivery/timeline":           "api/delivery.go:192 getDeliveryTimeline",
+	"/api/v1/delivery/measures":           "api/delivery_measures.go:62 getDeliveryMeasures",
+	"/api/v2/delivery/measures":           "api/delivery_measures.go:62 getDeliveryMeasures",
+	"/api/v1/delivery/pipeline":           "api/delivery_pipeline.go:71 getDeliveryPipeline",
+	"/api/v2/delivery/pipeline":           "api/delivery_pipeline.go:71 getDeliveryPipeline",
+	"/api/v1/me/replies":                  "api/replies.go:603 listMyReplies",
+	"/api/v2/me/threads":                  "api/v2_logs.go:588 listMyThreadsV2",
+	"/api/v2/asks":                        "api/v2_asks.go:741,769 listAsksV2",
+}
+
+// identifierFramedRoute is the pattern of the framed route (identifierFramedRoutes) a request
+// reaches, or "" where it reaches none: another method, an unlisted path, or a query that names
+// as_of. It returns the route's pattern, never the request's own path or query.
+func identifierFramedRoute(method, target string) string {
+	if method != http.MethodGet {
+		return ""
+	}
+	parsed, err := url.ParseRequestURI(target)
+	if err != nil {
+		return ""
+	}
+	query, err := url.QueryUnescape(parsed.RawQuery)
+	if err != nil || strings.Contains(query, "as_of") {
+		return ""
+	}
+	segments := strings.Split(parsed.EscapedPath(), "/")
+	for pattern := range identifierFramedRoutes {
+		parts := strings.Split(pattern, "/")
+		if len(parts) != len(segments) {
+			continue
+		}
+		matched := true
+		for i, part := range parts {
+			if strings.HasPrefix(part, "{") && segments[i] != "" || part == segments[i] {
+				continue
+			}
+			matched = false
+			break
+		}
+		if matched {
+			return pattern
+		}
+	}
+	return ""
+}
+
+// identifierExchangedGETFraming is the framing compressAnswers and net/http give a GET answer of a
+// framed route, derived from that answer's own bytes and the exchange recorded for it, on the
+// answer or on the witness of one of its mapped clock values: Content-Encoding gzip where the
+// caller accepts gzip and the uncompressed answer is at least compressibleMinimum bytes, and a
+// Content-Length of the bytes sent where they fit net/http's buffer, chunked with none above it.
+// governed is false for every other answer, which keeps exact framing: one with no recorded
+// exchange (a live frame's witness records none), of no framed route, or of a status that carries
+// no body.
+func identifierExchangedGETFraming(obs identifierObservedAnswer) (want identifierGETFraming, exchange *identifierWitnessedExchange, governed bool, err error) {
+	if !strings.EqualFold(obs.Method, http.MethodGet) {
 		return want, nil, false, nil
+	}
+	exchange = obs.Exchange
+	for _, path := range sortedMapKeys(obs.Clocks, nil) {
+		if exchange != nil {
+			break
+		}
+		if witness := obs.Clocks[path].Witness; witness != nil {
+			exchange = witness.Exchange
+		}
+	}
+	if exchange == nil || exchange.Route == "" || obs.Status < http.StatusOK || obs.Status == http.StatusNoContent || obs.Status == http.StatusNotModified {
+		return want, nil, false, nil
+	}
+	if exchange.GoVersion != identifierFramingServerGo {
+		return want, exchange, true, fmt.Errorf("changed producer: the answer was framed by a %q build, and the framing rules are those of %s's net/http", exchange.GoVersion, identifierFramingServerGo)
 	}
 	uncompressed := obs.Body
 	if encodings, encoded := headerValuesCanonical(obs.Header, "Content-Encoding"); encoded {
 		if !slices.Equal(encodings, []string{"gzip"}) {
-			return want, nil, false, nil
+			return want, exchange, true, fmt.Errorf("its Content-Encoding %q is none compressAnswers writes", encodings)
 		}
 		reader, err := gzip.NewReader(bytes.NewReader(obs.Body))
+		if err == nil {
+			uncompressed, err = io.ReadAll(reader)
+		}
 		if err != nil {
-			return want, nil, false, nil
-		}
-		if uncompressed, err = io.ReadAll(reader); err != nil {
-			return want, nil, false, nil
+			return want, exchange, true, fmt.Errorf("its gzip body does not decompress: %w", err)
 		}
 	}
-	root, err := decodeStrictJSON(uncompressed)
-	if err != nil {
-		return want, nil, false, nil
-	}
-	var witness *identifierClockWitness
-	for _, path := range sortedMapKeys(obs.Clocks, nil) {
-		clock := obs.Clocks[path]
-		if clock.Witness == nil || clock.Witness.Exchange == nil {
-			continue
-		}
-		if _, found := identifierJSONPathValue(root, path); found {
-			witness = clock.Witness
-			break
-		}
-	}
-	if witness == nil {
-		return want, nil, false, nil
-	}
-	if witness.Alignment == nil {
-		return want, witness.Exchange, true, fmt.Errorf("its witness has no alignment record of the process that answered")
-	}
-	if served := witness.Alignment.GoVersion; served != identifierFramingServerGo {
-		return want, witness.Exchange, true, fmt.Errorf("changed producer: the answer was framed by a %q build, and the framing rules are those of %s's net/http", served, identifierFramingServerGo)
-	}
-	if api.AcceptsEncoding(witness.Exchange.AcceptEncoding, "gzip") && len(uncompressed) >= identifierCompressibleMinimum {
+	if api.AcceptsEncoding(exchange.AcceptEncoding, "gzip") && len(uncompressed) >= identifierCompressibleMinimum {
 		want.Encoding = "gzip"
 	}
 	if len(obs.Body) <= identifierBufferBeforeChunkingLength {
@@ -1195,18 +1258,18 @@ func identifierWitnessedGETFraming(obs identifierObservedAnswer) (want identifie
 	} else {
 		want.TransferEncoding = "chunked"
 	}
-	return want, witness.Exchange, true, nil
+	return want, exchange, true, nil
 }
 
-// verifyWitnessedGETFramings checks each side's framing against the one its own bytes give it
-// (identifierWitnessedGETFraming), and reports whether both sides are such GETs.
-func verifyWitnessedGETFramings(left, right identifierObservedAnswer, res *identifierComparisonResult) bool {
+// verifyExchangedGETFramings checks each side's framing against the one its own bytes give it
+// (identifierExchangedGETFraming), and reports whether both sides are such GETs.
+func verifyExchangedGETFramings(left, right identifierObservedAnswer, res *identifierComparisonResult) bool {
 	governed := 0
 	for _, side := range []struct {
 		name string
 		obs  identifierObservedAnswer
 	}{{"left", left}, {"right", right}} {
-		want, exchange, isGoverned, err := identifierWitnessedGETFraming(side.obs)
+		want, exchange, isGoverned, err := identifierExchangedGETFraming(side.obs)
 		if !isGoverned {
 			continue
 		}
@@ -1228,8 +1291,8 @@ func verifyWitnessedGETFramings(left, right identifierObservedAnswer, res *ident
 				identifierOneSidedFact(side.name, "wire", "header:Content-Length", "framing differs from the one its own bytes give it", got))
 			continue
 		}
-		source := fmt.Sprintf("%s wire-bytes=%d accept-encoding=%q framing=%q/%q/%q server=%s", side.name, len(side.obs.Body),
-			exchange.AcceptEncoding, want.Encoding, want.Length, want.TransferEncoding, identifierFramingServerGo)
+		source := fmt.Sprintf("%s GET %s (%s) wire-bytes=%d accept-encoding=%q framing=%q/%q/%q server=%s", side.name, exchange.Route,
+			identifierFramedRoutes[exchange.Route], len(side.obs.Body), exchange.AcceptEncoding, want.Encoding, want.Length, want.TransferEncoding, exchange.GoVersion)
 		// Named so a run's audit shows how close live answers come to the buffer's edge.
 		if distance := len(side.obs.Body) - identifierBufferBeforeChunkingLength; distance >= -30 && distance <= 30 {
 			source += " within-30-bytes-of-2048"
@@ -2106,12 +2169,16 @@ type identifierClockWitness struct {
 	Alignment   *identifierProcessAlignment  `json:"-"`
 }
 
-// identifierWitnessedExchange is the HTTP exchange a bracket witnessed, as far as its answer's
-// framing reads it: the request's Accept-Encoding as the server reads it (the first value, "" where
-// it sent none), and the transfer coding net/http's client reports apart from the answer's headers.
+// identifierWitnessedExchange is an HTTP exchange as far as its answer's framing reads it: the
+// framed route the request reached (identifierFramedRoute), "" for any other; the request's
+// Accept-Encoding as the server reads it (the first value, "" where it sent none); the transfer
+// coding net/http's client reports apart from the answer's headers; and the Go release that built
+// the answering process, from its alignment record. It holds no identifier value.
 type identifierWitnessedExchange struct {
+	Route            string   `json:"route"`
 	AcceptEncoding   string   `json:"accept_encoding"`
 	TransferEncoding []string `json:"transfer_encoding"`
+	GoVersion        string   `json:"go_version"`
 }
 
 // identifierProcessAlignment is the record that aligns the harness's clock to one Dispatch
@@ -2961,7 +3028,7 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 		}
 		get := func(pid int, from time.Time, body []byte, acceptEncoding string, framing identifierGETFraming) identifierObservedAnswer {
 			witness := databaseWitness(pid, from)
-			witness.Exchange = &identifierWitnessedExchange{AcceptEncoding: acceptEncoding}
+			witness.Exchange = &identifierWitnessedExchange{Route: identifierFramedRoute(http.MethodGet, asks), AcceptEncoding: acceptEncoding, GoVersion: identifierFramingServerGo}
 			if framing.TransferEncoding != "" {
 				witness.Exchange.TransferEncoding = []string{framing.TransferEncoding}
 			}
@@ -3004,7 +3071,8 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 			t.Fatalf("answers of 2,048 and 2,049 bytes, each framed as its own bytes give it, did not compare: %v", result.Differences)
 		}
 		if !slices.ContainsFunc(result.Bindings, func(b identifierBindingRecord) bool {
-			return b.Kind == "derived-get-framing" && strings.Contains(b.Source, "left wire-bytes=2048") && strings.Contains(b.Source, "within-30-bytes-of-2048")
+			return b.Kind == "derived-get-framing" && strings.HasPrefix(b.Source, "left GET /api/v2/asks (api/v2_asks.go:741,769 listAsksV2) wire-bytes=2048 ") &&
+				strings.Contains(b.Source, "within-30-bytes-of-2048")
 		}) {
 			t.Fatalf("the framing audit does not name the left answer's bytes and their nearness to the buffer: %+v", result.Bindings)
 		}
@@ -3031,19 +3099,80 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 		t.Run("answer-framed-by-a-build-of-another-go-release", func(t *testing.T) {
 			other := left(sized(identifierBufferBeforeChunkingLength))
 			for _, clock := range other.Clocks {
-				clock.Witness.Alignment.GoVersion = "go1.27.2"
+				clock.Witness.Exchange.GoVersion = "go1.27.2"
 			}
 			failsBecause(t, compare(other, right(chunked)), "changed producer")
 		})
 		t.Run("answers-the-rule-does-not-govern-keep-exact-framing", func(t *testing.T) {
-			refusal := []byte("{\"code\":\"ACTOR_SESSION_MISMATCH\",\"error\":\"session mismatch\"}\n")
-			failsBecause(t, compare(get(leftPID, leftDB, refusal, "", sized(len(refusal))), get(rightPID, rightDB, refusal, "", identifierGETFraming{})),
-				"header:Content-Length presence mismatch")
+			unrouted := right(chunked)
+			for _, clock := range unrouted.Clocks {
+				clock.Witness.Exchange.Route = ""
+			}
+			failsBecause(t, compare(left(sized(identifierBufferBeforeChunkingLength)), unrouted), "header:Content-Length presence mismatch")
 			unexchanged := right(chunked)
 			for _, clock := range unexchanged.Clocks {
 				clock.Witness.Exchange = nil
 			}
 			failsBecause(t, compare(left(sized(identifierBufferBeforeChunkingLength)), unexchanged), "header:Content-Length presence mismatch")
+		})
+		t.Run("an-exchange-recorded-on-the-answer-governs-a-read-with-no-mapped-clock", func(t *testing.T) {
+			body := func(lastError string) []byte {
+				return encode(map[string]any{"last_error": lastError, "repo": "acme/widgets"})
+			}
+			settings := func(body []byte, framing identifierGETFraming) identifierObservedAnswer {
+				obs := identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body,
+					Exchange: &identifierWitnessedExchange{Route: identifierFramedRoute(http.MethodGet, "/api/v2/settings/delivery"), GoVersion: identifierFramingServerGo}}
+				if framing.TransferEncoding != "" {
+					obs.Exchange.TransferEncoding = []string{framing.TransferEncoding}
+				}
+				if framing.Length != "" {
+					obs.Header.Set("Content-Length", framing.Length)
+				}
+				return obs
+			}
+			// One side keeps a short last_error and the other the long corrected value a permission
+			// allows, so only the second passes net/http's buffer.
+			short, long := body(strings.Repeat("b", 700)), body(strings.Repeat("h", 4500))
+			permitted := identifierComparisonConfig{Mode: compareBToH, R4Permissions: []identifierR4Permission{{
+				RuleID: "control-corrected-last-error", Path: "$.last_error", Check: func(left, right any) error { return nil },
+			}}}
+			result := compareIdentifierAnswers(settings(short, sized(len(short))), settings(long, chunked), permitted)
+			if !result.Equal {
+				t.Fatalf("permitted bodies, each framed as its own bytes give it, did not compare: %v", result.Differences)
+			}
+			if !slices.ContainsFunc(result.Bindings, func(b identifierBindingRecord) bool {
+				return b.Kind == "derived-get-framing" && strings.Contains(b.Source, "right GET /api/v2/settings/delivery (api/settings_delivery.go:26,32 getDeliverySettings)")
+			}) {
+				t.Fatalf("the framing audit does not name the route and its writer: %+v", result.Bindings)
+			}
+			failsBecause(t, compareIdentifierAnswers(settings(short, sized(len(short))), settings(long, sized(len(long))), permitted), "right GET framing")
+			failsBecause(t, compareIdentifierAnswers(settings(short, chunked), settings(long, chunked), permitted), "left GET framing")
+			failsBecause(t, compareIdentifierAnswers(settings(short, sized(len(short))), settings(long, chunked), identifierComparisonConfig{Mode: compareBToH}),
+				"header:Content-Length presence mismatch")
+			unexchanged := func(obs identifierObservedAnswer) identifierObservedAnswer {
+				obs.Exchange = nil
+				return obs
+			}
+			failsBecause(t, compareIdentifierAnswers(unexchanged(settings(short, sized(len(short)))), unexchanged(settings(long, chunked)), permitted),
+				"header:Content-Length presence mismatch")
+		})
+		t.Run("framed-routes-are-the-derived-reads-alone", func(t *testing.T) {
+			for _, control := range []struct{ method, target, want string }{
+				{http.MethodGet, "/api/v2/settings/delivery", "/api/v2/settings/delivery"},
+				{http.MethodGet, "/api/v2/asks?waiting_on=me", "/api/v2/asks"},
+				{http.MethodGet, "/api/v1/projects/acme/architecture", "/api/v1/projects/{key}/architecture"},
+				{http.MethodGet, "/api/v2/delivery/timeline?from=2026-12-07T06%3A00%3A00Z&to=2026-12-14T06%3A00%3A00Z", "/api/v2/delivery/timeline"},
+				{http.MethodGet, "/api/v2/asks?as_of=2026-12-14T06:00:00Z", ""},
+				{http.MethodGet, "/api/v2/asks?as%5Fof=2026-12-14T06:00:00Z", ""},
+				{http.MethodGet, "/api/v1/projects/acme/architecture-sources", ""},
+				{http.MethodGet, "/api/v1/projects//architecture", ""},
+				{http.MethodGet, "/api/v2/settings/delivery/extra", ""},
+				{http.MethodPut, "/api/v2/settings/delivery", ""},
+			} {
+				if got := identifierFramedRoute(control.method, control.target); got != control.want {
+					t.Errorf("%s %s reaches framed route %q, want %q", control.method, control.target, got, control.want)
+				}
+			}
 		})
 	})
 }
