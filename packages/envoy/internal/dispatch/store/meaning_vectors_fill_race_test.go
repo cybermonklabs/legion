@@ -10,11 +10,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// syncKeyLock is the statement of meaning_vectors_sync that takes the source key in exclusive
-// mode, as migration 20261212052520 writes it.
-const syncKeyLock = `perform pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || p_kind || '/' || p_id, 0));`
+// syncKeyLock is the statement of meaning_vectors_sync that takes the source's owner key in
+// exclusive mode, as migration 20261212052520 writes it.
+const syncKeyLock = `perform pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || p_kind || '/' || split_part(p_id, '#', 1), 0));`
 
 // dropSyncKeyLock replaces meaning_vectors_sync with its own text less syncKeyLock: the sync as
 // it would be with a fill that locks nothing and a writer that does not wait for it.
@@ -34,11 +35,11 @@ func dropSyncKeyLock(t *testing.T, db *Store) {
 }
 
 // The fill copies a source without locking its row. A writer that deletes or re-embeds that
-// source while the fill's copy is not yet committed takes the source's key in exclusive mode in its
-// sync, so it waits for the fill and then removes or replaces the copy: no stale copy survives
-// either race. A writer that already holds the key ends the fill's batch at once (55P03) rather
-// than letting the fill wait for it. The control is the sync without its key lock, where each race
-// leaves the fill's stale copy behind.
+// source while the fill's copy is not yet committed takes the source's owner key in exclusive mode
+// in its sync, so it waits for the fill and then removes or replaces the copy: no stale copy
+// survives either race. A writer that already holds the key ends the fill's batch at once (55P03)
+// rather than letting the fill wait for it. The control is the sync without its key lock, where
+// each race leaves the fill's stale copy behind.
 func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 	t.Parallel()
 	const second = `('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector`
@@ -104,7 +105,7 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					} else {
 						testwait.Eventually(t, "the delete's sync to wait for the fill's hold of LABL-1", func() bool {
 							var waiting bool
-							if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and locktype = 'advisory' and not granted)`, writerPID).Scan(&waiting); err != nil {
+							if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1 and `+lockwaittest.WaitingOn("advisory")+`)`, writerPID).Scan(&waiting); err != nil {
 								t.Fatal(err)
 							}
 							return waiting
@@ -143,7 +144,7 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 						var waiting bool
 						if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
 							where datname = current_database() and query like '%meaning_vectors_fill_batch%'
-							  and wait_event_type = 'Lock' and pid <> pg_backend_pid())`).Scan(&waiting); err != nil {
+							  and pid <> pg_backend_pid() and `+lockwaittest.WaitingOn("transactionid")+`)`).Scan(&waiting); err != nil {
 							t.Fatal(err)
 						}
 						return waiting

@@ -87,9 +87,12 @@ begin
   if p_kind not in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') then
     return;
   end if;
-  -- The fill holds this key in share mode while it copies it, so a copy it has not committed
-  -- is never missed here; the statements below read after the lock is granted.
-  perform pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || p_kind || '/' || p_id, 0));
+  -- The fill holds this source's owner key in share mode while it copies the owner's sources, so
+  -- a copy it has not committed is never missed here; the statements below read after the lock
+  -- is granted. The key is the owner's (the issue, or the document, comment, message or ask whose
+  -- window this is), so a transaction that rewrites a document's windows holds one key, not one
+  -- per window.
+  perform pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || p_kind || '/' || split_part(p_id, '#', 1), 0));
   if current_setting('transaction_isolation') <> 'read committed' then
     if exists (
       select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
@@ -347,7 +350,7 @@ declare
   v_ids text[];
   v_valid_kinds text[];
   v_valid_ids text[];
-  v_locked bigint;
+  v_refused bigint;
   v_next_kind text;
   v_written bigint;
   v_order constant text[] := array['ask_part', 'comment_block', 'document_block', 'issue', 'message_block'];
@@ -388,16 +391,18 @@ begin
     from unnest(v_kinds, v_ids) as k(kind, id)
     join public.embeddings e on e.kind = k.kind and e.id = k.id
    where e.embedding is not null and e.model is not null;
-  -- Hold each key in share mode for the rest of the transaction rather than lock its source row:
-  -- a row lock marks the tuple and clears its page's all-frozen bit. A writer's sync takes the
-  -- key in exclusive mode, so it waits for this copy to commit and then corrects or removes it;
-  -- a key a writer holds ends the batch at once, and the copy below reads after these holds.
+  -- Hold each source's owner key in share mode for the rest of the transaction rather than lock
+  -- its source row: a row lock marks the tuple and clears its page's all-frozen bit. A writer's
+  -- sync takes the owner key in exclusive mode, so it waits for this copy to commit and then
+  -- corrects or removes it; a key a writer holds ends the batch at once, and the copy below reads
+  -- after these holds.
   if v_valid_kinds is not null then
-    select count(*) filter (where l.held) into v_locked from (
-      select pg_try_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || k.kind || '/' || k.id, 0)) as held
-        from unnest(v_valid_kinds, v_valid_ids) as k(kind, id)
+    select count(*) filter (where not l.held) into v_refused from (
+      select pg_try_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || o.kind || '/' || o.owner, 0)) as held
+        from (select distinct k.kind, split_part(k.id, '#', 1) as owner
+                from unnest(v_valid_kinds, v_valid_ids) as k(kind, id)) o
     ) l;
-    if v_locked <> array_length(v_valid_kinds, 1) then
+    if v_refused <> 0 then
       raise exception 'meaning vector fill span has a key a writer holds' using errcode = '55P03';
     end if;
   end if;

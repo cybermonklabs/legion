@@ -16,12 +16,14 @@
 package embedqueue
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -776,26 +778,30 @@ const commitChunkRows = 3
 // row whose vector came back non-finite (NaN or +/-Inf, which a model should never answer but
 // pgvector's own input parser would otherwise accept or reject with a much less specific error) is
 // reported as permanent: it is the one failure this package can attribute to the row's own content.
+//
+// The rows are sent in the order of their kind, owner and id (byOwner), and the statement's plan, a
+// nested loop over the arrays into embeddings' primary key, writes them in that order. Each row's
+// meaning-vector trigger takes its owner's key until the statement commits, so two processes'
+// statements that write windows of the same documents take those keys in one order and do not
+// wait on each other in a cycle.
 func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32) (succeeded int, permanent []pendingRow, err error) {
-	kinds := make([]string, 0, len(rows))
-	ids := make([]string, 0, len(rows))
-	hashes := make([]string, 0, len(rows))
-	literals := make([]string, 0, len(rows))
+	finite := make([]int, 0, len(rows))
 	for i, row := range rows {
-		finite := true
-		for _, f := range vectors[i] {
-			if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
-				finite = false
-				break
-			}
-		}
-		if !finite {
+		if slices.ContainsFunc(vectors[i], func(f float32) bool { return math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) }) {
 			permanent = append(permanent, row)
 			continue
 		}
-		kinds = append(kinds, row.kind)
-		ids = append(ids, row.id)
-		hashes = append(hashes, row.contentHash)
+		finite = append(finite, i)
+	}
+	slices.SortStableFunc(finite, func(a, b int) int { return byOwner(rows[a], rows[b]) })
+	kinds := make([]string, 0, len(finite))
+	ids := make([]string, 0, len(finite))
+	hashes := make([]string, 0, len(finite))
+	literals := make([]string, 0, len(finite))
+	for _, i := range finite {
+		kinds = append(kinds, rows[i].kind)
+		ids = append(ids, rows[i].id)
+		hashes = append(hashes, rows[i].contentHash)
 		literals = append(literals, embed.Literal(vectors[i]))
 	}
 	if len(kinds) == 0 {
@@ -815,17 +821,28 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	return succeeded, permanent, nil
 }
 
+// byOwner orders two rows by kind, then by owner (the id up to its first '#': an issue's key, or
+// the document, comment, message or ask a window belongs to), then by id.
+func byOwner(a, b pendingRow) int {
+	ownerA, _, _ := strings.Cut(a.id, "#")
+	ownerB, _, _ := strings.Cut(b.id, "#")
+	return cmp.Or(cmp.Compare(a.kind, b.kind), cmp.Compare(ownerA, ownerB), cmp.Compare(a.id, b.id))
+}
+
+// commitEmbeddingsStatement writes the vectors of one chunk ($1 to $4, one element a row) and the
+// model ($5), and returns a row for each row it wrote.
+const commitEmbeddingsStatement = `
+	update embeddings e
+	set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
+	    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
+	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
+	where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+	returning e.kind`
+
 // commitEmbeddingChunk writes one chunk of commitEmbeddings' rows in one implicit transaction and
 // answers how many the database recorded.
 func commitEmbeddingChunk(ctx context.Context, deps Deps, kinds, ids, hashes, literals []string) (int, error) {
-	queryRows, err := deps.Store.Pool.Query(ctx, `
-		update embeddings e
-		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
-		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		returning e.kind
-	`, kinds, ids, hashes, literals, deps.Embedder.Identity())
+	queryRows, err := deps.Store.Pool.Query(ctx, commitEmbeddingsStatement, kinds, ids, hashes, literals, deps.Embedder.Identity())
 	if err != nil {
 		return 0, fmt.Errorf("commit embeddings: %w", err)
 	}

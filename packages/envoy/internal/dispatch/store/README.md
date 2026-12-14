@@ -321,28 +321,46 @@ move, and a re-embed's replacement of an older vector each leave the old entry i
 INFRA-8789's planned maintenance sets `vacuum_index_cleanup = off` on these partitions, so an
 entry then stays until the next rebuild of its graph. PostgreSQL returns no dead row from the
 index scan, but the walk still visits each stale entry, and each takes one of the walk's candidate
-places. A moved row also stays live in its old partition until repair.
+places. A moved row also stays live in its old partition until repair. The final review's probe
+showed the effect: with `hnsw.ef_search = 10` and the iterative scan off, a walk returned 10 rows,
+then 0 once the 10 nearest rows were deleted, and 10 again after VACUUM.
 
-The search arm (#9339) must therefore check every graph hit against its live table row before it
-counts the hit, ranks it or re-ranks it: the row's owner's current `project_key`
-(`meaning_vectors_owner`) must be the walked partition's key, its source `embeddings` row must
-have `embedded_hash = content_hash`, and the arm's existing access and delete rules must admit
-it. A stale entry then costs recall, and never returns a row the caller may not read. The default
-partition can hold multiple projects and has no HNSW index; a search routed there must use an
-exact project-filtered scan. The searchable document, comment, message and ask block kinds are
-registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`'s
+Before the search arm (#9339) counts, ranks or re-ranks a graph hit, it must check the hit against
+its live table row: the row's owner's current `project_key` (`meaning_vectors_owner`) must be the
+walked partition's key, its source `embeddings` row must have `embedded_hash = content_hash`, and
+the arm's existing access and delete rules must admit it. These checks bound only what the arm
+returns: no row the reader may not read comes back. They do not stop a stale entry, such as a
+soft-deleted row's, a row moved to a project the reader cannot read, or a re-embedded row's older
+vector, from taking a candidate place in the walk and so changing which rows a reader sees and in
+what order. INFRA-6722's spec (v4, R5) requires that a hidden row change no count and no rank a
+reader sees. So #9339 must also keep walking past the entries its checks drop, so that a dropped
+entry takes no candidate place (pgvector's iterative index scan, `hnsw.iterative_scan`, with the
+checks inside the scan, is one way), and prove it with a test in which stale or hidden entries are
+nearest the query and the reader's results equal those without them; or bring the case to Sami
+for a ruling. Whether the walk's path through those entries alone changes which readable rows it
+finds is for that test to show; this pull request does not.
+
+The default partition can hold multiple projects and has no HNSW index; a search routed there must
+use an exact project-filtered scan. The searchable document, comment, message and ask block kinds
+are registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`'s
 `CheckVisibilityAdmitted` does not admit author-only visibility for them.
 
 The background fill walks existing embeddings in key order and records its cursor in
 `meaning_vectors_fill`. It locks no source row: a row lock marks the tuple and clears its page's
 all-frozen bit, which the next vacuum of `embeddings` would then read again. Each batch instead
-holds each source key with a transaction-level advisory lock in share mode
-(`hashtextextended('meaning_vectors:' || kind || '/' || id, 0)`), and the source triggers' sync
-takes the same key in exclusive mode before it reads. A writer that deletes or re-embeds a source
-while the fill's copy is uncommitted waits for the fill, then removes or replaces the copy; a batch
-that meets a key a writer holds leaves its cursor unchanged and retries at once, without waiting
-(`TestMeaningVectorFillRaceLeavesNoStaleCopy`, `TestMeaningVectorFillLeavesEmbeddingsFrozen`). It
-sleeps between batches under `DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and
+holds the key of each source's owner (the issue, or the document, comment, message or ask whose
+window it is) with a transaction-level advisory lock in share mode
+(`hashtextextended('meaning_vectors:' || kind || '/' || split_part(id, '#', 1), 0)`), and the
+source triggers' sync takes the same key in exclusive mode before it reads. A writer that deletes
+or re-embeds a source while the fill's copy is uncommitted waits for the fill, then removes or
+replaces the copy; a batch that meets a key a writer holds leaves its cursor unchanged and retries
+at once, without waiting (`TestMeaningVectorFillRaceLeavesNoStaleCopy`,
+`TestMeaningVectorFillLeavesEmbeddingsFrozen`). One key per owner keeps the server's shared lock
+table small: a transaction that rewrites a document of 200 windows holds one advisory lock, where a
+key per window would hold 400 (`TestMeaningVectorDocumentRewriteHoldsOneKey`). The embedding queue
+writes each statement's rows in owner order (`TestCommitEmbeddingsWritesAChunkInOwnerOrder`), so
+its statements take these keys in one order. The fill sleeps between batches under
+`DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and
 `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (default `2097152` bytes). WAL is measured for the
 whole cluster, including other writers. A fresh database without existing vectors starts done. A
 database with existing vectors starts paused.
@@ -415,7 +433,8 @@ statement that writes its source, which holds the source rows' locks until it co
 embedding queue therefore commits at most three rows per statement (`embedqueue.commitChunkRows`).
 On the CI Postgres image, with a partition of 149,057 random vectors and its graph (400 MB) built
 as above, on a loaded host, a statement of 96 rows took 26.5 s (median, 276 ms a vector) and one
-of three rows took 0.85 s (median; p90 0.91 s). The production-count prototype measured 59 ms a
+of three rows took 0.85 s (median; p90 0.91 s; one of 160 took 2.02 s). Nothing in the code
+bounds a statement's time. The production-count prototype measured 59 ms a
 vector on the INFRA graph, about 0.18 s for three. Before any graph exists, the 32 statements of
 a batch of 96 took 1.02 s in all against 0.84 s for one statement.
 
