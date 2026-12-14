@@ -79,7 +79,6 @@ func (e *Engine) pausesOnBacklog(ctx context.Context, tx pgx.Tx, issue record.Is
 	return slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == issue.Key }), nil
 }
 
-// pauseForBacklog is the move to backlog of issue, in the workflow, by by.
 func (e *Engine) pauseForBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue, by string) error {
 	e.logOnCommit(ctx, "workflow: a move to backlog pauses the issue; its work is saved before its agents stop",
 		"issue", issue.Key, "generation", issue.Generation, "by", by)

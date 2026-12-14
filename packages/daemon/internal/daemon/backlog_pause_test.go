@@ -141,6 +141,8 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 func TestAFailedBacklogSaveKeepsTheSlotAndShowsWhyUntilASaveSucceeds(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
+	pods := &podEndingRuntime{Runtime: rig.rt}
+	rig.sup.deps.Runtime = pods
 	rig.rt.FailSaveWorkspaceWork(doorChild, errors.New("push refused by origin"))
 	pausedChild(t, rig)
 
@@ -153,6 +155,9 @@ func TestAFailedBacklogSaveKeepsTheSlotAndShowsWhyUntilASaveSucceeds(t *testing.
 	}
 	if state := rig.machine(doorChild, claim.RoleArchitect).Claim().State; state == supervise.StateSuspended {
 		t.Fatal("the child's architect stopped while its work is unsaved")
+	}
+	if ended := pods.endedPods(); len(ended) != 0 {
+		t.Fatalf("the pods %v ended while the save fails, want the child's pod kept", ended)
 	}
 	told := append(rig.noticesTo(doorChild), rig.noticesTo(doorRoot)...)
 	if !slices.ContainsFunc(told, func(n record.Notice) bool { return n.Kind == record.BacklogSaveFailedNotice }) {
@@ -169,6 +174,61 @@ func TestAFailedBacklogSaveKeepsTheSlotAndShowsWhyUntilASaveSucceeds(t *testing.
 	}
 	if slotHeld(t, rig.pool, doorChild) {
 		t.Fatal("the child still holds its slot after its save succeeded")
+	}
+}
+
+// A start that comes while the save of a pause runs waits for the save: a todo before the save
+// succeeds ends the pause with nothing stopped, and no promotion queues the start again, so the
+// start runs once that todo comes.
+func TestAStartDuringTheSaveWaitsAndRunsOnceATodoEndsThePause(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	rig.rt.FailSaveWorkspaceWork(doorChild, errors.New("push refused by origin"))
+	_, architect := pausedChild(t, rig)
+	start, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
+		Generation: architect.Generation}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.runner.execute(rig.ctx, start); !routineWait(err) {
+		t.Fatalf("the start during the save = %v, want it waiting for the save", err)
+	}
+
+	rig.dispatch.issue = childAt("todo", 4)
+	rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V"})
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog != nil {
+		t.Fatalf("the pause after a todo before its save = %+v, want it ended", got.Backlog)
+	}
+	if err := rig.runner.execute(rig.ctx, start); err != nil {
+		t.Fatalf("the start after the todo = %v, want it run", err)
+	}
+}
+
+// A production check's look of an issue a backlog stopped waits for the pause to end rather than
+// launching its checker in a pod the pause gave back: no promotion queues a look again.
+func TestALookOfAPausedIssueWaitsForThePauseToEnd(t *testing.T) {
+	t.Parallel()
+	pool, records, root := isolatedOutboxPool(t), record.NewStore(), checkRoot()
+	putOutboxIssue(t, pool, records, root)
+	check := openCheck(root, "first")
+	check.Generation = root.Generation
+	putProductionCheck(t, pool, records, check)
+	if _, err := pool.Exec(t.Context(), `update issues set backlog_paused_at = now(), backlog_saved_at = now() where key = $1`, root.Key); err != nil {
+		t.Fatal(err)
+	}
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		handlers: []intake.Handler{&outboxFactHandler{}}, log: quietLogger(), now: time.Now}
+	look := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: check.Role, Generation: root.Generation,
+		CheckLook: 1, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID(), Task: "Production check of " + root.Key}, time.Now())
+
+	if err := runner.execute(t.Context(), look); !routineWait(err) {
+		t.Fatalf("the look of the paused issue = %v, want it waiting for the pause to end", err)
+	}
+	if resumes := rt.CallsOf("Resume"); len(resumes) != 0 {
+		t.Fatalf("the look of the paused issue resumed %+v, want nothing launched", resumes)
 	}
 }
 

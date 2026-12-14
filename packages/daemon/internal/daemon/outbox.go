@@ -4215,11 +4215,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (afterCloseStart), which run after the close too: the check or the retro record that
 		// fenced the row above holds it to an issue out of the workflow.
 		//
-		// An issue a move to backlog paused starts nothing until admission gives its return a slot
-		// (workflow's ResumeFromBacklog), whatever its status: a todo puts it back in the workflow
-		// before that. The promotion that ends the pause queues the starts its claims need, so a row
-		// finished here is owed by none. admit's finishFencedStarts keeps a held start of such an
-		// issue: that row waits for the slot the promotion grants.
+		// An issue a move to backlog paused starts nothing until the pause ends. While its save runs
+		// every start waits: a todo before the save succeeds ends the pause with nothing stopped and
+		// no promotion to queue the start again (workflow's returnFromBacklog). Once the save has
+		// stopped the issue, a production check's look and a checker's resume still wait, since no
+		// promotion queues them again, and a workflow start finishes: the promotion that ends the
+		// pause (workflow's ResumeFromBacklog) queues the starts its claims need, whatever the
+		// issue's status meanwhile. admit's finishFencedStarts keeps a held start of such an issue:
+		// that row waits for the slot the promotion grants.
+		if issue.Backlog != nil && (issue.SavingForBacklog() || !workflowStart(payload)) {
+			return routineWaiting{err: wait.Errorf("the %s start on %s waits for its backlog pause to end", payload.Role, issue.Key)}
+		}
 		if workflowStart(payload) {
 			if record.OutOfWorkflow(issue.Status) || issue.Backlog != nil {
 				r.log.Info("outbox start of an issue that has left the workflow or is paused; finished without acting", "row", row.ID,

@@ -43,7 +43,6 @@ func (i Issue) ReturnsFromBacklog() bool {
 	return i.StoppedForBacklog() && InWorkflow(i)
 }
 
-// backlogPauseOf is the pause the issue columns read hold.
 func backlogPauseOf(at, savedAt *time.Time, failure string) *BacklogPause {
 	if at == nil {
 		return nil
