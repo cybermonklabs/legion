@@ -218,8 +218,12 @@ func (f *KillFences) keep(entry FenceEntry) {
 	f.entries = append(f.entries, entry)
 }
 
-// Last is the last fence of instance, and whether there is one.
+// Last is the last fence of instance, and whether there is one; a run that keeps no fences (nil)
+// has none.
 func (f *KillFences) Last(instance string) (FenceEntry, bool) {
+	if f == nil {
+		return FenceEntry{}, false
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for i := len(f.entries) - 1; i >= 0; i-- {
@@ -382,11 +386,11 @@ func init() {
 // takeKillFence is the kill fence: just before the driver sends replica signal, it scrapes
 // replica and snapshots the taps, and keeps both in the run's fences, so the comparison sums the
 // process's last scrape and cuts the taps there. A scrape or a snapshot that fails fails the
-// step, and the driver sends no signal. A driver without MakerFences, a run of side A's observer
-// alone, keeps no fence.
+// step, and the driver sends no signal. A driver without MakerFences, or one whose run keeps no
+// fences (a run of side A's observer alone, KillFences nil), keeps no fence.
 func takeKillFence(ctx context.Context, e *EventContext, replica ReplicaProcess, signal string) error {
 	fences, ok := e.Sessions.(MakerFences)
-	if !ok {
+	if !ok || fences.KillFences() == nil {
 		return nil
 	}
 	scrapes, ok := e.Sessions.(MakerScrapes)
@@ -2226,6 +2230,37 @@ func (s *workloadSessions) HarnessConn() *nats.Conn { return s.work.conn }
 // heldRegistrationInterval is the registration interval HoldRegistrations gives a session, longer
 // than any run, so its own registrations wait until the release.
 const heldRegistrationInterval = 100 * 365 * 24 * time.Hour
+
+var (
+	_ MakerAcks   = (*workloadSessions)(nil)
+	_ MakerFences = (*workloadSessions)(nil)
+)
+
+// Acks is MakerAcks' read of the acknowledgement tap that the run's counters observer holds.
+func (s *workloadSessions) Acks() (AckTapObservation, error) {
+	a := attemptOf(s.work.oc.Run)
+	if a == nil {
+		return AckTapObservation{}, errors.New("the run has no counters observer, whose acknowledgement tap side B's makers read")
+	}
+	return a.observeAcks()
+}
+
+// SnapshotTaps is MakerFences' snapshot of the taps that the run's counters observer holds.
+func (s *workloadSessions) SnapshotTaps(ctx context.Context) (TapsSnapshot, error) {
+	a := attemptOf(s.work.oc.Run)
+	if a == nil {
+		return TapsSnapshot{}, errors.New("the run has no counters observer, whose taps a kill fence snapshots")
+	}
+	return a.snapshotTaps(ctx)
+}
+
+// KillFences is where the run's counters observer keeps its kill fences, nil in a run with none.
+func (s *workloadSessions) KillFences() *KillFences {
+	if a := attemptOf(s.work.oc.Run); a != nil {
+		return &a.fences
+	}
+	return nil
+}
 
 // StreamState is MakerStream's read of the stream's info.
 func (s *workloadSessions) StreamState(ctx context.Context) (StreamState, error) {

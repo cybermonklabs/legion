@@ -1581,6 +1581,10 @@ type countersAttempt struct {
 	stopReaders   context.CancelFunc
 	readers       sync.WaitGroup
 	readerErrs    []string
+
+	// fences is the run's kill fences, which its session driver keeps (MakerFences).
+	fences KillFences
+
 	baseline      []ProgramMetrics
 	baselineErr   string
 	phases        []CountersPhaseScrape
@@ -1721,7 +1725,54 @@ func (a *countersAttempt) start(ctx context.Context, v driverReads) (err error) 
 			}
 		})
 	}
+	runAttempts.Store(a.run, a)
 	return nil
+}
+
+// runAttempts is the counters attempt of each run, by the run as the driver applies it
+// (EffectiveRun), from its start until it stops: the attempt whose acknowledgement tap and kill
+// fences side B's makers reach through the run's session driver (workloadSessions' MakerAcks and
+// MakerFences). A run with no counters observer has none.
+var runAttempts sync.Map
+
+// attemptOf is the counters attempt of run, nil where run has none.
+func attemptOf(run *EffectiveRun) *countersAttempt {
+	a, _ := runAttempts.Load(run)
+	attempt, _ := a.(*countersAttempt)
+	return attempt
+}
+
+// observeAcks is the acknowledgement tap's record so far (AckTap.Observe).
+func (a *countersAttempt) observeAcks() (AckTapObservation, error) {
+	a.mu.Lock()
+	acks := a.acks
+	a.mu.Unlock()
+	if acks == nil {
+		return AckTapObservation{}, errors.New("counters: the acknowledgement tap is not running")
+	}
+	return acks.Observe()
+}
+
+// snapshotTaps flushes each tap and counts what each has taken, for a kill fence.
+func (a *countersAttempt) snapshotTaps(ctx context.Context) (TapsSnapshot, error) {
+	a.mu.Lock()
+	requests, replies, acks := a.requests, a.replies, a.acks
+	a.mu.Unlock()
+	if requests == nil || replies == nil || acks == nil {
+		return TapsSnapshot{}, errors.New("counters: the taps are not running")
+	}
+	if err := errors.Join(requests.Flush(ctx), replies.Flush(ctx), acks.Flush(ctx)); err != nil {
+		return TapsSnapshot{}, err
+	}
+	snap := TapsSnapshot{At: a.clock.Now(), Taken: map[string]int{}}
+	for _, n := range requests.Counts() {
+		snap.Taken["requests"] += n
+	}
+	if err := errors.Join(replies.taken(func() { snap.Taken["replies"] = len(replies.replies) }),
+		acks.taken(func() { snap.Taken["acknowledgements"] = len(acks.record) })); err != nil {
+		return TapsSnapshot{}, err
+	}
+	return snap, nil
 }
 
 // viewConnz is v's /connz?subs=1&auth=true of a server, every page, each read as a ConnzRead.
@@ -1816,6 +1867,7 @@ func (a *countersAttempt) cutTaps(ctx context.Context) error {
 // stop ends the scrape rounds, the readers, the taps and the run's book of holds, once the
 // comparison is written.
 func (a *countersAttempt) stop() {
+	runAttempts.CompareAndDelete(a.run, a)
 	a.endReaders()
 	a.mu.Lock()
 	a.closeTaps()
