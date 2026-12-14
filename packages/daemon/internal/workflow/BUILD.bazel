@@ -378,6 +378,7 @@ go_test(
         "silence_test.go",
         "silent_phase_worker_test.go",
         "stack_rebase_test.go",
+        "stacked_cross_tree_test.go",
         "stacked_merge_rename_test.go",
         "stacked_merge_test.go",
         "stale_request_planless_test.go",
