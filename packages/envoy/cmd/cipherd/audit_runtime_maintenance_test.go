@@ -151,13 +151,8 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 			completed := false
 			t.Run("actual-serving-boot", func(t *testing.T) { _, _, _, boot = bootServingPrefix(t, binary); completed = true })
 			if completed {
-				var failed []string
-				if !boot.skipped() {
-					failed = append(failed, "the serving boot did not serve with the source version recorded, or built or recorded the pending concurrent index")
-				}
-				loaderFailed, loaderAbsent := boot.Loader.keptCauses("the serving boot with only a timestamped concurrent file pending")
-				failed = append(failed, loaderFailed...)
-				judgeObservation(e, "serving-boot-skips-concurrent", "actual-serving-boot", "the real serving boot serves with the source version recorded, neither builds nor records the pending concurrent index, and its log up to its listening line holds neither the parsing Load's line nor a switch line", failed, withAbsent(failed, nil, loaderAbsent), map[string]any{"boot": boot})
+				failed, absent := boot.causes()
+				judgeObservation(e, "serving-boot-skips-concurrent", "actual-serving-boot", "the real serving boot serves with the source version recorded, neither builds nor records the pending concurrent index, and its log up to its listening line holds neither the parsing Load's line nor a switch line", failed, withAbsent(failed, nil, absent), map[string]any{"boot": boot})
 			} else {
 				e.unknown("serving-boot-skips-concurrent", "actual-serving-boot", "complete actual serving boot", "target scenario ended before its observations completed")
 			}

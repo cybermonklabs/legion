@@ -834,34 +834,73 @@ func TestAGapOverTheBoundIsRecordedWithItsSplitAndCounters(t *testing.T) {
 	}
 }
 
-// A monitor keeps its sampleGapsKept largest gaps, by start, its largest among them, and counts the
-// rest, so the records it keeps and the rest it counts are every gap its verdict saw.
+// Each monitor keeps its sampleGapsKept largest gaps, by start, its largest among them, and counts
+// the rest, so the records it keeps and the rest it counts are every gap over the bound its verdict
+// saw.
 func TestAMonitorKeepsItsLargestGapsAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	gaps := []int{130, 101, 170, 120, 105, 190, 111, 140, 160, 102, 180, 125, 115, 150, 108, 175, 135, 103, 155, 165}
-	var w raceLocks
-	read := time.Unix(2000, 0)
-	w.answer(raceSample{}, clockAt(read))
+	at := []time.Time{time.Unix(2000, 0)}
 	for _, ms := range gaps {
-		read = read.Add(raceSamplePeriod)
-		w.answer(raceSample{}, clockAt(read))
-		read = read.Add(time.Duration(ms) * time.Millisecond)
-		w.answer(raceSample{}, clockAt(read))
+		next := at[len(at)-1].Add(raceSamplePeriod)
+		at = append(at, next, next.Add(time.Duration(ms)*time.Millisecond))
 	}
-	got := w.finish("stopped").GapsOverBound
-	if len(got.Records)+got.Unkept != len(gaps) || len(got.Records) != sampleGapsKept || got.NearMisses != len(gaps) {
-		t.Fatalf("kept %d records and counted %d more, with %d intervals over 50 ms; want %d kept and %d counted of %d gaps over the bound", len(got.Records), got.Unkept, got.NearMisses, sampleGapsKept, len(gaps)-sampleGapsKept, len(gaps))
-	}
-	largest := slices.Sorted(slices.Values(gaps))[len(gaps)-sampleGapsKept:]
-	var kept []int
-	for i, r := range got.Records {
-		kept = append(kept, int(r.Milliseconds))
-		if i > 0 && !r.Start.After(got.Records[i-1].Start) {
-			t.Errorf("record %d starts at %s, not after the one before it", i, r.Start)
+	over := 0
+	for i := 1; i < len(at); i++ {
+		if at[i].Sub(at[i-1]) > raceSampleBound {
+			over++
 		}
 	}
-	if slices.Sort(kept); !slices.Equal(kept, largest) || float64(slices.Max(kept)) != w.MaxGapMS {
-		t.Errorf("kept the gaps %v with a max gap of %v ms; want the largest, %v", kept, w.MaxGapMS, largest)
+	largest := slices.Sorted(slices.Values(gaps))[len(gaps)-sampleGapsKept:]
+	for _, c := range []struct {
+		monitor string
+		// record feeds the monitor a sample at each of at, and answers its records and, where its
+		// verdict measures one, its largest gap.
+		record func(at []time.Time) (sampleGaps, *float64)
+	}{
+		{"race", func(at []time.Time) (sampleGaps, *float64) {
+			var w raceLocks
+			for _, read := range at {
+				w.answer(raceSample{}, clockAt(read))
+			}
+			got := w.finish("stopped")
+			return got.GapsOverBound.sampleGaps, &got.MaxGapMS
+		}},
+		{"mixed-key", func(at []time.Time) (sampleGaps, *float64) {
+			var w unrelatedLocks
+			for _, read := range at {
+				w.answer(unrelatedSample{}, clockAt(read))
+			}
+			w.end()
+			return w.GapsOverBound.sampleGaps, &w.MaxGapMS
+		}},
+		{"closed-set", func(at []time.Time) (sampleGaps, *float64) {
+			samples := make([]closedSnapshot, len(at))
+			for i, sent := range at {
+				samples[i] = closedSnapshot{At: sent, clock: clockAt(sent.Add(10 * time.Millisecond))}
+			}
+			return closedGapRecords(samples, at[0], at[len(at)-1]), nil
+		}},
+	} {
+		t.Run(c.monitor, func(t *testing.T) {
+			got, maxGapMS := c.record(at)
+			if len(got.Records)+got.Unkept != over || len(got.Records) != sampleGapsKept || got.Open != nil || got.NearMisses != len(gaps) {
+				t.Fatalf("kept %d records and counted %d more, with %d intervals over 50 ms and open gap %+v; want %d kept and %d counted of %d gaps over the bound", len(got.Records), got.Unkept, got.NearMisses, got.Open, sampleGapsKept, over-sampleGapsKept, over)
+			}
+			var kept []int
+			for i, r := range got.Records {
+				kept = append(kept, int(r.Milliseconds))
+				if i > 0 && !r.Start.After(got.Records[i-1].Start) {
+					t.Errorf("record %d starts at %s, not after the one before it", i, r.Start)
+				}
+			}
+			if slices.Sort(kept); !slices.Equal(kept, largest) {
+				t.Errorf("kept the gaps %v; want the largest, %v", kept, largest)
+			}
+			if maxGapMS != nil && float64(slices.Max(kept)) != *maxGapMS {
+				t.Errorf("kept a largest gap of %d ms beside a verdict's max gap of %v ms", slices.Max(kept), *maxGapMS)
+			}
+		})
 	}
 }
 

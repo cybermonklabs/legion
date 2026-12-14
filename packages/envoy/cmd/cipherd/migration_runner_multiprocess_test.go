@@ -160,6 +160,16 @@ func (b servingBoot) skipped() bool {
 	return b.Listened && b.SourceRecords == 1 && b.IndexRecords == 0 && !b.IndexExists
 }
 
+// causes are serving-boot-skips-concurrent's failed parts and the evidence it lacks (withAbsent):
+// a boot that breaks its contract (skipped), or whose log shows it ran the parsing Load.
+func (b servingBoot) causes() (failed, absent []string) {
+	if !b.skipped() {
+		failed = append(failed, "the serving boot did not serve with the source version recorded, or built or recorded the pending concurrent index")
+	}
+	loaderFailed, absent := b.Loader.keptCauses("the serving boot with only a timestamped concurrent file pending")
+	return append(failed, loaderFailed...), absent
+}
+
 // bootServingPrefix boots binary's serving process on a fresh database, stops it, and reads what
 // that boot migrated. A boot that exits without serving is part of the observation.
 func bootServingPrefix(t *testing.T, binary string) (string, approvalFixture, *pgx.Conn, servingBoot) {
