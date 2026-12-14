@@ -10,18 +10,18 @@ effect is the point's episode. `refutes` shows that `WorkPointClosesNothing` doe
 
 namespace Workflow.Faults.WorkPointCloses
 
-/-- Go's `Step`. -/
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
-    let st := closeOwed { s, effects := [] } (fun o => o.effect == e.effect) OutcomeDelivered
+    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) OutcomeDelivered
     (st.s, st.effects)
+  else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
   else if e.kind == EventWorkPoint then
-    let st := closeOwed { s, effects := [] } (fun o => o.effect == e.point.episode) OutcomeDelivered
+    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.point.episode) OutcomeDelivered
     (st.s, st.effects)
   else (s, [])
 
-open Witness in
+open C5Witness in
 /-- The work point of the implementer's owed task closes it. -/
 theorem refutes : ¬ WorkPointClosesNothing step := by
   intro h
