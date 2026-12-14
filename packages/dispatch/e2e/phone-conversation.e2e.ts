@@ -7,16 +7,19 @@ import {
   createIssue,
   createMessage,
   createProject,
+  editMessage,
   getComment,
   getIssue,
   getMyState,
   patchIssue,
+  putIssueState,
   resolveComment,
 } from "./api";
 import { expectUncovered } from "./layout";
-import { isLiveSocketUrl } from "./live-socket-watch";
+import { isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -1477,6 +1480,101 @@ test("on a phone, Jump to latest covers none of the issue's tabs, the controls a
     await page.evaluate((y) => window.scrollTo(0, y), end);
     await expectPill(page, jump, settled);
     expect(lost).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** Where the reader's view stands, read in one pass: the window's scroll and height, the top of
+ *  the card `turn` names in the window, and the top of the issue's properties sidebar in the
+ *  window and down the page. */
+function readersView(page: Page, turn: string) {
+  return page.evaluate((turnId) => {
+    const card = document.querySelector(
+      `ol[aria-label="Conversation turns"] [data-turn="${turnId}"]`
+    );
+    const sidebar = document.querySelector('aside[aria-label="Issue properties"]');
+    if (card === null || sidebar === null) {
+      throw new Error(`expected the turn ${turnId} and the issue's properties sidebar`);
+    }
+    const sidebarTop = sidebar.getBoundingClientRect().top;
+    return {
+      page: window.scrollY,
+      sidebarDown: window.scrollY + sidebarTop,
+      sidebarTop,
+      turnTop: card.getBoundingClientRect().top,
+      window: window.innerHeight,
+    };
+  }, turn);
+}
+
+// On a phone the issue page holds its properties sidebar first in the document and draws it
+// after the Conversation (`order-last`), so the browser's scroll anchoring took the sidebar for
+// its anchor whenever part of it was in the window: a turn growing between the turns the reader
+// read and the sidebar scrolled the page down by the growth, and every turn above it moved up
+// (`IssuePage.tsx`, the sidebar's `[overflow-anchor:none]`). An edit is no activity and moves no
+// card (`conversation-model.ts`), so the older turn its session edits grows where it stands, below
+// the newest turn the page placed the reader at, and the page follows no newest turn for it.
+// SLOW(>=2s): three turns seeded, the Conversation loaded at 390x664, and the edit waited out at
+// the page's once-a-second refresh.
+test("on a phone, a turn growing above the properties sidebar leaves the reader's view where it was @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Growth above the sidebar" });
+  await createMessage(issue.key, { body: "Oldest turn" }, session);
+  const edited = await createMessage(issue.key, { body: "The turn its session edits" }, session);
+  const newest = await createMessage(issue.key, { body: "Newest turn" }, session);
+  // Far beyond the issue's head, so no card draws `New` and no dwell's mark redraws the cards
+  // under the reader before the edit does.
+  await putIssueState(issue.key, { last_read_seq: 10_000 });
+  const rewritten = [
+    "Rewritten once the reader had the page open: the export now runs in three stages.",
+    "The first stage copies the ledger as it stood at midnight, the second checks every row",
+    "against the system it came from and sets aside each one that differs, and the third",
+    "writes the archive, records where it went and who may read it, and tells the owners of",
+    "every row set aside. A stage that fails stops the export there, and the next run starts",
+    "again at that stage rather than at the first. The archive is kept for ninety days.",
+  ].join(" ");
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    // The three turns leave part of the sidebar in this window, under the newest turn the page
+    // places the reader at.
+    await page.setViewportSize({ height: 664, width: 390 });
+    const sockets = watchLiveSockets(page);
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const newestTurn = `message:${newest.id}`;
+    const turns = page.getByRole("list", { name: "Conversation turns" });
+    await expect(turns.locator(`[data-turn="${newestTurn}"]`)).toBeVisible();
+    // Dispatch subscribes the page's event feed before it sends `events_start`, so the edit
+    // after it reaches the page.
+    await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
+    const before = await settledValue("the reader's view before the edit", () =>
+      readersView(page, newestTurn)
+    );
+    expect(
+      before.sidebarTop < before.window,
+      `SETUP: no part of the properties sidebar is in the ${before.window} px window: its top is at ${before.sidebarTop} px`
+    ).toBe(true);
+
+    await editMessage(edited.id, { body: rewritten }, session);
+    const editedTurn = turns.locator(`[data-turn="message:${edited.id}"]`);
+    await expect(editedTurn).toContainText("The archive is kept for ninety days.");
+    const after = await settledValue("the reader's view after the edit", () =>
+      readersView(page, newestTurn)
+    );
+    const grown = after.sidebarDown - before.sidebarDown;
+    expect(
+      grown,
+      "SETUP: the edit grew nothing between the newest turn and the sidebar"
+    ).toBeGreaterThan(1);
+    const moved = { page: after.page - before.page, turn: after.turnTop - before.turnTop };
+    expect(
+      Math.abs(moved.turn) <= 1 && Math.abs(moved.page) <= 1,
+      `on a phone, a turn that grew ${grown} px above the properties sidebar moved the reader's view: the newest turn by ${moved.turn} px and the page by ${moved.page} px`
+    ).toBe(true);
   } finally {
     await alice.close();
   }
