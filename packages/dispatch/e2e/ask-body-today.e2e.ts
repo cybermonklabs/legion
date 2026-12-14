@@ -1496,10 +1496,13 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
     `${api}/agents`,
+    `${api}/agents/states`,
     `${api}/credential-requests`,
     `${api}/inbox`,
     `${api}/issues`,
     `${api}/me/agents/state`,
+    `${api}/me/asks/by-session`,
+    `${api}/me/asks/waiting-count`,
     `${api}/priorities`,
     `${api}/projects`,
     `${issue}/subscribers`,
