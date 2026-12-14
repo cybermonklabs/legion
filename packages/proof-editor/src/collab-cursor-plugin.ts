@@ -44,24 +44,29 @@ const INWARD_LABEL_CLASS = "proof-collab-cursor__label--inward";
  * a dispatch would nest in the update under way. An awareness change reaches the editor outside
  * any Yjs transaction, so the transaction the read dispatches is never written into another
  * person's change (`./caret-through-their-changes.ts` says why that matters).
+ *
+ * Why the editor comes in with the awareness. ProseMirror draws the decorations of a plugin that a
+ * reconfigure adds before it makes that plugin's view (`EditorView.updateStateInner` reads every
+ * `decorations` prop, then `updatePluginViews`). A view taken from this plugin's own `view` would
+ * not exist at the draw that installs the peer cursors, so that draw would put a peer's caret on
+ * the focused reader's caret. A key pressed before the next redraw would then act beside that
+ * widget.
  */
-export function collabCursorPlugin(awareness: Awareness): Plugin {
+export function collabCursorPlugin(awareness: Awareness, editor: EditorView): Plugin {
   const peerCursors: Plugin = yCursorPlugin(awareness, {
     cursorBuilder: collabCursorBuilder,
     selectionBuilder: collabSelectionBuilder,
   });
   const peerCursorsView = peerCursors.spec.view;
   if (peerCursorsView === undefined) throw new Error("y-prosemirror's cursor plugin has no view");
-  let editor: EditorView | undefined;
   return new Plugin({
     ...peerCursors.spec,
     props: {
       ...peerCursors.spec.props,
       decorations: (state) =>
-        editor?.hasFocus() ? peerDecorationsAwayFromCaret(state) : yCursorPluginKey.getState(state),
+        editor.hasFocus() ? peerDecorationsAwayFromCaret(state) : yCursorPluginKey.getState(state),
     },
     view: (view) => {
-      editor = view;
       const readThePageFirst = (_changes: unknown, origin: unknown): void => {
         if (origin === "local" || !canReadTheCaret(view)) return;
         readThePage(view);

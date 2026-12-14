@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { EditorState, Plugin } from "@milkdown/kit/prose/state";
+import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet, EditorView } from "@milkdown/kit/prose/view";
 import type { Window } from "happy-dom";
 import {
@@ -155,18 +155,20 @@ test("a caret label that would pass the end of its box hangs back from the caret
         getBoundingClientRect: { value: () => rect(0, boxWidth) },
         scrollLeft: { value: 0 },
       });
-      // Made before the view, which makes its observer as its plugins' views start.
+      // Made before the plugin's view, which makes its observer as it starts.
       Object.defineProperty(window, "ResizeObserver", {
         configurable: true,
         value: KeptResizeObserver,
       });
       await withCaretLayout(window, barAt, async () => {
         const view = new EditorView(box as unknown as HTMLElement, {
-          state: EditorState.create({
-            plugins: [ySyncPlugin(fragment), collabCursorPlugin(awareness)],
-            schema,
-          }),
+          state: EditorState.create({ plugins: [ySyncPlugin(fragment)], schema }),
         });
+        view.updateState(
+          view.state.reconfigure({
+            plugins: [...view.state.plugins, collabCursorPlugin(awareness, view)],
+          })
+        );
         const putCarets = async (carets: [Awareness, number][]) => {
           const { mapping } = ySyncPluginKey.getState(view.state).binding;
           for (const [peer, at] of carets) {
@@ -300,11 +302,13 @@ test("a peer caret inside a hidden block reads no box on remote updates", async 
       const root = window.document.body.appendChild(window.document.createElement("div"));
       await withCaretLayout(window, { bob: BOX_WIDTH - 20 }, async () => {
         const view = new EditorView(root as unknown as HTMLElement, {
-          state: EditorState.create({
-            plugins: [ySyncPlugin(fragment), collabCursorPlugin(awareness), hiddenBlock],
-            schema,
-          }),
+          state: EditorState.create({ plugins: [ySyncPlugin(fragment), hiddenBlock], schema }),
         });
+        view.updateState(
+          view.state.reconfigure({
+            plugins: [...view.state.plugins, collabCursorPlugin(awareness, view)],
+          })
+        );
         const prototype = window.HTMLElement.prototype;
         const measure = prototype.getBoundingClientRect;
         const boxes: Element[] = [];
@@ -362,3 +366,63 @@ test("a peer caret inside a hidden block reads no box on remote updates", async 
     ydoc.destroy();
   }
 });
+
+for (const focused of [false, true]) {
+  test(`installing peer cursors ${focused ? "hides a peer on the focused reader's caret in its first draw" : "draws a peer on an unfocused editor's selection"}`, async () => {
+    const { parseMarkdown, schema } = await createHeadlessProof();
+    const ydoc = new Y.Doc();
+    const fragment = ydoc.getXmlFragment("prosemirror");
+    prosemirrorToYXmlFragment(parseMarkdown("Two readers edit these words.\n"), fragment);
+    const awareness = new Awareness(ydoc);
+    const peerDoc = new Y.Doc();
+    const peer = new Awareness(peerDoc);
+    peer.setLocalStateField("user", { color: "#b45309", name: "bob" });
+    try {
+      await withDomWindow(async (window) => {
+        const root = window.document.body.appendChild(window.document.createElement("div"));
+        const view = new EditorView(root as unknown as HTMLElement, {
+          state: EditorState.create({ plugins: [ySyncPlugin(fragment)], schema }),
+        });
+        try {
+          await yieldUntil(
+            () => ySyncPluginKey.getState(view.state).binding.mapping.size > 0,
+            "the shared document"
+          );
+          const at = 1;
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+          if (focused) view.focus();
+          expect(view.hasFocus()).toBe(focused);
+          const { mapping } = ySyncPluginKey.getState(view.state).binding;
+          const position = absolutePositionToRelativePosition(at, fragment, mapping);
+          peer.setLocalStateField("cursor", { anchor: position, head: position });
+          applyAwarenessUpdate(awareness, encodeAwarenessUpdate(peer, [peer.clientID]), "peer");
+
+          view.updateState(
+            view.state.reconfigure({
+              plugins: [...view.state.plugins, collabCursorPlugin(awareness, view)],
+            })
+          );
+          const labels = () =>
+            Array.from(view.dom.querySelectorAll(".proof-collab-cursor__label")).map(
+              (label) => label.textContent
+            );
+          expect(
+            labels(),
+            "the install's first draw put a peer widget on the reader's caret"
+          ).toEqual(focused ? [] : ["bob"]);
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at + 1)));
+          expect(labels(), "moving off the peer's caret did not draw it").toEqual(["bob"]);
+        } finally {
+          await queuedSoFar();
+          view.destroy();
+          await queuedSoFar();
+        }
+      });
+    } finally {
+      awareness.destroy();
+      peer.destroy();
+      peerDoc.destroy();
+      ydoc.destroy();
+    }
+  });
+}

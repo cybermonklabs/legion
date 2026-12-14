@@ -593,7 +593,7 @@ function installCollabCursorsWhenReady(
     }
 
     try {
-      const cursorPlugin = collabCursorPlugin(awareness);
+      const cursorPlugin = collabCursorPlugin(awareness, view);
       const nextPlugins = view.state.plugins.concat(cursorPlugin);
       ctx.set(prosePluginsCtx, nextPlugins);
       // Made over what the reader did that ProseMirror has not read yet (`readThePage`).
