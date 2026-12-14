@@ -37,6 +37,7 @@ func pauseHeadSource(t *testing.T, r *rig, epoch uint64) {
 	if err != nil || !paused.Paused {
 		t.Fatalf("pause head source %d: %+v, %v", epoch, paused, err)
 	}
+	awaitHeadSourcePaused(t, r, epoch, true)
 }
 
 func resumeHeadSource(t *testing.T, r *rig, epoch uint64) {
@@ -45,6 +46,25 @@ func resumeHeadSource(t *testing.T, r *rig, epoch uint64) {
 	if err != nil || resumed.Paused {
 		t.Fatalf("resume head source %d: %+v, %v", epoch, resumed, err)
 	}
+	awaitHeadSourcePaused(t, r, epoch, false)
+}
+
+// awaitHeadSourcePaused waits until the consumer's own leader reports the paused state. The meta
+// leader answers a pause or a resume once it proposes the change, before the consumer's leader
+// applies it, and a source message written in between waits for the next heartbeat.
+func awaitHeadSourcePaused(t *testing.T, r *rig, epoch uint64, want bool) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("head source %d's leader to report paused %v", epoch, want), func() (bool, bool) {
+		consumer, err := r.js.PushConsumer(testnats.Context(t), catchuptest.ContextRecordsStream, catchuptest.HeadSourceConsumer(epoch))
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := consumer.Info(testnats.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Paused, info.Paused == want
+	})
 }
 
 func landingSample(t *testing.T, s *catchup.Service, name string) float64 {
