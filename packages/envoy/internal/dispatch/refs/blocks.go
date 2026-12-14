@@ -309,9 +309,11 @@ type VersionBlocks struct {
 	PublicationSeq *int64
 	// A write already read its rendering back; only these exact bytes share that read.
 	Read *pmdoc.VersionRead
-	// Earlier is a whole read of version Number-1 that an earlier indexing of the document made
-	// (BlockIndexing.VersionRead), used only where it read that version's exact stored bytes.
-	Earlier *pmdoc.VersionRead
+	// Reads are whole reads that writes and indexings of the document made of some of its versions
+	// in this process (BlockIndexing.VersionRead, pmdoc.StoredVerdict.Read). One is used only for
+	// the exact bytes it read: this version's where Read does not hold them, and version Number-1's
+	// stored bytes.
+	Reads []*pmdoc.VersionRead
 	// Carried is where the index's rows stand at version Number-1 where the index does not hold
 	// that version and the block-index reconciliation carried them through it (CarryRows): the
 	// version is compared with those places, and a row Carried does not name takes this version.
@@ -332,9 +334,12 @@ type BlockIndexing struct {
 	firstIndexing  bool
 	publicationSeq *int64
 	won            bool
-	// earlier is VersionBlocks.Earlier, which movedReadings reads the version before this one
-	// from where it holds that version's bytes.
-	earlier *pmdoc.VersionRead
+	// reads is VersionBlocks.Reads, which movedReadings reads the version before this one from
+	// where one of them holds that version's bytes.
+	reads []*pmdoc.VersionRead
+	// parses counts the versions the plan read whole itself (pmdoc.ReadVersion), not from a read
+	// it was handed (Parses).
+	parses int
 	// rule is the marking rule of the build planning the pass (BlockIndexMarkingRule), which the
 	// fence decides the pass's win at the version the row stands at on, and whether its stand
 	// clears the document's mark (queueStand).
@@ -527,7 +532,7 @@ type BlockIndexing struct {
 // facts as they stand. A pass that loses the fence states Beside alone, and Queue writes its
 // nodes and nothing else. The zero Beside changes nothing.
 func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int, now time.Time, version VersionBlocks) (BlockIndexing, error) {
-	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, rule: rule, held: index, publicationSeq: version.PublicationSeq, earlier: version.Earlier}
+	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, rule: rule, held: index, publicationSeq: version.PublicationSeq, reads: version.Reads}
 	beside := version.Beside
 	// The fence decides first, so a pass that loses it plans nothing and writes nothing of its own.
 	if !index.stand.admits(version.Number, rule) {
@@ -960,15 +965,20 @@ func (b BlockIndexing) Cited(ctx context.Context, q store.Queryer) ([]Target, er
 }
 
 // VersionRead is the whole read of the version b indexed, where its plan compared a block in place
-// and parsed that version itself to do so (pmdoc.ReadVersion), else nil. The next indexing of the
-// document can take it as VersionBlocks.Earlier, from another request. A read the write supplied
-// (VersionBlocks.Read) is not answered: its tree is the write's read-back, which the write's
-// caller holds too.
+// and so read it, parsed or handed to it, else nil. The next indexing of the document can take it
+// in VersionBlocks.Reads, from another request: a read is never changed once made, and is used
+// only for the exact bytes it read.
 func (b BlockIndexing) VersionRead() *pmdoc.VersionRead {
-	if b.held.source == nil || !b.held.source.parsed {
+	if b.held.source == nil {
 		return nil
 	}
 	return b.held.source.read
+}
+
+// Parses is how many versions b's plan read whole itself (pmdoc.ReadVersion), not from a read it
+// was handed (VersionBlocks.Read and Reads).
+func (b BlockIndexing) Parses() int {
+	return b.parses
 }
 
 // Held is what the document's block index holds once the indexing is written.

@@ -478,13 +478,15 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// text the fork was stored as before the write, where that tree was inside the schema
 	// (batchWrite.judgeStored). A write that leaves the text as it was stores nothing to judge.
 	// The blocks the judgement excused are logged only once it has refused nothing, so a batch it
-	// refuses logs none of them.
+	// refuses logs none of them. The judgement's read of markdown is kept for the version that
+	// stores those bytes, which the settlement after this write indexes (versionReads).
 	if opts.refuse != nil && !unchanged {
-		excused, err := opts.refuse.judgeStored(weighedFrom != nil, beforeMarkdown, tree.Node(), markdown)
+		excused, read, err := opts.refuse.judgeStored(weighedFrom != nil, beforeMarkdown, tree.Node(), markdown)
 		if err != nil {
 			return err
 		}
 		s.logExcusedBlocks(artifactID, excused)
+		s.versionReads.put(artifactID, read)
 	}
 	// An agent's or API write is refused when a check block it introduces breaks a rule of a check
 	// CI proves or of `ci_repo`, a block pointer it introduces names a block of a type its
@@ -2512,28 +2514,28 @@ func (w *batchWrite) options() liveWriteOptions {
 }
 
 // judgeStored judges markdown, the text the write stores as after, as an upload of it would be
-// judged (pmdoc.RefuseMisreadStored), and answers the blocks that judgement excused, or its
-// refusal named by the operation that wrote the refused block (editBatch.storedRefusal).
-// previous is the text the document was stored as before the write. It is compared with the tree
-// the batch started from (editBatch.beforeTree), not the one the operation read: a block a
-// browser added has no id until settlement stamps it, and the edit stamps it first
-// (stampAskBlockIDs), so only the batch's tree names it with the id the fork holds it under after
-// the write, which the judgement matches the two texts' blocks by. Where the tree the operation
-// read before the write was outside the schema (beforeValid false), no text of it excuses
-// anything, and the judgement is against nothing.
-func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, error) {
+// judged (pmdoc.RefuseMisreadStored), and answers the blocks that judgement excused and the whole
+// read it made of markdown, or its refusal named by the operation that wrote the refused block
+// (editBatch.storedRefusal). previous is the text the document was stored as before the write. It
+// is compared with the tree the batch started from (editBatch.beforeTree), not the one the
+// operation read: a block a browser added has no id until settlement stamps it, and the edit
+// stamps it first (stampAskBlockIDs), so only the batch's tree names it with the id the fork holds
+// it under after the write, which the judgement matches the two texts' blocks by. Where the tree
+// the operation read before the write was outside the schema (beforeValid false), no text of it
+// excuses anything, and the judgement is against nothing.
+func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, *pmdoc.VersionRead, error) {
 	var before *pmdoc.Node
 	if beforeValid {
 		before = w.batch.beforeTree
 	}
 	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if verdict.Refusal != nil {
-		return nil, w.batch.storedRefusal(w.ops, w.valid, verdict)
+		return nil, nil, w.batch.storedRefusal(w.ops, w.valid, verdict)
 	}
-	return verdict.Excused, nil
+	return verdict.Excused, verdict.Read, nil
 }
 
 // finishBatch is the tail both edit routes run once their batch has applied (ApplyOps,

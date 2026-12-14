@@ -40,12 +40,12 @@ func indexVersionWithTargets(t *testing.T, tx pgx.Tx, artifact string, number, s
 // IndexBlocks would, without writing it.
 func planVersion(t *testing.T, tx pgx.Tx, artifact string, number int, at time.Time, markdown string, blocks []model.ArtifactBlock) BlockIndexing {
 	t.Helper()
-	return planVersionAfter(t, tx, artifact, number, at, markdown, blocks, nil)
+	return planVersionAfter(t, tx, artifact, number, at, markdown, blocks)
 }
 
-// planVersionAfter is planVersion with earlier as the read an earlier indexing made of the version
-// before number (VersionBlocks.Earlier).
-func planVersionAfter(t *testing.T, tx pgx.Tx, artifact string, number int, at time.Time, markdown string, blocks []model.ArtifactBlock, earlier *pmdoc.VersionRead) BlockIndexing {
+// planVersionAfter is planVersion with reads as the whole reads earlier writes and indexings made of
+// versions of the document (VersionBlocks.Reads).
+func planVersionAfter(t *testing.T, tx pgx.Tx, artifact string, number int, at time.Time, markdown string, blocks []model.ArtifactBlock, reads ...*pmdoc.VersionRead) BlockIndexing {
 	t.Helper()
 	ctx := context.Background()
 	index, err := ReadBlockIndex(ctx, tx, artifact)
@@ -57,7 +57,7 @@ func planVersionAfter(t *testing.T, tx pgx.Tx, artifact string, number int, at t
 		t.Fatal(err)
 	}
 	indexing, err := PlanBlocks(ctx, tx, index, BlockIndexMarkingRule, at, VersionBlocks{
-		ArtifactID: artifact, Record: record, Number: number, At: at, Markdown: markdown, Blocks: blocks, Earlier: earlier,
+		ArtifactID: artifact, Record: record, Number: number, At: at, Markdown: markdown, Blocks: blocks, Reads: reads,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -65,10 +65,11 @@ func planVersionAfter(t *testing.T, tx pgx.Tx, artifact string, number int, at t
 	return indexing
 }
 
-// A missing reading and ambiguous candidates must not be counted as comparisons made. A read of
-// the version before, handed over by an earlier indexing (VersionBlocks.Earlier), changes no
-// answer: the plan answers the same with that version's read, and with a read of other bytes,
-// which it does not use, as with none.
+// A missing reading and ambiguous candidates must not be counted as comparisons made. A read
+// handed to the plan (VersionBlocks.Reads) changes no answer, and the plan parses no version a read
+// of its exact bytes was handed for: it parses both versions it compares with no read, the newer
+// one alone with the earlier version's read, both with a read of other bytes, which it does not
+// use, and neither with a read of each. A pass that compares nothing parses nothing.
 func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 	t.Parallel()
 	type cut = struct{ nodeType, text string }
@@ -136,12 +137,30 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, earlier := range []struct {
-				name string
-				read *pmdoc.VersionRead
-			}{{"no earlier read", nil}, {"the earlier version's read", own}, {"a read of other bytes", other}} {
-				if counts := planVersionAfter(t, tx, artifact, number, at, markdown, blocks, earlier.read).readings; counts != row.want {
-					t.Errorf("version %d of %q, written %q, with %s, counts the readings %+v, want %+v", number, row.before, markdown, earlier.name, counts, row.want)
+			current, err := pmdoc.ReadVersion(markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, handed := range []struct {
+				name   string
+				reads  []*pmdoc.VersionRead
+				parses int
+			}{
+				{"no read", nil, 2},
+				{"the earlier version's read", []*pmdoc.VersionRead{own}, 1},
+				{"a read of other bytes", []*pmdoc.VersionRead{other}, 2},
+				{"a read of each version", []*pmdoc.VersionRead{current, own}, 0},
+			} {
+				indexing := planVersionAfter(t, tx, artifact, number, at, markdown, blocks, handed.reads...)
+				if counts := indexing.readings; counts != row.want {
+					t.Errorf("version %d of %q, written %q, with %s, counts the readings %+v, want %+v", number, row.before, markdown, handed.name, counts, row.want)
+				}
+				wantParses := handed.parses
+				if row.skip {
+					wantParses = 0
+				}
+				if parses := indexing.Parses(); parses != wantParses {
+					t.Errorf("version %d of %q, with %s, parsed %d versions, want %d", number, row.before, handed.name, parses, wantParses)
 				}
 			}
 		})
@@ -524,7 +543,7 @@ func TestASuppliedReadIsSharedOnlyForItsOwnBytes(t *testing.T) {
 		if shared := source.read == read; shared != (supplied == markdown) {
 			t.Errorf("a read of %q is shared for %q: %t", supplied, markdown, shared)
 		}
-		if whole := source.whole(); whole == nil || whole.Markdown != markdown {
+		if whole, _ := source.whole(); whole == nil || whole.Markdown != markdown {
 			t.Errorf("the version %q is read as %+v", markdown, whole)
 		}
 	}

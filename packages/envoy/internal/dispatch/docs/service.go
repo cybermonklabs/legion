@@ -265,11 +265,12 @@ type Service struct {
 	// less: the number of blocks above which a write leaves a version's blocks to the block-index
 	// reconciliation (indexDocument).
 	blockIndexBound int
-	// readings is how this process's block indexing answered the blocks it compared in place
-	// since the block-index tick last logged them (readingTally).
+	// readings is how this process's block indexing answered the blocks it compared in place, and
+	// how many versions it read whole itself, since the block-index tick last logged them
+	// (readingTally).
 	readings readingTally
-	// versionReads is the whole read of the version each recently indexed document's last plan
-	// read, which the document's next plan compares its blocks with (planBlockIndex).
+	// versionReads holds the whole reads that recent writes and block indexings of each document
+	// made, which its next plan is handed (planBlockIndex, applyLiveOperation).
 	versionReads versionReads
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.

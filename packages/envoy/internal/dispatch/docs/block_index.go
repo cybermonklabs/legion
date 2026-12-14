@@ -211,7 +211,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
 		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||
-		readings != (refs.ReadingCounts{}) ||
+		readings != (tallied{}) ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
@@ -229,14 +229,16 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		// of another build served, which decides nothing of which events the tick reads and makes
 		// it owe the object pass (readEventsAfterCursor). same=, different=, unknown= and
 		// ambiguous= are how every block indexing of this process, in a request or in a tick,
-		// answered the blocks it compared in place since the last line (readingTally).
+		// answered the blocks it compared in place since the last line, and parsed= how many
+		// versions those indexings read whole themselves rather than from a read handed to them
+		// (readingTally).
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
 			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
 			"stale_lenses_gone", tick.StaleLensesGone,
 			"same", readings.Same, "different", readings.Different,
-			"unknown", readings.Unknown, "ambiguous", readings.Ambiguous,
+			"unknown", readings.Unknown, "ambiguous", readings.Ambiguous, "parsed", readings.Parses,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
 			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
@@ -251,24 +253,32 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 }
 
 // readingTally sums how the block indexings of one process answered the blocks they compared in
-// place (refs.ReadingCounts), across the request goroutines and the block-index tick that index.
+// place (refs.ReadingCounts) and how many versions they read whole themselves, across the request
+// goroutines and the block-index tick that index.
 type readingTally struct {
 	mu     sync.Mutex
-	counts refs.ReadingCounts
+	counts tallied
 }
 
-func (t *readingTally) add(counts refs.ReadingCounts) {
+// tallied is a readingTally's sum.
+type tallied struct {
+	refs.ReadingCounts
+	// Parses is how many versions the indexings read whole themselves (refs.BlockIndexing.Parses).
+	Parses int
+}
+
+func (t *readingTally) add(counts refs.ReadingCounts, parses int) {
 	t.mu.Lock()
-	t.counts = t.counts.Add(counts)
+	t.counts = tallied{ReadingCounts: t.counts.Add(counts), Parses: t.counts.Parses + parses}
 	t.mu.Unlock()
 }
 
 // take answers the sum since the last take and starts a new one.
-func (t *readingTally) take() refs.ReadingCounts {
+func (t *readingTally) take() tallied {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	counts := t.counts
-	t.counts = refs.ReadingCounts{}
+	t.counts = tallied{}
 	return counts
 }
 
