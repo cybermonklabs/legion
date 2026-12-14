@@ -411,14 +411,14 @@ func deref(value *string) string {
 }
 
 // SetStatusAt updates an issue's status through PATCH /api/v1/issues/{key}, fenced on the issue's
-// sequence as the caller read it (expected_sequence), as HandOver fences its own write: Dispatch
-// refuses the write with ISSUE_CHANGED when anything was recorded on the issue since that read,
-// rather than writing over it. Every event moves the sequence, the daemon's own messages among
-// them, so a refusal says only that the read is stale: the caller reads the issue again and decides
-// from what it then shows (the outbox's status row), or answers its own caller so (the routes that
-// write a status for a caller). It returns the issue as Dispatch answers the write: as the write
-// left it, at the sequence of the event the write made (issue.updated, or issue.closed for done).
-// Dispatch appends that event for every status it is sent, the issue's own status included.
+// sequence as the caller read it (expected_sequence): Dispatch refuses the write with
+// ISSUE_CHANGED when anything was recorded on the issue since that read, rather than writing over
+// it. Every event moves the sequence, the daemon's own messages among them, so a refusal says only
+// that the read is stale: the caller reads the issue again and decides from what it then shows
+// (the outbox's status row), or answers its own caller so (the routes that write a status for a
+// caller). It returns the issue as Dispatch answers the write: as the write left it, at the
+// sequence of the event the write made (issue.updated, or issue.closed for done). Dispatch appends
+// that event for every status it is sent, the issue's own status included.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
 	var response issueResponse
 	if err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), daemonWrite{
@@ -667,20 +667,6 @@ func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan PlanWrite
 		PlanWrite: plan,
 		Actor:     c.actor(key),
 	}, nil)
-}
-
-// HandOver writes issue's status for its hand-over to Legion, on the issue's sequence as the client
-// read it (expected_sequence), so a person's move since that read is refused (ISSUE_CHANGED) rather
-// than overwritten. An issue that does not yet carry LegionLabel has it added in the same PATCH
-// (labels_add, resolved inside Dispatch's row lock so a label another actor adds after this read
-// cannot be lost), and the one event the write makes carries both. An issue a person already
-// labelled gets the status alone.
-func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) error {
-	write := daemonWrite{Status: status, ExpectedSequence: issue.LastSeq, Actor: c.actor(issue.Key)}
-	if !issue.HandedOver {
-		write.LabelsAdd = []string{LegionLabel}
-	}
-	return c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), write, nil)
 }
 
 // PostMessage writes a durable notice. Dispatch replays the answer for the same key and request;

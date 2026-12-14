@@ -179,9 +179,6 @@ func (d *postingDispatch) SetAcceptanceStatus(ctx context.Context, write dispatc
 func (d *postingDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("postingDispatch takes no hand-over")
-}
 func (d *postingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("postingDispatch releases no claim")
 }
@@ -288,9 +285,6 @@ func (d *laneBoard) SetAcceptanceStatus(ctx context.Context, write dispatch.Acce
 }
 func (d *laneBoard) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
-}
-func (d *laneBoard) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("laneBoard takes no hand-over")
 }
 func (d *laneBoard) ReleaseClaim(context.Context, string) error {
 	return errors.New("laneBoard releases no claim")
@@ -573,8 +567,8 @@ func (h enqueuingByID) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (int
 }
 
 // A row written with its id through the workflow's store wakes its lane as it commits, as a row
-// written without one does: a catch-up that claims kept decisions (workflow.EnqueueNaming, the
-// hand-over's and the ready's) is published at once rather than after the next sweep.
+// written without one does: a catch-up that claims kept decisions (workflow.EnqueueNaming,
+// workflow.HandOverKept's and the ready's) is published at once rather than after the next sweep.
 func TestARowWrittenWithItsIDRunsOnItsLaneWithoutASweep(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

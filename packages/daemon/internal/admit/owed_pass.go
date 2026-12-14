@@ -129,10 +129,10 @@ func (a *operation) beginPass() *passRun {
 }
 
 // applyOwedPass is the owed pass (intake.OwedPass): promote, with the block judged (Apply's block
-// rule), the owed todo wake and the free-slot wake of its end (endPass), the waits log and the
-// linger deadline's report, as a fact that wrote records ran its pass before the pass rule owed
-// it. It runs where a pass is owed, as the count stood when it began, and no pass committed after
-// the one the timer measured its rest from began (fact.Since): a pass that took the fact lock
+// rule), the owed todo wake and the free-slot wake of its end (endPass) and the waits log, as a
+// fact that wrote records ran its pass before the pass rule owed it. It runs where a pass is owed,
+// as the count stood when it began, and no pass committed after the one the timer measured its
+// rest from began (fact.Since): a pass that took the fact lock
 // between the timer's firing and this fact, a rank read's or a tick's, makes the rest the timer
 // waited a rest from a stale pass, so this runs no pass, pays nothing and judges nothing, and the
 // timer waits its rest from that pass instead. It reports the slots its pass released.

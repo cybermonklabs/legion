@@ -47,6 +47,10 @@ const (
 	dequeueDelivered    = "outbox merge-queue removal delivered to the merger"
 )
 
+// dequeueTreeLeft is the why the merging rule gives for an issue whose tree has left the workflow,
+// its root done (workflow's leftMergingAt, record.TreeLeft), word for word as the workflow writes it.
+const dequeueTreeLeft = "the issue's tree left the workflow"
+
 // dequeueWait bounds each wait of this test on the daemon's own work: an event through the
 // intake, a read of GitHub, a fact, and an outbox row's tries, the longest of whose waits here is
 // the four seconds before a row's fourth try (the outbox's backoff, fault.Backoff). It is
@@ -148,22 +152,22 @@ const dequeueRetry = 20 * time.Millisecond
 //     the gate. The row neither wakes it nor publishes while the gate is closed, and once the test
 //     opens the gate, with what changed in the version it approves recorded, the merger is woken
 //     and told once.
-//  10. The issue's tree lingers: its root has closed, and a linger leaves every member where it
-//     stood, so the issue still stands in merging, but the close suspended the tree's merger, and
-//     the workflow no longer works the phase. An issue that is its own root leaves merging when that
-//     root closes, so this case's issue is a member of a second root that is done and lingers. The
-//     removal reads nothing, owes nothing, publishes nothing and wakes nobody.
+//  10. The issue's tree has closed: its root is done, and the tree's close leaves every member
+//     where it stands, so the issue still stands in merging, but the root's leave suspended the
+//     tree's merger, and the workflow does not work the phase of a tree that left it
+//     (record.TreeLeft). An issue that is its own root leaves merging when that root closes, so
+//     this case's issue is a member of a second root that is done. The removal reads nothing, owes
+//     nothing, publishes nothing and wakes nobody.
 //  11. The record does not show the pull request open: the same holds. The record shows it closed
 //     only after the boot, since the boot's start read reads every issue whose pull request the
 //     record shows open, and the boot waits for that read.
 //  12. The read row judges the issue again just before it reads GitHub, so a read the workflow
 //     queued while the issue merged reads nothing, owes nothing and publishes nothing once the
-//     issue's tree starts to linger before the read runs. The issue is a member of a second root,
-//     as in case 10, and that root closes and lingers after the read is queued. A role-message
-//     lane runs one row at a time, so GitHub holds the read of an earlier removal of the same pull
-//     request unanswered while the second removal queues its read and the root closes; that
-//     earlier read is the one GitHub counts, and the fact it applies finds the issue gone from
-//     merging too.
+//     issue's tree closes before the read runs. The issue is a member of a second root, as in
+//     case 10, and that root closes after the read is queued. A role-message lane runs one row at
+//     a time, so GitHub holds the read of an earlier removal of the same pull request unanswered
+//     while the second removal queues its read and the root closes; that earlier read is the one
+//     GitHub counts, and the fact it applies finds the issue gone from merging too.
 //  13. The same holds when the record shows the pull request closed after the read is queued.
 //  14. An issue out of the workflow, at a Dispatch status that takes it out (record.OutOfWorkflow),
 //     reads nothing, owes nothing, publishes nothing and wakes nobody, its phase still merging.
@@ -188,9 +192,9 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	retired := rig.seed(t, phase.Merging, supervise.StateRetired, false)
 	failed := rig.seed(t, phase.Merging, supervise.StateFailed, true)
 	gated := rig.seed(t, phase.Merging, supervise.StateSuspended, true)
-	lingering := rig.seedUnderSecondRoot(t, true)
+	treeClosed := rig.seedUnderSecondRoot(t, true)
 	closed := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
-	lingersLater := rig.seedUnderSecondRoot(t, false)
+	treeClosesLater := rig.seedUnderSecondRoot(t, false)
 	closedLater := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
 	outOfWorkflow := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
 	mergedRecord := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
@@ -363,8 +367,8 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.wokenOnce(t, issue)
 	})
 
-	t.Run("an issue whose tree lingers reads nothing", func(t *testing.T) {
-		rig.dropped(t, lingering, lingering.head, "lingers")
+	t.Run("an issue whose tree has closed reads nothing", func(t *testing.T) {
+		rig.dropped(t, treeClosed, treeClosed.head, dequeueTreeLeft)
 	})
 
 	t.Run("a pull request the record does not show open reads nothing", func(t *testing.T) {
@@ -372,8 +376,8 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.dropped(t, closed, closed.head, "the pull request is closed")
 	})
 
-	t.Run("a read queued before the tree lingers reads nothing", func(t *testing.T) {
-		rig.queuedBeforeItLeft(t, lingersLater, rig.closeTree, "lingers")
+	t.Run("a read queued before the tree closes reads nothing", func(t *testing.T) {
+		rig.queuedBeforeItLeft(t, treeClosesLater, rig.closeTree, dequeueTreeLeft)
 	})
 
 	t.Run("a read queued before the record shows the pull request closed reads nothing", func(t *testing.T) {
@@ -574,10 +578,10 @@ func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.Cla
 
 // seedUnderSecondRoot records, before the boot, one case's issue in merging as a member of a tree
 // whose root is another issue. The member carries what seed gives an issue: its released merger,
-// bound to the root's lifecycle, and the open pull request seed records. lingering records the
-// root closed and lingering already (closedAndLingering); otherwise the root stands open in merging
-// until a case closes it (closeTree).
-func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIssue {
+// bound to the root's lifecycle, and the open pull request seed records. closed records the root
+// closed already (closedRoot); otherwise the root stands open in merging until a case closes it
+// (closeTree).
+func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, closed bool) dequeueIssue {
 	t.Helper()
 	index := len(r.issues) + 1
 	key := r.cfg.Project + "-" + strconv.Itoa(index)
@@ -589,8 +593,8 @@ func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIs
 	issue.topic = notify.RoleTopicPrefix + string(issue.merger)
 
 	root := startedAgainIssue(r.cfg, rootKey, rootKey, phase.Merging)
-	if lingering {
-		root = closedAndLingering(root)
+	if closed {
+		root = closedRoot(root)
 	}
 	seedWorkflowTree(t, r.cfg.PostgresDSN, r.project, root, merger)
 	putOutboxIssue(t, r.pool, r.records, startedAgainIssue(r.cfg, key, rootKey, phase.Merging))
@@ -602,16 +606,15 @@ func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIs
 	return r.track(issue)
 }
 
-// closedAndLingering is root as its close leaves a tree that lingers: done, its linger deadline an
-// hour away, and every member left where it stood (record.TreeLingers).
-func closedAndLingering(root record.Issue) record.Issue {
-	until := time.Now().Add(time.Hour)
-	root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", &until
+// closedRoot is root as a person's done leaves it: out of the workflow, which takes its tree with
+// it (record.TreeLeft), while the tree's close leaves every member where it stands.
+func closedRoot(root record.Issue) record.Issue {
+	root.Phase, root.Status, root.DispatchStatus = phase.Done, "done", "done"
 	return root
 }
 
-// closeTree records the root of issue's tree closed and lingering (closedAndLingering). A case
-// calls it after the boot, on an issue seedUnderSecondRoot gave a root that stands open.
+// closeTree records the root of issue's tree closed (closedRoot). A case calls it after the boot,
+// on an issue seedUnderSecondRoot gave a root that stands open.
 func (r *dequeueRig) closeTree(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	member := readIssue(t, r.pool, issue.key)
@@ -622,7 +625,7 @@ func (r *dequeueRig) closeTree(t *testing.T, issue dequeueIssue) {
 	if root == nil {
 		t.Fatalf("the record holds no root %s for %s", member.Tree, issue.key)
 	}
-	putOutboxIssue(t, r.pool, r.records, closedAndLingering(*root))
+	putOutboxIssue(t, r.pool, r.records, closedRoot(*root))
 }
 
 // openPullRequest is issue's pull request open at the issue's head on main, as GitHub last read

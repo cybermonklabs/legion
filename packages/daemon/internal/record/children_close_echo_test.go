@@ -127,7 +127,7 @@ func TestAnUnsequencedChildReadKeepsTheStatusAndTreeRules(t *testing.T) {
 	}{
 		{name: "member", tree: parent, statusRules: true},
 		{name: "root", tree: child},
-		{name: "handed over", tree: parent, handedOver: parent},
+		{name: "carried orphan", tree: parent, handedOver: parent},
 	} {
 		for _, status := range []string{"todo", "in_progress", "testing", "future_status", "backlog", "triage", "done", "icebox"} {
 			t.Run(tc.name+"/"+status, func(t *testing.T) {

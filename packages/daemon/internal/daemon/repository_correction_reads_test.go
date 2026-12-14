@@ -30,14 +30,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -226,8 +223,7 @@ func TestRepositoryCorrectionWaitsWhileARoleAppIsNotInstalledAndTheNextEventAppl
 // default branch renamed since is the one the record takes; an App uninstalled since leaves the
 // change waiting with GitHub's reason and the record where it was, as for an App never installed;
 // a read GitHub does not answer writes nothing, while its event is applied all the same, the
-// record taking its sequence; and a hand-over, whose preparation (prepareHandover) reads GitHub
-// at the hand-over, takes the renamed branch as an event does.
+// record taking its sequence.
 func TestRepositoryCorrectionWritesGitHubsAnswerAtTheCorrection(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-1041"
@@ -262,10 +258,6 @@ func TestRepositoryCorrectionWritesGitHubsAnswerAtTheCorrection(t *testing.T) {
 			},
 			correct: deliverCorrection,
 			seq:     2},
-		{name: "a hand-over the outbox prepares",
-			change:  func(github *changingGitHub, _ *installations) { github.rename("release/v2") },
-			correct: handOverCorrection,
-			branch:  "release/v2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			installs := &installations{}
@@ -302,43 +294,16 @@ func deliverCorrection(t *testing.T, w *workflowRuntime, client *repositoryDispa
 	deliver(t, w, client, issue("LEGION-1041", strangerRepo, "in_progress", true, "", 2))
 }
 
-// handOverCorrection applies the correction the outbox's hand-over applies: its preparation
-// (prepareHandover, which the outbox runs outside the fact lock) and then the engine's pass over
-// the fact admission's consumeHandover builds from it, Dispatch's resolution with GitHub's read.
-func handOverCorrection(t *testing.T, w *workflowRuntime, _ *repositoryDispatch) {
-	t.Helper()
-	ctx := context.Background()
-	handover, err := w.prepareHandover(ctx, intake.Handover{Issue: "LEGION-1041", ResolvedRepo: strangerRepo})
-	if err != nil {
-		t.Fatalf("prepare the hand-over: %v", err)
-	}
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		stored, err := w.records.Issue(ctx, tx, "LEGION-1041")
-		if err != nil {
-			return err
-		}
-		return w.engine.ApplyRepositoryChange(ctx, tx, *stored, intake.DispatchIssue{
-			Key:                   "LEGION-1041",
-			ResolvedRepo:          handover.ResolvedRepo,
-			RepositoryRead:        handover.RepositoryRead,
-			RepositoryRefusal:     handover.RepositoryRefusal,
-			RepositoryRefusalKind: handover.RepositoryRefusalKind,
-		})
-	}); err != nil {
-		t.Fatalf("apply the hand-over's correction: %v", err)
-	}
-}
-
 // A correction whose reads GitHub does not answer writes nothing and says nothing, and its issue
 // is owed a follow (requestFollowOf) that the refresher makes at once, no other follow being owed
 // here, and again on its backoff (reads().retry) while GitHub still does not answer, each pass
 // reading the repository again and writing nothing: the record stays where it was, with nothing
 // waiting and nothing said. Once GitHub answers, the follow corrects the record onto GitHub's
 // spelling and default branch, with no further event of the issue and no boot, as any correction
-// does, and the follow is settled. A live event and a hand-over owe it alike. The repository is
-// one no record names, which nothing else reads again. Control: with no follow owed for such a
-// correction, nothing in the running process read the change again, and the record stayed on the
-// repository the issue left until the issue's next event or the next boot.
+// does, and the follow is settled. The repository is one no record names, which nothing else reads
+// again. Control: with no follow owed for such a correction, nothing in the running process read
+// the change again, and the record stayed on the repository the issue left until the issue's next
+// event or the next boot.
 func TestACorrectionGitHubDidNotAnswerIsFollowedOnceGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-1041"
@@ -347,11 +312,10 @@ func TestACorrectionGitHubDidNotAnswerIsFollowedOnceGitHubAnswers(t *testing.T) 
 		// correct moves key onto strangerRepo as the row's pass does.
 		correct func(t *testing.T, w *workflowRuntime, client *repositoryDispatch)
 		// seq is the Dispatch sequence the record holds once the row's pass is applied: an
-		// event's is applied though its correction writes nothing, and a hand-over carries none.
+		// event's is applied though its correction writes nothing.
 		seq int64
 	}{
 		{name: "a live event", correct: deliverCorrection, seq: 2},
-		{name: "a hand-over the outbox prepares", correct: handOverCorrection, seq: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			installs := &installations{}
@@ -441,8 +405,8 @@ func TestAFollowOwedForOneIssueReadsAnotherAskedForWhileItIsOwed(t *testing.T) {
 }
 
 // An issue a follow is owed for, whose reads GitHub still does not answer, starts no follow pass
-// when it is asked for again (requestFollowOf), as each event or hand-over of it asks: the pass
-// that left it owed armed the follow's own clock (reads().retry's first wait, 30 s in production,
+// when it is asked for again (requestFollowOf), as each event of it asks: the pass that left it
+// owed armed the follow's own clock (reads().retry's first wait, 30 s in production,
 // productionRepositoryReads), and the issue waits for that. Each pass reads the records,
 // Dispatch's whole listing and GitHub, so through a GitHub outage a pass at each ask would cost
 // that much per event. The ask is counted all the same, and an issue no pass owes yet is followed

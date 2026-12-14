@@ -45,15 +45,20 @@ const membersOwedRelease = "the release that brings a re-admitted tree's members
 // open, one whose spec opened while its Verification document waits, and one whose gate opened
 // while its tree's lifecycle was not open are all marked, since no promotion has brought their
 // members back. Its way back, the last paragraph of the migration's header, drops the column and
-// deletes the migration's version row, and the roll-forward marks the same roots again.
+// deletes the migration's version row, and the roll-forward marks the same roots again. The
+// migration, its way back and its roll forward run with no migration above this one but
+// beforeSeedVersions applied, as a rollback past it starts below 20261214080226, which drops the
+// issues.linger_until the mark reads and carries no way back; the upgrade to the newest release
+// then keeps every mark.
 func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, membersOwedVersion-1)
-	// Each of beforeSeedVersions is applied here, before the seed, and Migrate, which decides each
-	// migration on its own row, then applies this one and every later one not yet applied, and
-	// passes over those; none of them reads or writes this one's column, nor this one theirs.
+	// Each of beforeSeedVersions is applied here, before the seed; migrateThrough then applies this
+	// one alone, and the last Migrate, which decides each migration on its own row, every later one
+	// not yet applied, passing over those. None of them reads or writes this one's column, nor this
+	// one theirs.
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
@@ -67,25 +72,25 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 		}
 	}
 	records := record.NewStore()
-	root := func(key, status string, generation uint64, at phase.Phase, linger *time.Time) record.Issue {
+	root := func(key, status string, generation uint64, at phase.Phase) record.Issue {
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: generation, Status: status,
-			DispatchStatus: status, Rank: "A", HandedOver: true, LingerUntil: linger, Repo: "acme/widgets", DefaultBranch: "main",
+			DispatchStatus: status, Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets"}
 	}
 	parent := "LEGION-1"
-	lingers := time.Date(2026, 11, 23, 18, 0, 0, 0, time.UTC)
+	admittedAt := time.Date(2026, 11, 23, 18, 0, 0, 0, time.UTC)
 	approved := 3
 	seed := []record.Issue{
-		root("LEGION-1", "todo", 2, phase.Admitted, nil),
-		root("LEGION-2", "in_progress", 2, phase.Admitted, nil),
-		root("LEGION-3", "todo", 2, phase.Admitted, nil),         // gate opened first, its tree's lifecycle open: owed
-		root("LEGION-31", "todo", 2, phase.Admitted, nil),        // spec opened, criteria not yet: owed
-		root("LEGION-4", "todo", 2, phase.Admitted, nil),         // gate opened first, its tree's cleanup reserved: owed
-		root("LEGION-5", "todo", 1, phase.Admitted, nil),         // a root that never ran
-		root("LEGION-6", "todo", 2, phase.Admitted, nil),         // promoted, then set back to todo, holding its slot
-		root("LEGION-62", "todo", 2, phase.Admitted, nil),        // promoted, then released for a wait and set back to todo
-		root("LEGION-7", "backlog", 2, phase.Admitted, &lingers), // parked again, lingering
-		root("LEGION-8", "todo", 2, phase.Planning, nil),         // its first phase started
+		root("LEGION-1", "todo", 2, phase.Admitted),
+		root("LEGION-2", "in_progress", 2, phase.Admitted),
+		root("LEGION-3", "todo", 2, phase.Admitted),    // gate opened first, its tree's lifecycle open: owed
+		root("LEGION-31", "todo", 2, phase.Admitted),   // spec opened, criteria not yet: owed
+		root("LEGION-4", "todo", 2, phase.Admitted),    // gate opened first, its tree's cleanup reserved: owed
+		root("LEGION-5", "todo", 1, phase.Admitted),    // a root that never ran
+		root("LEGION-6", "todo", 2, phase.Admitted),    // promoted, then set back to todo, holding its slot
+		root("LEGION-62", "todo", 2, phase.Admitted),   // promoted, then released for a wait and set back to todo
+		root("LEGION-7", "backlog", 2, phase.Admitted), // parked again
+		root("LEGION-8", "todo", 2, phase.Planning),    // its first phase started
 		{Key: "LEGION-9", Tree: "LEGION-1", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", DispatchStatus: "todo", Rank: "B", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 	}
@@ -96,10 +101,10 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range seed {
 			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status, rank,
-				handed_over, linger_until, last_dispatch_seq, repo, default_branch, github_repo)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14, $15)`,
+				handed_over, last_dispatch_seq, repo, default_branch, github_repo)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12, $13, $14)`,
 				issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
-				issue.DispatchStatus, issue.Rank, issue.HandedOver, issue.LingerUntil, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
+				issue.DispatchStatus, issue.Rank, issue.HandedOver, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
 				return err
 			}
 		}
@@ -116,11 +121,11 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 			if err != nil {
 				return err
 			}
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: len(slots), AdmittedAt: lingers}); err != nil {
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: len(slots), AdmittedAt: admittedAt}); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, "LEGION-62", lingers); err != nil {
+		if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, "LEGION-62", admittedAt); err != nil {
 			return err
 		}
 		return nil
@@ -137,8 +142,8 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	writeAsTheReleaseBefore(t, store, record.DesignGate{Issue: "LEGION-31", Step: record.DesignStepCriteria, ArtifactID: "criteria-LEGION-31",
 		LatestVersion: 1})
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the members' mark: %v", err)
+	if applied := migrateThrough(t, store, membersOwedVersion); applied != 1 {
+		t.Fatalf("migrate through the members' mark applied %d migrations, want this one", applied)
 	}
 	const owed = `select key || ' ' || members_owed::text from issues order by key`
 	want := []string{"LEGION-1 true", "LEGION-2 false", "LEGION-3 true", "LEGION-31 true", "LEGION-4 true", "LEGION-5 false",
@@ -155,10 +160,16 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	if got := append(rowsAsText(t, store, column), rowsAsText(t, store, version)...); !reflect.DeepEqual(got, []string{"0", "0"}) {
 		t.Fatalf("after the way back the column and the version row = %v, want neither", got)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
+	if applied := migrateThrough(t, store, membersOwedVersion); applied != 1 {
+		t.Fatalf("the roll forward after the way back applied %d migrations, want this one again", applied)
 	}
 	if got := rowsAsText(t, store, owed); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the marks after the roll-forward = %v, want %v", got, want)
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate to the newest release: %v", err)
+	}
+	if got := rowsAsText(t, store, owed); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the marks after the upgrade to the newest release = %v, want %v", got, want)
 	}
 }

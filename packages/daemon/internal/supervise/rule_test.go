@@ -188,7 +188,7 @@ func TestTheOperatorsSuspensionTakesASuspendedClaimOver(t *testing.T) {
 	if got := h.store.load(testToken).SuspendedBy; got != SuspendedByOperator {
 		t.Fatalf("after the operator's suspend the store records %q, want the operator", got)
 	}
-	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
+	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 left the workflow", By: SuspendedByDaemon})
 	if got := h.claim().SuspendedBy; got != SuspendedByOperator {
 		t.Fatalf("after the daemon's suspend the claim records %q, want the operator still", got)
 	}

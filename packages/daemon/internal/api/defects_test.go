@@ -63,15 +63,6 @@ func answeredDefect(t *testing.T, recorder *httptest.ResponseRecorder) defectAns
 	return answer
 }
 
-// setIssueColumns runs `update issues set <set> where key = $1` with args after the key: the
-// record written as a test needs it, past the workflow.
-func setIssueColumns(t *testing.T, h *harness, key, set string, args ...any) {
-	t.Helper()
-	if _, err := h.store.Pool().Exec(context.Background(), "update issues set "+set+" where key = $1", append([]any{key}, args...)...); err != nil {
-		t.Fatalf("set %s of %s: %v", set, key, err)
-	}
-}
-
 // mergedWithItsMergerAtWork stands statusRoot in verifying through the merge itself: at its merge
 // with its merger at work (standAtTheMerge), then GitHub's merge of its pull request applied
 // through the daemon's own handlers (mergeThePullRequest). So the issue's record says the merger's
@@ -457,14 +448,14 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		}
 	})
 
-	t.Run("an issue of a lingering tree is refused TREE_LINGERING", func(t *testing.T) {
+	t.Run("an issue of a tree that left the workflow is refused TREE_LEFT_WORKFLOW", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
 		acceptPhase(t, h, statusChild, phase.Retro)
 		implementer := newLiveClaimIn(t, h, statusRoot, statusChild, claim.RoleImplementer)
 		grant := implementer.grant(t)
-		setIssueColumns(t, h, statusRoot, "linger_until = $2", time.Now().Add(time.Hour))
-		refused(t, reportDefectAs(h, grant, statusChild, defectText, defectHead, ""), http.StatusConflict, "TREE_LINGERING")
+		setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
+		refused(t, reportDefectAs(h, grant, statusChild, defectText, defectHead, ""), http.StatusConflict, "TREE_LEFT_WORKFLOW")
 		if rows := defectRows(t, h, statusChild); len(rows) != 0 {
 			t.Fatalf("defects = %+v, want none", rows)
 		}

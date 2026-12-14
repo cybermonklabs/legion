@@ -115,7 +115,7 @@ func newCheckLookClaim(t *testing.T, h *harness, key string, role claim.Role, lo
 // mergedCloseBehindATestingTurn drives the reviewer's trace as far as the close. A child's pull
 // request merges while the child is still in testing, before it reaches merging, and a person
 // sets the issue done from Dispatch while the tester's testing turn is still running: the close
-// spares the check's role (workflow's linger.go, `except = e.checkRole()`), opens the tester's
+// spares the check's role (workflow's leave, podFree), opens the tester's
 // production check and starts look 1 behind that running turn. It answers the harness, its
 // record of every fact the routes applied, and the tester's claim with the machine that holds it.
 func mergedCloseBehindATestingTurn(t *testing.T) (*harness, *factRecorder, liveClaim, *supervise.Machine) {
@@ -405,7 +405,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	t.Helper()
 	const root = "LEGION-208"
 	h, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour})
+		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3})
 	seedIssueAt(t, h, root, phase.Admitted)
 	h.handoffs.documents = map[string]string{planDoc: root}
 	h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}

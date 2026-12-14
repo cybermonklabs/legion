@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
@@ -135,10 +134,6 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 //   - closeAwaitingMerge, the take of a merge in hand whose wait on the issue's set is judged again
 //     (judgeMergeWait): it takes no merge while #45 is open, and once #45 merges it takes b's merge
 //     as the issue's, as the boot's sweep does.
-//   - unfinishedHandOvers: under a root a person parked, the issue is handed over as one holding an
-//     open pull request, and is not once #45 merges.
-//   - mergeCanLand: after its tree's linger closed, the merge can still land, and cannot once #45
-//     merges.
 //   - MergingAt: the workflow works merging at #45's head, and does not once #45 merges.
 //   - closeCheckOfARunThatLeft: a done with no merge closes the open check of an earlier run as not
 //     run.
@@ -246,32 +241,6 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 			},
 		},
 		{
-			reader: "unfinishedHandOvers",
-			open: func(t *testing.T, m mergingIssue) {
-				if handed := handedOver(t, m); !slices.Equal(handed, []string{"LEGION-209"}) {
-					t.Fatalf("a parked LEGION-208 hands over %v while #45 is open, want LEGION-209, whose open pull request nothing would merge", handed)
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if handed := handedOver(t, m); len(handed) != 0 {
-					t.Fatalf("a parked LEGION-208 hands over %v once #45 merged, want none", handed)
-				}
-			},
-		},
-		{
-			reader: "mergeCanLand",
-			open: func(t *testing.T, m mergingIssue) {
-				if !mergeLands(t, m) {
-					t.Fatal("LEGION-209's merge cannot land after its tree's linger closed while #45 is open, want it can")
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if mergeLands(t, m) {
-					t.Fatal("LEGION-209's merge can still land after its tree's linger closed once #45 merged, want it cannot")
-				}
-			},
-		},
-		{
 			reader: "MergingAt",
 			open: func(t *testing.T, m mergingIssue) {
 				if pr, why := mergingAt(t, m); pr == nil || pr.Number != 45 || why != "" {
@@ -358,34 +327,6 @@ func cutoverStopped(t *testing.T, m mergingIssue) bool {
 		return err
 	})
 	return stopped
-}
-
-// handedOver is the keys of the members of LEGION-208's tree that the close of its linger hands
-// over (unfinishedHandOvers) under the root parked in the backlog.
-func handedOver(t *testing.T, m mergingIssue) []string {
-	t.Helper()
-	var keys []string
-	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
-		root.Status = "backlog"
-		handed, err := m.engine.unfinishedHandOvers(ctx, tx, root, []record.Issue{root, child})
-		for _, member := range handed {
-			keys = append(keys, member.Key)
-		}
-		return err
-	})
-	return keys
-}
-
-// mergeLands is whether LEGION-209's merge can still land in LEGION-208's tree once a fact closed
-// its linger (mergeCanLand).
-func mergeLands(t *testing.T, m mergingIssue) bool {
-	t.Helper()
-	var lands bool
-	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) (err error) {
-		lands, err = m.engine.mergeCanLand(ctx, tx, &factRuns{closed: map[string]bool{root.Tree: true}}, child, root)
-		return err
-	})
-	return lands
 }
 
 // mergingAt is the pull request MergingAt reads for LEGION-209 at #45's head, and why the workflow

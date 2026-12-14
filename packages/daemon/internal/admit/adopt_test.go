@@ -211,8 +211,8 @@ func TestARootThatRanAsATreeOfItsOwnKeepsQueueingUnderALiveTree(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// An orphan that carries a run handed over to it stays its own root when its old root comes back:
-// it keeps its tree and takes its slot, as the hand-over contract says.
+// An orphan that carries a run out of its old tree stays its own root when its old root comes
+// back: it keeps its tree and takes its slot.
 func TestACarriedOrphanUnderAReopenedOldRootStillGetsItsSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -226,7 +226,7 @@ func TestACarriedOrphanUnderAReopenedOldRootStillGetsItsSlot(t *testing.T) {
 	putIssue(t, pool, carried)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutHandedOverRoot(context.Background(), tx, record.HandedOverRoot{Issue: child, Generation: 2}); err != nil {
-			t.Fatalf("seed handed-over root: %v", err)
+			t.Fatalf("seed the carried root's row: %v", err)
 		}
 	})
 
@@ -306,29 +306,29 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 // A child that left its tree as a root of its own stays its own tree when a person sets its old
 // root back to todo with the label: the old root's re-admission adopts nothing back. The child
 // keeps its tree, its generation and its place in the waiting line, held there only by the blocker
-// Dispatch names (#2188's rule), never by the old root's tree on its chain, and is admitted into a
-// slot of its own when that blocker closes. Both ways out of a tree are covered: a child still
-// held on its blocker that its finished tree handed over without a run, and a child that closed in
-// its tree which a person set back to todo once the tree had finished, admitted as an orphan.
-func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T) {
+// Dispatch names (#2188's rule), never by the old root's tree, and is admitted into a slot of its
+// own when that blocker closes. Each case is an orphan Dispatch shows unlinked, todo and labelled
+// under a done root: a child still held on its blocker at the phase its tree's gate opened it at,
+// which carries no run, and a child that closed in its tree which a person set back to todo.
+func TestAnOrphanStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T) {
 	t.Parallel()
 	const old, child, blocker = "LEGION-208", "LEGION-209", "LEGION-BLOCKER"
 	for _, tc := range []struct {
 		name  string
 		leave func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
-		{name: "a child handed over without a run", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			seedLingeringHandovers(t, pool, old, child)
+		{name: "an unlinked child that never started a phase", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			seedDoneRootWithChildren(t, pool, old, child)
 			// Released by its tree but held on its blocker: still at the phase its tree's gate opened
-			// it at when the tree finished, with the hand-over fence standing behind it.
+			// it at when the tree finished.
 			unstarted := issue(t, pool, child)
 			unstarted.Phase = phase.Admitted
 			putIssue(t, pool, unstarted)
-			applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-				HandedOver: handed, DaemonActor: true, Blockers: []string{blocker}}, admission.engine)
+			applyMirrored(t, pool, admission, "orphan", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
+				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B",
+				HandedOver: handed, Blockers: []string{blocker}}, admission.engine)
 		}},
-		{name: "a closed child a person set back to todo", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+		{name: "an unlinked closed child a person set back to todo", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			parent := old
 			putIssue(t, pool, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: testProject, Title: old, Tree: old, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done",
@@ -337,7 +337,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 				Project: testProject, Title: child, Tree: old, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done",
 				DispatchStatus: "done", Rank: "B", TakenBack: true, LastDispatchSeq: 1})
 			applyMirrored(t, pool, admission, "person-reopens", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
+				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B",
 				HandedOver: handed, Blockers: []string{blocker}}, admission.engine)
 		}},
 	} {
@@ -364,7 +364,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 				t.Fatalf("child-status notices of %s = %q, want none: it joined no tree", child, reasons)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: old, Index: 0, AdmittedAt: fixedNow}})
-			// Its chain names the tree it left, now live again, yet nothing holds it under that tree.
+			// It records no chain to be held under, though the tree it left is live again.
 			if left.Ancestry != nil {
 				t.Fatalf("%s records the chain %q, want none: it is never held under the tree it left", child, left.Ancestry)
 			}
@@ -448,8 +448,8 @@ func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, tree); !got.Lingers() {
-		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
+	if got := issue(t, pool, tree); !got.Left() {
+		t.Fatalf("%s = %#v, want it out of the workflow after its done", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
 		t.Fatalf("%s = %#v, want it promoted as its own root once %s left the workflow", child, got, tree)
@@ -463,8 +463,8 @@ func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 // A labelled todo issue whose Dispatch chain runs through a queued root to a live tree stays held
 // when admission's sweep adopts that queued root into the live tree its recorded parent runs in:
 // the live tree's root is on the issue's chain, so the issue takes no slot with one free. Once that
-// tree lingers, no live root is left on the chain, and the issue waits as its own root again and
-// takes the slot.
+// tree's root is done, no live root is left on the chain, and the issue waits as its own root again
+// and takes the slot.
 func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -495,11 +495,11 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, tree); !got.Lingers() {
-		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
+	if got := issue(t, pool, tree); !got.Left() {
+		t.Fatalf("%s = %#v, want it out of the workflow after its done", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
-		t.Fatalf("%s = %#v, want it promoted as its own root once %s lingers", child, got, tree)
+		t.Fatalf("%s = %#v, want it promoted as its own root once %s left the workflow", child, got, tree)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 	if starts := architectStarts(t, pool, child); starts != 1 {
@@ -510,9 +510,9 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 // A labelled todo issue whose Dispatch chain reaches a live tree past a recorded root parked out of
 // the workflow (INFRA-214's state: a once-queued root a person moved under the live tree and did
 // not release) is held under the live tree, whose release would reach it, not passed by the parked
-// root, which is not live: it takes no slot and no architect with one free. Once the live tree
-// lingers, no live root is left on its chain, and it waits as its own root and takes the slot.
-func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T) {
+// root, which is not live: it takes no slot and no architect with one free. Once the live tree's
+// root is done, no live root is left on its chain, and it waits as its own root and takes the slot.
+func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -535,11 +535,11 @@ func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T
 
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, tree); !got.Lingers() {
-		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
+	if got := issue(t, pool, tree); !got.Left() {
+		t.Fatalf("%s = %#v, want it out of the workflow after its done", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
-		t.Fatalf("%s = %#v, want it promoted as its own root once %s lingers", child, got, tree)
+		t.Fatalf("%s = %#v, want it promoted as its own root once %s left the workflow", child, got, tree)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 }
@@ -588,9 +588,9 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 	}
 }
 
-// A root that ran as a tree of its own, or carries a run handed over to it, keeps queueing as its
-// own root under a running tree's unreleased child, since no release adopts it: it records no
-// ancestor to be held under, waits in the line and takes the free slot.
+// A root that ran as a tree of its own, or an orphan that carries a run out of its old tree, keeps
+// queueing as its own root under a running tree's unreleased child, since no release adopts it: it
+// records no ancestor to be held under, waits in the line and takes the free slot.
 func TestARootThatRanKeepsQueueingUnderAnUnreleasedChild(t *testing.T) {
 	t.Parallel()
 	const tree, parent, root = "LEGION-168", "LEGION-169", "LEGION-214"
@@ -614,7 +614,7 @@ func TestARootThatRanKeepsQueueingUnderAnUnreleasedChild(t *testing.T) {
 			putIssue(t, pool, carried)
 			inTx(t, pool, func(tx pgx.Tx) {
 				if err := record.NewStore().PutHandedOverRoot(context.Background(), tx, record.HandedOverRoot{Issue: root, Generation: 2}); err != nil {
-					t.Fatalf("seed handed-over root: %v", err)
+					t.Fatalf("seed the carried root's row: %v", err)
 				}
 			})
 			return carried

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -14,13 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A snapshot that moves a recorded issue's status wrote it
-// straight through recordObservation, with no suspend, no linger, and no linger_close — the
-// engine's own leave/beginLinger never ran, so a root parked while the daemon was down kept its
-// workers with no slot and no linger close, and the record's LastDispatchSeq moved to the
-// snapshot's own sequence, so the real Dispatch event, once it finally arrived, was dropped by
-// Engine.dispatchIssue's sequence check. applySummary now routes a status-changing snapshot
-// through the engine first, exactly as the live event it stands in for would, before recording it.
+// A boot snapshot that moves a recorded issue's status out of the workflow goes through the engine
+// first, as the live event it stands in for would, before admission records it. Written straight
+// to the record, a root parked while the daemon was down would keep its workers with no slot and no
+// suspend, and the record's LastDispatchSeq would move to the snapshot's own sequence, so the real
+// Dispatch event, once it arrived, would stop at Engine.dispatchIssue's sequence check. The park
+// suspends the tree and queues no close of it: a parked tree keeps its claims and workspaces until
+// its root comes back or closes.
 func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -41,7 +42,7 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind parked record, want it held")
 	}
-	if got := issue(t, pool, "LEGION-756"); got.Phase != phase.Implementing || got.LingerUntil != nil {
+	if got := issue(t, pool, "LEGION-756"); got.Phase != phase.Implementing {
 		t.Fatalf("LEGION-756 while held = %#v, want it untouched until release", got)
 	}
 
@@ -50,21 +51,24 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	}
 
 	got := issue(t, pool, "LEGION-756")
-	if got.Phase != phase.Done || got.LingerUntil == nil {
-		t.Fatalf("released LEGION-756 = %#v, want phase done with a linger armed (the engine's own beginLinger), not just the record's status moved", got)
+	if !got.Left() {
+		t.Fatalf("released LEGION-756 = %#v, want phase done (the engine's own leave), not just the record's status moved", got)
 	}
 	if got.Status != "backlog" {
 		t.Fatalf("released LEGION-756 status = %q, want backlog (the snapshot's own status, still recorded)", got.Status)
 	}
 	assertSlots(t, pool, nil)
-	var sawLingerClose bool
+	var suspends []effect
 	for _, e := range effects(t, pool) {
-		if e.kind == record.OutboxKindLingerClose {
-			sawLingerClose = true
+		if e.kind == record.OutboxKindIssueSuspend {
+			suspends = append(suspends, e)
 		}
 	}
-	if !sawLingerClose {
-		t.Fatal("no linger_close queued for released LEGION-756, want the tree's own linger deadline armed")
+	if len(suspends) != 1 || suspends[0].issue != "LEGION-756" {
+		t.Fatalf("issue suspends after the release = %#v, want the parked tree's own suspend of LEGION-756", suspends)
+	}
+	if due := treeCloseDue(t, pool, "LEGION-756"); len(due) != 0 {
+		t.Fatalf("the parked tree has a close due at %v, want none: a park closes nothing", due)
 	}
 }
 
@@ -96,18 +100,21 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 	}
 
 	got := issue(t, pool, "LEGION-757")
-	if got.Phase != phase.Done || got.LingerUntil == nil {
-		t.Fatalf("reconciled LEGION-757 = %#v, want phase done with a linger armed", got)
+	if !got.Left() || got.Status != "done" {
+		t.Fatalf("reconciled LEGION-757 = %#v, want phase done and status done (the engine's own leave)", got)
 	}
 	assertSlots(t, pool, nil)
-	var sawLingerClose bool
+	if due := treeCloseDue(t, pool, "LEGION-757"); len(due) != 1 || !due[0].Equal(fixedNow) {
+		t.Fatalf("the closes of LEGION-757's tree are due at %v, want one due at once (%s)", due, fixedNow)
+	}
+	var closes []record.OutboxPayload
 	for _, e := range effects(t, pool) {
-		if e.kind == record.OutboxKindLingerClose {
-			sawLingerClose = true
+		if e.kind == record.OutboxKindCloseTree {
+			closes = append(closes, e.payload)
 		}
 	}
-	if !sawLingerClose {
-		t.Fatal("no linger_close queued for the reconciled LEGION-757, want the tree's own linger deadline armed")
+	if want := []record.OutboxPayload{record.CloseTree{Generation: 1}}; !reflect.DeepEqual(closes, want) {
+		t.Fatalf("tree closes queued for LEGION-757 = %#v, want %#v", closes, want)
 	}
 }
 
@@ -172,7 +179,7 @@ func TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfW
 	}, 10, 10, true)
 
 	got := issue(t, pool, "LEGION-AGENT")
-	if got.Status != "in_progress" || got.Phase != phase.Implementing || got.LingerUntil != nil {
+	if got.Status != "in_progress" || got.Phase != phase.Implementing {
 		t.Fatalf("reconciled LEGION-AGENT = %#v, want its slot state unchanged: the engine never applied this level-sequence status", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}})
@@ -225,8 +232,8 @@ func TestABootListingOfASetBackBacklogLeavesTheTreeRunning(t *testing.T) {
 			}
 
 			got := issue(t, pool, "LEGION-RUN")
-			if got.Status != "in_progress" || got.Phase != phase.Implementing || got.LingerUntil != nil || got.LastDispatchSeq != 7 {
-				t.Fatalf("LEGION-RUN after the held listing = %#v, want status in_progress kept, still implementing, not lingering, at the listing's sequence", got)
+			if got.Status != "in_progress" || got.Phase != phase.Implementing || got.LastDispatchSeq != 7 {
+				t.Fatalf("LEGION-RUN after the held listing = %#v, want status in_progress kept, still implementing, at the listing's sequence", got)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-RUN", Index: 0, AdmittedAt: fixedNow}})
 		})

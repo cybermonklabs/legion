@@ -51,9 +51,9 @@ func todaysTable() []Row {
 		{From: phase.Accepting, Trigger: TriggerSignOff, Guard: allow, To: phase.Retro, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Reviewing, Trigger: TriggerReviewRejected, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: allow, To: phase.Merging, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return !s.CloseWaits }, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
+		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return !s.CloseWaits }, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectCloseTree}},
 		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return s.CloseWaits }, To: phase.Verifying, Effects: []EffectKind{EffectNotice}},
-		{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
+		{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectCloseTree}},
 	}
 	for _, text := range phase.BackwardPairs() {
 		from, to, _ := phase.ParsePair(text)

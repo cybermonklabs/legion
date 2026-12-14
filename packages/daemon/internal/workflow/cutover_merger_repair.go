@@ -49,14 +49,15 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // It reads its mergers from the suspended owners of the project's unfinished phases in running
 // trees (suspendedPhaseOwners), the read booted starts its owners from, so the repair and the
 // boot's resume by rule pick an owner by one rule. By that rule the issue is in the workflow; its
-// tree runs (record.RunningRoots), since a lingering tree's claims wait for its re-admission and
-// a queued root's members for its promotion, each of which starts every mid-phase member (admit's
-// startMidPhaseMembers); its phase is not finished (PhaseFinished), since a merged pull request's
-// merge takes the issue out of merging — into `verifying`, where its close waits for its checks,
-// or into `done` where nothing holds that close — and leaves the merger nothing to do, as a merge
-// into another issue's branch (record.PullRequest.MergedIntoIssueBase) does too, though it moves
-// nothing; and the owner's claim at the issue's generation stands suspended. Of those owners it
-// selects each merger the old build left so, by all of these:
+// tree runs (record.RunningRoots), since the claims of a tree that left the workflow wait for its
+// re-admission and a queued root's members for its promotion, each of which starts every
+// mid-phase member (admit's startMidPhaseMembers); its phase is not finished (PhaseFinished),
+// since a merged pull request's merge takes the issue out of merging — into `verifying`, where its
+// close waits for its checks, or into `done` where nothing holds that close — and leaves the
+// merger nothing to do, as a merge into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) does too, though it moves nothing; and the owner's
+// claim at the issue's generation stands suspended. Of those owners it selects each merger the
+// old build left so, by all of these:
 //   - the issue stands in merging, whose owner is the merger. The migration put every
 //     awaiting_merge issue there, and a hold from merging is the architect's to retry, which
 //     starts the merger (restart).

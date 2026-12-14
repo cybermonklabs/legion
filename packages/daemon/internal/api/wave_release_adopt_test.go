@@ -53,7 +53,7 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 	h := newHarness(t)
 	records := record.NewStore()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, log)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(records, engine, cap, testDispatchProject, log)
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{
 		adoptionTree: {Key: adoptionTree, ResolvedRepo: "acme/widgets", Status: "in_progress"},
@@ -140,13 +140,13 @@ func (a *adoptionHarness) releaseUnsettled(keys ...string) *httptest.ResponseRec
 
 // assertTheArchitectsBacklogStands is the architect of adoptionTree writing backlog on key in
 // Dispatch (ownersBacklog). The daemon takes that write as a person's move because that architect
-// owns key in its tree: key leaves the workflow as a child of adoptionTree, at phase done with no
-// linger of its own.
+// owns key in its tree: key leaves the workflow as a child of adoptionTree, at phase done, and
+// takes no tree with it.
 func (a *adoptionHarness) assertTheArchitectsBacklogStands(key string) {
 	a.t.Helper()
 	ownersBacklog(a.t, a.harness, []intake.Handler{blockers.NewMirror(a.records, testDispatchProject), a.engine, a.admission}, a.statuses, a.architect, key)
-	if got := a.record(key); got.Tree != adoptionTree || got.Lingers() {
-		a.t.Fatalf("%s after the backlog of the architect of %s = %#v, want it out of the workflow as a child of that tree, with no linger of its own", key, adoptionTree, got)
+	if got := a.record(key); got.Tree != adoptionTree || got.Phase != phase.Done {
+		a.t.Fatalf("%s after the backlog of the architect of %s = %#v, want it out of the workflow at done as a child of that tree", key, adoptionTree, got)
 	}
 }
 
@@ -330,7 +330,7 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 	}
 }
 
-// A queued root that left the line for backlog, lingering as a root of its own, and was then made
+// A queued root that left the line for backlog, its own tree parked, and was then made
 // a child of a live tree is in the tree when its release answers, and runs there from the release's
 // own todo write, which the record takes in the request (recordOwnStatusWrite), as it takes any
 // parked child's todo; that write's event, once delivered, changes nothing.
@@ -338,16 +338,16 @@ func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
 	a := newAdoptionHarness(t, 1)
 	a.observe(adoptionChild, 1, "todo", "", true)
 	a.observe(adoptionChild, 2, "backlog", "", true)
-	if got := a.record(adoptionChild); got.Tree != adoptionChild || got.Phase != phase.Done || !got.Lingers() {
-		t.Fatalf("%s = %#v, want its own tree lingering at done", adoptionChild, got)
+	if got := a.record(adoptionChild); got.Tree != adoptionChild || got.Phase != phase.Done || !got.Left() {
+		t.Fatalf("%s = %#v, want its own tree parked at done", adoptionChild, got)
 	}
 	a.shows(adoptionChild, "backlog", adoptionTree, 3, true)
 
 	if recorder := a.release(adoptionChild); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s = %d %s, want released", adoptionChild, recorder.Code, recorder.Body)
 	}
-	if got := a.record(adoptionChild); got.Tree != adoptionTree || got.Generation != 3 || got.Phase != phase.Admitted || got.LastDispatchSeq != 4 || got.Lingers() {
-		t.Fatalf("%s when the release answered = %#v, want it admitted in the tree of %s at generation 3, at its write's sequence 4, no linger of its own", adoptionChild, got, adoptionTree)
+	if got := a.record(adoptionChild); got.Tree != adoptionTree || got.Generation != 3 || got.Phase != phase.Admitted || got.LastDispatchSeq != 4 || got.Left() {
+		t.Fatalf("%s when the release answered = %#v, want it admitted in the tree of %s at generation 3, at its write's sequence 4, back in the workflow", adoptionChild, got, adoptionTree)
 	}
 	if want := []statusWrite{{issue: adoptionChild, status: "todo", seq: 3}}; !reflect.DeepEqual(a.statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want %#v", a.statuses.writes, want)
@@ -361,10 +361,10 @@ func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
 	a.assertTheArchitectsBacklogStands(adoptionChild)
 }
 
-// The state INFRA-214 reached: queued with the label, moved to backlog (its own tree lingers), the
+// The state INFRA-214 reached: queued with the label, moved to backlog (its own tree parked), the
 // label taken off, then todo again, which re-admits nothing without the label and leaves the record
-// todo at done, its linger's close and suspend still queued. One release runs it in the live tree,
-// and that old linger's expiry closes nothing of it.
+// todo at done, its tree's suspend queued and no close of it: a park closes nothing. One release
+// runs it in the live tree.
 func TestReleaseAdoptsTheStateInfra214Reached(t *testing.T) {
 	a := newAdoptionHarness(t, 1)
 	a.observe(adoptionChild, 1, "todo", "", true)
@@ -373,11 +373,11 @@ func TestReleaseAdoptsTheStateInfra214Reached(t *testing.T) {
 	a.observe(adoptionChild, 4, "todo", "", false)
 	queued := a.record(adoptionChild)
 	g := queued.Generation
-	if queued.Tree != adoptionChild || queued.Status != "todo" || queued.HandedOver || queued.Phase != phase.Done || !queued.Lingers() {
-		t.Fatalf("%s = %#v, want its own tree, todo without the label, done and lingering", adoptionChild, queued)
+	if queued.Tree != adoptionChild || queued.Status != "todo" || queued.HandedOver || queued.Phase != phase.Done || !queued.Left() {
+		t.Fatalf("%s = %#v, want its own tree, todo without the label, done and parked", adoptionChild, queued)
 	}
-	if closes := a.count(`select count(*) from outbox where issue = $1 and kind = 'linger_close' and (payload->>'generation')::bigint = $2`, adoptionChild, int64(g)); closes != 1 {
-		t.Fatalf("%s has %d linger closes at generation %d queued, want one", adoptionChild, closes, g)
+	if closes := a.count(`select count(*) from outbox where issue = $1 and kind = 'close_tree'`, adoptionChild); closes != 0 {
+		t.Fatalf("%s has %d tree closes queued, want none: its root's backlog parked the tree", adoptionChild, closes)
 	}
 	if suspends := a.count(`select count(*) from outbox where issue = $1 and kind = 'issue_suspend' and payload->>'tree' = $1 and (payload->>'generation')::bigint = $2`, adoptionChild, int64(g)); suspends != 1 {
 		t.Fatalf("%s has %d issue suspends of its own tree at generation %d queued, want one", adoptionChild, suspends, g)
@@ -391,17 +391,11 @@ func TestReleaseAdoptsTheStateInfra214Reached(t *testing.T) {
 	if len(a.statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes = %#v, want none: the child is already todo", a.statuses.writes)
 	}
-	adopted := a.record(adoptionChild)
-
-	a.apply("old-linger-expired", intake.LingerExpired{Issue: adoptionChild, Generation: g})
 	if closes := a.count(`select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'tree_close'`, adoptionChild); closes != 0 {
-		t.Fatalf("%s has %d tree closes queued after its old linger expired, want none", adoptionChild, closes)
+		t.Fatalf("%s has %d tree closes queued after its adoption, want none", adoptionChild, closes)
 	}
 	if removals := a.count(`select count(*) from outbox where issue = $1 and kind = 'workspace_remove'`, adoptionChild); removals != 0 {
-		t.Fatalf("%s has %d workspace removals queued after its old linger expired, want none", adoptionChild, removals)
-	}
-	if got := a.record(adoptionChild); !reflect.DeepEqual(got, adopted) {
-		t.Fatalf("%s after its old linger expired = %#v, want it unchanged from %#v", adoptionChild, got, adopted)
+		t.Fatalf("%s has %d workspace removals queued after its adoption, want none", adoptionChild, removals)
 	}
 	a.assertTheArchitectsBacklogStands(adoptionChild)
 }
@@ -479,10 +473,11 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 				})
 				a.shows(adoptionChild, "todo", adoptionTree, 2, true)
 			}},
-		{name: "a root carrying a handed-over run", child: adoptionChild, code: "CHILD_NOT_ADOPTABLE", reason: "it carries a run handed over to it as a root of its own",
+		{name: "a root carrying a carried run", child: adoptionChild, code: "CHILD_NOT_ADOPTABLE", reason: "it carries a run into a tree of its own",
 			seed: func(a *adoptionHarness) {
-				// A hand-over carries a run only from a phase, whose start marked the run
-				// (record.Issue.TakenBack); re-admission keeps the mark with the carried run.
+				// An orphan admitted as a root of its own carries a run only from a phase, whose
+				// start marked the run (record.Issue.TakenBack); re-admission keeps the mark with
+				// the carried run.
 				handed := queuedRoot(adoptionChild, "B")
 				handed.TakenBack = true
 				a.recordIssue(handed)
@@ -491,11 +486,12 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 				})
 				a.shows(adoptionChild, "todo", adoptionTree, 2, true)
 			}},
-		{name: "a root handed over without a run", child: adoptionChild, code: "CHILD_NOT_ADOPTABLE",
-			reason: adoptionChild + " cannot join the tree of " + adoptionTree + ": it was handed over as a root of its own",
+		{name: "a root admitted as a root of its own without a run", child: adoptionChild, code: "CHILD_NOT_ADOPTABLE",
+			reason: adoptionChild + " cannot join the tree of " + adoptionTree + ": it was admitted as a root of its own",
 			seed: func(a *adoptionHarness) {
-				// A child its finished tree handed over carrying no run: it stands admitted with no
-				// mark and took no slot, but re-admission recorded the tree it left.
+				// A child admitted as a root of its own when Dispatch showed it todo, labelled and
+				// with no parent, carrying no run: it stands admitted with no mark and took no slot,
+				// but re-admission recorded the tree it left.
 				handed := queuedRoot(adoptionChild, "B")
 				handed.Generation, handed.HandedOverFrom = 2, "LEGION-100"
 				a.recordIssue(handed)
@@ -578,8 +574,8 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 func TestReleaseOfAClosedTreesMemberIsAcceptedWhole(t *testing.T) {
 	const closed, member = "LEGION-500", "LEGION-501"
 	a := newAdoptionHarness(t, 2)
-	// A tree whose root is finished with no linger left to run, holding one member that never
-	// started a phase, recorded on a repository of its own.
+	// A closed tree, its root done, holding one member that never started a phase, recorded on a
+	// repository of its own.
 	a.recordIssue(record.Issue{Key: closed, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: closed, Project: testDispatchProject, Title: closed, Phase: phase.Done, Generation: 3,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1})

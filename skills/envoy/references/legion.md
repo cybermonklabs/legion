@@ -8,7 +8,7 @@ Read this in a Legion pane before you touch a role claim, or when a Legion role 
 - Never build a role token from an issue number or title: the `roleToken` helper of `@legion/contracts` in cybermonklabs/legion builds it from the project token, the issue key and the role.
 
 - A Legion claim is last-claim-wins.
-  It survives parking and worker re-creation, and stays through the issue's linger after close (`linger_hours`).
+  It survives parking and worker re-creation, until the close of the issue, or of its tree, retires it.
 
 - `no_holder`, `holder_lapsed` and `delivery_failed` on a Legion role are the daemon's liveness signals, and the daemon acts on them: it revives or recreates the worker and delivers again.
   Never add a second subscriber, retry by hand, or forward these payloads to an architect.

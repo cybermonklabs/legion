@@ -226,9 +226,9 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 // A root set back to todo starts a new generation of its whole tree: the clear empties what the
 // holders of every issue of it took, and raises the root's generation alone. The reviewer of a
 // child is in the turn that confirmed the news of version 5 when a person closes the root and
-// sets it back to todo inside the linger, before the suspension the linger queued has stopped
-// that turn. The child keeps its own generation, so its tree root's is what says the credit is of
-// the run that ended: the child's holder reads as having taken nothing. The tree's next run then
+// sets it back to todo, before the suspension the root's leave queued has stopped that turn. The
+// child keeps its own generation, so its tree root's is what says the credit is of the run that
+// ended: the child's holder reads as having taken nothing. The tree's next run then
 // learns from the review history that its holder stood on version 4 (record.Store.FillTold, the
 // reconcile's write), and that is what it took: version 5 is owed to it, while the old credit
 // stands and after the old turn's result. Counted by the child's own generation alone, the old
@@ -243,8 +243,8 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r.wantTold("after the reviewer's turn confirmed the news of version 5", pathChild, record.AudienceHolder, 5, false)
 
 	r.statusEvent(pathRoot, record.DoneStatus)
-	if root := readIssue(t, r.pool, pathRoot); !root.Lingers() {
-		t.Fatalf("%s = %+v after a person closed it, want its tree lingering: the case's own premise", pathRoot, root)
+	if root := readIssue(t, r.pool, pathRoot); !root.Left() {
+		t.Fatalf("%s = %+v after a person closed it, want its tree out of the workflow: the case's own premise", pathRoot, root)
 	}
 	r.statusEvent(pathRoot, "todo")
 	root, child := readIssue(t, r.pool, pathRoot), readIssue(t, r.pool, pathChild)
@@ -285,11 +285,10 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
-	// The closed tree: its root finished, on its third generation, with no linger left to run, and
-	// a member that never started a phase.
-	ended := time.Now().Add(-time.Hour)
+	// The closed tree: its root finished, on its third generation, and a member that never started
+	// a phase.
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Title: closedRoot, Tree: closedRoot, Phase: phase.Done, Generation: 3, LingerUntil: &ended,
+		Project: "LEGION", Title: closedRoot, Tree: closedRoot, Phase: phase.Done, Generation: 3,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1})
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Title: member, Tree: closedRoot, Parent: record.ParentOf(closedRoot), Phase: phase.Admitted, Generation: 1,

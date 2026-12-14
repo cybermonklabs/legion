@@ -556,7 +556,6 @@ func (d *fleetHandoffs) SetAcceptanceStatus(context.Context, dispatch.Acceptance
 func (d *fleetHandoffs) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *fleetHandoffs) HandOver(context.Context, dispatch.Issue, string) error    { return nil }
 func (d *fleetHandoffs) ReleaseClaim(context.Context, string) error                { return nil }
 func (d *fleetHandoffs) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *fleetHandoffs) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }

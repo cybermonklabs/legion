@@ -19,13 +19,13 @@ type HeldReason string
 // The words of C1. The order they are read in is the order of the ladder's own body and
 // is written there alone; this block is the vocabulary, one constant per word.
 const (
-	// HeldTreeClosed is an issue of a tree whose root has finished or lingers after its close, or a
-	// member of a tree whose re-admitted root waits in the line, its design gate open, for the
-	// promotion that opens its tree again (reopensAtPromotion): the daemon starts no issue of such a
-	// tree, and in that last case the root's promotion is what ends the hold.
+	// HeldTreeClosed is an issue of a tree whose root is done, or a member of a tree whose
+	// re-admitted root waits in the line, its design gate open, for the promotion that opens its
+	// tree again (reopensAtPromotion): the daemon starts no issue of such a tree, and in that last
+	// case the root's promotion is what ends the hold.
 	HeldTreeClosed HeldReason = "tree_closed"
-	// HeldTreeParked is an issue of a tree that was parked, its root in backlog or icebox: the
-	// two statuses of OutOfWorkflowStatuses that stop work without finishing it.
+	// HeldTreeParked is an issue of a tree that was parked, its root in backlog, icebox or triage:
+	// the statuses of OutOfWorkflowStatuses that stop work without finishing it.
 	HeldTreeParked HeldReason = "tree_parked"
 	// HeldLabelOff is a root of its own tree whose record says the Legion label is off
 	// (Issue.HandedOver): nothing hands it to the daemon.
@@ -182,8 +182,7 @@ type HeldFacts struct {
 	// caused it answer alike about one chain.
 	Chain map[string]Issue
 	// Facts is the pass's own facts, for the gates, the Dispatch blockers, the children-first
-	// rows and the moment the pass read the record (LineFacts.Now), which the tree_closed word
-	// reads a root's linger against.
+	// rows and the moment the pass read the record (LineFacts.Now).
 	Facts LineFacts
 }
 
@@ -216,14 +215,14 @@ func liveAncestry(issue Issue, live map[string]struct{}) []string {
 
 // reopensAtPromotion says whether root waits in the line for the promotion that opens its tree
 // while its design gate stands open: a re-admitted root whose tree's lifecycle is not open under
-// the workflow, which the gate leaves queued (ran, dispatch://INFRA-5471), or a root another tree
-// handed over carrying an open gate. Such a tree is closed until that promotion opens it, and its
+// the workflow, which the gate leaves queued (ran, dispatch://INFRA-5471), or an orphan carried
+// in with an open gate. Such a tree is closed until that promotion opens it, and its
 // members wait for it: Waiting's hold of an unopened tree's members (its unopened set, over
 // AwaitsPromotion) offers none of them a phase. It is written over QueuedRoot with no slot term,
 // and the two name the same roots wherever the gate is open: a queued root whose gate is open
 // holds no row the daemon granted it in this tree, since a promotion that granted one opened its
 // tree's lifecycle, after which an open gate makes the tree run, and the re-admission frees every
-// row of its tree from the generation before (admit's releaseTreeSlots); a root handed over
+// row of its tree from the generation before (admit's releaseTreeSlots); a carried orphan
 // awaits its promotion whatever row it carries. Without this the ladder's gate word would pass
 // over them, the gate being open, and leave each at at_work or unclassified, which say that its
 // workers run or that no rule names its wait. A queued root whose gate is shut answers false, and
@@ -334,22 +333,18 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // so one issue reads one word wherever it is read.
 //
 // Status is the daemon's own status field throughout, never DispatchStatus: it is what
-// OutOfWorkflow reads, and what the linger's hand-over of a closed tree's members reads, so a
-// word that says a tree is closed and a release that acts on it agree. The linger the first word
-// reads is the one still running at the moment the pass read the record (Lingering,
-// LineFacts.Now), never Issue.Lingers, which stays true for ever once a deadline was armed: every
-// park arms one (workflow's beginLinger) and nothing but a re-admission clears it, so the broader
-// reading would give every parked tree's member tree_closed and leave tree_parked unreachable.
+// OutOfWorkflow reads, so a word that says a tree is closed or parked and a release that acts on
+// it agree.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
 	// Each of these is read where its own word is, and not before it: the ancestry scan, the
 	// chain walk and the two map reads cost nothing for an issue an earlier word answers for,
 	// which on a project of hundreds of records is most of them.
 	switch {
-	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
+	case recorded && (root.Status == DoneStatus ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}
-	case recorded && (root.Status == "backlog" || root.Status == "icebox"):
+	case recorded && OutOfWorkflow(root.Status):
 		return HeldTreeParked, []string{issue.Tree}
 	case claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.HandedOver:
 		return HeldLabelOff, nil

@@ -109,17 +109,17 @@ var contract46Issue = []string{
 }
 
 // recordFieldClaimKeys are the six keys recordFieldsContract added to a claim view and
-// recordFieldIssueKeys the three it added to an issue, the decided claim and issue records
-// (dispatch://INFRA-3083). recordFieldKeys is the nine together: they arrive and leave as one
-// (withoutRecordFields), so one flag of the table below answers for all nine and that list is
-// what the flag is read over. The halves are named because the table strips each at its own
-// site, and a key written out there instead would be one this test could stop checking without
-// saying so.
+// recordFieldIssueKeys the two it added to an issue that the state serves, the decided claim and
+// issue records (dispatch://INFRA-3083). recordFieldKeys is the eight together: they arrive and
+// leave as one (withoutRecordFields), so one flag of the table below answers for all eight and
+// that list is what the flag is read over. The halves are named because the table strips each at
+// its own site, and a key written out there instead would be one this test could stop checking
+// without saying so.
 var (
 	recordFieldClaimKeys = []string{
 		"servingGeneration", "updateReasons", "providerErrorRun", "pendingTask", "failure", "pendingCause",
 	}
-	recordFieldIssueKeys = []string{"heldFrom", "lingerUntil", "ancestry"}
+	recordFieldIssueKeys = []string{"heldFrom", "ancestry"}
 	recordFieldKeys      = slices.Concat(recordFieldClaimKeys, recordFieldIssueKeys)
 )
 
@@ -189,13 +189,13 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// is in no pod. It decides the two shapes servedShape applies, which no column of its
 		// own carries, because the bands they cut are the ones this table already walks.
 		contract int
-		// failure is whether the caller is served the nine keys recordFieldsContract added
-		// together: a claim view's `servingGeneration`, `updateReasons`, `providerErrorRun`,
-		// `pendingTask`, `failure` and `pendingCause`, and an issue's `heldFrom`, `lingerUntil`
-		// and `ancestry`. What the caller is served is decided by its own recorded claim
-		// contract (podContracts) and never by the declared constant, which is why these rows
-		// name recordFieldsContract rather than DaemonAPIVersion: a pod recording less than it
-		// is served none of the nine, whatever this daemon declares.
+		// failure is whether the caller is served the eight keys recordFieldsContract added
+		// together that the state serves: a claim view's `servingGeneration`, `updateReasons`,
+		// `providerErrorRun`, `pendingTask`, `failure` and `pendingCause`, and an issue's
+		// `heldFrom` and `ancestry`. What the caller is served is decided by its own recorded
+		// claim contract (podContracts) and never by the declared constant, which is why these
+		// rows name recordFieldsContract rather than DaemonAPIVersion: a pod recording less than
+		// it is served none of the eight, whatever this daemon declares.
 		failure bool
 		// assigned is whether the caller is served each issue's experiment assignments
 		// (assignmentsContract), the contract that added them, so a pod at it or above is served
@@ -337,7 +337,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// stateNarrowings adds is held back.
 		{name: "a pod at claimsToRefreshContract", remote: statePodAddr + ":41000", claims: podClaims(claimsToRefreshContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, contract: claimsToRefreshContract},
 		// The band from 75 to 84, from recordFieldsContract to below whyAndLineFieldsContract: the
-		// nine keys of the decided record are served too, and every key a later row of
+		// eight keys of the decided record are served too, and every key a later row of
 		// stateNarrowings adds is held back.
 		{name: "a pod at recordFieldsContract", remote: statePodAddr + ":41000", claims: podClaims(recordFieldsContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, contract: recordFieldsContract},
 		// The band at 85 and 86, from whyAndLineFieldsContract to below leakCheckCauseContract:
@@ -425,7 +425,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 				"LEGION-215": true, "LEGION-216": true, "LEGION-218": true, "LEGION-219": true, "LEGION-220": true, "LEGION-240": true, "LEGION-241": true}
 			// The issues the fixture holds an experiment answer for: the drawn tree's root and
 			// its children, each under its tree's draw and its own, and LEGION-210, whose
-			// hand-over settled it at no arm, which is an answer and so a row.
+			// admission as an orphan root settled it at no arm, which is an answer and so a row.
 			assigned := map[string]bool{"LEGION-208": true, "LEGION-209": true, "LEGION-210": true, "LEGION-220": true}
 			// The issues whose current phase names a role carry the entry numbers (entried
 			// below): LEGION-208 and LEGION-220, whose implementers hold the work their rows name,
@@ -500,7 +500,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			}
 			for _, key := range recordFieldKeys {
 				if carries := strings.Contains(string(body), `"`+key+`"`); carries != tc.failure {
-					t.Errorf("the state %s carries %q, one of the nine keys of the decided record, = %v, want %v",
+					t.Errorf("the state %s carries %q, one of the eight keys of the decided record, = %v, want %v",
 						body, key, carries, tc.failure)
 				}
 			}
@@ -629,7 +629,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 				if !tc.line {
 					delete(issue, "waitingLine")
 				}
-				// The issue's three of the nine keys recordFieldsContract added; the claim
+				// The issue's two of the eight keys recordFieldsContract added; the claim
 				// views' six are below.
 				if !tc.failure {
 					for _, key := range recordFieldIssueKeys {

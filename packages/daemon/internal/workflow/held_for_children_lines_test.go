@@ -987,7 +987,7 @@ func heldParentReaders() []heldParentReader {
 		{"workflow dispatchIssue and releaseHeldRoot: a person's todo on the held root", func(t *testing.T, h heldParent) any {
 			return h.r.written(t, key, h.r.applying(h.r.moved(t, key, "todo", "")))
 		}},
-		{"workflow dispatchIssue, leave and beginLinger: a person's backlog and done on the held root", func(t *testing.T, h heldParent) any {
+		{"workflow dispatchIssue, leave and suspendTree: a person's backlog and done on the held root", func(t *testing.T, h heldParent) any {
 			var answers []string
 			for _, status := range []string{"backlog", "done"} {
 				answers = append(answers, status+": "+h.r.written(t, key, h.r.applying(h.r.moved(t, key, status, ""))))

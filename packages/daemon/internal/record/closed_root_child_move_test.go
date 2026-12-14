@@ -15,7 +15,7 @@ func TestAClosedChildReadsTheSameBeforeAndAfterAMoveReachesItsRecord(t *testing.
 	for _, tc := range []struct{ name, tree, handedOverFrom string }{
 		{name: "member", tree: parent},
 		{name: "tree of its own", tree: child},
-		{name: "handed over", tree: child, handedOverFrom: parent},
+		{name: "carried orphan", tree: child, handedOverFrom: parent},
 	} {
 		for _, status := range []string{"in_progress", "testing", "future_status", "todo"} {
 			t.Run(tc.name+"/"+status, func(t *testing.T) {

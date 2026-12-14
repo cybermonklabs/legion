@@ -195,19 +195,19 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 }
 
-// The unknown origin of a legacy hold lives as long as the hold on its task: a hand-over that
-// carries the run copies it to the new generation (record.Store.CarryPlan), and a copy that starts
-// the plan from its start holds none; the store's release of the hold (record.Store.ReleaseTask,
-// which ReleaseHeldTasks makes) and a move of the task (record.Store.MoveTask) end it with the hold,
-// the released task waiting at no act for its first act, where no act ran. The normal ends of a
-// held root's hold take a task held at no act the same way, whether its hold's origin is unknown or
-// admitted: a person's todo on the root (releaseHeldRoot) and the architect's retry (retryOrEscalate)
-// each end the hold into the wait for the task's first act (waitAtNoAct), its hold's reason and
-// origin gone, so the issue stands at admitted with no hold, where the design gate, the waiting line
-// and admission start its first step; the todo's re-admission waits on the task for that start, and
-// no phase is read from the issue's copy into it. The table refuses the one hold the unknown origin
-// cannot stand beside, a hold for children, which stands at a retro or a merge
-// (plan_tasks_hold_origin_unknown_check).
+// The unknown origin of a legacy hold lives as long as the hold on its task: an orphan's admission
+// that carries the run copies it to the new generation (record.Store.CarryPlan), and a copy that
+// starts the plan from its start holds none; the store's release of the hold
+// (record.Store.ReleaseTask, which ReleaseHeldTasks makes) and a move of the task
+// (record.Store.MoveTask) end it with the hold, the released task waiting at no act for its first
+// act, where no act ran. The normal ends of a held root's hold take a task held at no act the same
+// way, whether its hold's origin is unknown or admitted: a person's todo on the root
+// (releaseHeldRoot) and the architect's retry (retryOrEscalate) each end the hold into the wait for
+// the task's first act (waitAtNoAct), its hold's reason and origin gone, so the issue stands at
+// admitted with no hold, where the design gate, the waiting line and admission start its first
+// step; the todo's re-admission waits on the task for that start, and no phase is read from the
+// issue's copy into it. The table refuses the one hold the unknown origin cannot stand beside, a
+// hold for children, which stands at a retro or a merge (plan_tasks_hold_origin_unknown_check).
 //
 // The fault it catches is a release of a hold at no act that leaves the task running at no act,
 // where no role works. Its control replaces ReleaseTask's expression below with 'running', under

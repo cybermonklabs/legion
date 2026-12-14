@@ -8,9 +8,9 @@ import (
 // words: a bound of zero, which would read as a notice for every tree of the project at every
 // pass rather than as the notice turned off; a negative number, which is no bound at all; a
 // number above the timer bound; and anything that is not a number, a quoted number included.
-// Every other key in hours has such a test (linger_hours, production_check_hours, the two
-// pod-update keys), and the refusals are the deployment's one guard against a daemon that tells
-// its controller a tree has stopped the moment the tree is opened.
+// Every other key in hours has such a test (production_check_hours, the two pod-update keys), and
+// the refusals are the deployment's one guard against a daemon that tells its controller a tree has
+// stopped the moment the tree is opened.
 func TestStalledTreeNoticeHoursRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		value string

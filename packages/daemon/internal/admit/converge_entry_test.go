@@ -40,9 +40,9 @@ type convergeRow struct {
 	flip func(*convergeRow)
 	// stands selects the phase of this fixture's default-line step.
 	stands phase.Phase
-	// lingers records the root as a park left it: phase done at a status that is not todo, with
-	// a linger deadline ahead.
-	lingers bool
+	// rootLeft records the root as a park left it: phase done at a status that is not todo, so
+	// its tree has left the workflow.
+	rootLeft bool
 	// unslotted leaves the member holding none of the cap's slots.
 	unslotted bool
 	// claimed records a claim of the role, in state and suspended by suspendedBy. A row without
@@ -116,9 +116,9 @@ func convergeRows() []convergeRow {
 			why: "this row changes the entry the claim was given alone, to its row's own: the released pod holds that entry's work and its wake is what brings it back",
 		},
 		{
-			name: "a member of a tree that lingers", root: "LEGION-934", key: "LEGION-935", stands: phase.Testing,
-			flipRoot: "LEGION-936", flipKey: "LEGION-937", flip: func(r *convergeRow) { r.lingers, r.started = false, true },
-			lingers: true, claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
+			name: "a member of a parked tree", root: "LEGION-934", key: "LEGION-935", stands: phase.Testing,
+			flipRoot: "LEGION-936", flipKey: "LEGION-937", flip: func(r *convergeRow) { r.rootLeft, r.started = false, true },
+			rootLeft: true, claimed: true, state: supervise.StateWorking, given: seededEntry - 1,
 			why: "this row changes the root's own record alone, to the one a park left: nothing of a tree that has left the workflow is started again until its re-admission",
 		},
 		{
@@ -198,7 +198,7 @@ func seedConvergeRows(t *testing.T, pool *pgxpool.Pool, rows []convergeRow) ([]c
 // whether or not a claim row exists, as a transition writes it.
 func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 	t.Helper()
-	seedTreeAndMember(t, pool, row.root, row.key, row.stands, convergeGeneration, row.lingers)
+	seedTreeAndMember(t, pool, row.root, row.key, row.stands, convergeGeneration, row.rootLeft)
 	if !row.unslotted {
 		takeSlot(t, pool, row.key)
 	}

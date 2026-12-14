@@ -19,17 +19,17 @@ import (
 // status write could end such a tree. The close_root route writes done in Dispatch before it
 // applies this fact, so Dispatch refuses the close while a child of another project is open; the
 // fact queues the daemon's own close row behind it, whose reason the outbox posts on the issue
-// after the status (Dispatch takes a message on a closed issue), and lingers the tree as any
-// close does; the admission slot is released in the same fact.
+// after the status (Dispatch takes a message on a closed issue), and suspends the tree and
+// queues its close as any close does (leave); the admission slot is released in the same fact.
 //
 // It is refused, as the sign-off is and with the same code, while any issue beneath the root is
-// still in the workflow (OpenBeneath), a child that waits in verifying included: the close lingers
-// the whole tree, which would suspend those issues mid-turn and lose their work, and a child in
-// verifying has its checks and any next change still to happen in that tree (D10). This is wider
-// than the sign-off's hold, which a child in verifying no longer holds (WorkBeneath), because the
-// sign-off accepts work and this ends the tree. A root at admitted with children running is
-// exactly the shape children-first creates, so this is the common case rather than a corner of
-// it. Past that, it is refused as the sign-off is, in the same order (acceptanceHeld,
+// still in the workflow (OpenBeneath), a child that waits in verifying included: the close
+// suspends the whole tree, which would stop those issues mid-turn and lose their work, and a
+// child in verifying has its checks and any next change still to happen in that tree (D10). This
+// is wider than the sign-off's hold, which a child in verifying no longer holds (WorkBeneath),
+// because the sign-off accepts work and this ends the tree. A root at admitted with children
+// running is exactly the shape children-first creates, so this is the common case rather than a
+// corner of it. Past that, it is refused as the sign-off is, in the same order (acceptanceHeld,
 // dispatch://INFRA-3320 R8), while a root whose step rests on the root's approval is still in the
 // workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the root is open
 // (SIGNOFF_CHILD_OPEN). A child filed and never released is open, so a root at admitted with only
@@ -108,7 +108,7 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 			"A check you judge wrong goes into a new version of the Verification document that a person approves.",
 			root.Merge.Number, root.Key, root.Key)).Refusal, nil
 	}
-	if !closableAtPhase(root.Phase) || root.Lingers() || record.OutOfWorkflow(root.Status) {
+	if !closableAtPhase(root.Phase) || root.Left() || record.OutOfWorkflow(root.Status) {
 		return refused("CLOSE_AFTER_PHASE_STARTED", fmt.Sprintf("%s is in phase %s with status %s; close_root ends a tree only while its root has started no phase — at admitted, whether or not it holds its slot, or waiting on a person — and a tree past that, or one already leaving, ends through its workflow or a human", root.Key, root.Phase, root.Status)).Refusal, nil
 	}
 	members, err := e.treeMembers(ctx, tx, root)

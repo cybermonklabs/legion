@@ -27,7 +27,8 @@ const movedAtVersion = 20261111010031
 
 // movedIssue is the issue the movements below are recorded against: a root running a tree of its
 // own, in testing, with its admission slot and its tree lifecycle, so that every fact the test
-// applies is one the workflow acts on rather than one a linger or a missing tree stops.
+// applies is one the workflow acts on rather than one that a tree out of the workflow or a missing
+// tree stops.
 const movedIssue = "LEGION-208"
 
 // The record keeps when the daemon last saw an issue move (record.Issue.MovedAt), which is what a

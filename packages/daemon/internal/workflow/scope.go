@@ -941,7 +941,7 @@ func (s TaskScope) pullRequestTask() string {
 // plan's task that merges. A run with no plan rows is its issue. The promotion of a re-admitted
 // tree (admit's startMidPhaseMembers) does not read it: it starts each open step's worker on that
 // step's own scope (OpenStepWorkers' Scope, StartPromotedWorker), so two open steps of one role
-// each start on their own task, and a hand-over reads the scope of its carried wait's owner
+// each start on their own task, and an orphan's carry reads the scope of its carried wait's owner
 // (TaskStepScope). Tests read it for the scope of a role's step.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -960,9 +960,9 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // TaskStepScope is the scope of task of issue at its generation, with its stored run attached, and
 // the role of the running step that task stands at (record.Issue.Running), "" where it stands at
-// none; a run with no plan rows is its issue, whose one step is its task's. It is what a hand-over
-// holds its carried wait's start on (admit's readmit): the scope and the worker of the task whose
-// start the wait held, never a role's first step among the tasks.
+// none; a run with no plan rows is its issue, whose one step is its task's. It is what an orphan's
+// carry holds its carried wait's start on (admit's readmit): the scope and the worker of the task
+// whose start the wait held, never a role's first step among the tasks.
 func (e *Engine) TaskStepScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, claim.Role, error) {
 	var role claim.Role
 	for _, step := range issue.Running {

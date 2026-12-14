@@ -183,14 +183,15 @@ Where the issue's task has the architect's acceptance step, the architect accept
 After the merge the role your project's `production_check` names — the tester, unless the setting is `off` — checks the change in production and records what it saw as results of the issue's checks that run after the merge, with each result's line on the pull request, so look in both places.
 Each look that finds the deploy missing says when it wants to look again.
 The named time, the check's bound and the retry of an unreported look start looks.
-The checking session stays reachable between looks, including after the issue closes or its tree starts lingering.
+The checking session stays reachable between looks, including after the issue closes or its tree's root leaves the workflow.
 Role-topic messages, direct Envoy messages and human comments or answers routed by Dispatch reach that session.
 After ordinary idle release frees its unused pod, a message resumes the same saved session without a controller resume.
 It changes no look, next-look time, bound or verdict.
 On its last look a requirement still unobserved is `pending`, which closes the check as not run and leaves the issue open; after that, each result recorded for a check without a pass brings it back once more.
-After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
-resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
-a re-admission makes them afresh.
+A root's close closes its tree at once: every agent of the tree is retired, its session kept, and each child stays where it stands.
+The tree's close waits while a production check of one of its issues is open.
+Under Kubernetes the tree's pods and their disks go at the close, and a re-admission makes them afresh.
+A root moved to `backlog` or `icebox` parks its tree instead, with its agents' sessions kept, until you set the root back to `todo` or close it.
 An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
 An open production check keeps its session and schedule, not otherwise-unused compute.
 Normal workspace checks, other active roles, project pause and independent holds still apply.
@@ -244,4 +245,4 @@ of the phase the issue stands in, at each boot and then every `controller_wake_i
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
 | `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
 | `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through the merge and the retro beside it. |
-| `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: its last open pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. The tree lingers, then closes. |
+| `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: its last open pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. A root's `done` closes its tree at once. |

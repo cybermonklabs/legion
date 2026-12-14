@@ -48,21 +48,22 @@
 #      and resumes T's suspended architect in its kept session and is delivered to it; T's retro
 #      completes.
 #  10. member-open-at-root-close: step 3's open retro survived T's close and completes with rating.
-#  21. todo-ends-lingering-trees-last-retro: T's woken architect ends its turn, and step 20's
-#      child, the last open retro of T's lingering tree, is set back to todo (row ends stopped) ->
-#      T's architect suspended, and its stop for the hour after queued (linger_close retrosEnded).
-#  12. root-closed-in-linger: root R2 run into implementing, parked in icebox, closed done inside
-#      its default linger -> implementer resumed in its kept session, retro completes; R2's
-#      architect woken for the finding.
+#  21. todo-ends-closed-trees-last-retro: T's woken architect ends its turn, and step 20's child,
+#      the last open retro of T's closed tree, is taken out from under T and set back to todo (row
+#      ends stopped) -> T's architect suspended, and the close of T's tree queued for the hour after
+#      (close_tree retrosEnded).
+#  12. icebox-root-closed: root R2 run into implementing, parked in icebox, then closed done ->
+#      implementer resumed in its kept session, retro completes; R2's architect woken for the
+#      finding.
 #  22. woken-root-stops: R2's woken architect ends its turn, the hour after R2's last retro made to
-#      pass and its linger_close retrosEnded row brought due -> R2's architect suspended.
-#  13. expired-root-closed: root R3 run into implementing, parked in triage, its linger end brought
-#      forward so its claims retire, then closed done -> implementer relaunched in its kept session
-#      in a reopened tree lifecycle, retro completes.
-#  23. past-linger-todo-reserves-cleanup: root R4 with a started child closed done (retro left
-#      open), R4 closed done and its retro completed, R4's linger end brought forward, then the
-#      child set back to todo (row ends stopped) and the hour after made to pass -> R4's tree
-#      cleanup reserved.
+#      pass and its close_tree retrosEnded row brought due -> R2's architect retired by the tree's
+#      close.
+#  13. triage-root-closed: root R3 run into implementing, parked in triage, then closed done ->
+#      implementer resumed in its kept session, retro completes.
+#  23. closed-tree-todo-reserves-cleanup: root R4 with a started child closed done (retro left
+#      open), R4 closed done and its retro completed, the close R4's done queued applied, then the
+#      child taken out from under R4 and set back to todo (row ends stopped) and the hour after made
+#      to pass -> R4's tree cleanup reserved.
 #
 # Each step runs on its own, printing `== <step>` and `ok <step>` or `FAIL <step> at <assertion>`,
 # so a step that fails does not stop the next; the run exits non-zero if any step failed.

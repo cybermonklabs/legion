@@ -735,8 +735,9 @@ var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4",
 // (OwedStarts). A stale row stays in the outbox until admission finishes it, which a pause defers
 // and a dead lane's lease delays; such a row brings no worker back and must not silence the
 // backstop. This shared fence leaves the other refusals to their callers. The backstop's wake
-// refuses a left issue or a lingering tree itself (the workflow's wakeReleased reads
-// InWorkflowNotLingering), and a retired claim is never the released claim the backstop wakes.
+// refuses an issue, or a tree whose root, has left the workflow itself (the workflow's
+// wakeReleased reads InWorkflowWithRoot), and a retired claim is never the released claim the
+// backstop wakes.
 func (s *Postgres) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var waits bool
 	if err := tx.QueryRow(ctx, string(waitsForSlotSQL), issue).Scan(&waits); err != nil {

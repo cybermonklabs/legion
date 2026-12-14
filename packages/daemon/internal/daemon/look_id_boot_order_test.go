@@ -113,7 +113,7 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 	}
 	records := record.NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	opened, lingers, wake := now.Add(-72*time.Hour), now.Add(24*time.Hour), now.Add(24*time.Hour)
+	opened, wake := now.Add(-72*time.Hour), now.Add(24*time.Hour)
 	issue := func(key, tree string, parent *string, at phase.Phase, generation uint64, status, rank string) record.Issue {
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: tree, Parent: parent,
 			Title: key, Phase: at, Generation: generation, Status: status, DispatchStatus: status, HandedOver: parent == nil, Rank: rank, LastDispatchSeq: 2}
@@ -126,10 +126,9 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 			LastWakeKind: "merge", LastWakeDetail: "merge-" + key, LastWakeAt: &opened}
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		closed := issue(root, root, nil, phase.Done, 1, "done", "U")
-		closed.LingerUntil = &lingers
 		parent := root
-		for _, write := range []record.Issue{closed, issue(child, root, &parent, phase.Done, 3, "done", "V"), issue(readmitted, readmitted, nil, phase.Admitted, 8, "todo", "W")} {
+		for _, write := range []record.Issue{issue(root, root, nil, phase.Done, 1, "done", "U"), issue(child, root, &parent, phase.Done, 3, "done", "V"),
+			issue(readmitted, readmitted, nil, phase.Admitted, 8, "todo", "W")} {
 			if _, err := seedIssueAt(ctx, tx, records, write, write.Phase); err != nil {
 				return err
 			}

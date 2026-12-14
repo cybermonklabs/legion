@@ -1883,7 +1883,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("IssueRow", true, readIssue)
-	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.", "") })
 	name, slug := "rig-"+run+"-daemon.md", ""
 	call("UploadArtifact", false, func() error {

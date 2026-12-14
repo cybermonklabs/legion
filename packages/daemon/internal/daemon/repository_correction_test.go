@@ -354,8 +354,8 @@ func TestRepositoryCorrectionFollowsAReadmission(t *testing.T) {
 			// A person moves the running root to the backlog, which takes its tree out of the workflow: the
 			// issue is recorded on acme/widgets still, which is what Dispatch resolved it to then.
 			r.move(2, "backlog", "acme/widgets")
-			if backlogged := r.issue(); !backlogged.Lingers() || backlogged.Repo != "acme/widgets" {
-				t.Fatalf("the root in the backlog = %#v, want its tree lingering out of the workflow on acme/widgets", backlogged)
+			if backlogged := r.issue(); !backlogged.Left() || backlogged.Repo != "acme/widgets" {
+				t.Fatalf("the root in the backlog = %#v, want its tree parked out of the workflow on acme/widgets", backlogged)
 			}
 			// The repository is corrected in Dispatch while the issue is in the backlog, and the move back
 			// to todo is the first thing the daemon reads of either change.
@@ -371,9 +371,6 @@ func TestRepositoryCorrectionFollowsAReadmission(t *testing.T) {
 			if issue.Generation != correctionGeneration+1 || issue.Phase != phase.Admitted {
 				t.Fatalf("the re-admitted root is at generation %d in %s, want generation %d admitted: the re-admission is the daemon's own",
 					issue.Generation, issue.Phase, correctionGeneration+1)
-			}
-			if issue.LingerUntil != nil {
-				t.Fatalf("the re-admitted root lingers until %v, want a new generation that lingers for nothing", issue.LingerUntil)
 			}
 			if issue.LastDispatchSeq != 3 {
 				t.Fatalf("the record is at sequence %d, want the re-admission's 3", issue.LastDispatchSeq)

@@ -142,7 +142,7 @@ func newAdmissionDrawing(t *testing.T, project string, cap int, steps []record.D
 
 // architectStart is the task admission queues with the start of a root architect
 // (workflow.ArchitectStartTask), derived from the record exactly as admission derives it: what
-// workflow.ArchitectStartOf reads of the root as it stands now — whether a hand-over carried it in,
+// workflow.ArchitectStartOf reads of the root as it stands now — whether it arrived carrying a run,
 // the design gate rows it holds, the run its architect claim last served and the roots that rest
 // on its approval — under the gate steps its own admission runs, and what its tree is owed where a
 // person decided something on it while nobody in the tree could hear them (decided). A test about

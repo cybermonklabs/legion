@@ -269,7 +269,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 			}
 		}
 	})
-	// A person's done on the root lingers its tree, which stops a child's step. That fact reads the
+	// A person's done on the root suspends its tree, which stops a child's step. That fact reads the
 	// root's agents and never the child's implementer, so the child's step ends with no end read.
 	t.Run("a child's step stopped by a fact that reads only its root's agents", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)

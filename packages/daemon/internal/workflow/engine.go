@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treerule"
 )
 
 // Hook is one hook of the deployment as the engine runs it: its words are the text, never a
@@ -75,7 +76,6 @@ type Config struct {
 	// (classify.DesignGatesOpen), and the empty list gates no step, which is `gates.design: off`.
 	Steps          []record.DesignStep
 	ReviewRoundCap int
-	Linger         time.Duration
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
 	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
@@ -515,8 +515,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.taskJoined(ctx, tx, fact)
 	case intake.PlanGiven:
 		return e.planGiven(ctx, tx, fact)
-	case intake.LingerExpired:
-		return e.lingerExpired(ctx, tx, fact)
+	case intake.CloseTree:
+		return e.closeTree(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
 	case intake.CutoverMergerRepair:
@@ -610,8 +610,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// The mark of a parent change, which admission reads after this handler to run this fact's
 	// pass in its own transaction (DispatchParentChangedInFact), is kept here too, before anything
 	// below records the observation: the event of a next change's own todo write
-	// (ownNextChangeWrite) and a stale hand-over's todo (rejectStaleHandover) are consumed after
-	// they write the observed parent and sequence (keepStatus), as keepStatus or another workflow
+	// (ownNextChangeWrite) is consumed after
+	// it writes the observed parent and sequence (keepStatus), as keepStatus or another workflow
 	// write past the sequence fence does, and admission then finds the record level with the
 	// observation. The first recording of a child above counts too (recordChild): its new parent
 	// can make a queued root adoptable even when the Dispatch ancestry has not changed.
@@ -636,16 +636,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	// An event of a next change's own todo write is matched by the write's UUID (ownNextChangeWrite).
 	// Its status moves nothing, however far the record has moved on. Its known links still apply.
-	// This runs before the hand-over and sequence fences. Of the
+	// This runs before the sequence fence. Of the
 	// events the record has already applied, only a redelivery of the matched event and one whose
-	// identity the sweep retired are consumed there, so they delete no fence and queue no
-	// re-assert; where the identity is not matched yet and the record has already passed the
-	// write's own event, that event takes row 5: not matched, it takes dispatchIssue's path, as a
-	// fact with no write id does.
+	// identity the sweep retired are consumed there, so they queue no re-assert; where the identity
+	// is not matched yet and the record has already passed the write's own event, that event takes
+	// row 5: not matched, it takes dispatchIssue's path, as a fact with no write id does.
 	if consumed, err := e.ownNextChangeWrite(ctx, tx, *issue, fact); err != nil || consumed {
-		return intake.Result{}, err
-	}
-	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
 	// Admission, which runs after this handler, records every newer observation of a recorded
@@ -802,12 +798,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
 	}
-	// A todo written on a held root whose tree does not linger releases the hold
+	// A todo written on a held root whose tree has not left the workflow releases the hold
 	// (releaseHeldRoot). Its test is the complement of admission's own, by construction and not
 	// by a reader's care: both ask record.Issue.Readmittable, so the two can never both fire. A
-	// root that lingers or stands done is re-admitted there at a new generation, and a root held
-	// from a phase stands at neither, which keeps the park and un-park of a lingering root on
-	// its new generation. A held child is untouched, and comes back through ReenterChild below.
+	// root that left the workflow stands done and is re-admitted there at a new generation, and a
+	// root held from a phase does not stand done, which keeps the park and un-park of a root that
+	// left on its new generation. A held child is untouched, and comes back through ReenterChild
+	// below.
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Held && issue.Hold != nil && !issue.Readmittable() {
 		return intake.Result{}, e.releaseHeldRoot(ctx, tx, *issue, fact)
 	}
@@ -817,12 +814,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	return intake.Result{}, nil
 }
 
-// releaseHeldRoot takes a todo written on a held root whose tree does not linger: the one status
-// a person's move in the Dispatch dashboard, the controller's set_status and an operator's
-// `legion issue status` all reach the record as (R7). The hold is cleared, the issue returns to the
-// phase the hold came from and that phase's role is started with its task, which is the effect
-// of the architect's retry_or_escalate with retry. Nothing else moves: no new generation, no
-// reset of the rounds, no new pod, and no change of place in the admission line.
+// releaseHeldRoot takes a todo written on a held root whose tree has not left the workflow: the
+// one status a person's move in the Dispatch dashboard, the controller's set_status and an
+// operator's `legion issue status` all reach the record as (R7). The hold is cleared, the issue
+// returns to the phase the hold came from and that phase's role is started with its task, which
+// is the effect of the architect's retry_or_escalate with retry. Nothing else moves: no new
+// generation, no reset of the rounds, no new pod, and no change of place in the admission line.
 //
 // The todo is a person's re-admission of the root all the same, a retry of its own however often
 // the root was held and moved back to todo in its generation: every start of the root it produces
@@ -1059,19 +1056,19 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	} else {
 		// Whether the write lands on the root of a tree that is running now, by the one rule every
 		// reader of that question asks (record.TreeRunning, record.TreeRuns): its lifecycle stands
-		// open under the workflow's own authority, it does not linger, and it is not itself waiting
-		// in the line for its tree to be opened. It is the lifecycle rather than a slot because a
-		// slot counts one issue at work now, and a running tree holds none of its own while every
-		// issue in it waits in the line.
+		// open under the workflow's own authority, it has not left the workflow, and it is not
+		// itself waiting in the line for its tree to be opened. It is the lifecycle rather than a
+		// slot because a slot counts one issue at work now, and a running tree holds none of its
+		// own while every issue in it waits in the line.
 		//
 		// It is deliberately not record.TreeLive, which also calls a root waiting in the line for
 		// its tree to be opened live, so that a todo child of such a root records into the tree
 		// that will adopt it. The question here is whether a session's lifecycle status write lands
-		// on a tree already running, and a root waiting for its slot runs nothing — a root reopened
-		// inside its own linger among them, whose readmit cleared the linger while the ended run's
-		// lifecycle still stands open: where no tree runs, an outside session's write is a person's
-		// move, which is the whole of the question.
-		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
+		// on a tree already running, and a root waiting for its slot runs nothing — a root
+		// re-admitted after it left the workflow among them, whose readmit put it back at admitted
+		// while the ended run's lifecycle still stands open: where no tree runs, an outside
+		// session's write is a person's move, which is the whole of the question.
+		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Left()
 		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
 			return false, err
 		}
@@ -1231,49 +1228,6 @@ func (e *Engine) askAncestorsReadOnShownChange(ctx context.Context, tx pgx.Tx, i
 	return nil
 }
 
-// rejectStaleHandover consumes a daemon-authored todo that was written for a closed tree but
-// arrived after its root came back. The durable hand-over fence is checked in intake's serialized
-// transaction, not before the outbox PATCH: otherwise the reopen and this event could both act on
-// the child. Keep the child in its live tree, reassert its workflow status, and fence admission
-// from seeing this todo by recording the event sequence.
-//
-// It runs before dispatchIssue's sequence fence, so the todo can reach it after a newer event of
-// the child was applied: delivered late, or replayed from a message the intake gave up on, however
-// late. Such a todo is still consumed, its fence row deleted and the status reasserted, but it
-// records nothing on the child: the newer event's title, sequence and Dispatch status stand, and
-// the sequence they hold already fences admission from it.
-func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !fact.DaemonActor || !fact.HandedOver || fact.Status != "todo" {
-		return false, nil
-	}
-	handover, err := e.store.Handover(ctx, tx, issue.Key)
-	if err != nil || handover == nil {
-		return false, err
-	}
-	root, err := e.store.Issue(ctx, tx, handover.Tree)
-	if err != nil {
-		return false, err
-	}
-	if !handover.Cancelled && issue.Tree == handover.Tree && root != nil && root.LingersAt(handover.Generation) {
-		return false, nil
-	}
-	if err := e.store.DeleteHandover(ctx, tx, issue.Key); err != nil {
-		return false, err
-	}
-	if !issue.Outdates(record.EventSeq, fact.Seq) {
-		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
-			return false, err
-		}
-	}
-	if issue.Status != fact.Status {
-		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
-			return false, err
-		}
-	}
-	e.logOnCommit(ctx, "workflow: rejected stale hand-over event", "issue", issue.Key, "tree", handover.Tree, "linger", handover.Generation)
-	return true, nil
-}
-
 // recordChildUnderLiveTree owns the otherwise unrecorded-child edge from decision 13. Admission
 // records only roots and orphans because this runs first in intake.ApplyFact.
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
@@ -1364,8 +1318,9 @@ func recordedResolution(issue record.Issue) Resolution {
 // ReenterChild takes a recorded child set back to todo into a new run under its live tree, the way
 // recordChildUnderLiveTree enters an unrecorded one: the run is the child's next generation, so no
 // row its previous run queued acts on it; the previous run's facts are cleared, and the architect
-// above the child is told. A child whose tree is not live is an orphan, which admission, running
-// after this handler, admits as a root of its own. fact carries the values the new generation
+// above the child is told. A child Dispatch shows with no parent is a root in Dispatch, which
+// admission, running after this handler, admits as a root of its own (treerule.ObserveChild), and a
+// child whose tree is not live stays where it stands. fact carries the values the new generation
 // takes — a live todo event's for a reopened child, or the child's own already-recorded ones for
 // admission's promotion of a stranded child no live event ever reopened, so the run is exported
 // for that caller too: one re-entry, not two.
@@ -1383,6 +1338,9 @@ func recordedResolution(issue record.Issue) Resolution {
 // gave, is one (dispatch://INFRA-3518). So every claim stays live, and a report of the look its
 // role read still counts while the child runs.
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
+	if treerule.ShownAsRoot(treerule.Shown{Status: fact.Status, HandedOver: fact.HandedOver, Parent: fact.Parent}) {
+		return nil
+	}
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
 		return err
@@ -1593,12 +1551,12 @@ func (e *Engine) ranUnreported(issue record.Issue, row record.PhaseRow, entry re
 
 // pastCompletion answers role's completion of reported, a phase issue no longer stands in, in one
 // of three ways: now, the refusal handoff answers at once, where the completion is of no run it
-// records or refuses as late (NotCurrentPhase); late, the refusal handoff answers after the
-// lingering tree's, for a task with plan rows whose stop ended the step's run (lateReport); or
-// neither, where handoff records the completion of a run the daemon moved the issue on from
-// without it (leftPhaseReported), on its own row, moving nothing, with or without plan rows. row is
-// the role's row where s's task stands, as the caller read it in this transaction, which nothing
-// has written since.
+// records or refuses as late (NotCurrentPhase); late, the refusal handoff answers after that of a
+// tree that left the workflow (refusedTreeLeft), for a task with plan rows whose stop ended the
+// step's run (lateReport); or neither, where handoff records the completion of a run the daemon
+// moved the issue on from without it (leftPhaseReported), on its own row, moving nothing, with or
+// without plan rows. row is the role's row where s's task stands, as the caller read it in this
+// transaction, which nothing has written since.
 func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase) (now, late *intake.Refusal, err error) {
 	issue := s.issue
 	past, err := e.pastReportOf(ctx, tx, s, row, entry, fact, reported)
@@ -1798,14 +1756,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return intake.Result{Refusal: now}, err
 		}
 	}
-	// A worker still in its turn when its tree's root closed can yet complete; linger holds the
-	// member where it stood (record.TreeLingers), so the completion moves nothing.
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	// A worker still in its turn when its tree's root left the workflow can yet complete; the
+	// leave and the tree's close leave every member where it stands (record.TreeLeft), so the
+	// completion moves nothing.
+	treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if lingers {
-		return refusedLingering(*issue, fmt.Sprintf("the %s's completion of phase %s", fact.Role, reported)), nil
+	if treeLeft {
+		return refusedTreeLeft(*issue, fmt.Sprintf("the %s's completion of phase %s", fact.Role, reported)), nil
 	}
 	if late != nil {
 		if err := e.spendLateHandoff(ctx, tx, fact, row); err != nil {
@@ -1855,11 +1814,12 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		row.LastHandoff = fact.HandoffRecord
 	}
 	// The rating of the plan is judged here (planRatingRefusal), past every refusal above, so a
-	// held issue's, a stale run's or a lingering tree's completion is told that first, and before
-	// anything is written. It reads the issue this transaction read under the fact's lock, which is
-	// the read the retro ends on below (TriggerRetroCompleted): the route's read came before that
-	// lock, and the issue can move between the two, as a retried hold does. Its refusal writes
-	// nothing and leaves the fact unspent, so the same completion, corrected, applies under its key.
+	// held issue's completion, a stale run's or one in a tree that left the workflow is told that
+	// first, and before anything is written. It reads the issue this transaction read under the
+	// fact's lock, which is the read the retro ends on below (TriggerRetroCompleted): the route's
+	// read came before that lock, and the issue can move between the two, as a retried hold does.
+	// Its refusal writes nothing and leaves the fact unspent, so the same completion, corrected,
+	// applies under its key.
 	if refusal := planRatingRefusal(fact, current && at == phase.Retro, reported); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
@@ -2003,14 +1963,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // so the failure of one task's agent holds that task), and the issue stands where its tasks put it
 // (putScope): an issue whose plan holds several tasks is held only where no other task runs, and
 // the held notice names the task and its step (heldSummary); an issue of one task is held with its
-// task, and its notice names
-// none. The tree's architect failing holds nothing, since a phase is its
-// worker's; it is told as a worker-died of the architect, lingering or not, and while the root is
-// not done the controller hears it from a row of its own, because every notice of the tree that no
-// child's own architect takes reaches that architect and nobody inside the tree is left to act on
-// its own. A root that is done is parked, lingers or is closed, and the controller does nothing for
-// it, so that copy is not written (#4065). That is why the architect's branch comes before the
-// lingering tree's guard. The row sent to the architect's own role finishes undelivered once its
+// task, and its notice names none. The tree's architect failing holds nothing, since a phase is
+// its worker's; it is told as a worker-died of the architect, whether or not its tree has left the
+// workflow, and while the root is not done the controller hears it from a row of its own, because
+// every notice of the tree that no child's own architect takes reaches that architect and nobody
+// inside the tree is left to act on its own. A root at phase done has left the workflow, parked or
+// closed, and the controller does nothing for it, so that copy is not written (#4065). That is
+// why the architect's branch comes before the guard of a tree that left the workflow
+// (record.TreeLeft). The row sent to the architect's own role finishes undelivered once its
 // claim has failed (the daemon's notice executor).
 //
 // The hold and the worker-died beside it name the failure the fact carries: the one word for
@@ -2047,15 +2007,16 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // worker-died names the failure, as a finished role's does, so the architect above it reads why the
 // child's architect stopped, and its reason says what the daemon does next; no controller copy goes
 // with it, since an architect inside the tree is left to act on it. A child that left the workflow
-// or a member of a lingering tree tells nobody, as below.
+// or a member of a tree that left the workflow tells nobody, as below.
 //
 // A phase role that finished its phase stays live until its issue closes, so its claim can fail
 // while another role works the issue's phase, or while the issue waits on a person: the architect
 // is told in a worker-died of that role, its reason saying the role does not work the issue's phase,
 // and nothing is held, since the phase is not that role's. A later start of the role relaunches its
 // session (the outbox executor's retry of a failed claim). An issue that left the workflow
-// suspended its claims (a parked child) or closed them (a child closed as done), and a lingering
-// tree holds its members where they stood, so neither tells anyone.
+// suspended its claims (a parked child) or closed them (a child closed as done), and the leave of
+// a tree's root suspended every member's claims where the member stood (suspendTree), so neither
+// tells anyone.
 //
 // The checking role of a closed issue failing inside a look of its production check ends that look
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
@@ -2102,7 +2063,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if !record.InWorkflow(*issue) {
 			return intake.Result{}, nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 			return intake.Result{}, err
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
@@ -2130,9 +2091,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// (failedBetweenLooks). Unlike an ordinary pending report, nobody remains to report the look or
 	// wait for the next wake, so the architect is told now, in either case, with the cause, how the
 	// last process ended, and when the next look retries the claim and how
-	// (checkRoleFailedReason). An issue in the workflow (one reopened inside its
-	// linger with a look still open at the reopen) takes the live-phase path below instead, where
-	// the failure holds the phase and is told; its stale look ends at the look's own bound
+	// (checkRoleFailedReason). An issue in the workflow (one reopened after it left the workflow,
+	// with a look still open at the reopen) takes the live-phase path below instead, where the
+	// failure holds the phase and is told; its stale look ends at the look's own bound
 	// (check_look), which endLookPending keeps for the run.
 	if !record.RunsAgain(*issue) {
 		check, err := e.checkNamedOrNewest(ctx, tx, issue.Key, fact.OpenedAt)
@@ -2162,7 +2123,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			})
 		}
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
 	// The failure is of the step of the claim that failed (scopeOfRole), whatever the plan's count
@@ -2434,10 +2395,10 @@ const (
 // decides is which of them it is told, and it records the telling in the same transaction as the
 // notice.
 //
-// An issue the daemon does not record, and one whose tree lingers after leaving the workflow,
-// write nothing: there is nobody in such a tree to act, as there is nobody for a worker-died of
-// a lingering member. An engine built without the pod tables records nothing either, exactly as
-// it wakes nothing (Config.Pods).
+// An issue the daemon does not record, and one whose tree has left the workflow
+// (record.TreeLeft), write nothing: there is nobody in such a tree to act, as there is nobody for
+// a worker-died of a member of such a tree. An engine built without the pod tables records
+// nothing either, exactly as it wakes nothing (Config.Pods).
 //
 // The bounds are read and written through the store, never kept here, because a daemon that
 // restarts in the middle of a filling pod's episode would otherwise start the count over and
@@ -2450,7 +2411,7 @@ func (e *Engine) volumeNearFull(ctx context.Context, tx pgx.Tx, fact intake.Volu
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 		return intake.Result{}, err
 	}
 	report := fact.Report
@@ -3265,7 +3226,7 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	case intake.EscalateDecision:
 		return intake.Result{}, e.escalateHold(ctx, tx, s, fact.Reason)
 	case intake.RetryDecision:
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 			return intake.Result{}, err
 		}
 		// The role the hold is from is the role of the step that works the held task there
@@ -3390,12 +3351,12 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if lingers {
-		return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
+	if treeLeft {
+		return refusedTreeLeft(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
 	}
 	if refusal, err := e.stepMovedRefusal(ctx, tx, s, fact.Role, fact.Claim); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
@@ -3447,8 +3408,8 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // restarted whatever its children are, as the admission pass leaves it (record.Run.AcceptedEntry,
 // StopForChildren): the child-wait guard holds only starts from a phase before retro.
 //
-// Its callers have established that the tree does not linger, which is what holds every member
-// where it stood.
+// Its callers have established that the tree has not left the workflow (record.TreeLeft), whose
+// leave holds every member where it stands.
 //
 // It answers the phase the issue ends in, which the caller that must write a status of its own
 // reads (releaseHeldRoot): the phase it works, where nothing moved, awaiting_children where a
@@ -3737,12 +3698,12 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if code, why := backwardReasonRefusal(at, fact.To, fact.Requester, fact.Reason); code != "" {
 		return refused(code, why), nil
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if lingers {
-		return refusedLingering(*issue, fmt.Sprintf("the %s's backward move to %s", fact.Requester, fact.To)), nil
+	if treeLeft {
+		return refusedTreeLeft(*issue, fmt.Sprintf("the %s's backward move to %s", fact.Requester, fact.To)), nil
 	}
 	row, err := e.phaseRowOn(ctx, tx, *issue, w, fact.Requester)
 	if err != nil {
@@ -3926,7 +3887,7 @@ var acceptanceHolds = map[string]holdTexts{
 		holding: beneathHolding,
 		refusals: map[architectAct]string{
 			actSignOff:   "%[1]s is not accepted while " + beneathHolding + ": %[2]s. " + beneathAccepted + ", on a head that need not carry its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit that carries every needed child's merge. Run each one to done: unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
+			actCloseRoot: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would close the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
 		},
 		retro:      beneathAccepted + ". Run each one to done, or end it.",
 		childRules: true,
@@ -4316,7 +4277,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if !ok && !w.returnsUnnamed(at, trigger, target) {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 		return err
 	}
 	// An attesting task has no implementation step of its own. Return only the inputs its
@@ -4583,7 +4544,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
 	// of its move.
 	if written.Phase == phase.Done {
-		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
+		return e.leaveAtItsClose(ctx, tx, written, "Legion (at its merge)")
 	}
 	if w.State.StepsPassed() {
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
@@ -4806,10 +4767,10 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	// This is the one write that moves an issue into a phase of its own, so it is where the issue's
 	// run earns record.Issue.TakenBack: it has stood in a phase. The mark is a fact about that run,
 	// not about the issue's history. It lasts as long as the run's record does — through the phase's
-	// end and its root's leave into a linger, and into the generation re-admission opens when Legion
-	// takes that same tree back, which is the work the mark was earned by and so starts again whatever
-	// its links say. Every other path that opens a run starts it clean: a child's re-entry into its
-	// tree (enterChild) and a child handed over as a root of its own without its run
+	// end and its root's leave from the workflow, and into the generation re-admission opens when
+	// Legion takes that same tree back, which is the work the mark was earned by and so starts again
+	// whatever its links say. Every other path that opens a run starts it clean: a child's re-entry
+	// into its tree (enterChild) and an orphan admitted as a root of its own without its run
 	// (admit.Admission.readmit). The invariant: no issue is exempt from the blocker check unless the
 	// run it is exempt for is the run it arrived with. The phase that carries a run is the one the
 	// moved task stands in now (TaskScope.at), held where the move holds it.
@@ -5141,17 +5102,18 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // gateOpened moves an admitted member of a tree whose gate is open into the first step of its
 // plan, behind a row creating its branch (record.IssueBranch): its first worker's start waits for
-// that row, so no worker's push is the one that creates the branch. A member whose earlier row a
-// linger dropped, or one admitted before the daemon queued such rows, gets its row here. The plan
-// is settled first (planFirstStep). issue stands at admitted: it is a member the waiting line
-// offers its first step (record.LineFirstPhase). Whatever the plan's count of tasks, each task
-// whose needs are done starts at its first step (startReady), which writes the plan node after the
-// first task's status and tells the architect the gate's opening once, after that task's start
-// (noticeFor). The gate's opening is the move out of admitted (Table's one row of
-// TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
-// opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
-// which the first step settles for no issue Legion records, moves out of admitted on today's line
-// (transition on noPlanScope).
+// that row, so no worker's push is the one that creates the branch. A member whose earlier row
+// finished without acting while its tree had left the workflow (record.IssueBranch), or one
+// admitted before the daemon queued such rows, gets its row here. The plan is settled first
+// (planFirstStep). issue stands at admitted: it is a member the waiting line offers its first step
+// (record.LineFirstPhase). Whatever the plan's count of tasks, each task whose needs are done
+// starts at its first step (startReady), which writes the plan node after the first task's status
+// and tells the architect the gate's opening once, after that task's start (noticeFor). The gate's
+// opening is the move out of admitted (Table's one row of TriggerGateOpened): an issue that has
+// left admitted starts nothing and tells nothing at a second opening, and a tree that has left
+// the workflow starts nothing, as no move runs in it. A run with no plan rows, which the first
+// step settles for no issue Legion records, moves out of admitted on today's line (transition on
+// noPlanScope).
 //
 // A child's own architect starts between the branch row and the first worker's start
 // (StartFirstPhase says why here): the plain start (childArchitectStart), with no phase, task,
@@ -5179,7 +5141,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if stored == nil {
 		return e.transition(ctx, tx, noPlanScope(issue), TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft || issue.Phase != phase.Admitted {
 		return err
 	}
 	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the design gate opened")
@@ -5429,7 +5391,7 @@ type claimTarget struct {
 }
 
 // claimTargets is every claim of issue a request for all of them reaches (everyClaim, and the
-// linger's tree close, closeTreeRows), but except: each stored claim of issue
+// tree's close, closeTreeRows), but except: each stored claim of issue
 // (record.Store.IssueClaims), named by its token only where it is not its role's own, whether or
 // not its agent ever reported a handoff — its architect among them, which admission starts with a
 // root's tree and a child's first phase start starts for a child (StartFirstPhase). Two claims can

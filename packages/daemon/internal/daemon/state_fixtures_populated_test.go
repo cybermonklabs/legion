@@ -76,9 +76,9 @@ func populatedPodLocator(token claim.Token, issue string, generation uint64) *ru
 // populatedRecord is the populated record's issues. Each comment says what the case is there for
 // and which writer of the daemon leaves such a record.
 //
-//   - LEGION-207 merged and closed; its tree lingers until 10:10:12, its production check is open
-//     at its second look, and its spec stands open on a person's approval of its ancestor
-//     LEGION-200's.
+//   - LEGION-207 merged and closed; its tree left the workflow and its close waits on its
+//     production check, open at its second look, and its spec stands open on a person's approval
+//     of its ancestor LEGION-200's.
 //   - LEGION-208, the tree root at work in implementing, carries every optional a claim view has
 //     between its architect, planner and implementer, a plan task's counts, a pull request with
 //     changes requested, an approved design gate, the memory draw and the handshake of its
@@ -133,11 +133,9 @@ func populatedRecord(s *seeding) {
 		return reading
 	}
 
-	// LEGION-207: merged, its tree lingering; a todo on it before the deadline takes the tree back
-	// without a re-admission. The close that lingered it (workflow's leave) set LingerUntil.
+	// LEGION-207: merged, its tree out of the workflow (workflow's leave), its close waiting on
+	// its open production check.
 	merged := issue("LEGION-207", "LEGION-207", phase.Done, "done", "acme/widgets", 2, 3)
-	lingerUntil := at(22, 10, 10, 12)
-	merged.LingerUntil = &lingerUntil
 	// LEGION-207 has no priority of its own, and Dispatch resolves it to P2 from OTHER-5, an
 	// ancestor in another project (record.Resolved, which intake's dispatchResolved writes).
 	merged.Resolved = record.Resolved{Priority: record.P2, From: "OTHER-5", Known: true}
@@ -336,8 +334,8 @@ func populatedRecord(s *seeding) {
 		s.in("the slot of "+slot.Issue, func(ctx context.Context, tx pgx.Tx) error { return s.records.PutSlot(ctx, tx, slot) })
 	}
 	// The promotion of each root it started opened that root's tree (record.Store.OpenTreeLifecycle).
-	// LEGION-207's stays open while its tree lingers: the outbox reserves its cleanup when the linger
-	// ends (outbox's reservedTreeClose).
+	// LEGION-207's stays open until its tree's close, which waits on its open production check: the
+	// outbox reserves its cleanup at that close (outbox's reservedTreeClose).
 	s.openTrees("LEGION", "LEGION-207", "LEGION-208", "LEGION-210", "LEGION-212", "LEGION-218", "LEGION-219", "LEGION-240", "LEGION-241")
 	// LEGION-200's tree, which an operator opened for a root the daemon keeps no record of
 	// (store.Store.OpenOperatorTreeLifecycle, the operator's spawn), handed LEGION-210 and LEGION-211

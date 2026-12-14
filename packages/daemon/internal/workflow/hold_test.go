@@ -55,7 +55,7 @@ func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 // another role works the phase, or while the phase is held for another role's failure. The
 // architect is told in a worker-died naming the role and saying the phase is not its, and the
 // issue's phase stands: nothing is held for a role that holds no phase, and the controller is not
-// told of a phase that is not stalled. A lingering tree and a child that left the workflow tell
+// told of a phase that is not stalled. A closed tree and a child that left the workflow tell
 // nobody, since their claims were suspended or closed. A child's own architect's failure holds
 // nothing either, even at accepting, its own phase, since claimFailed answers an architect before
 // it reads the phase: it is told in a worker-died of the architect on the child, which reaches the
@@ -64,7 +64,6 @@ func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
-	until := time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name      string
 		root      record.Issue
@@ -99,8 +98,8 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 				Reason: "the tester does not work LEGION-209's phase implementing; nothing is held"}},
 		},
 		{
-			name:  "the planner of a lingering tree",
-			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until},
+			name:  "the planner of a closed tree",
+			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"},
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"},
 			role:  claim.RolePlanner, wantPhase: phase.Implementing,
 		},
@@ -210,9 +209,10 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 	}
 }
 
-// A held root moved out of the workflow ends its hold, and an escalation with it: its tree lingers
-// with the root's phase done and no hold reason, so the state never shows a closed root escalated.
-func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
+// A held root moved out of the workflow ends its hold, and an escalation with it: its tree is parked
+// with the root's phase done and no hold reason, so the state never shows a root out of the
+// workflow escalated. A park queues no close of the tree.
+func TestAParkedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -230,14 +230,14 @@ func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	if got, reason := projectedHold(t, pool, "LEGION-208"); got != phase.Done || reason != "" || held {
 		t.Fatalf("after the backlog move the state reads phase %s hold reason %q, held from a phase %t; want done, none, and not held", got, reason, held)
 	}
-	assertOutboxCount(t, pool, "linger_close", 1)
+	assertOutboxCount(t, pool, string(record.OutboxKindCloseTree), 0)
 }
 
-// A held child keeps its hold when its tree closes, escalation included, since the tree's
-// re-admission leaves it held and the escalation still unanswered. While the tree lingers or is
-// closed, the escalation waits on nobody, so the state the controller reads at every start shows
+// A held child keeps its hold when its tree leaves the workflow, escalation included, since the
+// tree's re-admission leaves it held and the escalation still unanswered. While the tree is parked
+// or closed, the escalation waits on nobody, so the state the controller reads at every start shows
 // the child held with no hold reason.
-func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testing.T) {
+func TestAnEscalatedChildOfAParkedTreeKeepsItsHoldButShowsNoEscalation(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -254,7 +254,7 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 		t.Fatalf("move the root to backlog: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "" {
-		t.Fatalf("with its tree closed the state reads the child's phase %s hold reason %q, want held and none", got, reason)
+		t.Fatalf("with its tree parked the state reads the child's phase %s hold reason %q, want held and none", got, reason)
 	}
 	var heldFrom, holdReason string
 	if err := pool.QueryRow(ctx, "select held_from, hold_reason from issues where key = $1", "LEGION-209").Scan(&heldFrom, &holdReason); err != nil {
@@ -265,18 +265,18 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	}
 }
 
-// A lingering tree holds its members where they stood (TestNoFactMovesAMemberOfALingeringTree), so a
+// A tree whose root left the workflow holds its members where they stood (record.TreeLeft), so a
 // phase worker's failed claim there holds nothing and tells neither the architect nor the
 // controller. The tree architect's own failed claim holds no phase either, and is still told to the
-// issue's topic, lingering or not. It is not told to the controller: a lingering root is done, and
-// the controller's skill does nothing for a failed architect whose root is done, since the tree is
-// parked or closed already (#4065).
-func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
+// issue's topic, whether its tree left the workflow or not. It is not told to the controller: the
+// root of a closed tree is done, and the controller's skill does nothing for a failed architect
+// whose root is done, since the tree is parked or closed already (#4065).
+func TestAClosedTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
-	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
+	root := "LEGION-208"
+	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Testing)
 
 	if _, err := intake.ApplyFact(ctx, pool, "supervise", "tester-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleTester}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -288,7 +288,7 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 		t.Fatalf("read the child: %v", err)
 	}
 	if gotPhase != phase.Testing || held {
-		t.Fatalf("the lingering tree's child is in %s, held %t; want testing and not held", gotPhase, held)
+		t.Fatalf("the closed tree's child is in %s, held %t; want testing and not held", gotPhase, held)
 	}
 	if got := noticeRows(t, pool); len(got) != 0 {
 		t.Fatalf("notice rows after the child's failed claim = %+v, want none", got)
@@ -303,15 +303,15 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 	}
 }
 
-// A held member of a lingering tree keeps its hold, escalation included, when its architect retries
+// A held member of a closed tree keeps its hold, escalation included, when its architect retries
 // it: the retry would start the held phase's worker inside a tree that has left the workflow, so it
 // changes nothing, and re-admission finds the member held from the same phase for the same reason.
-func TestARetryInALingeringTreeKeepsTheHoldAndItsReason(t *testing.T) {
+func TestARetryInAClosedTreeKeepsTheHoldAndItsReason(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
-	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
+	root := "LEGION-208"
+	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held,
 		Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Held)
 
@@ -425,8 +425,8 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 	}
 }
 
-// A todo written on a held root whose tree does not linger releases the hold, which is the
-// effect of its architect's retry_or_escalate with retry (R7): the issue returns to the phase
+// A todo written on a held root whose tree has not left the workflow releases the hold, which is
+// the effect of its architect's retry_or_escalate with retry (R7): the issue returns to the phase
 // the hold came from, the hold is cleared, and that phase's role is started with its task,
 // carrying the daemon's own reason, which names the status write that made the release — no
 // caller of the status route names one. The release writes the Dispatch status of the phase the

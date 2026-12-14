@@ -2,8 +2,8 @@
 
 - `parent-waits.sh`
 
-  a parent starts no phase while a Dispatch child of it is open (dispatch://INFRA-3320's k14, R9 to R12), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with the child's moves as Dispatch envelopes, the opening and the merge of its pull request as GitHub envelopes, and each role's registration, turns, grants, release and completion over the daemon's own HTTP routes and worker stream:
-  a root implementing in its slot, whose architect releases a child under it with `release_children`, stands in `awaiting_children` at the next admission pass, in `admission.blocked` naming the child and in neither `admission.active` nor `admission.waiting`;
+  a parent starts no phase while a Dispatch child of it is open (dispatch://INFRA-3320's k14, R9 to R12), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with the child's moves as Dispatch envelopes, the opening and the merge of its pull request as GitHub envelopes, and each role's registration, turns, grants, `set_child_todo` and completion over the daemon's own HTTP routes and worker stream:
+  a root implementing in its slot, whose architect sets a child under it todo with `set_child_todo`, stands in `awaiting_children` at the next admission pass, in `admission.blocked` naming the child and in neither `admission.active` nor `admission.waiting`;
   its implementer, in the middle of the phase, gets one message on its own role topic naming the child and saying the phase ended, and keeps its turn, and its architect gets one `awaiting-children` notice;
   the implementer's completion of the ended phase is refused `409 HANDOFF_NOT_CURRENT_PHASE`, and the root stays in `awaiting_children`;
   and once the child's pull request has merged and the child is done, the root stands in `implementing` with a slot, and its implementer is started with a task that names the child that merged and asks for no merge of the default branch.
@@ -70,20 +70,20 @@ The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.m
 
 Each test boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and its own broker, and seeds one root R implementing on an open pull request at `pw1` with base `main`, holding its tree's slot, its design gate approved, its implementer's claim mid-launch, serving run 1, and its architect's claim mid-launch, both of which the boot relaunches.
 R's implementer has no phases row, so its implementing phase stands under way with no start written and not delivered: the case where the admission pass stops a worker in the middle of its phase.
-In the released-child case, child C is on the Dispatch stand-in alone, unlabelled in backlog under R, as an architect files a child it has not released;
-the stand-in lists no issue at boot, so the daemon has no record and no mirror row of C until its release.
+In the released-child case, child C is on the Dispatch stand-in alone, unlabelled in backlog under R, as an architect files a child it has not set todo yet;
+the stand-in lists no issue at boot, so the daemon has no record and no mirror row of C until the architect's `set_child_todo` of it.
 The close-echo, testing-echo, late-echo, reopen, four restart, three held-listing and two retry-after-close cases instead seed C at `merging`, with its merger's phase row, an open pull request at `pw-child` into `main`, and its slot.
 Each drives GitHub's merge from that phase to `verifying`, rather than assuming a merge moves a still-planning child there.
 Facts enter only as production's do:
 C's moves as `notifications.dispatch.issue.…` envelopes on the `ENVOY_NOTIFICATIONS` stream, and the opening and the merge of C's pull request as `notifications.github.….pr.<n>` envelopes on the same stream;
-the daemon's own HTTP routes for each role's registration, readiness and grants, the architect's `release_children` and the implementer's completion;
+the daemon's own HTTP routes for each role's registration, readiness and grants, the architect's `set_child_todo` (`POST /legion/v1/children/todo`) and the implementer's completion;
 and the daemon's worker stream for the implementer's turns, which the driver speaks as `legion worker-shim` does (`shimwire` frames).
 Each step prints `GET /legion/v1/state`'s `admission` member as the route served it, and R's and C's phase, status, tree, slot, implementer and phase entries, which is the answer the step was judged on.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered` | the architect's and the implementer's registration and readiness on the launches the boot made, and the implementer's `agent_start` of a turn of its own | R in `implementing` with a slot and in `admission.active`, its implementer `working` on its registered session, its architect on its own, nothing in `admission.blocked`, and no record of C |
-| `step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told` | the architect's `POST /legion/v1/waves/release` of C, then Dispatch's echo of the release's write (status todo under R, actor `legion-daemon:<project>`, the next sequence) | 200, and the Dispatch stand-in took the release's status write of C to todo; one message on `notifications.role.<R's implementer's claim>` saying the daemon ended its implementing phase, that R is in `awaiting_children`, that a completion of implementing is refused `HANDOFF_NOT_CURRENT_PHASE` and that the next task comes once the children are finished, naming `C (todo)`, printed in full; R in `awaiting_children`, status `in_progress`, with no slot, in `admission.blocked` waiting on C and in neither `admission.active` nor `admission.waiting`, and C recorded in R's tree; one `awaiting-children` notice on R's architect topic saying R holds the start of implementing, naming `C (todo)`; over three seconds no second message and no second notice, and the implementer's claim still `working` its turn |
+| `step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told` | the architect's `set_child_todo` of C, then Dispatch's echo of that call's write (status todo under R, actor `legion-daemon:<project>`, the next sequence) | 200, and the Dispatch stand-in took the call's status write of C to todo; one message on `notifications.role.<R's implementer's claim>` saying the daemon ended its implementing phase, that R is in `awaiting_children`, that a completion of implementing is refused `HANDOFF_NOT_CURRENT_PHASE` and that the next task comes once the children are finished, naming `C (todo)`, printed in full; R in `awaiting_children`, status `in_progress`, with no slot, in `admission.blocked` waiting on C and in neither `admission.active` nor `admission.waiting`, and C recorded in R's tree; one `awaiting-children` notice on R's architect topic saying R holds the start of implementing, naming `C (todo)`; over three seconds no second message and no second notice, and the implementer's claim still `working` its turn |
 | `step3-the-implementers-completion-of-the-ended-phase-is-refused` | from that turn, the implementer's own implement record and its `POST /legion/v1/handoff/complete` naming it at `pw1`; then its `agent_end` | `409 HANDOFF_NOT_CURRENT_PHASE` in the engine's words; over three seconds R stays in `awaiting_children` with no slot |
 | `step4-the-childs-merge-and-done-take-the-root-back-to-implementing-naming-the-child` | GitHub's events of the opening of C's pull request and of its merge into `main`, then Dispatch's event of a person's move of C to done | C's pull request recorded open, then merged; C at `done`; R in `implementing` with a slot, out of `admission.blocked`, its implementer given the phase entry the return raised; the implementer's connection is sent its start, the task R held, ending with `These Dispatch children of R merged during the wait: C (pull request #<n>).` and asking for no merge of the default branch, printed in full |
 | `close-setup-the-childs-merge-reaches-verifying-and-the-parent-takes-its-returned-task` | the second test registers R's architect and implementer, the implementer acknowledges and starts the phase task its ready is given, and a real controller observation of seeded C in retro is applied; after R waits, the implementer ends its turn and GitHub's merge envelope arrives; Dispatch echoes testing | R first waits on C alone without a slot; C then reaches `verifying` with its pull request merged, R returns to `implementing` with its slot and new phase entry, and its implementer acknowledges and works the next prompt, which is the confirmed delivery the store holds for that entry |
@@ -241,7 +241,7 @@ The parent-waits and [held-merge-close](./held-merge-close.md#held-merge-closesh
 The two Apps' tokens are placeholders, and no agent runs:
 every claim is launched by the package's fake runtime, which provisions its own workspace so the daemon clones nothing, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.
 R, its pull request, its slot, its design gate and the two claims the boot relaunches are seeded through the store, as every daemon test seeds its fixture;
-C is recorded by the daemon from its release and envelope in the first test, seeded at merging with its open pull request, merger's row and slot in the second to fifth, seventh to tenth and twelfth to nineteenth, and seeded done as a tree of its own in the sixth and eleventh.
+C is recorded by the daemon from the architect's `set_child_todo` of it and its envelope in the first test, seeded at merging with its open pull request, merger's row and slot in the second to fifth, seventh to tenth and twelfth to nineteenth, and seeded done as a tree of its own in the sixth and eleventh.
 In the second to fifth, seventh to tenth and twelfth to nineteenth runs, no checks result or close is seeded in the daemon.
 GitHub's merge enters verifying through the real workflow, and the outbox reads the real close handler's external stand-ins.
 The sixth and eleventh runs seed an already closed own-tree child instead.
@@ -262,7 +262,7 @@ The script prints `parent waits e2e: PASS` only after all nineteen fresh-broker 
 
 Eighteen negative controls cover these rules, in nineteen runs: ten controls run the whole script, the ninth runs the stale-person retry regression alone, the seventh's mutant also runs the held retry regression alone, the twelfth runs the held-person counterpart alone, the thirteenth runs the retry-after-close person test alone, the fourteenth runs the restart's person-move case alone, and four more run the todo cases alone.
 The first eight each change the daemon and run the whole script.
-Making `record.ChildOpen` (`internal/record/children_first.go`) answer false for every child fails step 2, because no phase-ended message reaches R's implementer after C's release.
+Making `record.ChildOpen` (`internal/record/children_first.go`) answer false for every child fails step 2, because no phase-ended message reaches R's implementer after the architect sets C todo.
 That control's wait lasts until 30 s before the test binary's 20-minute deadline.
 Removing the `ChildOpen` branch whose condition tests `recorded.Status == DoneStatus && child.Seq > 0` fails the `testing-echo-before-close` run at the assertion starting `the child's pending testing echo interrupted its parent after the close`: C's mirrored `testing`, newer than its record's `retro`, is read as a reopen of the committed done, so the parent loses its work.
 The `close-before-echo` run passes under that mutation, because its mirror shows `testing` at the record's own sequence and `record.closedByRecord` closes C before `ChildOpen` reads it.
@@ -346,7 +346,7 @@ A nonzero exit at setup, compilation or an earlier assertion is not the required
 ## Mirror-only todo sources
 
 The additional event-log recovery runs only for a recorded member with committed status `done` whose real mirror-only reading shows `todo` at observation sequence V strictly above the record's LastDispatchSeq.
-A root or handed-over child keeps its own-record precedence.
+A tree's root, and an orphan re-admitted as a root of its own whose tree is not open yet (`record.Issue.HandedOverFrom` set), keep their own-record precedence.
 The controller reads the issue's whole event log with `EventsAfter(key, 0)`, outside intake transactions, once per eligible issue per reading.
 `intake.NewestStatusChange` selects its newest actual status change S at or below V.
 It does not infer provenance from the mirror, a daemon actor, an identity unrelated to that newest change, or V's freshness.
@@ -366,7 +366,7 @@ Adoption's non-todo branch copies NextChange, and a person's or owner's done dur
 `readmit` clears it but makes an own root with HandedOverFrom, which this predicate excludes.
 
 The durable result is the actual Dispatch observation recorded through `recordOwnWrite`/`keepStatus`, not a stored permission.
-The original summary or single-issue reading retains its title, rank, priority, resolved priority, parent and hand-over.
+The original summary or single-issue reading retains its title, rank, priority, resolved priority, parent and whether its labels carry `legion` (`HandedOver`).
 A single-issue reading keeps its known links.
 For a summary, the same fetched history supplies the newest known links in `(L, V]` through the native issue decoder; no links event there leaves LinksKnown false, and an unreadable links field makes the read inconclusive.
 `takeLinks` applies known links before the observation advances LastDispatchSeq, so the shared fence loses no unseen links edit.

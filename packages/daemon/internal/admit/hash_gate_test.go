@@ -29,8 +29,9 @@ import (
 // which is the root's own from the step's entry into hash mode on, an entry on a version of the
 // root's own document included (classify.ApplyGateFact).
 //
-// carriedGate gives the copy it writes onto a handed-over child the old root's verdict, the digest
-// of the approval and the standing last told, and marks it a copy (record.DesignGate.Carried).
+// carriedGate gives the copy it writes onto an orphan admitted as a root of its own the old root's
+// verdict, the digest of the approval and the standing last told, and marks it a copy
+// (record.DesignGate.Carried).
 func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 	t.Parallel()
 	m10 := record.EventMark{Seq: 10, At: fixedNow.Add(-2 * time.Hour)}
@@ -131,7 +132,7 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 					t.Fatalf("the old root's step reads %#v, want it as written: %#v", old, tc.old)
 				}
 
-				handOver(t, pool, admission)
+				admitCarryChild(t, pool, admission)
 
 				got, ok := childGates(t, pool)[record.DesignStepSpec]
 				if !ok {

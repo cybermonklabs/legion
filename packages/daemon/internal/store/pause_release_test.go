@@ -788,7 +788,7 @@ func TestATreesCleanupEndsThePauseHoldsOfItsPods(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
-	openLingeringTree(t, st)
+	openClosedTree(t, st)
 	pause, _ := pauseLegion(t, st, pausedAt)
 	if _, err := holdPod(st, pause, rootIssue, pausedAt); err != nil {
 		t.Fatalf("hold the pod: %v", err)

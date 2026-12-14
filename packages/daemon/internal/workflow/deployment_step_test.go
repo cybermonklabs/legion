@@ -960,7 +960,7 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	// noDeployment is an engine built as the daemon builds one whose configuration names no
 	// deployment: New, with no Config.Deployment.
 	noDeployment := func() *Engine {
-		return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3, Linger: time.Hour,
+		return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3,
 			ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return stepClock }}, nil)
 	}
 	// testerRuns fails unless the implementer's completion of key started the tester once, the
@@ -1302,7 +1302,8 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 // below comes after the merge: a merged child's close on its checks retires the checker's claim
 // with the six; a person's done of a merged child whose production check is still to open retires
 // it with the six but the tester, whose claim that check spares; a child moved to backlog suspends
-// it; and a root's close, a person's done after its merge, suspends it as its tree lingers.
+// it; and a root's close, a person's done after its merge, suspends it with its tree and queues
+// the tree's close, whose tree_close rows reach it (TestATreesCloseClosesADeploymentRolesClaim).
 func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 	t.Parallel()
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}
@@ -1337,8 +1338,9 @@ func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 			intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 		wantEachRole(t, superviseRequests(t, pool, "suspend"), root.Key, "")
 		if closed := superviseRequests(t, pool, "issue_close"); len(closed) != 0 {
-			t.Fatalf("issue_close rows %v, want none for a root, whose tree lingers", closed)
+			t.Fatalf("issue_close rows %v, want none for a root, whose tree's close reaches its claims", closed)
 		}
+		assertOutboxCount(t, pool, string(record.OutboxKindCloseTree), 1)
 	})
 }
 
@@ -1366,22 +1368,22 @@ func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	}
 }
 
-// A linger's end closes the claim of a role the deployment defines of each member, beside the six.
-// The root's close on its checks after its merge begins the linger.
-func TestALingersEndClosesADeploymentRolesClaim(t *testing.T) {
+// A tree's close reaches the claim of a role the deployment defines of each member, beside the
+// six. The root's close on its checks after its merge queues the tree's close.
+func TestATreesCloseClosesADeploymentRolesClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Merging)
 	seedAt(t, pool, root, phase.Merging)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: "merger", HandoffCommit: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
-	// No production check, which would hold the tree's close open past the linger.
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour, Repositories: testRepositories,
+	// No production check, which would hold the tree's close open while it runs.
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Repositories: testRepositories,
 		Clock: func() time.Time { return stepClock }}, nil)
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
 		passingRead(root.Key, root.Generation))
 
-	applyRefusingNothing(t, pool, engine, intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
+	applyRefusingNothing(t, pool, engine, intake.CloseTree{Issue: root.Key, Generation: root.Generation})
 
 	wantEachRole(t, superviseRequests(t, pool, "tree_close"), root.Key, "")
 }
@@ -1429,7 +1431,7 @@ func closingTreeOn(t *testing.T, pool *pgxpool.Pool, checkRole claim.Role, seedC
 		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, seedChild)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: "checker", Claim: "child-checker", Verdict: "pass"})
 	now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
-	return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: checkRole,
+	return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: checkRole,
 		Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
 }
 

@@ -203,47 +203,42 @@ func TestAReadmittedQueuedRootRaisesItsArchitectEntryAgain(t *testing.T) {
 	}
 }
 
-// A hand-over carries a root into a tree of its own at the phase it ran in elsewhere, and its
-// promotion hands that architect the work of taking that phase up: the entry is raised and the
-// start carries it, for a root standing past admitted exactly as for one standing at it.
+// An orphan admitted as a root of its own carries its run into a tree of its own at the phase it
+// ran in elsewhere, and its promotion hands that architect the work of taking that phase up: the
+// entry is raised and the start carries it, for a root standing past admitted exactly as for one
+// standing at it.
 //
-// The hand-over runs as it does in production: the end of the old root's linger fences the child,
-// the daemon's labelled todo re-admits it carrying its run, and the same pass promotes it. So
-// what says the root was carried is what the record holds at that promotion, and the one reader
-// of it, the hand-over row of the root's generation (workflow.ArchitectStartOf), reads the row
-// that re-admission wrote in that pass, while the promotion's own write clears the mark on the
-// issue. The derived task keeps no wait a resume answered, so a send of that entry again derives
-// it once more.
-func TestAHandOverRaisesTheCarriedRootsArchitectEntryAtThePhaseItCarries(t *testing.T) {
+// The carry runs as it does in production: Dispatch shows the child of a done root unlinked, todo
+// and labelled, which re-admits it carrying its run, and the same pass promotes it. So what says
+// the root was carried is what the record holds at that promotion, and the one reader of it, the
+// carried root's row of its generation (record.HandedOverRoot, read by workflow.ArchitectStartOf),
+// reads the row that re-admission wrote in that pass, while the promotion's own write clears the
+// mark on the issue. The derived task keeps no wait a resume answered, so a send of that entry
+// again derives it once more.
+func TestAnOrphanRaisesTheCarriedRootsArchitectEntryAtThePhaseItCarries(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	const oldRoot, root = "LEGION-700", "LEGION-301"
-	until := fixedNow.Add(time.Hour)
 	parent := oldRoot
 	putIssue(t, pool, record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: testProject, Title: "the root whose linger ends", Phase: phase.Done,
-		Generation: 1, Status: "done", LingerUntil: &until})
+		GitHubRepo: "acme/widgets", Project: testProject, Title: "the done root", Phase: phase.Done,
+		Generation: 1, Status: "done"})
 	putIssue(t, pool, record.Issue{Key: root, Tree: oldRoot, Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "a carried root to promote", Phase: phase.Accepting,
 		Generation: 1, Status: "needs_review", Rank: "A", LastDispatchSeq: 1})
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: root, Tree: oldRoot, Generation: 1}); err != nil {
-			t.Fatalf("fence the hand-over of %s: %v", root, err)
-		}
-	})
 
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: root, Parent: oldRoot, Rank: "A", HandedOver: true, DaemonActor: true}, admission.engine)
+	apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: root, Rank: "A", HandedOver: true}, admission.engine)
 
 	stands := issue(t, pool, root)
 	if stands.Tree != root || stands.Generation != 2 || stands.Phase != phase.Accepting || stands.Status != "in_progress" || stands.HandedOverFrom != "" {
-		t.Fatalf("the carried root after the hand-over = %#v, want a tree of its own at generation 2, promoted in accepting with its mark cleared", stands)
+		t.Fatalf("the carried root after its admission as an orphan = %#v, want a tree of its own at generation 2, promoted in accepting with its mark cleared", stands)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		handed, err := record.NewStore().HandedOverRoot(context.Background(), tx, root)
 		if err != nil || handed == nil || handed.Generation != 2 {
-			t.Fatalf("the hand-over row of %s = %#v, %v; want the one the re-admission wrote at generation 2: the case's premise", root, handed, err)
+			t.Fatalf("the carried root's row of %s = %#v, %v; want the one the re-admission wrote at generation 2: the case's premise", root, handed, err)
 		}
 	})
 	start := assertArchitectEntry(t, pool, root, 1)
@@ -334,22 +329,22 @@ func TestAQueuedRootTheDerivationServesNoTaskRaisesNoArchitectEntry(t *testing.T
 	}
 }
 
-// A root parked at admitted while a child of its tree stood in planning, whose architect was given
-// its first task and never confirmed it, is a tree that ran at an earlier generation, though its
-// architect's claim served nothing: no run and no entry. A person hands it back, and the
-// re-admission's promotion gives its architect the earlier generation's shape — register the spec
-// again, decompose nothing anew — rather than the fresh tree's, which says nothing in the tree
-// runs, asks for every child of a decomposition and closes on nothing else starting it: the same
-// promotion starts the planner of that child again (startMidPhaseMembers). What tells it is the
-// member that runs (workflow.ArchitectStart.MembersRun, at a generation after the first).
+// A root a person parked while it stood at admitted and a child of its tree stood in planning,
+// whose architect was given its first task and never confirmed it, is a tree that ran at an earlier
+// generation, though its architect's claim served nothing: no run and no entry. A person hands it
+// back, and the re-admission's promotion gives its architect the earlier generation's shape —
+// register the spec again, decompose nothing anew — rather than the fresh tree's, which says
+// nothing in the tree runs, asks for every child of a decomposition and closes on nothing else
+// starting it: the same promotion starts the planner of that child again (startMidPhaseMembers).
+// What tells it is the member that runs (workflow.ArchitectStart.MembersRun, at a generation after
+// the first).
 func TestAReadmittedTreeWhoseMemberRunsGetsTheEarlierGenerationsShapeThoughItsArchitectServedNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	const root, child = "LEGION-841", "LEGION-842"
-	until := fixedNow.Add(72 * time.Hour)
-	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Admitted,
-		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until,
+	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
+		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
 	if _, err := pool.Exec(context.Background(), `update claims set serving_generation = 0, given_entry = 1, served_entry = 0 where token = $1`,

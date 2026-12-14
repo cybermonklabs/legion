@@ -303,10 +303,10 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 // candidate at all writes nothing.
 func (w *workflowRuntime) releaseUnownedPods(ctx context.Context) {
 	// The pods of children that left the workflow under a running tree are pods no claim owns
-	// too. The candidate answer below holds an issue out of the workflow, or of a lingering tree,
-	// only where an open production check or a retro after the close still uses its pod, and the
-	// close pass's answer leaves exactly those out (store.LeftPods): closeLeftPods decides the
-	// rest, before this rule's own.
+	// too. The candidate answer below holds an issue out of the workflow, or of a tree whose root
+	// left the workflow, only where an open production check or a retro after the close still uses
+	// its pod, and the close pass's answer leaves exactly those out (store.LeftPods): closeLeftPods
+	// decides the rest, before this rule's own.
 	w.closeLeftPods(ctx)
 	// The project is spelled two ways here, and the two are not the same string. The issue
 	// records the candidate answer reads carry the Dispatch project key (w.dispatchProject,
@@ -710,17 +710,16 @@ func (w *workflowRuntime) runningPod(issue string) string {
 // a pod was kept where nothing was kept.
 //
 // IdleHoldUnownedTreeNotLive, the fourth, is the one of the six whose pod can stand with nobody
-// in it: the issue or its tree root has left the workflow, or one of them lingers, and the close
-// that stops that pod has not finished. The candidate answer holds such an issue only where an
-// open production check or a retro after the close still uses its pod (UnownedPods), which the
-// pod gate reads as the workflow's (pods.InWorkflowNotLingering), so the rule meets this hold only
-// where its candidate left the workflow, or its check closed or its retro ended, between that
-// answer and the pass's own transaction. Of the pods of issues already out of the workflow with
-// no live claim and no such check or retro, the close pass decides a child's under a running tree
-// (closeLeftPods, store.LeftPods) and records its own holds, and the idle rule decides only the
-// issues that have a live claim (IdlePods), so no pod this rule reads is ever reported as
-// IdleHoldTreeNotLive. It needs no row: the pass's own line counts the hold under
-// unowned_tree_not_live.
+// in it: the issue or its tree root has left the workflow, and the leave or the tree's close that
+// stops that pod has not finished. The candidate answer holds such an issue only where an open
+// production check or a retro after the close still uses its pod (UnownedPods), which the pod gate
+// reads as the workflow's (pods.InWorkflowWithRoot), so the rule meets this hold only where its
+// candidate left the workflow, or its check closed or its retro ended, between that answer and the
+// pass's own transaction. Of the pods of issues already out of the workflow with no live claim and
+// no such check or retro, the close pass decides a child's under a running tree (closeLeftPods,
+// store.LeftPods) and records its own holds, and the idle rule decides only the issues that have a
+// live claim (IdlePods), so no pod this rule reads is ever reported as IdleHoldTreeNotLive. It
+// needs no row: the pass's own line counts the hold under unowned_tree_not_live.
 //
 // The pass that reads one of them ends the pod's streaks instead of recording, which is the one
 // place a streak ends outside a hold of another reason (releaseIdlePod).
@@ -733,9 +732,9 @@ func (w *workflowRuntime) runningPod(issue string) string {
 // would leave it unable to tell a pod kept for good reason from one never decided at all.
 // IdleHoldTreeNotLive is recorded too: it holds a pod of an issue the workflow has taken out only
 // while a close of that pod is still to come or still running (workflow.LeftPodClose) — a tree
-// that lingers, a root out of the workflow, an open look of the issue's production check, a role
-// stop or a Sandbox suspension of the issue still queued — so a deployment that sees it every tick
-// past a linger's end or a look's bound is seeing a close that is stuck.
+// whose root left the workflow, an open look of the issue's production check, a role stop or a
+// Sandbox suspension of the issue still queued — so a deployment that sees it every tick long
+// after the leave, or past a look's bound, is seeing a close that is stuck.
 //
 // The second rule's other three — IdleHoldUnownedClaimProcess, IdleHoldUnownedSuspensionHolds
 // and IdleHoldUnownedDelivery — are recorded for the same reason: a pod with no live claim can

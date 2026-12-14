@@ -206,26 +206,25 @@ func TestAPersonsApprovalQueuesAParkedRootUnderAParentOfAnotherProject(t *testin
 	}
 }
 
-// lingeringRoot is LEGION-208 recorded where a root's leaving the workflow leaves it: its phase
-// done, its tree lingering, in status.
-func lingeringRoot(status string) record.Issue {
-	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
+// leftRoot is LEGION-208 recorded where a root's leaving the workflow leaves it: its phase done,
+// its tree out of the workflow, in status.
+func leftRoot(status string) record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: status, Rank: "U", HandedOver: true, LingerUntil: &until}
+		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: status, Rank: "U", HandedOver: true}
 }
 
-// A parked labelled root the daemon recorded — one that ran and was parked, its tree lingering —
-// is queued by a person's approval of its spec as an unrecorded one is: the write re-admits it as a
-// new generation, as a person's todo does. The gate its earlier run registered records the approved
-// version and nothing else: no design-approved notice is written for a tree with no architect, and
-// the re-admission then keeps no stale approval pair before it clears the gate, while the new
-// architect's register_gate reads the approval from Dispatch. The step that goes from closed to
-// open on the approval logs the line applyArtifact logs of an opening, naming the approval's
-// sequence, so the opening is tied to the approval that made it.
+// A parked labelled root the daemon recorded — one that ran and was parked, its tree out of the
+// workflow — is queued by a person's approval of its spec as an unrecorded one is: the write
+// re-admits it as a new generation, as a person's todo does. The gate its earlier run registered
+// records the approved version and nothing else: no design-approved notice is written for a tree
+// with no architect, and the re-admission then keeps no stale approval pair before it clears the
+// gate, while the new architect's register_gate reads the approval from Dispatch. The step that
+// goes from closed to open on the approval logs the line applyArtifact logs of an opening, naming
+// the approval's sequence, so the opening is tied to the approval that made it.
 func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
+	seedAt(t, pool, leftRoot("backlog"), phase.Done)
 	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
 	seedGate(t, pool, gate)
 	var logged bytes.Buffer
@@ -278,7 +277,7 @@ func TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
+			seedAt(t, pool, leftRoot("backlog"), phase.Done)
 			seedGate(t, pool, tc.gate)
 			apply := applyFacts(t, pool, testEngine(tc.policy, nil))
 
@@ -297,9 +296,9 @@ func TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 // A root whose tree is live takes a person's approval on its gate as today, whatever Dispatch shows
 // of its status: a slotted root whose person approved and then parked it, the approval prepared
 // after the park and applied before the park's event, opens its gate and is told design-approved,
-// and the park's event, not the approval, takes the tree out. A lingering root that is not parked
-// — closed as done — is not one the approval queues either, and keeps today's behaviour: its gate
-// takes the approval, so a reopen inside the linger sees it.
+// and the park's event, not the approval, takes the tree out. A root that left the workflow
+// closed as done, not parked, is not one the approval queues either, and keeps today's behaviour:
+// its gate takes the approval, so a later reopen sees it.
 func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -312,8 +311,8 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 				Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 		}, parkedRootView("backlog")},
-		{"a lingering root closed as done", func(t *testing.T, pool *pgxpool.Pool) {
-			seedAt(t, pool, lingeringRoot("done"), phase.Done)
+		{"a closed root", func(t *testing.T, pool *pgxpool.Pool) {
+			seedAt(t, pool, leftRoot("done"), phase.Done)
 		}, parkedRootView("done")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -337,14 +336,14 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 	}
 }
 
-// A copy of the parked root's gate that a hand-over carried to a child of its tree, now a root of
-// its own, belongs to a tree that is its own and is applied as today: the approval opens the copy
-// carried closed and its architect is told carried-gate-opened. The parked owner is queued, and its
-// own gate records the approval with no notice.
+// A copy of the parked root's gate that an orphan's admission carried to a child of its tree, now a
+// root of its own, belongs to a tree that is its own and is applied as today: the approval opens
+// the copy carried closed and its architect is told carried-gate-opened. The parked owner is
+// queued, and its own gate records the approval with no notice.
 func TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWhileTheOwnerIsQueued(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
+	seedAt(t, pool, leftRoot("backlog"), phase.Done)
 	parent := "LEGION-208"
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-209", Project: "LEGION",
 		Title: "carried child", Parent: &parent, Phase: phase.Merging, Generation: 2, Status: "retro", Rank: "V", HandedOver: true}, phase.Merging)
@@ -378,9 +377,9 @@ func TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWhileTheOwnerIsQueued(t *
 // One row of a person's handover at a time: while a marked row is pending for the root, a second
 // approval — the stream's redelivery under another event id, or the person approving again — queues
 // nothing, since the pending row carries the same write, at either status a parked root holds. The
-// workflow's other status rows suppress nothing: a hand-over row, also a todo, pending for the root
-// leaves the person's handover queued beside it.
-func TestAPendingPersonsHandoverSuppressesASecondAndAHandOverRowDoesNot(t *testing.T) {
+// workflow's other status rows suppress nothing: a next change's row, also a todo, pending for the
+// root leaves the person's handover queued beside it.
+func TestAPendingPersonsHandoverSuppressesASecondAndAnotherTodoRowDoesNot(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
 		t.Run("a pending marked row at "+status, func(t *testing.T) {
@@ -395,24 +394,24 @@ func TestAPendingPersonsHandoverSuppressesASecondAndAHandOverRowDoesNot(t *testi
 			}
 		})
 	}
-	t.Run("a pending hand-over row", func(t *testing.T) {
+	t.Run("a pending next change's row", func(t *testing.T) {
 		pool := migratedPool(t)
-		handOver := record.HandOverStatusWrite("todo", "backlog", "LEGION-200", 3)
-		row, err := record.NewOutboxRow("LEGION-208", handOver, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
+		nextChange := record.NextChangeStatusWrite("todo", "backlog")
+		row, err := record.NewOutboxRow("LEGION-208", nextChange, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
 			return record.NewStore().Enqueue(context.Background(), tx, row)
 		}); err != nil {
-			t.Fatalf("queue the hand-over row: %v", err)
+			t.Fatalf("queue the next change's row: %v", err)
 		}
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
 		apply("approval", approvalOf(askPerson, parkedRootView("backlog")))
 
-		if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{handOver, personHandoverWrite("backlog")}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("status writes = %#v, want the hand-over row and the person's handover, %#v", got, want)
+		if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{nextChange, personHandoverWrite("backlog")}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("status writes = %#v, want the next change's row and the person's handover, %#v", got, want)
 		}
 	})
 }
@@ -493,7 +492,7 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 		queued bool
 	}{
 		{name: "an unrecorded root parked after the approval", events: []intake.DispatchIssue{event(10, "root")}, log: parkedAfterTheApproval},
-		{name: "a recorded lingering root parked after the approval", recorded: new(lingeringRoot("backlog")), events: []intake.DispatchIssue{event(10, "root")},
+		{name: "a recorded root out of the workflow parked after the approval", recorded: new(leftRoot("backlog")), events: []intake.DispatchIssue{event(10, "root")},
 			log: parkedAfterTheApproval},
 		{name: "a root parked before the approval and renamed after it", events: []intake.DispatchIssue{event(8, "root"), event(11, "the root, renamed")},
 			log: renamedAfterTheApproval, queued: true},
@@ -560,7 +559,7 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			if tc.recorded {
-				seedAt(t, pool, lingeringRoot("icebox"), phase.Done)
+				seedAt(t, pool, leftRoot("icebox"), phase.Done)
 				// Closed at the version approved, so applyArtifact would open it and write the
 				// design-approved notice.
 				seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})

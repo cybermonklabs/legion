@@ -469,7 +469,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// run's completion carries the new issue generation and serving run, another key. The tree's
 	// generation is part of it for the same reason: re-admission starts a new generation of the tree
 	// by bumping only the root's, and restarts a child's worker in the phase it stood in, so a
-	// child's completion refused before (while the tree lingered, or while the old gate was closed)
+	// child's completion refused before (while the tree had left the workflow, or while the old gate was closed)
 	// would otherwise take the new generation's key.
 	//
 	// For an issue with plan rows the pass is the completing task's (completionPosition), and the
@@ -547,7 +547,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// could not read GitHub for says so on its fact (intake.HandoffComplete.GitHubUnread), which
 	// the workflow holds to the record.
 	githubUnread := false
-	if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers &&
+	if role == claim.RoleImplementer && stands == phase.Implementing && !position.treeLeft &&
 		storetext.Text(reported) != reportRow.LastHandoff {
 		var goesOn bool
 		if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
@@ -968,8 +968,8 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //     its commit (workflow's heldImplementationReady).
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
-// for one that is not already applied (eventID, its key, read with intake.Applied), whose tree does
-// not linger and whose handoff record is not the one the implementer named for its previous phase
+// for one that is not already applied (eventID, its key, read with intake.Applied), whose tree has
+// not left the workflow and whose handoff record is not the one the implementer named for its previous phase
 // (workflow's HANDOFF_NOT_NEW). It answers whether the completion goes on, false when it wrote the
 // answer, and whether it goes on with GitHub unread. Its mint and its read count as
 // handoffPullRequestCaller's (githubrate.WithCaller).

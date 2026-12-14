@@ -10,9 +10,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -1159,9 +1161,9 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// workers' counts of the moves back gone, the field contract 62 added
 			// (withoutBackwardMoves), with `claimsToRefresh` gone, the count a reader before
 			// contract 73 refuses as surely when it is 0 (withoutClaimsToRefresh), with the
-			// nine keys contract 75 added gone — a claim view's `servingGeneration`,
-			// `updateReasons`, `providerErrorRun`, `pendingTask`, `failure` and `pendingCause`,
-			// and an issue's `heldFrom`, `lingerUntil` and `ancestry` (withoutRecordFields), with
+			// eight keys contract 75 added that the state serves gone — a claim view's
+			// `servingGeneration`, `updateReasons`, `providerErrorRun`, `pendingTask`, `failure`
+			// and `pendingCause`, and an issue's `heldFrom` and `ancestry` (withoutRecordFields), with
 			// the mark of that same contract gone with them, with each issue's one rendered
 			// answer gone, the `why` contract 85 added beside the line's own fields, which go
 			// with the `waitingLine` key itself for a caller this far back
@@ -1225,7 +1227,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			}
 			for _, issue := range want["issues"].(map[string]any) {
 				issue := issue.(map[string]any)
-				for _, key := range []string{"heldFrom", "lingerUntil", "ancestry"} {
+				for _, key := range []string{"heldFrom", "ancestry"} {
 					delete(issue, key)
 				}
 				// Every row that reaches here is below phaseEntriesContract, quietTimeContract,
@@ -1408,6 +1410,10 @@ func servedShape(want map[string]any, contract int) {
 	}
 	for _, issue := range want["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
+		if contract >= recordFieldsContract && contract < entryNumber(lingerAndPromotionDeletedContract) &&
+			issue["tree"] == issue["key"] && issue["phase"] == string(phase.Done) {
+			issue["lingerUntil"] = lingerUntilStandIn.Format(time.RFC3339)
+		}
 		if contract < entryNumber(tasksContract) {
 			delete(issue, "tasks")
 		}

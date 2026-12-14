@@ -41,8 +41,6 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 			payload: `{"status":"todo","observedStatus":"triage","personHandover":true}`},
 		{name: "a re-assert", issue: "LEGION-209", want: record.ReassertStatusRow,
 			payload: `{"status":"in_progress","observedStatus":"done","reassert":true}`},
-		{name: "a hand-over", issue: "LEGION-210", want: record.HandOverStatusRow,
-			payload: `{"status":"todo","observedStatus":"in_progress","handOver":true,"handOverTree":"LEGION-200","handOverLinger":3}`},
 		{name: "an unmarked write", issue: "LEGION-211", want: record.OrdinaryStatusRow,
 			payload: `{"status":"testing","observedStatus":"in_progress"}`},
 		{name: "an unmarked re-assert, as the release before this one queued one", issue: "LEGION-212", want: record.ReassertStatusRow,
@@ -67,6 +65,14 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 			t.Fatalf("queue %s: %v", row.name, err)
 		}
 	}
+	// A hand-over the release before this one queued: this migration gives it the kind hand-over,
+	// and 20261214080226 deletes each row of that kind, whose rule is gone, so the full chain
+	// leaves none of it for the decode to refuse.
+	if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('dispatch_status', 'LEGION-210', $1, 0, now(), '')`,
+		`{"status":"todo","observedStatus":"in_progress","handOver":true,"handOverTree":"LEGION-200","handOverLinger":3}`); err != nil {
+		t.Fatalf("queue a hand-over: %v", err)
+	}
 
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -89,16 +95,12 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 			t.Fatalf("%s carries kind %q after the migration, want %q", row.name, write.Kind, row.want)
 		}
 	}
-	// The hand-over's fence is the one thing beside the kind that decides whether its row may
-	// write, so the migration must leave it where it was.
-	var tree string
-	var linger int64
-	if err := store.Pool().QueryRow(ctx,
-		"select payload->>'handOverTree', (payload->>'handOverLinger')::bigint from outbox where issue = 'LEGION-210'").Scan(&tree, &linger); err != nil {
-		t.Fatalf("read the migrated hand-over's fence: %v", err)
+	var handOvers int
+	if err := store.Pool().QueryRow(ctx, "select count(*) from outbox where issue = 'LEGION-210'").Scan(&handOvers); err != nil {
+		t.Fatal(err)
 	}
-	if tree != "LEGION-200" || linger != 3 {
-		t.Fatalf("the migrated hand-over is fenced on %s at linger %d, want LEGION-200 at 3", tree, linger)
+	if handOvers != 0 {
+		t.Fatalf("%d rows of the hand-over stand after the migrations, want none: no rule runs a status row of kind hand-over", handOvers)
 	}
 	var old int
 	if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status'

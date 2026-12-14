@@ -197,8 +197,8 @@ func keysOf(state map[string]json.RawMessage) []string {
 // failed phase worker (its issue is held from that phase), a failed tree architect and a retired
 // worker owning its issue's phase (no rule the daemon runs starts a retired claim, and the boot's
 // repair reads only a suspension). It names none of the claims something will still start: a
-// worker whose phase is not its own, and the members of a tree that lingers, which re-admission
-// starts again. One error line names them all,
+// worker whose phase is not its own, and the members of a parked tree, which re-admission starts
+// again. One error line names them all,
 // each under the key of the move that brings it back (api.StrandedClaim.Move): the suspended
 // architects under `resume`, the suspended phase workers under `suspendedWorkers`, the failed
 // architects under `retry` and the failed phase workers and the retired claims under
@@ -213,14 +213,13 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	key := func(n string) string { return cfg.Project + "-" + n }
-	implementing, reviewing, tested, lingering, lingeringChild, planning := key("1"), key("2"), key("3"), key("4"), key("5"), key("6")
+	implementing, reviewing, tested, parkedRoot, parkedChild, planning := key("1"), key("2"), key("3"), key("4"), key("5"), key("6")
 	// The tree whose tester a close retired while the tree runs again: its session is kept and
 	// the start executor would retry it, but nothing queues that start.
 	retired := key("7")
-	until := time.Now().Add(time.Hour)
-	parked := record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: lingering, Project: cfg.Project, Title: lingering, Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "n", HandedOver: true, LingerUntil: &until}
-	child := runningRoot(lingeringChild, phase.Retro)
-	child.Tree, child.Parent = lingering, &parked.Key
+	parked := record.Issue{Key: parkedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parkedRoot, Project: cfg.Project, Title: parkedRoot, Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "n", HandedOver: true}
+	child := runningRoot(parkedChild, phase.Retro)
+	child.Tree, child.Parent = parkedRoot, &parked.Key
 	// The tester's start for its phase is due in an hour: the outbox holds it, but the operator
 	// suspended the tester, so the start waits for the operator's resume and wakes nothing. The
 	// planner's is due then too, so the planning root's slot holds a worker whose start is owed
@@ -242,7 +241,7 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 			holdingTask(previousClaim(t, cfg, implementing, implementing, claim.RoleImplementer, supervise.StateSuspended), phase.Implementing, "Implement it."),
 			holdingTask(previousClaim(t, cfg, reviewing, reviewing, claim.RoleReviewer, supervise.StateFailed), phase.Reviewing, "Review it."),
 			operatorHeld(previousClaim(t, cfg, tested, tested, claim.RoleTester, supervise.StateSuspended)),
-			previousClaim(t, cfg, lingering, lingeringChild, claim.RoleImplementer, supervise.StateSuspended),
+			previousClaim(t, cfg, parkedRoot, parkedChild, claim.RoleImplementer, supervise.StateSuspended),
 			previousClaim(t, cfg, planning, planning, claim.RoleArchitect, supervise.StateFailed),
 			holdingTask(previousClaim(t, cfg, retired, retired, claim.RoleTester, supervise.StateRetired), phase.Testing, "Test it."),
 		},
@@ -293,25 +292,24 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 }
 
 // A daemon restarted with only claims something will still start — workers suspended once their
-// phase was over or before it began, and the members of a lingering tree, its architect included —
+// phase was over or before it began, and the members of a parked tree, its architect included —
 // reports nothing: no line, and an empty list in the state.
 func TestABootWithOnlyIdleSuspendedClaimsReportsNothing(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	key := func(n string) string { return cfg.Project + "-" + n }
-	root, lingering, lingeringChild := key("1"), key("2"), key("3")
-	until := time.Now().Add(time.Hour)
-	parked := record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: lingering, Project: cfg.Project, Title: lingering, Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "n", HandedOver: true, LingerUntil: &until}
-	child := runningRoot(lingeringChild, phase.Implementing)
-	child.Tree, child.Parent = lingering, &parked.Key
+	root, parkedRoot, parkedChild := key("1"), key("2"), key("3")
+	parked := record.Issue{Key: parkedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parkedRoot, Project: cfg.Project, Title: parkedRoot, Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "n", HandedOver: true}
+	child := runningRoot(parkedChild, phase.Implementing)
+	child.Tree, child.Parent = parkedRoot, &parked.Key
 	putPreviousRun(t, cfg, previousRun{
 		issues: []record.Issue{runningRoot(root, phase.Implementing), parked, child},
 		slots:  []string{root},
 		claims: []supervise.Claim{
 			previousClaim(t, cfg, root, root, claim.RolePlanner, supervise.StateSuspended),
 			previousClaim(t, cfg, root, root, claim.RoleTester, supervise.StateSuspended),
-			previousClaim(t, cfg, lingering, lingering, claim.RoleArchitect, supervise.StateSuspended),
-			previousClaim(t, cfg, lingering, lingeringChild, claim.RoleImplementer, supervise.StateSuspended),
+			previousClaim(t, cfg, parkedRoot, parkedRoot, claim.RoleArchitect, supervise.StateSuspended),
+			previousClaim(t, cfg, parkedRoot, parkedChild, claim.RoleImplementer, supervise.StateSuspended),
 		},
 	})
 	var logs syncBuffer

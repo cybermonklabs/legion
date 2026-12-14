@@ -158,7 +158,7 @@ func podEndKeep(rt runtime.Runtime, stateDir string) renameKeep {
 // directory on its own host (INFRA-4401 P2): the directory is named by the repository's owner and
 // name (workspace.Location), so an issue is kept while a workspace directory of it is under any of
 // the names asked, and a directory the daemon cannot read keeps it too. A later boot writes it once
-// the directory is gone (the linger's removal).
+// the directory is gone (the tree close's removal).
 func workspaceKeep(stateDir string) renameKeep {
 	return func(issue string, names []string) string {
 		for _, name := range names {

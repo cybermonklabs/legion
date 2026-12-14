@@ -508,12 +508,12 @@ func TestAGiversGiveAgainAtGenerationZeroWritesNothing(t *testing.T) {
 	}
 }
 
-// handedOver writes LEGION-209 as a hand-over writes it (admit's readmit): a root of its own, at
-// generation 2, recorded as having left the tree LEGION-208. With its run, its plan of generation 1
-// is carried to generation 2 with each task where it stood (record.Store.CarryPlan, carried), and
-// it stands over those rows in the phase it ran in; without, it stands at admitted and nothing is
-// carried (recordtest.SeedAt).
-func (w planWorld) handedOver(t *testing.T, run bool) {
+// admittedAsOrphan writes LEGION-209 as admission writes an orphan it admits as a root of its own
+// (admit's readmit): a root of its own, at generation 2, recorded as having left the tree
+// LEGION-208. With its run, its plan of generation 1 is carried to generation 2 with each task
+// where it stood (record.Store.CarryPlan, carried), and it stands over those rows in the phase it
+// ran in; without, it stands at admitted and nothing is carried (recordtest.SeedAt).
+func (w planWorld) admittedAsOrphan(t *testing.T, run bool) {
 	t.Helper()
 	at := phase.Admitted
 	if run {
@@ -530,28 +530,28 @@ func (w planWorld) handedOver(t *testing.T, run bool) {
 			Status: "in_progress", HandedOver: true, HandedOverFrom: "LEGION-208"}, at)
 		return err
 	}); err != nil {
-		t.Fatalf("hand LEGION-209 over: %v", err)
+		t.Fatalf("admit LEGION-209 as an orphan: %v", err)
 	}
 }
 
-// The plan of a hand-over that carries its run is the plan that run walks (admit's readmit carries
+// The plan of an orphan that carries its run is the plan that run walks (admit's readmit carries
 // it with each task where it stood), so the new owner's give of its version in force is answered
 // as taken, stores no plan row, and adds the new owner to the version's givers, the one change of
-// the store beside the mark of its id (testdb.TableRows). A hand-over that
+// the store beside the mark of its id (testdb.TableRows). An orphan that
 // carries no run carries no plan, so the new owner's give of the same version is the new
 // generation's first plan, and is stored. The root's architect gives version 1 for LEGION-209 at
-// generation 1, the run starts there or does not, and LEGION-209 is then handed over as a root of
+// generation 1, the run starts there or does not, and LEGION-209 is then admitted as a root of
 // its own at generation 2, whose owner is its own architect.
 //
 // The fault it catches is the carried version refused PLAN_VERSION_OLD to the owner of the run
 // that walks it (its control: versionRefusal taking no give as the version in force, sameVersion
 // false).
-func TestTheNewOwnersGiveOfAHandedOverVersion(t *testing.T) {
-	t.Run("a hand-over that carries its run", func(t *testing.T) {
+func TestTheNewOwnersGiveOfAnOrphansCarriedVersion(t *testing.T) {
+	t.Run("an orphan that carries its run", func(t *testing.T) {
 		w := newPlanWorld(t, true)
 		w.taken(t, w.root, 1, "premise: the root's architect's version 1")
 		w.firstStep(t)
-		w.handedOver(t, true)
+		w.admittedAsOrphan(t, true)
 		owner := newLiveClaim(t, w.h, "LEGION-209", claim.RoleArchitect)
 		before := testdb.TableRows(t, w.h.store.Pool())
 
@@ -566,10 +566,10 @@ func TestTheNewOwnersGiveOfAHandedOverVersion(t *testing.T) {
 		}
 	})
 
-	t.Run("a hand-over that carries no run", func(t *testing.T) {
+	t.Run("an orphan that carries no run", func(t *testing.T) {
 		w := newPlanWorld(t, true)
 		w.taken(t, w.root, 1, "premise: the root's architect's version 1")
-		w.handedOver(t, false)
+		w.admittedAsOrphan(t, false)
 		owner := newLiveClaim(t, w.h, "LEGION-209", claim.RoleArchitect)
 
 		w.taken(t, owner, 1, "the new generation's first plan")

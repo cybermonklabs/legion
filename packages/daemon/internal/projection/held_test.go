@@ -328,22 +328,8 @@ func heldRow(t *testing.T, state api.State, key string) api.HeldIssue {
 // is true of, which must read that word whatever the order says.
 func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 	opened := projectedAt.Add(-time.Hour)
-	lingering, expired := projectedAt.Add(time.Hour), projectedAt.Add(-time.Hour)
 	openRoot := treeRoot("LEGION-1", "todo", phase.Admitted)
 	slotted := []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: projectedAt}}
-
-	// A root parked in backlog whose linger is still running, and the same root once it has run
-	// out. The two cases differ in nothing but the deadline against the moment the pass reads the
-	// record (record.LineFacts.Now), and they are here because that moment is the one fact of the
-	// ladder a clock decides: every park arms a linger (the workflow's beginLinger) and nothing
-	// but a re-admission clears it, so a word that read Issue.Lingers instead would give every
-	// parked tree's member tree_closed for ever and leave tree_parked unreachable.
-	parkedWithLinger := func(until time.Time) projectionStore {
-		root := treeRoot("LEGION-1", "backlog", phase.Admitted)
-		root.LingerUntil = &until
-		return projectionStore{issues: []record.Issue{root,
-			treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)}}
-	}
 
 	for _, tc := range []struct {
 		name  string
@@ -448,14 +434,13 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
 		},
 		{
-			name:  "a member of a parked tree whose linger is still running",
-			store: parkedWithLinger(lingering),
-			issue: "LEGION-2",
-			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldTreeClosed, HeldBy: []string{"LEGION-1"}},
-		},
-		{
-			name:  "a member of a parked tree whose linger has run out",
-			store: parkedWithLinger(expired),
+			// tree_parked, not tree_closed, for a root a park took out of the workflow: the leave
+			// writes every root it takes out done in phase (record.Issue.Left), parked or closed,
+			// so tree_closed reads the root's status, and a word that read its phase would give
+			// every parked tree's member tree_closed and leave tree_parked unreachable.
+			name: "a member of a tree its root's park took out of the workflow",
+			store: projectionStore{issues: []record.Issue{treeRoot("LEGION-1", "backlog", phase.Done),
+				treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)}},
 			issue: "LEGION-2",
 			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldTreeParked, HeldBy: []string{"LEGION-1"}},
 		},

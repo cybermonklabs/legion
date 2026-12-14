@@ -100,8 +100,9 @@ type SuspendSource string
 
 const (
 	// SuspendedByUnknown is the source migration 0038 assigns every claim that was already
-	// suspended before the source existed: most such rows are the daemon's own (a lingering tree, a
-	// parked child, a re-entry's interrupted worker), and main's triggers resume them as before.
+	// suspended before the source existed: most such rows are the daemon's own (a tree that left
+	// the workflow, a parked child, a re-entry's interrupted worker), and main's triggers resume
+	// them as before.
 	SuspendedByUnknown SuspendSource = "unknown"
 	// SuspendedByOperator: the operator's suspend route.
 	SuspendedByOperator SuspendSource = "operator"
@@ -110,8 +111,7 @@ const (
 	// does; it ranks below the operator's, so the controller can neither take over nor lift a
 	// suspension the operator holds (suspensionRank, ErrOperatorHolds).
 	SuspendedByController SuspendSource = "controller"
-	// SuspendedByDaemon: the workflow's own suspend — the issue left the workflow, or its tree
-	// lingers.
+	// SuspendedByDaemon: the workflow's own suspend — the issue or its tree left the workflow.
 	SuspendedByDaemon SuspendSource = "daemon"
 	// SuspendedByExit: the tree root's agent reported its own exit, which suspends a root.
 	SuspendedByExit SuspendSource = "exit"
@@ -169,8 +169,8 @@ func (s SuspendSource) Holds() bool {
 
 // RetiresPhaseTask is whether a suspension by this source ends the claim's phase, so a task queued
 // for that phase goes with it (settle): a suspension of the daemon's own does — the workflow's (a
-// park, a linger, a close), a root's exit, and one recorded before sources existed (unknown, or
-// none). Every other source does not — the two that hold (Holds), an operator's and the
+// park, a tree's leave, a close), a root's exit, and one recorded before sources existed (unknown,
+// or none). Every other source does not — the two that hold (Holds), an operator's and the
 // controller's, and a release. Each of those has this same agent resumed in the same phase — the
 // first two by their holder's resume, a released agent at its role's next wake — so the pending
 // task waits through the suspension and is sent on that resume.
@@ -249,8 +249,8 @@ type Claim struct {
 	// a session of its own. A start that names no agent — a cancelled idle release's resume, or a
 	// retro wake — does not resume such a claim (the daemon's outbox): it leaves it suspended for the
 	// start of its step's agent, which forgets that session and begins a new one. The decision that
-	// brings the claim back clears it (revive), and every other suspension — a linger, a park, a
-	// hand-over, a close, a stopped task, an idle release — leaves it false. The store keeps it in
+	// brings the claim back clears it (revive), and every other suspension — a tree's leave, a park,
+	// a carry, a close, a stopped task, an idle release — leaves it false. The store keeps it in
 	// claims.step_suspended.
 	StepSuspended bool
 	// Abandoned is the session this claim stopped resuming when it last forgot one
@@ -1613,9 +1613,9 @@ type Deps struct {
 	// delivery.
 	LookHolds func(ctx context.Context, issue string, look CheckLook, lookID string) (bool, error)
 	// RetroWakeHolds says whether the tree root issue still takes the wake of a retro's finding
-	// whose task its architect's claim holds (Delivery.RetroWake): its tree has left the workflow
-	// or lingers, and a retro after a close of it is open or the last one ended within the hour
-	// Envoy keeps the finding's message. Such a task names no phase and no run, so nothing else
+	// whose task its architect's claim holds (Delivery.RetroWake): its tree has left the workflow,
+	// and a retro after a close of it is open or the last one ended within the hour Envoy keeps the
+	// finding's message. Such a task names no phase and no run, so nothing else
 	// drops it, and its text says a retro ran in the tree within the last hour, which is false once
 	// the tree runs again or that hour has passed with no retro open: false drops it rather than
 	// sends it. It is asked only about the task of a retro's wake. nil holds every delivery.
@@ -1632,10 +1632,11 @@ type Deps struct {
 	// rather than sends it. It is asked only about the task of such a retro. nil holds every
 	// delivery.
 	RetroAfterCloseHolds func(ctx context.Context, issue string, run RetroRun) (bool, error)
-	// RootHears says whether the root of c's tree has an architect to hear d now: it runs, it does
-	// not linger and it does not wait in `todo` for an admission slot. A root architect's task of
-	// a run names no phase, so no phase ever drops it, and it waits on the claim until that claim
-	// next runs — which can be after a park, a hand back to `todo` or a linger, generations later.
+	// RootHears says whether the root of c's tree has an architect to hear d now: it runs, it has
+	// not left the workflow and it does not wait in `todo` for an admission slot. A root architect's
+	// task of a run names no phase, so no phase ever drops it, and it waits on the claim until that
+	// claim next runs — which can be after a park, a hand back to `todo` or a close, generations
+	// later.
 	// Such a task names a person's decisions, which its own confirmation tells (daemon's
 	// settleKept, the claim store's putDelivery), so it is held rather than dropped: false keeps it
 	// pending, unsent and uncharged, and the start of the root's next run sends it (StartedBy,
@@ -1700,7 +1701,7 @@ type Deps struct {
 	WorkingCopy func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	// TreeClosable answers whether the operator may close this claim's tree: false refuses the
 	// close, and an error is the read itself failing, which the caller sees as a failure rather
-	// than a refusal. It is asked for the operator's own close — the workflow's linger close is its
+	// than a refusal. It is asked for the operator's own close — the workflow's tree close is its
 	// own decision — and here rather than by the caller, so the answer and the stop it decides are
 	// one decision rather than two round trips apart; and by a refused stop of the tree's root,
 	// whose refusal then names that close. It is not a lock on what it reads: an issue recorded for

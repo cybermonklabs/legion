@@ -218,8 +218,8 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 // the write that records the delivery's confirmation tells them — or, if the delivery was retired
 // first, left them KEPT for the next start or catch-up of each one's own tree to name.
 //
-// A row neither says reached no claim — an earlier generation, a phase left, a lingering tree, a
-// claim that never took the task — and hands what it claimed over
+// A row neither says reached no claim — an earlier generation, a phase left, a tree that left the
+// workflow, a claim that never took the task — and hands what it claimed over
 // (workflow.Engine.HandOverKept), so no release leaves a decision unclaimed while the tree it is
 // owed to has an architect to tell.
 //

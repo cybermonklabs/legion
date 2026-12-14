@@ -164,13 +164,13 @@ var keptReleasedRows = []struct {
 }
 
 // A kept role message to a released role waits past its hour only while a wake of that role can
-// come or is under way (wakeComing). While the issue is in the workflow and its tree does not
-// linger, the row's attempt wakes the role (deliveryWake), and the row waits for the woken session,
-// also past its hour, through the launch the wake's resume opened. An issue that has left the
-// workflow gets no wake, so its row is held to the hour as any other: past it, the row ends as its
-// kind ends, publishes nothing and wakes nothing. Each row is the other's control: a rule that let
-// every released role wait would fail the second, and one that ended every row past its hour would
-// fail the first.
+// come or is under way (wakeComing). While the issue and its tree root are in the workflow, the
+// row's attempt wakes the role (deliveryWake), and the row waits for the woken session, also past
+// its hour, through the launch the wake's resume opened. An issue that has left the workflow gets
+// no wake, so its row is held to the hour as any other: past it, the row ends as its kind ends,
+// publishes nothing and wakes nothing. Each row is the other's control: a rule that let every
+// released role wait would fail the second, and one that ended every row past its hour would fail
+// the first.
 func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptReleasedRows {

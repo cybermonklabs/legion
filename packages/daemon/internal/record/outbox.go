@@ -41,7 +41,7 @@ const (
 	OutboxKindControllerNotice OutboxKind = "controller_notice"
 	OutboxKindSupervise        OutboxKind = "supervise"
 	OutboxKindGateSeed         OutboxKind = "gate_seed"
-	OutboxKindLingerClose      OutboxKind = "linger_close"
+	OutboxKindCloseTree        OutboxKind = "close_tree"
 	OutboxKindIssueSuspend     OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove  OutboxKind = "workspace_remove"
 	OutboxKindIssueBranch      OutboxKind = "issue_branch"
@@ -230,7 +230,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindCloseTree, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
 	LaneClaim:       {OutboxKindClaimRelease},
@@ -1100,13 +1100,13 @@ type CatchUp struct {
 // CatchUpTree is the record half of a catch-up: the issues the architect owns as
 // workflow.TreeCatchUp reads them, which the delivery replaces whole with its own read, so no part
 // of it reaches the architect as the row was queued. It is embedded in CatchUp, so its fields are
-// the payload's own keys: whether a hand-over created the root at this generation with its
-// child's phase and pull request (HandedOver) and whether its old root's gate came with them
-// (Carried), the design gate step by step (Gates), and every issue the architect owns — a root's
-// whole tree, a child's own issue and every issue under it. A child registers no gate and no
-// hand-over creates one, so a child's catch-up states no step and is neither handed over nor
-// carried. A handed-over root's workers already run their phases, so its architect decomposes
-// nothing anew; one that carried no gate registers its own spec.
+// the payload's own keys: whether an orphan's carry created the root at this generation with its
+// phase and pull request (HandedOver) and whether its old root's gate came with them (Carried),
+// the design gate step by step (Gates), and every issue the architect owns — a root's whole tree,
+// a child's own issue and every issue under it. A child registers no gate and no carry creates
+// one, so a child's catch-up states no step and neither HandedOver nor Carried holds. A carried
+// root's workers already run their phases, so its architect decomposes nothing anew; one that
+// carried no gate registers its own spec.
 type CatchUpTree struct {
 	HandedOver bool           `json:"handed_over,omitempty"`
 	Carried    bool           `json:"carried,omitempty"`
@@ -1289,7 +1289,7 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // nobody inside the tree will hear: a spec decision the notice executor could not deliver to the
 // tree's architect (it stopped with its finished tree, or its claim ended), or a person's answer,
 // resolution or reply (one that leaves the turn with the agent, or one under a closed ask) on an ask
-// of an issue whose tree lingers or has closed. Its issue is where the decision was made, Root the
+// of an issue whose tree has left the workflow. Its issue is where the decision was made, Root the
 // tree's root, Decision what the person did, Ref where in Dispatch, Actor who; a spec decision
 // carries its Version, a changes request its Reason. The controller decides whether the tree runs
 // again.
@@ -1733,10 +1733,10 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so the way back of 20261203110224_claim_session_agent takes the key
 	// off each queued supervise row.
 	Agent plan.AgentID `json:"agent,omitempty"`
-	// Linger is the root generation whose linger a tree close expires. A member keeps its
-	// generation across re-admission, so the close acts only while its tree lingers at that root
-	// generation: never in the tree's next run, nor in a later linger of it.
-	Linger uint64 `json:"linger,omitempty"`
+	// TreeClose is the root generation whose tree's close a tree close is part of. A member keeps
+	// its generation across re-admission, so the close acts only while its tree has left the
+	// workflow at that root generation: never in the tree's next run, nor in a later close of it.
+	TreeClose uint64 `json:"treeClose,omitempty"`
 	// Reason is why a suspend stops the claim, for the line the suspended claim logs.
 	Reason string `json:"reason,omitempty"`
 	// TurnStart fences the `suspend` of a left pod's close on a turn: it is the newest turn start
@@ -1753,9 +1753,9 @@ type SuperviseRequest struct {
 	// run (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 	TurnStart *time.Time `json:"turnStart,omitempty"`
 	// CheckLook is the look of the issue's production check a start starts, 0 for a phase start.
-	// A check start runs after the close, where the issue has no phase and its tree may linger, so
-	// the outbox fences it on the open check and its look (the row acts only while the check is
-	// open at that look with the look open) instead of on the generation and the lingering tree.
+	// A check start runs after the close, where the issue has no phase and its tree may have left
+	// the workflow, so the outbox fences it on the open check and its look (the row acts only while
+	// the check is open at that look with the look open) instead of on the generation and the tree.
 	CheckLook int `json:"checkLook,omitempty"`
 	// CheckOpenedAt identifies the check the look belongs to (ProductionCheck.OpenedAt).
 	// A wake or cancelled release's resume with CheckLook zero also names the open check whose
@@ -1784,9 +1784,9 @@ type SuperviseRequest struct {
 	Reported bool `json:"reported,omitempty"`
 	// RetroRun is the run (the issue's generation) of the retro Legion runs after the issue's
 	// close that a start delivers, 0 for every other start. Like a look's start it runs after the
-	// close, where the issue stands in no phase and its tree may linger, so the outbox fences it
-	// on the run's open retro and its agent (RunRetro) instead of on the generation and the
-	// lingering tree. It names a role of the issue, no phase, no entry and no look, and it is no
+	// close, where the issue stands in no phase and its tree may have left the workflow, so the
+	// outbox fences it on the run's open retro and its agent (RunRetro) instead of on the
+	// generation and the tree. It names a role of the issue, no phase, no entry and no look, and it is no
 	// start for news, for a slot or for the wake of a root architect (RetroWake): the validation
 	// refuses any other row that carries it. A release before this field refuses a row that
 	// carries it (DisallowUnknownFields), and the way back of migration 20261126164240_run_retros
@@ -2074,19 +2074,16 @@ type ReparentSeed struct {
 
 func (ReparentSeed) OutboxKind() OutboxKind { return OutboxKindReparentSeed }
 
-// LingerClose records the issue generation whose linger should close. RetrosEnded, set, makes it
-// the hour after the end of the tree's last retro after a close (at RetrosEnded) coming due: the
-// end of that retro queues it, due then. In a tree whose linger still runs it stops the root
-// architect a retro's wake brought back, and the root's pod with it (the workflow's
-// suspendArchitectAfterRetros and suspendAfterRetros); in a tree past its linger it closes what the
-// linger's end left to the tree's retros (the workflow's closeTreeAfterRetros and
-// closeAfterRetros). A row with none is the linger's own end.
-type LingerClose struct {
+// CloseTree closes the tree whose root left the workflow at done, at the root generation it
+// names, due at the root's done. With RetrosEnded it is due the hour after the end of the tree's
+// last retro after a close, and closes a closed tree again or stops the root architect of a parked
+// one (the workflow's closeAfterRetros and suspendAfterRetros).
+type CloseTree struct {
 	Generation  uint64     `json:"generation"`
 	RetrosEnded *time.Time `json:"retrosEnded,omitempty"`
 }
 
-func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
+func (CloseTree) OutboxKind() OutboxKind { return OutboxKindCloseTree }
 
 // IssueSuspend stops an issue's pod after its close has stopped every role, and deletes the
 // Sandbox the roles ran in (runtime.IssueSuspender). Both workflow generations and this row's ID
@@ -2236,13 +2233,14 @@ func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
 
 // WorkspaceRemove removes the workspace named by the row's issue.
 type WorkspaceRemove struct {
-	// Linger is the root generation whose linger the removal expires. Like a tree close, it acts
-	// only while the tree lingers at that root generation: once re-admission moves the root on, the
-	// workspace there is the tree's next run's, whatever generation the issue itself keeps.
-	Linger uint64 `json:"linger"`
-	// Tree is the tree whose linger queued the removal. An issue adopted into another tree since
+	// TreeClose is the root generation whose tree's close the removal is part of. Like a tree
+	// close, it acts only while the tree has left the workflow at that root generation: once
+	// re-admission moves the root on, the workspace there is the tree's next run's, whatever
+	// generation the issue itself keeps.
+	TreeClose uint64 `json:"treeClose"`
+	// Tree is the tree whose close queued the removal. An issue adopted into another tree since
 	// (workflow.Engine.Adopt) works there now, so the removal finishes without acting. A row queued
-	// by an earlier release has none, and is fenced by Linger against the issue's current tree.
+	// by an earlier release has none, and is fenced by TreeClose against the issue's current tree.
 	Tree string `json:"tree,omitempty"`
 }
 
@@ -2562,7 +2560,7 @@ func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 // start of the issue waits while the row is unfinished (outboxInOrder).
 type IssueBranch struct {
 	// Generation is the issue generation the branch is created for. A row of an earlier generation,
-	// or of a tree that lingers, finishes without acting.
+	// or of a tree that has left the workflow, finishes without acting.
 	Generation uint64 `json:"generation"`
 	// From is where a next change's branch starts: the base the merge it starts from merged into
 	// and the head that was merged (Issue.NextChangeStart, the newest merge of the run it left in
@@ -2593,7 +2591,7 @@ type BranchFrom struct {
 // gateOpened), so the first phase of a next change queues a
 // row with From. Admit builds its two rows directly, with no From. The root a promotion opens a
 // tree for (admit's promoteHolds) stands on no next change: a queued root never ran, or a
-// re-admission took it back, a hand-over's among them, which clears Issue.NextChange (admit's
+// re-admission took it back, an orphan's among them, which clears Issue.NextChange (admit's
 // readmit), and a root on a next change kept its opened design gate, which says it ran
 // (QueuedRoot). A member past admitted that a re-admitted tree's first run brings back (admit's
 // startMidPhaseMembers) keeps its own generation, so it can stand on a next change: that change's
@@ -3159,7 +3157,7 @@ func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.
 // could enqueue the pull request again against the gate or before it reads what changed, and it
 // waits as the merger's start waits; a merger whose session holds its role is told at once. The
 // row ends undelivered when the issue has left merging at Head (its phase is not merging, it is
-// out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
+// out of the workflow, its tree has left it, or its pull request is not open at Head), and when the
 // merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.
 type MergeQueueRemoval struct {
 	Repo   string `json:"repo,omitempty"`
@@ -3822,8 +3820,8 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindLingerClose:
-		value := LingerClose{}
+	case OutboxKindCloseTree:
+		value := CloseTree{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -4109,7 +4107,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		// A reason is posted on the issue before the status lands: a done write's, and an ordinary
 		// move's that nothing else on Dispatch explains (workflow's moveReason: a worker's backward
-		// move). A hand-over, a re-assertion or a person's handover repeats or carries out a move
+		// move). A re-assertion or a person's handover repeats or carries out a move
 		// whose cause is already on the issue, so it posts none.
 		if value.Reason != "" && value.Status != "done" && value.Kind != OrdinaryStatusRow {
 			return fmt.Errorf("a %s status write to %s carries a reason; only a done write or the workflow's own move does", value.Kind, value.Status)
@@ -4135,7 +4133,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
 			}
 		}
-	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case GateSeed, CloseTree, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
@@ -4200,8 +4198,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("an issue release requires its tree and both workflow generations")
 		}
 	case WorkspaceRemove:
-		if value.Linger == 0 {
-			return fmt.Errorf("workspace removal requires the root generation of its linger")
+		if value.TreeClose == 0 {
+			return fmt.Errorf("workspace removal requires the root generation of its tree's close")
 		}
 	case Notice:
 		if !validNoticeKind(value.Kind) {
@@ -4345,8 +4343,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a supervise %s on %s names branch %q; only a start of a task or a start for news can name a task branch of its own issue", value.Op, issue, value.Branch)
 			}
 		}
-		if (value.Op == "tree_close") != (value.Linger != 0) {
-			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")
+		if (value.Op == "tree_close") != (value.TreeClose != 0) {
+			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its tree's close")
 		}
 		if value.Op == "retire_task" && (value.Role == "" || value.Phase == "" || value.Task != "" || value.NeedsSlot) {
 			return fmt.Errorf("a supervise retire_task names the role and the phase whose task it retires, and carries no task")

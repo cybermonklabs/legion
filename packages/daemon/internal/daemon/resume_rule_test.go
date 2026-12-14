@@ -177,16 +177,15 @@ func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	}
 }
 
-// The linger's suspension of a claim in a turn waits for that turn to end. An architect's sign-off,
-// which moves its tree into linger, is a tool call inside a turn that goes on after it: stopping it
-// at the stop timeout cuts off what the turn was doing. The linger's own expiry, which closes the
-// tree whatever its claims are doing, bounds the wait.
-func TestTheLingersSuspensionWaitsForTheArchitectsTurnToEnd(t *testing.T) {
+// The suspension a tree's leave queues for a claim in a turn waits for that turn to end. An
+// architect's sign-off, which takes its tree out of the workflow, is a tool call inside a turn
+// that goes on after it: stopping it at the stop timeout cuts off what the turn was doing. The
+// tree's close, which closes the tree whatever its claims are doing, bounds the wait.
+func TestTheTreesSuspensionWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(time.Hour)
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done"}
 	putOutboxIssue(t, pool, records, root)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	// Real timers, so the held suspension's stop timeout runs as it does in a daemon.
@@ -200,10 +199,10 @@ func TestTheLingersSuspensionWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "suspend", Tree: root.Tree, Role: claim.RoleArchitect,
-		Generation: 1, Reason: "the tree of LEGION-208 lingers"}, time.Now()))
+		Generation: 1, Reason: "the tree of LEGION-208 left the workflow"}, time.Now()))
 
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the linger's suspend: %v", err)
+		t.Fatalf("run the tree's suspend: %v", err)
 	}
 	time.Sleep(3 * sup.deps.Timeouts.Stop)
 	if got := machine.Claim().State; got != supervise.StateWorking || len(rt.CallsOf("Suspend")) != 0 {
@@ -295,8 +294,9 @@ func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role
 
 // A claim suspended before migration 0038 recorded who suspended it is resumed by every trigger
 // main resumed it on, here its phase's start, as on re-admission or a child's re-entry. Most such
-// rows are the daemon's own (a lingering tree, a parked child, a re-entry's interrupted worker), so
-// holding them for the operator would leave the trees main ran again parked.
+// rows are the daemon's own (a tree that left the workflow, a parked child, a re-entry's
+// interrupted worker), so holding them for the operator would leave the trees main ran again
+// parked.
 func TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -357,17 +357,17 @@ func TestTheControllerKeeperResumesEveryControllerButOneTheOperatorSuspended(t *
 	}
 }
 
-// readmissionRig is a lingering tree, LEGION-208, whose child LEGION-209 was implementing when the
-// tree closed: the root's architect and the child's implementer each ran, and each was suspended,
-// suspend as the case says. The returned function re-admits the tree and runs what it queued.
+// readmissionRig is a tree, LEGION-208, whose root left the workflow at done while its child
+// LEGION-209 was implementing: the root's architect and the child's implementer each ran, and each
+// was suspended, suspend as the case says. The returned function re-admits the tree and runs what
+// it queued.
 func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *fake.Runtime, sup *supervisor, architect, implementer claim.Token, readmit func(), tick func(time.Duration)) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	until := time.Now().Add(time.Hour)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U",
-		LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
+		LastDispatchSeq: 5, HandedOver: true}
 	putOutboxIssue(t, pool, records, root)
 	parent := root.Key
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "Child",
@@ -419,15 +419,15 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	return rt, sup, architect, implementer, readmit, tick
 }
 
-// Re-admitting a tree whose claims the daemon suspended when the tree closed resumes them: the
-// root's architect, and the worker of the child's own phase, each relaunch their sessions, rather
-// than the tree inheriting claims that never run again.
-func TestReadmissionResumesTheClaimsTheTreesCloseSuspended(t *testing.T) {
+// Re-admitting a tree whose claims the daemon suspended when its root left the workflow resumes
+// them: the root's architect, and the worker of the child's own phase, each relaunch their
+// sessions, rather than the tree inheriting claims that never run again.
+func TestReadmissionResumesTheClaimsTheTreesLeaveSuspended(t *testing.T) {
 	t.Parallel()
 	rt, sup, architect, implementer, readmit, _ := readmissionRig(t, func(sup *supervisor, token claim.Token) {
 		machine, _ := sup.Machine(token)
-		if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: token, Reason: "the tree of LEGION-208 lingers", By: supervise.SuspendedByDaemon}); err != nil {
-			t.Fatalf("the linger's suspend of %s: %v", token, err)
+		if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: token, Reason: "the tree of LEGION-208 left the workflow", By: supervise.SuspendedByDaemon}); err != nil {
+			t.Fatalf("the tree's suspend of %s: %v", token, err)
 		}
 	})
 	readmit()

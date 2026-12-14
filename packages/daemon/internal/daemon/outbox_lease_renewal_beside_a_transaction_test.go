@@ -9,8 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -20,27 +19,21 @@ import (
 // it is a second caller of the pool and not a second connection of the row's: it must be served
 // its own connection, as it was before the pool refused nested connections (INFRA-3169).
 //
-// Here the row's read of its hand-over (handOverHolds) waits on a lock the test holds, which is
-// the shape INFRA-3169 measured: a transaction that waits while it holds its connection, as a fact
-// that queues on the fact serializer does. A tick that comes in that wait has to move the lease a
-// whole lease ahead, as it does for a row blocked outside any transaction
-// (TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain). A tick refused instead leaves the
-// lease where it was, and three refused ticks in a row lapse it while the database answers, so
-// the sweep runs the row a second time beside the first.
+// Here the row is a tree's close (record.CloseTree), whose fact queues on the fact lock
+// (intake.SerializeFacts) inside its transaction while the test holds that lock: the shape
+// INFRA-3169 measured, a transaction that waits while it holds its connection. A tick that comes
+// in that wait has to move the lease a whole lease ahead, as it does for a row blocked outside any
+// transaction (TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain). A tick refused instead
+// leaves the lease where it was, and three refused ticks in a row lapse it while the database
+// answers, so the sweep runs the row a second time beside the first.
 func TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	clock := microClock()
 	ctx := context.Background()
-	const issue = "LEGION-208"
-	// The issue the hand-over's read finds first, so the read goes on to the hand-over table the
-	// test locks.
-	putOutboxIssue(t, pool, records, runningRoot(issue, phase.Implementing))
-	client := &blockingDispatch{issue: dispatch.Issue{Key: issue, Status: "todo"}}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger()}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue,
-		record.HandOverStatusWrite("todo", "todo", "LEGION-1", 1), clock.Now()))
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, log: quietLogger()}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.CloseTree{Generation: 1}, clock.Now()))
 
 	lock, err := pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -49,12 +42,12 @@ func TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction(t *testing.T) {
 	var unlocked sync.Once
 	unlock := func() { unlocked.Do(func() { _ = lock.Rollback(context.Background()) }) }
 	t.Cleanup(unlock)
-	if _, err := lock.Exec(ctx, "lock table handovers in access exclusive mode"); err != nil {
-		t.Fatalf("lock the hand-over table against the row's read: %v", err)
+	if err := intake.SerializeFacts(ctx, lock); err != nil {
+		t.Fatalf("take the fact lock against the row's fact: %v", err)
 	}
 	runLanes(t, runner, clock, unlock)
 
-	awaitOneLockWaiter(t, pool, "the row's read of its hand-over to wait on the test's lock")
+	awaitOneLockWaiter(t, pool, "the row's fact to wait on the test's fact lock")
 	id := outboxIDs(t, pool)[0]
 	claimed := rowStateOf(t, pool, id)
 	if claimed.leaseToken == "" || claimed.leaseUntil == nil {
@@ -98,7 +91,7 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	rows := []record.OutboxRow{
-		mustOutboxRow(t, "LEGION-208", record.HandOverStatusWrite("todo", "todo", "LEGION-1", 1), now),
+		mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now),
 		mustOutboxRow(t, "LEGION-209", record.IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7,
 			Role: claim.RolePlanner, CloseRoles: []claim.Role{claim.RolePlanner}}, now),
 		mustOutboxRow(t, "LEGION-210", record.IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7,

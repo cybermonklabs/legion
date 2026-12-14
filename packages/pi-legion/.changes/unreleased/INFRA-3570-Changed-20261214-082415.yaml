@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `legion` tool names the refusal of a plan or a stop in a tree that left the workflow
+  `TREE_LEFT_WORKFLOW`, the daemon's new code for what was `TREE_LINGERING`.
+time: 2026-12-14T08:24:15Z
+custom:
+    Issue: INFRA-3570

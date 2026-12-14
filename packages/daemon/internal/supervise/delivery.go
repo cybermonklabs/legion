@@ -1691,7 +1691,7 @@ func (m *Machine) askFirstNeverTakes(d Delivery) bool {
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now
 // (Deps.RootHears). Only a root architect's task of a run is put to the answer (asksRoot): it names
 // no phase, so the phase check never drops it, and the decisions it names are told at its own
-// confirmation, so a prompt while the tree is parked, lingering or waiting for its slot would tell
+// confirmation, so a prompt while the tree is parked, closed or waiting for its slot would tell
 // them to an architect no run of the root owns. Every other delivery — a phase worker's, an
 // operator's, a production check's look, the controller's start message — is sent as it always was,
 // and a daemon with no workflow configured supplies no answer, where every delivery is sent.
@@ -1720,7 +1720,7 @@ func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
 // left this claim's tree: the tree it stands in now owes the person that answer, so the answer
 // drops it from the task, releases this delivery's hold on it and writes that tree's architect a
 // catch-up naming it. This is where the task stops naming it, because it is the machine that owns
-// the pending delivery: the hand-over commits in a transaction of the admission's own, with no
+// the pending delivery: the issue's move commits in a transaction of the admission's own, with no
 // lock on this claim, and a task rewritten there would be overwritten by the machine's next write
 // of what memory still held. An item that stays can be told otherwise now as well, such as the
 // kept approval at a later version of its document, so a rewrite can drop nothing, and the one

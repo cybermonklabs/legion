@@ -239,7 +239,7 @@ func entryRepairStartsSecondClaim(t *testing.T) {
 	admission := newAdmission(t, 1, nil)
 	applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
 		Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-		Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil))
+		Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil))
 
 	want := []agentStart{{claim: second, planTask: "b", entry: 3}}
 	if got := agentStartsOf(t, pool, key, claim.RoleImplementer); !slices.Equal(got, want) {

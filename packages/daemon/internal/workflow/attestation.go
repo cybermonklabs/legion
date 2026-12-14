@@ -241,7 +241,7 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 	if len(inputs) == 0 {
 		return true, nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, s.issue.Tree); err != nil || treeLeft {
 		return false, err
 	}
 	if row.Decision == nil || row.Decision.Head == "" || s.walk.Wait != record.StepWaitNone {
@@ -476,11 +476,11 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 		if issue == nil || !record.InWorkflow(*issue) {
 			continue
 		}
-		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+		treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree)
 		if err != nil {
 			return err
 		}
-		if lingers {
+		if treeLeft {
 			continue
 		}
 		if err := e.finishAttested(ctx, tx, *issue); err != nil {

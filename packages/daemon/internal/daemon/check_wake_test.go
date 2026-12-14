@@ -89,10 +89,11 @@ func checkWakeDispatch(t *testing.T) string {
 	return server.URL
 }
 
-// checkWakeRig is a daemon over a closed root of its project whose tree lingers for another hour,
-// the root's implementer suspended by the daemon as the close left it, and the root's production
-// check on sjawhar/legion#1300 at checkWakeMerge, its first look (the merge's) ended as pending.
-// It is the state a wake would reach: a check with no look open, its implementer's session kept.
+// checkWakeRig is a daemon over a closed root of its project whose tree's close waits on the
+// root's open production check, the root's implementer suspended by the daemon as the root's leave
+// left it, and the root's production check on sjawhar/legion#1300 at checkWakeMerge, its first look
+// (the merge's) ended as pending. It is the state a wake would reach: a check with no look open,
+// its implementer's session kept.
 // The daemon's log is kept.
 type checkWakeRig struct {
 	cfg         config.Config
@@ -126,7 +127,6 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	until := time.Now().Add(time.Hour)
 	opened := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
 	rig := &checkWakeRig{cfg: cfg, root: root, implementer: implementer, github: newCheckWakeGitHub(t),
 		rt: fake.NewRuntime(), built: &built{}, records: record.NewStore(), pool: pool, logs: &syncBuffer{}}
@@ -139,7 +139,7 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 	defer st.Close()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, rig.records, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: cfg.Project, Tree: root, Title: "Closed root", Phase: phase.Done,
-			Generation: 1, Status: "done", HandedOver: true, Rank: "U", LingerUntil: &until}, phase.Done); err != nil {
+			Generation: 1, Status: "done", HandedOver: true, Rank: "U"}, phase.Done); err != nil {
 			return err
 		}
 		return rig.records.PutProductionCheck(ctx, tx, record.ProductionCheck{

@@ -12,8 +12,8 @@ import (
 )
 
 // ChildrenFirstCandidates is every issue of issues whose own first phase has not started yet and
-// could: it stands at phase.Admitted, Dispatch still shows it in the workflow, its tree is not
-// lingering, and its tree's design gate stands open. Those are the only issues whose first phase
+// could: it stands at phase.Admitted, Dispatch still shows it in the workflow, its tree has not
+// left the workflow, and its tree's design gate stands open. Those are the only issues whose first phase
 // the children-first rule can hold, so they are the only parents whose Dispatch children this
 // judgement reads (readChildWaits). A parent whose phases started is read by StartedParents, since
 // an open child holds every later phase start of it too (dispatch://INFRA-3320 R9). The keys come
@@ -33,12 +33,12 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 	}
 	keys := make([]string, 0, len(issues))
 	for _, issue := range issues {
-		// The root must be among the records and must not linger. A root whose tree has left the
-		// workflow is no part of a live read at all — its phase is done and its status is not
+		// The root must be among the records and must not have left the workflow. A root whose
+		// tree has left is no part of a live read at all — its phase is done and its status is not
 		// todo (Store.LiveIssues) — so an unrecorded root is a tree that has gone, and reading
-		// the zero record's linger would answer false for exactly the case this test is for.
+		// the zero record would answer false for exactly the case this test is for.
 		root, recorded := byKey[issue.Tree]
-		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.Lingers() {
+		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.Left() {
 			continue
 		}
 		if !gates[issue.Tree].Open() {
@@ -255,7 +255,7 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 // it: a parked child holds nothing wherever it was parked, and reading it as open because another
 // tree parked it would hold its parent on work no tree will do.
 //
-// A descendant that has become a tree of its own — handed over, or recorded under its own key as
+// A descendant that has become a tree of its own — an orphan admitted, or recorded under its own key as
 // its tree's root — is read by its own record whatever Dispatch shows: its run belongs to that
 // tree now, and it is open exactly while it is in the workflow there.
 //

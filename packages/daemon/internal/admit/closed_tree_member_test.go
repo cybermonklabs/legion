@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,8 +16,8 @@ import (
 )
 
 // The tree a release here takes a member out of and the tree that takes it: closedTree's root is
-// finished with no linger left to run, which is the tree C4 of dispatch://INFRA-3107 calls
-// closed, and liveTree is the tree whose architect releases its members.
+// done, which is the tree C4 of dispatch://INFRA-3107 calls closed, and liveTree is the tree
+// whose architect releases its members.
 const liveTree, liveTreeChild, closedTree = "LEGION-168", "LEGION-169", "LEGION-500"
 
 // closedTreeRepo is the repository the closed tree ran on, which is not the live tree's: an
@@ -26,18 +25,11 @@ const liveTree, liveTreeChild, closedTree = "LEGION-168", "LEGION-169", "LEGION-
 // repository could not see that.
 const closedTreeRepo, closedTreeBranch = "acme/tools", "release/v7.1"
 
-// closedRoot is a tree root the daemon starts no issue of again: finished (record.DoneStatus) at
-// the generation it closed on, with a linger deadline that has run out, which is the root whose
-// members another tree may take.
-//
-// The deadline is set rather than left nil because that is the shape every closed root has: the
-// close arms it (workflow's beginLinger) and nothing but a re-admission clears it, so a root
-// carrying none is one no close ever made. The route reads whether that linger is still running
-// (record.Lingering) rather than whether one was ever armed, and this is the case that proves it.
+// closedRoot is a tree root the daemon starts no issue of again: done (record.DoneStatus) at the
+// generation its tree closed on, which is the root whose members another tree may take.
 func closedRoot(key string, generation uint64) record.Issue {
-	ran := fixedNow.Add(-time.Hour)
 	return record.Issue{Key: key, Repo: closedTreeRepo, DefaultBranch: closedTreeBranch, GitHubRepo: closedTreeRepo,
-		Project: testProject, Title: key, Tree: key, Phase: phase.Done, Generation: generation, LingerUntil: &ran,
+		Project: testProject, Title: key, Tree: key, Phase: phase.Done, Generation: generation,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1}
 }
 
@@ -104,17 +96,6 @@ func assertHeld(t *testing.T, pool *pgxpool.Pool, admission *Admission, want rec
 	}
 }
 
-// handoverRows is the number of hand-over fences standing, the rows a closed root's linger wrote
-// (workflow's handOver) and an adoption deletes.
-func handoverRows(t *testing.T, pool *pgxpool.Pool) int {
-	t.Helper()
-	var rows int
-	if err := pool.QueryRow(context.Background(), `select count(*) from handovers`).Scan(&rows); err != nil {
-		t.Fatalf("count hand-over fences: %v", err)
-	}
-	return rows
-}
-
 // dispatchWrites is the number of Dispatch status writes queued for key, or for every issue when
 // no key is given.
 func dispatchWrites(t *testing.T, pool *pgxpool.Pool, keys ...string) int {
@@ -160,10 +141,10 @@ func seedClosedTreeAndItsTaker(t *testing.T, pool *pgxpool.Pool) string {
 // with the word tree_closed.
 //
 // The refusals the route keeps are read beside it: a member of a tree that is live is another
-// architect's work, a member of a parked tree and one of a tree still in its linger are their own
-// trees' to answer, a member that already started a phase is not covered, a member the linger's
-// hand-over made a root of its own stays one, and a member holding an admission slot is work the
-// daemon started. Each refuses the whole wave it stands in, which writes nothing at all.
+// architect's work, a member of a parked tree is its own tree's to answer, a member that already
+// started a phase is not covered, an orphan admitted as a root of its own stays one, and a member
+// holding an admission slot is work the daemon started. Each refuses the whole wave it stands in,
+// which writes nothing at all.
 func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 	t.Parallel()
 	t.Run("the release takes the members the architect named", func(t *testing.T) {
@@ -177,24 +158,15 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 		putIssue(t, pool, treeMember(deep, closedTree, closedTree, "D", 5))
 		seedMirror(t, pool, blocked, "todo", blocker)
 		seedMirror(t, pool, blocker, "in_progress")
-		// The fence the closed tree's linger left on one member, which the adoption deletes.
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: plain, Tree: closedTree, Generation: 4}); err != nil {
-				t.Fatalf("seed the hand-over fence: %v", err)
-			}
-		})
 		members := []string{plain, blocked, deep}
 		before := snapshot(t, pool, members...)
 
-		// Nothing is adopted by a pass alone, and a second pass over the same records writes no
-		// further hand-over row: each member stands where it stood, held for its closed tree.
+		// Nothing is adopted by a pass alone, the first or a second over the same records: each
+		// member stands where it stood, held for its closed tree.
 		for _, id := range []string{"tick-1", "tick-2"} {
 			applyFact(t, pool, admission, id, intake.ControllerTick{})
 			if got := snapshot(t, pool, members...); !reflect.DeepEqual(got, before) {
 				t.Fatalf("the records after %s = %#v, want them as they stood, %#v: only an architect's release adopts a member", id, got, before)
-			}
-			if rows := handoverRows(t, pool); rows != 1 {
-				t.Fatalf("hand-over fences after %s = %d, want the one the closed tree's linger left", id, rows)
 			}
 			if writes := dispatchWrites(t, pool); writes != 0 {
 				t.Fatalf("Dispatch writes after %s = %d, want none: the daemon starts no issue of a closed tree", id, writes)
@@ -229,9 +201,6 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 		}
 		if got := issue(t, pool, deep); got.Parent == nil || *got.Parent != liveTreeChild {
 			t.Fatalf("%s's parent = %v, want %s, the parent the release read", deep, issue(t, pool, deep).Parent, liveTreeChild)
-		}
-		if rows := handoverRows(t, pool); rows != 0 {
-			t.Fatalf("hand-over fences after the release = %d, want none: the adoption deletes the fence it finds", rows)
 		}
 		if writes := dispatchWrites(t, pool); writes != 0 {
 			t.Fatalf("Dispatch writes after the release = %d, want none: the adoption writes the record alone", writes)
@@ -283,7 +252,6 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 		for _, tc := range []struct {
 			name, code, reason string
 			seed               func(t *testing.T, pool *pgxpool.Pool)
-			pass               bool
 		}{
 			{name: "a member of a tree that is live", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of LEGION-600, not " + liveTree,
 				seed: func(t *testing.T, pool *pgxpool.Pool) {
@@ -298,28 +266,20 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 					putIssue(t, pool, parked)
 					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
 				}},
-			{name: "a member of a tree still in its linger", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of LEGION-600, not " + liveTree,
-				pass: true,
-				seed: func(t *testing.T, pool *pgxpool.Pool) {
-					until := fixedNow.Add(time.Hour)
-					lingering := closedRoot("LEGION-600", 2)
-					lingering.LingerUntil = &until
-					putIssue(t, pool, lingering)
-					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
-				}},
 			{name: "a member of the closed tree that started a phase", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of " + closedTree + ", not " + liveTree,
 				seed: func(t *testing.T, pool *pgxpool.Pool) {
 					started := treeMember(refused, closedTree, closedTree, "E1", 2)
 					started.Phase, started.Status, started.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
 					putIssue(t, pool, started)
 				}},
-			{name: "a member the hand-over made a root of its own", code: "CHILD_NOT_ADOPTABLE", reason: "it was handed over as a root of its own",
+			{name: "an orphan admitted as a root of its own", code: "CHILD_NOT_ADOPTABLE", reason: "it was admitted as a root of its own",
 				seed: func(t *testing.T, pool *pgxpool.Pool) {
-					// The linger's hand-over made this one a tree of its own, which its
-					// re-admission recorded (record.Issue.HandedOverFrom); C4 leaves it one.
-					handed := treeMember(refused, refused, closedTree, "E1", 3)
-					handed.HandedOverFrom = closedTree
-					putIssue(t, pool, handed)
+					// An unlinked child of the closed tree, admitted as a root of its own, whose
+					// re-admission recorded the tree it left (record.Issue.HandedOverFrom); C4
+					// leaves it one.
+					orphan := treeMember(refused, refused, "", "E1", 3)
+					orphan.HandedOverFrom = closedTree
+					putIssue(t, pool, orphan)
 				}},
 			{name: "a member that holds an admission slot", code: "CHILD_NOT_ADOPTABLE", reason: "it holds admission slot 1 in the tree of " + closedTree,
 				seed: func(t *testing.T, pool *pgxpool.Pool) {
@@ -356,16 +316,6 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 				if writes := dispatchWrites(t, pool); writes != 0 {
 					t.Fatalf("Dispatch writes after the refused wave = %d, want none", writes)
 				}
-				if !tc.pass {
-					return
-				}
-				// A member of a tree still in its linger is left where it stands by a pass too,
-				// held for its tree rather than queued or started.
-				applyFact(t, pool, admission, "tick", intake.ControllerTick{})
-				if got := snapshot(t, pool, adoptable, refused); !reflect.DeepEqual(got, before) {
-					t.Fatalf("the records after a pass = %#v, want them as they stood, %#v", got, before)
-				}
-				assertHeld(t, pool, admission, record.HeldTreeClosed, refused)
 			})
 		}
 	})

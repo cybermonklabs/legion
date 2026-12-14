@@ -101,6 +101,7 @@ go_library(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/timewords",
+        "//packages/daemon/internal/treerule",
         "//packages/daemon/internal/wait",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
@@ -113,7 +114,6 @@ go_test(
     name = "workflow_test",
     timeout = "eternal",  # keep
     srcs = [
-        "accepted_child_handover_test.go",
         "accepted_parent_test.go",
         "accepting_test.go",
         "adopt_member_test.go",
@@ -214,7 +214,6 @@ go_test(
         "experiment_test.go",
         "fact_repository_test.go",
         "facts_of_a_task_test.go",
-        "finished_member_handover_test.go",
         "first_step_test.go",
         "followed_wake_test.go",
         "forward_read_test.go",
@@ -479,7 +478,6 @@ go_test(
         "two_role_tasks_test.go",
         "typed_refs_test.go",
         "uncounted_runs_test.go",
-        "unfinished_handover_test.go",
         "unknown_hold_origin_test.go",
         "verifying_hold_end_test.go",
         "verifying_set_test.go",

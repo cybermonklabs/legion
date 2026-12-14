@@ -30,6 +30,10 @@ const (
 	// issue with no plan rows its plan of one task and stamps its phases rows with that task's steps:
 	// the store is seeded as the release before that one left it, and that migration converts it.
 	legacyStepRunsVersion = 20261207052831
+	// lingerAndPromotionDeletedVersion is 20261214080226, which drops the issues.linger_until this
+	// file's migration reads and carries no way back: a rollback that re-arms this file's migration
+	// starts below it, and so does the test of that rollback.
+	lingerAndPromotionDeletedVersion = 20261214080226
 )
 
 // legacyReviewNow is the instant the state is read at and a start is made at.
@@ -58,8 +62,10 @@ var legacyReviewNow = time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 //     start; its row keeps the decision of that later round, approved, at entry 5.
 //   - LEGION-307, in reviewing, a member of LEGION-308's tree: its reviewer stands in its step with
 //     no row, as LEGION-302's does, and its row keeps the decision of its round, approved, at entry
-//     2; but LEGION-308, done, lingers (issues.linger_until), so the boot's end rule holds that
-//     step over and opens no run of it (workflow's runOverByStanding).
+//     2; but LEGION-308 is done, so its tree has left the workflow (record.Issue.Left), and the
+//     release before stored its linger deadline (issues.linger_until), which this file's migration
+//     reads for it: the boot's end rule holds that step over and opens no run of it (workflow's
+//     runOverByStanding).
 var legacyReviewBefore = []string{
 	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 		('LEGION-301', 'LEGION-301', 'LEGION', 'merging', 'merging', 1, 'in_progress', 'A', 1),
@@ -304,7 +310,9 @@ func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string
 
 // 20261210084214 gives a reviewer's step that no start recorded the ended run the state reads its
 // review decision through, so the state serves the decision the store keeps, after the upgrade,
-// after the way back and after the roll forward. The store is the release before
+// after the way back, after the roll forward and after the upgrade to the newest release. The
+// upgrade, the way back and the roll forward run below lingerAndPromotionDeletedVersion, as a
+// rollback past this migration does. The store is the release before
 // 20261207052831_step_runs's (legacyReviewBefore), which that migration converts: each issue gets
 // its plan of one task, default, and each reviewer's row the stamp of that task's reviewing step,
 // place 4. The fixture also takes 20261211171401_saved_start_pull out of order, since this
@@ -322,21 +330,21 @@ func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string
 // The migration writes three runs, ended, under the reviewer's own claim, with the row's entry facts
 // and the moment its entry was raised, no pull request and no record: LEGION-301's at count 0, so
 // the next start of its reviewing step, record.Store.StartRun on the stored task, still counts 1;
-// LEGION-307's at count 0, whose task stands in that step but whose tree's root lingers, so no boot
-// opens it; and LEGION-305's at generation 2 and count 3, one past the uncounted row, as the boot's
-// open of that row's run counts it, so the next start there counts 4. It marks LEGION-305's
-// uncounted row ended, as that open does, keeping its key and count, so the reviewer's claim, which
-// that row named working a step (record.RunsAStepOn), works none after it. Every other run stays as
-// it stood, LEGION-303's recorded run among them. It writes no run for LEGION-302, whose task
-// stands in that step in a tree that does not linger, which the daemon's boot opens, nor for
-// LEGION-304, whose row holds no decision, and it moves no issue, changes no task and queues
-// nothing. The way back, run twice, deletes the migration's version row and keeps the runs and the
-// mark, and the state still serves the decisions; the roll forward applies the migration again and
-// writes no second run.
+// LEGION-307's at count 0, whose task stands in that step but whose tree's root is done and carries
+// its linger deadline, so no boot opens it; and LEGION-305's at generation 2 and count 3, one past
+// the uncounted row, as the boot's open of that row's run counts it, so the next start there counts
+// 4. It marks LEGION-305's uncounted row ended, as that open does, keeping its key and count, so the
+// reviewer's claim, which that row named working a step (record.RunsAStepOn), works none after it.
+// Every other run stays as it stood, LEGION-303's recorded run among them. It writes no run for
+// LEGION-302, whose task stands in that step in a tree whose root carries no linger deadline, which
+// the daemon's boot opens, nor for LEGION-304, whose row holds no decision, and it moves no issue,
+// changes no task and queues nothing. The way back, run twice, deletes the migration's version row
+// and keeps the runs and the mark, and the state still serves the decisions; the roll forward
+// applies the migration again and writes no second run.
 //
 // The faults it catches: a store left as 20261207052831_step_runs leaves it (the control); a
 // backfill of the standing step (the condition `not (t.state in ('running', 'held') and ...)`
-// dropped, under which LEGION-302 gets a run the boot would then never open); a lingering tree's
+// dropped, under which LEGION-302 gets a run the boot would then never open); a done tree's
 // standing step left with no run (the condition's `root.linger_until is not null` arm dropped,
 // under which LEGION-307 gets none); a run for a row with no report (`p.decision is not null`
 // dropped, under which LEGION-304 gets one); a place whose only run is an earlier generation's
@@ -379,9 +387,7 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 		t.Fatalf("the runs after the rolled-back starts = %q, want them as they stood: %q", got, runs)
 	}
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store.MigrateThrough(t, st, lingerAndPromotionDeletedVersion-1)
 	want := append(ended(t, runs, "LEGION-305 1 default step 4 2 "+reviewer305+" reviewer"),
 		"LEGION-301 1 default step 4 0 legion-legion-legion-301-reviewer reviewer ended 3 'review it' 'the reviewer''s task' 'testing' f '' 0 "+
 			"legion/LEGION-301 no-pull-request 2026-11-16T09:00:00Z unrecorded",
@@ -434,13 +440,18 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	}
 	assertServed("after the way back")
 
-	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll forward = %d migrations, %v; want this one again", applied, err)
+	if applied := store.MigrateThrough(t, st, lingerAndPromotionDeletedVersion-1); applied != 1 {
+		t.Fatalf("the roll forward = %d migrations; want this one again", applied)
 	}
 	if got := legacyRows(t, st, legacyVersionRows); !reflect.DeepEqual(got, []string{"1"}) {
 		t.Fatalf("the version rows of the migration after the roll forward = %q, want one", got)
 	}
 	assertServed("after the roll forward")
+
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate to the newest release: %v", err)
+	}
+	assertServed("after the upgrade to the newest release")
 }
 
 // A migrated run keeps a numbered reviewer's recorded claim. A decision without an entry and a

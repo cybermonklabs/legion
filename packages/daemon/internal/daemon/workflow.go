@@ -237,11 +237,6 @@ type workflowRuntime struct {
 	// entrySweep is tickEntrySweep's period, zero being entrySweepInterval; a test shortens it
 	// so it waits out its own period rather than the daemon's minute.
 	entrySweep time.Duration
-	// lingerWake carries the deadline each admission pass that judges the block reports (admit's
-	// block rule, Admission.Apply), the next moment that block can change with no write, to the
-	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
-	// admission pass.
-	lingerWake *lingerWake
 	rankWake   chan struct{}
 	// owedPasses carries each owe and each committed pass admission reports (admit's pass rule,
 	// Admission.Apply) to the daemon's one timer for the owed admission pass (wakeForOwedPasses);
@@ -998,11 +993,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.admission.UseReleasedWakes(func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error) {
 		return strandedReleaseWakes(ctx, st, tx, releaseToken, claims, clock().UTC())
 	})
-	// Every admission pass that judges the block reports the next linger deadline it reads, and
-	// the daemon's one timer for it runs a pass then (wakeAtLingerDeadlines, which run starts). A
-	// pass reports only with the state events on, which the boot turns on after this.
-	w.lingerWake = newLingerWake()
-	w.admission.UseLingerWake(w.lingerWake.arm)
 	// Every fact that owes an admission pass, every catch-up release and every committed pass tell
 	// the daemon's one timer for the owed pass, which applies it once the rest after the last pass
 	// has passed (wakeForOwedPasses, which run starts). It is registered before any fact applies,
@@ -1330,9 +1320,9 @@ func basisSeedOf(gate record.DesignGate, generation uint64) (record.OutboxPayloa
 // project's close does (readObserved). It queues none for a step a seed of its kind still in the
 // outbox reads (record.Store.QueuedSeedSteps), as one waiting out its backoff while Dispatch is
 // down does, so the rows do not pile up on the roots' lanes, and none for a root out of the
-// workflow or whose tree lingers (record.Stopped), whose tree runs nothing a seed could open or
-// tell: its leave ended its steps' waits, and a re-admission keeps nothing of a basis. A read that
-// fails is logged, and the next tick reads again.
+// workflow (record.Stopped), whose tree runs nothing a seed could open or tell: its leave ended its
+// steps' waits, and a re-admission keeps nothing of a basis. A read that fails is logged, and the
+// next tick reads again.
 func (w *workflowRuntime) queueBasisSeedsOfOtherProjects(ctx context.Context) {
 	now := time.Now().UTC()
 	queued := 0
@@ -1674,7 +1664,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
 		Project: cfg.Project, Steps: cfg.Gates.Steps(), ReviewRoundCap: cfg.ReviewRoundCap,
-		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
+		ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
 		Deployment:          cfg.Deployment(),
@@ -2085,14 +2075,13 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 
 // rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a
 // run names no phase, so no phase ever drops it, and it waits on the claim until that claim next
-// runs — which a park, a hand back to `todo` or a linger can put generations later. The decisions
-// such a task names are held by its delivery and told when the turn that takes it starts
+// runs — which a park, a hand back to `todo` or a done root's close can put generations later. The
+// decisions such a task names are held by its delivery and told when the turn that takes it starts
 // (store's holdKeptDecisions, tellKeptDecisions), so sending it while the tree has nobody to act on
 // it would spend a person's decision on an architect no run of the root owns. The answer is the
-// workflow's one reading of that question
-// (workflow.ArchitectHears), which the hand-over of a released decision reads too, in a short
-// read-only transaction of its own: a root that hears is one that is its tree's root, runs, does
-// not linger and does not wait in `todo` for its slot.
+// workflow's one reading of that question (workflow.ArchitectHears), which the hand-over of a
+// released decision reads too, in a short read-only transaction of its own: a root that hears is
+// one that is its tree's root, runs and does not wait in `todo` for its slot.
 //
 // A claim on an issue the daemon does not record hears, as it holds for the phase: there is no
 // record only for a claim the workflow never made.
@@ -2115,10 +2104,10 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // rootTask answers supervise's Deps.RootTask: what a root architect's held task of a run says now,
 // at the moment it is about to be sent. Such a task names the decisions a person made while nobody
 // in the root's tree could hear them, and holds those rows on its own delivery until the turn that
-// takes it confirms (the claim store's putDelivery, 20261101163106_parked_decisions). An issue it names can
-// have left this tree while the task waited — a child a linger handed to Legion, a parked child a
-// person's todo orphaned, a grandchild handed over beside its parent — and the tree it stands in
-// now is the one that owes the person an answer, not this one.
+// takes it confirms (the claim store's putDelivery, 20261101163106_parked_decisions). An issue it
+// names can have left this tree while the task waited — a child a person took out from under its
+// parent and set back to todo, which admission re-admits as a root of its own (the orphan rule) —
+// and the tree it stands in now is the one that owes the person an answer, not this one.
 //
 // So this is where such a decision is dropped from the task, in one write: the rows whose issue
 // has left the claim's tree lose this delivery's hold (record.Store.ReleaseHeldDecisions), which
@@ -2143,7 +2132,7 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // (narrowedNews, designNews, renderNews). So the news it carries is exactly what its text names,
 // and no later send renders the text the start wrote, which still names the released decision.
 //
-// It is the machine that asks, because the machine owns the pending delivery: the hand-over that
+// It is the machine that asks, because the machine owns the pending delivery: the re-admission that
 // moved the issue commits in a transaction of its own, with no lock on this claim, and a task
 // rewritten there would be overwritten by the machine's next write of what memory still held. The
 // write here serializes with every fact (intake.SerializeFacts), since it writes the catch-up a
@@ -2447,14 +2436,14 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	return task, news, nil
 }
 
-// treeClosable answers supervise's Deps.TreeClosable: a tree a workflow issue backs closes when
-// its linger expires, never on an operator's close of its root claim. The machine asks it where
-// the close is decided rather than a round trip before it, for the operator's own close and for a
-// refused stop of the tree's root, whose refusal then names that close. The workflow's linger
-// close is never asked: it holds that same issue record, so asking would refuse exactly the
-// closes the workflow is entitled to make. It is not a lock on what it reads: admission and the
-// engine commit issue records in their own transactions and take no machine lock, so one can
-// still land between this answer and the retire.
+// treeClosable answers supervise's Deps.TreeClosable: a tree a workflow issue backs closes at the
+// workflow's tree close after its root's done, never on an operator's close of its root claim. The
+// machine asks it where the close is decided rather than a round trip before it, for the operator's
+// own close and for a refused stop of the tree's root, whose refusal then names that close. The
+// workflow's tree close is never asked: it holds that same issue record, so asking would refuse
+// exactly the closes the workflow is entitled to make. It is not a lock on what it reads: admission
+// and the engine commit issue records in their own transactions and take no machine lock, so one
+// can still land between this answer and the retire.
 func (w *workflowRuntime) treeClosable(ctx context.Context, c supervise.Claim) (bool, error) {
 	issue, err := w.recordedIssue(ctx, c.Tree)
 	if err != nil {
@@ -3009,7 +2998,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
 	w.outbox.alerts = w.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
-	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.engine = w.engine
 	if w.engine != nil {
@@ -3584,10 +3572,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 			return nil
 		})
 	}
-	group.Go(func() error {
-		w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running))
-		return nil
-	})
 	group.Go(func() error {
 		w.wakeForOwedPasses(store.ForConcurrentWorker(running))
 		return nil

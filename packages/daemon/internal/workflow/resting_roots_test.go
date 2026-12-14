@@ -20,8 +20,8 @@ import (
 
 // The issues of k10 (dispatch://INFRA-3320, R8): P is LEGION-100 (basisAncestor), R is LEGION-208
 // (gatedRoot), a root whose spec step rests on P's approval, S a root of its own that is a
-// Dispatch child of P and opened its step on a person's approval of its own document, C a child a
-// linger handed over from R's tree with R's step carried, M a member of P's own tree, U a Dispatch
+// Dispatch child of P and opened its step on a person's approval of its own document, C a child of
+// R's tree admitted as an orphan with R's step carried, M a member of P's own tree, U a Dispatch
 // child of P filed and never released, and T the root of a tree P is a member of.
 const (
 	restingOwnChild    = "LEGION-301"
@@ -162,7 +162,7 @@ const restingNamed = "LEGION-208 (its spec step, in implementing)"
 const restingMover = "Each is a tree of its own: its own architect, or a person, moves it."
 
 // An ancestor's sign-off and close wait for the roots whose step rests on its approval, carried
-// to a handed-over child or not, and for its open Dispatch children, a root of its own among them,
+// to an orphan or not, and for its open Dispatch children, a root of its own among them,
 // in R8's order after the issues beneath it; and its architect hears when each resting root starts
 // to rest on it and when it closes or leaves the workflow, at its start when the daemon recorded it
 // in no live tree then, and in each catch-up (k10, dispatch://INFRA-3320 R8).
@@ -255,14 +255,14 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		}
 	})
 
-	t.Run("a step carried to a handed-over child holds the sign-off as the root did", func(t *testing.T) {
+	t.Run("a step carried to an orphan holds the sign-off as the root did", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedAcceptingAncestor(t, pool)
 		registerResting(t, pool, applyFacts(t, pool, engine))
 		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-		// The linger's hand-over made C a root of its own and carried R's step with its basis and
-		// its rest (admit's readmit, the orphan branch).
+		// C's admission as an orphan made it a root of its own and carried R's step with its basis
+		// and its rest (admit's readmit, the orphan branch).
 		seedAt(t, pool, record.Issue{Key: restingCarried, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: restingCarried, Project: "LEGION", Title: restingCarried, Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "C",
 			HandedOver: true, LastDispatchSeq: 2}, phase.Implementing)

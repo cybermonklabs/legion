@@ -6,7 +6,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -23,13 +22,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The architect of a tree gives the plan `implementer reviewer` for a child the daemon has not
 // recorded, which stores it at generation 0. The root walks its own plan to its merge, where it
 // waits in verifying, since the child in backlog holds its close (Dispatch lists it open). A person
-// closes the root, the linger closes its tree, and a person sets the root todo again, which
-// re-admits it at generation 2. The
+// closes the root, which queues the close of its tree, and a person sets the root todo again,
+// which re-admits it at generation 2. The
 // re-admission clears the facts of the tree's recorded issues (record.ClearTreeGeneration) and no
 // plan row: the child's rows at generation 0 stand as given, and the root's plan stays at
 // generation 1. The architect of a tree is the claim of its root's key at every generation
@@ -71,7 +71,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			r.walkSteps([]string{"implementer", "reviewer"})
 			r.waitPhaseOf(root, phase.Verifying)
 			r.doneByPerson()
-			r.waitLingerEnded(1)
+			r.waitTreeClosed(1)
 			ran := r.storedPlan(root, 1)
 			if ran == nil || len(ran.Tasks) != 1 || ran.Tasks[0].State != record.TaskDone {
 				t.Fatalf("the plan of %s at generation 1 after its merge = %+v, want its task a done", root, ran)
@@ -93,8 +93,9 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 				t.Fatalf("%s is recorded before its release, want it unrecorded", child)
 			}
 
-			// The linger's close of the tree suspended the architect, and the re-admission resumes it
-			// in its own session, whose pane comes up in that launch (reattach).
+			// The root's leave suspended the architect and its tree's close retired it; the
+			// re-admission relaunches it in its own session, whose pane comes up in that launch
+			// (reattach).
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the resume of "+string(architect), func() bool {
 				return len(r.launchesOfRole(claim.RoleArchitect)) > launched
 			})
@@ -177,17 +178,17 @@ func stepRoles(steps []record.PlanStep) string {
 	return strings.Join(roles, " ")
 }
 
-// waitLingerEnded waits for the record to hold the end of the linger of the walk's issue at
-// generation as applied (intake.LingerExpired): the outbox applies it once the linger's time has
-// passed, and it closes the tree.
-func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
+// waitTreeClosed waits for the record to hold the close of the tree of the walk's issue at
+// generation as applied (intake.CloseTree, under workflow.CloseTreeEventID): the root's done
+// queues it due at once, and the outbox applies it.
+func (r *stepRecordsRig) waitTreeClosed(generation uint64) {
 	r.t.Helper()
-	event := fmt.Sprintf("linger:%s:%d", r.key, generation)
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the end of the linger of "+r.key, func() bool {
+	event := workflow.CloseTreeEventID(r.key, generation)
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the close of the tree of "+r.key, func() bool {
 		var applied int
 		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'outbox' and event_id = $1`,
 			event).Scan(&applied); err != nil {
-			r.t.Fatalf("count the end of the linger of %s: %v", r.key, err)
+			r.t.Fatalf("count the close of the tree of %s: %v", r.key, err)
 		}
 		return applied == 1
 	})

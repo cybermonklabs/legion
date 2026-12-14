@@ -22,8 +22,8 @@ import (
 // First, the upgrade's sweep (sweepMerged): an issue of this project that awaits its merge on a
 // pull request already merged is one a release before left there, and the merge will never come
 // again, so the boot takes it as the merge would have (closeMerged): the issue waits in verifying,
-// where its close waits for the issues beneath it and its checks, and no running child is
-// suspended under a mass of lingers. Each issue in verifying is then read again and judged.
+// where its close waits for the issues beneath it and its checks, and no running child is suspended
+// by a mass of trees leaving the workflow. Each issue in verifying is then read again and judged.
 //
 // Second, the status repair (correctStatuses): every issue the daemon works whose recorded
 // Dispatch status is not the status of its phase gets the Dispatch status write that corrects it,
@@ -65,15 +65,15 @@ import (
 // for the issue's admission slot in a phase that keeps one and for none in accepting, retro or merging. A role a start
 // already covers (StartFor) gets no second.
 //
-// The sweep runs first so the resume reads the trees it closed as lingering. The stop of each task
-// that still has to run a step no role may start, of a role neither the deployment nor the plan in
-// force defines or of a role the plan defines on a model the deployment no longer lists
-// (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
-// role works, on a person or on its children, and starts no such role. The owners' read
-// (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
-// that read holds, before any start. The read writes nothing, and the repair writes none of the
-// pull requests, claims and queued starts the read takes beside the issues, so the read answers
-// what it would answer after the repair.
+// The sweep runs first so the resume reads each tree whose root it closed as a tree that left the
+// workflow. The stop of each task that still has to run a step no role may start, of a role neither
+// the deployment nor the plan in force defines or of a role the plan defines on a model the
+// deployment no longer lists (stopLostRoles), comes next, so the resume finds each of those issues
+// held, or waiting where no role works, on a person or on its children, and starts no such role.
+// The owners' read (suspendedPhaseOwners) comes next, and the status repair runs on the issues and
+// running roots that read holds, before any start. The read writes nothing, and the repair writes
+// none of the pull requests, claims and queued starts the read takes beside the issues, so the read
+// answers what it would answer after the repair.
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
@@ -269,15 +269,15 @@ type phaseOwners struct {
 // running step that is not held and is no architect's) on an issue in the
 // workflow whose tree is running — this generation of it, by the one rule every reader of that
 // question asks (record.RunningRoots, record.TreeRuns): its lifecycle stands open under the
-// workflow, its root does not linger, and its root is not itself waiting in the line for the
-// tree to be opened. A lingering tree's claims stay suspended until re-admission runs the tree
-// again, and a queued root's members are started by the promotion that opens the tree, which
-// gives each mid-phase member its own start (admit's startMidPhaseMembers): a start queued for
-// such an owner instead would re-point the claim at a tree with no lifecycle, and would put the
-// member in the line's first part ahead of its own root. It is the lifecycle rather than the
-// root's row because a row says the daemon has started that one issue and nothing about the
-// tree: a root that arrived from another tree carries one while the tree of its own has still to
-// be opened (record.KeepsSlot).
+// workflow, its root has not left the workflow, and its root is not itself waiting in the line for
+// the tree to be opened. The claims of a tree that left the workflow stay stopped until
+// re-admission runs the tree again, and a queued root's members are started by the promotion that
+// opens the tree, which gives each mid-phase member its own start (admit's startMidPhaseMembers): a
+// start queued for such an owner instead would re-point the claim at a tree with no lifecycle, and
+// would put the member in the line's first part ahead of its own root. It is the lifecycle rather
+// than the root's row because a row says the daemon has started that one issue and nothing about
+// the tree: a root that arrived from another tree carries one while the tree of its own has still
+// to be opened (record.KeepsSlot).
 // A phase its own terminating fact has already met is given no owner either (PhaseFinished): a
 // root whose pull request merged into another issue's branch stands in merging, since that merge
 // moves nothing (record.PullRequest.MergedIntoIssueBase), until a person closes it, and resuming
@@ -315,9 +315,9 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		}
 		// The tree must be running — this generation of it, by the one rule every reader of that
 		// question asks (record.TreeRuns, read here through record.RunningRoots): the workflow has
-		// opened its lifecycle and not closed it, the root does not linger, and the root is not
-		// itself waiting in the line for the tree to be opened, whose architect's first task comes
-		// with its promotion.
+		// opened its lifecycle and not closed it, the root has not left the workflow, and the root
+		// is not itself waiting in the line for the tree to be opened, whose architect's first task
+		// comes with its promotion.
 		if _, runs := owners.running[root.Key]; !runs {
 			continue
 		}

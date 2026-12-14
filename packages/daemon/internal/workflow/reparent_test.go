@@ -48,7 +48,7 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 
 	reparent("moved-under-208", "LEGION-208", 5)
 	seeds := reparentSeeds(t, pool, "LEGION-500")
-	if len(seeds) != 1 || seeds[0] != (record.ReparentSeed{Parent: "LEGION-208", Tree: "LEGION-208", Ran: "it carries a run handed over to it as a root of its own"}) {
+	if len(seeds) != 1 || seeds[0] != (record.ReparentSeed{Parent: "LEGION-208", Tree: "LEGION-208", Ran: "it carries a run into a tree of its own"}) {
 		t.Fatalf("the re-parent seeds of LEGION-500 = %#v, want one reading LEGION-208 in its own live tree", seeds)
 	}
 	if got := dispatchMessages(t, pool, "LEGION-500"); len(got) != 0 {

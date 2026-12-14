@@ -82,7 +82,7 @@ func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, 
 // tree's, and stays its root architect's), and its reason names the child. Its parent and its
 // sibling are not its own. A relaunch drops the catch-up its earlier launch never had delivered,
 // so the agent is given one, the current one. A child that is out of the workflow or done, and a
-// child of a lingering tree, is told nothing.
+// child of a tree that left the workflow, is told nothing.
 func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 	t.Parallel()
 	const told = "gen=2 launch=%d gates= issues=LEGION-2,LEGION-3 reason=the issues under LEGION-2, which you own, at generation 2 as the daemon records them now; start or resume your issue as your role says"
@@ -131,7 +131,6 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 		}
 	})
 
-	until := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name  string
 		root  func(*record.Issue)
@@ -140,7 +139,7 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 		{"a child out of the workflow", nil, func(child *record.Issue) { child.Status = "backlog" }},
 		{"a child done", nil, func(child *record.Issue) { child.Phase, child.Status = phase.Done, "done" }},
 		{"a child whose work is done before its status says so", nil, func(child *record.Issue) { child.Phase = phase.Done }},
-		{"a child of a lingering tree", func(root *record.Issue) { root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until }, nil},
+		{"a child of a tree that left the workflow", func(root *record.Issue) { root.Phase, root.Status = phase.Done, "done" }, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

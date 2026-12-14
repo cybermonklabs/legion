@@ -21,15 +21,16 @@ import (
 )
 
 // The owner stops a child's task while the step of its implementer runs, and the child leaves its
-// tree before the outbox runs that stop: the root finishes, and its hand-over at the linger's expiry
-// carries the child into a tree of its own at its next generation. The role's process stops with its
-// session kept, the stopped step's run has its end in the step record, and the role does not run
-// again while its task stays stopped.
+// tree before the outbox runs that stop: the root finishes, and a person then takes the child's
+// parent off and hands it to Legion, which carries the child into a tree of its own at its next
+// generation (admission's orphan carry: todo, labelled and with no parent). The role's process
+// stops with its session kept, the stopped step's run has its end in the step record, and the role
+// does not run again while its task stays stopped.
 //
 // The stop's row (step_stop) names the tree and the generation the child has left, so the outbox
 // finishes it without acting (the generation fence), and the role's process stops through the
 // suspend of the old tree that the move queues for every role (workflow.Engine.StopLeftTree), which
-// the outbox runs for a claim still standing there (stopInLeftTree). The hand-over's promotion then
+// the outbox runs for a claim still standing there (stopInLeftTree). The carry's promotion then
 // queues a start of every role of the held member that has run, the stopped step's among them
 // (admit's startMidPhaseMembers), and that start finishes at the outbox, the one place every start
 // row of a role runs (workflow.StoppedStepRole).
@@ -71,7 +72,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	trees := outboxTreeStore(t, pool, rootKey)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := start
 	runner := &outbox{
@@ -124,19 +125,17 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		t.Fatalf("the step records queued %d ends of task a's step 1, stopped, %v; want one", ended, err)
 	}
 
-	// Before the outbox runs the stop, the root finishes and lingers, and its hand-over at the
-	// linger's expiry carries the child into a tree of its own.
-	until := start.Add(time.Hour)
-	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+	// Before the outbox runs the stop, the root finishes, and a person takes the child's parent off
+	// and hands it to Legion, which carries it into a tree of its own.
+	root.Phase, root.Status = phase.Done, "done"
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
-			return err
-		}
-		return records.PutHandover(ctx, tx, record.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
+		_, err := seedIssueAt(ctx, tx, records, root, root.Phase)
+		return err
 	}); err != nil {
-		t.Fatalf("finish the root and fence the child's hand-over: %v", err)
+		t.Fatalf("finish the root: %v", err)
 	}
-	apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
+	apply("person-labels-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 2,
+		Type: "issue.updated", Status: "todo", Title: "child", Rank: "B", HandedOver: true})
 	var carried *record.Issue
 	var stopped claim.Role
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -147,13 +146,13 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		stopped, err = workflow.StoppedStepRole(ctx, records, tx, *carried, "")
 		return err
 	}); err != nil || carried == nil || carried.Tree != childKey || carried.Generation != 2 || stopped != claim.RoleImplementer {
-		t.Fatalf("the handed-over child = %+v (its stopped step's role %q), %v; want its own tree at generation 2, held for its stopped task", carried, stopped, err)
+		t.Fatalf("the carried child = %+v (its stopped step's role %q), %v; want its own tree at generation 2, held for its stopped task", carried, stopped, err)
 	}
-	// The promotion brings back the held member's roles that have run, the stopped step's among them.
+	// The carry's promotion brings back the held member's roles that have run, the stopped step's among them.
 	var restarts int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
 		and payload->>'role' = 'implementer'`, childKey).Scan(&restarts); err != nil || restarts != 1 {
-		t.Fatalf("the hand-over queued %d starts of the stopped step's implementer, %v; want one: this test is of that start", restarts, err)
+		t.Fatalf("the carry queued %d starts of the stopped step's implementer, %v; want one: this test is of that start", restarts, err)
 	}
 
 	for range 4 {
@@ -168,7 +167,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		launched = launched || (call.Spec.Claim == architect && call.Spec.Tree == childKey)
 	}
 	if !launched {
-		t.Fatalf("the new tree's architect never launched: the outbox did not run the hand-over's promotion, so this proves nothing of it")
+		t.Fatalf("the new tree's architect never launched: the outbox did not run the carry's promotion, so this proves nothing of it")
 	}
 	if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon ||
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {

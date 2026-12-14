@@ -231,10 +231,9 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	})
 }
 
-// A hand-over that carries its orphan's run (CarryPlan with carried true) carries where each task
-// stands: its state, its place and its counts, so the orphan goes on at the step it stood at. An
-// issue that ran before the release has no plan rows, and the carry writes none for it: it goes on
-// as today.
+// An orphan's carry of its run (CarryPlan with carried true) carries where each task stands: its
+// state, its place and its counts, so the orphan goes on at the step it stood at. An issue that ran
+// before the release has no plan rows, and the carry writes none for it: it goes on as today.
 func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()

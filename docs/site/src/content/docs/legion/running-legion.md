@@ -36,7 +36,7 @@ A change of the issue's own repository sends an event, and once the daemon has a
 The daemon prepares an event, GitHub's answers for its repository included, before it applies it, so a listing read before the edit can still record the issue while the edit's event is being prepared.
 Then the issue is recorded on the repository that listing showed, and the edit's own event, prepared while the issue had no record, carries no read of GitHub for the repository the edit names: when it applies, it moves the record nowhere and says nothing on the issue, and the daemon reads that issue again from Dispatch's listing and GitHub, as it does when GitHub does not answer a pass (below), with no other event of the issue and no restart, and applies the edit from what GitHub answers then.
 The record follows Dispatch: a later change of the issue's repository is applied in the next pass that reads it,
-which is a live Dispatch event of the issue, a hand-over, or the pass over every recorded issue
+which is a live Dispatch event of the issue or the pass over every recorded issue
 that runs once the daemon's boot is over. Each such pass reads both role Apps' installations on
 the repository the change names and its name and default branch from GitHub at that moment, and
 applies the change only from what GitHub answers then. Under `runtime: kubernetes` the daemon then
@@ -52,7 +52,7 @@ every recorded issue a boot asks for); otherwise, and after each read GitHub sti
 it comes at the latest at the next run of one backoff all owed reads share, 30 seconds doubling to
 10 minutes, which starts again at 30 seconds only once no read is owed.
 A pass that read the record before another pass moved it applies nothing either, since two reads
-of Dispatch at one sequence cannot be ordered (a hand-over, or an event that arrives late, after a
+of Dispatch at one sequence cannot be ordered (an event that arrives late, after a
 pass over the listing), and the daemon owes that issue the same read of Dispatch's listing and
 GitHub, so the record ends on what Dispatch resolves then; a daemon that stops before that read
 leaves it to its next boot, which reads again every recorded issue Dispatch resolves to another
@@ -689,8 +689,9 @@ What each part is for:
   With `tester`, the first read of the issue's checks after its merge hands the tester the check's
   first look in its session, a fresh one where the task had no tester step. The move to
   `verifying` at the merge suspends no claim of the issue. At the close, a child's claims are
-  retired, and a root's are suspended with the rest of its tree for the linger and retired when
-  the linger ends. With `off`, no check opens at all, and the close waits for none. The loader
+  retired, and a root's are suspended with the rest of its tree and retired by the tree's close,
+  which follows at once unless a production check of the tree is still open. With `off`, no check
+  opens at all, and the close waits for none. The loader
   refuses any other value,
   naming the key and the value it read. The check's record carries the role, written when the
   check opened, so moving the key leaves an open check with the role it started under and a check
@@ -761,12 +762,13 @@ What each part is for:
   the operator's pod mounts carries.
   The draw is made once, when the tree's lifecycle row is first created, and is kept on the tree's
   root issue record with the mode it was drawn under and the time of the draw.
-  A re-admission, a new generation and the next epoch after a cleanup keep it, and a child its root
-  hands over as a tree of its own takes the answer of the tree it leaves at the hand-over: that
-  tree's draw where it had one, and no draw at all where that tree had been opened with none.
+  A re-admission, a new generation and the next epoch after a cleanup keep it, and a child
+  admitted as a tree of its own once Dispatch shows it with no parent (an orphan) takes the answer
+  of the tree it leaves at that admission: that tree's draw where it had one, and no draw at all
+  where that tree had been opened with none.
   A tree first opened before this release has no group and runs without memory, nothing draws for
   it later, and a change of mode reaches only the trees opened after it.
-  A child out of a tree the daemon never opened has run under nothing and the hand-over gives it
+  A child out of a tree the daemon never opened has run under nothing and its admission gives it
   nothing, so its own first open draws it like any other new tree.
   The launch follows the record, not the mode: a tree the daemon drew into the memory group keeps
   its overlays and its instructions while the block still names them, whatever the mode is now, so
@@ -778,8 +780,8 @@ What each part is for:
   The controller is in no memory group, a tree drawn `none` runs exactly as it ran before the block
   existed, and a block with no `instructions` appends nothing.
   `legion state` prints one line per declared experiment, the `memory` line among them, counting
-  the issues that hold each arm — every issue carries each answer that applies to it, and a child
-  handed over as a tree of its own takes its old tree's draw verbatim, so a count of trees would
+  the issues that hold each arm — every issue carries each answer that applies to it, and an
+  orphan admitted as a tree of its own takes its old tree's draw verbatim, so a count of trees would
   count one draw more than once — and
   `legion state --json` shows each issue its tree's group, the mode it was drawn under and when.
 - **`projects.<KEY>.experiments`** (optional) declares the experiments the project draws its trees
@@ -1206,7 +1208,7 @@ What each part is for:
 - **`controller`** (optional) is who runs the project's controller: `operator` (the default), you,
   with `legion controller start`, or `daemon`, a pod the daemon launches and keeps running
   ([Start the controller](#start-the-controller)).
-- Workflow limits, all optional: `linger_hours` (72), `production_check_hours` (336: how long an
+- Workflow limits, all optional: `production_check_hours` (336: how long an
   issue's production check runs, counted from its open, before its last look, 14 days by default,
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
   pass, as [the close](/legion/legion/concepts/#the-close) says), `pod_update_grace_minutes` (30: how many minutes after it opens a pod's
@@ -1244,6 +1246,8 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
+  A file that sets `linger_hours` loads, and the daemon reads no value from it and logs a warning
+  that names the key: a root's `done` closes its tree at once.
 - **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
   causes: the role processes it starts, and the tasks and notices it queues to wake a session that
   already runs. Each wake has its session read its whole context again, which the provider charges
@@ -1814,7 +1818,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    A review bot's red is now CI like any other, and it moves no phase.
    The daemon names it to the phase's worker, the owning architect and, before `merging`, the task's implementation-step agent.
    In the default steps that agent is the implementer.
-   In `awaiting_children`, or in a tree that lingers, it tells nobody.
+   In `awaiting_children`, or in a tree whose root has left the workflow, it tells nobody.
    Each decides whether to re-run it, wait for it or fix the code.
    The implementation-step agent answers each bot thread and pushes, and the bot runs again.
    Where the task has a review step, that agent resolves the threads its review agent accepts.
@@ -1923,8 +1927,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    released, or `unknown` for one suspended before this release).
    A daemon suspension of a claim whose issue left the workflow waits for its current turn to
    finish, with no stop timeout: a child parked in Dispatch (`backlog` or `icebox`) stops its
-   worker only once the worker's current turn ends, and a lingering tree's claims stay suspended
-   until the tree is re-admitted.
+   worker only once the worker's current turn ends, and the claims of a tree whose root left the
+   workflow stay suspended until the tree is re-admitted or its close retires them.
 
    **After the first upgrade to a release that records `suspendedBy`,** every claim already
    suspended reads `unknown`. The next phase start, re-admission and the controller keeper
@@ -1947,7 +1951,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    claim). Otherwise it comes back on a workflow start, for example a start of the phase it owns
    or, for an architect, a start of its issue's run (its tree's admission for a root's, its child's
    first phase start for a child's own), as that page's `needsWorkflowStart` shows. Never resume
-   or retry by hand a claim of a lingering tree or of an issue parked out of the workflow:
+   or retry by hand a claim of a tree whose root has left the workflow or of an issue parked out of the workflow:
    re-admission or the issue's return to `todo` starts it.
 
    **Rolling back across this release.** The earlier daemon boots on this schema but never writes
@@ -2134,7 +2138,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)` above. Each count reads
   `N <variant> (<mode>)`, the arm's own name and the mode in force when that unit was drawn;
   `none` stands for the empty variant a draw under a mode gives, which is what an experiment at
-  mode `off` draws. A unit a hand-over settled at no arm, because the tree it left held no row
+  mode `off` draws. A unit an orphan's carry settled at no arm, because the tree it left held no row
   for the experiment, records no draw and is counted in no line, as its `memoryGroup` is absent
   for the `memory` experiment; `--json` still shows its row. The counts
   of one line are in the order of the name they print and then of the mode; the lines are in the
@@ -2151,7 +2155,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   The lines count issues rather than the trees a tree experiment is drawn for, because each issue
   in the state carries every answer that applies to it: its tree's for a tree experiment and its
   own for an issue experiment, so one count serves both kinds. A count of trees would fit a tree
-  experiment alone, and even there it would not count draws: a child handed over as a tree of its
+  experiment alone, and even there it would not count draws: an orphan admitted as a tree of its
   own takes its old tree's draw verbatim, so two trees hold one draw.
   A daemon older than contract 141, which is the daemon the documented rollback leaves, serves
   no `assignments`, so the `memory` line counts an issue that carries none from its
@@ -2307,7 +2311,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   `--json` prints everything the daemon records: `admission` (`cap`, `p0Holders` how many slot holders are P0 and outside `cap`, `p0Bound` the P0 bound in force with configured and live values, `active` the issues holding a slot, `waiting` the issues in the line, `trees` the roots of the live trees, and `blocked`), each
   issue under `issues` with its `phase`, `status`, `tree` (the root of its tree), on a root
-  `treeRuns` (true when the root's tree runs: its lifecycle is open, the root does not linger, and
+  `treeRuns` (true when the root's tree runs: its lifecycle is open, the root has not left the workflow, and
   the root does not wait in the line for its tree to open), `repo` and `defaultBranch`, `holdReason`,
   `priority` (the issue's own Dispatch priority, 0 for P0 to 3 for P3, or null for none; absent on an
   issue the workflow does not record, and absent, with the `priority` of each member of the line

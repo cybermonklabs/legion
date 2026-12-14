@@ -21,8 +21,8 @@ import (
 // drawnAs is one experiment's answer for a unit, as one line, so two answers are compared whole and
 // a failure names what each holds: the arm drawn, the mode it was drawn under and the instant. The
 // arms these tests draw name no `plan`, so no answer they compare holds a group. An answer with no
-// instant reads the same whatever the other two say, which is what a hand-over settles a unit at
-// for an experiment the tree it left never answered.
+// instant reads the same whatever the other two say, which is what a child's re-admission as a root
+// of its own settles it at for an experiment the tree it left never answered.
 func drawnAs(variant, mode string, at *time.Time) string {
 	when := "no draw"
 	if at != nil {
@@ -35,9 +35,9 @@ func drawnAs(variant, mode string, at *time.Time) string {
 // before that experiment was declared, and of every unit of a project that does not declare it.
 const noDraw = "no row"
 
-// settled is what a hand-over leaves for an experiment the tree the child left held no answer for:
-// a row at no variant, under no mode and at no instant, which the child's own first open then
-// writes nothing over.
+// settled is what a child's re-admission as a root of its own leaves for an experiment the tree the
+// child left held no answer for: a row at no variant, under no mode and at no instant, which the
+// child's own first open then writes nothing over.
 var settled = drawnAs("", "", nil)
 
 // answerFor is the answer key holds for the experiment named name, read back from the assignment
@@ -248,7 +248,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	admission.UseExperiments(declaring(config.ExperimentOn))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Clock: func() time.Time { return fixedNow }}, nil)
 	const root = "LEGION-1"
 	seedWaiting(t, pool, root, "A")
 
@@ -266,9 +266,9 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	// a tree that was drawn already, so none of them draws.
 	admission.UseExperiments(declaring(config.ExperimentRandom))
 
-	// The root signs off, lingers, and a person hands it back to Legion: a new generation of the
-	// same tree, recorded from the copy read before the draw.
-	linger(t, pool, root)
+	// The root signs off and a person hands it back to Legion: a new generation of the same tree,
+	// recorded from the copy read before the draw.
+	signOff(t, pool, root)
 	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2,
 		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)
 	if readmitted := issue(t, pool, root); readmitted.Generation != 2 {
@@ -301,7 +301,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 			t.Fatalf("confirm the tree's cleanup: %v", err)
 		}
 	})
-	linger(t, pool, root)
+	signOff(t, pool, root)
 	seedWaiting(t, pool, root, "A")
 
 	tick(t, pool, admission, "next-epoch")
@@ -324,8 +324,8 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 
 // A child handed over as a tree of its own keeps the arms it has been running under: the carry
 // copies every answer of its old tree verbatim, the time of that tree's draw included, and the
-// draw its own promotion would make writes nothing. The hand-over here runs an hour later under a
-// project the operator has moved to `off`, so a child that drew for itself would carry no arm at
+// draw its own promotion would make writes nothing. The re-admission here runs an hour later under
+// a project the operator has moved to `off`, so a child that drew for itself would carry no arm at
 // all, drawn as `off`, at the later hour — three differences from what it must carry.
 func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 	t.Parallel()
@@ -334,7 +334,7 @@ func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 	admission.UseExperiments(declaring(config.ExperimentOn))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 	const root, child = "LEGION-1", "LEGION-2"
 	seedWaiting(t, pool, root, "A")
 
@@ -345,8 +345,8 @@ func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 	if got := memoryOf(t, pool, root); got != wantMemory {
 		t.Fatalf("the admitted root was drawn %s, want %s", got, wantMemory)
 	}
-	// The root signs off and lingers; an hour later the project is off, and the child is handed to
-	// Legion as a root of its own.
+	// The root signs off; an hour later the project is off, and a person unlinks the child and hands
+	// it to Legion as a root of its own.
 	later := fixedNow.Add(time.Hour)
 	admission.UseExperiments(declaring(config.ExperimentOff))
 
@@ -360,7 +360,7 @@ func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 			got, depthExperiment, wantDepth)
 	}
 	if got := memoryOf(t, pool, root); got != wantMemory {
-		t.Fatalf("after the hand-over the old root was drawn %s, want its own %s", got, wantMemory)
+		t.Fatalf("after the child's re-admission the old root was drawn %s, want its own %s", got, wantMemory)
 	}
 }
 
@@ -381,7 +381,7 @@ func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t 
 	admission.UseExperiments(declaring(config.ExperimentOn))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Clock: func() time.Time { return fixedNow }}, nil)
 	const root, child = "LEGION-1", "LEGION-2"
 	// The tree as the release found it: a lifecycle row opened before the experiments existed, and
 	// a root recorded with no answer of its own.
@@ -418,7 +418,7 @@ func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t 
 		t.Fatalf("the released child holds %v, want no answer of its own", got)
 	}
 	// And no later pass draws for the root either: a re-admission opens the same row again.
-	linger(t, pool, root)
+	signOff(t, pool, root)
 	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2,
 		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)
 	if readmitted := issue(t, pool, root); readmitted.Generation != 2 {
@@ -430,13 +430,13 @@ func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t 
 }
 
 // A child handed over from a tree nothing ever drew for is never drawn either: a root that leaves
-// another tree takes that tree's answers at the hand-over, and the answer of a tree opened before
-// an experiment was declared is no arm at all. The carry has nothing to copy and settles the child
-// at no arm for every experiment declared at that moment, which is the answer its own first
+// another tree takes that tree's answers at its re-admission, and the answer of a tree opened
+// before an experiment was declared is no arm at all. The carry has nothing to copy and settles the
+// child at no arm for every experiment declared at that moment, which is the answer its own first
 // promotion then writes nothing over (record.Store.CarryAssignments, which the lifecycle row this
 // test seeds for the old tree is what it reads). The project here is at `on` with a source nothing
 // may read, so a draw would be loud: the child would carry `memory` and `deep`, drawn as `on`, at
-// the hour of its hand-over, where the tree it left holds nothing at all.
+// the hour of its re-admission, where the tree it left holds nothing at all.
 func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -445,7 +445,7 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	admission.UseExperiments(declaring(config.ExperimentOn))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 	const root, child = "LEGION-1", "LEGION-2"
 	// The tree as the release found it: a lifecycle row opened before the experiments existed, and
 	// a root recorded with no answer of its own.
@@ -461,8 +461,8 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	if got := memoryOf(t, pool, root); got != noDraw {
 		t.Fatalf("a root whose tree was open before the experiments existed was drawn %s, want %s", got, noDraw)
 	}
-	// The root signs off and lingers; an hour later the child is handed to Legion as a root of its
-	// own, and the hand-over records which tree it left (record.Issue.HandedOverFrom).
+	// The root signs off; an hour later a person unlinks the child and hands it to Legion as a root
+	// of its own, and the re-admission records which tree it left (record.Issue.HandedOverFrom).
 	later := fixedNow.Add(time.Hour)
 
 	handOverChild(t, pool, admission, engine, root, child, "B", later)
@@ -487,7 +487,7 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 		t.Fatalf("after its own tree opened at epoch %d the child was drawn %s, want %s", epoch, got, settled)
 	}
 	if got := memoryOf(t, pool, root); got != noDraw {
-		t.Fatalf("after the hand-over the old root was drawn %s, want %s", got, noDraw)
+		t.Fatalf("after the child's re-admission the old root was drawn %s, want %s", got, noDraw)
 	}
 }
 
@@ -495,11 +495,11 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 // tree: the answers it takes with it are its old tree's, and a tree with no tree_lifecycles row
 // was never opened, so its work never ran under an arm at all. Here the old root waits for a slot
 // this admission never gives it, a child is recorded under it, and the person takes the root out
-// of todo, which brings the child back as a root of its own (record.Issue.HandedOverFrom, whose
-// tree the carry finds no lifecycle row for, so it settles nothing). The project is at `random`
-// with the source pinned to the first arm, so the pass that re-admits that child opens its own
-// tree — the one moment a lifecycle row is created — and draws it `memory` and `deep`, recorded as
-// `random` at the hour of that pass.
+// of todo and unlinks the child, handing it to Legion as a root of its own
+// (record.Issue.HandedOverFrom, whose tree the carry finds no lifecycle row for, so it settles
+// nothing). The project is at `random` with the source pinned to the first arm, so the pass that
+// re-admits that child opens its own tree — the one moment a lifecycle row is created — and draws
+// it `memory` and `deep`, recorded as `random` at the hour of that pass.
 func TestAChildHandedOverFromATreeNeverOpenedIsDrawnAtItsOwnFirstOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -507,7 +507,7 @@ func TestAChildHandedOverFromATreeNeverOpenedIsDrawnAtItsOwnFirstOpen(t *testing
 	admission.UseExperiments(declaring(config.ExperimentRandom))
 	source.next = pinnedSource(0)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 	const root, child = "LEGION-1", "LEGION-2"
 	// The old tree as the record holds it: a root recorded and waiting for a slot, and a child
 	// recorded under it. No pass admits the root here, so nothing ever opens its tree.
@@ -515,8 +515,8 @@ func TestAChildHandedOverFromATreeNeverOpenedIsDrawnAtItsOwnFirstOpen(t *testing
 	if rows := lifecycleRows(t, pool, root); rows != 0 {
 		t.Fatalf("the old tree has %d lifecycle rows, want none: nothing ever opened it", rows)
 	}
-	// The person takes the root out of todo; an hour later the child comes back as a root of its
-	// own, and the hand-over records which tree it left.
+	// The person takes the root out of todo; an hour later the person unlinks the child and hands it
+	// to Legion as a root of its own, and the re-admission records which tree it left.
 	later := fixedNow.Add(time.Hour)
 
 	handOverChild(t, pool, admission, engine, root, child, "B", later)
@@ -544,14 +544,14 @@ func TestAChildHandedOverFromATreeNeverOpenedIsDrawnAtItsOwnFirstOpen(t *testing
 	}
 }
 
-// The hand-over decides a handed-over child's answers, so the order the two roots are promoted in
-// changes nothing. The tree this child leaves is one nothing ever opened at the moment of the
-// hand-over, which settles the child at no answer, so its own first open draws it like any other
-// new tree. The old root is handed back to Legion too, and one pass with slots for both takes
-// them in rank order, in one transaction: this test runs that pass both ways round — the slots
-// they take say which went first — and reads the same answers off the child in each. A draw that
-// read the old tree's lifecycle rows at the child's own first open would refuse the child its
-// draw in the run where the old root goes first, and draw it in the other.
+// A handed-over child's answers are decided at its re-admission as a root of its own, so the order
+// the two roots are promoted in changes nothing. The tree this child leaves is one nothing ever
+// opened at the moment of that re-admission, which settles the child at no answer, so its own first
+// open draws it like any other new tree. The old root is handed back to Legion too, and one pass
+// with slots for both takes them in rank order, in one transaction: this test runs that pass both
+// ways round — the slots they take say which went first — and reads the same answers off the child
+// in each. A draw that read the old tree's lifecycle rows at the child's own first open would
+// refuse the child its draw in the run where the old root goes first, and draw it in the other.
 func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-1", "LEGION-2"
@@ -565,13 +565,14 @@ func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			// No slot stands free while the hand-over and the hand-back run, so neither root is
-			// promoted before the one pass below, and the source fails the test if anything draws.
+			// No slot stands free while the child's re-admission and the root's hand-back run, so
+			// neither root is promoted before the one pass below, and the source fails the test if
+			// anything draws.
 			handing, handingSource := quietDrawing(t, 0)
 			handing.UseExperiments(declaring(config.ExperimentRandom))
 			handingSource.next = refusingSource(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+				Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 			// The old tree as the record holds it: a root waiting for a slot it never gets, so
 			// nothing ever opens its tree.
 			seedWaiting(t, pool, root, "B")
@@ -613,10 +614,11 @@ func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing
 	}
 }
 
-// handOverChild records child in root's tree, signs root off, and hands child to Legion as a tree
-// of its own at at, the hour of the hand-over, which is where every test of a hand-over above
-// starts. The child is recorded holding no answer of its own, as every child of a tree is, since
-// a tree's answers are its root's; what the hand-over settles it at is what each caller reads.
+// handOverChild records child in root's tree and signs root off, and at at a person unlinks child
+// from root and hands it to Legion, which admits it as a root of its own (treerule.ObserveChild):
+// where every test of a handed-over child above starts. The child is recorded holding no answer of
+// its own, as every child of a tree is, since a tree's answers are its root's; what its
+// re-admission settles it at is what each caller reads.
 func handOverChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler,
 	root, child, rank string, at time.Time) {
 	t.Helper()
@@ -627,10 +629,10 @@ func handOverChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, engin
 	if got := answers(t, pool, child); len(got) != 0 {
 		t.Fatalf("a child of the tree holds %v, want none: a tree's answers are its root's", got)
 	}
-	linger(t, pool, root)
+	signOff(t, pool, root)
 	admission.now = func() time.Time { return at }
 	apply(t, pool, admission, "child-handed-over", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-		Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: rank, HandedOver: handed}, engine)
+		Type: "issue.updated", Status: "todo", Title: "child", Rank: rank, HandedOver: handed}, engine)
 	handedOver := issue(t, pool, child)
 	if handedOver.Tree != child {
 		t.Fatalf("the handed-over child = %+v, want a tree of its own left by %s", handedOver, root)
@@ -661,8 +663,8 @@ func slotOrder(t *testing.T, pool *pgxpool.Pool) []string {
 }
 
 // lifecycleRows is how many tree_lifecycles rows the store holds for this project's tree, the fact
-// that says whether that tree was ever opened and the fact the hand-over reads
-// (record.Store.CarryAssignments, by the project and the tree).
+// that says whether that tree was ever opened and the fact a child's re-admission as a root of its
+// own reads (record.Store.CarryAssignments, by the project and the tree).
 func lifecycleRows(t *testing.T, pool *pgxpool.Pool, tree string) int {
 	t.Helper()
 	var rows int
@@ -672,9 +674,9 @@ func lifecycleRows(t *testing.T, pool *pgxpool.Pool, tree string) int {
 	return rows
 }
 
-// linger signs key off and leaves it lingering with its slot given back, the state a root is in
-// when a person hands it to Legion again or its children are handed over as trees of their own.
-func linger(t *testing.T, pool *pgxpool.Pool, key string) {
+// signOff closes key at done with its slot given back: a root that has left the workflow, which a
+// person's labelled todo re-admits.
+func signOff(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	ctx := context.Background()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -683,8 +685,7 @@ func linger(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err != nil || stored == nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
-		until := fixedNow.Add(time.Hour)
-		stored.Phase, stored.Status, stored.LingerUntil = phase.Done, "done", &until
+		stored.Phase, stored.Status = phase.Done, "done"
 		if err := seedPut(ctx, tx, records, *stored); err != nil {
 			t.Fatalf("sign %s off: %v", key, err)
 		}

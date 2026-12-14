@@ -189,7 +189,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 				now: time.Now}
 
 			request := record.SuperviseRequest{Op: "suspend", Tree: oldTree, Role: claim.RoleTester, Generation: 1,
-				Reason: "the tree of LEGION-207 lingers"}
+				Reason: "the tree of LEGION-207 left the workflow"}
 			stopped, runs := own, keyed
 			if tc.names {
 				request.Claim = keyed

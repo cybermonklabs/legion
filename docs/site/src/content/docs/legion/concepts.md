@@ -654,7 +654,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   its merge forward now (below), and never re-implements. The reviewer reads the
   head's checks on GitHub itself before it approves, and the architect before it accepts; those
   reads are the ones that decide anything. Two settlements of the same head that name the same
-  checks tell nobody twice, and a lingering tree is told nothing at all.
+  checks tell nobody twice, and a tree whose root has left the workflow is told nothing at all.
 - **A head that conflicts with its base** moves no phase. GitHub computes no merge ref for such a
   head and starts no `pull_request` run on it, but a run that started before the conflict goes on.
   The daemon reads the pull request's mergeability twice, at least a minute apart, since a read
@@ -1115,8 +1115,8 @@ A project that sets `off` opens no check, and its close waits for none.
 In such a project no role runs a check after the merge: at the merge, the owning architect is told
 each such check, and that it must have an eligible agent run it.
 In such a project the close of a child retires every claim of the child and releases its pod, and
-the close of a root suspends every claim of its tree for the linger, whose end retires them, but for
-the agent of a [retro after the close](#the-retro-after-a-close).
+the close of a root suspends every claim of its tree and closes the tree at once, which retires
+them, but for the agent of a [retro after the close](#the-retro-after-a-close).
 The loader refuses any other value, naming the key and the value it read. The check's record
 carries the role, written when the check opened, so changing the setting leaves an open check with
 the role it started under, and only that role may report on it.
@@ -1175,7 +1175,8 @@ Once every role is idle for the deployment's ordinary idle-release period, the d
 workspace, stops its processes and frees the pod. Unpushed work or another active role keeps it.
 The conversation stays in the session database. A role-topic message, direct Envoy message or
 Dispatch-routed human comment or answer reaches the live session, or resumes that same session
-after release. No controller resume is needed, including for a done issue or a lingering tree.
+after release. No controller resume is needed, including for a done issue or a tree whose root
+has left the workflow.
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, the same session takes the next look. A time less than 60 seconds ahead becomes
 60 seconds ahead, and a time at or after the
@@ -1215,15 +1216,21 @@ Independent operator/controller holds, a project pause, a new run, and failed or
 keep their existing rules. An open check makes no other role of a done issue wakeable.
 A root's close releases any admission
 slot its issues still held, which happens once no other issue of its tree is still in the
-workflow, and the finished tree **lingers** for
-`linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
-database.
+workflow, and closes the tree at once: every claim of every member retires, its conversation kept
+in the session database, and each member stays where it stands.
+The tree's close waits while a member's production check is open.
 Its Sandboxes are deleted at the root's close unless an open production check or retro still uses
 that member's session. Ordinary idle release frees such a member's unused pod. A message or
 scheduled look resumes the saved checker without reopening the issue or tree.
 Closing a root yourself
-from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
-that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
+from the Dispatch dashboard closes the tree at once, children and all: your decision outranks
+that order.
+A child still in the workflow when its tree closes runs nothing more until you set the root back
+to `todo`, or until you unlink it from its parent in Dispatch and set it to `todo` with the
+`legion` label, which admits it as a root of its own that goes on from the phase it stood in.
+A root you move to `backlog`, `icebox` or `triage` parks its tree instead: every claim of the
+tree stays suspended, its session kept, until you set the root back to `todo` or close it.
+What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
 workspace lives as long as the pod it was provisioned in, and the next pod provisions it again
 from that branch. Setting a done root back to `todo` runs it again as a new generation, starting
 from its architect.
@@ -1259,10 +1266,10 @@ starts, with no rating. A `todo` that runs the issue again also ends it. The iss
 as the close left it. `dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro
 step.
 
-The retro holds no other issue. The linger of a finished tree ends at its deadline, as it does
-with no retro: Legion hands over each child that waits and closes the rest of the tree. Only the
-retro's agent and its pod stay. When the last retro of a tree past its linger ends, the tree
-closes one hour later, so that a finding the retro sent at its end still wakes the root architect.
+The retro holds no other issue. A finished tree closes at once, as it does with no retro, but the
+retro's agent and its pod stay. When the last retro of a closed tree ends, the tree's close
+finishes one hour later, so that a finding the retro sent at its end still wakes the root
+architect.
 
 ## Supervision
 

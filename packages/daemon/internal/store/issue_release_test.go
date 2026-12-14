@@ -17,7 +17,7 @@ import (
 )
 
 // seedRunningRoot is the state an idle release binds to, and the opposite of a close's: the
-// root's issue row in the workflow at generation, not lingering, standing in implementing as its
+// root's issue row in the workflow at generation, standing in implementing as its
 // walk leaves it there (seedRunningRootAt): the task default at the implementer's step, the
 // planner's run ended and the implementer's run open, each on its role's own claim
 // (`legion-legion-legion-208-implementer` for the implementer's), as the seed starts every run.
@@ -117,11 +117,6 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 			moved: func(t *testing.T, st *Store) {
 				moveRunIssue(t, st, rootIssue, phase.Done, func(root *record.Issue) { root.Status = "done" })
 			},
-		},
-		{
-			name: "the tree lingers", state: supervise.StateSuspended, want: ReleaseCancel,
-			wantCause: ReleaseCauseUnauthorized,
-			change:    "update issues set linger_until = now() + interval '1 hour' where key='LEGION-208'",
 		},
 		{
 			name: "a re-admission moved the generation", state: supervise.StateSuspended, want: ReleaseCancel,
@@ -312,7 +307,7 @@ func TestACloseWaitsForAReleasesRoleStops(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	openLingeringTree(t, st)
+	openClosedTree(t, st)
 	c := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended}
 	if err := st.PutClaim(ctx, c); err != nil {
@@ -1132,8 +1127,8 @@ func TestAClaimTheReleaseSuspendedThatSomethingResumedOvertakesIt(t *testing.T) 
 		{name: "still released", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, want: ReleaseActs},
 		{name: "resumed by rule, ready again", state: supervise.StateReady, want: ReleaseCancel, cause: ReleaseCauseOvertaken},
 		{name: "resumed by rule, idle again", state: supervise.StateIdle, want: ReleaseCancel, cause: ReleaseCauseOvertaken},
-		// A close, a linger or an operator that took the claim over re-stamps the source: that
-		// suspension is theirs to end, and the release is over either way.
+		// A close, a tree's suspension at its root's leave or an operator that took the claim over
+		// re-stamps the source: that suspension is theirs to end, and the release is over either way.
 		{name: "taken over by another path", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon,
 			want: ReleaseCancel, cause: ReleaseCauseOvertaken},
 	} {

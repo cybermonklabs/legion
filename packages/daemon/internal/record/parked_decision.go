@@ -32,7 +32,7 @@ const (
 	// RelayNoPersonWaiting is a decision no person made on a tree whose root waits for its slot:
 	// nothing is kept, since only a person decides, and nobody is told.
 	RelayNoPersonWaiting
-	// RelayNotParked is a decision on a lingering root someone has since moved to a status of the
+	// RelayNotParked is a decision on a root that left the workflow someone has since moved to a status of the
 	// workflow (admission's releaseUnslotted leaves one at in_progress): it is nobody's parked
 	// tree, so nothing is kept and nobody is told.
 	RelayNotParked
@@ -40,12 +40,12 @@ const (
 
 // WaitsForSlot says whether root is a root handed to Legion that waits in the line for its tree
 // to be opened, with no architect running for it yet: the one queued-root rule (QueuedRoot),
-// read with the root's own design gate and its tree's lifecycle (RootFacts), not lingering, and
+// read with the root's own design gate and its tree's lifecycle (RootFacts), not left the workflow, and
 // holding no slot of its own. steps are the design-gate steps the deployment gates.
 //
 // It is that rule and no other reading of it. "Status todo and no slot" used to say the same
 // thing and no longer does: a running root can hold no row while it waits on another issue, and a
-// root handed over in accepting carries the row it held in the tree it left (Waiting's
+// root carried in accepting carries the row it held in the tree it left (Waiting's
 // queued-root loop states why), so a person's todo on such a root read here as a root with no
 // architect, and every decision a person made on its tree was kept for a start that is never
 // queued instead of reaching the architect that is running (RelayParkedDecision, workflow's
@@ -53,7 +53,7 @@ const (
 // root at admitted whose gate has never opened is a queued root by its record and holds the
 // slot its architect is writing the design in, and that architect hears a decision itself.
 func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps []DesignStep) (bool, error) {
-	if root.Lingers() || !claim.IsTreeRoot(root.Key, root.Tree) {
+	if root.Left() || !claim.IsTreeRoot(root.Key, root.Tree) {
 		return false, nil
 	}
 	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
@@ -79,13 +79,13 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 //
 //   - A root that waits for its slot (WaitsForSlot) keeps a person's decision for the start its
 //     admission will queue, and the controller is told nothing: the tree already runs again.
-//   - A tree that runs hears the decision itself (RelayNone), and a lingering root someone has
-//     moved back into the workflow is nobody's parked tree (RelayNotParked): either keeps nothing.
+//   - A tree that runs hears the decision itself (RelayNone), and a root that left the workflow
+//     someone has moved back into it is nobody's parked tree (RelayNotParked): either keeps nothing.
 //   - Only a person decides (PersonActor): a session's write, the daemon's own included, is no
 //     decision to relay (RelayNoPerson).
 //   - What is kept is kept under issue, the issue it was decided on, never under a root: the tree
 //     that owes the person an answer is the tree that issue stands in whenever a start or a
-//     catch-up names it, so a child handed over into a tree of its own, a parked child a person
+//     catch-up names it, so an orphan admitted into a tree of its own, a parked child a person
 //     orphans and a queued root adopted into a live tree take what was decided on them with them,
 //     with nothing to move. It is kept until the start or catch-up that named it reached an
 //     architect of that tree (Store.ForgetKeptDecisions, or the confirmation of the delivery
@@ -116,7 +116,7 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 		if !nobodyHears {
 			return RelayNone, nil
 		}
-		if root.Lingers() && !OutOfWorkflow(root.Status) {
+		if root.Left() && !OutOfWorkflow(root.Status) {
 			return RelayNotParked, nil
 		}
 	}

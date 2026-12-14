@@ -536,10 +536,10 @@ func TestTheRootArchitectsSummarySentAfterTheGateClosedAgainTellsOwedMembersNoth
 	}
 }
 
-// Linger holds every member of a tree where it stood, and nothing goes to a lingering tree: a
-// summary queued for its news alone and sent once the root lingers has nothing to say, and the
+// A tree whose root left the workflow holds every member where it stood, and nothing goes to it: a
+// summary queued for its news alone and sent once the root has closed has nothing to say, and the
 // machine retires it rather than sends it.
-func TestALingeringTreesSummaryIsLeftWithNothingToSay(t *testing.T) {
+func TestAClosedTreesSummaryIsLeftWithNothingToSay(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
 	var root *record.Issue
@@ -548,11 +548,10 @@ func TestALingeringTreesSummaryIsLeftWithNothingToSay(t *testing.T) {
 		root, err = r.records.Issue(r.ctx, tx, newsRoot)
 		return err
 	})
-	lingers := time.Now().Add(time.Hour)
-	root.LingerUntil = &lingers
+	root.Phase, root.Status, root.DispatchStatus = phase.Done, record.DoneStatus, record.DoneStatus
 	putOutboxIssue(t, r.pool, r.records, *root)
 
 	if task, carried := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary()); task != "" || carried != nil {
-		t.Fatalf("the lingering tree's summary = %q carrying %+v, want nothing left to say", task, carried)
+		t.Fatalf("the closed tree's summary = %q carrying %+v, want nothing left to say", task, carried)
 	}
 }

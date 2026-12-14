@@ -107,10 +107,7 @@ func (d *gatePublishDispatch) SetAcceptanceStatus(context.Context, dispatch.Acce
 func (d *gatePublishDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *gatePublishDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *gatePublishDispatch) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("gatePublishDispatch takes no hand-over")
-}
+func (d *gatePublishDispatch) ReleaseClaim(context.Context, string) error                { return nil }
 func (d *gatePublishDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *gatePublishDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
@@ -174,7 +171,7 @@ func newGatePublishRig(t *testing.T, slots int, steps []record.DesignStep) *gate
 	rig := &gatePublishRig{t: t, ctx: context.Background(), pool: pool, records: records, client: &gatePublishDispatch{},
 		steps: steps}
 	rig.engine = workflow.New(records, workflow.Config{Project: gatePublishProject, Repositories: testRepositories,
-		Steps: steps, Linger: time.Hour, Clock: rig.clock}, quietLogger())
+		Steps: steps, Clock: rig.clock}, quietLogger())
 	rig.admission = admit.New(records, rig.engine, slots, gatePublishProject, quietLogger())
 	rig.runner = &outbox{pool: pool, records: records, dispatch: rig.client, dispatchProject: gatePublishProject,
 		now: rig.clock, log: quietLogger()}
@@ -394,15 +391,14 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	}
 	r.wantPublished("a person's approval of the registered spec", r.published())
 
-	// 3. A finished root that lingers, gated on both its steps, and a child of it mid-run. The
-	// person hands the child to Legion while the tree is done, so admission admits it as a root of
-	// its own and carries the old root's rows onto it.
+	// 3. A closed root, gated on both its steps, and a child of it mid-run. The person takes the
+	// child's parent off and hands it to Legion, so admission admits it as a root of its own and
+	// carries the old root's rows onto it.
 	const old, child, oldCriteria, oldSpec = "LEGION-200", "LEGION-201", "artifact-old-criteria", "artifact-old-spec"
-	until := r.clock().Add(time.Hour)
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: old, Tree: old, Phase: phase.Done,
-			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", HandedOver: true, LingerUntil: &until,
+			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", HandedOver: true,
 			LastDispatchSeq: 1}, phase.Done)
 		return err
 	})
@@ -415,7 +411,7 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	r.wantPublished("the seeded records of the finished tree", r.published())
 
 	r.apply("child-handed-over", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-		Type: "issue.updated", Status: "todo", Title: child, Parent: old, Rank: "C", HandedOver: true})
+		Type: "issue.updated", Status: "todo", Title: child, Rank: "C", HandedOver: true})
 	admitted := readIssue(t, r.pool, child)
 	if admitted == nil || admitted.Tree != child {
 		t.Fatalf("%s = %+v after its hand-over, want a root of its own: the carry this row is about never happened", child, admitted)
@@ -541,12 +537,11 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 	t.Run("a re-admission clears every member of the tree that starts again", func(t *testing.T) {
 		const root, member, ungated = "LEGION-300", "LEGION-301", "LEGION-302"
 		r := newGatePublishRig(t, 3, gatePublishSteps)
-		until := r.clock().Add(time.Hour)
 		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: root, Tree: root, Phase: phase.Done,
 				Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true,
-				LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+				LastDispatchSeq: 1}, phase.Done)
 			return err
 		})
 		r.seedGates(root, criteria, spec)

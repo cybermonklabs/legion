@@ -28,11 +28,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// checkRoot is a closed root whose tree lingers for another hour: the state a production check's
-// look runs in, where a phase start would finish without acting.
+// checkRoot is a done root, whose tree has left the workflow and whose close waits while a
+// member's production check is open: the state a production check's look runs in, where a phase
+// start would finish without acting.
 func checkRoot() record.Issue {
-	until := time.Now().Add(time.Hour)
-	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}
+	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}
 }
 
 // checkLookID is the look id of look 1 of openCheck's check, which checkStart's row gives: the
@@ -170,8 +170,8 @@ func TestTheLookBoundRowOfEachOfTwoChecksEndsThatChecksLook(t *testing.T) {
 	}
 }
 
-// suspendedImplementer is issue's implementer as the close or the linger left it: suspended by the
-// rule, its session kept, in the issue's tree.
+// suspendedImplementer is issue's implementer as the issue's close or its tree's suspension left
+// it: suspended by the rule, its session kept, in the issue's tree.
 func suspendedImplementer(t *testing.T, sup *supervisor, issue record.Issue, by supervise.SuspendSource) (*supervise.Machine, claim.Token) {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
@@ -214,11 +214,12 @@ func sameCheckFact(got, want intake.Fact, check record.ProductionCheck) bool {
 	return got == want
 }
 
-// A check start is the one start a lingering tree runs: it reaches the implementer the linger
-// suspended, resumes it, and delivers the look's task, where a phase start on the same tree finishes
-// without acting. The delivery names no phase, so nothing drops it for the phase the issue has left,
-// the row's id is its delivery's, and the delivery keeps the look id the row gives.
-func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing.T) {
+// A check start is the one start a tree that has left the workflow runs: it reaches the implementer
+// the tree's suspension suspended, resumes it, and delivers the look's task, where a phase start on
+// the same tree finishes without acting. The delivery names no phase, so nothing drops it for the
+// phase the issue has left, the row's id is its delivery's, and the delivery keeps the look id the
+// row gives.
+func TestACheckStartResumesTheSuspendedImplementerUnderADoneRoot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -231,7 +232,7 @@ func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
 
 	if err := runner.execute(ctx, checkStart(t, root, 1)); err != nil {
-		t.Fatalf("check start under the lingering root = %v, want the implementer resumed", err)
+		t.Fatalf("check start under the done root = %v, want the implementer resumed", err)
 	}
 	got := machine.Claim()
 	if got.LastStartRow != 57 || len(rt.CallsOf("Resume")) != 1 {
@@ -359,8 +360,8 @@ func TestACheckStartFinishesWithoutActingWhenItsLookIsNotOpen(t *testing.T) {
 	}
 }
 
-// A check start of an issue that runs again finishes without acting: a root reopened inside its
-// linger (admit's readmit) stands in `admitted` with the status of the reopen, and the look its
+// A check start of an issue that runs again finishes without acting: a done root reopened while its
+// check is open (admit's readmit) stands in `admitted` with the status of the reopen, and the look its
 // row would start would resume the implementer and relaunch the Sandbox under the run. The row's
 // check is still open at its look, so the check alone would let it start.
 func TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing(t *testing.T) {
@@ -368,7 +369,7 @@ func TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	root := checkRoot()
-	root.Phase, root.Status, root.LingerUntil = phase.Admitted, "todo", nil
+	root.Phase, root.Status = phase.Admitted, "todo"
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -397,7 +398,7 @@ func TestACheckStartOfAnIssueWaitingInVerifyingRunsItsLook(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	root := checkRoot()
-	root.Phase, root.Status, root.LingerUntil = phase.Verifying, workflow.PhaseStatus(phase.Verifying), nil
+	root.Phase, root.Status = phase.Verifying, workflow.PhaseStatus(phase.Verifying)
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -631,7 +632,7 @@ func TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence(t *testi
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	root := checkRoot()
-	root.Phase, root.Status, root.DispatchStatus, root.Generation, root.LingerUntil = phase.Admitted, "todo", "todo", 2, nil
+	root.Phase, root.Status, root.DispatchStatus, root.Generation = phase.Admitted, "todo", "todo", 2
 	putOutboxIssue(t, pool, records, root)
 	check := olderDaemonsCheck(root)
 	check.OpenedGeneration = 1
@@ -810,7 +811,7 @@ func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 				t.Fatalf("store the check's role %s: %v", tc.state, err)
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound)))
-			engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "legion"}, quietLogger())
 			clock := now
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, project: "legion",
 				log: quietLogger(), now: func() time.Time { return clock }}
@@ -1001,7 +1002,7 @@ func TestACheckLookRowOfALaterCheckEndsThatChecksLook(t *testing.T) {
 	ctx := context.Background()
 	root := checkRoot()
 	putOutboxIssue(t, pool, records, root)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
 
 	first := openCheck(root, "a1b2c3d4")
@@ -1034,9 +1035,9 @@ func TestACheckLookRowOfALaterCheckEndsThatChecksLook(t *testing.T) {
 	}
 }
 
-// A row whose effect waits for a known moment (wait.Until: a lingering tree's close waiting for a
-// member's production check, bounded at a time the record holds) runs again at that moment rather
-// than on its backoff; a moment already past is the backoff's.
+// A row whose effect waits for a known moment (wait.Until: a tree's close waiting for a member's
+// production check, bounded at a time the record holds) runs again at that moment rather than on
+// its backoff; a moment already past is the backoff's.
 func TestSettleRunsARowAgainAtTheMomentItsWaitNames(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -1051,8 +1052,8 @@ func TestSettleRunsARowAgainAtTheMomentItsWaitNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.LingerClose{Generation: 1}, now))
-			waiting := &outboxFactHandler{err: wait.Until(tc.at, "tree LEGION-208 lingers past its deadline; member LEGION-209's production check is open")}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.CloseTree{Generation: 1}, now))
+			waiting := &outboxFactHandler{err: wait.Until(tc.at, "the close of tree LEGION-208 waits; member LEGION-209's production check is open")}
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{waiting}, log: quietLogger(), now: func() time.Time { return now }}
 
 			if err := runner.RunOnce(context.Background()); err != nil {
@@ -1128,7 +1129,7 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 	check := openCheck(root, "a1b2c3d4")
 	check.LookOpen, check.Role = false, claim.RoleTester
 	putProductionCheck(t, pool, records, check)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", ProductionCheckRole: claim.RoleTester}, quietLogger())
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
 
 	orphan := mustOutboxRow(t, root.Key, record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt.Add(-24 * time.Hour), Reason: "an earlier check's wake"}, time.Now())
@@ -1174,7 +1175,7 @@ func TestTheBootFactCarriesTheBootAlone(t *testing.T) {
 	}
 }
 
-// lookRetirement is the rig of a `retire_look` row: checkRoot's lingering root, its production
+// lookRetirement is the rig of a `retire_look` row: checkRoot's done root, its production
 // check worked by the tester (openCheck at look 1, open, holding checkLookID), and the outbox over
 // a supervisor whose look and phase fences are the daemon's own (workflowRuntime), as daemon.go
 // wires them. The tester's claim is made by each row in the state it needs.
@@ -1334,7 +1335,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 	t.Run("the testing task of a new run is left in place", func(t *testing.T) {
 		r := newLookRetirement(t)
 		running := r.root
-		running.Phase, running.Generation, running.Status, running.LingerUntil = phase.Testing, 2, "testing", nil
+		running.Phase, running.Generation, running.Status = phase.Testing, 2, "testing"
 		putOutboxIssue(t, r.pool, r.records, running)
 		testing := &supervise.Delivery{ID: "outbox:60", Task: "Test " + r.root.Key + ".", Phase: phase.Testing, Generation: 2, Entry: 1, QueuedAt: time.Now()}
 		machine := r.claimIn(supervise.StateIdle, "", testing, spent)

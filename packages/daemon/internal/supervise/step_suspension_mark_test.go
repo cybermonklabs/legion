@@ -36,10 +36,10 @@ func TestAStepPreparationMarksTheClaimAndReviveClearsIt(t *testing.T) {
 }
 
 // Every suspension other than the step preparation's leaves the mark false: a retirement, a
-// restart's read of a claim left suspended (NormalizeClaim), a linger that meets a step-suspended
-// claim at its own rank, and an operator's take-over of one all clear it. The fault: the mark
-// outlived its suspension, so a start that names no agent finished without acting on a claim that
-// was no longer suspended for a step.
+// restart's read of a claim left suspended (NormalizeClaim), a tree's leave that meets a
+// step-suspended claim at its own rank, and an operator's take-over of one all clear it. The
+// fault: the mark outlived its suspension, so a start that names no agent finished without acting
+// on a claim that was no longer suspended for a step.
 func TestEveryOtherSuspensionLeavesTheStepMarkFalse(t *testing.T) {
 	t.Parallel()
 
@@ -69,15 +69,15 @@ func TestEveryOtherSuspensionLeavesTheStepMarkFalse(t *testing.T) {
 		}
 	})
 
-	t.Run("a linger that meets a step-suspended claim clears it", func(t *testing.T) {
+	t.Run("a tree's leave that meets a step-suspended claim clears it", func(t *testing.T) {
 		c := queuedClaim()
 		c.SessionAgent = stepAgentA
 		h := newHarnessOf(t, c)
 		h.reach(StateIdle)
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true})
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"})
+		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree left the workflow"})
 		if got := h.claim(); got.State != StateSuspended || got.StepSuspended {
-			t.Fatalf("after the linger the claim is %+v, want it suspended with StepSuspended cleared", got)
+			t.Fatalf("after the tree's leave the claim is %+v, want it suspended with StepSuspended cleared", got)
 		}
 	})
 
@@ -139,7 +139,7 @@ func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 		}
 	})
 
-	t.Run("a daemon linger meeting a held step suspension clears the mark", func(t *testing.T) {
+	t.Run("a daemon's tree leave meeting a held step suspension clears the mark", func(t *testing.T) {
 		c := queuedClaim()
 		c.SessionAgent = stepAgentA
 		h := newHarnessOf(t, c)
@@ -147,13 +147,13 @@ func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("the step suspension mid-turn = %v, want it held", err)
 		}
-		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"}); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("the linger mid-turn = %v, want it held", err)
+		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree left the workflow"}); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the tree's leave mid-turn = %v, want it held", err)
 		}
 		h.must(StreamTurnEnd{Claim: h.token})
 		h.wantState(StateSuspended)
 		if got := h.claim(); got.StepSuspended {
-			t.Fatalf("after the turn the claim is %+v, want the linger to have cleared the step mark; the mark must not depend on timing", got)
+			t.Fatalf("after the turn the claim is %+v, want the tree's leave to have cleared the step mark; the mark must not depend on timing", got)
 		}
 	})
 }

@@ -134,7 +134,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 	pool := migratedPool(t)
 	rig := &ownerRig{t: t, pool: pool, admission: newAdmission(t, 10, slog.New(slog.NewTextHandler(io.Discard, nil))),
 		engine: workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+			Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester,
 			ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil)}
 	issues := map[string]*record.Issue{
 		ownerRoot:       ownedMember(ownerRoot, "", "A", phase.Implementing, "in_progress"),
@@ -154,7 +154,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 				t.Fatalf("put %s: %v", key, err)
 			}
 		}
-		if issues[ownerRoot].Lingers() {
+		if issues[ownerRoot].Left() {
 			return
 		}
 		slot := 0
@@ -204,6 +204,14 @@ func (r *ownerRig) echo(key, status string) {
 	r.applyEvent(fmt.Sprintf("%s-%d-%s-by-the-daemon", key, seq, status), intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo,
 		Seq: seq, Type: "issue.updated", Status: status, Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),
 		HandedOver: recorded.HandedOver, DaemonActor: true})
+}
+
+// deref is the string value points to, "" for nil.
+func deref(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
@@ -363,14 +371,18 @@ func childNotices(rows []effect) []record.Notice {
 // architect above it hears child-closed for a done and child-status for the other three. The
 // notice's reason starts with "<key> is <status>". This holds only that first sentence, because
 // the notice can name more after it, such as an issue under key that is still in the workflow.
+// key is a child, so its leave queues no tree close.
 func (r *ownerRig) assertLeft(key, status string) {
 	r.t.Helper()
 	got, root := issue(r.t, r.pool, key), issue(r.t, r.pool, ownerRoot)
-	if got.Phase != phase.Done || got.Status != status || got.LingerUntil != nil {
-		r.t.Fatalf("%s after the move to %s = phase %s, status %s, linger %v: want it out of the workflow at phase done with status %s",
-			key, status, got.Phase, got.Status, got.LingerUntil, status)
+	if got.Phase != phase.Done || got.Status != status {
+		r.t.Fatalf("%s after the move to %s = phase %s, status %s: want it out of the workflow at phase done with status %s",
+			key, status, got.Phase, got.Status, status)
 	}
 	rows := rowsFor(effects(r.t, r.pool), key)
+	if closes := payloadsOf[record.CloseTree](rows); len(closes) != 0 {
+		r.t.Fatalf("tree closes queued for %s after the move to %s = %+v, want none: a child's leave closes no tree", key, status, closes)
+	}
 	if writes := payloadsOf[record.StatusWrite](rows); len(writes) != 0 {
 		r.t.Fatalf("status writes queued for %s after the move to %s = %+v, want none: the daemon sets nothing back over the move", key, status, writes)
 	}
@@ -406,9 +418,9 @@ func (r *ownerRig) assertSetBack(before record.Issue, status string, fact intake
 	r.t.Helper()
 	key := before.Key
 	got := issue(r.t, r.pool, key)
-	if got.Phase != before.Phase || got.Status != before.Status || got.Generation != before.Generation || got.LingerUntil != nil || got.LastDispatchSeq != fact.Seq {
-		r.t.Fatalf("%s after the write of %s = phase %s, status %s, generation %d, linger %v, seq %d: want phase %s, status %s and generation %d kept, no linger, seq %d",
-			key, status, got.Phase, got.Status, got.Generation, got.LingerUntil, got.LastDispatchSeq, before.Phase, before.Status, before.Generation, fact.Seq)
+	if got.Phase != before.Phase || got.Status != before.Status || got.Generation != before.Generation || got.LastDispatchSeq != fact.Seq {
+		r.t.Fatalf("%s after the write of %s = phase %s, status %s, generation %d, seq %d: want phase %s, status %s and generation %d kept, seq %d",
+			key, status, got.Phase, got.Status, got.Generation, got.LastDispatchSeq, before.Phase, before.Status, before.Generation, fact.Seq)
 	}
 	rows := effects(r.t, r.pool)
 	if writes, want := payloadsOf[record.StatusWrite](rowsFor(rows, key)), []record.StatusWrite{record.ReassertStatusWrite(before.Status, status, fact.Seq)}; !reflect.DeepEqual(writes, want) {
@@ -421,6 +433,9 @@ func (r *ownerRig) assertSetBack(before record.Issue, status string, fact intake
 	}
 	if suspends := payloadsOf[record.IssueSuspend](rows); len(suspends) != 0 {
 		r.t.Fatalf("pod suspensions after the write of %s on %s = %+v, want none", status, key, suspends)
+	}
+	if closes := payloadsOf[record.CloseTree](rows); len(closes) != 0 {
+		r.t.Fatalf("tree closes after the write of %s on %s = %+v, want none", status, key, closes)
 	}
 	if releases := payloadsOf[record.ClaimRelease](rows); len(releases) != 0 {
 		r.t.Fatalf("Dispatch claim releases after the write of %s on %s = %d, want none", status, key, len(releases))
@@ -811,18 +826,16 @@ func (r *ownerRig) outcome() moveOutcome {
 	return got
 }
 
-// A tree lingers after its root left the workflow, while its architect's turn still runs. The
-// architect's move of a child there gets what a person's move of that child gets on the same
-// record.
-func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
+// A tree's root left the workflow at done while its architect's turn still runs. The architect's
+// move of a child there gets what a person's move of that child gets on the same record.
+func TestTheOwningArchitectsMoveInAClosedTreeIsAPersonsMove(t *testing.T) {
 	t.Parallel()
-	until := fixedNow.Add(time.Hour)
 	for _, status := range []string{record.DoneStatus, "backlog"} {
 		t.Run(status, func(t *testing.T) {
 			move := func(session string) moveOutcome {
 				rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
 					root := issues[ownerRoot]
-					root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
+					root.Phase, root.Status, root.DispatchStatus = phase.Done, record.DoneStatus, record.DoneStatus
 				})
 				rig.write(ownerChild, status, session)
 				return rig.outcome()
@@ -832,7 +845,7 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 				t.Fatalf("%s after a person's %s = phase %s, status %s, want it out of the workflow: the comparison would be of two writes that did nothing", ownerChild, status, got.Phase, got.Status)
 			}
 			if owner := move(rootArchitect); !reflect.DeepEqual(owner, person) {
-				t.Fatalf("the owning architect's %s on %s in a lingering tree left %+v, want what a person's left, %+v", status, ownerChild, owner, person)
+				t.Fatalf("the owning architect's %s on %s in a closed tree left %+v, want what a person's left, %+v", status, ownerChild, owner, person)
 			}
 		})
 	}

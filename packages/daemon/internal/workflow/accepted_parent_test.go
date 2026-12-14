@@ -313,8 +313,8 @@ func treeByKey(t *testing.T, pool *pgxpool.Pool, tree string) map[string]record.
 	return byKey
 }
 
-// A6. close_root is refused the same way and with the same code: the close lingers the whole
-// tree, which would stop every issue beneath mid-turn.
+// A6. close_root is refused the same way and with the same code: the close suspends the whole
+// tree and queues its close, which would stop every issue beneath mid-turn.
 func TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -350,8 +350,8 @@ func TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 // clear touches, and read from that snapshot alone its architect's close was refused with the false
 // reason that the checks of its goal close it, though no check of this generation ever will. And a
 // child beneath the root that waits in verifying holds the close (D10, OpenBeneath): the close
-// lingers the tree, and that child's checks and next change have still to happen in it. The
-// control is the same root on its own open next change, which its merge does refuse.
+// suspends the tree and closes it, and that child's checks and next change have still to happen in
+// it. The control is the same root on its own open next change, which its merge does refuse.
 func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 	t.Parallel()
 	closeNow := func(t *testing.T, pool *pgxpool.Pool, id string) intake.Result {

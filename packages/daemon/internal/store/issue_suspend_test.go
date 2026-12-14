@@ -31,19 +31,19 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		{name: "held turn", state: supervise.StateWorking, wantWait: "stored claim"},
 		{name: "initial launch", state: supervise.StateLaunching, wantWait: "stored claim"},
 		{name: "uncertain launch", state: supervise.StateLaunchUncertain, wantWait: "stored claim"},
-		{name: "root readmitted before a new claim", state: supervise.StateSuspended, change: "update issues set generation=2, linger_until=null where key='LEGION-208'"},
+		{name: "root readmitted before a new claim", state: supervise.StateSuspended, change: "update issues set generation=2, phase='admitted', status='todo' where key='LEGION-208'"},
 		{name: "newer start already ran", state: supervise.StateWorking, start: 11},
 		// A queued start row is not a start yet, and most such rows never become one: the outbox's
-		// own start fence declines a start of the run this close ended, and its lingering-tree guard
-		// declines one written while the tree lingers. Finishing the suspension on a row like that
-		// would release nothing and leave the Sandbox, the pod and its disk standing with no row
-		// left to try, so the close acts and the declined row costs the tree nothing.
+		// own start fence declines a start of the run this close ended, and its left-tree guard
+		// declines one written after the tree left the workflow. Finishing the suspension on a row
+		// like that would release nothing and leave the Sandbox, the pod and its disk standing with
+		// no row left to try, so the close acts and the declined row costs the tree nothing.
 		{name: "a queued start the outbox will decline", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantAct: true},
-		// A production check's look is the one start a lingering tree still runs, so this row will
-		// take the pod the close would delete under it. Its role is the implementer's because a
-		// look is only ever a role that works a check (record.SuperviseRequest's own validation
-		// refuses a checkLook on any other), where the declined row above it is a plain start of
-		// the architect; the fence reads the look and not the role.
+		// A production check's look is a start a tree that left the workflow still runs, so this
+		// row will take the pod the close would delete under it. Its role is the implementer's
+		// because a look is only ever a role that works a check (record.SuperviseRequest's own
+		// validation refuses a checkLook on any other), where the declined row above it is a plain
+		// start of the architect; the fence reads the look and not the role.
 		{name: "a queued check look start", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"checkLook":1}',0,now(),'')`},
 		// The two starts of the retro Legion runs after a close run on an issue out of the workflow
 		// too, as a look does: the retro's own start of its agent, which resumes or launches in the
@@ -65,18 +65,18 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		{name: "a failed claim does not hold the close", state: supervise.StateFailed, wantAct: true},
 		{name: "every claim retired", state: supervise.StateRetired, wantAct: true},
 		{name: "a close of a run a newer start superseded", state: supervise.StateRetired, start: 11},
-		// A member closed under a lingering root keeps a status the workflow runs in, so the run is
-		// over by the root's lingering alone and the restart fence is the last thing between the
-		// close and the member's Sandbox: a queued start row the outbox will decline must not hold
-		// that Sandbox open either.
-		{name: "a member of a lingering tree", issue: childIssue, state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+		// A member closed under a root that left the workflow keeps a status the workflow runs in, so
+		// the run is over by the root's leave alone and the restart fence is the last thing between
+		// the close and the member's Sandbox: a queued start row the outbox will decline must not
+		// hold that Sandbox open either.
+		{name: "a member of a closed tree", issue: childIssue, state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
 			Project: "LEGION", Title: "member", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}},
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-209','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1}',0,now(),'')`, wantAct: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
-			openLingeringTree(t, st)
+			openClosedTree(t, st)
 			// Every case but the member's closes the root itself, which is the issue the tree is
 			// named for and the one whose claim token the table's claim carries.
 			issue := tc.issue
@@ -148,7 +148,7 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
-			openLingeringTree(t, st)
+			openClosedTree(t, st)
 			putRunIssue(t, st, record.Issue{Key: childIssue, Tree: rootIssue, Project: "LEGION", Title: "child", Phase: phase.Done, Generation: 1,
 				Status: "done", Rank: "B", LastDispatchSeq: 1})
 			implementer, err := claim.NewToken("legion", childIssue, claim.RoleImplementer)

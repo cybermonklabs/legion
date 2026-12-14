@@ -53,8 +53,8 @@ var holdings = []holding{
 		h.must(task)
 	}},
 	// The defect's own shape (dispatch://INFRA-2614): the task was sent and acknowledged, no turn
-	// took it, and the daemon's suspension of the lingering tree let the process go, and with it
-	// the wait for that prompt's result (letGo).
+	// took it, and the daemon's suspension of the tree that left the workflow let the process go,
+	// and with it the wait for that prompt's result (letGo).
 	{"sent and acknowledged, then suspended before any turn", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.reach(StateReady)
@@ -63,7 +63,7 @@ var holdings = []holding{
 			h.t.Fatalf("the task after its send = %+v with prompts %v awaiting a result, want it sent and acknowledged",
 				p, h.outstanding())
 		}
-		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
+		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-208 left the workflow", By: SuspendedByDaemon})
 		h.wantState(StateSuspended)
 	}},
 }

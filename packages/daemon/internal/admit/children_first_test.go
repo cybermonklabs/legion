@@ -279,7 +279,7 @@ func TestARootWithNoChildrenStartsPlanningAtItsGatesOpening(t *testing.T) {
 // A5. One children-first notice per parent per run: every pass (the pass rule, Admission.Apply)
 // and boot runs the admission pass again, and a child filed later during one wait is no second
 // telling, while a run the tree has not had yet — the one a re-admission opens, and the one a
-// hand-over gives a sub-parent in a tree of its own — is.
+// sub-parent admitted as a root of its own opens in its own tree — is.
 func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -337,24 +337,24 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 		t.Fatalf("the sub-parent's children-first notices after its tree's re-admission = %+v, want a second: this run's architect has not heard what holds it", told)
 	}
 
-	// The tree finishes and hands the sub-parent over as a root of its own, whose run is
+	// The sub-parent is admitted as a root of its own, as an unlinked child is, whose run is
 	// numbered from its own record (readmit), its tree's run with it, which here is the number the
-	// tree it left is on. Keyed on the generation alone the old tree's mark would answer for this tree's first run
-	// and its architect would never be told. Its own architect has written that tree's spec and a
-	// person has approved it, which is what puts a root's own children-first wait in the line at
-	// all (record.ChildrenFirstCandidates).
-	handedOver := issue(t, pool, cfFirst).Generation + 1
-	if handedOver != readmitted {
-		t.Fatalf("the handed-over sub-parent's run = %d and the tree it left is on %d, want the fixture's own premise: the two numbers collide", handedOver, readmitted)
+	// tree it left is on. Keyed on the generation alone the old tree's mark would answer for this
+	// tree's first run and its architect would never be told. Its own architect has written that
+	// tree's spec and a person has approved it, which is what puts a root's own children-first
+	// wait in the line at all (record.ChildrenFirstCandidates).
+	ownRun := issue(t, pool, cfFirst).Generation + 1
+	if ownRun != readmitted {
+		t.Fatalf("the run of the sub-parent as a root of its own = %d and the tree it left is on %d, want the fixture's own premise: the two numbers collide", ownRun, readmitted)
 	}
 	if _, err := pool.Exec(context.Background(), "update issues set tree = key, generation = $2, tree_generation = $2, handed_over_from = $3 where key = $1",
-		cfFirst, int64(handedOver), cfRoot); err != nil {
-		t.Fatalf("hand the sub-parent over as a root of its own: %v", err)
+		cfFirst, int64(ownRun), cfRoot); err != nil {
+		t.Fatalf("admit the sub-parent as a root of its own: %v", err)
 	}
 	seedGate(t, pool, record.DesignGate{Issue: cfFirst, ArtifactID: "artifact-2", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
 	tick(t, pool, admission, "tick-6")
 	if told := childrenFirstNotices(t, pool, cfFirst); len(told) != 3 {
-		t.Fatalf("the children-first notices of the handed-over sub-parent = %+v, want a third: the run of its own tree is one no architect has been told of", told)
+		t.Fatalf("the children-first notices of the sub-parent admitted as a root of its own = %+v, want a third: the run of its own tree is one no architect has been told of", told)
 	}
 }
 

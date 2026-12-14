@@ -24,10 +24,11 @@ const planTreeColumnsBefore = "children_wait_readmission,children_wait_reason,ch
 // plan document is the one source of a task's part, parent and owner (register_plan reads it before
 // a later version's fact, intake.PlanGiven.Held) and every start open children hold is kept on the
 // issue (issues.children_wait_start). A task that holds a start of its own stops the migration,
-// naming it, and nothing is dropped; once the start is cleared the migration runs. The way back,
-// run after 20261210084214_legacy_reviewer_runs' as a rollback runs the ways back newest first,
-// adds the columns again, empty on every task, with the checks 20261204000100_task_held wrote, and
-// runs again with no error; the roll forward drops them again.
+// naming it, and nothing is dropped; once the start is cleared the migration runs, with every
+// migration below lingerAndPromotionDeletedVersion, which carries no way back, so the rollback
+// starts below it. The way back, run after 20261210084214_legacy_reviewer_runs' as a rollback runs
+// the ways back newest first, adds the columns again, empty on every task, with the checks
+// 20261204000100_task_held wrote, and runs again with no error; the roll forward drops them again.
 //
 // The check that fails where a stored copy comes back is planTreeColumns read after the
 // migrations: it must read none. Its control is the way back, which adds the seven columns again:
@@ -70,9 +71,7 @@ func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 	}
 
 	execAll(t, store, `update plan_tasks set children_wait_start = '', children_wait_task = '', children_wait_reason = '' where issue = 'LEGION-208'`)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("the migration once no task holds a start: %v", err)
-	}
+	migrateThrough(t, store, lingerAndPromotionDeletedVersion-1)
 	if got := rowsAsText(t, store, planTreeColumns); !reflect.DeepEqual(got, []string{""}) {
 		t.Fatalf("plan_tasks after the migrations holds %v, want no column of the task tree or of a task's held start", got)
 	}

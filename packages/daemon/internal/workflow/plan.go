@@ -98,7 +98,7 @@ func takesNoPlan(group record.Assignment) bool {
 // starts it (gateOpened) and before the start reads it, so each run that starts its work in this
 // release has plan rows. A plan an earlier owner gave is passed over first
 // (passOverEarlierOwners), so nothing below carries one. A run whose generation then holds plan
-// rows, the owner's own or a hand-over's carried plan, keeps them. Except on a next change
+// rows, the owner's own or an orphan's carried plan, keeps them. Except on a next change
 // (ownersPlanForFirstStep), one whose generation holds none takes the newest plan its owner gave,
 // of any generation, including generation 0 for a plan given before the daemon recorded the issue
 // (record.OwnersNewestPlan), carried from
@@ -196,8 +196,8 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 // run's own, generation 0, which holds a plan given before the daemon recorded and drew the issue,
 // and each copy a carry wrote to a later generation. A run that passed over the newest alone would
 // leave the copies before it to the next run's first step, which would tell the same version again.
-// A plan of the run's generation that no owner gave, a hand-over's carried default, stands. The
-// rows go in this transaction.
+// A plan of the run's generation that no owner gave, an orphan's carried default, stands. The rows
+// go in this transaction.
 func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) ([]record.PlanVersion, *record.StoredPlan, error) {
 	passed, err := record.PlansOfOwners(ctx, e.store, tx, issue)
 	if err != nil {
@@ -371,10 +371,10 @@ func listed(words []string, conjunction string) string {
 // admitted (startReady at the gate's opening, which queues it on the walks of the plan as the
 // first task it starts left them, after that task's status, writePlanOn; and transition's
 // TriggerGateOpened for a run with no plan rows), after the first step has settled the plan
-// (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation in
-// the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the
-// carry has written its plan rows (record.Store.CarryPlan). A record key that is no issue key
-// writes nothing (recordsSteps), and reads no walk.
+// (planFirstStep), and at an orphan's carry, which re-admits it as a root of its own at a new
+// generation in the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted,
+// after the carry has written its plan rows (record.Store.CarryPlan). A record key that is no issue
+// key writes nothing (recordsSteps), and reads no walk.
 func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {
 		return nil
@@ -513,9 +513,10 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 // issue with no plan rows (leftPhaseReported); one of no run; one of a run whose plan rows are
 // gone; one of the retro or the merge; one of a task whose issue left the workflow
 // (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
-// writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
-// handoff record (spendLateHandoff). row is the role's row where s's task stands, as the caller
-// read it, and entry the run of the role's entry there (entryRunIn).
+// writes nothing itself: the caller answers it after the refusal of a tree that left the workflow
+// (refusedTreeLeft) and keeps the report's handoff record (spendLateHandoff). row is the role's row
+// where s's task stands, as the caller read it, and entry the run of the role's entry there
+// (entryRunIn).
 func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
 	issue, w := s.issue, s.walk
 	if past != stoppedStepReported || !w.Stored {

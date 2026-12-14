@@ -51,8 +51,9 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 			if issue.name == "other-role" {
 				target = rig.startArchitect(issue)
 			}
-			checkerWaitStanding(t, rig, issue, "lingering")
+			checkerWaitStanding(t, rig, issue, "closing")
 			check := checkerWaitOpen(t, rig, issue, 1)
+			checkerWaitClosing(t, rig, issue, check)
 			if issue.name == "running-again-open-look" {
 				checkerWaitNewRunReleased(t, rig, issue, check)
 				return
@@ -84,6 +85,11 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 				checkerWaitReport(t, rig, issue, readCheckOpenedAt(t, rig.pool, rig.records, check), "pass", nil)
 				checkerWaitState(t, rig, issue, supervise.StateRetired, "")
 				idleRigEventually(t, "no-open-check pod cleanup", func() bool { return !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil })
+				// The check's close queued the tree's close again, and that one applies now. The
+				// one queued first stays waiting for the check's bound, and finds the close applied.
+				idleRigEventually(t, "the close of the tree of "+issue.key+" to apply once its check closed", func() bool {
+					return checkerWaitCloseOf(rig, issue) == checkerWaitTreeClose{queued: 1, applied: 1}
+				})
 				checkerWaitRetiredRoleFreed(t, rig, issue)
 			case "other-role":
 				rig.awaitReleased(issue)
@@ -113,6 +119,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 
 			before := rig.api.claim(rig.token(target))
 			beforeIssue := readIssue(t, rig.pool, issue.key)
+			beforeClose := checkerWaitCloseOf(rig, issue)
 			snapshot := readCheckOpenedAt(t, rig.pool, rig.records, check)
 			starts := rig.pods.starts(issue.pod)
 			pod, sandbox := rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil
@@ -149,6 +156,9 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 			if !checkerWaitSameLifecycle(afterIssue, beforeIssue) {
 				t.Fatalf("message changed the held issue's lifecycle: %+v -> %+v", beforeIssue, afterIssue)
 			}
+			if afterClose := checkerWaitCloseOf(rig, issue); afterClose != beforeClose {
+				t.Fatalf("message changed the close of the held issue's tree: %+v -> %+v", beforeClose, afterClose)
+			}
 			if issue.name == "paused" {
 				checkerWaitStoppedWhilePaused(t, rig, issue, check, message)
 			}
@@ -174,8 +184,8 @@ func checkerWaitState(t *testing.T, r *idleWakeRig, issue idleRigIssue, state su
 	})
 }
 
-// checkerWaitRunsAgain is a person's todo of issue inside its linger, which re-admits it. It waits
-// until the new run owns the issue (record.RunsAgain).
+// checkerWaitRunsAgain is a person's todo of issue, a closing root, which re-admits it before its
+// tree's close runs. It waits until the new run owns the issue (record.RunsAgain).
 func checkerWaitRunsAgain(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
 	t.Helper()
 	r.person(issue, "todo")
@@ -390,6 +400,7 @@ func checkerWaitStoppedWhilePaused(t *testing.T, r *idleWakeRig, issue idleRigIs
 	}
 	stopped := r.api.claim(r.token(issue))
 	beforeIssue := readIssue(t, r.pool, issue.key)
+	beforeClose := checkerWaitCloseOf(r, issue)
 	snapshot := readCheckOpenedAt(t, r.pool, r.records, check)
 	starts := r.pods.starts(issue.pod)
 	if status, body := r.api.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true); status != http.StatusOK && status != http.StatusAccepted {
@@ -415,5 +426,8 @@ func checkerWaitStoppedWhilePaused(t *testing.T, r *idleWakeRig, issue idleRigIs
 	}
 	if got := readIssue(t, r.pool, issue.key); !checkerWaitSameLifecycle(got, beforeIssue) {
 		t.Fatalf("the held wake changed the issue's lifecycle: %+v -> %+v", beforeIssue, got)
+	}
+	if got := checkerWaitCloseOf(r, issue); got != beforeClose {
+		t.Fatalf("the held wake changed the close of the issue's tree: %+v -> %+v", beforeClose, got)
 	}
 }

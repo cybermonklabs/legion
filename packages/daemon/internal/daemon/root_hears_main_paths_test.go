@@ -209,13 +209,13 @@ func (r *mainPathRig) decide(ask string) string {
 }
 
 // park is a person setting the running root to backlog: the engine takes it out of the workflow,
-// where its tree lingers and every claim of it is queued a suspend.
+// which parks its tree and queues a suspend of every claim of it.
 func (r *mainPathRig) park() {
 	r.t.Helper()
 	r.apply("backlog", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
 		Status: "backlog", Title: "root", Rank: "A", HandedOver: true})
-	if got := r.issue(); got.Status != "backlog" || !got.Lingers() {
-		r.t.Fatalf("the parked root = %+v, want it out of the workflow with its tree lingering", got)
+	if got := r.issue(); got.Status != "backlog" || !got.Left() {
+		r.t.Fatalf("the parked root = %+v, want it out of the workflow with its tree parked", got)
 	}
 }
 
@@ -227,7 +227,7 @@ func (r *mainPathRig) handBack() {
 	r.apply("todo-again", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: true})
 	got := r.issue()
-	if got.Generation != before+1 || got.Status != "in_progress" || got.Lingers() {
+	if got.Generation != before+1 || got.Status != "in_progress" || got.Left() {
 		r.t.Fatalf("the re-admitted root = %+v, want generation %d running again", got, before+1)
 	}
 }
@@ -275,7 +275,7 @@ func (r *mainPathRig) runStarts() {
 	}
 }
 
-// runSuspend runs the architect's suspend row the park queued (the engine's beginLinger), as the
+// runSuspend runs the architect's suspend row the park queued (the engine's suspendTree), as the
 // supervise lane runs it, and holds the claim to the suspension it writes.
 func (r *mainPathRig) runSuspend() {
 	r.t.Helper()
@@ -591,7 +591,7 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 		}
 		for _, call := range refused {
 			if call.hears {
-				t.Fatalf("RootHears answered yes for %#v while %s is parked and lingering, want no", call, rig.key)
+				t.Fatalf("RootHears answered yes for %#v while %s and its tree are parked, want no", call, rig.key)
 			}
 		}
 

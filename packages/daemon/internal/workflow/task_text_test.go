@@ -308,7 +308,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	}
 	t.Run("a kept task on the own branch of a key that names no claim", func(t *testing.T) {
 		engine := textEngine()
-		root := record.Issue{Key: "LEGION-LINGER", Title: "root", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"}
+		root := record.Issue{Key: "LEGION-KEPT", Title: "root", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"}
 		// Compose and send the kept task without starting a worker: no claim can run a step of
 		// this key, but the working-copy reader must still accept its own branch.
 		at, err := taskWorkingCopy(root, phase.Planning, claim.IssueBranch(root.Key), engine.cfg.WorkspaceDir)
@@ -317,7 +317,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 		}
 		kept := task(root, at, record.PhaseRow{}, "")
 		sent := engine.WorkingCopyAtSend(kept, root.Key, ghrepo.MustParse(root.Repo))
-		hasPrefix(t, "the kept planner task", sent, "Working copy: branch legion/LEGION-LINGER, directory /work/LEGION-LINGER.\nContinue root. Issue: LEGION-LINGER. Phase: planning.")
+		hasPrefix(t, "the kept planner task", sent, "Working copy: branch legion/LEGION-KEPT, directory /work/LEGION-KEPT.\nContinue root. Issue: LEGION-KEPT. Phase: planning.")
 		if sent != kept {
 			t.Fatalf("the kept task sent = %q, want it unchanged, %q", sent, kept)
 		}

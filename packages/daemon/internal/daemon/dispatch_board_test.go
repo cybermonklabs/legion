@@ -63,7 +63,7 @@ type liveDispatch struct {
 	// url is the board's own server, which a caller's DispatchURL names.
 	url string
 	// lists is whether GET /api/v1/issues answers the issues the board holds or an empty list.
-	// The idle rig sets it, because its daemon's boot lingers closed every recorded issue the
+	// The idle rig sets it, because its daemon's boot closes every recorded issue the
 	// listing does not hold; a live proof leaves it false, seeding its own admission instead, so
 	// the boot's reconcile admits nothing of its own behind the driver's back, until a restart
 	// proof turns it on (listing) while no daemon runs, for the next boot's listing to read, or a

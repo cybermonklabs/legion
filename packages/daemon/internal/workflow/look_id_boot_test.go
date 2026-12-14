@@ -529,8 +529,7 @@ func TestTheBootGivesEveryOpenCheckItsGeneration(t *testing.T) {
 		issue := lookBootRoot()
 		issue.Generation, issue.Phase, issue.Status, issue.DispatchStatus = generation, phase.Admitted, "todo", "todo"
 		if out {
-			until := lookBootWoken.Add(time.Hour)
-			issue.Phase, issue.Status, issue.DispatchStatus, issue.LingerUntil = phase.Done, "backlog", "backlog", &until
+			issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "backlog", "backlog"
 		}
 		return issue
 	}

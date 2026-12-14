@@ -22,7 +22,7 @@ import (
 // row that records a draw fills all three whatever arm it drew: the control arm `none` and the
 // empty arm an experiment at mode off draws are both the group `none`, which is the word the
 // memory draw wrote for a tree under mode off and what a deployment at that mode has always
-// read. A row with no instant — a hand-over settling a tree at no arm — fills none of the
+// read. A row with no instant — an orphan's carry settling a tree at no arm — fills none of the
 // three, as the empty memory_group of such a tree filled none of them: a tree that answered
 // nothing goes on answering nothing, and its assignment carries the settled row all the same.
 func TestProjectShowsEveryIssueItsTreeRootsMemoryDraw(t *testing.T) {
@@ -43,7 +43,7 @@ func TestProjectShowsEveryIssueItsTreeRootsMemoryDraw(t *testing.T) {
 			// A tree first opened before the setting existed: no row, so no group.
 			issue("LEGION-211", "LEGION-211", phase.Implementing, "in_progress", "D"),
 			// A tree the mode drew the other way, one an experiment at mode off drew no arm
-			// for, and one a hand-over settled at no arm at all.
+			// for, and one an orphan's carry settled at no arm at all.
 			issue("LEGION-212", "LEGION-212", phase.Implementing, "in_progress", "E"),
 			issue("LEGION-213", "LEGION-213", phase.Implementing, "in_progress", "F"),
 			issue("LEGION-214", "LEGION-214", phase.Implementing, "in_progress", "G"),
@@ -84,11 +84,12 @@ func TestProjectShowsEveryIssueItsTreeRootsMemoryDraw(t *testing.T) {
 		t.Errorf("the tree drawn under mode off = group %q drawn as %q at %v, want none, off, %s",
 			view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt, drawnAt)
 	}
-	// The tree a hand-over settled at no arm answered none of the three before the assignments
-	// and answers none of them now, while its assignment still carries the settled row.
+	// The tree an orphan's carry settled at no arm answered none of the three before the
+	// assignments and answers none of them now, while its assignment still carries the settled
+	// row.
 	settled := got.Issues["LEGION-214"]
 	if settled.MemoryGroup != "" || settled.MemoryDrawMode != "" || settled.MemoryDrawnAt != nil {
-		t.Errorf("the tree a hand-over settled at no arm = group %q drawn as %q at %v, want none of the three",
+		t.Errorf("the tree an orphan's carry settled at no arm = group %q drawn as %q at %v, want none of the three",
 			settled.MemoryGroup, settled.MemoryDrawMode, settled.MemoryDrawnAt)
 	}
 	if want := []api.AssignmentView{{Experiment: "memory"}}; !reflect.DeepEqual(settled.Assignments, want) {

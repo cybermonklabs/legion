@@ -91,7 +91,6 @@ type Client interface {
 	// ISSUE_CLAIMED when this caller may not release the holder, and 409 CLAIM_CONTENDED when
 	// the holder changed twice while the request ran, so nothing was applied.
 	ReleaseClaim(ctx context.Context, key string) error
-	HandOver(ctx context.Context, issue Issue, status string) error
 	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
@@ -392,8 +391,7 @@ func (s IssueSummary) Issue() Issue {
 }
 
 // Issue is the workflow data from Dispatch's issue-detail route. HandedOver is resolved here, at
-// the client boundary, as IssueSummary's is. Labels remain available to readers, while HandOver
-// adds LegionLabel through Dispatch's additive labels_add update rather than rewriting them.
+// the client boundary, as IssueSummary's is. Labels remain available to readers.
 type Issue struct {
 	Key               string
 	Project           string
@@ -1356,13 +1354,13 @@ func PermanentRefusal(err error) (*Error, bool) {
 }
 
 // newerFields are the request fields this daemon sends that an older Dispatch refused by
-// name: a hand-over's labels_add and expected_sequence. A newer Dispatch ignores a body member
+// name: expected_sequence. A newer Dispatch ignores a body member
 // it does not declare (decodeJSON in its api package) and refuses no field by name, so this retry
 // serves only a Dispatch from before that change; a field whose loss would change a write ships as
 // a route of its own instead (the record's rating route, HTTPClient.PutStepRating, and its
 // experiment route, HTTPClient.PutStepExperiment). Any other malformed body stays a permanent
 // refusal.
-var newerFields = []string{"labels_add", "expected_sequence"}
+var newerFields = []string{"expected_sequence"}
 
 func unknownNewerField(message string) bool {
 	for _, field := range newerFields {

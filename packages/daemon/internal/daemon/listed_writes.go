@@ -144,7 +144,7 @@ func (w *workflowRuntime) owesListedWrites() bool {
 // each summary's preparation reads again (listedWrite). An issue owed no longer is passed over:
 // one the workflow no longer records, one whose record has applied a fact at or past the sequence
 // of the summary left out, which then holds all that summary showed, and one that has left the
-// workflow (record.InWorkflow) since the listing left it out, parked or handed over among them,
+// workflow (record.InWorkflow) since the listing left it out, a parked one among them,
 // unless its record stands closed, at phase done with status done (record.DoneStatus). A close
 // moves no applied sequence, so one that commits after the listing left the issue out keeps the
 // issue owed while its record is behind that summary: the preparation reads its log as a closed

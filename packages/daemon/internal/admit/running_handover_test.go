@@ -11,14 +11,15 @@ import (
 // A4's last clause, for a root that arrived from another tree: "a person's todo on a running root
 // that holds no slot does not put it in the line as a root that never ran."
 //
-// A handed-over root can run with no slot row of its own — the row it holds is the row of the
-// tree it left, and this fixture seeds none — so a person who moves it to todo on the dashboard
-// leaves a record that reads, by status alone, exactly like one
-// that has still to be promoted. The hand-over mark used to say the tree had never been opened for
-// the whole life of that tree, so the line took it as a root that never ran and promoted it again:
-// a second in_progress write, a second architect start, a new issue branch, and a resume of every
-// mid-phase member, whose ResumePhase leaves merging where it stands — where the merger's claim is
-// live, no task is queued, and the pull request's own merge no longer closes the issue.
+// A root admitted from another tree — an orphan a person handed to Legion, carrying its run — can
+// run with no slot row of its own: the row it holds is the row of the tree it left, and this
+// fixture seeds none. A person who moves it to todo on the dashboard leaves a record that reads,
+// by status alone, exactly like one that has still to be promoted. Were the mark of the tree it
+// left (record.Issue.HandedOverFrom) kept for the whole life of its own tree, the line would take
+// it as a root that never ran and promote it again: a second in_progress write, a second
+// architect start, a new issue branch, and a resume of every mid-phase member, whose ResumePhase
+// leaves merging where it stands — where the merger's claim is live, no task is queued, and the
+// pull request's own merge no longer closes the issue.
 //
 // The promotion clears the mark, so the record says the tree is open and this is a running root.
 func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T) {
@@ -26,8 +27,8 @@ func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T)
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 
-	// The handed-over root as its own promotion left it: the tree opened, the phase it carried
-	// from the tree it left, and no slot, since the row it holds is the row of the tree it left.
+	// The orphan root as its own promotion left it: the tree opened, the phase it carried from the
+	// tree it left, and no slot, since the row it holds is the row of the tree it left.
 	const root = "LEGION-300"
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "a carried root that ran", Phase: phase.Merging,
@@ -77,7 +78,7 @@ func TestAHandedOverRootWhoseTreeIsNotOpenIsStillPromoted(t *testing.T) {
 		t.Fatalf("%s is %q after its promotion, want in_progress", root, promoted.Status)
 	}
 	if promoted.HandedOverFrom != "" {
-		t.Fatalf("%s still carries the hand-over mark %q: its tree is open, so the run its record carries is this tree's own", root, promoted.HandedOverFrom)
+		t.Fatalf("%s still carries the mark %q of the tree it left: its tree is open, so the run its record carries is this tree's own", root, promoted.HandedOverFrom)
 	}
 	assertWaiting(t, pool, nil)
 }

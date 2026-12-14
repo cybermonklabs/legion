@@ -12,8 +12,8 @@ import (
 
 // A root has no ancestors here (Ancestors): every rule written over the one chain walk is a rule
 // about one tree, and a root's own Dispatch parent belongs to another. The root of this test ran
-// as a tree of its own — it was handed over, so no tree adopts it — while Dispatch still shows it
-// under a member of another tree, that member is done and that tree's own root waits for its
+// as a tree of its own — it was admitted as an orphan, so no tree adopts it — while Dispatch shows
+// it under a member of another tree, that member is done and that tree's own root waits for its
 // merge.
 //
 // Walked past the root into that tree, the chain reached an ancestor the daemon has already

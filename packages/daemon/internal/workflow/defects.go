@@ -21,8 +21,8 @@ import (
 const maxOpenDefects = 20
 
 // defectReport applies a role's report_defect (intake.DefectReport, D8). It is refused, recording
-// nothing, for an issue the record does not hold (ISSUE_NOT_FOUND), in a tree that lingers
-// (TREE_LINGERING), after the issue's close (DEFECT_ISSUE_CLOSED), before its task's last step
+// nothing, for an issue the record does not hold (ISSUE_NOT_FOUND), in a tree that left the
+// workflow (TREE_LEFT_WORKFLOW), after the issue's close (DEFECT_ISSUE_CLOSED), before its task's last step
 // passed, which is everywhere but retro, merging and verifying, a hold from retro or merging and
 // the parent held before its retro for its children included (DEFECT_BEFORE_LAST_STEP), and for a
 // caller that may not report there (DEFECT_CALLER_NOT_ALLOWED, mayReportDefect). A report whose
@@ -44,12 +44,12 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if lingers {
-		return refusedLingering(issue, "this report of a defect"), nil
+	if treeLeft {
+		return refusedTreeLeft(issue, "this report of a defect"), nil
 	}
 	if issue.Phase == phase.Done || issue.Status == record.DoneStatus {
 		return refused("DEFECT_ISSUE_CLOSED", fmt.Sprintf(

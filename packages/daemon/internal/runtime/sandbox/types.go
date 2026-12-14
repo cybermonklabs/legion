@@ -176,11 +176,11 @@ type Store interface {
 	// process now, a locator or a state with one (token:state), or "" when none does: a Sandbox
 	// labelled for another tree is then this tree's to relabel (ensureSandbox).
 	IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error)
-	// IssueSandboxHome is the tree issue's Sandbox belongs to now, or "" when none: the issue's own
-	// key while a live hand-over of it is pending, else its record's tree while that tree's lifecycle
-	// is open or releasing, or, for a tree never opened, while the issue waits for admission or
-	// lingers after its own close. The orphan sweep keeps a Sandbox whose home is the tree it is
-	// labelled with (sweep); the tree cleanup deletes every Sandbox of the tree it cleans.
+	// IssueSandboxHome is the tree issue's Sandbox belongs to now, or "" when none: its record's
+	// tree while that tree's lifecycle is open or releasing, or, for a tree never opened, while the
+	// issue waits for admission or stands parked after it left that line. The orphan sweep keeps a
+	// Sandbox whose home is the tree it is labelled with (sweep); the tree cleanup deletes every
+	// Sandbox of the tree it cleans.
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
 	// ClaimUnretired is whether the store holds token's claim in any state but retired: a claim the
 	// daemon's orphan sweep still knows, suspended and failed ones included. The sweep reads it under

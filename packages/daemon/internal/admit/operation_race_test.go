@@ -26,7 +26,7 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	timer := timed(admission)
 	ctx := context.Background()
 	var wg sync.WaitGroup
-	errs := make(chan error, 3)
+	errs := make(chan error, 2)
 	for _, worker := range []struct {
 		name string
 		n    int
@@ -34,7 +34,6 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	}{
 		{"tick", 120, intake.ControllerTick{}},
 		{"deadline", 120, intake.SignalDeadline{}},
-		{"linger", 120, intake.LingerDeadline{}},
 	} {
 		wg.Add(1)
 		go func() {

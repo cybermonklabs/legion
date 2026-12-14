@@ -19,7 +19,7 @@ import (
 
 // TestAReadmissionQueuesTheRetirementOfItsLooksTask is the root re-admission row of the R4/R5
 // retirement inventory (see workflow/look_task_retire_test.go's
-// TestEveryEndOfALooksTaskQueuesItsRetirement): re-admitting a lingering root that holds an open
+// TestEveryEndOfALooksTaskQueuesItsRetirement): re-admitting a closed root that holds an open
 // production check queues one supervise `retire_look` row (Reported false) in the re-admission
 // transaction, naming the check's role, current look and opening time.
 func TestAReadmissionQueuesTheRetirementOfItsLooksTask(t *testing.T) {
@@ -30,18 +30,16 @@ func TestAReadmissionQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 		Project:              testProject,
 		Repositories:         testRepositories,
 		Steps:                config.DesignGateRootIssues.Steps(),
-		Linger:               time.Hour,
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
 		Clock:                func() time.Time { return fixedNow },
 	}, nil)
 
 	opened := fixedNow.Add(-time.Hour).UTC().Truncate(time.Microsecond)
-	until := fixedNow.Add(time.Hour)
 	root := record.Issue{
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: "root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1,
-		Status: "done", Rank: "A", LingerUntil: &until, HandedOver: handed, LastDispatchSeq: 1,
+		Status: "done", Rank: "A", HandedOver: handed, LastDispatchSeq: 1,
 	}
 	putIssue(t, pool, root)
 	inTx(t, pool, func(tx pgx.Tx) {

@@ -45,8 +45,8 @@ import (
 //     accepting list;
 //  6. its tree's root is missing from the records this run reads, or that tree is not running by
 //     the one rule every reader of the question asks (record.TreeRuns, read here through
-//     record.RunningRoots): its lifecycle is not open under the workflow, the root lingers after
-//     its close, or the root is itself still waiting in the line for the tree to be opened. Its
+//     record.RunningRoots): its lifecycle is not open under the workflow, the root has left the
+//     workflow, or the root is itself still waiting in the line for the tree to be opened. Its
 //     key goes in the run line's passed-over list;
 //  7. it already has an unfinished dispatch_status row of any kind (PendingStatusWrites), so a
 //     write is on its way. Its key goes in the run line's pending list;
@@ -215,9 +215,9 @@ func (e *Engine) waitingSeedQueued(ctx context.Context, tx pgx.Tx, issue record.
 // (admit's TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps, which the tick
 // is one of the facts of). The repair selects the same issues from either list: every issue it can
 // act on is short of phase done, which LiveIssues holds, and a root LiveIssues leaves out is one
-// whose own record is done and holds no slot, whose tree has closed and lingers — so the issue
-// under it is passed over either way, by the missing root rather than by the tree-runs rule. The
-// boot reads the whole table once for its resume and hands the repair that list (booted).
+// whose own record is done and holds no slot, whose tree has left the workflow — so the issue under
+// it is passed over either way, by the missing root rather than by the tree-runs rule. The boot
+// reads the whole table once for its resume and hands the repair that list (booted).
 func (e *Engine) statusRepairTick(ctx context.Context, tx pgx.Tx) (intake.Result, error) {
 	issues, err := e.store.LiveIssues(ctx, tx, e.cfg.Project)
 	if err != nil {

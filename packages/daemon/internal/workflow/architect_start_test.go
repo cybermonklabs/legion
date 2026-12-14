@@ -183,58 +183,58 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 				" request approval of its primary document and register that step of its design gate." + gateStandingClosing,
 		},
 		{
-			name: "a root a hand-over carried in",
+			name: "a root an orphan's carry brought in",
 			start: ArchitectStart{Root: rootAt(phase.Implementing),
 				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in implementing, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
+			want: "LEGION-208 is yours and stands in implementing, in the run its admission as a root of its own carried it into, with the design gate that admission brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedClosing,
 		},
 		{
-			name: "a root a hand-over carried in that brought no design gate",
+			name: "a root an orphan's carry brought in with no design gate",
 			start: ArchitectStart{Root: rootAt(phase.Implementing),
 				Carried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in implementing, in the run a hand-over carried it into, and that hand-over brought no design gate. " +
+			want: "LEGION-208 is yours and stands in implementing, in the run its admission as a root of its own carried it into, and that admission brought no design gate. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedClosing,
 		},
 		{
-			name: "a root a hand-over carried in that has moved on to a phase of that run",
+			name: "a root an orphan's carry brought in that has moved on to a phase of that run",
 			start: ArchitectStart{Root: rootAt(phase.Testing),
 				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in testing, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
+			want: "LEGION-208 is yours and stands in testing, in the run its admission as a root of its own carried it into, with the design gate that admission brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedClosing,
 		},
 		{
-			name: "a root a hand-over carried into accepting, the architect's own phase",
+			name: "a root an orphan's carry brought into accepting, the architect's own phase",
 			start: ArchitectStart{Root: rootAt(phase.Accepting),
 				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in accepting, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
+			want: "LEGION-208 is yours and stands in accepting, in the run its admission as a root of its own carried it into, with the design gate that admission brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedOwnClosing,
 		},
 		{
-			name: "a root a hand-over carried in held",
+			name: "a root an orphan's carry brought in held",
 			start: ArchitectStart{Root: rootAt(phase.Held),
 				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in held, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
+			want: "LEGION-208 is yours and stands in held, in the run its admission as a root of its own carried it into, with the design gate that admission brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedHeldClosing,
 		},
 		{
-			name: "a root a hand-over carried into merging whose pull request has merged",
+			name: "a root an orphan's carry brought into merging whose pull request has merged",
 			start: ArchitectStart{Root: rootAt(phase.Merging),
 				Carried: true, GateCarried: true, PhaseFinished: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in merging, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
+			want: "LEGION-208 is yours and stands in merging, in the run its admission as a root of its own carried it into, with the design gate that admission brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedMergedClosing,
 		},
 		{
-			name: "a root a hand-over carried into merging whose pull request has not merged",
+			name: "a root an orphan's carry brought into merging whose pull request has not merged",
 			start: ArchitectStart{Root: rootAt(phase.Merging),
 				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in merging, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
+			want: "LEGION-208 is yours and stands in merging, in the run its admission as a root of its own carried it into, with the design gate that admission brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedClosing,
 		},
@@ -383,7 +383,7 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 			decomposes: true,
 		},
 		{
-			name: "a root a hand-over carried in",
+			name: "a root an orphan's carry brought in",
 			start: ArchitectStart{Root: rootAt(phase.Accepting),
 				Carried: true, Gate: record.TreeGate{Steps: specGated}},
 			label:   ArchitectCarriedPhaseLabel,
@@ -449,7 +449,7 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 // task of the root's own generation after an entry of an earlier one; a root re-admitted while a
 // member of its tree runs ran at an earlier generation though its claim served nothing, and the
 // same member at generation 1 leaves the tree one nobody has architected, told nothing that
-// member makes false; a root a hand-over carried in past admitted takes the carried shape
+// member makes false; a root an orphan's carry brought in past admitted takes the carried shape
 // whatever its gate rows say; a carried root that never left admitted has no phase of its own to
 // take up, so it reads as any other root standing there; and a root whose gate rows open its gate
 // reads apart from one whose rows stand part way, since the daemon starts its first phase itself.
@@ -710,16 +710,17 @@ func TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns(t *testing.T) {
 	}
 }
 
-// A root a hand-over carried into merging whose pull request has already merged stands in a phase
-// the merge itself ended (PhaseFinished), so the promotion that opens its tree starts no merger
-// (admit's startMidPhaseMembers), and its architect's task says so rather than that the daemon
-// starts that phase's worker. The reader reads it from the record (ArchitectStartOf), over the
-// same pull request the promotion reads. A pull request that merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) ended the merger's work too, but it is no merge of the
-// root: it closes nothing and moves no phase (merged, transition), so the task names the base it
-// merged into, says the root stays in merging and that a person closes it, as the merge's own
-// notice says (otherIssueBaseReason), and never that the root moves into verifying. The control
-// is the same root whose pull request is still open, whose merger the promotion does start.
+// A root an orphan's carry brought into merging whose pull request has already merged stands in a
+// phase the merge itself ended (PhaseFinished), so the promotion that opens its tree starts no
+// merger (admit's startMidPhaseMembers), and its architect's task says so rather than that the
+// daemon starts that phase's worker. The reader reads it from the record (ArchitectStartOf), over
+// the same pull request the promotion reads. A pull request that merged into another issue's
+// branch (record.PullRequest.MergedIntoIssueBase) ended the merger's work too, but it is no merge
+// of the root: it closes nothing and moves no phase (merged, transition), so the task names the
+// base it merged into, says the root stays in merging and that a person closes it, as the merge's
+// own notice says (otherIssueBaseReason), and never that the root moves into verifying. The
+// control is the same root whose pull request is still open, whose merger the promotion does
+// start.
 func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -776,13 +777,13 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 }
 
 // What a carried root's task says of the phase it stands in and of its design gate, read from the
-// record (ArchitectStartOf). The hand-over row names the issue, its generation and whether a gate
-// came with it, and no phase, so it does not say whether the root still stands in the phase that
-// came with it: the task names the phase it stands in now and the run the hand-over carried it
-// into, which holds of a root still in its carried phase and of one that has moved on in that
-// same run (dispatch://INFRA-2614 R3, R5). The gate clause is the row's own
-// (record.HandedOverRoot.GateCarried): a child handed over from a tree whose root was reopened in
-// its linger comes with none, and a task that said a gate came with it would be false of it.
+// record (ArchitectStartOf). The row an orphan's carry writes (record.HandedOverRoot) names the
+// issue, its generation and whether a gate came with it, and no phase, so it does not say whether
+// the root still stands in the phase that came with it: the task names the phase it stands in now
+// and the run the carry brought it into, which holds of a root still in its carried phase and of
+// one that has moved on in that same run (dispatch://INFRA-2614 R3, R5). The gate clause is the
+// row's own (record.HandedOverRoot.GateCarried): an orphan whose old root recorded no gate comes
+// with none, and a task that said a gate came with it would be false of it.
 func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -793,18 +794,18 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 	}{
 		{
 			name: "the phase that came with it", stands: phase.Implementing, gateCarried: true,
-			says: "LEGION-208 is yours and stands in implementing, in the run a hand-over carried it into, " +
-				"with the design gate that hand-over brought.",
+			says: "LEGION-208 is yours and stands in implementing, in the run its admission as a root of its own carried it into, " +
+				"with the design gate that admission brought.",
 		},
 		{
 			name: "a phase of that run it has moved on to", stands: phase.Testing, gateCarried: true,
-			says: "LEGION-208 is yours and stands in testing, in the run a hand-over carried it into, " +
-				"with the design gate that hand-over brought.",
+			says: "LEGION-208 is yours and stands in testing, in the run its admission as a root of its own carried it into, " +
+				"with the design gate that admission brought.",
 		},
 		{
-			name: "a hand-over that brought no design gate", stands: phase.Testing,
-			says: "LEGION-208 is yours and stands in testing, in the run a hand-over carried it into, " +
-				"and that hand-over brought no design gate.",
+			name: "a carry that brought no design gate", stands: phase.Testing,
+			says: "LEGION-208 is yours and stands in testing, in the run its admission as a root of its own carried it into, " +
+				"and that admission brought no design gate.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -833,8 +834,8 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 			if !strings.HasPrefix(task, tc.says) {
 				t.Fatalf("the architect's start task = %q, want it to begin %q", task, tc.says)
 			}
-			if strings.Contains(task, "the phase a hand-over carried it in at") {
-				t.Fatalf("the architect's start task = %q; it names the phase it stands in as the phase the hand-over carried it "+
+			if strings.Contains(task, "carried it in at") {
+				t.Fatalf("the architect's start task = %q; it names the phase it stands in as the phase its admission carried it "+
 					"in at, which the record does not say", task)
 			}
 		})
@@ -887,7 +888,7 @@ func TestTheArchitectTaskNamesAKeptDecisionFirstInEveryShape(t *testing.T) {
 		start ArchitectStart
 	}{
 		{"a tree nobody has architected", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}}},
-		{"a root a hand-over carried in", ArchitectStart{Root: rootAt(phase.Planning), Carried: true, Gate: record.TreeGate{Steps: specGated}}},
+		{"a root an orphan's carry brought in", ArchitectStart{Root: rootAt(phase.Planning), Carried: true, Gate: record.TreeGate{Steps: specGated}}},
 		{"a root that holds design gate rows", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}}},
 		{"a root whose design gate is open", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}}},
 		{"a tree that ran at an earlier generation", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1}},
@@ -926,7 +927,7 @@ func TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape(t *testing.T) {
 		start ArchitectStart
 	}{
 		{"a tree nobody has architected", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}}},
-		{"a root a hand-over carried in", ArchitectStart{Root: rootAt(phase.Planning), Carried: true, Gate: record.TreeGate{Steps: specGated}}},
+		{"a root an orphan's carry brought in", ArchitectStart{Root: rootAt(phase.Planning), Carried: true, Gate: record.TreeGate{Steps: specGated}}},
 		{"a root that holds design gate rows", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}}},
 		{"a root whose design gate is open", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}}},
 		{"a tree that ran at an earlier generation", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1}},
@@ -997,7 +998,7 @@ func TestNarrowingARootsArchitectTaskKeepsItsShape(t *testing.T) {
 			label: ArchitectFreshTreeLabel,
 		},
 		{
-			name: "a root a hand-over carried in",
+			name: "a root an orphan's carry brought in",
 			start: ArchitectStart{Root: rootAt(phase.Testing),
 				Carried: true, Gate: record.TreeGate{Steps: specGated}},
 			label: ArchitectCarriedPhaseLabel,

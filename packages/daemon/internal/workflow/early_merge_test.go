@@ -364,8 +364,8 @@ func TestAReopenOfAMergedPullRequestChangesNothing(t *testing.T) {
 
 // An issue that reaches merging with its pull request already merged has nothing left to merge:
 // the merge is taken at once, no merger is started for it, and the issue waits in verifying for
-// the checks of its goal. Its tree does not linger, and nothing starts: no role works verifying
-// (close_wait_test.go).
+// the checks of its goal. Its tree stays in the workflow, so no close of it is queued, and nothing
+// starts: no role works verifying (close_wait_test.go).
 func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -381,11 +381,7 @@ func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testi
 		t.Fatalf("ApplyFact retro = %#v, %v", result, err)
 	}
 	assertPhase(t, pool, phase.Verifying)
-	var lingering bool
-	if err := pool.QueryRow(context.Background(), "select linger_until is not null from issues where key = 'LEGION-208'").Scan(&lingering); err != nil || lingering {
-		t.Fatalf("the root lingers = %t, %v; want no linger while it waits", lingering, err)
-	}
-	assertOutboxCount(t, pool, "linger_close", 0)
+	assertOutboxCount(t, pool, string(record.OutboxKindCloseTree), 0)
 	if started := superviseRequests(t, pool, "start"); len(started) != 0 {
 		t.Fatalf("the move started %v, want nobody: no merger, and no role works verifying", started)
 	}

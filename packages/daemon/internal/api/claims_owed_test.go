@@ -540,15 +540,15 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		})
 	}
 
-	// A person closes the root in Dispatch: its tree lingers (completionPosition.lingers), and
-	// the root's phase is done.
+	// A person closes the root in Dispatch: its phase is done, so its tree has left the workflow
+	// (record.Issue.Left).
 	t.Run("tree closed", func(t *testing.T) {
 		h, engine, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		applyEntryFact(t, h, engine, "closed", intake.DispatchIssue{Key: "LEGION-208", Status: "done", Title: "LEGION-208", ResolvedRepo: "acme/widgets"})
-		if root := readIssue(t, h, "LEGION-208"); root == nil || !root.Lingers() {
-			t.Fatalf("the closed root = %+v, want its tree lingering: the case's own premise", root)
+		if root := readIssue(t, h, "LEGION-208"); root == nil || !root.Left() {
+			t.Fatalf("the closed root = %+v, want its tree out of the workflow: the case's own premise", root)
 		}
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
@@ -1040,7 +1040,7 @@ func TestClaimOwedReadsTheRelaunchDeliveryAsNoWork(t *testing.T) {
 // A phase task leaves the look a claim served in place (supervise's ServingCheck), and the
 // completion route takes a phase's completion from such a claim unless its report names its check
 // (checkOpenedAt). So a tester that served a look of a check that has since closed, and holds a
-// confirmed testing task in testing again, a root reopened in its linger, owes the testing phase,
+// confirmed testing task in testing again, a closed root reopened, owes the testing phase,
 // not nothing; while the check still holds its served look open, it owes that look.
 func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing.T) {
 	opened := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)

@@ -171,9 +171,6 @@ const (
 	runsItsPass passRule = iota
 	// owesItsPass: the fact reads nothing of the project, admits nothing and owes one pass.
 	owesItsPass
-	// judgesTheBlock: the linger deadline reads the project to judge the block, promotes nothing
-	// and owes nothing.
-	judgesTheBlock
 	// sweepsTheEntries: the entry sweep reads the project for its own work, promotes nothing and
 	// owes nothing.
 	sweepsTheEntries
@@ -191,11 +188,10 @@ const inventoryRoot = "LEGION-101"
 // that runs its pass (the facts the pass rule runs a pass for in their own transaction, Apply)
 // admits the root at its own commit, reads the project, and pays the pass the push owed; every
 // other kind reads nothing of the project, admits nothing, and owes one more pass, which
-// intake.OwedPass pays by admitting the root. Four kinds take an arrangement of their own: a rank
+// intake.OwedPass pays by admitting the root. Three kinds take an arrangement of their own: a rank
 // read answers an ask the admission holds out, the Dispatch consumer's position reaches a held
-// root's target, a hand-over consumes its fence, and the owed pass itself runs the pass and pays.
-// Two take a rule of their own: the linger deadline judges the block and promotes nothing, and the
-// entry sweep makes its own read and owes nothing.
+// root's target, and the owed pass itself runs the pass and pays. One takes a rule of its own: the
+// entry sweep makes its own read, promotes nothing and owes nothing.
 func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -225,7 +221,6 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"ControllerTick": {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
 		"SignalDeadline": {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
 		"P0BoundChanged": {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
-		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
 		"EntrySweep":     {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
 		"RankDecisionRead": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
@@ -249,30 +244,6 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			}
 			oweOnePass(t, pool, a)
 			return intake.DispatchConsumerPosition{AckFloorStream: 3}
-		}},
-		"Handover": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
-			t.Helper()
-			oweOnePass(t, pool, a)
-			const lingering, child = "LEGION-103", "LEGION-104"
-			until, parent := fixedNow.Add(time.Hour), lingering
-			inTx(t, pool, func(tx pgx.Tx) {
-				records := record.NewStore()
-				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: lingering, Project: testProject, Title: lingering, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}); err != nil {
-					t.Fatalf("seed the lingering root: %v", err)
-				}
-				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: lingering, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "Z",
-					LastDispatchSeq: 1}); err != nil {
-					t.Fatalf("seed the handed child: %v", err)
-				}
-				if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: lingering, Generation: 1}); err != nil {
-					t.Fatalf("seed the hand-over's fence: %v", err)
-				}
-			})
-			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
-			return intake.Handover{Issue: child, Tree: lingering, Generation: 1}
 		}},
 		"OwedPass": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
@@ -300,7 +271,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.TaskJoined{}, intake.WaitDeclared{}, intake.WaitDue{}, intake.WaitNews{},
 		intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimReady{},
 		intake.ClaimLaunched{},
-		intake.GateRequestFound{}, intake.LingerExpired{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
+		intake.GateRequestFound{}, intake.CloseTree{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
 		intake.CheckWakeDue{}, intake.CheckLookEnded{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{},
 		intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.DefectReport{}, intake.DefectWithdrawal{},
 	} {
@@ -362,7 +333,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 				if owed, paid := owedCounts(admission); owed != 2 || paid != 2 {
 					t.Fatalf("the owed pass after %s left the owed count %d and the count paid %d, want both 2", kind, owed, paid)
 				}
-			case judgesTheBlock, sweepsTheEntries:
+			case sweepsTheEntries:
 				if holdsSlot(t, pool, root) {
 					t.Fatalf("%s admitted %s, want it to promote nothing", kind, root)
 				}
@@ -1111,14 +1082,13 @@ func TestAQueuedRootMovedUnderALiveTreeAndBackWithinOneRestKeepsTheFirstEventsAd
 // A newer Dispatch event that changes a queued root's parent joins that root to the live tree its
 // new parent runs in at the event's own commit, also where the workflow records the observation and
 // consumes the event before its sequence fence: the event of a next change's own todo write, marked
-// with the write's UUID (workflow's ownNextChangeWrite), and a daemon-authored todo of a hand-over
-// whose fence names another tree than the root's own (rejectStaleHandover). Each writes the observed
-// parent and sequence with the record's status kept (keepStatus), so admission, which runs after the
-// workflow, finds the record level with the observation. The event still runs its pass in its own
-// transaction, through the daemon's handler order: the pass reads the project, adopts the root and
-// pays the pass an ordinary fact before it owed, and a person's move back before any owed pass
-// leaves the root in the tree it joined. An event that leaves the parent as it was owes its pass,
-// and one the record has already applied changes nothing.
+// with the write's UUID (workflow's ownNextChangeWrite). It writes the observed parent and sequence
+// with the record's status kept (keepStatus), so admission, which runs after the workflow, finds
+// the record level with the observation. The event still runs its pass in its own transaction,
+// through the daemon's handler order: the pass reads the project, adopts the root and pays the pass
+// an ordinary fact before it owed, and a person's move back before any owed pass leaves the root in
+// the tree it joined. An event that leaves the parent as it was owes its pass, and one the record
+// has already applied changes nothing.
 func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t *testing.T) {
 	t.Parallel()
 	const tree, root, writeID = "LEGION-168", "LEGION-214", "5b0e6c1d-2a4f-4e8b-9c3d-7f1a2b3c4d5e"
@@ -1127,7 +1097,7 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 		arrange func(t *testing.T, pool *pgxpool.Pool)
 		event   func(seq int64, parent string) intake.DispatchIssue
 		// consumed says whether the workflow took the newer event at seq on this path before its
-		// sequence fence: the identity matched there, or the fence deleted.
+		// sequence fence: the identity matched there.
 		consumed func(t *testing.T, pool *pgxpool.Pool, seq int64) bool
 	}{
 		{name: "the marked event of a next change's own todo write",
@@ -1152,27 +1122,6 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 					t.Fatalf("read the identity of %s's todo write: %v", root, err)
 				}
 				return matched == seq
-			}},
-		{name: "a stale hand-over's todo",
-			arrange: func(t *testing.T, pool *pgxpool.Pool) {
-				t.Helper()
-				inTx(t, pool, func(tx pgx.Tx) {
-					if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: root, Tree: "LEGION-CLOSED", Generation: 1}); err != nil {
-						t.Fatalf("seed the hand-over's fence: %v", err)
-					}
-				})
-			},
-			event: func(seq int64, parent string) intake.DispatchIssue {
-				return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo", Title: root,
-					Parent: parent, Rank: "B", HandedOver: handed, DaemonActor: true, ClaimKnown: true}
-			},
-			consumed: func(t *testing.T, pool *pgxpool.Pool, _ int64) bool {
-				t.Helper()
-				var fenced bool
-				if err := pool.QueryRow(context.Background(), `select exists (select 1 from handovers where issue = $1)`, root).Scan(&fenced); err != nil {
-					t.Fatalf("read the hand-over's fence of %s: %v", root, err)
-				}
-				return !fenced
 			}},
 	} {
 		for _, tc := range []struct {

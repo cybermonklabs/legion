@@ -681,9 +681,7 @@ func TestFailedPassAndRecoveryBothCountInNextRest(t *testing.T) {
 // so the event ran no pass of its own. The owed pass is the one `owed-pass` row of
 // processed_events.
 //
-// The rest is real time, which the test waits out, in the form of
-// TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline; it bounds the owed pass
-// from below only.
+// The rest is real time, which the test waits out; it bounds the owed pass from below only.
 func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	t.Parallel()
 	const root, boot = "LEGION-101", "owed-pass-test"

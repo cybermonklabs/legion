@@ -49,13 +49,14 @@
 #                                  failures ran out, or the check of a later merge (parts 1 to 5) —
 #                                  and the next look's task takes its place, also behind an
 #                                  acknowledged prompt whose turn starts late (part 6); the check of
-#                                  a root reopened inside its linger (part 7) and of a child that
-#                                  re-entered (part 8) stays open and takes the report of the look
-#                                  from the session of its turn, after that turn; it closes as not
-#                                  run at the next merge of the new run (part 9) and at a move to
-#                                  backlog (part 10, a child and then a root), queuing no issue
-#                                  close or suspension of its own; and the ready after a fresh
-#                                  session sends nothing of a look that ended (fresh session)
+#                                  a root reopened while its tree's close waits on that check
+#                                  (part 7) and of a child that re-entered (part 8) stays open and
+#                                  takes the report of the look from the session of its turn, after
+#                                  that turn; it closes as not run at the next merge of the new run
+#                                  (part 9) and at a move to backlog (part 10, a child and then a
+#                                  root), queuing no issue close or suspension of its own; and the
+#                                  ready after a fresh session sends nothing of a look that ended
+#                                  (fresh session)
 #   upgrade                        c-upgrade: each part writes into the store, with the daemon
 #                                  stopped, what a daemon of the release before leaves there, its
 #                                  tester registered on that release's contract, and boots the daemon

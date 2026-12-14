@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,9 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// architectSweepGeneration is the generation every root of this file stands at. A hand-over row
-// is written at that same generation for a carried root, which is what says the root stands in
-// the run a hand-over carried it into (record.Store.HandedOverRoot).
+// architectSweepGeneration is the generation every root of this file stands at. A carried root's
+// row is written at that same generation, which is what says the root stands in the run an
+// orphan's carry created (record.Store.HandedOverRoot).
 const architectSweepGeneration = 2
 
 // architectSweepFixture is one root the sweep is asked about. The base shape, which every case
@@ -37,11 +36,9 @@ type architectSweepFixture struct {
 	// stands is the phase the issue is recorded in, and status the Dispatch status with it.
 	stands phase.Phase
 	status string
-	// lingers records the root as a park left it: a linger deadline ahead of it.
-	lingers bool
-	// carried records a hand-over row at generation, which is what says the root stands in the
-	// run a hand-over carried it into, and gateCarried marks that row as one whose hand-over
-	// brought the old root's design gate (record.HandedOverRoot.GateCarried).
+	// carried records a carried root's row at generation, which is what says the root stands in
+	// the run an orphan's carry created, and gateCarried marks that row as one whose carry brought
+	// the old root's design gate (record.HandedOverRoot.GateCarried).
 	carried     bool
 	gateCarried bool
 	// gateOpened registers an approved design gate of the root, which is the root record.AtWork
@@ -74,7 +71,7 @@ func architectSweepRoot(key string) architectSweepFixture {
 }
 
 // seedArchitectSweepRoot records one fixture: the issue, its tree lifecycle, its slot, its
-// hand-over row, its design gate, the architect's phases row and the architect's claim.
+// carried root's row, its design gate, the architect's phases row and the architect's claim.
 func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFixture) {
 	t.Helper()
 	ctx := context.Background()
@@ -89,10 +86,6 @@ func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFi
 		parent := tree
 		root.Parent = &parent
 	}
-	if f.lingers {
-		until := fixedNow.Add(time.Hour)
-		root.LingerUntil = &until
-	}
 	putIssue(t, pool, root)
 	seedLifecycle(t, pool, tree)
 	if !f.unslotted {
@@ -103,7 +96,7 @@ func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFi
 		if f.carried {
 			if err := records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: f.key,
 				Generation: architectSweepGeneration, GateCarried: f.gateCarried}); err != nil {
-				t.Fatalf("record %s as a root a hand-over created: %v", f.key, err)
+				t.Fatalf("record %s as a root an orphan's carry created: %v", f.key, err)
 			}
 		}
 		if f.gateOpened {
@@ -182,7 +175,7 @@ func TestTheArchitectSweepReachesEveryRootWhoseArchitectIsOwedItsEntry(t *testin
 			why:   "the children do the work after that opening, and the root's own architect is still the role at work here",
 		},
 		{
-			name: "a root a hand-over carried in, in the phase that came with it",
+			name: "a root an orphan's carry created, in the phase that came with it",
 			change: func(f *architectSweepFixture) {
 				f.stands, f.carried = phase.Implementing, true
 			},
@@ -234,7 +227,7 @@ func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
 		why    string
 	}{
 		{
-			name: "a root that lingers", change: func(f *architectSweepFixture) { f.lingers, f.status = true, "done" },
+			name: "a root that left the workflow", change: func(f *architectSweepFixture) { f.stands, f.status = phase.Done, "done" },
 			why: "nothing of a tree that has left the workflow is started again until its re-admission (workflow.ArchitectHears)",
 		},
 		{
@@ -648,15 +641,14 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 	}
 }
 
-// A root a hand-over carried in is inside the reach in every phase of the run that carried it,
-// and the task the sweep sends it names the phase it stands in now and the run that hand-over
-// carried it into (dispatch://INFRA-2614 R3, R5). The record holds no fact that says the root
-// still stands in the phase that came with it — the hand-over row names no phase
-// (workflow.ArchitectCarried) — so the task says what holds of a root in its carried phase and
-// of one that has moved on in that same run, and never that the phase it stands in is the one
-// the carry put it in. The gate clause is the hand-over row's own
-// (record.HandedOverRoot.GateCarried): a child handed over from a tree whose root was reopened in
-// its linger comes with no gate.
+// A root an orphan's carry created is inside the reach in every phase of the run that carried it,
+// and the task the sweep sends it names the phase it stands in now and the run that carry created
+// (dispatch://INFRA-2614 R3, R5). The record holds no fact that says the root still stands in the
+// phase that came with it — the carried root's row names no phase (workflow.ArchitectCarried) —
+// so the task says what holds of a root in its carried phase and of one that has moved on in that
+// same run, and never that the phase it stands in is the one the carry put it in. The gate clause
+// is the carried root's row's own (record.HandedOverRoot.GateCarried): an orphan whose old tree
+// holds no design gate row comes with no gate.
 func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -667,15 +659,15 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 	}{
 		{
 			name: "the phase that came with it", stands: phase.Implementing, gateCarried: true,
-			says: "stands in implementing, in the run a hand-over carried it into, with the design gate that hand-over brought.",
+			says: "stands in implementing, in the run its admission as a root of its own carried it into, with the design gate that admission brought.",
 		},
 		{
 			name: "a phase of that run it has moved on to", stands: phase.Testing, gateCarried: true,
-			says: "stands in testing, in the run a hand-over carried it into, with the design gate that hand-over brought.",
+			says: "stands in testing, in the run its admission as a root of its own carried it into, with the design gate that admission brought.",
 		},
 		{
 			name: "a phase of that run it has moved on to, with no gate carried", stands: phase.Testing,
-			says: "stands in testing, in the run a hand-over carried it into, and that hand-over brought no design gate.",
+			says: "stands in testing, in the run its admission as a root of its own carried it into, and that admission brought no design gate.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -697,7 +689,7 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 				t.Fatalf("the task sent to %s = %q, want it to say %q", root, starts[0].task, tc.says)
 			}
 			if strings.Contains(starts[0].task, "the phase a hand-over carried it in at") {
-				t.Fatalf("the task sent to %s = %q; it names the phase it stands in as the phase the hand-over carried it in at, "+
+				t.Fatalf("the task sent to %s = %q; it names the phase it stands in as the phase the carry put it in at, "+
 					"which the record does not say", root, starts[0].task)
 			}
 		})
@@ -712,7 +704,7 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 // (workflow.ArchitectAtWork):
 //
 //   - the architect is reached on a root standing at admitted, whatever its design gate, on a
-//     root a hand-over carried in, in every phase of the run that carried it
+//     root an orphan's carry created, in every phase of the run that carried it
 //     (TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow), and on a root
 //     past admitted whose architect was not given the entry a resume raised
 //     (TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted);
@@ -781,7 +773,7 @@ func TestTheArchitectSweepRoleTotalityCoversEveryRoleOfClaimRoles(t *testing.T) 
 	}
 	for _, root := range []string{atAdmitted, carried} {
 		if starts := architectSweepStarts(t, pool, root); len(starts) != 1 || starts[0].entry != seededEntry {
-			t.Fatalf("the architect starts of %s = %+v, want the one carrying entry %d: the architect's reach is a root at admitted and a root a hand-over carried in",
+			t.Fatalf("the architect starts of %s = %+v, want the one carrying entry %d: the architect's reach is a root at admitted and a root an orphan's carry created",
 				root, starts, seededEntry)
 		}
 	}

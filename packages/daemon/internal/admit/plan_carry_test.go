@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -41,15 +40,16 @@ func planRecordsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Plan
 	return plans
 }
 
-// A hand-over carries a root into a tree of its own at a new generation in the phase it ran in
+// An orphan's carry takes a root into a tree of its own at a new generation in the phase it ran in
 // elsewhere (readmit's carry), so that run never leaves admitted, where the run's plan is written
 // otherwise (the move TriggerGateOpened makes). The carry writes the run's plan itself, the plan
 // the carried run walks, under that run's own id, so the project's read shows this run's plan and
 // not the run before's: the default plan where the run walked the project's default steps, and
 // its owner's plan, with the document and the version Legion took, where its owner gave one; each
 // task with the tasks it needs, [] for the one task of either.
-// root here is carried at accepting, as the hand-over runs in production: the old root's linger
-// ends, its fence names the child, and the daemon's labelled todo re-admits it carrying its run.
+// root here is carried at accepting, as an orphan is carried in production: a person takes the
+// child out from under its closed root and hands it to Legion in todo, which re-admits it carrying
+// its run.
 func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 	t.Parallel()
 	const oldRoot, root = "LEGION-700", "LEGION-301"
@@ -69,28 +69,22 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
-			until := fixedNow.Add(time.Hour)
 			parent := oldRoot
 			putIssue(t, pool, record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
-				GitHubRepo: "acme/widgets", Project: testProject, Title: "the root whose linger ends", Phase: phase.Done,
-				Generation: 1, Status: "done", LingerUntil: &until})
+				GitHubRepo: "acme/widgets", Project: testProject, Title: "the closed root", Phase: phase.Done,
+				Generation: 1, Status: "done"})
 			putIssue(t, pool, record.Issue{Key: root, Tree: oldRoot, Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: testProject, Title: "a carried root", Phase: phase.Accepting,
 				Generation: 1, Status: "needs_review", Rank: "A", LastDispatchSeq: 1})
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: root, Tree: oldRoot, Generation: 1}); err != nil {
-					t.Fatalf("fence the hand-over of %s: %v", root, err)
-				}
-				if tc.owners {
-					seedOwnersPlanAtAcceptance(t, tx, root, architectClaim(t, oldRoot))
-				}
-			})
+			if tc.owners {
+				inTx(t, pool, func(tx pgx.Tx) { seedOwnersPlanAtAcceptance(t, tx, root, architectClaim(t, oldRoot)) })
+			}
 
-			apply(t, pool, admission, "handover", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "todo", Title: root, Parent: oldRoot, Rank: "A", HandedOver: true, DaemonActor: true}, admission.engine)
+			apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+				Status: "todo", Title: root, Rank: "A", HandedOver: true}, admission.engine)
 
 			if stands := issue(t, pool, root); stands.Tree != root || stands.Generation != 2 || stands.Phase != phase.Accepting {
-				t.Fatalf("the carried root after the hand-over = %#v, want a tree of its own at generation 2 in accepting: the case's premise", stands)
+				t.Fatalf("the carried root after its carry = %#v, want a tree of its own at generation 2 in accepting: the case's premise", stands)
 			}
 			if plans := planRecordsOf(t, pool, root); len(plans) != 1 || !reflect.DeepEqual(plans[0], tc.want) {
 				t.Fatalf("the carry queued the plans %+v, want the one plan of its new run %+v", plans, tc.want)

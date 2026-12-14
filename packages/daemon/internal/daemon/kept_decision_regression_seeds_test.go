@@ -7,14 +7,8 @@ import (
 )
 
 // keptLongRegressionSeeds are the seeds of the kept-decision property model whose 300-step runs
-// found a fault: eleven (11 through 475) reached a hand-over at which the old root architect's
-// held start task was the only carrier of a decision made on the handed-over child, which the
-// child's tree must be told and the held task must stop naming (supervise's Deps.RootTask, the
-// daemon's rootTask); four (363 through 479) reached one where the old architect's held task had
-// already been prompted before the hand-over, and the row that carried it was long deleted by
-// then, which the oracle's own reading of "a row composed before the hand-over" mistook for a
-// telling to another tree; 48 adopted a queued root into a tree whose architect already ran, and
-// nothing told that architect what the root had kept while it waited (workflow's Adopt now writes
+// found a fault: 48 adopted a queued root into a tree whose architect already ran, and nothing
+// told that architect what the root had kept while it waited (workflow's Adopt now writes
 // it a catch-up); 69 told one decision twice to its architect in the same sweep; 427 dropped a
 // re-held copy of a catch-up while the row it copies was publishing, so the decisions the copy
 // claimed were named again (DropCatchUps now keeps every row of a telling one of whose rows holds
@@ -39,11 +33,12 @@ import (
 // named it again — the second telling the architect ruled acceptable
 // (https://github.com/sjawhar/legion/pull/2163#issuecomment-6542200410), which the oracle now
 // accepts once and only after such a failed write (keptRun.tell, afterFailedWrite). They run at
-// 300 steps because that is where each reaches it; 262 reaches its first only on some schedules of
-// its rows. 41, 427 and 713 reached their faults on some schedules only, so each runs under a seek
-// that steers its run to the state of its fault (keptFaultSeeds), in this test and in
-// TestEachKeptFaultSeedReachesTheStateOfItsFault: 41 under seekToldAgainAfterAFailedWrite, whose
-// failed write is the told mark of a catch-up telling (toldKept), the one telling write whose
+// 300 steps, the length that found each, and 262 reached its first only on some schedules of its
+// rows. The walk a seed takes follows the model's operations, so a change to those moves an
+// unsteered seed elsewhere. 41, 427 and 713 reached their faults on some schedules only, so each
+// runs under a seek that steers its run to the state of its fault (keptFaultSeeds), in this test
+// and in TestEachKeptFaultSeedReachesTheStateOfItsFault: 41 under seekToldAgainAfterAFailedWrite,
+// whose failed write is the told mark of a catch-up telling (toldKept), the one telling write whose
 // failure leaves the row untold and unclaimed for a ready's drop, so the fresh catch-up names the
 // decision again; 427 under seekDropBesideADeliveringTelling, which crashes a catch-up after its
 // receipt timeout and drops its tree's catch-ups while that row runs again and delivers beside its
@@ -57,19 +52,20 @@ import (
 // the spent branch's own hand-over (spentKept) can name what the spent copy claimed. The hold
 // changes no other seed's drive. Each seek steers the catch-ups of every tree the run drives, the
 // root's and those of the trees its members leave it for.
-var keptLongRegressionSeeds = []int64{11, 41, 48, 69, 73, 96, 125, 262, 311, 363, 365, 366, 367, 388, 414, 427, 432, 459, 475, 479, 713}
+var keptLongRegressionSeeds = []int64{41, 48, 69, 262, 427, 713}
 
 // keptShortRegressionSeeds are the seeds whose runs at the default length found faults earlier in
 // this work — a decision told twice, one told to an architect owed nothing, one left kept at
 // quiesce. They run at the default bounds, which is where each was found.
 var keptShortRegressionSeeds = []int64{1, 4, 7, 8, 14, 19, 21, 22, 25, 27, 29, 30, 56, 66, 69, 110, 199, 260}
 
-// Every seed of the property model that has ever failed is run again here, each at the length that
-// found it, so a regression in the kept-decision machinery is caught by a named test rather than
-// by whichever sweep happens to draw that seed again. The invariant and the oracle are the
-// property test's own (TestKeptDecisionsReachTheCurrentArchitectOnce): a person's decision reaches
-// the architect of the tree its issue stands in exactly once, at most one telling more goes to the
-// tree it left, carried by a row composed before the hand-over, and nothing is left kept.
+// Every seed of the property model that has failed on machinery that still stands is run again
+// here, each at the length that found it, so a regression in the kept-decision machinery is caught
+// by a named test rather than by whichever sweep happens to draw that seed again. The invariant and
+// the oracle are the property test's own (TestKeptDecisionsReachTheCurrentArchitectOnce): a
+// person's decision reaches the architect of the tree its issue stands in exactly once, at most one
+// telling more goes to the tree it left, carried by a row composed before the issue left it, and
+// nothing is left kept.
 //
 // The default property test keeps the bounds it has, so it stays a minute's work; these seeds are
 // the ones worth paying for every time.

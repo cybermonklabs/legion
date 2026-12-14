@@ -1713,8 +1713,8 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 
 // c5's second half (R1 across projects): sign_off and close_root refuse an open child of another
 // project filed after the last controller tick, naming it, and each takes the issue once that
-// child is in icebox: the sign-off moves it to retro, and the close writes it done and lingers
-// its tree. LEGION-1 stands in accepting after a tick, Dispatch showing needs_review; OTHR-1, in
+// child is in icebox: the sign-off moves it to retro, and the close writes it done and closes its
+// tree. LEGION-1 stands in accepting after a tick, Dispatch showing needs_review; OTHR-1, in
 // triage, is then put under it and no tick runs. LEGION-2 stands at admitted, and OTHR-2, in
 // triage, is put under it after the tick. Only LEGION's daemon runs: OTHR is a project of the same
 // Dispatch whose daemon this proof needs no part of. The close is taken over the iceboxed child
@@ -1790,16 +1790,16 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	}
 	t.Logf("the close of %s was refused: %s", admitted.Key, refusal.Error)
 
-	// OTHR-2 in icebox: the close takes the issue, and the daemon parks it in done and lingers its
-	// tree.
+	// OTHR-2 in icebox: the close takes the issue, and the daemon parks it in done, which takes its
+	// tree out of the workflow.
 	r.setStatus(under.Key, "icebox")
 	if status, refusal := r.architectCall("/legion/v1/roots/close", map[string]any{"grantId": admittedGrant(), "issue": admitted.Key,
 		"reason": "The human decided no change is needed."}); status != http.StatusOK {
 		t.Fatalf("the close of %s with %s in icebox = %d %+v, want 200", admitted.Key, under.Key, status, refusal)
 	}
-	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done, parked in done and lingering", func() bool {
+	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done and parked in done", func() bool {
 		closed := r.record(admitted.Key)
-		return closed.Status == record.DoneStatus && closed.Phase == phase.Done && closed.Lingers()
+		return closed.Status == record.DoneStatus && closed.Phase == phase.Done
 	})
 	if shown := r.issue(admitted.Key).Status; shown != "done" {
 		t.Fatalf("Dispatch shows %s %s after its close, want done", admitted.Key, shown)

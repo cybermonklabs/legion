@@ -275,60 +275,6 @@ func promotedChild(t *testing.T, rig *waitRig) string {
 	return write
 }
 
-// handOverFence is the rig's hand-over of the child as the close of its tree's linger at the rig's
-// generation leaves it waiting: the fence of that hand-over (record.Handover) and the hand-over's
-// status row, queued over the status Dispatch shows. A valid fence is one the linger still holds:
-// a person closed the root, whose tree lingers at that generation. A stale one is one a reopen of
-// the root cancelled.
-func (r *waitRig) handOverFence(stale bool) record.Handover {
-	r.t.Helper()
-	fence := record.Handover{Issue: waitChild, Tree: waitRoot, Generation: waitGeneration}
-	if !stale {
-		root := r.issue(waitRoot)
-		until := r.now.Add(time.Hour)
-		root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
-		seedIssue(r.t, r.pool, root)
-	}
-	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.engine.store.PutHandover(ctx, tx, fence); err != nil {
-			return err
-		}
-		if stale {
-			if err := r.engine.store.CancelTreeHandovers(ctx, tx, waitRoot, waitGeneration); err != nil {
-				return err
-			}
-			fence.Cancelled = true
-		}
-		return r.engine.enqueue(ctx, tx, waitChild, record.HandOverStatusWrite("todo", "in_progress", waitRoot, waitGeneration))
-	})
-	if root := r.issue(waitRoot); root.LingersAt(waitGeneration) == stale {
-		r.t.Fatalf("%s lingers at generation %d = %t, want %t: the fence's own premise", waitRoot, waitGeneration, root.LingersAt(waitGeneration), !stale)
-	}
-	return fence
-}
-
-// fenceStands fails the test unless the child's hand-over fence is want, and no re-assert of its
-// status is queued: neither the event of its change's own todo nor any delivery of it is the
-// hand-over's todo, whatever the fence says (rejectStaleHandover).
-func (r *waitRig) fenceStands(want record.Handover) {
-	r.t.Helper()
-	var got *record.Handover
-	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
-		var err error
-		got, err = r.engine.store.Handover(r.t.Context(), tx, waitChild)
-		return err
-	})
-	if got == nil || *got != want {
-		r.t.Fatalf("the hand-over fence of %s = %+v, want it standing, %+v", waitChild, got, want)
-	}
-	if reasserts := r.reasserts(waitChild); reasserts != 0 {
-		r.t.Fatalf("%s's re-assert rows = %d, want none", waitChild, reasserts)
-	}
-	if rows := r.rows(waitChild, string(record.OutboxKindDispatchStatus)); rows == 0 {
-		r.t.Fatalf("%s holds no status row, want the hand-over's still waiting", waitChild)
-	}
-}
-
 // reasserts is the number of key's re-assert status rows (record.ReassertStatusRow).
 func (r *waitRig) reasserts(key string) int {
 	r.t.Helper()
@@ -340,45 +286,10 @@ func (r *waitRig) reasserts(key string) int {
 	return count
 }
 
-// A hand-over row of the child waits, queued while its change's todo row was unfinished, with its
-// fence: one the linger of the child's tree still holds, and one a reopen of the root cancelled.
-// The event of the change's own todo write then comes back, labelled, as a hand-over's own todo
-// comes. It moves nothing, the fence stands and nothing is re-asserted: the event is not the
-// hand-over's. Read as the hand-over's todo, a stale fence was deleted and the child's status
-// re-asserted over the todo (rejectStaleHandover), and the hand-over's own event then found no
-// fence.
-func TestTheMarkedEventLeavesAWaitingHandOver(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		stale bool
-	}{
-		{name: "valid fence"},
-		{name: "stale fence", stale: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, "")
-			write := promotedChild(t, rig)
-			fence := rig.handOverFence(tc.stale)
-			before := rig.standing(waitChild)
-
-			event := rig.markedEvent(waitChild, write, rig.issue(waitChild).LastDispatchSeq+1)
-			event.HandedOver = true
-			rig.fact(event)
-
-			rig.movedNothing(waitChild, before, event)
-			rig.fenceStands(fence)
-		})
-	}
-}
-
 // The event of a child's change's own todo write is delivered again after the consumer matched it:
-// a JetStream redelivery, or an operator's replay of a give-up. A stale hand-over fence of the
-// child stands in the store by then. The delivery records nothing, deletes no fence and re-asserts
-// nothing, whether the identity is still kept, matched (row 3 of ownNextChangeWrite), or the sweep
-// has retired it since the record passed its write (row 4). Read as a stale hand-over's todo, it
-// deleted the fence and queued a re-assert of the child's status.
+// a JetStream redelivery, or an operator's replay of a give-up. The delivery records nothing and
+// re-asserts nothing, whether the identity is still kept, matched (row 3 of ownNextChangeWrite), or
+// the sweep has retired it since the record passed its write (row 4).
 func TestARedeliveredMarkedEventMovesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -393,7 +304,6 @@ func TestARedeliveredMarkedEventMovesNothing(t *testing.T) {
 			rig := newWaitRig(t, "")
 			write := promotedChild(t, rig)
 			event := rig.markedEvent(waitChild, write, rig.issue(waitChild).LastDispatchSeq+1)
-			event.HandedOver = true
 			rig.fact(event)
 			if tc.swept {
 				rig.ranOut(waitChild, string(record.OutboxKindDispatchStatus))
@@ -408,7 +318,6 @@ func TestARedeliveredMarkedEventMovesNothing(t *testing.T) {
 					t.Fatalf("the identity %s after the sweep is matched at %d, want it retired", write, got)
 				}
 			}
-			fence := rig.handOverFence(true)
 			recorded := rig.issue(waitChild)
 			before := rig.standing(waitChild)
 
@@ -420,7 +329,9 @@ func TestARedeliveredMarkedEventMovesNothing(t *testing.T) {
 			if after := rig.standing(waitChild); !reflect.DeepEqual(after, before) {
 				t.Fatalf("%s after the delivery again = %+v, want it as it stood, %+v", waitChild, after, before)
 			}
-			rig.fenceStands(fence)
+			if reasserts := rig.reasserts(waitChild); reasserts != 0 {
+				t.Fatalf("%s's re-assert rows after the delivery again = %d, want none", waitChild, reasserts)
+			}
 			if want := map[bool]int64{false: event.Seq, true: -1}[tc.swept]; rig.matchedAt(write) != want {
 				t.Fatalf("the identity %s after the delivery again is matched at %d, want %d", write, rig.matchedAt(write), want)
 			}
@@ -611,9 +522,9 @@ func TestTheSweepRetiresOnlyIdentitiesTheRecordPassedWhoseRowIsGone(t *testing.T
 }
 
 // matchedThenMovedOn is the rig's promoted child (promotedChild) with the event of its change's own
-// todo write applied at 20, labelled as a hand-over's own todo comes, which matched the identity
-// there, and a person's re-rank at 40 after it, an edit that still shows todo, which the record
-// took. It answers the write's UUID and its event.
+// todo write applied at 20, which matched the identity there, and a person's re-rank at 40 after
+// it, an edit that still shows todo, which the record took. It answers the write's UUID and its
+// event.
 func (r *waitRig) matchedThenMovedOn() (string, intake.DispatchIssue) {
 	r.t.Helper()
 	write := promotedChild(r.t, r)
@@ -621,7 +532,6 @@ func (r *waitRig) matchedThenMovedOn() (string, intake.DispatchIssue) {
 		r.t.Fatalf("%s records sequence %d before its change's own todo, want one below 20", waitChild, seq)
 	}
 	event := r.markedEvent(waitChild, write, 20)
-	event.HandedOver = true
 	r.fact(event)
 	if got := r.matchedAt(write); got != 20 {
 		r.t.Fatalf("the identity %s is matched at %d after its event, want 20", write, got)
@@ -664,16 +574,13 @@ func copiedWarned(t *testing.T, logged *bytes.Buffer, write string, seq int64) {
 }
 
 // The event of a child's change's own todo write was matched at 20, and the record then took a
-// person's edit at 40. A stale hand-over fence of the child stands when the event is delivered
-// again, a JetStream redelivery or an operator's replay of a give-up: it is the event the identity
-// matched, so it records nothing, deletes no fence and re-asserts nothing, and the match stays at
-// 20. Taken down main's path, the daemon's labelled todo met the stale fence (rejectStaleHandover),
-// which deleted it and queued a re-assert of the child's status.
+// person's edit at 40. The event is delivered again, a JetStream redelivery or an operator's replay
+// of a give-up: it is the event the identity matched, so it records nothing and re-asserts nothing,
+// and the match stays at 20.
 func TestTheRedeliveredMarkedEventAfterTheRecordMovedOnMovesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	write, event := rig.matchedThenMovedOn()
-	fence := rig.handOverFence(true)
 	recorded, before := rig.issue(waitChild), rig.standing(waitChild)
 
 	rig.fact(event)
@@ -684,44 +591,33 @@ func TestTheRedeliveredMarkedEventAfterTheRecordMovedOnMovesNothing(t *testing.T
 	if after := rig.standing(waitChild); !reflect.DeepEqual(after, before) {
 		t.Fatalf("%s after the delivery again = %+v, want it as it stood, %+v", waitChild, after, before)
 	}
-	rig.fenceStands(fence)
+	if reasserts := rig.reasserts(waitChild); reasserts != 0 {
+		t.Fatalf("%s's re-assert rows after the delivery again = %d, want none", waitChild, reasserts)
+	}
 	if got := rig.matchedAt(write); got != 20 {
 		t.Fatalf("the identity %s after the delivery again is matched at %d, want 20", write, got)
 	}
 }
 
 // A write after the child's change's own todo carries a copy of that write's UUID, which the
-// identity matched at 20: a daemon-authored labelled todo at 30, as a hand-over's own todo comes.
-// It is delivered after the record took a person's edit at 40, while a stale hand-over fence of
-// the child stands. It is not the write's own event, so it takes main's path, with a Warn line
-// naming the issue, the UUID, the match and the copy's sequences: rejectStaleHandover deletes the
-// stale fence and queues a re-assert of the child's status over the todo, the record keeps what it
-// took at 40, and the match stays at 20. Consumed as the write's own, it left the stale fence
-// standing and re-asserted nothing.
-func TestACopiedMatchedUUIDBelowTheRecordMeetsTheStaleHandOverFence(t *testing.T) {
+// identity matched at 20: a daemon-authored todo at 30. It is delivered after the record took a
+// person's edit at 40. It is not the write's own event, so it takes main's path, with a Warn line
+// naming the issue, the UUID, the match and the copy's sequences: main's sequence fence keeps what
+// the record took at 40, nothing is re-asserted, and the match stays at 20.
+func TestACopiedMatchedUUIDBelowTheRecordTakesMainsPath(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	var logged bytes.Buffer
 	rig.engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
 	write, event := rig.matchedThenMovedOn()
-	rig.handOverFence(true)
 	recorded := rig.issue(waitChild)
 	copied := event
 	copied.Seq, copied.WriteSeq = 30, 30
 
 	rig.fact(copied)
 
-	var fence *record.Handover
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		var err error
-		fence, err = rig.engine.store.Handover(t.Context(), tx, waitChild)
-		return err
-	})
-	if fence != nil {
-		t.Fatalf("the hand-over fence of %s after the copy = %+v, want it deleted by main's rejectStaleHandover", waitChild, fence)
-	}
-	if reasserts := rig.reasserts(waitChild); reasserts != 1 {
-		t.Fatalf("%s's re-assert rows after the copy = %d, want main's one", waitChild, reasserts)
+	if reasserts := rig.reasserts(waitChild); reasserts != 0 {
+		t.Fatalf("%s's re-assert rows after the copy = %d, want none", waitChild, reasserts)
 	}
 	if after := rig.issue(waitChild); !reflect.DeepEqual(withoutMovedAt(after), withoutMovedAt(recorded)) {
 		t.Fatalf("%s after the copy = %+v, want what the record took at 40, %+v", waitChild, after, recorded)
@@ -930,7 +826,7 @@ func TestATodoSourceRechecksTheCurrentCommittedClose(t *testing.T) {
 		{name: "the current status reopened after preparation", current: func(issue *record.Issue) { issue.Status = "in_progress" }},
 		{name: "the current phase is no close", current: func(issue *record.Issue) { issue.Phase = phase.Verifying }},
 		{name: "the child now runs as its own root", current: func(issue *record.Issue) { issue.Tree = issue.Key }},
-		{name: "the child was handed over", current: func(issue *record.Issue) { issue.HandedOverFrom = waitRoot }},
+		{name: "the child is recorded as having left the tree", current: func(issue *record.Issue) { issue.HandedOverFrom = waitRoot }},
 		{name: "the record already passed this whole reading", current: func(issue *record.Issue) { issue.LastDispatchSeq = 4 }},
 		{name: "link coverage prepared past the deciding record is inconclusive", source: func(source *intake.TodoSource) { source.LinksAfter = 2 }},
 	} {

@@ -83,9 +83,10 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 }
 
 // finishDeferredReview consumes the wait in the transaction that sends its notice. An open
-// merge request takes the notice's place. A lingering tree leaves the notice pending. s is the
-// scope of the task whose round the wait is of, the one pr's facts are read on (pullRequestScope),
-// and the phase its reviewer's step stands at is that task's standing (TaskScope.at).
+// merge request takes the notice's place. A tree that left the workflow (record.TreeLeft) leaves
+// the notice pending. s is the scope of the task whose round the wait is of, the one pr's facts
+// are read on (pullRequestScope), and the phase its reviewer's step stands at is that task's
+// standing (TaskScope.at).
 func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by string) error {
 	issue, at := s.issue, s.at()
 	if !record.InWorkflow(issue) {
@@ -94,7 +95,7 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	if _, owed := record.OwedMergeForward(*pr, issue, nil, at); owed {
 		return e.clearDeferredReview(ctx, tx, row)
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 		return err
 	}
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {

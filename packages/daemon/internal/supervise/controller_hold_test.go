@@ -7,8 +7,8 @@ import (
 )
 
 // The ranks run released, daemon, controller, operator, weakest first: the controller's suspension
-// outranks the daemon's, which is a park, a linger, a close or a carry of the claim's issue, since
-// it holds against every rule, and ranks under the operator's.
+// outranks the daemon's, which is a park, a tree's leave, a close or a carry of the claim's issue,
+// since it holds against every rule, and ranks under the operator's.
 func TestSuspensionRankPutsTheControllerUnderTheOperator(t *testing.T) {
 	ordered := []SuspendSource{SuspendedByReleased, SuspendedByDaemon, SuspendedByController, SuspendedByOperator}
 	for i, source := range ordered {
@@ -171,7 +171,7 @@ func TestTheOperatorsSuspensionOutranksTheControllers(t *testing.T) {
 		if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the controller suspended it", By: SuspendedByController}); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("the controller's suspend of an agent in a turn returned %v, want it held", err)
 		}
-		if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the tree lingers", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
+		if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the tree left the workflow", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("the daemon's suspend of an agent in a turn returned %v, want it held", err)
 		}
 		if c := h.claim(); !c.SuspensionHeld || c.SuspensionHeldBy != SuspendedByController {
@@ -258,11 +258,11 @@ func TestAForgetIsRefusedForAnAgentASuspensionAboveTheAskerTookOver(t *testing.T
 	}
 }
 
-// The daemon's own suspension — a park, a linger, a close, a carry — takes over no source that
-// holds: an agent the controller or the operator suspended stays that holder's, and its resume
-// still lifts it. A released agent is taken over, as every daemon suspension takes it over.
+// The daemon's own suspension — a park, a tree's leave, a close, a carry — takes over no source
+// that holds: an agent the controller or the operator suspended stays that holder's, and its
+// resume still lifts it. A released agent is taken over, as every daemon suspension takes it over.
 func TestTheDaemonsSuspensionTakesOverNoSourceThatHolds(t *testing.T) {
-	daemons := RequestSuspend{Claim: testToken, Reason: "the tree lingers", By: SuspendedByDaemon}
+	daemons := RequestSuspend{Claim: testToken, Reason: "the tree left the workflow", By: SuspendedByDaemon}
 	for _, by := range []SuspendSource{SuspendedByController, SuspendedByOperator} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)

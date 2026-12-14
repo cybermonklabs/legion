@@ -209,7 +209,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // that look. Every other claim owes a retro of no phase, its phase or nothing, by the rules
 // below, and that includes a claim whose served look the check has left: a phase task leaves the
 // served look in place (supervise's ServingCheck), so a tester that once served a look and holds
-// testing work again, a root reopened in its linger, owes its testing phase, and the completion
+// testing work again, a root reopened after it left the workflow, owes its testing phase, and the completion
 // route takes that phase's completion from it, since only a report that names its check
 // (checkOpenedAt) is taken on the check route. A look the record holds open for the claim's role
 // while the claim serves none — its task not yet taken, or a testing turn still running behind a
@@ -242,7 +242,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
 //     claim that holds one unconfirmed and has served no run serves none either.
 //   - The claim's role works the phase the issue stands on (a running step of the role there,
-//     record.Issue.RunningAt, which at step is the role the plan names), the tree does not linger,
+//     record.Issue.RunningAt, which at step is the role the plan names), the tree has not left the workflow,
 //     where a completion moves nothing, and the phase is not merging with its pull request merged
 //     (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished) until the
 //     merge moves the issue on to verifying (closeMerged), or for good where the merge went into
@@ -309,7 +309,7 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	}
 	works := issue.RunsAt(at, role)
 	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
-	if position.lingers || !works || notTheStepsWorker {
+	if position.treeLeft || !works || notTheStepsWorker {
 		return nothing
 	}
 	entered := position.roleEntry(role).Entry.Entry

@@ -1037,7 +1037,7 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 		}
 		wake := false
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			wake, err = record.TreeLingers(ctx, e.store, tx, issue.Tree)
+			wake, err = record.TreeLeft(ctx, e.store, tx, issue.Tree)
 			if err != nil {
 				return err
 			}
@@ -1193,23 +1193,25 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // The move into verifying is on that merge, so the read of its checks there opens its check, and
 // a leave from verifying before that read opens it, as on main.
 //
-// In a tree that does not linger the move is the table's: the merge's row into verifying, where
-// the close waits for anything, which is every merge, since no read of the checks made before it
-// counts (enterVerifying), and its row into done where it waits for nothing (transition). The
+// In a tree that has not left the workflow the move is the table's: the merge's row into verifying,
+// where the close waits for anything, which is every merge, since no read of the checks made before
+// it counts (enterVerifying), and its row into done where it waits for nothing (transition). The
 // issues beneath it are a term of what the close waits for (record.CloseFacts.Beneath, which reads
 // record.OpenBeneath), so it waits for them in verifying and holds no slot there; a child that
 // waits in verifying is among them, though it holds neither the sign-off nor a parent's hold
 // before its retro, which read record.WorkBeneath. A merge is the one fact GitHub never sends
-// again, so one that lands while the tree lingers, where no transition runs, still stands the
-// member in verifying: it writes what the move would that a lingering tree allows — the task done
-// at its merge, the issue's own state, the status testing, the stored wait, its document's row
-// and the first read — and tells nobody child-closed, since the member has not closed. It retires
-// nobody and suspends nothing: the linger's own rows already did. Its next change, if one comes,
+// again, so one that lands after the tree left the workflow, where no transition runs, still stands
+// the member in verifying: it writes what the move would that such a tree allows — the task done at
+// its merge, the issue's own state, the status testing, the stored wait, its document's row and the
+// first read — and tells nobody child-closed, since the member has not closed. It retires nobody
+// and suspends nothing: the root's leave suspended the tree already (suspendTree), and the tree's
+// close, where the root is done, closes its claims (closeTree). Its next change, if one comes,
 // waits until the tree runs again (D10), and its close on its checks comes from the judge, as in a
-// running tree (judgeClose). The set holds the move in a lingering tree as in a running one
-// (dispatch://INFRA-5910 decision 9). The boot's sweep takes a migrated issue's merge the same way
-// (sweepMerged). Until this process's boot has taken the links of the running issues (AwaitBoot),
-// the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.
+// running tree (judgeClose). The set holds the move in a tree that left the workflow as in a
+// running one (dispatch://INFRA-5910 decision 9). The boot's sweep takes a migrated issue's merge
+// the same way (sweepMerged). Until this process's boot has taken the links of the running issues
+// (AwaitBoot), the merge moves the issue nowhere either: it waits in merging, and the boot's sweep
+// takes it.
 // Its callers never pass a merge recorded as one into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): that merge is no merge of the issue, which stays where
 // it stands. The take itself is takeMerge's, which the owning architect's done on a child held
@@ -1238,7 +1240,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
 		return nil, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree)
+	treeLeft, err := record.TreeLeft(ctx, e.store, tx, s.issue.Tree)
 	if err != nil {
 		return nil, err
 	}
@@ -1248,7 +1250,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	}
 	if len(holds) > 0 {
 		e.logOnCommit(ctx, "workflow: a merged issue's close waits for the pull requests of its set that hold it", "issue", s.issue.Key,
-			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "holds", len(holds), "lingers", lingers)
+			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "holds", len(holds), "treeLeft", treeLeft)
 		return holds, e.tellHolds(ctx, tx, s.issue, holds)
 	}
 	waits, err := e.awaitsBoot(ctx, tx)
@@ -1257,7 +1259,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	}
 	if waits {
 		e.logOnCommit(ctx, "workflow: a merged issue waits in merging until the boot has taken the links of the running issues", "issue", s.issue.Key,
-			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "lingers", lingers)
+			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "treeLeft", treeLeft)
 		return nil, nil
 	}
 	merge, err := e.newestMergeOfRun(ctx, tx, s.issue, applied)
@@ -1272,7 +1274,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge); err != nil {
 		return nil, err
 	}
-	if !lingers {
+	if !treeLeft {
 		return nil, e.transition(ctx, tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, "")
 	}
 	w := s.walk
@@ -1306,10 +1308,11 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
 		return nil, err
 	}
-	// The merge ends the merge step the linger left open, passed: no transition runs in a lingering
-	// tree, so this move names that end itself, as a move of the table does (nameMoveEnd). The task
-	// is done at the merge, the merge row's own place (Row.ToPlace, TableOf), whether the member
-	// waits in verifying or closes.
+	// The merge ends the merge step, passed, where it is still open, as in a parked tree
+	// (runOverByStanding): no transition runs in a tree that left the workflow, so this move names
+	// that end itself, as a move of the table does (nameMoveEnd). The task is done at the merge,
+	// the merge row's own place (Row.ToPlace, TableOf), whether the member waits in verifying or
+	// closes.
 	if err := e.nameMoveEnd(ctx, s, TriggerPullRequestMerged, placeNamed(row.ToPlace, row.To), record.PhaseRow{}); err != nil {
 		return nil, err
 	}
@@ -1329,7 +1332,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err != nil {
 		return nil, err
 	}
-	e.logOnCommit(ctx, "workflow: a lingering tree's member waits in verifying at its merge", "issue", issue.Key, "tree", issue.Tree, "pullRequest", pr.Number, "status", issue.Status)
+	e.logOnCommit(ctx, "workflow: a member of a tree that left the workflow waits in verifying at its merge", "issue", issue.Key, "tree", issue.Tree, "pullRequest", pr.Number, "status", issue.Status)
 	return nil, e.waitEntered(ctx, tx, issue, view, pr)
 }
 
@@ -1756,12 +1759,12 @@ func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.
 	return intake.Result{}, nil
 }
 
-// MergingAt reads in tx what the merging rule judges issue key by: the issue, whether its tree
-// lingers (record.TreeLingers) and the pull request whose merge is judged: the pull request of its
-// merge, the task that merges, which the merger merges and the merge queue holds, the one the
-// merger's run names where that task's place has a run, ended or not, and the one the record ranks
-// where it has none (record.Store.MergeRunPullRequestRow), and where that is not repo#number, a
-// linked pull request of the issue (PullRequestRowByNumber). repoOf names the repository of the
+// MergingAt reads in tx what the merging rule judges issue key by: the issue, whether its tree has
+// left the workflow (record.TreeLeft) and the pull request whose merge is judged: the pull request
+// of its merge, the task that merges, which the merger merges and the merge queue holds, the one
+// the merger's run names where that task's place has a run, ended or not, and the one the record
+// ranks where it has none (record.Store.MergeRunPullRequestRow), and where that is not repo#number,
+// a linked pull request of the issue (PullRequestRowByNumber). repoOf names the repository of the
 // pull request number names, given the issue's own (record.Issue.GitHubRepo): the RepoOf of the
 // merge-queue row its caller writes or runs (record.MergeQueueRead.RepoOf,
 // MergeQueueRemoval.RepoOf). It returns the issue and that pull request, with why the workflow no
@@ -1777,7 +1780,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	if err != nil || issue == nil {
 		return nil, nil, "", err
 	}
-	lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree)
+	treeLeft, err := record.TreeLeft(ctx, store, tx, issue.Tree)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -1798,19 +1801,19 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 			pr = linked
 		}
 	}
-	return issue, pr, leftMergingAt(*issue, lingers, pr, repo, number, head), nil
+	return issue, pr, leftMergingAt(*issue, treeLeft, pr, repo, number, head), nil
 }
 
 // leftMergingAt says why the workflow no longer works issue's merging phase at head of pull
 // request number of repo, or "" while it does.
-func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, repo string, number int, head string) string {
+func leftMergingAt(issue record.Issue, treeLeft bool, pr *record.PullRequest, repo string, number int, head string) string {
 	switch {
 	case issue.Phase != phase.Merging:
 		return fmt.Sprintf("the issue stands in %s, not merging", issue.Phase)
 	case record.OutOfWorkflow(issue.Status):
 		return fmt.Sprintf("the issue is out of the workflow at status %s", issue.Status)
-	case lingers:
-		return "the issue's tree lingers or has closed"
+	case treeLeft:
+		return "the issue's tree left the workflow"
 	case pr == nil:
 		return "the record holds no pull request for the issue"
 	case pr.Number != number || !strings.EqualFold(pr.Repo, repo):

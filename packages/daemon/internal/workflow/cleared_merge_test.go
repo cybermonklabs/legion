@@ -38,13 +38,14 @@ func clearsRead(t *testing.T, pool *pgxpool.Pool, read intake.PullRequestLinkRea
 	return read
 }
 
-// A tree's re-admission inside its linger begins no new run for its members, and what its clear
-// deletes does not come back (dispatch://INFRA-5910 D3, v17). LEGION-209, a member of LEGION-208's
-// tree, runs into merging with its own #43 open and links pull requests of acme/deploy. A person
-// sets the root done, so the tree lingers, and back to todo inside the linger: the re-admission
-// clears the tree's generation (Engine.ClearTreeGeneration, as admission's readmit does), which
-// deletes the member's merged and closed rows and queues the read of each of its links, and each
-// of those reads finds its pull request as GitHub shows it now, merged or closed. Two rows:
+// A closed tree's re-admission begins no new run for its members, and what its clear deletes does
+// not come back (dispatch://INFRA-5910 D3, v17). LEGION-209, a member of LEGION-208's tree, runs
+// into merging with its own #43 open and links pull requests of acme/deploy. A person sets the
+// root done, which takes the tree out of the workflow and closes it with the member left in
+// merging, then sets it back to todo: the re-admission clears the tree's generation
+// (Engine.ClearTreeGeneration, as admission's readmit does), which deletes the member's merged and
+// closed rows and queues the read of each of its links, and each of those reads finds its pull
+// request as GitHub shows it now, merged or closed. Two rows:
 //
 //   - a person's done on the member, whose own #43 (linked) and acme/deploy#6990 merged after its
 //     run began while acme/deploy#7000, still open, held its close: the reads record neither merge
@@ -58,7 +59,7 @@ func clearsRead(t *testing.T, pool *pgxpool.Pool, read intake.PullRequestLinkRea
 // merged or closed, under which the done of the first row opens the check of the cleared #43 or
 // #6990; and a link whose clear's read recorded nothing that still counts as a read owed
 // (setHolds), under which the member of the second row waits in merging for ever.
-func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
+func TestAClosedTreesReadmissionBringsBackNoClearedMerge(t *testing.T) {
 	t.Parallel()
 	const (
 		child = "LEGION-209"
@@ -90,13 +91,17 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 		}
 		return r
 	}
-	// readmitted is the root set done at 40 minutes, so its tree lingers, and re-admitted inside
-	// the linger at 50 minutes: the root's next generation, then the clear of its tree's.
+	// readmitted is the root set done at 40 minutes, its tree's close applied as its row runs, due
+	// at once, and the root re-admitted at 50 minutes: its next generation, then the clear of its
+	// tree's.
 	readmitted := func(t *testing.T, r *retroRig) {
 		t.Helper()
 		r.at(40 * time.Minute)
 		r.person(t, root, "done")
-		lingering(t, r.pool, root)
+		if issue := issueRecord(t, r.pool, root); issue == nil || !issue.Left() {
+			t.Fatalf("premise: after a person's done %s = %+v, want it out of the workflow", root, issue)
+		}
+		mustSpend(t, "the close of the tree of "+root, r.apply(CloseTreeEventID(root, 1), intake.CloseTree{Issue: root, Generation: 1}))
 		r.at(50 * time.Minute)
 		r.readmits(t, root)
 		applyInTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -144,7 +149,7 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 		r.at(time.Hour)
 		r.person(t, child, "done")
 		if check := productionCheck(t, r.pool, child); check != nil {
-			t.Fatalf("after a person's done on %s, re-admitted with its tree inside the linger, its check = %+v, want none: the re-admission cleared #43 and %s with their merges",
+			t.Fatalf("after a person's done on %s, re-admitted with its closed tree, its check = %+v, want none: the re-admission cleared #43 and %s with their merges",
 				child, check, linkedPR)
 		}
 	})

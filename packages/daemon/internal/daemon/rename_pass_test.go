@@ -646,10 +646,9 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 	}
 	t.Cleanup(st.Close)
 	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
 	const spelled = "Sjawhar/Legion"
 	root := record.Issue{Key: "LEGION-208", Repo: renameFrom, DefaultBranch: "main", GitHubRepo: renameFrom, Project: "LEGION", Tree: "LEGION-208",
-		Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}
+		Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: spelled, DefaultBranch: "main", GitHubRepo: spelled, Project: "LEGION", Tree: root.Key,
 		Parent: &parent, Title: "child", Phase: phase.Done, Generation: 1, Status: "done", Rank: "V"}
@@ -677,7 +676,7 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 	runner.podEnded = w.podEndsOn(rt)
 
 	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleArchitect,
-		Generation: 1, Linger: 1}, time.Now())); err != nil {
+		Generation: 1, TreeClose: 1}, time.Now())); err != nil {
 		t.Fatalf("close the tree: %v", err)
 	}
 	if names := storedRepositoryNames(t, pool, root.Key); !namedAll(names, renameTo) {

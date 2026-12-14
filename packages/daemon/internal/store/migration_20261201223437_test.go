@@ -252,8 +252,8 @@ func TestAReleaseLeavesEachClosedIssueClosed(t *testing.T) {
 	store := emptyStore(t)
 	migrateThrough(t, store, doneByChecksVersion-1)
 	execAll(t, store,
-		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until, dispatch_status)
-			values ('LEGION-501', 'LEGION-501', 'LEGION', 'closed, its check open', 'done', 2, 'done', 'A', 1, now() + interval '1 hour', 'done')`,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, dispatch_status)
+			values ('LEGION-501', 'LEGION-501', 'LEGION', 'closed, its check open', 'done', 2, 'done', 'A', 1, 'done')`,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, dispatch_status)
 			values ('LEGION-502', 'LEGION-502', 'LEGION', 'closed, its check failed', 'done', 1, 'done', 'B', 1, 'done')`,
 		`insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, looks)
@@ -261,7 +261,7 @@ func TestAReleaseLeavesEachClosedIssueClosed(t *testing.T) {
 		`insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, looks, closed_at, outcome)
 			values ('LEGION-502', 'LEGION', 'LEGION-502', 'acme/widgets', 52, 'def', now(), now() + interval '336 hours', 2, now(), 'defect')`,
 	)
-	const issues = `select row(key, tree, phase, generation, status, linger_until, held_from, dispatch_status)::text from issues order by key`
+	const issues = `select row(key, tree, phase, generation, status, held_from, dispatch_status)::text from issues order by key`
 	const checks = `select row(issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, role, looks, look_open, look_wake_at,
 		last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome)::text from production_checks order by issue`
 	issuesBefore, checksBefore := rowsAsText(t, store, issues), rowsAsText(t, store, checks)
@@ -455,11 +455,13 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds every migration, and seeded runs the way back of each above this one first,
-	// newest first, as a rollback past them runs them (runTheWaysBack). This test compares the
-	// store only with itself before block B.
+	// The store holds every migration below lingerAndPromotionDeletedVersion, which carries no way
+	// back, so a rollback past this one starts below it; seeded runs the way back of each above this
+	// one first, newest first, as a rollback past them runs them (runTheWaysBack). This test
+	// compares the store only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
-		store := migratedStore(t)
+		store := emptyStore(t)
+		migrateThrough(t, store, lingerAndPromotionDeletedVersion-1)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		for _, project := range []string{"ACME", "OTHER"} {

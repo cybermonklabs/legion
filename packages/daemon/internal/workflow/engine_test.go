@@ -54,7 +54,6 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 		Project:        "LEGION",
 		Steps:          config.DesignGateOff.Steps(),
 		ReviewRoundCap: 3,
-		Linger:         time.Hour,
 		Clock:          func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 	}, nil)
 	if _, err := intake.ApplyFact(ctx, pool, "api", "gate-registration", intake.GateRegistered{
@@ -253,7 +252,7 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "CAPTURE-4", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "CAPTURE-4", Project: "CAPTURE", Title: "captured gate", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
-	engine := New(record.NewStore(), Config{Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }}, nil)
+	engine := New(record.NewStore(), Config{Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }}, nil)
 	if _, err := intake.ApplyFact(ctx, pool, "api", "register-captured-gate", intake.GateRegistered{Issue: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Version: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("register gate: %v", err)
 	}
@@ -418,15 +417,15 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T)
 }
 
 // A root's merge while a child runs records the merge and waits in verifying, so the close is the
-// one the read after its last child's departure brings. That close lingers once: linger suspends,
-// and its expiry stops, every claim the tree holds — the root architect admission started and a
-// worker that never reported a handoff included, neither of which has a phase row. A redelivered
-// merge changes nothing. Every expiry row names the root generation whose linger it expires, a
-// child's too, which keeps the earlier generation of the run that admitted it. The project runs no
-// production check, so each close comes at the read after its merge. No child of such a tree is
-// left mid-run, so the expiry hands none over; the hand-over of a root a person closed is admit's
-// cover (finished_root_test.go).
-func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testing.T) {
+// one the read after its last child's departure brings. That close suspends every claim the tree
+// holds, once, and queues the tree's close due at once, which stops each of those claims and
+// removes each member's workspace — the root architect admission started and a worker that never
+// reported a handoff included, neither of which has a phase row. A redelivered merge changes
+// nothing, and neither does the close of an earlier generation. Every row of the tree's close
+// names the root generation whose close it is, a child's too, which keeps the earlier generation
+// of the run that admitted it. The project runs no production check, so each close comes at the
+// read after its merge.
+func TestTheCloseSuspendsTheTreeOnceAndItsTreeCloseStopsItAndRemovesEveryWorkspace(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -438,7 +437,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: "child-implementer"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
 	read := func(issue string, generation uint64) {
 		t.Helper()
 		if _, err := intake.ApplyFact(ctx, pool, "outbox", "read:"+issue, intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: now.Add(time.Second),
@@ -455,7 +454,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 		t.Fatalf("ApplyFact merged echo: %v", err)
 	}
 	assertPhase(t, pool, phase.Verifying)
-	assertOutboxCount(t, pool, "linger_close", 0)
+	assertOutboxCount(t, pool, string(record.OutboxKindCloseTree), 0)
 	assertOutboxCount(t, pool, "dispatch_status", 1)
 
 	if _, err := intake.ApplyFact(ctx, pool, "github", "child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, engine, admissionStub{}); err != nil {
@@ -465,12 +464,12 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	assertPhase(t, pool, phase.Verifying)
 	read("LEGION-208", 7)
 	assertPhase(t, pool, phase.Done)
-	var lingerUntil time.Time
-	if err := pool.QueryRow(ctx, "select linger_until from issues where key = $1", "LEGION-208").Scan(&lingerUntil); err != nil {
-		t.Fatalf("read linger deadline: %v", err)
+	var closeDue time.Time
+	if err := pool.QueryRow(ctx, "select next_at from outbox where kind = $1 and issue = $2", string(record.OutboxKindCloseTree), "LEGION-208").Scan(&closeDue); err != nil {
+		t.Fatalf("read the due time of the tree's close: %v", err)
 	}
-	if !lingerUntil.Equal(now.Add(time.Hour)) {
-		t.Fatalf("LingerUntil = %s, want %s", lingerUntil, now.Add(time.Hour))
+	if !closeDue.Equal(now) {
+		t.Fatalf("the tree's close is due at %s, want %s: the done queues it due at once", closeDue, now)
 	}
 	everyClaim := map[string]int{}
 	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
@@ -482,30 +481,26 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	// transition suspends a worker of its own.
 	suspended := superviseRequests(t, pool, "suspend")
 	if !sameCounts(suspended, everyClaim) {
-		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
+		t.Fatalf("the root's done suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
-	assertOutboxCount(t, pool, "linger_close", 1)
+	assertOutboxCount(t, pool, string(record.OutboxKindCloseTree), 1)
 	// Each issue wrote testing at its merge and done at its close.
 	assertOutboxCount(t, pool, "dispatch_status", 4)
-	if _, err := intake.ApplyFact(ctx, pool, "timer", "linger-current", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact current linger expiry: %v", err)
+	if _, err := intake.ApplyFact(ctx, pool, "outbox", CloseTreeEventID("LEGION-208", 7), intake.CloseTree{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
+		t.Fatalf("ApplyFact the tree's close: %v", err)
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "timer", "linger-stale", intake.LingerExpired{Issue: "LEGION-208", Generation: 6}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact stale linger expiry: %v", err)
+	if _, err := intake.ApplyFact(ctx, pool, "outbox", CloseTreeEventID("LEGION-208", 6), intake.CloseTree{Issue: "LEGION-208", Generation: 6}, engine, admissionStub{}); err != nil {
+		t.Fatalf("ApplyFact the close of an earlier generation: %v", err)
 	}
 	if stopped := superviseRequests(t, pool, "tree_close"); !sameCounts(stopped, everyClaim) {
-		t.Fatalf("linger expiry stopped %v, want each tree claim once: %v", stopped, everyClaim)
+		t.Fatalf("the tree's close stopped %v, want each tree claim once: %v", stopped, everyClaim)
 	}
 	assertOutboxCount(t, pool, "workspace_remove", 2)
-	var handedOver int
-	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status' and payload->>'kind' = 'hand-over'`).Scan(&handedOver); err != nil || handedOver != 0 {
-		t.Fatalf("hand-over writes = %d, %v; want none: the close waited until no child was running", handedOver, err)
-	}
 	assertOutboxCount(t, pool, "dispatch_status", 4)
 	var other int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where (kind = 'workspace_remove' or (kind = 'supervise' and payload->>'op' = 'tree_close'))
-		and payload->>'linger' is distinct from '7'`).Scan(&other); err != nil || other != 0 {
-		t.Fatalf("expiry rows naming another linger than the root's generation 7 = %d, %v; want none", other, err)
+		and payload->>'treeClose' is distinct from '7'`).Scan(&other); err != nil || other != 0 {
+		t.Fatalf("close rows naming another close than the root's generation 7 = %d, %v; want none", other, err)
 	}
 }
 
@@ -563,7 +558,7 @@ func assertOutboxCount(t *testing.T, pool *pgxpool.Pool, kind string, want int) 
 // Every forward row short of the close applies through intake with its status, start and notice,
 // and none suspends the worker whose phase it ends: a role stays live from its first assignment
 // until its issue closes. (The merge's row is the close itself, which suspends the tree:
-// TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace.)
+// TestTheCloseSuspendsTheTreeOnceAndItsTreeCloseStopsItAndRemovesEveryWorkspace.)
 func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -861,7 +856,7 @@ const testReviewApp = "legion-reviewer[bot]"
 // logging to log (the default logger when nil).
 func testEngine(policy config.DesignGate, log *slog.Logger) *Engine {
 	return New(record.NewStore(), Config{
-		Project: "LEGION", Steps: policy.Steps(), ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
+		Project: "LEGION", Steps: policy.Steps(), ReviewRoundCap: 3, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 	}, log)
 }

@@ -143,8 +143,8 @@ func TreeByKey(members []Issue) map[string]Issue {
 // suspended it (`legion claims resume`), and the controller's any suspension but the operator's
 // (supervise.Claim.HeldAgainst) — and so does the workflow's
 // next start of its role for a claim the workflow suspended, which for a child's own architect is
-// the child's next first phase start (workflow's StartFirstPhase), or, after its tree's linger,
-// the re-admission's start of a child past admitted (admit's startMidPhaseMembers).
+// the child's next first phase start (workflow's StartFirstPhase), or, after its tree left the
+// workflow, the re-admission's start of a child past admitted (admit's startMidPhaseMembers).
 func ClaimEnded(state supervise.ClaimState) bool {
 	return state == "" || supervise.FailedOrRetired(state)
 }

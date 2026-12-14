@@ -284,15 +284,15 @@ func (r *retroLineRig) admitted(title string, number int) string {
 	return created.Key
 }
 
-// nextRun is a person setting issue, done after its merge, todo once its linger has closed its
-// tree: the daemon re-admits it at generation 2 and resumes its architect in its session
+// nextRun is a person setting issue, done after its merge, todo once the close its done queued has
+// closed its tree: the daemon re-admits it at generation 2 and resumes its architect in its session
 // (comesBack), whose register_gate opens its gate again (openGate), and the run, one of this
 // release, starts at planning on pull request number, which GitHub lists open, updated after the
 // re-admission cleared the pull request of the run before. It answers how many launches the
 // implementer's claim had before the run, which the planner's pass relaunches.
 func (r *retroLineRig) nextRun(issue *inFlightIssue, number int) int {
 	r.t.Helper()
-	r.waitLingerEnded(1)
+	r.waitTreeClosed(1)
 	architects, implementers := len(launchesOf(r.rt, r.tokenOf(issue.key, claim.RoleArchitect))), len(launchesOf(r.rt, r.tokenOf(issue.key, claim.RoleImplementer)))
 	r.todoAgain()
 	r.waitStands(issue.key, 2, phase.Admitted)

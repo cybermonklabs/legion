@@ -155,11 +155,11 @@ func standingIn(at phase.Phase) stepSite { return stepSite{at: at} }
 // given and at is not read: a move to done names its row's place (Row.ToPlace). On a line that
 // merges, that place is the merge, which runs as merging, so the step at that site is the merge's
 // (placeOnWalk); on a line that does not merge, it is the last step. The close on the checks of a
-// lingering tree's member (closeLingeringMember) names the task's own place instead (Walk.Place),
-// which may be a step where the end of a next change with no pull request left it (endChange), and
-// no step ends there: an issue in verifying runs no step, so no reader reads that end
-// (standingStep). On a walk with no plan rows, whose line holds each phase once, it is the place
-// of at on today's line, so an issue that ran before plan rows keeps the ids of its records.
+// member of a tree that left the workflow (closeMemberOfALeftTree) names the task's own place instead
+// (Walk.Place), which may be a step where the end of a next change with no pull request left it
+// (endChange), and no step ends there: an issue in verifying runs no step, so no reader reads that
+// end (standingStep). On a walk with no plan rows, whose line holds each phase once, it is the
+// place of at on today's line, so an issue that ran before plan rows keeps the ids of its records.
 func placeNamed(place record.TaskPlace, at phase.Phase) stepSite {
 	return stepSite{at: at, place: place, named: true}
 }
@@ -233,8 +233,8 @@ func stepAgent(s TaskScope) plan.AgentID {
 type StepResult string
 
 const (
-	// ResultPassed is a run whose step's work was done: the move that ended it went forward, or
-	// its merge landed in a lingering tree (closeMerged).
+	// ResultPassed is a run whose step's work was done: the move that ended it went forward, or its
+	// merge landed in a tree that left the workflow (closeMerged).
 	ResultPassed StepResult = steprecord.ResultPassed
 	// ResultFailed is a run a role or a report sent back: the tester's fail, a review's request
 	// for changes, a role's or the architect's backward move.
@@ -290,8 +290,8 @@ type StepEnd struct {
 	Commit     string
 }
 
-// stepStopped is the end of a step that no completion and no move of the table ended: the issue
-// left the workflow, its tree lingered, or its run ended under it.
+// stepStopped is the end of a step that no completion and no move of the table ended: the issue or
+// its tree left the workflow, or its run ended under it.
 var stepStopped = StepEnd{Result: ResultStopped}
 
 // startStep writes the start of the step issue stands in (record.StandsAt), run by agent: the run
@@ -882,12 +882,12 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 // member whose phase worker it does not start (admit's startMidPhaseMembers), whose step starts
 // again all the same. A step whose open run is of the issue's own generation goes on, and nothing
 // is written: a role the promotion found already started for this run (workflow.StartFor), or a
-// member held from merging whose tree is admitted again, whose merge step the linger left open
-// (beginLinger) and whose retry goes on with it. A second start there would open a second run of
-// the place while the one before it has no end, which the store refuses. A
-// run still open at an earlier generation is another run's: a member held from merging and then
-// handed over at the linger's close stands at the generation its readmit raised, while the settle
-// that ends its old merge runs only at the fact's end, so the start goes on, and its own settle
+// member held from merging whose parked tree is admitted again, whose merge step the root's leave
+// left open (runOverByStanding) and whose retry goes on with it. A second start there would open a
+// second run of the place while the one before it has no end, which the store refuses. A run still
+// open at an earlier generation is another run's: a member held from merging in a parked tree and
+// then admitted as an orphan stands at the generation its readmit raised, while the settle that
+// ends its old merge runs only at the fact's end, so the start goes on, and its own settle
 // (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
 // step (standingStep): its stopped task runs again only when a later version of the plan starts
 // the task at its first step, and a parent held for its children has started no retro. Each task is

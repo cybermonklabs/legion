@@ -102,11 +102,10 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	}
 }
 
-// A member handed over or re-admitted as an orphan becomes the root of a tree of its own: the write
-// that moves it to that tree starts the tree's run at its own generation, and the tree it left
-// keeps its own run. A later write of the new root in the same tree, a next change among them,
-// leaves that run.
-func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
+// A member admitted as an orphan becomes the root of a tree of its own: the write that moves it to
+// that tree starts the tree's run at its own generation, and the tree it left keeps its own run. A
+// later write of the new root in the same tree, a next change among them, leaves that run.
+func TestARootAnOrphansAdmissionMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
