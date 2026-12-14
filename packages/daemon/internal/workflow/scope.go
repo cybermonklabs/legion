@@ -761,14 +761,13 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // heldScope is the scope of the held task an owner's decision on a hold is of (retryOrEscalate):
-// the task it names; else the one held task of the plan; and with none held, the first stopped task
-// in task id order, whose hold its stop is (planHoldRefusal refuses its release). A task stands held
-// where its own row holds it (TaskScope.standing, standsHeld): a held task, and a stopped one. A
-// named task that does not stand held is refused (intake.TaskNotAtPhase), and so is a decision
-// that names no task while two or more tasks are held (intake.TaskRequired). With no task held or
-// stopped the scope is the zero one, which stands in no hold, and the decision changes nothing. A
-// run with no plan rows holds no task, so no hold of it stands: a decision that names a task is
-// refused (intake.TaskOfNoPlan), and one that names none changes nothing.
+// the task it names; else the one held task of the plan. A task stands held where its own row
+// holds it (TaskScope.standing, standsHeld); a stopped task stands at its place, held by nothing.
+// A named task that does not stand held is refused (intake.TaskNotAtPhase), and so is a decision
+// that names no task while two or more tasks are held (intake.TaskRequired). With no task held the
+// scope is the zero one, which stands in no hold, and the decision changes nothing. A run with no
+// plan rows holds no task, so no hold of it stands: a decision that names a task is refused
+// (intake.TaskOfNoPlan), and one that names none changes nothing.
 func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	switch {
@@ -795,24 +794,16 @@ func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return s, nil, err
 	}
 	scopes := scopesOn(issue, stored)
-	// Which tasks stand held, held or stopped, is the one rule record.HeldTasks reads, which a
-	// retry of a held claim reads too (api's heldTaskOfClaim); each is taken on its scope.
-	var held, stopped []TaskScope
+	// Which tasks stand held is the one rule record.HeldTasks reads, which a retry of a held claim
+	// reads too (api's heldTaskOfClaim); each is taken on its scope.
+	var held []TaskScope
 	for _, task := range record.HeldTasks(issue, stored) {
-		s := scopes[slices.IndexFunc(scopes, func(s TaskScope) bool { return s.walk.Task == task.Task })]
-		if task.Stopped {
-			stopped = append(stopped, s)
-		} else {
-			held = append(held, s)
-		}
+		held = append(held, scopes[slices.IndexFunc(scopes, func(s TaskScope) bool { return s.walk.Task == task.Task })])
 	}
-	switch {
-	case len(held) == 0 && len(stopped) > 0:
-		s, err := scopeWithRun(ctx, e.store, tx, stopped[0])
-		return s, nil, err
-	case len(held) == 0:
+	switch len(held) {
+	case 0:
 		return TaskScope{}, nil, nil
-	case len(held) == 1:
+	case 1:
 		s, err := scopeWithRun(ctx, e.store, tx, held[0])
 		return s, nil, err
 	}

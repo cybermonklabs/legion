@@ -465,9 +465,9 @@ var heldSentences = map[record.HeldReason]heldSentence{
 		return "It passed the last step of its task, which is not the owner's acceptance, so the daemon holds it before its retro " +
 			"while these issues beneath it are still in the workflow: " + heldBy + ". Its retro does not start while one of them is."
 	}},
-	record.HeldTaskStopped: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
-		return "Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs " +
-			"until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."
+	record.HeldTasksStopped: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
+		return "Its tasks are stopped, by its owner, by a failed step that had no step to return to, or for a role the deployment no longer defines, " +
+			"so it keeps no admission slot and no step of them runs until a later version of its plan changes a stopped task (register_plan)."
 	}},
 	record.HeldAtWork: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "It stands in a phase that keeps no admission slot, and the waiting line does not carry it: " +

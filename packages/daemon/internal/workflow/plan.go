@@ -462,9 +462,9 @@ const (
 	// without it (leftItsPhase), whatever event moved it, which handoff records on the role's row
 	// and writes onto the ended step (reportEndedStep), moving nothing.
 	leftPhaseReported
-	// stoppedStepReported is a completion of the step the stop of its task ended: its task stands
+	// stopEndedReported is a completion of the step the stop of its task ended: its task stands
 	// stopped at that step (record.TaskStopped).
-	stoppedStepReported
+	stopEndedReported
 )
 
 // pastReportOf is the run that role's completion of reported, a phase issue no longer stands in,
@@ -485,7 +485,7 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	case left:
 		return leftPhaseReported, nil
 	case s.walk.Stored && s.walk.State == record.TaskStopped && s.placedAt() == reported:
-		return stoppedStepReported, nil
+		return stopEndedReported, nil
 	}
 	return noRunReported, nil
 }
@@ -504,7 +504,7 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 // read it, and entry the run of the role's entry there (entryRunIn).
 func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
 	issue, w := s.issue, s.walk
-	if past != stoppedStepReported || !w.Stored {
+	if past != stopEndedReported || !w.Stored {
 		return nil
 	}
 	// The report is of the role's own step, so of two steps that run as step, only the one the stop
