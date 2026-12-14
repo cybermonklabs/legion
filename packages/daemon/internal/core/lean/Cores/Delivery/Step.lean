@@ -148,7 +148,13 @@ def compareTasksLt (a b : Task) : Bool := strLt a.agent b.agent || (a.agent == b
 
 def beyondQueued (u : Task) : Bool := u.phase != TaskQueued
 
-def St.taskOfID (st : St) (id : String) : Option Task := st.s.tasks.find? (·.id == id)
+/-- `taskOfID`: the first task of `agent` with `id`; a task id is unique per agent only. -/
+def St.taskOfID (st : St) (agent id : String) : Option Task :=
+  st.s.tasks.find? fun u => u.agent == agent && u.id == id
+
+/-- `taskBySeq`: the task numbered `seq`. Each task's number is its own, so a write by it is the
+Go's write at the index its lookup found. -/
+def St.taskBySeq (st : St) (seq : Int64) : Option Task := st.s.tasks.find? (·.seq == seq)
 
 def St.taskOf (st : St) (agent : String) (seq : Int64) : Option Task :=
   st.s.tasks.find? fun u => u.agent == agent && u.seq == seq
@@ -157,10 +163,10 @@ def St.taskByEffect (st : St) (id : Core.EffectID) : Option Task := st.s.tasks.f
 
 def St.addTask (st : St) (u : Task) : St := st.setTasks (insertBy compareTasksLt u st.s.tasks)
 
-def St.removeTask (st : St) (id : String) : St := st.setTasks (removeFirst (·.id == id) st.s.tasks)
+def St.removeTask (st : St) (seq : Int64) : St := st.setTasks (removeFirst (·.seq == seq) st.s.tasks)
 
-def St.onTask (st : St) (id : String) (f : Task → Task) : St :=
-  st.setTasks (modifyFirst (·.id == id) f st.s.tasks)
+def St.onTask (st : St) (seq : Int64) (f : Task → Task) : St :=
+  st.setTasks (modifyFirst (·.seq == seq) f st.s.tasks)
 
 /-- `closeInvocation`: every result of the task's open invocation is stale from now on. -/
 def closeInvocation (u : Task) : Task := { u with closed := max u.closed u.inv.lastSend, inv := default }
@@ -254,33 +260,41 @@ def closing (outcome : String) (o : Owed) : Effect := closeEffect ⟨o.kind, o.s
 
 def mooting (by_ : String) (o : Owed) : Effect := mootEffect ⟨o.kind, o.subject, o.episode, by_⟩
 
-def carriedBy (task : String) (o : Owed) : Bool := o.kind == KindDeliver && o.carrier == task
+/-- `deliverSubject`: the subject of the deliver obligation of `agent`'s task `task`, and the
+carrier of each record that task carries. Two agents' tasks may share an id; the agent keeps one
+agent's task from ending another's record. -/
+def deliverSubject (agent task : String) : String := agent ++ "/" ++ task
 
-def St.closeCarried (st : St) (task outcome : String) : St := st.endOwed (carriedBy task) (closing outcome)
+def carriedBy (u : Task) (o : Owed) : Bool := o.kind == KindDeliver && o.carrier == deliverSubject u.agent u.id
 
-def St.mootCarried (st : St) (task by_ : String) : St := st.endOwed (carriedBy task) (mooting by_)
+def St.closeCarried (st : St) (u : Task) (outcome : String) : St := st.endOwed (carriedBy u) (closing outcome)
+
+def St.mootCarried (st : St) (u : Task) (by_ : String) : St := st.endOwed (carriedBy u) (mooting by_)
+
+/-- `carrierTask`: the first task whose deliver subject is `carrier`. -/
+def St.carrierTask (st : St) (carrier : String) : Option Task :=
+  st.s.tasks.find? fun u => deliverSubject u.agent u.id == carrier
 
 /-- `mootAgent`: moots each deliver obligation a task of the agent carries. -/
 def St.mootAgent (st : St) (agent by_ : String) : St :=
   let mine (o : Owed) : Bool := o.kind == KindDeliver &&
-    (match st.taskOfID o.carrier with | some u => u.agent == agent | none => false)
+    (match st.carrierTask o.carrier with | some u => u.agent == agent | none => false)
   st.endOwed mine (mooting by_)
 
-def St.carries (st : St) (task : String) : Bool := st.s.owed.any (carriedBy task)
+def St.carries (st : St) (u : Task) : Bool := st.s.owed.any (carriedBy u)
 
-/-- `openDeliver`: the deliver obligation the task carries, once the sessions core told of its
-agent, unless the agent is blocked or one of that subject is open. -/
-def St.openDeliver (st : St) (id : String) : St :=
-  match st.taskOfID id with
-  | none => st
-  | some u =>
-    let x := st.sess u.agent
-    if !x.known || x.facts.blocked != "" || (st.owedOf KindDeliver u.id).isSome then st else
-    let ep := st.s.lastEpisode + 1
-    let st := st.setState { st.s with lastEpisode := ep }
-    let limit := if x.up then Core.DeliverBound else Core.StartBound
-    let st := st.emit (openEffect ⟨KindDeliver, u.id, ep, x.facts.owner, limit, 0⟩)
-    st.owe ⟨KindDeliver, u.id, ep, u.id⟩
+/-- `openDeliver`: the deliver obligation `agent`'s task `id` carries, once the sessions core told
+of its agent, unless the agent is blocked or one of that subject is open. The Go reads only the
+agent and the id of the task at the index its caller found. -/
+def St.openDeliver (st : St) (agent id : String) : St :=
+  let x := st.sess agent
+  let subject := deliverSubject agent id
+  if !x.known || x.facts.blocked != "" || (st.owedOf KindDeliver subject).isSome then st else
+  let ep := st.s.lastEpisode + 1
+  let st := st.setState { st.s with lastEpisode := ep }
+  let limit := if x.up then Core.DeliverBound else Core.StartBound
+  let st := st.emit (openEffect ⟨KindDeliver, subject, ep, x.facts.owner, limit, 0⟩)
+  st.owe ⟨KindDeliver, subject, ep, subject⟩
 
 def noticeWait (id : String) (o : Owed) : Bool := o.kind == KindNotice && o.subject == id
 
@@ -318,13 +332,13 @@ def St.holdsNonNews (st : St) (agent : String) : Bool :=
   st.s.tasks.any fun u => u.agent == agent && !u.newsOnly
 
 /-- `dropWithdrawn`: a task back in the queue and withdrawn goes; nothing sends it again. -/
-def St.dropWithdrawn (st : St) (id : String) : St × Bool :=
-  match st.taskOfID id with
-  | some u => if u.phase == TaskQueued && u.withdrawn != "" then (st.removeTask id, true) else (st, false)
+def St.dropWithdrawn (st : St) (seq : Int64) : St × Bool :=
+  match st.taskBySeq seq with
+  | some u => if u.phase == TaskQueued && u.withdrawn != "" then (st.removeTask seq, true) else (st, false)
   | none => (st, false)
 
 def St.taskReady (st : St) (ev : TaskReady) : St :=
-  if (st.taskOfID ev.task).isSome then st else
+  if (st.taskOfID ev.agent ev.task).isSome then st else
   let st := st.ensureSession ev.agent
   let waiting := (st.sess ev.agent).facts.waiting
   if (ev.entry > 0 && !ev.resend && ev.entry <= st.given ev.agent ev.role) ||
@@ -335,9 +349,10 @@ def St.taskReady (st : St) (ev : TaskReady) : St :=
   let take := fun (acc : St × Bool) (u : Task) =>
     let (st, carried) := acc
     let st := if u.effect != 0 then (st.cancel u.effect).1 else st
-    let carried := carried || st.s.owed.any (carriedBy u.id)
-    let moved := st.s.owed.map fun o => if carriedBy u.id o then { o with carrier := ev.task } else o
-    ((st.setOwed moved).removeTask u.id, carried)
+    let carried := carried || st.s.owed.any (carriedBy u)
+    let moved := st.s.owed.map fun o =>
+      if carriedBy u o then { o with carrier := deliverSubject ev.agent ev.task } else o
+    ((st.setOwed moved).removeTask u.seq, carried)
   let (st, carried) := superseded.foldl take (st, false)
   let seq := st.s.lastSeq + 1
   let st := st.setState { st.s with lastSeq := seq }
@@ -348,42 +363,42 @@ def St.taskReady (st : St) (ev : TaskReady) : St :=
   let st := if ev.entry > 0 then
       st.entry ev.agent ev.role fun e => { e with given := max e.given ev.entry }
     else st
-  if carried then st else st.openDeliver ev.task
+  if carried then st else st.openDeliver ev.agent ev.task
 
 def St.taskWithdrawn (st : St) (w : Withdrawn) : St :=
-  match st.taskOfID w.id with
+  match st.taskOfID w.agent w.id with
   | none => st
   | some u =>
-    let st := st.onTask u.id fun v => { v with withdrawn := Core.TaskWithdrawn }
-    let st := st.mootCarried u.id Core.TaskWithdrawn
-    if u.phase == TaskQueued then st.removeTask u.id
+    let st := st.onTask u.seq fun v => { v with withdrawn := Core.TaskWithdrawn }
+    let st := st.mootCarried u Core.TaskWithdrawn
+    if u.phase == TaskQueued then st.removeTask u.seq
     else if u.phase == TaskRendering || u.phase == TaskPreparing || u.phase == TaskPrompting then
       let (st, settled) := st.cancel u.effect
       if settled then
-        let st := st.onTask u.id fun v => { v with effect := 0, phase := TaskQueued }
-        st.removeTask u.id
+        let st := st.onTask u.seq fun v => { v with effect := 0, phase := TaskQueued }
+        st.removeTask u.seq
       else st
     else st
 
 /-- `confirm`: a turn of the task started for the prompt it was sent, so every wait it carries ends
 and the session was told how its last launch ended. The record hears of its first start only. -/
-def St.confirm (st : St) (id : String) : St :=
-  match st.taskOfID id with
+def St.confirm (st : St) (seq : Int64) : St :=
+  match st.taskBySeq seq with
   | none => st
   | some u =>
-    let st := st.closeCarried u.id "started"
+    let st := st.closeCarried u "started"
     let st := st.onSession u.agent fun x => { x with endToTell := "", endOOM := false, abandoned := "" }
     if u.started then st else
-    let st := st.onTask id fun v => { v with started := true }
+    let st := st.onTask seq fun v => { v with started := true }
     let st := st.emit (taskStartedEffect ⟨u.agent, u.id, u.inv.id⟩)
     if u.entry > 0 then st.entry u.agent u.role (fun e => { e with served := max e.served u.entry }) else st
 
 /-- `requeued`: a task that started once and waits again owes a new deliver episode, unless it is
 withdrawn or carries an open one. -/
-def St.requeued (st : St) (id : String) : St :=
-  match st.taskOfID id with
+def St.requeued (st : St) (seq : Int64) : St :=
+  match st.taskBySeq seq with
   | none => st
-  | some u => if !u.started || u.withdrawn != "" || st.carries u.id then st else st.openDeliver id
+  | some u => if !u.started || u.withdrawn != "" || st.carries u then st else st.openDeliver u.agent u.id
 
 /-- `chargePrompt`: a prompt the agent did not take; at the limit its session is replaced, and past
 the retire limit the agent fails. -/
@@ -404,13 +419,13 @@ def St.rendered (st : St) (ev : Rendered) : St :=
   match st.taskByEffect ev.effect with
   | none => st
   | some u =>
-    let st := st.onTask u.id fun v => { v with effect := 0, phase := TaskQueued }
+    let st := st.onTask u.seq fun v => { v with effect := 0, phase := TaskQueued }
     if ev.nothing then
-      let st := st.onTask u.id fun v => { v with withdrawn := Core.NothingToTell }
-      (st.mootCarried u.id Core.NothingToTell).removeTask u.id
+      let st := st.onTask u.seq fun v => { v with withdrawn := Core.NothingToTell }
+      (st.mootCarried u Core.NothingToTell).removeTask u.seq
     else
-      let st := st.onTask u.id fun v => { v with inv := { v.inv with rendered := true, digest := ev.digest } }
-      (st.dropWithdrawn u.id).1
+      let st := st.onTask u.seq fun v => { v with inv := { v.inv with rendered := true, digest := ev.digest } }
+      (st.dropWithdrawn u.seq).1
 
 def St.prepared (st : St) (ev : Prepared) : St :=
   let (st, took) := st.takePending ev.effect
@@ -418,23 +433,23 @@ def St.prepared (st : St) (ev : Prepared) : St :=
   match st.taskByEffect ev.effect with
   | none => st
   | some u =>
-    let st := st.onTask u.id fun v => { v with effect := 0, phase := TaskQueued }
+    let st := st.onTask u.seq fun v => { v with effect := 0, phase := TaskQueued }
     let (st, newer) := st.observe u.agent ev.obs
     let now := st.s.now
     let st :=
-      if ev.outcome == PrepareOK then st.onTask u.id fun v => { v with inv := { v.inv with prepared := true } }
+      if ev.outcome == PrepareOK then st.onTask u.seq fun v => { v with inv := { v.inv with prepared := true } }
       else if ev.outcome == PrepareBusy then
-        let st := st.onTask u.id closeInvocation
+        let st := st.onTask u.seq closeInvocation
         if newer then st.onSession u.agent (fun x => { x with activity := ActivityTurn }) else st
       else if ev.outcome == PrepareRefused then
-        let st := st.onTask u.id fun v => { v with sendAt := now + st.l.probeInterval }
-        let id := "refused:" ++ u.id ++ ":" ++ toString u.inv.id
+        let st := st.onTask u.seq fun v => { v with sendAt := now + st.l.probeInterval }
+        let id := "refused:" ++ deliverSubject u.agent u.id ++ ":" ++ toString u.inv.id
         let cause := "the working copy holds work; its start at the branch was refused"
         if u.inv.refusalTold then st else
         let st := st.addNotice id (st.sess u.agent).facts.owner "" cause false
-        st.onTask u.id fun v => { v with inv := { v.inv with refusalTold := true } }
+        st.onTask u.seq fun v => { v with inv := { v.inv with refusalTold := true } }
       else st
-    (st.dropWithdrawn u.id).1
+    (st.dropWithdrawn u.seq).1
 
 /-- `busy`: the agent answers that it is in a turn of its own, so a turn the task started is not
 the task's. -/
@@ -445,14 +460,14 @@ def St.busy (st : St) (agent task : String) (newer : Bool) : St :=
 /-- A busy, refused or lost answer to the prompt of `u`: the state, and whether the task went. -/
 def St.answerRejected (st : St) (u : Task) (ev : PromptAnswer) (newer : Bool) : St × Bool :=
   if ev.outcome == AnswerBusy then
-    let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
+    let st := st.onTask u.seq fun v => { closeInvocation v with phase := TaskQueued }
     (st.busy u.agent u.id newer, false)
   else if ev.outcome == AnswerRefused then
-    let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
-    let (st, dropped) := st.dropWithdrawn u.id
+    let st := st.onTask u.seq fun v => { closeInvocation v with phase := TaskQueued }
+    let (st, dropped) := st.dropWithdrawn u.seq
     if dropped then (st, true) else (st.chargePrompt u.agent, false)
   else if ev.outcome == AnswerLost then
-    let st := st.onTask u.id fun v => { v with phase := TaskQueued }
+    let st := st.onTask u.seq fun v => { v with phase := TaskQueued }
     if newer || ev.obs == (default : Obs) then
       (st.onSession u.agent fun x => { x with activity := ActivityUnknown }, false)
     else (st, false)
@@ -462,15 +477,15 @@ def St.answerRejected (st : St) (u : Task) (ev : PromptAnswer) (newer : Bool) : 
 def St.answerOutcome (st : St) (u : Task) (ev : PromptAnswer) (newer : Bool) : St :=
   let now := st.s.now
   if ev.outcome == AnswerAccepted then
-    let st := st.onTask u.id fun v => { v with inv := { v.inv with accepted := true } }
+    let st := st.onTask u.seq fun v => { v with inv := { v.inv with accepted := true } }
     if u.phase != TaskPrompting then st
     else if u.inv.sawStart then
-      let st := st.onTask u.id fun v => { v with phase := TaskRunning, deadline := now + st.l.resultBound }
-      st.confirm u.id
-    else st.onTask u.id fun v => { v with phase := TaskAccepted, deadline := now + st.l.turnBound }
+      let st := st.onTask u.seq fun v => { v with phase := TaskRunning, deadline := now + st.l.resultBound }
+      st.confirm u.seq
+    else st.onTask u.seq fun v => { v with phase := TaskAccepted, deadline := now + st.l.turnBound }
   else
     let r := st.answerRejected u ev newer
-    if r.2 then r.1 else (r.1.dropWithdrawn u.id).1
+    if r.2 then r.1 else (r.1.dropWithdrawn u.seq).1
 
 def St.promptAnswer (st : St) (ev : PromptAnswer) : St :=
   let (st, took) := st.takePending ev.effect
@@ -478,7 +493,7 @@ def St.promptAnswer (st : St) (ev : PromptAnswer) : St :=
   match st.taskByEffect ev.effect with
   | none => st
   | some u =>
-    let st := st.onTask u.id fun v => { v with effect := 0 }
+    let st := st.onTask u.seq fun v => { v with effect := 0 }
     let (st, newer) := st.observe u.agent ev.obs
     st.answerOutcome u ev newer
 
@@ -509,24 +524,24 @@ def ladder (l : Limits) (m : Int64) : Core.Time :=
   min (l.providerRetryFirst <<< (min (m - 1) 5)) l.providerRetryMax
 
 /-- A task back in the queue after a result: a withdrawn one goes, any other owes again. -/
-def St.requeueOrDrop (st : St) (id : String) : St :=
-  let (st, dropped) := st.dropWithdrawn id
-  if dropped then st else st.requeued id
+def St.requeueOrDrop (st : St) (seq : Int64) : St :=
+  let (st, dropped) := st.dropWithdrawn seq
+  if dropped then st else st.requeued seq
 
 /-- A result that a turn ran with a provider's error: the task waits out its retry ladder. -/
 def St.resultError (st : St) (u : Task) (ev : PromptResult) (cls : ResultClass) (now : Core.Time) : St :=
-  match st.taskOfID u.id with
+  match st.taskBySeq u.seq with
   | none => st
   | some v =>
     let errors := v.providerErrors + 1
     let note := ev.code ++ ":" ++ toString ev.httpStatus
-    let st := st.onTask v.id fun w => { closeInvocation w with
+    let st := st.onTask v.seq fun w => { closeInvocation w with
       phase := TaskQueued, providerErrors := errors, sendAt := now + ladder st.l errors,
       note := note }
     let st := if cls == ResultClass.fails then
         st.emit (failEffect ⟨v.agent, ev.launch, "provider_error"⟩)
       else st
-    st.requeueOrDrop v.id
+    st.requeueOrDrop v.seq
 
 /-- The result of the prompt of `u` by its class, once its effect is cleared and its observation
 read. -/
@@ -534,48 +549,48 @@ def St.resultOutcome (st : St) (u : Task) (ev : PromptResult) (newer : Bool) : S
   let now := st.s.now
   match resultClass ev with
   | ResultClass.ran =>
-    let st := st.confirm u.id
-    match st.taskOfID u.id with
+    let st := st.confirm u.seq
+    match st.taskBySeq u.seq with
     | none => st
     | some v =>
       let st := st.emit (taskEndedEffect ⟨v.agent, v.id, v.inv.id, ev.completed, v.assignment⟩)
-      st.removeTask v.id
+      st.removeTask v.seq
   | ResultClass.busy =>
-    let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
+    let st := st.onTask u.seq fun v => { closeInvocation v with phase := TaskQueued }
     let st := st.busy u.agent u.id newer
-    st.requeueOrDrop u.id
+    st.requeueOrDrop u.seq
   | ResultClass.noTurn =>
-    let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
-    let (st, dropped) := st.dropWithdrawn u.id
-    if dropped then st else (st.chargePrompt u.agent).requeueOrDrop u.id
-  | cls => (st.confirm u.id).resultError u ev cls now
+    let st := st.onTask u.seq fun v => { closeInvocation v with phase := TaskQueued }
+    let (st, dropped) := st.dropWithdrawn u.seq
+    if dropped then st else (st.chargePrompt u.agent).requeueOrDrop u.seq
+  | cls => (st.confirm u.seq).resultError u ev cls now
 
 def St.promptResult (st : St) (ev : PromptResult) : St :=
-  match st.taskOfID ev.task with
+  match st.taskOfID ev.agent ev.task with
   | none => st
   | some u =>
-    if u.agent != ev.agent || staleResult u ev.launch ev.send then st else
+    if staleResult u ev.launch ev.send then st else
     let st := if u.effect != 0 then (st.takePending u.effect).1 else st
-    let st := st.onTask u.id fun v => { v with effect := 0 }
+    let st := st.onTask u.seq fun v => { v with effect := 0 }
     let st := st.onSession u.agent fun x => { x with turnBy := if x.turnBy == u.id then "" else x.turnBy }
     let (st, newer) :=
       if (st.sess u.agent).launch == ev.launch then st.observe u.agent ev.obs else (st, false)
     st.resultOutcome u ev newer
 
 def St.lateRefusal (st : St) (ev : LateRefusal) : St :=
-  match st.taskOfID ev.task with
+  match st.taskOfID ev.agent ev.task with
   | none => st
   | some u =>
-    if u.agent != ev.agent || staleResult u ev.launch ev.send ||
+    if staleResult u ev.launch ev.send ||
         (u.phase != TaskAccepted && u.phase != TaskRunning) then st else
     let (st, newer) :=
       if (st.sess u.agent).launch == ev.launch then st.observe u.agent ev.obs else (st, false)
-    let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
-    if ev.code == "session_busy" then (st.busy u.agent u.id newer).requeueOrDrop u.id
+    let st := st.onTask u.seq fun v => { closeInvocation v with phase := TaskQueued }
+    if ev.code == "session_busy" then (st.busy u.agent u.id newer).requeueOrDrop u.seq
     else
       let st := st.onSession u.agent fun x => { x with turnBy := if x.turnBy == u.id then "" else x.turnBy }
-      let (st, dropped) := st.dropWithdrawn u.id
-      if dropped then st else (st.chargePrompt u.agent).requeueOrDrop u.id
+      let (st, dropped) := st.dropWithdrawn u.seq
+      if dropped then st else (st.chargePrompt u.agent).requeueOrDrop u.seq
 
 def St.turnOutcome (st : St) (ev : TurnOutcome) : St :=
   match st.session ev.agent with
@@ -615,21 +630,21 @@ def St.down (st : St) (ev : Down) : St :=
     let st := if x.launch == ev.launch then
         st.onSession ev.agent fun y => { y with up := false, activity := ActivityUnknown, turnBy := "" }
       else st
-    let one := fun (st : St) (id : String) =>
-      match st.taskOfID id with
+    let one := fun (st : St) (seq : Int64) =>
+      match st.taskBySeq seq with
       | none => st
       | some u =>
         if u.agent != ev.agent then st else
         if u.phase == TaskQueued then
-          if u.inv.id != 0 && u.inv.launch == ev.launch then st.onTask id closeInvocation else st
+          if u.inv.id != 0 && u.inv.launch == ev.launch then st.onTask seq closeInvocation else st
         else
         let st := if u.phase == TaskRunning && ev.cut then
-            let st := st.onTask id fun v => { v with interrupted := true }
+            let st := st.onTask seq fun v => { v with interrupted := true }
             st.emit (invalidateEffect ⟨u.agent, u.id, u.inv.id⟩)
           else st
-        let st := st.onTask id fun v => { closeInvocation v with phase := TaskQueued, doubt := false, effect := 0 }
-        st.requeueOrDrop id
-    let st := (st.s.tasks.map (·.id)).foldl one st
+        let st := st.onTask seq fun v => { closeInvocation v with phase := TaskQueued, doubt := false, effect := 0 }
+        st.requeueOrDrop seq
+    let st := (st.s.tasks.map (·.seq)).foldl one st
     let st := if ev.cause != "" then
         st.onSession ev.agent fun y => { y with endToTell := ev.cause, endOOM := ev.oom }
       else st
@@ -652,14 +667,14 @@ def St.facts (st : St) (ev : AgentFacts) : St :=
   let st := st.onSession ev.agent fun x => { x with facts := ev.facts, known := true }
   if known && was == "" && ev.facts.blocked != "" then st.mootAgent ev.agent (blockWithdrawal ev.facts.blocked)
   else if (!known || was != "") && ev.facts.blocked == "" then
-    let one := fun (st : St) (id : String) =>
-      match st.taskOfID id with
+    let one := fun (st : St) (seq : Int64) =>
+      match st.taskBySeq seq with
       | none => st
       | some u =>
-        if u.agent == ev.agent && u.withdrawn == "" && u.phase != TaskRunning && !st.carries u.id then
-          st.openDeliver id
+        if u.agent == ev.agent && u.withdrawn == "" && u.phase != TaskRunning && !st.carries u then
+          st.openDeliver u.agent u.id
         else st
-    (st.s.tasks.map (·.id)).foldl one st
+    (st.s.tasks.map (·.seq)).foldl one st
   else st
 
 /-! ## The stream's rows -/
@@ -669,14 +684,14 @@ from its record. The replayed turn is over, so the result bound runs from it. -/
 def St.replayedStart (st : St) (ev : Turn) : St :=
   let (st, newer) := st.observe ev.agent ev.obs
   if !newer then st else
-  match st.taskOfID ev.task with
+  match st.taskOfID ev.agent ev.task with
   | none => st
   | some u =>
-    if u.agent != ev.agent || u.inv.id == 0 || u.inv.launch != ev.launch ||
+    if u.inv.id == 0 || u.inv.launch != ev.launch ||
         (u.phase != TaskPrompting && u.phase != TaskAccepted && u.phase != TaskRunning) then st else
     let now := st.s.now
-    let st := st.onTask u.id fun v => { v with deadline := now + st.l.resultBound, phase := TaskRunning }
-    st.confirm u.id
+    let st := st.onTask u.seq fun v => { v with deadline := now + st.l.resultBound, phase := TaskRunning }
+    st.confirm u.seq
 
 def St.turnStarted (st : St) (ev : Turn) : St :=
   match st.session ev.agent with
@@ -698,9 +713,9 @@ def St.turnStarted (st : St) (ev : Turn) : St :=
     | some u =>
       let st := st.onSession ev.agent fun y => { y with turnBy := u.id }
       if u.inv.accepted then
-        let st := st.onTask u.id fun v => { v with phase := TaskRunning }
-        st.confirm u.id
-      else st.onTask u.id fun v => { v with inv := { v.inv with sawStart := true } }
+        let st := st.onTask u.seq fun v => { v with phase := TaskRunning }
+        st.confirm u.seq
+      else st.onTask u.seq fun v => { v with inv := { v.inv with sawStart := true } }
 
 def St.turnEnded (st : St) (ev : Turn) : St :=
   match st.session ev.agent with
@@ -711,10 +726,10 @@ def St.turnEnded (st : St) (ev : Turn) : St :=
     if !newer || ev.replay then st else
     let now := st.s.now
     let st := st.onSession ev.agent fun y => { y with activity := ActivityIdle }
-    let st := match st.taskOfID x.turnBy with
+    let st := match st.taskOfID ev.agent x.turnBy with
       | some u =>
         if u.phase == TaskRunning then
-          st.onTask u.id fun v => { v with deadline := now + st.l.resultBound }
+          st.onTask u.seq fun v => { v with deadline := now + st.l.resultBound }
         else st
       | none => st
     let st := st.onSession ev.agent fun y => { y with turnBy := "" }
@@ -835,11 +850,11 @@ def St.workPoint (st : St) (ev : WorkPoint) : St :=
   | some o =>
     if o.episode != ev.episode then st else
     if ev.kind == KindDeliver then
-      match st.taskOfID o.carrier with
+      match st.carrierTask o.carrier with
       | none => st
       | some u =>
         if (u.phase == TaskAccepted || u.phase == TaskRunning) && !u.started then
-          st.onTask u.id fun v => { v with phase := TaskQueued, doubt := false }
+          st.onTask u.seq fun v => { v with phase := TaskQueued, doubt := false }
         else st
     else if ev.kind == KindNotice then
       match st.noticeOf ev.subject with
@@ -953,15 +968,15 @@ def St.expireOne (st : St) (d : Due) : St :=
     | none => st
     | some u =>
       if d.order == expireNoTurn then
-        let st := st.onTask u.id fun v => { v with phase := TaskQueued }
-        let (st, dropped) := st.dropWithdrawn u.id
+        let st := st.onTask u.seq fun v => { v with phase := TaskQueued }
+        let (st, dropped) := st.dropWithdrawn u.seq
         if dropped then st else st.chargePrompt u.agent
       else if d.order == expireNoResult then
-        let st := st.onTask u.id fun v => { v with phase := TaskQueued }
-        (st.dropWithdrawn u.id).1
+        let st := st.onTask u.seq fun v => { v with phase := TaskQueued }
+        (st.dropWithdrawn u.seq).1
       else
-        let st := st.onTask u.id fun v => { v with doubt := false, phase := TaskQueued }
-        (st.dropWithdrawn u.id).1
+        let st := st.onTask u.seq fun v => { v with doubt := false, phase := TaskQueued }
+        (st.dropWithdrawn u.seq).1
 
 /-- `expire`: each deadline that has come, in ascending (time, order, key), each handler reading
 its row again. -/
@@ -996,7 +1011,7 @@ def St.relaunchRecord (st : St) (agent : String) : St × Bool :=
   let st := st.setState { st.s with lastSeq := seq }
   let u : Task := { (default : Task) with id := id, agent := agent, seq := seq, phase := TaskQueued }
   let st := st.addTask u
-  (st.openDeliver id, true)
+  (st.openDeliver agent id, true)
 
 /-- The first element `p` takes, with its index in the list from `i`. -/
 def firstIdx (p : α → Bool) : List α → Nat → Option (Nat × α)

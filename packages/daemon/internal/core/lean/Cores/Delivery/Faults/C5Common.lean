@@ -26,13 +26,15 @@ def readyT1 : Event := taskReadyOf 2000 "T1" worker
 def oneTask : List Event := upPrefix ++ [readyT1]
 
 def withdrawT1 : Event :=
-  { (default : Event) with kind := EventTaskWithdrawn, «at» := 3000, withdrawn := ⟨"T1", "the plan changed"⟩ }
+  { (default : Event) with
+    kind := EventTaskWithdrawn, «at» := 3000, withdrawn := ⟨"T1", "the plan changed", worker⟩ }
 
 def downWorker : Event :=
   { (default : Event) with kind := EventDown, «at» := 3000, down := ⟨worker, 1, "died", false, false⟩ }
 
 def workPointT1 : Event :=
-  { (default : Event) with kind := EventWorkPoint, «at» := 200000, workPoint := ⟨KindDeliver, "T1", 1⟩ }
+  { (default : Event) with
+    kind := EventWorkPoint, «at» := 200000, workPoint := ⟨KindDeliver, deliverSubject worker "T1", 1⟩ }
 
 def acceptedPublish : Event :=
   { (default : Event) with kind := EventPublished, «at» := 3000, published := ⟨1, PublishAccepted⟩ }

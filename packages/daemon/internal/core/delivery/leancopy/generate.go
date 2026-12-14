@@ -292,7 +292,11 @@ func (g *generator) next() {
 	case 5, 6, 7:
 		g.taskReady(worker)
 	case 8:
-		g.add(delivery.NewTaskWithdrawn(g.at, g.pick(taskIDs), "the plan changed"))
+		withdrawer := worker
+		if g.chance(6) {
+			withdrawer = "" // a task_withdrawn naming no agent changes nothing
+		}
+		g.add(delivery.NewTaskWithdrawn(g.at, withdrawer, g.pick(taskIDs), "the plan changed"))
 	case 9, 10:
 		g.add(delivery.NewNoticeReady(g.at, delivery.NoticeReady{Notice: g.pick(notices), To: agent,
 			Issue: "INFRA-1", Cause: "overdue", Telling: g.chance(3)}))

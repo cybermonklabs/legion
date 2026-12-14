@@ -21,20 +21,23 @@ const (
 	routedWorker     = "worker-a"
 	routedController = "ctl"
 	routedTask       = "T1"
+	// routedSubject is the deliver obligation's subject: the worker's task, since a task id is unique
+	// per agent only.
+	routedSubject = routedWorker + "/" + routedTask
 
 	readyAt           core.Time = 2_000
 	taskWorkPoint     core.Time = readyAt + 120_000
 	taskDeadline      core.Time = taskWorkPoint + 3_770_000
 	taskControlPoint  core.Time = taskDeadline - 1_890_000
 	taskOutagePoint   core.Time = taskDeadline - 10_000
-	ownerTelling                = "tell:owner:deliver:T1:1"
-	controllerTelling           = "tell:controller:deliver:T1:1"
+	ownerTelling                = "tell:owner:deliver:" + routedSubject + ":1"
+	controllerTelling           = "tell:controller:deliver:" + routedSubject + ":1"
 )
 
 var (
 	routedDefaults = daemon.DeliveryLimits{Delivery: delivery.Defaults(), Table: daemon.DefaultLimits()}
 	// owedTask is the deliver obligation the task's ready opens: the delivery core's first episode.
-	owedTask = daemon.ID{Kind: delivery.KindDeliver, Subject: routedTask, Episode: 1}
+	owedTask = daemon.ID{Kind: delivery.KindDeliver, Subject: routedSubject, Episode: 1}
 )
 
 // routedEvent is one event of a fixed case, built from the state before it, since the delivery
@@ -182,7 +185,7 @@ func routedCases() []routedCase {
 				if after.Table.Entries != nil {
 					return fmt.Errorf("the entries are %+v after the turn started, want none", after.Table.Entries)
 				}
-				if want := []daemon.Highest{{Kind: delivery.KindDeliver, Subject: routedTask, Episode: 1}}; !reflect.DeepEqual(after.Table.Highest, want) {
+				if want := []daemon.Highest{{Kind: delivery.KindDeliver, Subject: routedSubject, Episode: 1}}; !reflect.DeepEqual(after.Table.Highest, want) {
 					return fmt.Errorf("the Highest list is %+v, want %+v", after.Table.Highest, want)
 				}
 				if deliveryEffectIndex(effects, deliveryKind(delivery.EffectTaskStarted)) < 0 {

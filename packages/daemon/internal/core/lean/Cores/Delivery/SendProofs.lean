@@ -98,14 +98,12 @@ theorem same_of_eq {s s' : State} (h1 : s'.sessions = s.sessions) (h2 : s'.now =
 
 /-! ## The primitives of the dispatch -/
 
-theorem openDeliver_same (st : St) (id : String) : Same st.s (st.openDeliver id).s := by
+theorem openDeliver_same (st : St) (a id : String) : Same st.s (st.openDeliver a id).s := by
   unfold St.openDeliver
+  dsimp only
   split
   · exact Same.refl _
-  · dsimp only
-    split
-    · exact Same.refl _
-    · exact same_of_eq rfl rfl rfl
+  · exact same_of_eq rfl rfl rfl
 
 theorem ask_same (st : St) (b : String) : Same st.s (st.ask b).1.s := by
   unfold St.ask
@@ -125,7 +123,7 @@ theorem relaunchRecord_keeps (st : St) (a b : String) (hab : b ≠ a) :
   · split
     · exact Keeps.refl _ _
     · simp only [St.setState_eq, St.addTask_eq]
-      refine Keeps.trans ?_ ((openDeliver_same _ _).keeps a)
+      refine Keeps.trans ?_ ((openDeliver_same _ _ _).keeps a)
       refine ⟨fun _ => rfl, rfl, ?_⟩
       simp only [tasksOf]
       exact filter_insertBy _ _ _ (by simp [hab]) _
@@ -273,7 +271,7 @@ theorem St.relaunchRecord_keys (b : String) : SessKeys st.s (st.relaunchRecord b
   unfold St.relaunchRecord; dsimp only; repeat' split
   all_goals first
     | exact SessKeys.refl _
-    | exact (SessKeys.refl _).trans (openDeliver_same _ _).1
+    | exact (SessKeys.refl _).trans (openDeliver_same _ _ _).1
 
 theorem St.send_keys (b : String) : SessKeys st.s (st.send b).1.s := by
   rcases send_cases st b with ⟨h, -⟩ | ⟨-, -, -, -, -, -, -, hs, -⟩
