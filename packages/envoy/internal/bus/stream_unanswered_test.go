@@ -162,7 +162,7 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	defer cancel()
 
 	_, err := ensureStreamWithConfig(ctx, slog.Default(), lost, &cfg, capsAnUnsetStream, atStart)
-	if !unanswered(err) || !errors.Is(err, context.DeadlineExceeded) {
+	if !Unanswered(err) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a start whose stream read is never answered = %v, want the deadline back: a start that goes on sending writes no fatal line of its own", err)
 	}
 	if want := Stream + " STREAM.INFO"; !strings.Contains(err.Error(), want) {

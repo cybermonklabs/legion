@@ -15,29 +15,25 @@ import (
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
-// placementCode is JetStream's error code for a stream it cannot place (streams.PlacementCode): too
-// few peers for its copies, or a peer the meta leader still holds offline, as one is for a while
-// after a hold's restart.
-const placementCode = streams.PlacementCode
-
-// PlacementRefused reports whether err is JetStream's refusal to place a stream (placementCode),
-// read by its code in nats.go's two API errors, jsm.go's, or the API error of the topology
-// service's rules (internal/topology.Apply), by which `streams update` makes the topology table's
-// streams; never by its text.
+// PlacementRefused reports whether err is JetStream's refusal to place a stream
+// (streams.PlacementCode): too few peers for its copies, or a peer the meta leader still holds
+// offline, as one is for a while after a hold's restart. It reads the code in nats.go's two API
+// errors, jsm.go's, or the API error of the topology service's rules (internal/topology.Apply), by
+// which `streams update` makes the topology table's streams; never the text.
 func PlacementRefused(err error) bool {
 	var legacy *nats.APIError
-	if errors.As(err, &legacy) && legacy.ErrorCode == placementCode {
+	if errors.As(err, &legacy) && legacy.ErrorCode == streams.PlacementCode {
 		return true
 	}
 	var current *jetstream.APIError
-	if errors.As(err, &current) && current.ErrorCode == placementCode {
+	if errors.As(err, &current) && current.ErrorCode == streams.PlacementCode {
 		return true
 	}
 	var applied *reconcile.APIError
-	if errors.As(err, &applied) && applied.ErrCode == placementCode {
+	if errors.As(err, &applied) && applied.ErrCode == streams.PlacementCode {
 		return true
 	}
-	return jsm.IsNatsError(err, placementCode)
+	return jsm.IsNatsError(err, streams.PlacementCode)
 }
 
 // RetryPlacement runs fn, a create of a stream or bucket after a hold's restart, and runs it again
@@ -79,10 +75,10 @@ func RetryPlacementUntil(ctx context.Context, deadline time.Time, op string, out
 		select {
 		case <-within.Done():
 			if ctx.Err() != nil {
-				return unknownf(StepPostcheck, ctx.Err(), "%s: the command's context ended while JetStream refused to place it (code %d): %v", op, placementCode, err)
+				return unknownf(StepPostcheck, ctx.Err(), "%s: the command's context ended while JetStream refused to place it (code %d): %v", op, streams.PlacementCode, err)
 			}
 			return unknownf(StepPostcheck, err, "%s: JetStream refused to place it (code %d) until %s, the restart's limit; a refusal that outlasts it may be one no retry mends, such as more copies than the cluster has members",
-				op, placementCode, deadline.UTC().Format(time.RFC3339))
+				op, streams.PlacementCode, deadline.UTC().Format(time.RFC3339))
 		case <-time.After(restartPoll):
 		}
 		fmt.Fprintf(out, "%s: JetStream could not place it yet (attempt %d): %v; trying again\n", op, attempt, err)

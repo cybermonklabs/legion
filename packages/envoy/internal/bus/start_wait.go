@@ -213,7 +213,7 @@ func awaitStreamLeader(ctx context.Context, logger *slog.Logger, js nats.JetStre
 // runs only after a raise or a create of it answered, or a read found it. The one exception is a
 // member that has not yet applied a create, which answers "stream not found" for it
 // (bucketAppliedInterval): after a create (streamStep.awaitsApply) that answer is read again. A
-// read the server leaves unanswered (unanswered) says nothing of the stream, so it is read again,
+// read the server leaves unanswered (Unanswered) says nothing of the stream, so it is read again,
 // as sentAgain sends a request again. Each read is waited for up to the read limit of ctx's run of
 // reads (limitedRead), so one lost read costs the start a fraction of a second rather than the
 // caller's whole ten second wait after the fact it waits for is true; a read in flight when ctx
@@ -229,7 +229,7 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 			return fmt.Errorf("%s %s: %s when the wait ended, a read in flight: %s: %w", step, stream, want, behind, context.Cause(ctx))
 		case !answered:
 			behind = fmt.Sprintf("the stream's read drew no answer within %s", wait)
-		case unanswered(err):
+		case Unanswered(err):
 			behind = "the stream's read drew no answer: " + err.Error()
 		case step.awaitsApply() && BucketMissing(err):
 			behind = "the member has not applied the create yet: " + err.Error()
@@ -286,7 +286,7 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 	}
 }
 
-// sentAgain is what send answers, sent again while the server leaves it unanswered (unanswered)
+// sentAgain is what send answers, sent again while the server leaves it unanswered (Unanswered)
 // and ctx lasts, with request naming it in the line each further send logs to logger: the stream
 // read and the create of ensureStreamWithConfig, the handle open EnsureKeyValue makes, and
 // EnsureKeyValue's lookup of a KV bucket and its create (kv_ensure.go). A wait that runs out is
@@ -357,7 +357,7 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 		if !answered {
 			return last, unansweredUntil(sends-1, lastErr, context.Cause(ctx))
 		}
-		if !unanswered(err) {
+		if !Unanswered(err) {
 			return answer, err
 		}
 		last, lastErr = answer, err
@@ -480,7 +480,7 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 	value, answered, err = Bounded(readCtx, nil, read)
 	switch {
 	case answered && (errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting)):
-	case !answered || unanswered(err):
+	case !answered || Unanswered(err):
 		limit.lost()
 	default:
 		limit.answered(limit.clock.Now().Sub(sent))

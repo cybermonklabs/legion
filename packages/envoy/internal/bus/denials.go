@@ -393,7 +393,7 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 	for {
 		select {
 		case got := <-answered:
-			if unanswered(got.err) {
+			if Unanswered(got.err) {
 				// The refusal can be recorded after the send's wait ran out, nats.go handing the
 				// server's report over on another goroutine, so the record is read once more.
 				if denial := denied(sentAt); denial != nil {
@@ -438,7 +438,7 @@ func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T
 	}
 	sentAt := time.Now()
 	value, err := send()
-	if unanswered(err) {
+	if Unanswered(err) {
 		if denial := owner.deniedPublishOf(subjects(), sentAt); denial != nil {
 			return value, denial
 		}

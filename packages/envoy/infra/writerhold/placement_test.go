@@ -12,11 +12,13 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/streams"
 )
 
 // placementRefusal is JetStream's answer to a create it cannot place, as nats.go returns it.
 func placementRefusal() error {
-	return fmt.Errorf("create envoy_roles: %w", &nats.APIError{Code: 400, ErrorCode: placementCode, Description: "no suitable peers for placement, peer offline"})
+	return fmt.Errorf("create envoy_roles: %w", &nats.APIError{Code: 400, ErrorCode: streams.PlacementCode, Description: "no suitable peers for placement, peer offline"})
 }
 
 // RetryPlacement runs a create again while JetStream refuses to place it, by the refusal's code in
@@ -34,10 +36,10 @@ func TestRetryPlacement(t *testing.T) {
 		for name, refusal := range map[string]func() error{
 			"nats.go legacy": placementRefusal,
 			"nats.go jetstream": func() error {
-				return fmt.Errorf("create: %w", &jetstream.APIError{Code: 400, ErrorCode: placementCode, Description: "no suitable peers for placement"})
+				return fmt.Errorf("create: %w", &jetstream.APIError{Code: 400, ErrorCode: streams.PlacementCode, Description: "no suitable peers for placement"})
 			},
 			"jsm.go": func() error {
-				return fmt.Errorf("restore: %w", api.ApiError{Code: 400, ErrCode: placementCode, Description: "no suitable peers for placement"})
+				return fmt.Errorf("restore: %w", api.ApiError{Code: 400, ErrCode: streams.PlacementCode, Description: "no suitable peers for placement"})
 			},
 		} {
 			t.Run(name, func(t *testing.T) {

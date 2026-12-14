@@ -638,11 +638,6 @@ func TestStreamsCheckAsksNoInfoOfAMissingStream(t *testing.T) {
 	require.Positive(t, asked, "check asked no info at all, so the rule above read nothing")
 }
 
-// jsClusterNoPeers is JetStream's code for a create no set of peers can place (nats-server's
-// JSClusterNoPeersErrF, "no suitable peers for placement"), which nats.go names no constant for: what
-// a three-copy create draws while the meta leader counts a restarted member offline.
-const jsClusterNoPeers natsgo.ErrorCode = 10005
-
 // A create that update sends and the server refuses keeps the server's own error in its finding: on
 // a three-member cluster a five-copy create of ENVOY_NOTIFICATIONS finds too few peers and is
 // refused with code 10005, and the failure naming the stream carries Err, which errors.As reads as
@@ -667,7 +662,7 @@ func TestStreamsUpdateKeepsARefusedCreatesCode(t *testing.T) {
 	require.Equal(t, failure.Err.Error(), failure.What, "the finding's text changed")
 	var api *natsgo.APIError
 	require.ErrorAs(t, failure.Err, &api, "the refused create's finding lost the server's error: %s", failure.What)
-	require.Equal(t, jsClusterNoPeers, api.ErrorCode, "%s", failure.What)
+	require.Equal(t, natsgo.ErrorCode(streams.PlacementCode), api.ErrorCode, "%s", failure.What)
 }
 
 // landedAPI is a server with no JetStream whose JetStream API the test answers as a hub would

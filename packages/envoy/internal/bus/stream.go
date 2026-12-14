@@ -1471,7 +1471,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 			}
 			return created.Subjects, nil
 		}
-		if unanswered(err) || ctx.Err() != nil {
+		if Unanswered(err) || ctx.Err() != nil {
 			return nil, namedRequest(create, err)
 		}
 		if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
@@ -1480,7 +1480,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		info, err = awaitApplied(ctx, logger, "the stream",
 			"envoy nats stream another start created has not reached the member yet, waiting", slog.String("stream", Stream), streamNotFound, readStream)
 	}
-	if unanswered(err) || ctx.Err() != nil {
+	if Unanswered(err) || ctx.Err() != nil {
 		return nil, namedRequest(read, err)
 	}
 	if err != nil {
@@ -1593,7 +1593,7 @@ func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.Je
 	switch {
 	case errors.Is(err, nats.ErrStreamNotFound):
 		return nil, streamNotMade(Stream, err)
-	case unanswered(err) || ctx.Err() != nil:
+	case Unanswered(err) || ctx.Err() != nil:
 		return nil, namedRequest(read, err)
 	case err != nil:
 		return nil, err
@@ -1771,7 +1771,7 @@ type streamUpdate struct {
 // call then sends nothing more and reports it declined (streamUpdate): the stream ensure and the
 // keeper decline a stream a newer build stamped (newerBuild). Two answers say nothing of whether
 // the update landed, and after either the stream is read again:
-//   - an answer that never came (unanswered): nats-server v2.15.1 drops an update with no answer
+//   - an answer that never came (Unanswered): nats-server v2.15.1 drops an update with no answer
 //     when its metadata proposal fails because the term moved (jsClusteredStreamUpdateRequestLocked,
 //     server/jetstream_cluster.go), and v2.10.29 was seen to leave one of two replica changes
 //     proposed at once unanswered. A stream that holds what was asked for has taken the update; one
@@ -1823,7 +1823,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
 		case overlapRefused(err):
 			overlaps++
-		case !unanswered(err):
+		case !Unanswered(err):
 			return result, err
 		}
 		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
@@ -1878,10 +1878,12 @@ func maxConsumersRefused(err error) bool {
 	return err != nil && strings.Contains(err.Error(), maxConsumersRefusal)
 }
 
-// unanswered reports whether err is a JetStream request that drew no answer, rather than the
+// Unanswered reports whether err is a JetStream request that drew no answer, rather than the
 // server's refusal: its wait ran out (nats.ErrTimeout, context.DeadlineExceeded), or it was lost
-// with its connection (ErrRequestLostWithConnection).
-func unanswered(err error) bool {
+// with its connection (ErrRequestLostWithConnection). An update that drew no answer is joined
+// with the answer to the read after it only when this holds, and infra/streams reads such a join
+// as no answer by it.
+func Unanswered(err error) bool {
 	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection)
 }
 
@@ -1893,7 +1895,7 @@ func unanswered(err error) bool {
 // program reads them from (WithReplicas, WithStreamMaxBytes). One copy is never named: a server
 // refuses no stream for having one. nil, and a refusal of a request that changes none of them, are
 // returned as they are, and so is an error that is no answer of the server's at all: a request the
-// server left unanswered (unanswered) or one whose wait ended (context.Canceled, or the hang
+// server left unanswered (Unanswered) or one whose wait ended (context.Canceled, or the hang
 // guard's cause, which wraps context.DeadlineExceeded), since a server that answered nothing
 // refused no setting.
 //
@@ -1909,7 +1911,7 @@ func unanswered(err error) bool {
 // cap needs is nothing to an operator whose update was refused for another reason. A create is
 // never named: a create carries the cap on every nats-server.
 func refusedSettings(err error, deployed, request *nats.StreamConfig) error {
-	if err == nil || unanswered(err) || errors.Is(err, context.Canceled) {
+	if err == nil || Unanswered(err) || errors.Is(err, context.Canceled) {
 		return err
 	}
 	var settings []string

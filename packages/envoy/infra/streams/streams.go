@@ -371,11 +371,10 @@ const PlacementCode = 10005
 
 // answered reports whether err holds the hub's own answer refusing a request (*nats.APIError from
 // streamset.Ensure, *reconcile.APIError from Apply) or Apply's refusal of a difference
-// (*reconcile.Refusal), and no request that drew no answer: bus joins an update that drew none
-// with the answer to the read after it, and bus's own test of that (a timeout, a deadline or a
-// request lost with its connection) reads it here.
+// (*reconcile.Refusal), and no request that drew no answer (bus.Unanswered): bus joins an update
+// that drew none with the answer to the read after it exactly when bus.Unanswered holds.
 func answered(err error) bool {
-	if errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrRequestLostWithConnection) {
+	if bus.Unanswered(err) {
 		return false
 	}
 	var legacy *nats.APIError
@@ -394,27 +393,29 @@ func answered(err error) bool {
 // cannot be read again and an error that is not answered are UNKNOWN, since a write whose answer
 // was lost may have landed.
 func (r *Report) stop(stream string, err error, w *write) {
+	unknown := func(why string) { r.Unknown = append(r.Unknown, stream+": "+err.Error()+why) }
 	if !answered(err) {
-		r.Unknown = append(r.Unknown, stream+": "+err.Error())
+		unknown("")
 		return
 	}
 	var refused *nats.APIError
-	if w == nil || (errors.As(err, &refused) && refused.ErrorCode == PlacementCode) {
-		r.Failures = append(r.Failures, Finding{Stream: stream, What: err.Error(), Err: err})
-		return
+	settled := w == nil || (errors.As(err, &refused) && refused.ErrorCode == PlacementCode)
+	if !settled {
+		now, unread := w.read()
+		switch {
+		case unread != "":
+			unknown("; reading it again: " + unread)
+			return
+		case now.missing && !w.before.missing:
+			unknown("; read again, it is missing")
+			return
+		case !now.same(w.before):
+			r.Changes = append(r.Changes, changeFrom(stream, w.before, now))
+			unknown("; read again, it is changed, so the write landed")
+			return
+		}
 	}
-	now, unread := w.read()
-	switch {
-	case unread != "":
-		r.Unknown = append(r.Unknown, stream+": "+err.Error()+"; reading it again: "+unread)
-	case now.same(w.before):
-		r.Failures = append(r.Failures, Finding{Stream: stream, What: err.Error(), Err: err})
-	case now.missing:
-		r.Unknown = append(r.Unknown, stream+": "+err.Error()+"; read again, it is missing")
-	default:
-		r.Changes = append(r.Changes, changeFrom(stream, w.before, now))
-		r.Unknown = append(r.Unknown, stream+": "+err.Error()+"; read again, it is changed, so the write landed")
-	}
+	r.Failures = append(r.Failures, Finding{Stream: stream, What: err.Error(), Err: err})
 }
 
 func differences(drift []streamset.Difference) string {

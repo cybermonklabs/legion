@@ -106,7 +106,7 @@ func namedRequest(request string, err error) error {
 // errors named (namedJetStream), so one nats.go refuses while it reconnects the connection names
 // the reconnect: `KV_envoy_interests STREAM.INFO: bus: NATS is reconnecting`. The create's own
 // check of the server's version, which refuses before anything is sent, is named the same way
-// (createBucket). Such a send is an answer and not a silence (unanswered), so the step ends on it
+// (createBucket). Such a send is an answer and not a silence (Unanswered), so the step ends on it
 // at once, as it would on any answer, and sends it no more.
 //
 // The handle open this function ends with is sent again too when the server leaves it unanswered
@@ -273,7 +273,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			// end the start the create above has just carried through.
 			createdElsewhere = err != nil
 			kv, err = awaitBucketApplied(ctx, logger, config.Bucket, BucketMissing, lookUpBucket)
-		case unanswered(err) || ctx.Err() != nil:
+		case Unanswered(err) || ctx.Err() != nil:
 			// No answer, or the wait ended: the server refused nothing, so no setting is named.
 			err = namedRequest(create, err)
 		default:

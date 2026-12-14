@@ -465,9 +465,9 @@ func TestHoldTheCensusReadsTheRecordedFreshNames(t *testing.T) {
 func TestHoldTheMeasureStreamIsNotPostchecked(t *testing.T) {
 	roles := kvStreamPrefix + bus.RoleClaimBucket
 	changes := streamChanges(streams.Report{Changes: []streams.Finding{
-		{Stream: streamset.MeasureStream, What: "made"},
-		{Stream: kvStreamPrefix + legiontasks.Bucket, What: "made"},
-		{Stream: roles, What: "made"},
+		{Stream: streamset.MeasureStream, What: streams.Made},
+		{Stream: kvStreamPrefix + legiontasks.Bucket, What: streams.Made},
+		{Stream: roles, What: streams.Made},
 		{Stream: bus.Stream, What: "raised"},
 		{Stream: bus.Stream, Consumer: "old", What: "removed"},
 	}})

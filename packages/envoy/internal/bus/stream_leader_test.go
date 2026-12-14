@@ -142,7 +142,7 @@ func rowRead(t *testing.T, ctx context.Context, js nats.JetStreamContext, stream
 		switch {
 		case err == nil:
 			return info
-		case !unanswered(err) || ctx.Err() != nil:
+		case !Unanswered(err) || ctx.Err() != nil:
 			t.Fatalf("read %s: %v", stream, err)
 		default:
 			t.Logf("read %s drew no answer (%v); reading it again", stream, err)
