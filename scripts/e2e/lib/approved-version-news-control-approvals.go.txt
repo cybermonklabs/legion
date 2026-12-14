@@ -1,0 +1,39 @@
+//go:build e2e
+
+// This file is scripts/e2e/approved-version-news.sh's: its negative control writes it into a
+// scratch copy of the base commit alone, whose package daemon defines no versionNewsApprovals, the
+// seam the head's part-one driver reads a root's approvals in GET /legion/v1/state through. The
+// base's state names no `approvals`: it shows each step of its design gate in `gatedSteps`, with the
+// document the architect registered and the version a person approved, so this
+// versionNewsApprovals reads those, a step with no document registered being none it lists.
+package daemon
+
+import (
+	"encoding/json"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func versionNewsApprovals(issue json.RawMessage) (map[record.DesignStep]int, error) {
+	var read struct {
+		GatedSteps []struct {
+			Step            record.DesignStep `json:"step"`
+			ArtifactID      string            `json:"artifactId"`
+			ApprovedVersion *int              `json:"approvedVersion"`
+		} `json:"gatedSteps"`
+	}
+	if err := json.Unmarshal(issue, &read); err != nil {
+		return nil, err
+	}
+	approved := map[record.DesignStep]int{}
+	for _, step := range read.GatedSteps {
+		if step.ArtifactID == "" {
+			continue
+		}
+		approved[step.Step] = 0
+		if step.ApprovedVersion != nil {
+			approved[step.Step] = *step.ApprovedVersion
+		}
+	}
+	return approved, nil
+}

@@ -913,8 +913,9 @@ func TestAMergeWithNoMergedAtWaitsForTheMergersCompletion(t *testing.T) {
 
 // A defect reported in retro, then the retro's return to implementing for a cause that stays: the
 // return carries the defect, so the start task of implementing names it and the defect is carried
-// by the generation. That generation's merge marks it merged, so it holds nothing: no next change
-// starts for it, and the issue closes when the rest of the close passes.
+// by the generation. The project requires approval, so that start goes out on the approval seed's
+// read of the spec. That generation's merge marks the defect merged, so it holds nothing: no next
+// change starts for it, and the issue closes when the rest of the close passes.
 func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Parallel()
 	const text = "The retry never stops past its budget."
@@ -935,6 +936,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	if len(rows) != 1 || rows[0].carriedBy != waitGeneration || rows[0].merged {
 		t.Fatalf("the defects after the return = %+v, want the one carried by generation %d", rows, waitGeneration)
 	}
+	mustTake(t, "the approval seed's read", rig.fact(specRead(rig.issue(waitRoot), 2)))
 	_, start, ok := rig.workerStart(waitRoot, waitGeneration)
 	if !ok || start.Role != claim.RoleImplementer || !strings.Contains(start.Task, text) {
 		t.Fatalf("the implementer's start after the return = %+v (%t), want its task to name the defect %q", start, ok, text)
@@ -1356,7 +1358,8 @@ func TestAChangeDoesNotEndOnACheckWithNoResult(t *testing.T) {
 // passes in a read of the change's own generation. A read with no such check cannot answer the
 // reason, passes of before_merge or CI-owned checks cannot replace the look's checks, and an
 // all-pass read of the generation before the change, kept from before the change started or come
-// back late, ends nothing.
+// back late, ends nothing. The project requires approval, so the implementing step starts on the
+// approval seed's read of the spec.
 func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1413,6 +1416,7 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 			mustTake(t, "the change's planner handoff", rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RolePlanner,
 				Claim: planner.Claim, Task: planner.Ref.Task().String(), Generation: planner.Ref.Generation(), Entry: planner.Entry.Entry,
 				HandoffRecord: "change-plan", HandoffVersion: 1, Summary: "the repair is planned"}))
+			mustTake(t, "the approval seed's read", rig.fact(specRead(rig.issue(waitRoot), 2)))
 			rig.stands(waitRoot, phase.Implementing, "in_progress")
 			task := taskOf(t, rig.pool, rig.engine, waitRoot)
 			assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), task.Task, record.TaskRunning,

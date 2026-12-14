@@ -10,7 +10,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { type AnswerRow, daemonApiRecords } from "@legion/contracts/daemon-api-records";
+import {
+  type AnswerRow,
+  type DaemonApiRecords,
+  daemonApiRecords,
+} from "@legion/contracts/daemon-api-records";
 import * as legionApi from "@legion/contracts/legion-api";
 import { LegionReadyRequest } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -2034,11 +2038,30 @@ const clientSource = once(() => {
 /** The parse sites of the client's source, read once. */
 const clientParseSites = once(() => parseSites(clientSource()));
 
+/** The routes the build removed: each route a request record of an earlier contract holds and no
+ * request record of the build's own contract does. Such a route answers its removal refusal to
+ * every call, which no parse site reads, though a frozen row of the table still names it. */
+function removedRoutes(records: DaemonApiRecords): Set<string> {
+  const served = new Set(
+    records.requests
+      .filter((request) => request.contract === records.contract)
+      .map((request) => request.route)
+  );
+  return new Set(
+    records.requests.map((request) => request.route).filter((route) => !served.has(route))
+  );
+}
+
 /** What the table census finds wrong between the client and the table of the build whose daemon
  * API fixtures are `fixtureDir`: each answer the client parses that no row holds, and each row no
- * parse site of the client parses. */
+ * parse site of the client parses. A route the build removed is no route of a row. */
 function tableMismatches(fixtureDir: string): string[] {
-  const rows = daemonApiRecords(fixtureDir).answers;
+  const records = daemonApiRecords(fixtureDir);
+  const removed = removedRoutes(records);
+  const rows = records.answers.map((row) => ({
+    ...row,
+    routes: row.routes.filter((route) => !removed.has(route)),
+  }));
   const unmatched = new Map<string, AnswerRow[]>();
   for (const row of rows) {
     const key = answerKey(row.noBody, row.routes);

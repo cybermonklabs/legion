@@ -48,6 +48,13 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 	t.Helper()
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
 	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
+	return stopsAfterImplementing(t, pool, engine, root)
+}
+
+// stopsAfterImplementing walks root, at step 1 of the plan `implementer tester`, to its step 2,
+// where its owner stops its task a, so the root is held from testing for the stopped task.
+func stopsAfterImplementing(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) record.Issue {
+	t.Helper()
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
@@ -58,6 +65,20 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 			root.Key, held.Phase, held.Hold, engine.now())
 	}
 	return held
+}
+
+// readsSpecApprovedAtThree applies the approval seed's read of root's spec, which Dispatch shows a
+// person approved at version 3 of gateDoc, as the record's cache already holds it: the read raises
+// no approval and tells nobody, and it starts the implementation step that waits for it
+// (approvalRead), whose holder takes version 3 at its start.
+func readsSpecApprovedAtThree(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
+	t.Helper()
+	mustTake(t, "the approval seed's read", applyFacts(t, pool, engine)("approval-read", intake.ApprovalRead{Root: root.Key, Generation: root.Generation,
+		Documents: []intake.ApprovalDocument{{Step: record.DesignStepSpec, ArtifactID: gateDoc, ApprovedVersion: 3, Mark: record.EventMark{Seq: 5},
+			Actor: approvalReviewer}}}))
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
+		t.Fatalf("the implementer's starts after the approval seed's read = %+v, want one", starts)
+	}
 }
 
 // A person's todo on a root held because its owner stopped its task starts the task again at its
@@ -261,13 +282,17 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 	})
 }
 
-// stoppedWithItsSpecApproved is stoppedAtTesting on a root whose spec the record's cache holds
-// approved at version 3 from the start.
+// stoppedWithItsSpecApproved is stoppedAtTesting on a root of a project that requires approval of
+// its spec, whose spec the record's cache holds approved at version 3 from the start, and whose
+// implementer starts on the approval seed's read of that approval (readsSpecApprovedAtThree).
 func stoppedWithItsSpecApproved(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedApproval(t, pool, root.Key, record.DesignStepSpec, gateDoc, 3)
-	return stopsAtTesting(t, pool, engine, root)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
+	readsSpecApprovedAtThree(t, pool, engine, root)
+	return stopsAfterImplementing(t, pool, engine, root)
 }
 
 // restartsAtStepOne is a person's todo on key, a root held for its stopped task, which restarts
@@ -421,6 +446,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
 				move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
+				readsSpecApprovedAtThree(t, pool, engine, root)
 				walksTodaysLine(t, pool, root.Key, root.Generation)
 				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 				approveReview(t, pool, engine)

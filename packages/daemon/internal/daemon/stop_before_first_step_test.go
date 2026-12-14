@@ -26,9 +26,10 @@ import (
 // would take. A next change takes only its own plan or the default steps; an ordinary re-admission
 // takes its owner's last plan from its start. An obsolete task is refused without settling
 // anything. A valid task stops at no act, held from admitted, and no worker starts even once an
-// admission slot frees under an open gate. Earlier runs reach verifying through their merges,
-// and the real next-change transition or the canonical lingering-tree re-admission fixture opens
-// the stopped run. Generation 3 also keeps an earlier implementer's ready claim and session.
+// admission slot frees and the plan the stop settled completes the run's design. Earlier runs
+// reach verifying through their merges, and the real next-change transition or the canonical
+// lingering-tree re-admission fixture opens the stopped run. Generation 3 also keeps an earlier
+// implementer's ready claim and session.
 // The booted daemon's own apply callback exposes the underlying error api.factTaken withholds.
 func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 	t.Parallel()
@@ -95,11 +96,6 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			}
 			mergeRun := func(generation uint64) {
 				t.Helper()
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					return records.PutGate(ctx, tx, openSpecGate(key, int(generation)))
-				}); err != nil {
-					t.Fatalf("open the spec gate of %s at generation %d: %v", key, generation, err)
-				}
 				// Admission's first-phase transition settles the plan and starts its first step.
 				// The canonical merge fixture then stands that task at its merge.
 				if err := store.Transact(engine.OpenFact(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -287,8 +283,9 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("stop task %s of generation %d = %+v, underlying apply error: %v; want it taken", stop.Task, tc.generation, result.Refusal, err)
 			}
-			// Free the admission slot so later daemon passes have capacity (and, on a next change,
-			// an open design gate) yet still start no worker for the stopped task.
+			// Free the admission slot so later daemon passes have capacity, and the stopped run its
+			// design complete by the plan the stop settled, yet still start no worker for the stopped
+			// task.
 			finish(t, pool, records, other)
 			passed(t, pool, "after freeing the admission slot")
 			issue := d.state().Issues[key]

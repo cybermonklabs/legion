@@ -115,8 +115,7 @@ func rolePhaseRow(t *testing.T, pool *store.Pool, issue string, role claim.Role)
 // send the role the work its entry names.
 func entryEngine(t *testing.T) *workflow.Engine {
 	t.Helper()
-	return workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	return workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
 }
 
 // startPromoted raises role's entry on issue as the promotion of a re-admitted tree does

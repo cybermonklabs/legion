@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // awaitingRoot is askRoot waiting on question ask-q, from the hand-back at since.
@@ -54,7 +53,7 @@ func TestOnlyATreeSessionsQuestionDeclaresAHandBack(t *testing.T) {
 			AuthorSession: askArchitect.ID, Mark: askSeq(5)}, 5},
 		{"a question opened outside the tree", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion,
 			AuthorSession: askOutsider.ID, Mark: askSeq(5)}, 0},
-		{"the gate's approval request", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval,
+		{"an approval request", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval,
 			AuthorSession: askArchitect.ID, Mark: askSeq(5)}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,40 +100,27 @@ func TestALateHandBackAtOrBelowTheHandoutDeclaresNothing(t *testing.T) {
 	}
 }
 
-// A reply of a tree session that leaves a question of its own tree, or the approval request of the
-// root's closed design gate, with the person hands it back. A reply on an ask the root could never
-// wait on — one another tree opened, an approval request no gate names, or the request of a gate
-// already open — declares nothing, whoever leaves it with the person.
+// A reply of a tree session that leaves a question of its own tree with the person hands it back.
+// A reply on an ask the root could never wait on — one another tree opened, or an approval request
+// — declares nothing, whoever leaves it with the person.
 func TestAReplyOnAnAskTheRootCannotWaitOnDeclaresNothing(t *testing.T) {
 	t.Parallel()
-	approved := 2
 	for _, tc := range []struct {
 		name string
 		seed record.RootAsk
-		gate *record.DesignGate
 		want int64
 	}{
 		{"a question of the root's own tree", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion,
-			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, ByTree: true, Seq: 4}, nil, 6},
+			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, ByTree: true, Seq: 4}, 6},
 		{"a question the root's tree did not open", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion,
-			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, Seq: 4}, nil, 0},
-		{"an approval request no gate names", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskApproval, Artifact: "artifact-208",
-			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, ByTree: true, Seq: 4}, nil, 0},
-		{"the request of the root's closed gate", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskApproval, Artifact: "artifact-208",
-			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, Seq: 4}, &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}, 6},
-		{"a request of another document than the gate's", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskApproval, Artifact: "artifact-other",
-			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, Seq: 4}, &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}, 0},
-		{"the request of a gate already open", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskApproval, Artifact: "artifact-208",
-			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, Seq: 4}, &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2,
-			ApprovedVersion: &approved}, 0},
+			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, Seq: 4}, 0},
+		{"an approval request", record.RootAsk{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskApproval, Artifact: "artifact-208",
+			Open: true, WaitingOn: "agent", WaitingOnSeq: 4, ByTree: true, Seq: 4}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, apply := askRig(t)
 			row := tc.seed
 			seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutRootAsk(context.Background(), tx, row) })
-			if tc.gate != nil {
-				seedGate(t, pool, *tc.gate)
-			}
 			apply("hand-back", intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-q", WaitingOn: "human", Actor: askArchitect, Mark: askSeq(6)})
 			if got := declaredSeq(t, pool); got != tc.want {
 				t.Fatalf("declared_seq = %d, want %d", got, tc.want)
@@ -284,7 +270,7 @@ func TestAPersonsReviewOfTheSpecAnswersAQuestionWait(t *testing.T) {
 			pool, apply := askRig(t)
 			seedAt(t, pool, awaitingRoot(3), phase.AwaitingPerson)
 			seedQuestion(t, pool, "ask-q", 4)
-			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
+			cacheDocument(t, pool, "LEGION-208", record.DesignStepSpec, "artifact-208")
 			review := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: tc.kind, Version: 2,
 				Reason: "say more", Mark: tc.mark}
 			if tc.kind == intake.DispatchArtifactApproved {
@@ -314,7 +300,7 @@ func TestAChangesRequestThatAnswersAWaitIsNotAlsoToldAsANotice(t *testing.T) {
 	pool, apply := askRig(t)
 	seedAt(t, pool, awaitingRoot(3), phase.AwaitingPerson)
 	seedQuestion(t, pool, "ask-q", 4)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
+	cacheDocument(t, pool, "LEGION-208", record.DesignStepSpec, "artifact-208")
 	before := outboxRows(t, pool)
 	apply("changes", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactChangesRequested,
 		Version: 2, Reason: "say more", Mark: askSeq(8)})
@@ -328,7 +314,7 @@ func TestAChangesRequestThatAnswersAWaitIsNotAlsoToldAsANotice(t *testing.T) {
 func TestAChangesRequestToldByNoticeIsAHandout(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
+	cacheDocument(t, pool, "LEGION-208", record.DesignStepSpec, "artifact-208")
 	apply("q", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(5)})
 	if got := declaredSeq(t, pool); got != 5 {
 		t.Fatalf("declared_seq = %d, want the hand-back recorded", got)
@@ -350,7 +336,7 @@ func TestAChangesRequestToldByNoticeIsAHandout(t *testing.T) {
 func TestALateChangesRequestKeepsANewerHandBack(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
+	cacheDocument(t, pool, "LEGION-208", record.DesignStepSpec, "artifact-208")
 	apply("q", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(20)})
 	apply("changes", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactChangesRequested,
 		Version: 2, Reason: "say more", Mark: askSeq(18)})
@@ -374,16 +360,14 @@ func TestAHandBackRecordsWhenTheWaitBegins(t *testing.T) {
 	}
 }
 
-// Under gates.design: off a person's changes request is still the person's words: one on an older
-// version than the registration approved is told to the architect once, without closing the gate.
-// The registration's own approval is the daemon's, not a review that followed the request.
+// Under gates.design: off a person's changes request is still the person's words: one on the
+// root's primary document is told to the architect once, though the project requires no approval.
 // (Round 1, outside-whole P2-1.)
-func TestAnOffGateStillTellsAnOlderChangesRequest(t *testing.T) {
+func TestAChangesRequestIsToldUnderAProjectThatRequiresNoApproval(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAdmittedTree(t, pool, 1)
-	v := 2
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-1", ArtifactID: "artifact-1", LatestVersion: 2, ApprovedVersion: &v})
+	cacheDocument(t, pool, "LEGION-1", record.DesignStepSpec, "artifact-1")
 	apply := applyFacts(t, pool, testEngine(config.DesignGateOff, nil))
 	apply("changes-v1", intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "artifact-1", Kind: intake.DispatchArtifactChangesRequested,
 		Version: 1, Reason: "name the rollback path", Mark: record.EventMark{Seq: 5}})
@@ -410,7 +394,7 @@ func TestAnUnsequencedChangesReadThenItsLiveEventTellsTheReviewOnce(t *testing.T
 	root.Awaiting.Since.At = t0
 	seedAt(t, pool, root, phase.AwaitingPerson)
 	seedQuestion(t, pool, "ask-q", 3)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
+	cacheDocument(t, pool, "LEGION-208", record.DesignStepSpec, "artifact-208")
 	at := t0.Add(time.Minute)
 	apply("read", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactChangesRequested,
 		Version: 2, Reason: "say more", Mark: record.EventMark{At: at}})
@@ -438,7 +422,7 @@ func TestAnUnsequencedChangesReadThenItsLiveEventTellsTheReviewOnce(t *testing.T
 // one the answer's own write stored. The control is the same pair of details with no approval
 // after the review, where both name it.
 //
-// The last case needs that stored version: the gate holds an approval of version 1, an older
+// The last case needs that stored version: the record holds an approval of version 1, an older
 // version than the one reviewed, delivered after the wait began. It answers nothing of a review of
 // version 2, which is named; a review asked at no version would be asked at the approved version 1
 // instead, read as superseded by that approval, and dropped.
@@ -447,7 +431,7 @@ func TestARewordedChangesDetailDoesNotChangeWhetherTheResumeNamesTheReview(t *te
 	pool, apply := askRig(t)
 	seedAt(t, pool, awaitingRoot(3), phase.AwaitingPerson)
 	seedQuestion(t, pool, "ask-q", 3)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
+	cacheDocument(t, pool, "LEGION-208", record.DesignStepSpec, "artifact-208")
 	apply("changes", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactChangesRequested,
 		Version: 2, Reason: "say more", Mark: record.EventMark{Seq: 8, At: time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)}})
 	answered := recordedRoot(t, pool).Awaiting
@@ -457,21 +441,21 @@ func TestARewordedChangesDetailDoesNotChangeWhetherTheResumeNamesTheReview(t *te
 	reworded := *answered
 	reworded.AnsweredDetail = "the review of the second version, which says \"say more\""
 	approvedVersion := 2
-	approved := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: &approvedVersion,
-		ApprovedMark: record.EventMark{Seq: 9, At: time.Date(2026, 11, 13, 9, 5, 0, 0, time.UTC)}}
-	closed := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
+	approved := specApprovals(record.DesignApproval{Issue: "LEGION-208", ArtifactID: "artifact-208", ApprovedVersion: &approvedVersion,
+		ApprovedMark: record.EventMark{Seq: 9, At: time.Date(2026, 11, 13, 9, 5, 0, 0, time.UTC)}})
+	closed := specApprovals(record.DesignApproval{Issue: "LEGION-208", ArtifactID: "artifact-208"})
 	olderVersion := 1
-	olderApproved := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: &olderVersion,
-		ApprovedMark: record.EventMark{Seq: 9, At: time.Date(2026, 11, 13, 9, 5, 0, 0, time.UTC)}}
+	olderApproved := specApprovals(record.DesignApproval{Issue: "LEGION-208", ArtifactID: "artifact-208", ApprovedVersion: &olderVersion,
+		ApprovedMark: record.EventMark{Seq: 9, At: time.Date(2026, 11, 13, 9, 5, 0, 0, time.UTC)}})
 	for _, waiting := range []record.Awaiting{*answered, reworded} {
-		if task := resumeTask("LEGION-208", waiting, record.DesignStepSpec, specGates(approved), nil, true); !strings.Contains(task, "asks for no revision now") ||
+		if task := resumeTask("LEGION-208", waiting, approved, nil); !strings.Contains(task, "asks for no revision now") ||
 			strings.Contains(task, "revise the primary document as they ask") {
 			t.Errorf("resume task with the detail %q = %q, want the review the approval followed to ask for no revision", waiting.AnsweredDetail, task)
 		}
-		if task := resumeTask("LEGION-208", waiting, record.DesignStepSpec, specGates(closed), nil, true); !strings.Contains(task, "revise the primary document as they ask") {
+		if task := resumeTask("LEGION-208", waiting, closed, nil); !strings.Contains(task, "revise the primary document as they ask") {
 			t.Errorf("control: resume task with the detail %q and no approval = %q, want the review named", waiting.AnsweredDetail, task)
 		}
-		if task := resumeTask("LEGION-208", waiting, record.DesignStepSpec, specGates(olderApproved), nil, true); !strings.Contains(task, "revise the primary document as they ask") ||
+		if task := resumeTask("LEGION-208", waiting, olderApproved, nil); !strings.Contains(task, "revise the primary document as they ask") ||
 			strings.Contains(task, "asks for no revision now") {
 			t.Errorf("resume task with the detail %q and an approval of version 1 after it = %q, want the review of version 2 named: "+
 				"an approval of an older version answers nothing of it", waiting.AnsweredDetail, task)
@@ -486,160 +470,22 @@ func TestAnUnplaceableChangesRequestIsNeitherToldNorRecorded(t *testing.T) {
 	pool, apply := askRig(t)
 	seedAt(t, pool, awaitingRoot(3), phase.AwaitingPerson)
 	seedQuestion(t, pool, "ask-q", 4)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
+	cacheDocument(t, pool, "LEGION-208", record.DesignStepSpec, "artifact-208")
 	before := outboxRows(t, pool)
 	apply("changes", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactChangesRequested,
 		Version: 2, Reason: "say more", Mark: record.EventMark{At: time.Time{}}})
 	if got := outboxRows(t, pool); got != before {
 		t.Fatalf("outbox rows = %d, want the unplaceable request told to nobody (%d)", got, before)
 	}
-	if gate := recordedGate(t, pool); gate == nil || gate.ToldChangesVersion != nil {
-		t.Fatalf("gate = %+v, want the request not recorded as told", gate)
+	if marks := changesToldMarks(t, pool); marks != 0 {
+		t.Fatalf("the record holds %d told-once marks of changes requests, want the request not recorded as told", marks)
 	}
 }
 
-// A changes request recorded as told because the resume task would name it is no longer recorded
-// that way when the root leaves the workflow before it resumed: the next admission tells it.
-func TestAChangesRequestARootNeverResumedForIsNotRecordedAsTold(t *testing.T) {
-	t.Parallel()
-	pool, apply := askRig(t)
-	root := awaitingRoot(3)
-	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
-	root.Awaiting.AnsweredAt, root.Awaiting.AnsweredBy = &answered, record.AnsweredByChanges
-	root.Awaiting.AnsweredDetail = "version 2: \"say more\""
-	seedAt(t, pool, root, phase.AwaitingPerson)
-	version := 2
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2,
-		ToldChangesVersion: &version, ToldChangesReason: "say more"})
-	apply("parked", intake.DispatchIssue{Key: "LEGION-208", Seq: 20, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
-	if gate := recordedGate(t, pool); gate == nil || gate.ToldChangesVersion != nil {
-		t.Fatalf("gate = %+v, want the told record cleared with the root's leaving", gate)
-	}
-}
-
-// gateWaitRoot is askRoot waiting on version 2 of its spec document artifact-208, from the
-// hand-back at since, with its gate closed there and the approval request ask-approval with the
-// person.
-func gateWaitRoot(t *testing.T, pool *pgxpool.Pool, since int64) {
-	t.Helper()
-	root := askRoot()
-	root.Phase = phase.AwaitingPerson
-	root.Awaiting = &record.Awaiting{GateVersion: 2, Artifact: "artifact-208", Since: record.EventMark{Seq: since}}
-	seedAt(t, pool, root, phase.AwaitingPerson)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutRootAsk(context.Background(), tx, record.RootAsk{Issue: "LEGION-208", Ask: "ask-approval",
-			Kind: record.AskApproval, Artifact: "artifact-208", Open: true, WaitingOn: "human", WaitingOnSeq: since, Seq: since})
-	})
-}
-
-// An item of a wait on the gate that leaves the person by an act that is nobody's answer — a
-// session's note handing the approval request to the agent's turn, or a close of it by someone who
-// is not a person — moves the wait to the question still with the person, and with nothing else
-// with them answers it on that request, so the architect looks again rather than waiting for good.
-func TestTheGatesRequestLeavingThePersonMovesOrAnswersTheWait(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		question bool
-		fact     intake.Fact
-		by       record.Answer
-	}{
-		{"a session's note, a question still with the person", true,
-			intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-approval", WaitingOn: "agent", Actor: askOutsider, Mark: askSeq(9)}, ""},
-		{"a session's note, nothing else with the person", false,
-			intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-approval", WaitingOn: "agent", Actor: askOutsider, Mark: askSeq(9)}, record.AnsweredByTurn},
-		{"a session's close, nothing else with the person", false,
-			intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, State: "resolved", Actor: askOutsider, Mark: askSeq(9)},
-			record.AnsweredByClosed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, apply := askRig(t)
-			gateWaitRoot(t, pool, 5)
-			if tc.question {
-				seedQuestion(t, pool, "ask-q", 6)
-			}
-			apply("left", tc.fact)
-			waiting := recordedRoot(t, pool).Awaiting
-			switch {
-			case waiting == nil:
-				t.Fatal("the root's wait is gone, want it kept")
-			case tc.by == "" && (waiting.Ask != "ask-q" || waiting.GateVersion != 0 || waiting.AnsweredAt != nil || waiting.Since.Seq != 5):
-				t.Fatalf("wait = %+v, want it moved to ask-q from 5, unanswered", waiting)
-			case tc.by != "" && (waiting.AnsweredBy != tc.by || waiting.Ask != "ask-approval" || waiting.GateVersion != 0):
-				t.Fatalf("wait = %+v, want it answered by %s on the request ask-approval", waiting, tc.by)
-			}
-		})
-	}
-}
-
-// A newer spec version answers a wait on the gate when Dispatch recorded it after the wait began,
-// or when the gate seed's read, which gives a version no place, shows the request on the agent's
-// turn; a version recorded before the wait began, or read with the request still with the person,
-// is one the person is asked to review, so the wait moves to it and goes on.
-func TestANewerVersionAnswersAGateWaitOnlyWhenItFollowsIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		fact     intake.DispatchArtifact
-		answered bool
-	}{
-		{"its event after the wait began", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208",
-			Kind: intake.DispatchArtifactVersion, Version: 3, Mark: askSeq(9)}, true},
-		{"its event before the wait began", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208",
-			Kind: intake.DispatchArtifactVersion, Version: 3, Mark: askSeq(4)}, false},
-		{"the seed's read, the request with the agent", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208",
-			Kind: intake.DispatchArtifactVersion, Version: 3, RequestWaitsOnAgent: true}, true},
-		{"the seed's read, the request with the person", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208",
-			Kind: intake.DispatchArtifactVersion, Version: 3}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, apply := askRig(t)
-			gateWaitRoot(t, pool, 5)
-			apply("version", tc.fact)
-			waiting := recordedRoot(t, pool).Awaiting
-			if waiting == nil || waiting.GateVersion != 3 {
-				t.Fatalf("wait = %+v, want it on version 3", waiting)
-			}
-			if got := waiting.AnsweredAt != nil && waiting.AnsweredBy == record.AnsweredByVersion; got != tc.answered {
-				t.Fatalf("wait = %+v, answered by the version = %t, want %t", waiting, got, tc.answered)
-			}
-		})
-	}
-}
-
-// A changes request the resume would name though an ask act answered the wait first, placed after
-// the wait began, is likewise no longer recorded as told when the root leaves unresumed; one placed
-// before it, which a notice told, keeps its record. (Round 3, adversarial P3-1.)
-func TestALaterChangesRequestARootNeverResumedForIsNotRecordedAsTold(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		seq     int64
-		cleared bool
-	}{{"placed after the wait began", 7, true}, {"placed before it", 2, false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, apply := askRig(t)
-			root := awaitingRoot(3)
-			answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
-			root.Awaiting.AnsweredAt, root.Awaiting.AnsweredBy, root.Awaiting.AnsweredDetail = &answered, record.AnsweredByAsk, "ask-q"
-			seedAt(t, pool, root, phase.AwaitingPerson)
-			version := 2
-			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2,
-				ToldChangesVersion: &version, ToldChangesReason: "say more", ToldChangesMark: record.EventMark{Seq: tc.seq}})
-			apply("parked", intake.DispatchIssue{Key: "LEGION-208", Seq: 20, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
-			gate := recordedGate(t, pool)
-			if gate == nil || (gate.ToldChangesVersion == nil) != tc.cleared {
-				t.Fatalf("gate = %+v, want the told record cleared = %v", gate, tc.cleared)
-			}
-		})
-	}
-}
-
-// A child its blockers held does not start while its root waits on a person, though the tree's
-// design gate is open (a person's approval answered the wait): the root keeps its slot through
-// that wait (record.KeepsSlot; blockers.waitsOf leaves a root in awaiting_person out), and its
-// children start with its resume (advanceAdmittedTree), not with the gate's opening.
+// A child its blockers held does not start while its root waits on a person, though a person's
+// approval answered the wait: the root keeps its slot through that wait (record.KeepsSlot;
+// blockers.waitsOf leaves a root in awaiting_person out), and its children start with its resume
+// (advanceAdmittedTree).
 func TestAHeldChildDoesNotStartWhileItsRootWaitsOnAPerson(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -648,7 +494,7 @@ func TestAHeldChildDoesNotStartWhileItsRootWaitsOnAPerson(t *testing.T) {
 	root.Generation = 4
 	root.Awaiting.AnsweredAt, root.Awaiting.AnsweredBy, root.Awaiting.AnsweredDetail = &answered, record.AnsweredByApproval, "version 3"
 	seedAt(t, pool, root, phase.AwaitingPerson)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
+	seedApproval(t, pool, "LEGION-208", record.DesignStepSpec, "artifact-208", 3)
 	seedAdmittedChild(t, pool, "LEGION-209")
 	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
 	seedMirror(t, pool, "LEGION-300", "done")
@@ -672,7 +518,7 @@ func TestAHeldChildDoesNotStartWhileItsHandedOverRootWaitsOnAPerson(t *testing.T
 	root.Status, root.HandedOver = "todo", true
 	root.Awaiting.AnsweredAt, root.Awaiting.AnsweredBy, root.Awaiting.AnsweredDetail = &answered, record.AnsweredByApproval, "version 3"
 	seedAt(t, pool, root, phase.AwaitingPerson)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
+	seedApproval(t, pool, "LEGION-208", record.DesignStepSpec, "artifact-208", 3)
 	seedAdmittedChild(t, pool, "LEGION-209")
 	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
 	seedMirror(t, pool, "LEGION-300", "done")
@@ -682,163 +528,4 @@ func TestAHeldChildDoesNotStartWhileItsHandedOverRootWaitsOnAPerson(t *testing.T
 		t.Fatalf("the child = %s, want it admitted until its root resumes", got)
 	}
 	assertOutboxKinds(t, pool, []string{})
-}
-
-// A root waiting on its design gate when the operator switches gates.design to off is not left
-// suspended: no approval request counts with the gate off, so the next admission pass moves the wait
-// to a question of the tree still with the person, or, with none, answers it, and the architect
-// resumes told the gate is closed until its spec is registered. Either way the pass reports the
-// change, so admission reads the record again and resumes an answered root in that same pass.
-func TestAGateWaitIsDecidedOnceTheGateIsSwitchedOff(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		question bool
-	}{
-		{name: "nothing else with the person"},
-		{name: "a question still with the person", question: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			root := askRoot()
-			root.Phase = phase.AwaitingPerson
-			root.Awaiting = &record.Awaiting{GateVersion: 3, Artifact: "artifact-208", Since: record.EventMark{Seq: 5}}
-			seedAt(t, pool, root, phase.AwaitingPerson)
-			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3})
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutRootAsk(context.Background(), tx, record.RootAsk{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval,
-					Artifact: "artifact-208", Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true})
-			})
-			if tc.question {
-				seedQuestion(t, pool, "ask-q", 4)
-			}
-			changed := reconcileGateOff(t, pool)
-			if !changed {
-				t.Errorf("the pass reported no change, want it to report the wait it decided")
-			}
-			got := recordedRoot(t, pool)
-			if tc.question {
-				if got.Awaiting == nil || got.Awaiting.Ask != "ask-q" || got.Awaiting.GateVersion != 0 || got.Answered() || got.Awaiting.Since.Seq != 5 {
-					t.Fatalf("wait = %#v, want it moved to ask-q from 5, unanswered", got.Awaiting)
-				}
-				return
-			}
-			if !got.Answered() || got.Awaiting.AnsweredBy != record.AnsweredByApproval {
-				t.Fatalf("wait = %#v, want it answered", got.Awaiting)
-			}
-			task := resumeTask("LEGION-208", *got.Awaiting, record.DesignStepSpec,
-				specGates(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3}), nil, false)
-			for _, want := range []string{"no approval of your primary document version 3 is asked for", "closed at version 3", "register it at its current version, which opens the gate"} {
-				if !strings.Contains(task, want) {
-					t.Errorf("resume task = %q, want it to name %q", task, want)
-				}
-			}
-			for _, not := range []string{"is registered", "register_gate", "request approval"} {
-				if strings.Contains(task, not) {
-					t.Errorf("resume task = %q, want no %q: the gate is closed, and no approval is asked for", task, not)
-				}
-			}
-		})
-	}
-}
-
-// reconcileGateOff runs one ReconcileAwaiting pass over LEGION-208 with gates.design: off, and
-// returns whether it reported a change.
-func reconcileGateOff(t *testing.T, pool *pgxpool.Pool) bool {
-	t.Helper()
-	engine := testEngine(config.DesignGateOff, nil)
-	changed := false
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		_, changed, err = engine.ReconcileAwaiting(ctx, tx, "LEGION", []record.Issue{recordedRoot(t, pool)}, nil)
-		return err
-	}); err != nil {
-		t.Fatalf("reconcile the wait with the gate off: %v", err)
-	}
-	return changed
-}
-
-// A gate wait the gates.design: off rule answered is no person's approval. Should the operator turn
-// the gate back on before the root resumes, its task says the gate was off when the wait was
-// answered and that the spec is not approved, never that a person approved it.
-func TestAGateWaitTheGateOffAnsweredClaimsNoApprovalOnceTheGateIsOnAgain(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root := askRoot()
-	root.Phase = phase.AwaitingPerson
-	root.Awaiting = &record.Awaiting{GateVersion: 3, Artifact: "artifact-208", Since: record.EventMark{Seq: 5}}
-	seedAt(t, pool, root, phase.AwaitingPerson)
-	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3}
-	seedGate(t, pool, gate)
-	reconcileGateOff(t, pool)
-	got := recordedRoot(t, pool)
-	if !got.Answered() || got.Awaiting.AnsweredBy != record.AnsweredByApproval {
-		t.Fatalf("wait = %#v, want it answered, as approved on the wire", got.Awaiting)
-	}
-	task := resumeTask("LEGION-208", *got.Awaiting, record.DesignStepSpec, specGates(gate), nil, true)
-	for _, want := range []string{"design gate on LEGION-208 was off", "no person approved your primary document version 3 then;",
-		"Your primary document is not approved at version 3", "register that version with register_gate"} {
-		if !strings.Contains(task, want) {
-			t.Errorf("resume task = %q, want it to name %q", task, want)
-		}
-	}
-	for _, not := range []string{"was approved", "That approval no longer stands"} {
-		if strings.Contains(task, not) {
-			t.Errorf("resume task = %q, want no %q: no person approved the spec", task, not)
-		}
-	}
-}
-
-// Under gates.design: off a wait on a question is no wait on the gate: the pass leaves it on its
-// own question, though an older question of the tree is also with the person, and answers nothing
-// when none is (the question's own handlers decide that wait).
-func TestAQuestionWaitUnderGateOffIsLeftAsItIs(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		older bool
-	}{
-		{name: "an older question also with the person", older: true},
-		{name: "no question with the person"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			root := askRoot()
-			root.Phase = phase.AwaitingPerson
-			root.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 7}}
-			seedAt(t, pool, root, phase.AwaitingPerson)
-			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3})
-			if tc.older {
-				seedQuestion(t, pool, "ask-older", 4)
-				seedQuestion(t, pool, "ask-q", 7)
-			}
-			reconcileGateOff(t, pool)
-			got := recordedRoot(t, pool)
-			if got.Awaiting == nil || got.Awaiting.Ask != "ask-q" || got.Awaiting.GateVersion != 0 || got.Answered() || got.Awaiting.Since.Seq != 7 {
-				t.Fatalf("wait = %#v, want it left on ask-q from 7, unanswered", got.Awaiting)
-			}
-		})
-	}
-}
-
-// A wait on the gate under gates.design: off whose gate stands open is answered by the open gate in
-// the pass that finds it, not moved first to a question of the tree still with the person, and the
-// answer records the version the gate holds approved (record.AnsweredDocument.Version).
-func TestAnOpenGateAnswersAGateWaitUnderGateOffBeforeAnyQuestionMovesIt(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root := askRoot()
-	root.Phase = phase.AwaitingPerson
-	root.Awaiting = &record.Awaiting{GateVersion: 3, Artifact: "artifact-208", Since: record.EventMark{Seq: 5}}
-	seedAt(t, pool, root, phase.AwaitingPerson)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
-	seedQuestion(t, pool, "ask-q", 4)
-	if !reconcileGateOff(t, pool) {
-		t.Errorf("the pass reported no change, want it to report the wait it answered")
-	}
-	got := recordedRoot(t, pool)
-	if !got.Answered() || got.Awaiting.AnsweredBy != record.AnsweredByApproval || got.Awaiting.GateVersion != 3 ||
-		got.Awaiting.AnsweredDocument == nil || got.Awaiting.AnsweredDocument.Version != 3 {
-		t.Fatalf("wait = %#v, want it answered by the open gate at version 3", got.Awaiting)
-	}
 }

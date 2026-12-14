@@ -1,0 +1,27 @@
+//go:build e2e
+
+// This file is scripts/e2e/approved-version-news.sh's: its negative control writes it into a
+// scratch copy of the base commit alone, whose package daemon defines no seedApproved, the seam the
+// head's part-one seed writes the approvals of a root's documents through, which the start path's
+// told row is checked against. The base records a person's approval on the root's gate row of each
+// document, so this seedApproved writes that row, approved at the version it names.
+package daemon
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func seedApproved(ctx context.Context, tx pgx.Tx, records record.Store, root string, documents map[record.DesignStep]string, version int) error {
+	for step, artifact := range documents {
+		approved := version
+		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root, Step: step, ArtifactID: artifact, LatestVersion: version,
+			ApprovedVersion: &approved}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

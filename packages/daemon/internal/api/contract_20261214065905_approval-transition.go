@@ -60,6 +60,12 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // Every later version of such a root is still answered 409 PLAN_NOT_TAKEN, but for one that changes
 // nothing but the text of its running task `default`. The answer's shape does not move.
 //
+// `POST /legion/v1/signoff` and `POST /legion/v1/roots/close` answer `409
+// SIGNOFF_RESTING_ROOT_IN_WORKFLOW` no more: no root rests on an ancestor's basis, so a sign-off or
+// a close is refused only while an issue beneath it is in the workflow
+// (`SIGNOFF_CHILD_IN_WORKFLOW`) or a Dispatch child of it is open (`SIGNOFF_CHILD_OPEN`), in that
+// order. A refusal's shape does not move.
+//
 // The architect's `catch-up` notice states `approvals` (`step`, `artifact`, `approved`) in place of
 // `gates`, and the notice kinds of the gate's basis, of a carried gate and of a gate's opening are
 // gone; news of an approved change reaches only the workers whose task's `serves` cites a changed

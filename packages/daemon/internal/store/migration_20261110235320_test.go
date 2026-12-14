@@ -6,15 +6,16 @@ import (
 	"testing"
 )
 
-// 20261110235320's partial index holds one design-gates publish row per issue
-// (record.DesignGatesPublish, which writes the documents an issue's design-gate steps record onto
-// its Dispatch row), which is what lets the enqueue replace the pending row's payload rather than
-// queue beside it (record.Postgres.EnqueueDesignGates). It holds this kind's rows alone, so another
-// issue's publish and another kind's second row of the same issue are both untouched by it.
+// 20261110235320's partial index holds one design-gates publish row per issue, which is what let
+// the enqueue of the release that wrote the kind replace the pending row's payload rather than queue
+// beside it. It holds this kind's rows alone, so another issue's publish and another kind's second
+// row of the same issue are both untouched by it. 20261214072222_approval_transition drops the kind
+// and its index, so the test stops at this migration.
 func TestTheOutboxHoldsOneDesignGatesPublishOfAnIssueWith20261110235320(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	migrateThrough(t, store, 20261110235320)
 	queue := func(kind, issue string) error {
 		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, $2, '{}', 0, now(), '')`, kind, issue)

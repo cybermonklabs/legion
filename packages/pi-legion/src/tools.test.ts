@@ -2822,7 +2822,7 @@ test("read_state's summary lists the claim of a role of the deployment under its
     .map((line) => line.trim().split(" ")[0]);
   expect(under).toEqual([
     "slot",
-    "gate",
+    "approval",
     "architect",
     "planner",
     "implementer",

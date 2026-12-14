@@ -41,7 +41,8 @@ const designNewsVersion = 20261119203047
 // The negative control is the schema before the migration, which holds neither the told rows table
 // nor the unread history table; after it, an unread history is taken only with its reason and a
 // version above 0, and a change set is taken as unchanged only where Dispatch answered it and it is
-// not ask-only (decision_only).
+// not ask-only (decision_only). 20261214072222_approval_transition drops the gates and the
+// openings, so the test stops at this migration.
 func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -104,9 +105,7 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 		t.Fatalf("reading the unread histories before the migration = %v, want the table to be unknown", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the design news: %v", err)
-	}
+	migrateThrough(t, store, designNewsVersion)
 
 	rows, err := store.Pool().Query(ctx, `select issue, audience, versions, opening_owed, told_at is not null
 		from design_news_told order by issue, audience`)

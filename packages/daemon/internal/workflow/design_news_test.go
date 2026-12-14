@@ -18,31 +18,6 @@ import (
 // newsTree is the tree root every news fixture is of.
 const newsTree = "LEGION-208"
 
-// newsSteps is a deployment that gates spec alone; the root's architect also registered its
-// Verification document, so criteria holds the tree beside it (record.TreeSteps).
-var newsSteps = []record.DesignStep{record.DesignStepSpec}
-
-// newsGates is the root's two gate rows, both open: the Verification document approved at
-// version 3, then the spec at version 5, the approval Dispatch recorded last.
-func newsGates() map[record.DesignStep]record.DesignGate {
-	return map[record.DesignStep]record.DesignGate{
-		record.DesignStepSpec: {Issue: newsTree, Step: record.DesignStepSpec, ArtifactID: "artifact-spec", LatestVersion: 5,
-			ApprovedVersion: new(5), ApprovedMark: record.EventMark{Seq: 31}},
-		record.DesignStepCriteria: {Issue: newsTree, Step: record.DesignStepCriteria, ArtifactID: "artifact-checks", LatestVersion: 3,
-			ApprovedVersion: new(3), ApprovedMark: record.EventMark{Seq: 30}},
-	}
-}
-
-// closedGates is newsGates after the writer saved version 6 of the spec, which is with its
-// reviewer: the gate closed, and the approval of version 5 still recorded below it.
-func closedGates() map[record.DesignStep]record.DesignGate {
-	gates := newsGates()
-	spec := gates[record.DesignStepSpec]
-	spec.LatestVersion = 6
-	gates[record.DesignStepSpec] = spec
-	return gates
-}
-
 // specChanges is what changed in the spec from version from to version 5, as Dispatch names it:
 // four units, among them the run of text outside every section that stands after the "Rollout"
 // section and the second section headed "Notes", three requirements and a callout.
@@ -68,18 +43,11 @@ func checksChanges() NewsChange {
 	}}
 }
 
-// rootHolderNews is the news of the root's implementer, owed the opening: the spec since version
-// 3 and the Verification document since version 2, the root's own checks.
+// rootHolderNews is the news of the root's implementer: the spec since version 3 and the
+// Verification document since version 2, the root's own checks.
 func rootHolderNews() News {
 	return News{Audience: record.AudienceHolder, Tree: newsTree, Issue: newsTree, Phase: phase.Implementing,
-		Steps: newsSteps, Gates: newsGates(), OpeningOwed: true, Items: []NewsChange{specChanges(3), checksChanges()}}
-}
-
-// closedHolderNews is rootHolderNews sent after a later version closed the gate again.
-func closedHolderNews() News {
-	news := rootHolderNews()
-	news.Gates = closedGates()
-	return news
+		Items: []NewsChange{specChanges(3), checksChanges()}}
 }
 
 // unreadHolderNews is the news of a child's reviewer, which took spec version 4, whose pair
@@ -89,7 +57,7 @@ func unreadHolderNews() News {
 		VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 5}, State: record.DesignChangesUnavailable,
 		Reason: "dispatch has no changes route: GET /api/v1/artifacts/artifact-spec/changes answered 404 Not Found"}}
 	return News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-209", Phase: phase.Reviewing,
-		Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{unread}}
+		Items: []NewsChange{unread}}
 }
 
 // unreadBaselineChanges is the item of an issue whose told row knows no version of the spec and
@@ -105,7 +73,7 @@ func unreadBaselineChanges() NewsChange {
 // could not give.
 func unreadBaselineHolderNews() News {
 	return News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-217", Phase: phase.Testing,
-		Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{unreadBaselineChanges()}}
+		Items: []NewsChange{unreadBaselineChanges()}}
 }
 
 // firstApprovalHolderNews is the news of a child's planner whose phase began before any version
@@ -114,30 +82,28 @@ func firstApprovalHolderNews() News {
 	first := specChanges(0)
 	first.Changes.Sections, first.Changes.Blocks = nil, nil
 	return News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-213", Phase: phase.Planning,
-		Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{first}}
+		Items: []NewsChange{first}}
 }
 
 // acceptingHolderNews is the news of a child standing in accepting, whose holder is the
 // sub-architect that owns it, on the default steps.
 func acceptingHolderNews() News {
 	return News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-210", Phase: phase.Accepting,
-		Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(4)}, Back: phase.Order[:4]}
+		Items: []NewsChange{specChanges(4)}, Back: phase.Order[:4]}
 }
 
 // plannerHolderNews is the news of a child's planner, which took spec version 4.
 func plannerHolderNews() News {
 	return News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-218", Phase: phase.Planning,
-		Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(4)}}
+		Items: []NewsChange{specChanges(4)}}
 }
 
-// decisionOnlyHolderNews is the one news task of a version whose only difference is ask
-// blocks: the gate closed on it, its holder was told so, and a person approved it later, so the
-// opening is owed and nothing else is.
+// decisionOnlyHolderNews is news of a version whose only difference is ask blocks.
 func decisionOnlyHolderNews() News {
 	decisions := NewsChange{Step: record.DesignStepSpec, Changes: record.DesignChanges{
 		VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 5}, State: record.DesignChangesRead, DecisionOnly: true}}
 	return News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-211", Phase: phase.Testing,
-		Steps: newsSteps, Gates: newsGates(), OpeningOwed: true, Items: []NewsChange{decisions}}
+		Items: []NewsChange{decisions}}
 }
 
 // unchangedChanges is a pair Dispatch read as unchanged: version 5 of the spec holds the same text
@@ -147,18 +113,16 @@ func unchangedChanges() NewsChange {
 		VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 5}, State: record.DesignChangesRead, Unchanged: true}}
 }
 
-// unchangedHolderNews is the one news task of a version that holds the same text as the one
-// before it: the gate closed on it, its holder was told so, and a person approved it later, so the
-// opening is owed and nothing else is.
+// unchangedHolderNews is news of a version that holds the same text as the one before it.
 func unchangedHolderNews() News {
 	return News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-211", Phase: phase.Testing,
-		Steps: newsSteps, Gates: newsGates(), OpeningOwed: true, Items: []NewsChange{unchangedChanges()}}
+		Items: []NewsChange{unchangedChanges()}}
 }
 
 // treeSummaryNews is the root architect's summary of a spec change over the whole tree: the
 // architect last took spec version 3 and checks version 2, and each member stands somewhere else.
 func treeSummaryNews() News {
-	return News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: newsGates(),
+	return News{Audience: record.AudienceArchitect, Tree: newsTree,
 		Items: []NewsChange{specChanges(3), checksChanges()},
 		Members: []NewsMember{
 			{Issue: newsTree, Phase: phase.AwaitingPerson, State: NewsAwaitingPerson},
@@ -175,15 +139,10 @@ func treeSummaryNews() News {
 }
 
 // mergedRootSummaryNews is the root architect's summary of a change to the checks alone on a root
-// whose pull request has merged: the person approved the Verification document's version 3 after
-// the spec, which opened the gate; no member is owed anything, and the architect is owed the
-// opening and the duty the merge leaves it.
+// whose pull request has merged: no member is owed anything, and the architect is owed the duty
+// the merge leaves it.
 func mergedRootSummaryNews() News {
-	gates := newsGates()
-	checks := gates[record.DesignStepCriteria]
-	checks.ApprovedMark = record.EventMark{Seq: 32}
-	gates[record.DesignStepCriteria] = checks
-	return News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: gates, OpeningOwed: true,
+	return News{Audience: record.AudienceArchitect, Tree: newsTree,
 		Items: []NewsChange{checksChanges()},
 		Members: []NewsMember{
 			{Issue: newsTree, Phase: phase.Merging, State: NewsMerged},
@@ -192,14 +151,14 @@ func mergedRootSummaryNews() News {
 		}}
 }
 
-// closedSummaryNews is treeSummaryNews sent after the writer saved version 6 of the spec, which
-// closed the gate again: the members its news was owed to are told nothing yet.
-func closedSummaryNews() News {
-	return News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: closedGates(),
+// noWorkerSummaryNews is the root architect's summary of a spec change while the member its news
+// is owed to stands in a phase no role works now.
+func noWorkerSummaryNews() News {
+	return News{Audience: record.AudienceArchitect, Tree: newsTree,
 		Items: []NewsChange{specChanges(3)},
 		Members: []NewsMember{
 			{Issue: newsTree, Phase: phase.AwaitingPerson, State: NewsAwaitingPerson},
-			{Issue: "LEGION-209", Phase: phase.Implementing, State: NewsGateClosed},
+			{Issue: "LEGION-209", Phase: phase.Implementing, State: NewsNoWorker},
 		}}
 }
 
@@ -207,7 +166,7 @@ func closedSummaryNews() News {
 // waits for a task not taken yet: a tester whose claim holds one, and a member in accepting owned
 // by a sub-architect whose claim holds one.
 func waitingSummaryNews() News {
-	return News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: newsGates(),
+	return News{Audience: record.AudienceArchitect, Tree: newsTree,
 		Items: []NewsChange{specChanges(3)},
 		Members: []NewsMember{
 			{Issue: "LEGION-210", Phase: phase.Testing, Role: claim.RoleTester, State: NewsWaitsForTask, Items: []NewsChange{specChanges(4)}},
@@ -248,48 +207,6 @@ func newsLine(t *testing.T, text, opening string) string {
 	return ""
 }
 
-// A holder owed the opening reads the gate sentence first: the opened sentence
-// (gateOpenedMessage) of the approval that opened the gate, the spec's version 5, which Dispatch
-// recorded last. A holder that was told the opening already reads no gate sentence.
-func TestNewsOwedTheOpeningLeadsWithTheSentenceThatReleasesAMerge(t *testing.T) {
-	t.Parallel()
-	text := RenderNews(rootHolderNews())
-	t.Logf("the root holder's news:\n%s", text)
-	if first := firstParagraph(text); first != gateOpenedMessage(newsTree, record.DesignStepSpec, "artifact-spec", 5, 5, nil) {
-		t.Fatalf("the news opens %q, want the opened gate sentence of the spec's version 5 (artifact-spec) first", first)
-	}
-	told := rootHolderNews()
-	told.OpeningOwed = false
-	if got := RenderNews(told); strings.Contains(got, "The design gate of") {
-		t.Fatalf("news to a holder already told the opening names the gate:\n%s", got)
-	}
-}
-
-// News composed while the gate stood open and sent after a later version closed it says closed,
-// naming the version with its reviewer, and never the opening that no longer stands: the gate
-// sentence is said of the gate at send. A holder of merging is a merger at work, which the gate
-// does not stop: its gate sentence names the same closed gate and tells it to wait for nothing.
-func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
-	t.Parallel()
-	text := RenderNews(closedHolderNews())
-	t.Logf("the news sent after version 6 closed the gate:\n%s", text)
-	if first := firstParagraph(text); first != gateClosedSentence(newsTree, record.DesignStepSpec, "artifact-spec", 6, false) {
-		t.Fatalf("the news opens %q, want the closed gate sentence of the spec's version 6 (artifact-spec), the one with its reviewer, first", first)
-	}
-	merging := closedHolderNews()
-	merging.Phase = phase.Merging
-	gate, _, _ := strings.Cut(firstParagraph(text), ". ")
-	if first := firstParagraph(RenderNews(merging)); !strings.HasPrefix(first, gate+".") || strings.Contains(first, "wait") {
-		t.Fatalf("the news to a holder of merging opens %q, want %q and nothing that tells it to wait: a merger at work goes on", first, gate+".")
-	}
-	if strings.Contains(text, "opened") {
-		t.Fatalf("news sent while the gate is closed says it opened:\n%s", text)
-	}
-	if item := newsItem(t, text, "The spec document (artifact-spec)"); !strings.Contains(item, "version 5, since version 3") {
-		t.Fatalf("the spec's item after the close = %q, want it to keep the approved pair 3 to 5", item)
-	}
-}
-
 // Each step names its own pair as the version the holder's phase last took, and its own change
 // list: the spec's sections, among them the run of text outside every section named by the section
 // it follows, and its requirements; the Verification document's checks, which are the root's to
@@ -322,7 +239,7 @@ func TestNewsNamesEachStepsSectionsAndBlocksWithItsVersionPair(t *testing.T) {
 	}
 	rule := lastParagraph(text)
 	for _, want := range []string{"read each named section and check at the new version", "`request_backward_move`",
-		"names the version and the change", "`dispatch comment` on LEGION-208", "never moves back"} {
+		"names the version and the change", "otherwise go on as you were", "never moves back"} {
 		if !strings.Contains(rule, want) {
 			t.Errorf("the news's closing rule %q does not say %q", rule, want)
 		}

@@ -1056,7 +1056,7 @@ func TestAPersonsActDeliveredBeforeTheEventThatStartsItsWaitStartsNoWait(t *test
 // wait on, so the architect's reply declared nothing. The architect then hands a question to the
 // person: the wait begins at that hand-back, and the person's earlier reply, which the architect
 // already had, answers nothing.
-func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
+func TestAReplyOnAPersonsAskAnswersNoLaterWait(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)

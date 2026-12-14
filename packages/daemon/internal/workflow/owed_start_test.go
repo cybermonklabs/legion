@@ -281,6 +281,8 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			// Two transitions before the slot, each into a phase that keeps a row, which is
 			// what the coalescing is for. An unbound issue's retro start waits for no slot
 			// and coalesces with nothing (internal/admit's TestAcceptingRetroAndMergingRunWithNoSlot).
+			// The project requires no approval, so the implementer's start waits for the slot
+			// alone and not for the approval seed's read too.
 			name: "a backward move, and a second one before the slot comes",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				readyRoot(t, pool, phase.Merging, "retro")
@@ -292,7 +294,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			},
 			fact:   intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleMerger, To: phase.Reviewing, Reason: "the packet names no migration"},
 			second: intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleReviewer, To: phase.Implementing, Reason: "the migration is still to be written"},
-			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
+			engine: func() *Engine { return testEngine(config.DesignGateOff, nil) },
 			role:   claim.RoleImplementer, want: phase.Implementing, status: "in_progress", task: "the migration is still to be written",
 		},
 		{

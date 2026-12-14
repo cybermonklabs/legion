@@ -98,8 +98,9 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 	const notice = `{"kind":"task-stopped","role":"implementer","readmission":{"issue":"LEGION-208","seq":7}}`
 	// A catch-up the pacing let out after a wait and the rollback finds still queued: the account
 	// of its wait beside the let-out's own keys (paced_at, paced_from, paced_turns), which the
-	// release before knows.
-	const catchUp = `{"kind":"catch-up","role":"architect","catch_up":{"generation":1,"launch":2,"gates":[],"issues":[]},` +
+	// release before knows. The catch-up states no `gates`, which this release's decode, standing in
+	// for the release before's, no longer knows (20261214072222_approval_transition).
+	const catchUp = `{"kind":"catch-up","role":"architect","catch_up":{"generation":1,"launch":2,"issues":[]},` +
 		`"paced_at":"2026-12-05T21:00:00Z","paced_from":"2026-12-05T20:50:00Z","paced_turns":3,` +
 		`"paced_due":"2026-12-05T20:58:00Z","paced_passed_by":1,"paced_left_ahead":1,"paced_late":2000000000}`
 	if err := decodeWithout([]byte(catchUp), record.Notice{}, claimLaunchFailureTimesNoticeFields); err == nil ||

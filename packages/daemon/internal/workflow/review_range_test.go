@@ -362,10 +362,11 @@ func reviewRoundOne(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.F
 }
 
 // entersRoundOne is the tester's pass that takes LEGION-208, seeded in testing, into its first
-// review round.
+// review round. Its project requires no approval, so the implementer's return after a request for
+// changes starts at once.
 func entersRoundOne(t *testing.T, pool *pgxpool.Pool) (*Engine, func(string, intake.Fact) intake.Result) {
 	t.Helper()
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 	apply := applyFacts(t, pool, engine)
 	apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1})

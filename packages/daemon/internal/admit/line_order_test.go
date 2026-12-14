@@ -23,10 +23,9 @@ func lineIssue(key, tree, status string, stands phase.Phase, rank string) record
 // A person's todo on a running root in acceptance does not make it a queued root.
 func TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank(t *testing.T) {
 	t.Parallel()
-	opened := fixedNow.Add(-2 * time.Hour)
-	approved := 1
+	designed := fixedNow.Add(-2 * time.Hour)
 	issues := []record.Issue{
-		// A live tree ranked in the middle of the board, its gate open, its root's own first
+		// A live tree ranked in the middle of the board, its design complete, its root's own first
 		// phase still to come and one released child waiting for its first.
 		lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
 		lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "ZZ"),
@@ -45,10 +44,7 @@ func TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank(t *testing.T) {
 			"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow},
 			"LEGION-50": {Tree: "LEGION-50", Authority: treelifecycle.AuthorityWorkflow},
 		},
-		Gates: map[string]record.TreeGate{
-			"LEGION-10": {Rows: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {Issue: "LEGION-10", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}}},
-			"LEGION-50": {Rows: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {Issue: "LEGION-50", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 8, At: opened}, EverOpened: true}}},
-		},
+		Designed: map[string]time.Time{"LEGION-10": designed, "LEGION-50": designed},
 		Owed: map[string]record.OwedStart{
 			"LEGION-12": {Issue: "LEGION-12", ID: 42, CreatedAt: fixedNow.Add(-time.Hour)},
 		},
@@ -70,30 +66,28 @@ func TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank(t *testing.T) {
 	}
 	want := []string{"LEGION-10", "LEGION-12", "LEGION-20", "LEGION-30", "LEGION-11"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("the line = %v, want %v: the approved root's own first phase and the returning child first, then the board's rank", got, want)
+		t.Fatalf("the line = %v, want %v: the designed root's own first phase and the returning child first, then the board's rank", got, want)
 	}
 	wantKinds := []record.LineKind{record.LineFirstPhase, record.LineReturning, record.LineQueuedRoot, record.LineQueuedRoot, record.LineFirstPhase}
 	if !reflect.DeepEqual(kinds, wantKinds) {
 		t.Fatalf("the line's kinds = %v, want %v", kinds, wantKinds)
 	}
 
-	// The gate opened before the child's start came back, so the root goes first; an approval
-	// that lands after it puts the root behind the child, on the one time axis the two share.
-	gate := facts.Gates["LEGION-10"].Rows[record.DesignStepSpec]
-	gate.ApprovedMark.At = fixedNow
-	facts.Gates["LEGION-10"] = record.TreeGate{Rows: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: gate}}
+	// The design was complete before the child's start came back, so the root goes first; a
+	// design completed after it puts the root behind the child, on the one time axis the two share.
+	facts.Designed["LEGION-10"] = fixedNow
 	got = nil
 	reopened, _ := record.Waiting(issues, nil, facts)
 	if ordered, ok := record.OrderLine(reopened, decision); ok {
 		reopened = ordered
 	} else {
-		t.Fatal("the newer approval changed line membership")
+		t.Fatal("the later design changed line membership")
 	}
 	for _, entry := range reopened {
 		got = append(got, entry.Issue.Key)
 	}
 	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-30", "LEGION-11"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the line with the gate opened last = %v, want %v", got, want)
+		t.Fatalf("the line with the design completed last = %v, want %v", got, want)
 	}
 }
 
@@ -106,12 +100,9 @@ func TestTheWaitingLineLeavesOutAnIssueABlockerHolds(t *testing.T) {
 		lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
 		lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
 	}
-	approved := 1
 	facts := record.LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow}},
-		Gates: map[string]record.TreeGate{
-			"LEGION-10": {Rows: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {Issue: "LEGION-10", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}}},
-		},
+		Designed:   map[string]time.Time{"LEGION-10": fixedNow.Add(-time.Hour)},
 		Held: map[string][]string{"LEGION-11": {"LEGION-900"}},
 	}
 	var got []string

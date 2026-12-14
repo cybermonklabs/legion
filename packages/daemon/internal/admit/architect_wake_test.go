@@ -25,13 +25,13 @@ const architectWakeGeneration = 2
 // pastTheHandshake is how long ago a fixture queues a task or raises an entry when the case is
 // about an architect that has had the work long enough: one minute past the bound the two
 // handshake arms read (workflow.StrandedReleaseWake). insideTheHandshake is the other side of
-// that bound, and pastTheGate and insideTheGate the two sides of the gate arm's own
-// (workflow.ArchitectGateWake).
+// that bound, and pastTheDesign and insideTheDesign the two sides of the design arm's own
+// (workflow.ArchitectDesignWake).
 var (
 	pastTheHandshake   = workflow.StrandedReleaseWake + time.Minute
 	insideTheHandshake = workflow.StrandedReleaseWake - time.Minute
-	pastTheGate        = workflow.ArchitectGateWake + 30*time.Minute
-	insideTheGate      = workflow.ArchitectGateWake - 30*time.Minute
+	pastTheDesign      = workflow.ArchitectDesignWake + 30*time.Minute
+	insideTheDesign    = workflow.ArchitectDesignWake - 30*time.Minute
 )
 
 // architectWakeFixture is one root the stall reading is asked about. The base shape
@@ -50,9 +50,9 @@ type architectWakeFixture struct {
 	// carried records a hand-over row at the root's generation, which is what says the root
 	// stands in the run a hand-over carried it into (record.Store.HandedOverRoot).
 	carried bool
-	// registered gives the root a design-gate row its architect registered, which is what the
-	// gate arm reads the absence of.
-	registered bool
+	// designed gives the root the plan its architect gave, which completes its design and is what
+	// the design arm reads the absence of.
+	designed bool
 	// admittedAt is the moment the root's admission slot records (record.Slot.AdmittedAt).
 	admittedAt time.Time
 	// entry is the entry the architect's phases row names, and raisedAt when the transition
@@ -89,7 +89,7 @@ func architectWakeRoot(key string) architectWakeFixture {
 }
 
 // seedArchitectWakeRoot records one fixture: the issue, its tree lifecycle, its slot, its
-// hand-over row, its design gate, the architect's phases row, and the architect's claim with the
+// hand-over row, its plan where its design is complete, the architect's phases row, and the
 // task it holds.
 func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixture) {
 	t.Helper()
@@ -106,12 +106,10 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 				t.Fatalf("record %s as a root a hand-over created: %v", f.key, err)
 			}
 		}
-		if f.registered {
-			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: f.key, ArtifactID: "artifact-" + f.key, LatestVersion: 1}); err != nil {
-				t.Fatalf("record the design gate %s registered: %v", f.key, err)
-			}
-		}
 	})
+	if f.designed {
+		seedDesign(t, pool, f.key, f.admittedAt)
+	}
 	if f.entry != 0 {
 		putArchitectRow(t, pool, f.key, f.entry, f.raisedAt)
 	}
@@ -142,7 +140,7 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 	}
 }
 
-// takeSlotAt gives key one of the cap's slots, admitted at at, which is the moment the gate arm
+// takeSlotAt gives key one of the cap's slots, admitted at at, which is the moment the design arm
 // weighs its bound from. takeSlot is the same slot admitted at fixedNow.
 func takeSlotAt(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	t.Helper()
@@ -181,7 +179,7 @@ func putArchitectTask(t *testing.T, pool *pgxpool.Pool, token claim.Token, gener
 // putArchitectHandshake records the claim's handshake of entry, of generation's run, as the claim's
 // machine keeps it (record.RoleClaim.Handshake): a task of that entry first queued at queued, and
 // first confirmed by a turn at confirmed, none where confirmed is the zero time. The first arm
-// counts the entry's task from the queued moment, and the gate arm counts its bound from no
+// counts the entry's task from the queued moment, and the design arm counts its bound from no
 // earlier than the confirmed one where there is one.
 func putArchitectHandshake(t *testing.T, pool *pgxpool.Pool, token claim.Token, entry int64, generation uint64, queued, confirmed time.Time) {
 	t.Helper()
@@ -301,12 +299,12 @@ func TestEachArchitectWakeArmTellsTheControllerOnceForARootAndRun(t *testing.T) 
 			never: "no start of one queued in the last",
 		},
 		{
-			name: "the root is slow before its gate", arm: record.ArchitectSlowBeforeGate,
+			name: "the root is slow to complete its design", arm: record.ArchitectSlowDesign,
 			change: func(f *architectWakeFixture) {
-				f.admittedAt, f.raisedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
-				f.queuedAt = fixedNow.Add(-pastTheGate)
+				f.admittedAt, f.raisedAt = fixedNow.Add(-pastTheDesign), fixedNow.Add(-pastTheDesign)
+				f.queuedAt = fixedNow.Add(-pastTheDesign)
 			},
-			why: "it has stood at admitted past the gate bound with no step of its design gate registered",
+			why: "it has stood at admitted past the design bound with no plan given at its generation",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -479,7 +477,7 @@ func TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent(t *te
 				t.Fatalf("the architect starts of %s after two passes = %+v, want the one start of entry %d: %s", root, starts, tc.sent, tc.why)
 			}
 			start := starts[0]
-			sent := startText(t, pool, root, config.DesignGateRootIssues, start)
+			sent := startText(t, pool, root, start)
 			if start.Entry != tc.sent || start.Generation != architectWakeGeneration || sent == "" ||
 				!strings.Contains(sent, tc.names) {
 				t.Fatalf("the architect start of %s = entry %d of generation %d carrying %q, want the work of entry %d of generation %d naming %q: %s",
@@ -519,7 +517,7 @@ func TestAnArchitectWakeIsNotRaisedForARootThatCannotHearItsEntry(t *testing.T) 
 }
 
 // The roots the reading leaves alone: one whose architect confirmed the task of its entry inside
-// the bound, and one whose architect registered its design gate. Each is the base fixture with
+// the bound, and one whose architect gave its plan. Each is the base fixture with
 // the one field its case names, so a root that went quiet because its fixture never stood up
 // would prove nothing.
 func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
@@ -537,12 +535,12 @@ func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
 			why: "a turn of the claim took the task, so the architect took what it was sent",
 		},
 		{
-			name: "a gate registered inside the gate bound",
+			name: "a plan given inside the design bound",
 			change: func(f *architectWakeFixture) {
-				f.registered = true
-				f.admittedAt, f.raisedAt, f.queuedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
+				f.designed = true
+				f.admittedAt, f.raisedAt, f.queuedAt = fixedNow.Add(-pastTheDesign), fixedNow.Add(-pastTheDesign), fixedNow.Add(-pastTheDesign)
 			},
-			why: "the gate arm reads a root with no step of its design gate registered, and this root registered one",
+			why: "the design arm reads a root whose design is not complete, and this root's architect gave its plan",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -844,7 +842,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 			var named []supervise.Claim
 			inTx(t, pool, func(tx pgx.Tx) {
 				var err error
-				named, err = workflow.Stranded(ctx, tx, record.NewStore(), testProject, nil, claims, nil, fixedNow)
+				named, err = workflow.Stranded(ctx, tx, record.NewStore(), testProject, claims, nil, fixedNow)
 				if err != nil {
 					t.Fatalf("read the stranded claims: %v", err)
 				}
@@ -947,7 +945,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAStartQueuedPastTheBoundThat
 }
 
 // A re-admitted root starts its own bound, and is told again. The mark is keyed by the tree's
-// generation, so the run that was told says nothing about the run after it; the bound the gate
+// generation, so the run that was told says nothing about the run after it; the bound the design
 // arm reads runs from the re-admission's own slot and entry, so a root admitted again is quiet
 // until it has stood its own 90 minutes.
 func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
@@ -958,12 +956,12 @@ func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
 	const root = "LEGION-826"
 	fixture := architectWakeRoot(root)
 	fixture.generation = architectWakeGeneration
-	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
+	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = fixedNow.Add(-pastTheDesign), fixedNow.Add(-pastTheDesign), fixedNow.Add(-pastTheDesign)
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	applySweep(t, pool, admission, "readmit-1")
-	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"the root stood at admitted past the bound with nothing registered")
+	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowDesign},
+		"the root stood at admitted past the bound with no plan given")
 
 	// The re-admission: the next generation of the tree, a slot taken now and the entry its
 	// promotion raised now, which is what the record carries after promoteHolds. Its clear of the
@@ -979,27 +977,27 @@ func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
 	markGivenEntry(t, pool, architectToken(t, root), seededEntry+1)
 
 	applySweep(t, pool, admission, "readmit-2")
-	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
+	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowDesign},
 		"the re-admitted run is inside its own bound, so the first run's wake is still the only one")
 
 	// The new run stands its own 90 minutes: the slot and the entry it was re-admitted with move
 	// back past the bound, which is what the record reads after that time has passed.
-	takeSlotAt(t, pool, root, fixedNow.Add(-pastTheGate))
-	putArchitectRow(t, pool, root, seededEntry+1, fixedNow.Add(-pastTheGate))
+	takeSlotAt(t, pool, root, fixedNow.Add(-pastTheDesign))
+	putArchitectRow(t, pool, root, seededEntry+1, fixedNow.Add(-pastTheDesign))
 
 	applySweep(t, pool, admission, "readmit-3")
-	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate, record.ArchitectSlowBeforeGate},
+	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowDesign, record.ArchitectSlowDesign},
 		"the run after the re-admission is a run of its own, and it has now stood its own bound")
 	if marks := architectWakeMarks(t, pool, root, architectWakeGeneration+1); len(marks) != 1 {
-		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for the new run", root, marks)
+		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the design arm once for the new run", root, marks)
 	}
 }
 
-// A root a hand-over carried in raises the gate arm not at all. It stands in a phase of the run
+// A root a hand-over carried in raises the design arm not at all. It stands in a phase of the run
 // that carried it, where its tree's work already runs under a phase worker, and that arm reads a
 // root standing at admitted. The sweep's architect reach does serve such a root, so the quiet is
 // the arm's own reading and not a root the pass never looked at.
-func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T) {
+func TestTheDesignArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
@@ -1007,14 +1005,14 @@ func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T)
 	const root = "LEGION-827"
 	fixture := architectWakeRoot(root)
 	fixture.stands, fixture.carried, fixture.status = phase.Implementing, true, "in_progress"
-	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
+	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = fixedNow.Add(-pastTheDesign), fixedNow.Add(-pastTheDesign), fixedNow.Add(-pastTheDesign)
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	applySweep(t, pool, admission, "handover-1")
 	applySweep(t, pool, admission, "handover-2")
 
 	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
-		t.Fatalf("the architect wakes of the carried root = %q, want none: the gate arm reads a root standing at admitted", reasons)
+		t.Fatalf("the architect wakes of the carried root = %q, want none: the design arm reads a root standing at admitted", reasons)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		reached, err := workflow.ArchitectAtWork(context.Background(), tx, record.NewStore(), issue(t, pool, root),
@@ -1025,12 +1023,12 @@ func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T)
 	})
 }
 
-// A root a person answered after a six hour wait raises the gate arm not at all within 90
+// A root a person answered after a six hour wait raises the design arm not at all within 90
 // minutes of its resume, and once after that. Its admission is six hours old — the root keeps
 // the slot it holds through the whole wait (record.KeepsSlot) — so a bound read from the
 // admission alone would wake the controller the moment the answer landed. The bound runs from
 // the later of the admission and the entry the resume raised, which is the issue's own decision.
-func TestTheGateArchitectWakeReadsTheLaterOfTheAdmissionAndTheEntryRaised(t *testing.T) {
+func TestTheDesignArchitectWakeReadsTheLaterOfTheAdmissionAndTheEntryRaised(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
@@ -1038,7 +1036,7 @@ func TestTheGateArchitectWakeReadsTheLaterOfTheAdmissionAndTheEntryRaised(t *tes
 	const root = "LEGION-828"
 	fixture := architectWakeRoot(root)
 	fixture.admittedAt = fixedNow.Add(-6 * time.Hour)
-	fixture.raisedAt, fixture.queuedAt = fixedNow.Add(-insideTheGate), fixedNow.Add(-insideTheGate)
+	fixture.raisedAt, fixture.queuedAt = fixedNow.Add(-insideTheDesign), fixedNow.Add(-insideTheDesign)
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	applySweep(t, pool, admission, "answered-1")
@@ -1048,11 +1046,11 @@ func TestTheGateArchitectWakeReadsTheLaterOfTheAdmissionAndTheEntryRaised(t *tes
 
 	// The resume's own 90 minutes pass: the entry the answer raised moves past the bound, and
 	// the admission is where it was.
-	putArchitectRow(t, pool, root, seededEntry, fixedNow.Add(-pastTheGate))
+	putArchitectRow(t, pool, root, seededEntry, fixedNow.Add(-pastTheDesign))
 
 	applySweep(t, pool, admission, "answered-2")
 	applySweep(t, pool, admission, "answered-3")
-	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
+	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowDesign},
 		"the root has now stood its own 90 minutes since the work came back to it, and the wake is told once")
 }
 

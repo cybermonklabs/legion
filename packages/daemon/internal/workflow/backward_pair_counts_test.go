@@ -20,10 +20,11 @@ import (
 
 // workBackEngine is the engine the work-back proofs drive: the review round cap and the hooks
 // each proof configures, and the review App's login, since a review that requests changes is one
-// of the moves back they make.
+// of the moves back they make. Its project requires no approval, so each move back into
+// implementation starts the implementer at once.
 func workBackEngine(reviewRoundCap int, hooks ...Hook) *Engine {
 	return New(record.NewStore(), Config{
-		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: reviewRoundCap,
+		Project: "LEGION", Steps: config.DesignGateOff.Steps(), ReviewRoundCap: reviewRoundCap,
 		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp,
 		Repositories: testRepositories, Hooks: hooks,
 		Clock: func() time.Time { return time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC) },

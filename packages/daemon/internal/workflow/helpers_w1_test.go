@@ -257,14 +257,6 @@ func assertRootWaitsOnItsChild(t *testing.T, pool *pgxpool.Pool, root string) {
 	}
 }
 
-// seedMergingRoot records the tree's root in merging, where its merger holds the phase: a merger
-// at work, which merges a head while a new version of the design is with its reviewer.
-func seedMergingRoot(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 4, Status: "retro", Rank: "U"}, phase.Merging)
-}
-
 // treeRoleToken is the Envoy role token of one issue's role, the address a role message carries.
 func treeRoleToken(t *testing.T, issue string, role claim.Role) string {
 	t.Helper()
@@ -295,46 +287,4 @@ func seedAgentTold(t *testing.T, pool *pgxpool.Pool, issue string, audience reco
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().RaiseTold(t.Context(), tx, issue, audience, agent, items, time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC))
 	})
-}
-
-// LEGION-100, an issue above gatedRoot that runs as a tree of its own, its primary document, and
-// Dispatch's time of a person's approval of its version 3.
-const (
-	basisAncestor = "LEGION-100"
-	basisDoc      = "artifact-100"
-)
-
-var basisApprovedAt = time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
-
-// basisEngineNow is the clock of testEngine.
-var basisEngineNow = time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
-
-// basisPerson is the person whose acts on LEGION-100's document these tests apply.
-var basisPerson = dispatch.Actor{Kind: "user", ID: "alice"}
-
-// ancestorReview is an event of version of LEGION-100's primary document: a person's review of
-// kind, or a version event, at seq in LEGION-100's event log.
-func ancestorReview(kind intake.DispatchArtifactKind, version int, seq int64, reason string) intake.DispatchArtifact {
-	fact := intake.DispatchArtifact{Key: basisAncestor, ArtifactID: basisDoc, Kind: kind, Version: version, Reason: reason,
-		Mark: record.EventMark{Seq: seq, At: basisApprovedAt.Add(time.Duration(seq) * time.Minute)}}
-	if kind != intake.DispatchArtifactVersion {
-		fact.Actor = basisPerson
-	}
-	return fact
-}
-
-// requestOpen is Dispatch's approval of LEGION-100's document while ask-100 asks the person to
-// approve version 4 and nobody has reviewed that version.
-func requestOpen() dispatch.Approval {
-	return dispatch.Approval{IssueKey: basisAncestor, State: "awaiting", LatestVersion: 4, AskID: "ask-100", WaitingOn: "human"}
-}
-
-// seedLiveAncestor records LEGION-100 as the root of a tree of its own that runs, so a notice keyed
-// by it reaches its architect.
-func seedLiveAncestor(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "T",
-		HandedOver: true, LastDispatchSeq: 1}, phase.Planning)
-	seedTreeLifecycle(t, pool, basisAncestor)
 }

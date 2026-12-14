@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -64,18 +63,23 @@ func whoMakers() []whoMaker {
 	}
 }
 
+// whoAt is the time of the n-th review of the readers table, the newest the largest.
+func whoAt(n int) time.Time {
+	return time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(n) * time.Hour)
+}
+
 // fact is the maker's approval of version of artifact on key as Dispatch's event decodes it, at
 // sequence 9.
 func (m whoMaker) fact(key, artifact string, version int) intake.DispatchArtifact {
 	return intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: version, Actor: m.actor,
-		ReviewKind: m.kind, CarriesVersion: m.carries, CarryKnown: true, Mark: record.EventMark{Seq: 9, At: basisAt(9)}}
+		ReviewKind: m.kind, CarriesVersion: m.carries, CarryKnown: true, Mark: record.EventMark{Seq: 9, At: whoAt(9)}}
 }
 
 // approval is the maker's approval of version, at latest version latest, as Dispatch's artifact
 // read answers it.
 func (m whoMaker) approval(version, latest int) dispatch.Approval {
 	return dispatch.Approval{State: "approved", Version: new(version), LatestVersion: latest, By: m.actor, Kind: m.kind, CarriesVersion: m.carries,
-		CarryKnown: true, At: basisAt(9), Seq: 9, Primary: true}
+		CarryKnown: true, At: whoAt(9), Seq: 9, Primary: true}
 }
 
 // line is the rule's line that names the maker's review of version, as whoLines spells it.
@@ -178,9 +182,8 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 		{name: "the approval seed's read", version: 2, want: approvesFor("approved 2", "none"),
 			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
 				pool, records, engine := whoStore(t, log, whoRoot, whoDoc)
-				client := &basisDispatch{approvals: map[string]dispatch.Approval{whoDoc: m.approval(2, 2)}, owners: map[string]string{whoDoc: whoRoot},
-					issues: map[string]dispatch.Issue{whoRoot: {Key: whoRoot, Status: "in_progress", Labels: []string{dispatch.LegionLabel}, HandedOver: true,
-						PrimaryArtifactID: whoDoc, LastSeq: 8}}}
+				client := &outboxDispatch{approval: m.approval(2, 2), issue: dispatch.Issue{Key: whoRoot, Status: "in_progress",
+					Labels: []string{dispatch.LegionLabel}, HandedOver: true, PrimaryArtifactID: whoDoc, LastSeq: 8}}
 				runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now}
 				if err := runner.execute(context.Background(), mustOutboxRow(t, whoRoot,
 					record.ApprovalSeed{Generation: 1, Deadline: time.Now().Add(time.Hour)}, time.Now())); err != nil {
@@ -224,7 +227,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				rig.member(reconcileRoot, "", phase.Reviewing)
 				rig.told(reconcileRoot, record.AudienceHolder, -1)
 				rig.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
-				history := reviewList(m.listed("approved", 4, basisAt(6)), whoMakers()[0].listed("approved", 3, basisAt(5)))
+				history := reviewList(m.listed("approved", 4, whoAt(6)), whoMakers()[0].listed("approved", 3, whoAt(5)))
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 					if req.Method != http.MethodGet || req.URL.Path != "/api/v1/artifacts/"+reconcileDoc+"/reviews" {
 						t.Errorf("Dispatch request = %s %s, want the review history of %s", req.Method, req.URL.Path, reconcileDoc)

@@ -219,7 +219,9 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 		seedAt(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)), phase.Planning)
 		plannerCompletes.seed(t, pool, reviveChild)
 		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		// The project requires no approval, so the implementer's step starts and its move back is
+		// the move of the role that runs the phase.
+		engine := testEngine(config.DesignGateOff, nil)
 
 		plannerCompletes.moved(t, pool, engine, reviveChild)
 		if got := architectStartsOf(t, pool, reviveChild); len(got) != 1 {

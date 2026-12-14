@@ -3,7 +3,6 @@ package admit
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// scrum is a session outside every tree; alice, the person, is awaiting_person_answers_test.go's.
+// scrum is a session outside every tree; alice, the person, is awaiting_ask_test.go's.
 var scrum = dispatch.Actor{Kind: "session", ID: "scrum"}
 
 // parkedRoot records LEGION-ROOT as a root a person parked: out of the workflow, lingering.

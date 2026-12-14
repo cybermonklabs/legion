@@ -261,8 +261,10 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // CHECK` validates the rows the table holds, so a list that left any of the eight kinds out would
 // fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The outbox kinds
 // (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
-// validates those rows too. The negative controls are each of the eight kinds taken out of any of
-// the eight lists, where the Migrate below then fails on that pending row.
+// validates those rows too. Each pending row is kept, but for the two seeds of the design gate,
+// which 20261214072222_approval_transition deletes since no reader of this release decodes them.
+// The negative controls are each of the eight kinds taken out of any of the eight lists, where the
+// Migrate below then fails on that pending row.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -290,13 +292,14 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("upgrade the baseline database with a row of each of %v pending: %v", kinds, err)
 	}
+	deleted := map[string]bool{"pending_basis_seed": true, "reparent_seed": true}
 	for _, kind := range kinds {
 		var pending int
 		if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
 			t.Fatalf("count the %s rows the upgrade left: %v", kind, err)
 		}
-		if pending != 1 {
-			t.Fatalf("%s rows after the upgrade = %d, want the pending one kept", kind, pending)
+		if want := map[bool]int{false: 1, true: 0}[deleted[kind]]; pending != want {
+			t.Fatalf("%s rows after the upgrade = %d, want %d", kind, pending, want)
 		}
 	}
 }

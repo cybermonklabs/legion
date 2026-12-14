@@ -1,0 +1,38 @@
+//go:build e2e
+
+// This file is scripts/e2e/approved-version-news.sh's: its negative control writes it into a
+// scratch copy of the base commit alone, whose package daemon defines no
+// versionNewsRegisterForApproval, the seam the head's part-one driver calls between an architect's
+// approval request and the person's approval. The base records a person's approval only on a gate
+// its architect registered (register_gate), so this seam registers, at version 1, the document of
+// each step the base's deployment gates that the tree holds, as the base's architect does; the head
+// records the approval of every design document of a root and does nothing here.
+package daemon
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func versionNewsRegisterForApproval(r *versionNewsLive, architect *versionNewsClaimant, tree *versionNewsTree) {
+	r.t.Helper()
+	for _, step := range r.cfg.Gates.Design {
+		artifact := tree.spec
+		if step == record.DesignStepCriteria {
+			artifact = tree.verification
+		}
+		if artifact == "" {
+			continue
+		}
+		status, failure := architect.call("/legion/v1/gates/register", api.GateRegisterRequest{
+			GrantID: architect.grant(), Issue: architect.issue, ArtifactID: artifact, Version: 1, Step: step,
+		})
+		if status != http.StatusOK {
+			r.fail("the architect's register_gate of %s's %s document %s at version 1 = %d %s: %s, want 200",
+				architect.issue, step, artifact, status, failure.Code, failure.Error)
+		}
+		r.note("POST /legion/v1/gates/register: %s's %s document %s at version 1, taken", architect.issue, step, artifact)
+	}
+}

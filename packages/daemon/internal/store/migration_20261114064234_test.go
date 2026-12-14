@@ -18,7 +18,8 @@ const gateBasisVersion = 20261114064234
 // an issue the earlier release wrote migrate with none of it, the count at zero, and a write of an
 // earlier release, which names none of the new columns, is still taken on a row that carries them
 // and leaves them as they are. Each version and sequence refuses zero, as 0055's do, and each read
-// by a basis, a pending request or a rest has its index.
+// by a basis, a pending request or a rest has its index. 20261214072222_approval_transition drops the
+// basis and the view, so the test stops at this migration.
 func TestTheGateBasisArrivesWith20261114064234(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -51,9 +52,7 @@ func TestTheGateBasisArrivesWith20261114064234(t *testing.T) {
 		t.Fatalf("a view written before the migration = %v, want it refused for naming a column the table does not have", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the gate basis: %v", err)
-	}
+	migrateThrough(t, store, gateBasisVersion)
 
 	var carried int
 	if err := store.Pool().QueryRow(ctx, `select count(*) from design_gates where issue = 'LEGION-208'

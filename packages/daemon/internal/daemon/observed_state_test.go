@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -33,10 +34,11 @@ var observedAt = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
 // observedRig is a store of project LEGION, token legion, seeded (seedObserved) with an issue in
 // every phase, an issue for every word of admission.held (record.HeldReasons), phases rows of
-// several roles, pull requests, design gates, slots and claims, and the daemon's own state source
-// over it (source), configured from stateGoldenSettingsFile as the daemon's serve configures it and
-// reading the fixed clock observedAt. The record store writes with the state events on, and the
-// seed writes with them off, as a daemon's records stand before a boot turns them on.
+// several roles, pull requests, the approval records of tree roots' design documents, slots and
+// claims, and the daemon's own state source over it (source), configured from
+// stateGoldenSettingsFile as the daemon's serve configures it and reading the fixed clock
+// observedAt. The record store writes with the state events on, and the seed writes with them
+// off, as a daemon's records stand before a boot turns them on.
 type observedRig struct {
 	*stateRig
 	claims *store.Store
@@ -64,9 +66,9 @@ func newObservedRig(t *testing.T) *observedRig {
 	}
 	t.Cleanup(r.claims.Close)
 	r.scoped = projectRecords{Store: r.records, project: cfg.Project}
-	// No design-gate step and no admission cap, as internal/projection's
-	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: the fourteen
-	// words of the ladder read the same over these records with nothing promoted.
+	// No approval step and no admission cap, as internal/projection's
+	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: the words of the
+	// ladder read the same over these records with nothing promoted.
 	r.src = &source{store: r.claims, records: r.records, project: cfg.Project, projectToken: "legion", runtime: cfg.Runtime.Name,
 		startedAt: observedAt.Add(-time.Hour), now: func() time.Time { return observedAt }, settings: api.SettingsOf(cfg),
 		experiments: cfg.ExperimentsDeclared(), stateRun: stateTestRun,
@@ -100,17 +102,19 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 }
 
 // seedObserved records the rig's store. Its first part is internal/projection's
-// TestEveryIssueInTheWorkflowHasAPlace over the real store, one issue for each of the fourteen
+// TestEveryIssueInTheWorkflowHasAPlace over the real store, one issue for each of thirteen
 // words of admission.held: a member of a closed tree (LEGION-101) and of a parked tree
 // (LEGION-111), a root whose label is off (LEGION-120), a root whose Dispatch chain reaches another
-// live root (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a member
-// under a shut design gate (LEGION-161), a child an unfinished Dispatch link holds (LEGION-171), an
-// issue past its review (LEGION-172, at_work), an issue beneath it (LEGION-173, accepted_ancestor),
-// an issue none of the others is true of (LEGION-174), a parent whose own children are still open
-// (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
-// awaiting_children), a parent held before its retro for the child at work beneath it
-// (LEGION-195 over LEGION-196, children_before_retro) and a root whose task was stopped in its
-// merge (LEGION-197, task_stopped). Its second part is a running tree, LEGION-300, whose members
+// live root (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a child an
+// unfinished Dispatch link holds (LEGION-171), an issue past its review (LEGION-172, at_work), an
+// issue beneath it (LEGION-173, accepted_ancestor), an issue none of the others is true of
+// (LEGION-174), a parent whose own children are still open (LEGION-181), a sub-parent in
+// awaiting_children on its open child (LEGION-186 over LEGION-187, awaiting_children), a parent
+// held before its retro for the child at work beneath it (LEGION-195 over LEGION-196,
+// children_before_retro) and a root whose task was stopped in its merge (LEGION-197,
+// task_stopped); beside them a root whose design is not complete, holding its slot (LEGION-160),
+// and its member, which waits in the line for its first phase (LEGION-161). Each other root's
+// design is complete, its plan given. Its second part is a running tree, LEGION-300, whose members
 // stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
 // a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a
 // merged child whose close waits for its checks) and held — and its third the phases rows, pull
@@ -187,9 +191,14 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		atStep,
 	}
 	approved := 1
-	openGate := func(root string) record.DesignGate {
-		return record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "artifact-" + root, LatestVersion: 1,
-			ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}
+	// The record of each root's spec: approved at version 1, but for the root whose design is not
+	// complete, whose spec no person has approved.
+	approval := func(root string) record.DesignApproval {
+		row := record.DesignApproval{Issue: root, Step: record.DesignStepSpec, ArtifactID: "artifact-" + root}
+		if root != "LEGION-160" {
+			row.ApprovedVersion, row.ApprovedMark = &approved, record.EventMark{Seq: 7, At: opened}
+		}
+		return row
 	}
 	rows := []record.PhaseRow{
 		// LEGION-300's architect, implementer and planner rows name claims that stand; its tester
@@ -261,11 +270,19 @@ func (r *observedRig) seedObserved(t *testing.T) {
 				return err
 			}
 		}
-		shut := record.DesignGate{Issue: "LEGION-160", Step: record.DesignStepSpec, ArtifactID: "artifact-LEGION-160", LatestVersion: 2,
-			ApprovedVersion: &approved, EverOpened: true}
-		for _, gate := range []record.DesignGate{openGate("LEGION-150"), shut, openGate("LEGION-170"), openGate("LEGION-180"),
-			openGate("LEGION-185"), openGate("LEGION-195"), openGate("LEGION-197"), openGate("LEGION-300")} {
-			if err := records.PutGate(ctx, tx, gate); err != nil {
+		// The roots that stand on no plan rows of their own are given their plan, which completes
+		// their design (record.ReadDesigned); the roots in a phase or held stand on plan rows already.
+		for _, key := range []string{"LEGION-150", "LEGION-170", "LEGION-180", "LEGION-185"} {
+			root, err := records.Issue(ctx, tx, key)
+			if err != nil || root == nil {
+				return fmt.Errorf("read %s: %v", key, err)
+			}
+			if err := giveRootPlan(ctx, tx, records, *root); err != nil {
+				return err
+			}
+		}
+		for _, root := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-195", "LEGION-197", "LEGION-300"} {
+			if err := records.PutApproval(ctx, tx, approval(root)); err != nil {
 				return err
 			}
 		}
@@ -343,8 +360,8 @@ func (r *observedRig) readOnly(t *testing.T, read func(ctx context.Context, tx p
 // Every read of all issues the state route makes in place of a read for each issue answers each
 // issue what that issue's own read answers it, on a store holding an issue in every phase, an
 // issue for every word of admission.held, and phases rows of several roles: AllPhases beside
-// Phases, row for row, in order and in each column AllPhases reads (listedPhases), and Gates beside
-// GatesOf. Beside them PullRequestsOf, the read of the merge of several issues in one query (admit's
+// Phases, row for row, in order and in each column AllPhases reads (listedPhases), and Approvals
+// beside ApprovalsOf. Beside them PullRequestsOf, the read of the merge of several issues in one query (admit's
 // tellStalledTrees among its readers), answers what MergePullRequest answers but for what each pull
 // request remembers of its settled heads, which PullRequestsOf loads none of and the state shows
 // none of (listedPullRequest). The state route reads the pull requests through
@@ -374,7 +391,7 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the slots: %v", err)
 		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, "LEGION", r.src.gatedSteps, slots, r.src.admissionCap, observedAt)
+		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, "LEGION", slots, r.src.admissionCap, observedAt)
 		if err != nil {
 			t.Fatalf("judge the admission: %v", err)
 		}
@@ -395,11 +412,11 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the pull requests: %v", err)
 		}
-		gates, err := r.scoped.Gates(ctx, tx, keys)
+		approvals, err := r.scoped.Approvals(ctx, tx, keys)
 		if err != nil {
-			t.Fatalf("read the design gates: %v", err)
+			t.Fatalf("read the approval records: %v", err)
 		}
-		var withRows, withPullRequests, withGates int
+		var withRows, withPullRequests, withApprovals int
 		for _, key := range keys {
 			own, err := r.scoped.Phases(ctx, tx, key)
 			if err != nil {
@@ -427,17 +444,17 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 				t.Errorf("%s: PullRequestsOf answers %#v (%t), MergePullRequest answers %#v", key, bulkPR, recorded, *pr)
 			}
 
-			ownGates, err := r.scoped.GatesOf(ctx, tx, key)
+			ownApprovals, err := r.scoped.ApprovalsOf(ctx, tx, key)
 			if err != nil {
-				t.Fatalf("read the design gates of %s: %v", key, err)
+				t.Fatalf("read the approval records of %s: %v", key, err)
 			}
-			bulkGates, gated := gates[key]
-			if len(ownGates) == 0 {
-				if gated {
-					t.Errorf("%s: Gates answers %#v, GatesOf answers none", key, bulkGates)
+			bulkApprovals, recordedApprovals := approvals[key]
+			if len(ownApprovals) == 0 {
+				if recordedApprovals {
+					t.Errorf("%s: Approvals answers %#v, ApprovalsOf answers none", key, bulkApprovals)
 				}
-			} else if withGates++; !reflect.DeepEqual(bulkGates, ownGates) {
-				t.Errorf("%s: Gates answers %#v, GatesOf answers %#v", key, bulkGates, ownGates)
+			} else if withApprovals++; !reflect.DeepEqual(bulkApprovals, ownApprovals) {
+				t.Errorf("%s: Approvals answers %#v, ApprovalsOf answers %#v", key, bulkApprovals, ownApprovals)
 			}
 		}
 		for key := range phases {
@@ -445,8 +462,8 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 				t.Errorf("AllPhases lists rows of %s, which no issue of the seed is", key)
 			}
 		}
-		if withRows < 6 || withPullRequests != 3 || withGates != 8 {
-			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 3 and 8", withRows, withPullRequests, withGates)
+		if withRows < 6 || withPullRequests != 3 || withApprovals != 8 {
+			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with approval records, want 6 or more, 3 and 8", withRows, withPullRequests, withApprovals)
 		}
 	})
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -84,7 +83,9 @@ type oneStartRig struct {
 // newOneStartRig records the issue in planning with its planner's phases row, applies that
 // planner's completion, and builds the outbox runner that will run what the completion wrote.
 // The completion is a transition that gives the implementer its first task of the run, so every
-// start row the issue holds afterwards belongs to that one start.
+// start row the issue holds afterwards belongs to that one start. The project requires no
+// approval, so that implementation step starts rather than waiting for one (workflow's
+// approvalHolds).
 func newOneStartRig(t *testing.T) oneStartRig {
 	t.Helper()
 	ctx := context.Background()
@@ -98,8 +99,7 @@ func newOneStartRig(t *testing.T) oneStartRig {
 	}); err != nil {
 		t.Fatalf("record the planner's phases row: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
 	applyFact(t, pool, "api", "plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key,
 		Role: claim.RolePlanner, Claim: "plan-claim", HandoffRecord: "plan", HandoffVersion: 1}, engine)
 

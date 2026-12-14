@@ -1,0 +1,20 @@
+//go:build e2e
+
+// This file is scripts/e2e/approved-version-news.sh's: its negative control writes it into a
+// scratch copy of the base commit alone, whose package daemon defines no seedPlan, the seam the
+// head's part-one seed gives each member its plan through. The base holds no plan rows: each of its
+// issues walks the phases of its day, so this seedPlan writes nothing.
+package daemon
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func seedPlan(context.Context, pgx.Tx, record.Store, record.Issue, claim.Token, string, []string, []string) error {
+	return nil
+}

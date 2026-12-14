@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -45,7 +46,7 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	architect := r.token(numberedIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
 
-	// The stopped root, held from implementing for its stopped task, its gate approved.
+	// The stopped root, held from implementing for its stopped task, its spec approved.
 	issue := record.Issue{Key: numberedIssue, Tree: numberedIssue, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "numbered", Generation: 1, Rank: "N",
 		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1,
@@ -74,8 +75,7 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	}
 	// Seed the issue over the owner's plan written above, so its seed writes no default plan beside it.
 	r.put(issue)
-	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: numberedIssue, Step: record.DesignStepSpec,
-		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
+	putOutboxApproval(r.t, r.pool, r.records, numberedApproval(numberedIssue, now))
 	putOutboxTold(r.t, r.pool, r.records, numberedIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The implementer's phases row as key a's handoff of the earlier version left it: it names
@@ -99,8 +99,11 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	r.admitClaims(keyAClaim)
 	r.restoreClaims()
 
-	// The person's todo restarts the stopped task at its first step, which enters the implementer.
+	// The person's todo restarts the stopped task at its first step, an implementation step, which
+	// waits for the approval seed's read of Dispatch; the read shows the spec approved, and the step
+	// enters the implementer.
 	r.apply("todo", intake.DispatchIssue{Key: numberedIssue, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "numbered", Rank: "N"})
+	r.readApproval(numberedIssue, now)
 
 	if !outboxReaches(r.t, r.pool, numberedIssue, "start", numbered) {
 		t.Fatalf("the restart's start does not reach implementer-2's claim %s: enter must name the step's agent on the row, not key a's carried claim", numbered)
@@ -133,6 +136,23 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	if numberedRefusal != nil && numberedRefusal.Code == "HANDOFF_NOT_THE_STEPS_WORKER" {
 		t.Fatalf("implementer-2's completion of its own step = %+v, want it taken as the step's worker, not refused as another claim's", numberedRefusal)
 	}
+}
+
+// numberedApproval is the record's cache of key's spec, approved at version 1 at Dispatch's mark 1
+// at at: a cache, which starts no step.
+func numberedApproval(key string, at time.Time) record.DesignApproval {
+	return record.DesignApproval{Issue: key, Step: record.DesignStepSpec, ArtifactID: "spec", ApprovedVersion: new(1),
+		ApprovedMark: record.EventMark{Seq: 1, At: at}}
+}
+
+// readApproval applies the approval seed's read of Dispatch at key's generation 1, showing a
+// person's approval of its spec at version 1 (numberedApproval), which starts each implementation
+// step of key's tree that waits for approval.
+func (r *adoptionRig) readApproval(key string, at time.Time) {
+	r.t.Helper()
+	r.apply("approval-read-"+key, intake.ApprovalRead{Root: key, Generation: 1, Documents: []intake.ApprovalDocument{{
+		Step: record.DesignStepSpec, ArtifactID: "spec", ApprovedVersion: 1, Mark: record.EventMark{Seq: 1, At: at},
+		Actor: dispatch.Actor{Kind: "user", ID: "alice"}}}})
 }
 
 // completion applies a handoff completion through the engine and admission in a fact of its own,
@@ -195,8 +215,7 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 		t.Fatalf("seed the plan: %v", err)
 	}
 	r.put(issue)
-	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: crossRoleIssue, Step: record.DesignStepSpec,
-		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
+	putOutboxApproval(r.t, r.pool, r.records, numberedApproval(crossRoleIssue, now))
 	putOutboxTold(r.t, r.pool, r.records, crossRoleIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: crossRoleIssue, Role: claim.RoleImplementer, Claim: keyA,
@@ -274,8 +293,7 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 		t.Fatalf("seed the plan: %v", err)
 	}
 	r.put(issue)
-	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: carriedIssue, Step: record.DesignStepSpec,
-		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
+	putOutboxApproval(r.t, r.pool, r.records, numberedApproval(carriedIssue, now))
 	putOutboxTold(r.t, r.pool, r.records, carriedIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The implementer's row carries a second agent's claim from the version before.
@@ -292,6 +310,7 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 	r.restoreClaims()
 
 	r.apply("todo", intake.DispatchIssue{Key: carriedIssue, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "carried", Rank: "C"})
+	r.readApproval(carriedIssue, now)
 
 	if !outboxReaches(r.t, r.pool, carriedIssue, "start", own) {
 		t.Fatalf("the restart's start does not reach the implementer's own claim %s: an entered step of the role's own agent names the row none, over any claim it carried", own)
@@ -343,8 +362,7 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 		t.Fatalf("seed the plan: %v", err)
 	}
 	r.put(issue)
-	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: ownStepIssue, Step: record.DesignStepSpec,
-		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
+	putOutboxApproval(r.t, r.pool, r.records, numberedApproval(ownStepIssue, now))
 	putOutboxTold(r.t, r.pool, r.records, ownStepIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The implementer's step runs on the role's own claim: the row names none, the "" enter

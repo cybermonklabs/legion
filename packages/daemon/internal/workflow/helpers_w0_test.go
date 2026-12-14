@@ -31,3 +31,14 @@ func specApprovals(approval record.DesignApproval) map[record.DesignStep]record.
 	approval.Step = record.DesignStepSpec
 	return map[record.DesignStep]record.DesignApproval{record.DesignStepSpec: approval}
 }
+
+// changesToldMarks is the number of changes requests the record marks as told to an architect,
+// each once in a generation (tellChanges' marks, source design-changes-told).
+func changesToldMarks(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var marks int
+	if err := pool.QueryRow(t.Context(), `select count(*) from processed_events where source = 'design-changes-told'`).Scan(&marks); err != nil {
+		t.Fatalf("count the told-once marks of changes requests: %v", err)
+	}
+	return marks
+}

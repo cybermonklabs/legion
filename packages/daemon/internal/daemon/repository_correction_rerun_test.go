@@ -70,15 +70,13 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newCorrectionRig(t)
-	// The api harness's tree: the project admits two issues, the root holds one slot and its spec
-	// gate is open, so the child's next run is offered the other slot and the promotion in the
-	// rerun's own fact starts its planner, as the api test reads the rerun child planning.
+	// The api harness's tree: the project admits two issues, the root holds one slot and its design
+	// is complete (seedIssueAt writes the plan of a root at work), so the child's next run is
+	// offered the other slot and the promotion in the rerun's own fact starts its planner, as the
+	// api test reads the rerun child planning.
 	r.admission = admit.New(r.records, r.engine, 2, correctionProject, quietLogger())
 	root := correctionKey
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutGate(ctx, tx, openSpecGate(correctionKey, 1)); err != nil {
-			return err
-		}
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: rerunChildKey, Tree: correctionKey, Parent: &root, Project: correctionProject,
 			Title: rerunChildTitle, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: rerunChildRank,
 			LastDispatchSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Planning)
