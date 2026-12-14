@@ -9,10 +9,12 @@
         "parameters": {
           "required_status_checks": [
             {
-              "context": "pr-title"
+              "context": "pr-title",
+              "integration_id": 15368
             },
             {
-              "context": "merge-bot"
+              "context": "merge-bot",
+              "integration_id": 5341305
             }
           ]
         }

@@ -41,18 +41,23 @@ type ruleset struct {
 	Rules        []struct {
 		Type       string `json:"type"`
 		Parameters struct {
-			RequiredChecks []struct {
-				Context string `json:"context"`
-			} `json:"required_status_checks"`
-			MaxBuild            *int    `json:"max_entries_to_build"`
-			MaxMerge            *int    `json:"max_entries_to_merge"`
-			GroupingStrategy    *string `json:"grouping_strategy"`
-			MergeMethod         *string `json:"merge_method"`
-			MinMerge            *int    `json:"min_entries_to_merge"`
-			MinWaitMinutes      *int    `json:"min_entries_to_merge_wait_minutes"`
-			CheckTimeoutMinutes *int    `json:"check_response_timeout_minutes"`
+			RequiredChecks      []requiredStatusCheck `json:"required_status_checks"`
+			MaxBuild            *int                  `json:"max_entries_to_build"`
+			MaxMerge            *int                  `json:"max_entries_to_merge"`
+			GroupingStrategy    *string               `json:"grouping_strategy"`
+			MergeMethod         *string               `json:"merge_method"`
+			MinMerge            *int                  `json:"min_entries_to_merge"`
+			MinWaitMinutes      *int                  `json:"min_entries_to_merge_wait_minutes"`
+			CheckTimeoutMinutes *int                  `json:"check_response_timeout_minutes"`
 		} `json:"parameters"`
 	} `json:"rules"`
+}
+
+// requiredStatusCheck is one check a ruleset requires. IntegrationID is the App the ruleset
+// accepts the check from; nil means any App's run of that name passes it.
+type requiredStatusCheck struct {
+	Context       string `json:"context"`
+	IntegrationID *int64 `json:"integration_id,omitempty"`
 }
 
 type requiredSetRecord struct {
