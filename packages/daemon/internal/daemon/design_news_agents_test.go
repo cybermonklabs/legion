@@ -226,7 +226,7 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 				if !tc.handsOff {
 					endTurn(r.ctx, t, tester, testerToken)
 				}
-				r.wantTold("after the tester's turn took version 5", pathRoot, record.AudienceHolder, 5, false)
+				r.wantTold("after the tester's turn took version 5", pathRoot, record.AudienceHolder, 5)
 			}
 
 			r.complete(pathRoot)
@@ -304,8 +304,10 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 		v := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 		tasks := []record.PlanTask{
-			{Issue: reconcileRoot, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work task a.", State: record.TaskWaiting},
-			{Issue: reconcileRoot, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work task b.", State: record.TaskWaiting},
+			{Issue: reconcileRoot, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work task a.",
+				Serves: servesOf(reconcileRoot, servedBlock), State: record.TaskWaiting},
+			{Issue: reconcileRoot, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work task b.",
+				Serves: servesOf(reconcileRoot, servedBlock), State: record.TaskWaiting},
 		}
 		steps := []record.PlanStep{
 			{Issue: reconcileRoot, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation",

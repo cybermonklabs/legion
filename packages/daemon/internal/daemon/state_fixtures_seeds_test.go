@@ -240,8 +240,10 @@ func seedDaemonController(s *seeding) composition {
 		}}
 }
 
-// seedTaskState puts a five-task issue and a one-task issue in the daemon's store.
+// seedTaskState puts a five-task issue in the daemon's store, beside a root that waits in the line.
 // The reviewer waits on its own pull request, and one of k's steps waits for k to finish another.
+// The waiting root has no plan: a plan at a root's generation says its design is complete
+// (record.LineFacts.Designed), which says it ran, and a root that ran waits in no line.
 func seedTaskState(s *seeding) composition {
 	const key, single, repo = "LEGION-208", "LEGION-209", "acme/widgets"
 	const generation = 1
@@ -372,12 +374,6 @@ func seedTaskState(s *seeding) composition {
 			return err
 		}
 		return workflow.New(s.records, workflow.Config{Project: cfg.Project}, quietLogger()).WriteIssue(ctx, tx, *recorded)
-	})
-	s.in("the only task of "+single, func(ctx context.Context, tx pgx.Tx) error {
-		version := record.PlanVersion{Issue: single, Generation: generation, Source: record.PlanSourceDefault, GivenAt: now}
-		task := record.PlanTask{Issue: single, Generation: generation, Task: "default",
-			StepsByDefault: true, BlockText: "The project's default steps.", State: record.TaskWaiting}
-		return s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, nil)
 	})
 	_, err := s.st.RecordBoot(s.ctx, cfg.Project, now.Add(-2*time.Minute))
 	s.must("the boot", err)

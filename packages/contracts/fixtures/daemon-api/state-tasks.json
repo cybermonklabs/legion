@@ -276,18 +276,7 @@
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-11-22T09:00:00Z",
-      "quietHours": 0,
-      "tasks": [
-        {
-          "id": "default",
-          "state": "waiting",
-          "needs": [],
-          "counts": {
-            "pass": 0,
-            "rounds": 0
-          }
-        }
-      ]
+      "quietHours": 0
     }
   },
   "pendingStatusWrites": [],

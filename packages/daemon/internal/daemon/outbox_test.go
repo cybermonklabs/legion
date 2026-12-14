@@ -2337,11 +2337,11 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 	}
 }
 
-// A role message only informs - of a CI settlement, a design gate's move, an approved round stuck
-// on its merge state - so a role whose pod was released is told nothing and is not woken for it:
-// the row ends before any publish. Published, it would meet the listener's answer for a role
-// nobody holds, which raises the role's wake, and the pod would come back for a message the row
-// had already dropped.
+// A role message only informs - of a CI settlement, a change of the approved design, an approved
+// round stuck on its merge state - so a role whose pod was released is told nothing and is not
+// woken for it: the row ends before any publish. Published, it would meet the listener's answer
+// for a role nobody holds, which raises the role's wake, and the pod would come back for a message
+// the row had already dropped.
 func TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

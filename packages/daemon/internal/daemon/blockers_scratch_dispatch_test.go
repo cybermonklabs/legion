@@ -1156,17 +1156,3 @@ func awaitDispatchStatus(t *testing.T, baseURL, key, status string) {
 		t.Fatalf("Dispatch shows %s %s, want %s", key, last, status)
 	}
 }
-
-// dispatchPrimaryArtifact is the document Dispatch created with an issue, which is the artifact
-// the architect registers as its tree's design.
-func dispatchPrimaryArtifact(t *testing.T, baseURL, key string) string {
-	t.Helper()
-	var read struct {
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
-	if read.PrimaryArtifactID == "" {
-		t.Fatalf("Dispatch shows no primary document for %s", key)
-	}
-	return read.PrimaryArtifactID
-}

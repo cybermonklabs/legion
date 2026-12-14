@@ -284,9 +284,8 @@ type createdIssue struct {
 
 // approvedIssue creates an issue of the run titled title with its spec, which the person then
 // approves at its version 1, and answers the issue as Dispatch created it and the spec's id. The
-// rigs seed each issue's gate open on that spec before the daemon boots, so the gate stands on a
-// real approved document: the read before each start the design gate holds reads it (the outbox's
-// designGateStandsInDispatch), as the owner's rig reads its specs (newOwnerStepsRig). The approval
+// rigs record that approval in the daemon's cache before the daemon boots, so the cache names a
+// real approved document, as the owner's rig reads its specs (newOwnerStepsRig). The approval
 // comes before the caller's own write of the issue, whose answer carries the sequence the store
 // records, so the boot's catch-up replays none of it.
 func (r *stepRecordsRig) approvedIssue(title string) (createdIssue, string) {
@@ -312,9 +311,10 @@ func stepRecordsPullRequest(issue string, number int) record.PullRequest {
 }
 
 // seed records the issue as the daemon holds it the moment its architect's spec is approved: a
-// root handed to Legion at admitted, the record's cache of spec, its primary document, which the
-// person approved at version 1, its lifecycle under the workflow and its architect's claim a
-// launch a previous daemon began and never recorded, which the boot relaunches.
+// root handed to Legion at admitted, its plan of the project's default steps, which completes its
+// design, the record's cache of spec, its primary document, which the person approved at version
+// 1, its lifecycle under the workflow and its architect's claim a launch a previous daemon began
+// and never recorded, which the boot relaunches.
 // Its pull request is recorded open at stepRecordsHead, which GitHub reports clean, so a review
 // that approves that head ends its round and the implementer's completions find it.
 func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
@@ -322,12 +322,16 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	t.Helper()
 	ctx := context.Background()
 	approved := 1
+	root := record.Issue{
+		Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
+		Title: "One issue walks to done", Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: rank, LastDispatchSeq: seq, HandedOver: true,
+	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
-			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
-			Title: "One issue walks to done", Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-			Rank: rank, LastDispatchSeq: seq, HandedOver: true,
-		}); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, r.records, root); err != nil {
+			return err
+		}
+		if err := putServingPlan(ctx, tx, r.records, root, nil); err != nil {
 			return err
 		}
 		if err := r.records.PutApproval(ctx, tx, record.DesignApproval{

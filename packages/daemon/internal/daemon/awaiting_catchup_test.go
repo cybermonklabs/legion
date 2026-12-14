@@ -139,7 +139,6 @@ func specChanges(seq int64, version int, reason string) json.RawMessage {
 var (
 	alice            = dispatch.Actor{Kind: "user", ID: "alice"}
 	architectSession = dispatch.Actor{Kind: "session", ID: "session-architect"}
-	settler          = dispatch.Actor{Kind: "system", ID: "document-settlement"}
 )
 
 // catchUpHandout is the sequence of the last handout of the root a catch-up test seeds: the
@@ -892,7 +891,8 @@ func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 		return nil
 	})
 	tasks := captureArchitectTasks(t, pool)
-	if len(tasks) != 1 || !strings.Contains(tasks[0], "approved at version 4") || strings.Contains(tasks[0], "Hand") || strings.Contains(tasks[0], "revise") {
+	if len(tasks) != 1 || !strings.Contains(tasks[0], "Your primary document version 4 on CAPTURE-100 was approved.") ||
+		strings.Contains(tasks[0], "no longer stands") || strings.Contains(tasks[0], "revise") {
 		t.Fatalf("architect starts = %q, want one, saying the spec is approved at version 4 and asking for no revision", tasks)
 	}
 }

@@ -33,7 +33,8 @@ type agentStep struct {
 }
 
 // agentPlan records the rig's root with a plan whose tasks wait at no act, without needing a
-// document service. It removes the seed's default task first. Each logical agent has an idle
+// document service, each task serving the block the rig's change sets name, so its holders are
+// told of that change. It removes the seed's default task first. Each logical agent has an idle
 // named claim, holding its first step's role and session ses-<agent>, given entry 1.
 func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Agent]claim.Token {
 	r.t.Helper()
@@ -49,7 +50,7 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 		var rows []record.PlanStep
 		for _, task := range slices.Sorted(maps.Keys(tasks)) {
 			planned = append(planned, record.PlanTask{Issue: reconcileRoot, Generation: 1, Task: task, PlanVersion: 1,
-				BlockText: "Work task " + task + ".", State: record.TaskWaiting})
+				BlockText: "Work task " + task + ".", Serves: servesOf(reconcileRoot, servedBlock), State: record.TaskWaiting})
 			for i, step := range tasks[task] {
 				rows = append(rows, record.PlanStep{Issue: reconcileRoot, Generation: 1, Task: task, Position: i + 1, Role: string(step.role),
 					Type: "testing", Agent: step.agent})
@@ -303,7 +304,7 @@ func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 		r.delivered(machine)
 		r.startTurn(machine)
 		endTurn(r.ctx, t, machine, mustClaimToken(t, pathRoot, claim.RoleReviewer))
-		r.wantTold("after the reviewer's turn took version 5", pathRoot, record.AudienceHolder, 5, false)
+		r.wantTold("after the reviewer's turn took version 5", pathRoot, record.AudienceHolder, 5)
 
 		r.requestChanges(pathRoot)
 		issue := readIssue(t, r.pool, pathRoot)
@@ -330,10 +331,11 @@ func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 
 // requestChanges is key's reviewer requesting changes to the head it reviews and completing its
 // phase, as the handoff route applies it once the review is recorded on its phases row: the round
-// ends rejected, and key goes back to its step of the type implementation. Each request names a
-// handoff record and an event of its own, by the entry the reviewer's run stands on
-// (roleEntryRun), so a reviewer that requests changes twice in one generation completes twice
-// (complete names one of each for the phase and generation).
+// ends rejected, and key goes back to its step of the type implementation, which waits for the
+// approval seed's read of Dispatch and starts on it (approvalRead). Each request names a handoff
+// record and an event of its own, by the entry the reviewer's run stands on (roleEntryRun), so a
+// reviewer that requests changes twice in one generation completes twice (complete names one of
+// each for the phase and generation).
 func (r *newsPathRig) requestChanges(key string) {
 	r.t.Helper()
 	row := rolePhaseRow(r.t, r.pool, key, claim.RoleReviewer)
@@ -349,6 +351,7 @@ func (r *newsPathRig) requestChanges(key string) {
 	if after := readIssue(r.t, r.pool, key); after.Phase != phase.Implementing {
 		r.t.Fatalf("%s stands in %s after its reviewer requested changes, want implementing", key, after.Phase)
 	}
+	r.approvalRead()
 }
 
 // A name given to a new session starts as a fresh agent. Agent name n took version 5 in its

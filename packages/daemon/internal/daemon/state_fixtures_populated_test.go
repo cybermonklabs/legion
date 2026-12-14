@@ -77,20 +77,19 @@ func populatedPodLocator(token claim.Token, issue string, generation uint64) *ru
 // and which writer of the daemon leaves such a record.
 //
 //   - LEGION-207 merged and closed; its tree lingers until 10:10:12, its production check is open
-//     at its second look, and its spec stands open on a person's approval of its ancestor
-//     LEGION-200's.
+//     at its second look, and the record caches a person's approval of version 4 of its spec.
 //   - LEGION-208, the tree root at work in implementing, carries every optional a claim view has
 //     between its architect, planner and implementer, a plan task's counts, a pull request with
-//     changes requested, an approved design gate, the memory draw and the handshake of its
+//     changes requested, an approved spec, the memory draw and the handshake of its
 //     architect's entry; LEGION-209 is a child of its tree the workflow holds at admitted behind
 //     two Dispatch blockers, LEGION-210 and LEGION-213, a key the daemon has no record of, and
 //     LEGION-220 a child of it at work in implementing in a slot of its own, whose own architect
 //     failed: its notices go to LEGION-208's architect until it runs again (workflow's
 //     claimFailed).
 //   - LEGION-210, held from implementing on its architect's escalation, with a failed implementer
-//     nothing will wake, no architect claim, and a spec whose architect registered a version after
-//     its approval. Dispatch corrected its repository from acme/widgets to zeta/tools, and the
-//     pull request it opened before the correction is open on acme/widgets still.
+//     nothing will wake, no architect claim, and a spec whose architect wrote a version after the
+//     one a person approved. Dispatch corrected its repository from acme/widgets to zeta/tools, and
+//     the pull request it opened before the correction is open on acme/widgets still.
 //   - LEGION-211, a P1 root another tree (LEGION-200) handed over whose own tree has not been
 //     opened, waiting in the line's starting part of its band; its implementer is released in
 //     LEGION-200's tree with two failed sends. It carries a run, so no Dispatch link holds it

@@ -241,7 +241,7 @@ func (r *sessionsRun) seed() {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
-	gated := len(r.cfg.Gates.Design) > 0
+	gated := len(r.cfg.Gates.Steps()) > 0
 	if gated {
 		for _, member := range r.members {
 			if member.spec != "" {

@@ -17,14 +17,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// planSteps writes the plan the owner gave key for generation 1: one task, a, whose steps are
-// words, each `role` or `role:key`, standing at its step position.
+// planSteps writes the plan the owner gave key for generation 1: one task, a, which serves the
+// rig's changed block, so its holders are owed the rig's news, and whose steps are words, each
+// `role` or `role:key`, standing at its step position.
 func (r *newsReconcileRig) planSteps(key string, position int, words ...string) {
 	r.t.Helper()
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
 	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
-		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: position}}
+		Serves: servesOf(reconcileRoot, servedBlock), State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: position}}
 	roles := planwords.BuiltinRoles()
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, word := range words {

@@ -447,13 +447,14 @@ func (r *rigDaemon) wantStackedMerge(commit string) {
 }
 
 // seedAt records the issue as stepRecordsRig.seed does: a root handed to Legion at admitted,
-// its gate open on spec, which the person approved at version 1 in the rig's Dispatch, and its
-// lifecycle under the workflow. Its pull request is open and clean at the world's head, in the
-// same repository as the issue. The world's base pull request (basePull), another issue's, is
-// recorded as the world gives it, before the issue's own, and its issue with it where the seed
-// holds no row of that issue: a sibling a rebuilt case names by its key alone, which stands done
-// in a tree of its own, handed to no one, so the boot starts no work for it and it holds up no
-// tree of the world. Its architect's claim is a launch a previous daemon began and
+// whose tree root holds a plan of the project's default steps, which completes the tree's design
+// (rootDesign), the record's cache of spec, which the person approved at version 1 in the rig's
+// Dispatch, and its lifecycle under the workflow. Its pull request is open and clean at the
+// world's head, in the same repository as the issue. The world's base pull request (basePull),
+// another issue's, is recorded as the world gives it, before the issue's own, and its issue with
+// it where the seed holds no row of that issue: a sibling a rebuilt case names by its key alone,
+// which stands done in a tree of its own, handed to no one, so the boot starts no work for it and
+// it holds up no tree of the world. Its architect's claim is a launch a previous daemon began and
 // never recorded, which the boot relaunches. It writes no role prompt of its own (writePrompt),
 // so each launch carries the label's own prompt.
 func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
@@ -507,6 +508,9 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 		}); err != nil {
 			return err
 		}
+		if err := r.rootDesign(ctx, tx); err != nil {
+			return err
+		}
 		if base := r.world.basePull; base != nil {
 			held, err := r.records.Issue(ctx, tx, base.Issue)
 			if err != nil {
@@ -541,6 +545,28 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch on %s: %v", r.key, err)
 	}
+}
+
+// rootDesign writes the plan of the tree root's generation the workflow writes for a run whose
+// owner gave none (workflow's defaultRows): version 0 of the source default and the task default
+// on the project's default steps, each typed by its role and named for it (record.NameAgents). A
+// plan at a root's generation is what completes its tree's design.
+func (r *rigDaemon) rootDesign(ctx context.Context, tx pgx.Tx) error {
+	root, err := r.records.Issue(ctx, tx, r.treeKey())
+	if err != nil || root == nil {
+		return fmt.Errorf("read the tree root %s: %v", r.treeKey(), err)
+	}
+	roles := planwords.RolesOf(planwords.Plan{}, r.cfg.Deployment())
+	defaults := r.cfg.Projects[r.cfg.Project].RunsByDefault()
+	steps := make([]record.PlanStep, len(defaults))
+	for i, step := range defaults {
+		steps[i] = record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: planwords.DefaultTask, Position: i + 1,
+			Role: step.Role, Type: roles[step.Role].Type, AgentKey: step.Key}
+	}
+	version := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Source: record.PlanSourceDefault, GivenAt: time.Now().UTC()}
+	task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: planwords.DefaultTask,
+		BlockText: "The project's default steps.", StepsByDefault: true, State: record.TaskWaiting}
+	return r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
 }
 
 // passSteps has fake claimants pass the steps of the task from place from up to, not including,

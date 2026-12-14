@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -310,10 +311,12 @@ func (r *retroLineRig) nextRun(issue *inFlightIssue, number int) int {
 	return implementers
 }
 
-// openGate is the architect of issue, a root at admitted, giving Legion a plan of one task that
-// names no steps (register_plan), which completes the root's design: the run then starts at
-// planning, the first of the default steps. A person approved the issue's spec when it was
-// created (approvedIssue), so no implementation step of it waits for approval.
+// openGate is the architect of issue, a root at admitted, giving Legion a plan of its one default
+// task that names no steps (register_plan), which completes the root's design: the run then starts
+// at planning, the first of the default steps. The task keeps the default task's id, so each step's
+// agent is the one the run before named and its claim resumes the session it holds. A person
+// approved the issue's spec when it was created (approvedIssue), so no implementation step of it
+// waits for approval.
 func (r *retroLineRig) openGate(issue string) {
 	t := r.t
 	t.Helper()
@@ -322,8 +325,8 @@ func (r *retroLineRig) openGate(issue string) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
-		map[string]string{"name": "plan.md", "content": planOf()}, http.StatusCreated, &created)
+	r.person(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "plan.md",
+		"content": ":::plan_task{#" + stepplan.DefaultTask + " steps=\"\"}\nMake the change the issue asks for.\n:::\n"}, http.StatusCreated, &created)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: r.workerOf(issue, claim.RoleArchitect).grant(), Issue: issue, ArtifactID: created.Artifact.ID, Version: 1}, false)
 	if status != http.StatusOK {

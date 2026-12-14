@@ -245,7 +245,7 @@ func (r *ownerStepsRig) firstStep() phase.Phase {
 	if !given {
 		r.givePlan()
 	}
-	if len(r.cfg.Gates.Design) > 0 {
+	if len(r.cfg.Gates.Steps()) > 0 {
 		r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	}
 	var stands string

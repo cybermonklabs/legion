@@ -13,7 +13,6 @@ import (
 func TestALevelResumeDoesNotCarryDesignNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
-	r.member(reconcileRoot, "", phase.Reviewing)
 	child := r.member(reconcileChild, reconcileRoot, phase.Implementing)
 	r.told(reconcileChild, record.AudienceHolder, 4)
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}, "")

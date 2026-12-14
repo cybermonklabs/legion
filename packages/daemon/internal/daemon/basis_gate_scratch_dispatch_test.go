@@ -31,16 +31,6 @@ import (
 // open child of another project filed after the last controller tick. A person's act is a request
 // with the trusted identity header, a session's one with the agent bearer.
 
-// with is body with key set to value, or taken out where value is nil.
-func with(body map[string]any, key string, value any) map[string]any {
-	if value == nil {
-		delete(body, key)
-		return body
-	}
-	body[key] = value
-	return body
-}
-
 // routeAnswer is the daemon's answer to a request sendHeld sent.
 type routeAnswer struct {
 	status int
@@ -86,16 +76,6 @@ func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer
 		answered <- routeAnswer{status: response.StatusCode, body: read, err: err}
 	}()
 	return answered
-}
-
-// outboxCount counts the rows of kind on key still in the daemon's outbox.
-func (r *personHandoverRig) outboxCount(key string, kind record.OutboxKind) int {
-	r.t.Helper()
-	var count int
-	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where kind = $1 and issue = $2`, string(kind), key).Scan(&count); err != nil {
-		r.t.Fatalf("count the %s rows of %s: %v", kind, key, err)
-	}
-	return count
 }
 
 // callHold holds one call of the daemon's at a seam of its own until the test, which acts on
@@ -148,35 +128,6 @@ func (h *callHold) statusWriteHook(ctx context.Context, route, issue string) {
 
 // statusWriteKey is the key callHold holds the status write of route on issue by.
 func statusWriteKey(route, issue string) string { return route + " " + issue }
-
-// outboxHold holds the outbox rows of one kind of an issue (overrides.holdOutbox) until the proof
-// releases them.
-type outboxHold struct {
-	mu   sync.Mutex
-	held map[string]record.OutboxKind
-}
-
-func (h *outboxHold) hold(issue string, kind record.OutboxKind) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.held == nil {
-		h.held = map[string]record.OutboxKind{}
-	}
-	h.held[issue] = kind
-}
-
-func (h *outboxHold) release(issue string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	delete(h.held, issue)
-}
-
-func (h *outboxHold) holds(row record.OutboxRow) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	kind, held := h.held[row.Issue]
-	return held && kind == row.Kind
-}
 
 // consumerDrop drops the one fact the Dispatch consumer delivers that the proof armed it for
 // (overrides.dropConsumedEvent), and counts what it dropped.

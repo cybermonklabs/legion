@@ -7,7 +7,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -72,10 +77,71 @@ func earlierPromptsTurn(t *testing.T, r *newsPathRig, machine *supervise.Machine
 	machine.Wait()
 }
 
-// theReopeningIsToldByTheTaskSentAgain ends the earlier prompt's turn, sends the task again at its
-// end, where the agent takes it, and has its turn confirm it: that task leads with the opening the
-// reopening owes, and its confirmation raises the version and clears the opening.
-func theReopeningIsToldByTheTaskSentAgain(t *testing.T, r *newsPathRig, machine *supervise.Machine, shim *shimConn) {
+// unreadHistoryReviewer is the rig of the two paths below, up to the reviewer's news task: the root
+// moves from testing into reviewing with its holder's record knowing no version of the spec, and
+// Dispatch holds no review history of it, so the news task the move hands the reviewer tells
+// version 4 since a version the daemon could not read. shim is registered as the reviewer's
+// connection before that task is sent.
+func unreadHistoryReviewer(t *testing.T, shim *shimConn) (*newsPathRig, *supervise.Machine, claim.Token) {
+	t.Helper()
+	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
+	r.told(pathRoot, record.AudienceHolder, 3)
+	r.inTx(func(tx pgx.Tx) error {
+		_, err := tx.Exec(r.ctx, `update design_news_told set versions = '{}'::jsonb where issue = $1 and audience = 'holder'`, pathRoot)
+		return err
+	})
+	r.told(pathRoot, record.AudienceArchitect, 4)
+	r.client.before = func(string, int) (int, error) {
+		return 0, fmt.Errorf("%w: ARTIFACT_NOT_FOUND: artifact not found", dispatch.ErrDocumentNotFound)
+	}
+	reviewer, _, token := r.reviewerBetweenTurns(pathRoot)
+	r.conns.Register(token, shim)
+	r.queueNewsTask(pathRoot)
+	return r, reviewer, token
+}
+
+// wantUnreadTold fails the test unless the one prompt that reached the agent is first's, telling
+// version 4 with its history unread.
+func wantUnreadTold(t *testing.T, shim *shimConn, first *supervise.Delivery) {
+	t.Helper()
+	if reached := shim.sentToTheAgent(); len(reached) != 1 || reached[0].DeliveryID != first.ID ||
+		!strings.Contains(reached[0].Message, "version 4, since a version the daemon could not read") {
+		t.Fatalf("the prompts that reached the agent = %+v, want the news task %s, telling version 4 with its history unread", reached, first.ID)
+	}
+}
+
+// historyRead is the review history read at last: the reviewer's record takes version 3, and what
+// changed from 3 to 4 is recorded, a block the reviewer's task serves among it. The task the
+// reviewer holds now tells version 4 since version 3, news the daemon renders under a new id.
+func historyRead(t *testing.T, r *newsPathRig) {
+	t.Helper()
+	agent := r.holderAgent(pathRoot)
+	r.inTx(func(tx pgx.Tx) error {
+		if err := r.records.FillTold(r.ctx, tx, pathRoot, record.AudienceHolder, agent,
+			map[record.DesignStep]int{record.DesignStepSpec: 3}, time.Now()); err != nil {
+			return err
+		}
+		return r.records.PutDesignChanges(r.ctx, tx, record.DesignChanges{
+			VersionPair: record.VersionPair{ArtifactID: pathDoc, From: 3, To: 4}, State: record.DesignChangesRead,
+			Sections: []record.SectionChange{{Heading: "Design", Change: "changed"}},
+			Blocks:   []record.BlockChange{{ID: servedBlock, Type: "requirement", Change: "changed"}}, ReadAt: time.Now()})
+	})
+	r.wantTold("once the review history is read", pathRoot, record.AudienceHolder, 3)
+}
+
+// wantRenderedAgain fails the test unless machine holds its task rendered again under an id that is
+// not first's.
+func wantRenderedAgain(t *testing.T, machine *supervise.Machine, first string) {
+	t.Helper()
+	if resent := machine.Claim().Pending; resent == nil || resent.ID == first {
+		t.Fatalf("the reviewer holds %+v, want its task rendered again under an id of its own, not %s", resent, first)
+	}
+}
+
+// thePairIsToldByTheTaskSentAgain ends the earlier prompt's turn, sends the task again at its end,
+// where the agent takes it, and has its turn confirm it: that task tells version 4 since version 3,
+// which the agent was never told, and its confirmation raises the record to 4.
+func thePairIsToldByTheTaskSentAgain(t *testing.T, r *newsPathRig, machine *supervise.Machine, shim *shimConn) {
 	t.Helper()
 	shim.FailPrompt(nil)
 	before := len(shim.sentToTheAgent())
@@ -88,37 +154,30 @@ func theReopeningIsToldByTheTaskSentAgain(t *testing.T, r *newsPathRig, machine 
 		t.Fatalf("the reviewer holds %+v after its turn's end, want the task sent again and acknowledged under its id", sent)
 	}
 	reached := shim.sentToTheAgent()[before:]
-	if len(reached) != 1 || reached[0].DeliveryID != sent.ID || !strings.Contains(reached[0].Message, carriedOpened) {
-		t.Fatalf("the prompts that reached the agent at the turn's end = %+v, want the task under %s leading with the opening", reached, sent.ID)
+	if len(reached) != 1 || reached[0].DeliveryID != sent.ID || !strings.Contains(reached[0].Message, "version 4, since version 3") ||
+		strings.Contains(reached[0].Message, "could not read") {
+		t.Fatalf("the prompts that reached the agent at the turn's end = %+v, want the task under %s telling version 4 since version 3", reached, sent.ID)
 	}
 	r.startTurn(machine)
-	r.wantTold("after the confirmation of the task the agent took with the opening", pathRoot, record.AudienceHolder, 4, false)
+	r.wantTold("after the confirmation of the task the agent took, telling version 4 since version 3", pathRoot, record.AudienceHolder, 4)
 }
 
-// Path A: a restart. An earlier daemon's prompt X of the reviewer's news task, the change list of
-// version 4 and no opening, reached the agent and was acknowledged, and Oh My Pi has admitted it and
-// not started its turn when that daemon stops. The gate closes and opens again while the reviewer is
-// still owed that news, so its row owes a new opening. The booted daemon renders the task again with
-// the opening, asks the agent, which answers that it is not streaming, and sends the task. Under X
-// the shim answers that send from its record and the agent never reads it, so the turn that starts
-// is X's, with no opening; the daemon then records nothing of the opening for it. X's turn and its
-// result leave the reviewer owed the opening, and the task the agent does take is told it.
+// Path A: a restart. An earlier daemon's prompt X of the reviewer's news task, version 4 since a
+// version the daemon could not read, reached the agent and was acknowledged, and Oh My Pi has
+// admitted it and not started its turn when that daemon stops. The review history is then read,
+// so the reviewer is owed version 4 since version 3. The booted daemon renders the task again
+// under a new id, asks the agent, which answers that it is not streaming, and sends the task. The
+// shim holds that send behind X and the agent never reads it, so the turn that starts is X's; the
+// daemon then records nothing of the new rendering for it. X's turn and its result leave the
+// reviewer's record at 3, and the task the agent does take tells version 4 since version 3.
 func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead(t *testing.T) {
 	t.Parallel()
-	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
-	r.told(pathRoot, record.AudienceHolder, 3)
-	r.told(pathRoot, record.AudienceArchitect, 4)
-	reviewer, _, token := r.reviewerBetweenTurns(pathRoot)
 	shim := &shimConn{Conn: fake.NewConn()}
-	r.conns.Register(token, shim)
-	r.queueNewsTask(pathRoot)
+	r, reviewer, token := unreadHistoryReviewer(t, shim)
 	first := r.delivered(reviewer)
-	if reached := shim.sentToTheAgent(); len(reached) != 1 || reached[0].DeliveryID != first.ID || strings.Contains(reached[0].Message, carriedOpened) {
-		t.Fatalf("the prompts that reached the agent = %+v, want the news task %s, without an opening", reached, first.ID)
-	}
+	wantUnreadTold(t, shim, &first)
 
-	r.closeAndReopen()
-	r.wantTold("at the reopening", pathRoot, record.AudienceHolder, 3, true)
+	historyRead(t, r)
 	r.restartDaemon()
 	restored, found := r.sup.Machine(token)
 	if !found {
@@ -129,46 +188,40 @@ func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRea
 	shim.FailPrompt(keptBusy)
 	r.conns.Register(token, shim)
 	r.hello(restored)
+	wantRenderedAgain(t, restored, first.ID)
 
 	earlierPromptsTurn(t, r, restored, first.ID)
-	r.wantTold("after the turn and the result of the prompt the earlier daemon sent", pathRoot, record.AudienceHolder, 3, true)
-	theReopeningIsToldByTheTaskSentAgain(t, r, restored, shim)
+	r.wantTold("after the turn and the result of the prompt the earlier daemon sent", pathRoot, record.AudienceHolder, 3)
+	thePairIsToldByTheTaskSentAgain(t, r, restored, shim)
 }
 
-// Path B: one daemon. The reviewer's news task X, the change list of version 4 and no opening,
-// reaches the agent, and the agent's answer is lost on the way back, so the task keeps its id for
-// the next send (supervise's refused). The gate closes and opens again, so the reviewer's row owes a
-// new opening. The reconnect's hello renders the task again with the opening and sends it. Under X
-// the shim answers that send from its record, so the turn that starts is X's, with no opening; the
-// daemon then records nothing of the opening for it. X's turn and its result leave the reviewer owed
-// the opening, and the task the agent does take is told it.
+// Path B: one daemon. The reviewer's news task X, version 4 since a version the daemon could not
+// read, reaches the agent, and the agent's answer is lost on the way back, so the task keeps its id
+// for the next send (supervise's refused). The review history is then read, so the reviewer is
+// owed version 4 since version 3. The reconnect's hello renders the task again under a new id and
+// sends it. The shim holds that send behind X, so the turn that starts is X's; the daemon then
+// records nothing of the new rendering for it. X's turn and its result leave the reviewer's record
+// at 3, and the task the agent does take tells version 4 since version 3.
 func TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead(t *testing.T) {
 	t.Parallel()
-	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
-	r.told(pathRoot, record.AudienceHolder, 3)
-	r.told(pathRoot, record.AudienceArchitect, 4)
-	reviewer, _, token := r.reviewerBetweenTurns(pathRoot)
 	shim := &shimConn{Conn: fake.NewConn()}
 	shim.lose.Store(true)
-	r.conns.Register(token, shim)
-	r.queueNewsTask(pathRoot)
+	r, reviewer, _ := unreadHistoryReviewer(t, shim)
 	reviewer.Wait()
 	first := reviewer.Claim().Pending
 	if first == nil || !first.ConfirmedAt.IsZero() || !first.DeliveredAt.IsZero() {
 		t.Fatalf("the reviewer holds %+v after the lost answer, want its news task waiting, unread", first)
 	}
-	if reached := shim.sentToTheAgent(); len(reached) != 1 || reached[0].DeliveryID != first.ID || strings.Contains(reached[0].Message, carriedOpened) {
-		t.Fatalf("the prompts that reached the agent = %+v, want the news task %s, without an opening", reached, first.ID)
-	}
+	wantUnreadTold(t, shim, first)
 
-	r.closeAndReopen()
-	r.wantTold("at the reopening", pathRoot, record.AudienceHolder, 3, true)
+	historyRead(t, r)
 	// Oh My Pi is preparing X's turn, and answers any prompt that reaches it now busy.
 	shim.lose.Store(false)
 	shim.FailPrompt(keptBusy)
 	r.hello(reviewer)
+	wantRenderedAgain(t, reviewer, first.ID)
 
 	earlierPromptsTurn(t, r, reviewer, first.ID)
-	r.wantTold("after the turn and the result of the prompt whose answer was lost", pathRoot, record.AudienceHolder, 3, true)
-	theReopeningIsToldByTheTaskSentAgain(t, r, reviewer, shim)
+	r.wantTold("after the turn and the result of the prompt whose answer was lost", pathRoot, record.AudienceHolder, 3)
+	thePairIsToldByTheTaskSentAgain(t, r, reviewer, shim)
 }

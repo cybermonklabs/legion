@@ -292,12 +292,15 @@ func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	}
 }
 
-// An owner's plan is registered and replaced through the whole daemon before its gate opens.
-// Version 1 names checker:k after a's implementer; version 2, the owner's upload of plan.md over
-// version 1's token (a quote edit cannot reach a block's steps attribute), changes it to tester:k,
-// retaining the name checker. No current plan role or claim names checker. Task b's independent
-// implementer keeps working while a's tester starts on the tester's own claim and passes, and b
-// can then pass too. The runtime never launches the checker's claim.
+// An owner's plan is registered and replaced through the whole daemon before a person's approval
+// lets any implementation step start. Version 1 names checker:k after a's implementer; version 1
+// completes the design, so task a runs and waits for the approval, and its owner stops it
+// (stop_task), which a change of a running task's steps takes first. Version 2, the owner's upload
+// of plan.md over version 1's token (a quote edit cannot reach a block's steps attribute),
+// changes it to tester:k, retaining the name checker, and ends the stop. No current plan role or
+// claim names checker. Once the person approves the spec, task b's independent implementer keeps
+// working while a's tester starts on the tester's own claim and passes, and b can then pass too.
+// The runtime never launches the checker's claim.
 //
 // Control: omitting Deployment from engineConfig leaves the engine's reservation catalogue at
 // Legion's roles alone. The tester's stored start then names the checker's token, not the tester's.
@@ -319,6 +322,10 @@ func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T
 		steps: map[string]string{"a": "implementer " + checkerStep, "b": "implementer:b", "c": "reviewer"}}
 	artifact := r.document("plan.md", r.planText(p))
 	r.registeredRunning(artifact, 1)
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", api.TaskStopRequest{
+		GrantID: architect.grant(), Issue: r.key, Task: "a"}, false); status != http.StatusOK {
+		t.Fatalf("stop_task of %s's task a = %d %s, want 200", r.key, status, body)
+	}
 	p.steps["a"] = "implementer tester:k"
 	if replaced := r.upload("plan.md", r.planText(p), r.live(artifact).Token); replaced.id != artifact || replaced.version != 2 {
 		t.Fatalf("the owner's replacement of plan.md stored %+v, want version 2 of %s", replaced, artifact)
@@ -583,10 +590,10 @@ func (r *deploymentRolesRig) givePlan(steps ...string) {
 
 // openGate starts the walk's issue's first step: its owner gives it a plan of one task that names
 // no steps where its generation holds no plan yet (givePlan), since a root's design is complete
-// once its plan is given, and a person approves its spec at version 1 on Dispatch where the
-// project requires approval (`gates.design` names a document), which an implementation step waits
-// for. The waiting line then starts the issue's first step. It answers the phase the issue stands
-// in once it has left admitted.
+// once its plan is given, and a person approves its spec on Dispatch where the deployment requires
+// approval (config.Gates.Steps: an unset `gates.design` requires the spec), which an
+// implementation step waits for. The waiting line then starts the issue's first step. It answers
+// the phase the issue stands in once it has left admitted.
 func (r *deploymentRolesRig) openGate() phase.Phase {
 	r.t.Helper()
 	var given bool
@@ -597,7 +604,7 @@ func (r *deploymentRolesRig) openGate() phase.Phase {
 	if !given {
 		r.givePlan()
 	}
-	if len(r.cfg.Gates.Design) > 0 {
+	if len(r.cfg.Gates.Steps()) > 0 {
 		r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	}
 	var stands string
@@ -858,14 +865,13 @@ type earlierReleaseSession struct {
 
 // seedEarlierReleaseIssue writes the walk's issue as the release before leaves it at testing, with
 // plain SQL in its columns: the root handed to Legion, its tree under the workflow, its design gate
-// open on spec, its primary document, which the person approved at version 1 (approvedIssue), so
-// the read of Dispatch before the merger's start finds the approval (designGateStandsInDispatch),
-// its slot, its open pull request of the task a, the owner's plan `implementer tester reviewer` at
-// version 1 with its task a running at step 2 (plan_tasks.running_kind step, position 2), the count
-// of starts of steps 1 and 2, the implementer's phases row of its done step 1, the tester's row
-// raised at entry 1 for step 2, and the claims of the architect and the tester, each a launch the
-// earlier daemon began in the session it recorded, which the boot resumes. It answers those
-// sessions.
+// open on spec, its primary document, which the person approved at version 1 (approvedIssue) and
+// which this head's migration keeps as the record's approval of the spec, its slot, its open pull
+// request of the task a, the owner's plan `implementer tester reviewer` at version 1 with its task a
+// running at step 2 (plan_tasks.running_kind step, position 2), the count of starts of steps 1 and
+// 2, the implementer's phases row of its done step 1, the tester's row raised at entry 1 for step
+// 2, and the claims of the architect and the tester, each a launch the earlier daemon began in the
+// session it recorded, which the boot resumes. It answers those sessions.
 func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, seq int64, spec string) map[claim.Role]earlierReleaseSession {
 	t := r.t
 	t.Helper()

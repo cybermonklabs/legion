@@ -356,11 +356,6 @@ func catchUpMark(key string, generation uint64, seq int64) string {
 	return fmt.Sprintf("awaiting-catch-up:event:%s:%d:%d", key, generation, seq)
 }
 
-// showApproved shows artifact approved by the person at version, its latest.
-func (r *busRig) showApproved(artifact string, version int) {
-	r.board.approvals.showBody(artifact, artifactShown("", reviewShown("approved", version, version, busPerson, "person", nil, 5, time.Now().UTC())))
-}
-
 // caughtUpRoot records key handed its work at Dispatch's sequence 6 (its catch-up cursor), in
 // phase at with waiting, its design documents cached as approvals says, and has the fake serve its
 // event log at lastSeq.

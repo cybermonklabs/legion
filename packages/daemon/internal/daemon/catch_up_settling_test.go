@@ -196,7 +196,7 @@ func keepDecision(t *testing.T, pool *store.Pool, records record.Store, issue, r
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: issue, Ref: ref,
+		return keepParked(ctx, tx, records, record.ParkedDecision{Issue: issue, Ref: ref,
 			Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at})
 	}); err != nil {
 		t.Fatalf("keep the decision %s: %v", ref, err)

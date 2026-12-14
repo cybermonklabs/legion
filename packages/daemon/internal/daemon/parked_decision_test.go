@@ -264,15 +264,15 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 	}
 }
 
-// A person's changes request that a newer one of the same document replaced is still the person's
-// words, and the workflow tells it when no approval followed it — a late one, or one replayed from
-// a message the intake gave up on, however late — but on a stopped tree it relays nothing: the keep
-// is newest-per-reference (record.Store.AddParkedDecision), so the older notice reaching the
-// stopped tree would replace the newer decision kept under the document's ref, and the claim a
-// start holds on it. Here alice asked for changes at version 3 ("cut the migration"), that request
-// was relayed and kept, and a start claimed it; her earlier request at version 2 then reaches the
-// stopped tree. The newer decision stays kept, at its own time, and claimed, and the controller has
-// the one notice.
+// A person's changes request that a newer one of the same document replaced reaches a stopped tree
+// late — replayed from a message the intake gave up on, however late — and leaves the newer
+// decision kept: the keep is newest-per-reference by Dispatch's mark of each review
+// (record.Store.AddParkedDecision, record.Notice.Review), so the older request cannot replace the
+// newer decision kept under the document's ref, nor the claim a start holds on it. Here alice asked
+// for changes at version 3 ("cut the migration"), that request was relayed and kept, and a start
+// claimed it; her earlier request at version 2, reviewed before it, then reaches the stopped tree.
+// The newer decision stays kept, at its own time, and claimed, and the controller has the one
+// notice, of the newer request: the late one is neither kept nor relayed (record.RelayReplaced).
 func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -291,7 +291,9 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 		}
 	}
 	const ref = "dispatch://LEGION-1/spec"
-	relay(record.Notice{Kind: "design-changes-requested", Version: 3, Reason: "cut the migration", Actor: "user:alice", Ref: ref})
+	reviewed := time.Now().UTC().Truncate(time.Microsecond)
+	relay(record.Notice{Kind: "design-changes-requested", Version: 3, Reason: "cut the migration", Actor: "user:alice", Ref: ref,
+		Review: record.EventMark{Seq: 12, At: reviewed}})
 	if _, err := pool.Exec(ctx, `update parked_decisions set claimed_by = (select max(id) from outbox) where issue = 'LEGION-1'`); err != nil {
 		t.Fatalf("claim the kept decision: %v", err)
 	}
@@ -300,7 +302,8 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 		t.Fatalf("kept before the late request = %+v, want the newer request kept and claimed", newer)
 	}
 
-	relay(record.Notice{Kind: "design-changes-requested", Version: 2, Reason: "name the rollback path", Actor: "user:alice", Ref: ref})
+	relay(record.Notice{Kind: "design-changes-requested", Version: 2, Reason: "name the rollback path", Actor: "user:alice", Ref: ref,
+		Review: record.EventMark{Seq: 10, At: reviewed.Add(-time.Minute)}})
 
 	if kept := keptDecisions(t, pool, records, "LEGION-1"); len(kept) != 1 || !kept[0].At.Equal(newer[0].At) || kept[0].ClaimedBy != newer[0].ClaimedBy {
 		t.Fatalf("kept after the late request = %+v, want the newer %+v as it stood, claimed", kept, newer[0])
@@ -308,6 +311,13 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	if told := parkedDecisions(t, pool); len(told) != 1 || told[0].Version != 3 {
 		t.Fatalf("parked-decision notices = %+v, want the one of the request at version 3", told)
 	}
+}
+
+// keepParked keeps decision (record.Store.AddParkedDecision) for a test's seed, which asks
+// nothing of whether a newer decision was kept before it.
+func keepParked(ctx context.Context, tx pgx.Tx, records record.Store, decision record.ParkedDecision) error {
+	_, err := records.AddParkedDecision(ctx, tx, decision)
+	return err
 }
 
 // The parked-decision notice goes where every controller notice goes: the outbox's next run
@@ -358,7 +368,7 @@ func TestOnlyADeliveredStartHoldsTheDecisionsItNamed(t *testing.T) {
 		{Issue: "LEGION-1", Ref: spec, Decision: record.DecisionDesignApproved, Actor: "user:alice", At: at},
 		{Issue: "LEGION-1", Ref: ask, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at},
 	} {
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return records.AddParkedDecision(ctx, tx, kept) }); err != nil {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return keepParked(ctx, tx, records, kept) }); err != nil {
 			t.Fatalf("keep the decision: %v", err)
 		}
 	}
@@ -384,7 +394,7 @@ func TestOnlyADeliveredStartHoldsTheDecisionsItNamed(t *testing.T) {
 	}
 	// A person decides again on the reference the start named, before that start is delivered.
 	newer := record.ParkedDecision{Issue: "LEGION-1", Ref: spec, Decision: record.DecisionDesignChangesRequested, Actor: "user:bob", At: at.Add(time.Hour)}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return records.AddParkedDecision(ctx, tx, newer) }); err != nil {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return keepParked(ctx, tx, records, newer) }); err != nil {
 		t.Fatalf("keep the newer decision: %v", err)
 	}
 	if err := runner.execute(ctx, start(2, 58)); err != nil {
@@ -433,7 +443,7 @@ func TestACatchUpLeavesOutWhatAQueuedStartClaims(t *testing.T) {
 	answer := record.ParkedDecision{Issue: root.Key, Ref: "dispatch://LEGION-1/ask/ask-1", Decision: record.DecisionAskAnswered, Actor: "user:alice",
 		At: time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.AddParkedDecision(ctx, tx, answer); err != nil {
+		if err := keepParked(ctx, tx, records, answer); err != nil {
 			return err
 		}
 		task, kept, err := engine.ParkedDecisionTask(ctx, tx, root)
@@ -495,7 +505,7 @@ func TestADecisionAStaleStartReleasesReachesTheRunningArchitect(t *testing.T) {
 	answer := record.ParkedDecision{Issue: root.Key, Ref: "dispatch://LEGION-1/ask/ask-1", Decision: record.DecisionAskAnswered, Actor: "user:alice",
 		At: time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.AddParkedDecision(ctx, tx, answer); err != nil {
+		if err := keepParked(ctx, tx, records, answer); err != nil {
 			return err
 		}
 		task, kept, err := engine.ParkedDecisionTask(ctx, tx, root)
@@ -558,7 +568,7 @@ func TestARetriedStartDeliversItsTaskOnce(t *testing.T) {
 	putOutboxIssue(t, pool, records, issue)
 	ref, at := "dispatch://LEGION-1/ask/ask-1", time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: issue.Key, Ref: ref, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at})
+		return keepParked(ctx, tx, records, record.ParkedDecision{Issue: issue.Key, Ref: ref, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at})
 	}); err != nil {
 		t.Fatalf("keep the decision: %v", err)
 	}
@@ -637,7 +647,7 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 	putOutboxIssue(t, pool, records, issue)
 	ref, at := "dispatch://LEGION-1/ask/ask-1", time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: issue.Key, Ref: ref, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at})
+		return keepParked(ctx, tx, records, record.ParkedDecision{Issue: issue.Key, Ref: ref, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at})
 	}); err != nil {
 		t.Fatalf("keep the decision: %v", err)
 	}
@@ -724,7 +734,7 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: spec,
+				return keepParked(ctx, tx, records, record.ParkedDecision{Issue: "LEGION-1", Ref: spec,
 					Decision: record.DecisionDesignApproved, Actor: "user:alice", At: at})
 			}); err != nil {
 				t.Fatalf("keep the decision: %v", err)
@@ -809,7 +819,7 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 	var task string
 	var kept *record.KeptDecisions
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.AddParkedDecision(ctx, tx, answer); err != nil {
+		if err := keepParked(ctx, tx, records, answer); err != nil {
 			return err
 		}
 		var err error
@@ -918,7 +928,7 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 		{Ref: unclaimed, Issue: root.Key, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at},
 		{Ref: claimed, Issue: child.Key, Decision: record.DecisionAskResolved, Actor: "user:bob", At: at},
 	} {
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return records.AddParkedDecision(ctx, tx, kept) }); err != nil {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return keepParked(ctx, tx, records, kept) }); err != nil {
 			t.Fatalf("keep the decision %s: %v", kept.Ref, err)
 		}
 	}
@@ -1014,7 +1024,7 @@ func TestAClosingTreeDoesNotWarnAboutTheDecisionsItHandsToAChild(t *testing.T) {
 		{Ref: onTheGrandchild, Issue: grandchild.Key, Decision: record.DecisionAskAnswered, Actor: "user:bob", At: at},
 		{Ref: onTheParked, Issue: parked.Key, Decision: record.DecisionAskResolved, Actor: "user:alice", At: at},
 	} {
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return records.AddParkedDecision(ctx, tx, kept) }); err != nil {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return keepParked(ctx, tx, records, kept) }); err != nil {
 			t.Fatalf("keep the decision %s: %v", kept.Ref, err)
 		}
 	}

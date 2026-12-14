@@ -289,14 +289,15 @@ func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *tes
 	}
 }
 
-// A tree's root architect is told which steps its deployment gates in the "Design gate steps"
-// line of its addressing (DesignGateFragment). No other claim is told the steps: a child's spec
-// is never gated. A two-step deployment and one on `root-issues` give their root architects
-// different addressing, so the steps a launch is told follow its deployment's configuration.
+// A tree's root architect is told which design documents its project requires a person to approve
+// before implementation, in the "Approval steps" line of its addressing (ApprovalStepsFragment).
+// No other claim is told the steps: a child's spec needs no approval. A two-step deployment and
+// one on `root-issues` give their root architects different addressing, so the steps a launch is
+// told follow its deployment's configuration.
 // Every architect's addressing then ends with the project's production check
 // (ProductionCheckFragment), the root's after the steps, which
 // TestEveryArchitectIsToldTheProjectsProductionCheck reads for both settings.
-func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
+func TestARootArchitectIsToldTheApprovalStepsAndWhatTheyAsk(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -307,10 +308,10 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 		steps []record.DesignStep
 		line  string
 	}{
-		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, "Design gate steps: `criteria`, `spec`."},
+		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, "Approval steps: criteria, spec."},
 		{"root-issues", config.DesignGateRootIssues.Steps(),
-			"Design gate steps: `spec`. A root that registers its Verification document as `criteria` is held on that step too."},
-		{"off", config.DesignGateOff.Steps(), "Design gate steps: none."},
+			"Approval steps: spec. The root's Verification document needs approval too once it exists."},
+		{"off", config.DesignGateOff.Steps(), "Approval steps: none."},
 	} {
 		for _, tc := range []struct {
 			name, issue string
@@ -332,7 +333,7 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 					t.Fatalf("SpawnSpec: %v", err)
 				}
 				check := " " + ProductionCheckFragment("")
-				if told := strings.HasSuffix(spec.Prompt.Addressing, " "+deployment.line+check); told != tc.root || !tc.root && strings.Contains(spec.Prompt.Addressing, "Design gate steps") {
+				if told := strings.HasSuffix(spec.Prompt.Addressing, " "+deployment.line+check); told != tc.root || !tc.root && strings.Contains(spec.Prompt.Addressing, "Approval steps") {
 					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, deployment.line+check, tc.root)
 				}
 				if architect := tc.role == claim.RoleArchitect; strings.HasSuffix(spec.Prompt.Addressing, check) != architect {
@@ -643,7 +644,7 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
 		t.Errorf("role prompts = %q, want %q", spec.Prompt.RolePromptPaths, want)
 	}
-	if want := "Design gate steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; spec.Prompt.Addressing != want {
+	if want := "Approval steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; spec.Prompt.Addressing != want {
 		t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 	}
 	if spec.Prompt.DeploymentInstructionsPath != s.instructions {
@@ -696,7 +697,7 @@ func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	}
 }
 
-// The controller's addressing gains the reach its GitHub App gives it after its design gate
+// The controller's addressing gains the reach its GitHub App gives it after its approval
 // steps, as a sentence of its own, so `legion controller start`'s operator and the
 // daemon-launched controller both read how far the project's token reaches; a worker's
 // addressing carries the same clause after a `; `. Neither names a repository: the App

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -26,9 +25,10 @@ const (
 	newsSettledLine     = "outbox design_changes settled the news its tree is owed"
 )
 
-// newsSettleRig is the reconcile of TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing's
-// tree, its outbox run through a faulted pool: the settlement raises what the root's holder and
-// architect took and queues one news-only start, to the child's holder owed the opening.
+// newsSettleRig is the reconcile of a tree owed one start, its outbox run through a faulted pool:
+// the root's holder and architect took the approved version already, and the child's holder, which
+// is owed a change of the block its task serves, is the one member the settlement queues a
+// news-only start for.
 type newsSettleRig struct {
 	news  *newsReconcileRig
 	fault *testdb.CommitFault
@@ -39,16 +39,12 @@ func newNewsSettleRig(t *testing.T) *newsSettleRig {
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.member(reconcileChild, reconcileRoot, phase.Implementing)
-	r.told(reconcileRoot, record.AudienceHolder, 4)
+	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	r.told(reconcileRoot, record.AudienceArchitect, 4)
-	r.owesOpening(reconcileChild, record.AudienceHolder)
+	r.told(reconcileRoot, record.AudienceArchitect, 5)
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
 	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
 	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
-	}
 	faulted, fault := faultedPoolOf(t, r.pool)
 	logs, log := watchedLog()
 	r.runner.pool, r.runner.log = faulted, log

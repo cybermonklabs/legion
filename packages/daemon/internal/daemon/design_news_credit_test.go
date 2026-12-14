@@ -179,7 +179,8 @@ func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 			return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 		}
 		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-			Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}, nil
+			Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}},
+			Blocks:   []dispatch.BlockChange{{ID: servedBlock, Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
 	}
 	first := r.confirmedTask("outbox:1", 3, 4)
 	if err := r.reconcile(0); err != nil {
@@ -230,15 +231,15 @@ func TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain(t *testing.T)
 	if sent := conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != task.ID || !strings.Contains(sent[0].Message, "version 5, since version 4") {
 		t.Fatalf("the tester's prompts = %+v, want its phase task, telling version 5 since version 4: the case's premise", sent)
 	}
-	r.wantTold("after the tester's task was sent, before its turn took it", pathRoot, record.AudienceHolder, 4, false)
+	r.wantTold("after the tester's task was sent, before its turn took it", pathRoot, record.AudienceHolder, 4)
 	r.startTurn(tester)
-	r.wantTold("after the tester's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
+	r.wantTold("after the tester's turn confirmed its task", pathRoot, record.AudienceHolder, 5)
 
 	endTurn(r.ctx, t, tester, token)
 	if pending := tester.Claim().Pending; pending != nil {
 		t.Fatalf("the tester holds %+v after its turn's result, want its task retired", pending)
 	}
-	r.wantTold("after the turn's result made the credit final and the task was retired", pathRoot, record.AudienceHolder, 5, false)
+	r.wantTold("after the turn's result made the credit final and the task was retired", pathRoot, record.AudienceHolder, 5)
 	var owed record.TreeNews
 	r.inTx(func(tx pgx.Tx) error {
 		facts, err := record.TreeNewsFacts(r.ctx, r.records, tx, config.DesignGateRootIssues.Steps(), pathRoot)

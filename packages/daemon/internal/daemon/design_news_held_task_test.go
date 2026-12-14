@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -21,9 +20,9 @@ import (
 )
 
 // The cases here hold a task carrying news of the approved design on its claim while the record
-// moves under it — the gate closes and opens again, the member leaves the phase the claim holds,
-// or the turn the task waits behind ends in a provider error — and read, as the newsPathRig cases
-// do, the whole way from the fact to the confirmation.
+// moves under it — the member leaves the phase the claim holds, or the turn the task waits behind
+// ends in a provider error — and read, as the newsPathRig cases do, the whole way from the fact to
+// the confirmation.
 
 // pendingNewsOf decodes the news machine's pending task carries.
 func pendingNewsOf(t *testing.T, machine *supervise.Machine) record.DeliveryNews {
@@ -37,112 +36,6 @@ func pendingNewsOf(t *testing.T, machine *supervise.Machine) record.DeliveryNews
 		t.Fatalf("decode the news %s holds: %v", machine.Claim().Token, err)
 	}
 	return news
-}
-
-// The architect's condition of one delivery of the opening per holder (workflow's
-// openingDelivery), when the opening becomes owed after the task that carries the holder's news
-// was composed.
-//
-// The reviewer took version 3 of the spec and is owed version 4, and owes no opening: an earlier
-// task told it the opening while the change list of 3 to 4 was not yet recorded, so that task
-// carried the opening alone. Its phase task's turn is over, and it is in a turn of its own when
-// the reconcile records the change list and queues its news-only start. That task carries the
-// change list and no opening, and waits for the turn's end. A person then requests changes to
-// version 4, which closes the gate, and the reviewer is told it closed. The person approves version
-// 4 again before the turn ends: the reviewer is owed news, so it is sent no opened message, and its
-// row records the opening as owed; the reconcile queues no news-only start beside the task it has
-// not taken. So the task, sent at the turn's end, is the one delivery of the opening: it leads with
-// the opened sentence, and its confirmation clears the opening with the version it told. A later
-// version that Dispatch carries approved, which changes ask blocks alone, then sends nothing:
-// the reconcile raises what the reviewer took.
-func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testing.T) {
-	t.Parallel()
-	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
-	r.told(pathRoot, record.AudienceHolder, 3)
-	r.told(pathRoot, record.AudienceArchitect, 4)
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-		changes := dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}
-		if pair.To == 4 {
-			changes = dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-				Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}
-		}
-		return changes, nil
-	}
-	token := mustClaimToken(t, pathRoot, claim.RoleReviewer)
-
-	// The reviewer's phase start runs before the reconcile has read the change list of 3 to 4, so
-	// its task carries none of it. The reviewer works that task, and its turn ends.
-	r.complete(pathRoot)
-	r.run(startOf(pathRoot, claim.RoleReviewer, false))
-	reviewer, conn := r.connect(pathRoot, claim.RoleReviewer)
-	r.delivered(reviewer)
-	r.startTurn(reviewer)
-	endTurn(r.ctx, t, reviewer, token)
-	r.wantTold("after the reviewer's phase task", pathRoot, record.AudienceHolder, 3)
-
-	// In a turn of its own, the reviewer is queued the news task, which waits for that turn.
-	ownTurn(r.ctx, t, reviewer, token)
-	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
-		t.Fatalf("design_changes rows after the move = %d, want the one the move queued", len(got))
-	}
-	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
-		t.Fatalf("the reviewer's news-only starts = %d, want the one the reconcile queued", len(got))
-	}
-	if news := pendingNewsOf(t, reviewer); len(news.Items) != 1 || news.Items[0].To != 4 || len(news.Openings) != 0 {
-		t.Fatalf("the reviewer's news task carries %+v, want the item of version 4 and no opening", news)
-	}
-
-	// A changes request closes the gate, and the reviewer is told so.
-	r.dispatchEvent(intake.DispatchArtifactChangesRequested, 4)
-	r.run(ofKind(record.OutboxKindRoleMessage))
-	closed := r.publishedTo(token)
-	if len(closed) != 1 || !strings.HasPrefix(closed[0], "The design gate of LEGION-800 closed") {
-		t.Fatalf("the reviewer's role messages after the changes request = %q, want the one closed message", closed)
-	}
-
-	// The person approves version 4 again while the reviewer's turn runs.
-	mark, before := r.lastRowID(), len(conn.Prompts())
-	r.dispatchEvent(intake.DispatchArtifactApproved, 4)
-	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 3)
-	r.run(ofKind(record.OutboxKindDesignChanges))
-	r.run(ofKind(record.OutboxKindRoleMessage))
-
-	// The turn ends, and the news task is sent.
-	endTurn(r.ctx, t, reviewer, token)
-	sent := r.delivered(reviewer)
-	prompted := promptsAfter(conn, before)
-	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
-		t.Fatalf("the reviewer's prompts after the opening = %+v, want the news task, once", prompted)
-	}
-	const opened = "The design gate of LEGION-800 opened: a person approved version 4 of its spec document (artifact-800)"
-	if strings.Count(prompted[0].Message, opened) != 1 || !strings.Contains(prompted[0].Message, "version 4, since version 3, which your phase last took") {
-		t.Fatalf("the reviewer's news task = %q, want it to lead with the opening once, %q, and tell version 4", prompted[0].Message, opened)
-	}
-	r.startTurn(reviewer)
-	r.wantTold("after the news task's confirmation", pathRoot, record.AudienceHolder, 4)
-	if addressed := r.seenSince(mark, addressedTo(pathRoot, claim.RoleReviewer, token)); len(addressed) != 0 {
-		t.Fatalf("outbox rows addressed to the reviewer since the approval = %+v, want none: the task it held is the opening's one delivery", addressed)
-	}
-	if published := r.publishedTo(token); len(published) != 1 {
-		t.Fatalf("the reviewer's role topic carried %q, want the closed message alone", published)
-	}
-	endTurn(r.ctx, t, reviewer, token)
-
-	// A version that changes ask blocks alone, which Dispatch carries approved, sends nothing.
-	mark, before = r.lastRowID(), len(conn.Prompts())
-	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
-	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
-	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
-		t.Fatalf("design_changes rows after version 5 = %d, want the one its approval queued", len(got))
-	}
-	r.run(ofKind(record.OutboxKindRoleMessage))
-	if addressed := r.seenSince(mark, addressedTo(pathRoot, claim.RoleReviewer, token)); len(addressed) != 0 {
-		t.Fatalf("outbox rows addressed to the reviewer after a carried ask-only version = %+v, want none", addressed)
-	}
-	if prompted := promptsAfter(conn, before); len(prompted) != 0 {
-		t.Fatalf("the reviewer's prompts after a carried ask-only version = %+v, want none", prompted)
-	}
-	r.wantTold("after the carried ask-only version", pathRoot, record.AudienceHolder, 5)
 }
 
 // A holder item an architect's task carries is told only while that architect holds the member's

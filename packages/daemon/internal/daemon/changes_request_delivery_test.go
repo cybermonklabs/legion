@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -83,7 +84,7 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger())
 			applyFacts(t, pool, engine, tc.queued)
 			request := soleNoticeRow(t, pool, "design-changes-requested")
-			wantQueued := record.Notice{Kind: "design-changes-requested", Version: 3,
+			wantQueued := record.Notice{Kind: "design-changes-requested", Role: claim.RoleArchitect, Version: 3,
 				Reason: changes.Reason, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec",
 				Review: changes.Mark, Artifact: "artifact-1"}
 			if !reflect.DeepEqual(request.notice, wantQueued) {
@@ -371,21 +372,19 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 	}
 }
 
-// A person's changes request the outbox still holds when a clear of its generation runs is
-// finished by that clear, unpublished, once the person's approval followed it
-// (dispatch://INFRA-3136/spec R2): the clear deletes the issue's approvals, the only record of
-// that approval, so the request's next attempt, asked of no approval, would read as the person's
-// word again. The request waits for its tree's architect, whose role no session holds, or, relayed
-// because that architect's claim failed, for the controller, whose role no session holds; the
-// person's approval of the version reviewed lands; the generation is cleared, of the tree as a
-// re-admission clears it (workflow.Engine.ClearTreeGeneration) or of the issue alone
-// (workflow.Engine.ClearGeneration); the holder returns and the next attempts run. The request
-// is told to nobody, the clear writes one Info line naming the row, the issue, the root, the ref
-// and both versions, and the approval's own notice still goes. A runner that held the relay's
-// lease through the clear finishes it unpublished too, since it reads its lease in the snapshot
-// it asks the approvals in. The controls are requests no approval followed, which the clear leaves
-// and their holder is told.
-func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
+// A person's changes request the outbox still holds when a clear of its generation runs stays
+// unpublished across that clear once the person's approval followed it
+// (dispatch://INFRA-3136/spec R2): the record's approvals outlive the clear, so the request's next
+// attempt asks the same approvals after the clear as before it. The request waits for its tree's
+// architect, whose role no session holds, or, relayed because that architect's claim failed, for
+// the controller, whose role no session holds; the person's approval of the version reviewed
+// lands; the generation is cleared, of the tree as a re-admission clears it
+// (workflow.Engine.ClearTreeGeneration) or of the issue alone (workflow.Engine.ClearGeneration);
+// the holder returns and the next attempts run. The request is told to nobody, its row finishes
+// with one Info line naming the row, the issue and both versions, and the approval's own notice
+// still goes. The controls are requests no approval followed, which their holder is told after
+// the clear.
+func TestAQueuedChangesRequestAnApprovalFollowedStaysUntoldAcrossAClear(t *testing.T) {
 	t.Parallel()
 	reviewed := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
 	changes := intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "artifact-1",
@@ -407,10 +406,9 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// relayed has the request wait relayed to the controller rather than for the architect,
-		// approved has the person approve it before the clear, and leased has a runner hold the
-		// relay's lease through the clear and then run it.
-		relayed, approved, leased bool
-		clear                     func(context.Context, pgx.Tx, *workflow.Engine) error
+		// and approved has the person approve it before the clear.
+		relayed, approved bool
+		clear             func(context.Context, pgx.Tx, *workflow.Engine) error
 	}{
 		{name: "for the architect, approved, then the tree's clear", approved: true, clear: clearTree},
 		{name: "for the architect, approved, then the issue's clear", approved: true, clear: clearIssue},
@@ -419,8 +417,6 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			clear: clearTree},
 		{name: "relayed, approved, then the issue's clear", relayed: true, approved: true,
 			clear: clearIssue},
-		{name: "relayed, approved, then the tree's clear under a runner's lease", relayed: true,
-			approved: true, leased: true, clear: clearTree},
 		{name: "relayed, not approved, then the tree's clear", relayed: true, clear: clearTree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -437,10 +433,8 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			clock := reviewed.Add(time.Hour)
 			now := func() time.Time { return clock }
 			steps := config.DesignGateRootIssues.Steps()
-			var cleared bytes.Buffer
 			engine := workflow.New(records, workflow.Config{Project: "LEGION",
-				Repositories: testRepositories, Steps: steps, Clock: now},
-				slog.New(slog.NewTextHandler(&cleared, nil)))
+				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger())
 			applyFacts(t, pool, engine, []intake.Fact{changes})
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -479,32 +473,10 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			if tc.approved {
 				applyFacts(t, pool, engine, []intake.Fact{approved})
 			}
-			var held record.OutboxRow
-			if tc.leased {
-				if err := pool.QueryRow(ctx, "select id, kind, issue, payload from outbox where id = $1",
-					request.id).Scan(&held.ID, &held.Kind, &held.Issue, &held.Payload); err != nil {
-					t.Fatalf("read the relay's row %d: %v", request.id, err)
-				}
-				held.LeaseToken = leaseOutboxRow(t, pool, request.id)
-			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return tc.clear(ctx, tx, engine)
 			}); err != nil {
 				t.Fatalf("clear the generation: %v", err)
-			}
-			if tc.leased {
-				if err := runner.run(ctx, held); err != nil {
-					t.Fatalf("the leased run of the relay's row %d: %v", held.ID, err)
-				}
-				if told := controllerDecisions(publisher); len(told) != 0 {
-					t.Fatalf("the leased run told the controller %v, want nothing", told)
-				}
-				gone := textLines(logged.String(), `msg="outbox relayed changes request finished `+
-					`without publishing: its row was deleted under its lease"`)
-				if want := fmt.Sprintf("row=%d issue=LEGION-1", held.ID); len(gone) != 1 ||
-					!strings.Contains(gone[0], want) {
-					t.Fatalf("logged %q, want one line naming %s", gone, want)
-				}
 			}
 
 			publisher.holds(legionController, "ses_controller")
@@ -541,23 +513,20 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			if !reflect.DeepEqual(told, want) {
 				t.Fatalf("told %v, want %v; runner's log %s", told, want, logged.String())
 			}
-			finished := textLines(cleared.String(), `msg="workflow: a queued changes request `+
-				`finished unpublished at its generation's clear: the person's approval followed it"`)
+			finished := textLines(logged.String(), `msg="outbox changes request finished without publishing: the person's approval followed it"`)
+			named := fmt.Sprintf("row=%d issue=LEGION-1 version=3 approved=3", request.id)
+			if tc.relayed {
+				finished = textLines(logged.String(), `msg="outbox relayed changes request finished without publishing`)
+				named = fmt.Sprintf("row=%d issue=LEGION-1 root=LEGION-1 ref=dispatch://LEGION-1/spec version=3 approved=3", request.id)
+			}
 			if !tc.approved {
 				if len(finished) != 0 {
-					t.Fatalf("the clear logged %q, want no changes request finished", finished)
+					t.Fatalf("logged %q, want no changes request finished without publishing", finished)
 				}
 				return
 			}
-			kind := record.OutboxKindNotice
-			if tc.relayed {
-				kind = record.OutboxKindControllerNotice
-			}
-			line := fmt.Sprintf("row=%d kind=%s issue=LEGION-1 root=LEGION-1 "+
-				"ref=dispatch://LEGION-1/spec version=3 approved=3", request.id, kind)
-			if len(finished) != 1 || !strings.Contains(finished[0], line) ||
-				!strings.Contains(finished[0], "level=INFO") {
-				t.Fatalf("the clear logged %q, want one Info line naming %s", finished, line)
+			if len(finished) != 1 || !strings.Contains(finished[0], named) || !strings.Contains(finished[0], "level=INFO") {
+				t.Fatalf("logged %q, want one Info line naming %s", finished, named)
 			}
 		})
 	}

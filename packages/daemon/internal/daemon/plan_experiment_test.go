@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -24,11 +23,11 @@ import (
 // The whole daemon draws the group of each new issue of a project that declares an experiment
 // whose arms set `plan`, and the group sets how the issue is done: an issue of the arm `owner`
 // takes its owner's plan as an issue of no experiment does, and one of the arm `default` runs the
-// project's default steps, its owner's register_plan answered PLAN_NOT_TAKEN. The rig is the
-// person's handover proof's (personHandoverRig): the real Dispatch server with its events on a
-// real NATS, a real Postgres, and the daemon in process on the fake runtime, which its admission
-// cap of ten lets take every issue at once. The daemon draws `random` from seeded(11), so the
-// draws of a run are the seed's, in the order the issues are recorded.
+// project's default steps, its owner told by a plan-not-taken notice that no plan of its own is
+// taken. The rig is the person's handover proof's (personHandoverRig): the real Dispatch server
+// with its events on a real NATS, a real Postgres, and the daemon in process on the fake runtime,
+// which its admission cap of ten lets take every issue at once. The daemon draws `random` from
+// seeded(11), so the draws of a run are the seed's, in the order the issues are recorded.
 //
 // Each subtest creates ten labelled issues one at a time and hands each to Legion as the person's
 // todo, waiting until the daemon has recorded it and launched its architect, so the order of the
@@ -46,9 +45,10 @@ import (
 //
 //   - owner: mode on at the arm a, so ten rows a/owner; each issue's plan is taken at both sends
 //     and its run starts at implementing;
-//   - default: mode on at the arm b, so ten rows b/default; both sends of each owner's plan are
-//     answered 409 PLAN_NOT_TAKEN, since the workflow judges every give of a plan whatever its
-//     id's mark (intake's factApplies), and each issue runs the default steps from planning;
+//   - default: mode on at the arm b, so ten rows b/default; the first send of each owner's plan
+//     completes the issue's design with the project's default steps stored in its place, and is
+//     answered taken, as the second send of that version is (workflow's versionRefusal); the
+//     owner gets one plan-not-taken notice, and each issue runs the default steps from planning;
 //   - shares: mode random, a and b of weight 1 each, so the ten recorded arms, in the order of
 //     creation, are the ten arms experiment.Draw gives over a fresh seeded(11), both arms are
 //     drawn, and each issue runs as its own arm says; its control swaps one issue's recorded
@@ -199,10 +199,14 @@ type drawnIssue struct {
 	// that row's arm and its plan.
 	drawn         bool
 	variant, plan string
-	// answers are the daemon's answers to the two sends of the owner's register_plan.
-	answers []planAnswer
-	// firstStep is the phase the issue's run started its work in once its gate opened, and source
-	// the source of the plan that run walks (record.PlanSourceOwner or record.PlanSourceDefault).
+	// answers are the daemon's answers to the two sends of the owner's register_plan, and notTaken
+	// the plan-not-taken notices the daemon queued for the issue's owner, which the rig's outbox
+	// keeps, since its Envoy is unreachable (noticesOfKind).
+	answers  []planAnswer
+	notTaken int
+	// firstStep is the phase the issue's run started its work in once its spec was approved, and
+	// source the source of the plan that run walks (record.PlanSourceOwner or
+	// record.PlanSourceDefault).
 	firstStep phase.Phase
 	source    string
 	// records is the variant each record of the issue's steps names in Dispatch, in the order the
@@ -247,6 +251,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 			started := s.Issues[created.Key].Phase
 			return started != "" && started != phase.Admitted
 		})
+		issues[i].notTaken = len(noticesOfKind(t, r.pool, created.Key, "plan-not-taken"))
 	}
 	for i := range issues {
 		r.readDrawn(&issues[i])
@@ -397,27 +402,29 @@ func drawnAsTheSeed(issues []drawnIssue, declared config.Experiment, seed uint64
 }
 
 // ranAsTheirGroups is nil where each issue ran as its own recorded group sets, and otherwise names
-// the first issue that did not. Each issue's owner gave its plan twice. An issue of the group
-// default runs the project's default steps, from planning, on a plan of the source default, and
-// its owner was answered PLAN_NOT_TAKEN at both sends. Any other issue, of the group owner or of
-// none, runs as with no experiment: its owner's plan is taken at both sends, and its run starts at
-// implementing on a plan of the source owner. Each issue's records of its steps, one at least, all
-// name its group's variant, or none for an issue of no group (variantRecorded).
+// the first issue that did not. Each issue's owner gave its plan twice, and both sends are answered
+// taken. An issue of the group default runs the project's default steps, from planning, on a plan
+// of the source default, and its owner was told once that no plan of its own is taken. Any other
+// issue, of the group owner or of none, runs as with no experiment: its run starts at implementing
+// on a plan of the source owner, and its owner is told nothing of the kind. Each issue's records
+// of its steps, one at least, all name its group's variant, or none for an issue of no group
+// (variantRecorded).
 func ranAsTheirGroups(issues []drawnIssue) error {
+	taken := planAnswer{status: http.StatusOK}
 	for _, issue := range issues {
-		wantStep, wantSource := phase.Implementing, record.PlanSourceOwner
-		want := planAnswer{status: http.StatusOK}
+		wantStep, wantSource, wantNotTaken := phase.Implementing, record.PlanSourceOwner, 0
 		if issue.plan == string(config.PlanGroupDefault) {
-			wantStep, wantSource = phase.Planning, record.PlanSourceDefault
-			refusal := intake.PlanNotTaken(issue.key, record.Assignment{Experiment: "planning", Variant: issue.variant, Plan: issue.plan})
-			want = planAnswer{status: refusal.Status, failure: api.Failure{Code: refusal.Code, Error: refusal.Message}}
+			wantStep, wantSource, wantNotTaken = phase.Planning, record.PlanSourceDefault, 1
 		}
 		if issue.firstStep != wantStep || issue.source != wantSource {
 			return fmt.Errorf("%s, of the group %q, started at %s on a plan of the source %s; want %s on a plan of the source %s",
 				issue.key, issue.plan, issue.firstStep, issue.source, wantStep, wantSource)
 		}
-		if !slices.Equal(issue.answers, []planAnswer{want, want}) {
-			return fmt.Errorf("the two sends of the owner's plan of %s, of the group %q, were answered %+v; want %+v both times", issue.key, issue.plan, issue.answers, want)
+		if !slices.Equal(issue.answers, []planAnswer{taken, taken}) {
+			return fmt.Errorf("the two sends of the owner's plan of %s, of the group %q, were answered %+v; want %+v both times", issue.key, issue.plan, issue.answers, taken)
+		}
+		if issue.notTaken != wantNotTaken {
+			return fmt.Errorf("the daemon wrote %d plan-not-taken notices for the owner of %s, of the group %q; want %d", issue.notTaken, issue.key, issue.plan, wantNotTaken)
 		}
 		recorded := variantRecorded(issue)
 		if len(issue.records) == 0 || slices.ContainsFunc(issue.records, func(named string) bool { return named != recorded }) {

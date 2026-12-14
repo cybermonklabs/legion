@@ -33,19 +33,17 @@ const newsModelLatest = 40
 // it is in one, the provider error's ladder while it waits, and the shim's hello while the
 // reviewer's claim store lags its machine, which is the decision that repairs it. A row nothing
 // holds is not run, so a run spends its steps between turns and inside them rather than on rows that
-// are not there; the sweep, a close and reopening of the gate and the hello are listed once always.
+// are not there; the sweep, a changes request followed by an approval of the same version, and the
+// hello are listed once always.
 //
 // A person's new version, of each kind, is listed once up to version newsModelLatest, and three
 // times while the reviewer holds, or is in the turn of, a prompt of its run that told news (but not
-// while nothing says yet what its run stood on), while the root architect is in the turn of a prompt
-// that carried an opening, or while the reviewer holds no prompt and the outbox holds no reconcile
-// and no start of the reviewer's: so a version lands behind what a prompt told and moves the opening
-// past the one it carried, and a run that has told everything goes on. The reviewer's turn of a
-// prompt that told news of its run ends as often in a provider error as in its result, but three
-// times as often in its result once the gate has moved the opening of the record that prompt told
-// past the one it carried and no role message told the one that stands, so the fold of a passed
-// opening comes; the turn of a prompt that told nothing of its run mostly ends in its result, so the
-// run gets on to the next news. A newer task can take the place of a confirmed task whose turn runs.
+// while nothing says yet what its run stood on), or while the reviewer holds no prompt and the
+// outbox holds no reconcile and no start of the reviewer's: so a version lands behind what a prompt
+// told, and a run that has told everything goes on. The reviewer's turn of a prompt that told news
+// of its run ends as often in a provider error as in its result; the turn of a prompt that told
+// nothing of its run mostly ends in its result, so the run gets on to the next news. A newer task
+// can take the place of a confirmed task whose turn runs.
 //
 // A seed makes two hand-overs, each listed six times while the reviewer is in no turn, no tester's
 // turn runs and two versions are left to approve, so both come early enough. The first is held to
@@ -57,26 +55,23 @@ const newsModelLatest = 40
 // record took from the tester's, is made final while the tester's stands; from then on the tester's
 // provider error is listed six times, which gives the tester's credit back on the tester's record
 // and on the reviewer's copy of it, leaves the reviewer's credit waiting for that version, and ends
-// the turn. The second is held to a clear under a credit of the run it
-// ends: its tester's turn runs to the end of the drive, a re-entry and a re-admission are each listed
-// four times while it does and its run stands, until one of them is made (handoverClearDue, whether
-// or not the reviewer holds a prompt and outside newsModelClears), and a person's new version six
-// times of each kind once a clear has ended that run, which owes the next run an opening under the
-// number the tester's prompt carried for the run that ended.
+// the turn. The second is held to a clear under a credit of the run it ends: its tester's turn runs
+// to the end of the drive, a re-entry and a re-admission are each listed four times while it does
+// and its run stands, until one of them is made (handoverClearDue, whether or not the reviewer holds
+// a prompt and outside newsModelClears), and a person's new version six times of each kind once a
+// clear has ended that run.
 //
 // Otherwise a clear of a generation is listed while the reviewer holds a prompt or is in a turn:
 // the claim then holds what the clear must leave counting for nothing, and a re-admission is listed
 // three times more where that prompt told the approved version and that version changed the work,
 // which the clear must leave counting for nothing though no later version has come. The sweep, which
-// queues the reconcile of a tree owed news, is listed twice more while the child's run after a
-// re-admission knows no version and no reconcile is queued. A seed makes at most newsModelClears
+// queues the reconcile of a tree owed news, is listed twice more while the reviewer's record knows
+// no version and no reconcile is queued. A seed makes at most newsModelClears
 // re-entries and re-admissions beside the second hand-over's, so the steps left are spent telling
 // the run the last one began. The restart waits until the reviewer holds nothing and the root
 // architect is in no turn (restart). The root architect's task is listed three times while it has
 // news to carry (rootTaskEnabled) and has not been handed one yet, and once after; its turn's result
-// is listed eight times once the gate has moved the architect's opening past the one its prompt
-// carried and no role message told the one that stands, once while its prompt carried an opening
-// otherwise, so a person's new version can come first, and twice for a prompt that carried none.
+// is listed twice while it runs, so a person's new version can come first.
 func (m *newsModel) enabled() []string {
 	rev, tester := m.reviewer, m.tester
 	var ops []string
@@ -457,14 +452,15 @@ func (m *newsModel) entered(agent claim.Agent, base int) *newsModelRecord {
 
 // reenterChild is a person setting the child back to todo while its tree runs: its run starts
 // again as its next generation (workflow's ReenterChild), and the claims of its roles are kept with
-// whatever they hold. The gate stands open, so the child's first phase starts at once. The clear
-// left no record, so its agent's entry writes its record at the approved version, and each later
-// entry of the run writes its agent's record from the record of the agent before it, at that
-// version too (record.Store.BaselineAgentTold): no credit of the run stands yet. Dispatch shows the
-// child's own status before the todo, as the daemon's status write makes it: a todo that only
-// repeats what Dispatch last showed moves nothing. The run's phases are then completed by their
-// roles until the child stands in until, so the tester's entry wrote the tester's record, and the
-// reviewer's the reviewer's where until is reviewing.
+// whatever they hold. The root's design is complete, so the child's first phase starts at once, and
+// the run's task serves the block its predecessor did (serveInRun). The clear left no record, so its
+// agent's entry writes its record at the approved version, and each later entry of the run writes
+// its agent's record from the record of the agent before it, at that version too
+// (record.Store.BaselineAgentTold): no credit of the run stands yet. Dispatch shows the child's own
+// status before the todo, as the daemon's status write makes it: a todo that only repeats what
+// Dispatch last showed moves nothing. The run's phases are then completed by their roles until the
+// child stands in until, so the tester's entry wrote the tester's record, and the reviewer's the
+// reviewer's where until is reviewing.
 func (m *newsModel) reenterChild(until phase.Phase) {
 	m.t.Helper()
 	// A prompt the model has not read yet was sent before the clear.
@@ -478,7 +474,7 @@ func (m *newsModel) reenterChild(until phase.Phase) {
 	for range 3 {
 		child := readIssue(m.t, m.r.pool, pathChild)
 		if child.Phase == phase.Admitted {
-			m.fail("%s stands at admitted after its re-entry under an open gate, want its first phase started", pathChild)
+			m.fail("%s stands at admitted after its re-entry, want its first phase started", pathChild)
 		}
 		if child.Phase == until {
 			break
@@ -489,6 +485,7 @@ func (m *newsModel) reenterChild(until phase.Phase) {
 		m.fail("%s stands in %s at generation %d after its next run's phases were completed, want %s at generation %d",
 			pathChild, child.Phase, child.Generation, until, m.childGen)
 	}
+	serveInRun(m.t, m.r.pool, pathChild, servesOf(pathRoot, servedBlock))
 	m.entered(claim.Agent(claim.RoleTester), m.latest)
 	if until == phase.Reviewing {
 		m.entered(claim.Agent(claim.RoleReviewer), m.latest)
@@ -590,15 +587,15 @@ func (m *newsModel) handover() {
 
 // readmit is a person closing the root and setting it back to todo inside the linger, before any
 // suspension the linger queued has run: a new generation of the whole tree (admit's readmit), which
-// clears what every issue of it took and its gate, and raises the root's generation alone. The
-// child keeps its generation and its phase, and its claims whatever they hold. The clear leaves
-// the record of the root's design documents standing, so the architect's row starts the new run at
-// the version a person approved. The re-admission's promotion, in the todo's own pass, starts the
+// clears what every issue of it took, and raises the root's generation alone. The child keeps its
+// generation and its phase, and its claims whatever they hold. The clear leaves the record of the
+// root's design documents standing, and no first approval follows to write the architect's row
+// again (workflow's architectTookFirst), so that row knows no version until the reconcile reads the
+// review history (settled). The re-admission's promotion, in the todo's own pass, starts the
 // child's running step again at a new entry (admit's startMidPhaseMembers), whose entry writes that
 // step's agent's own record by the fresh agent's rule (record.Store.BaselineAgentTold): the clear
-// left no record of it, of the agent before it or of the issue, so the record knows no version, and
-// nothing says yet what the agent stood on until the reconcile reads the review history. Its agent
-// reads and credits that record.
+// left no record of it, of the agent before it or of the issue, so the record starts at the version
+// the root's design documents hold approved. Its agent reads and credits that record.
 func (m *newsModel) readmit() {
 	m.t.Helper()
 	// A prompt the model has not read yet was sent before the clear.
@@ -615,9 +612,8 @@ func (m *newsModel) readmit() {
 	if child == nil || len(child.Running) == 0 {
 		m.fail("%s runs no step after the re-admission of its tree, want the step its promotion started again: %+v", pathChild, child)
 	}
-	m.entered(child.Running[0].RunsAsAgent, newsModelUnknown)
+	m.entered(child.Running[0].RunsAsAgent, m.latest)
 	m.clear(m.root)
-	m.root.record("").base = m.latest
 	m.startReviewer()
 }
 
@@ -630,8 +626,7 @@ func (m *newsModel) readmit() {
 // narrows it to the decision that stays, and renders its news again under the narrowed text
 // (supervise's currentRootTask, the daemon's rootTask and narrowedNews), which is the one prompt the
 // architect is sent. The architect starts the turn of that prompt, which confirms it; the turn's
-// result is a step of its own (root-task-result), so a person can approve a version while it works,
-// which moves the architect's opening past the one its prompt carried.
+// result is a step of its own (root-task-result), so a person can approve a version while it works.
 func (m *newsModel) rootTask() {
 	m.t.Helper()
 	a := m.architect
@@ -646,7 +641,7 @@ func (m *newsModel) rootTask() {
 	keep := func(marks ...record.DecisionMark) {
 		m.r.inTx(func(tx pgx.Tx) error {
 			for _, mark := range marks {
-				if err := m.r.records.AddParkedDecision(m.r.ctx, tx, record.ParkedDecision{Issue: mark.Issue, Ref: mark.Ref,
+				if err := keepParked(m.r.ctx, tx, m.r.records, record.ParkedDecision{Issue: mark.Issue, Ref: mark.Ref,
 					Decision: mark.Decision, Actor: mark.Actor, At: mark.At}); err != nil {
 					return err
 				}
@@ -698,8 +693,6 @@ func (m *newsModel) rootTask() {
 	m.handle(a, supervise.StreamTurnStart{Claim: a.token})
 	a.turn, a.next = a.next, ""
 }
-
-// opened is deleted with the opening it read.
 
 // restart is the daemon stopped and booted again over the claims the store holds, each claim's shim
 // connecting to it and saying hello. The reviewer's agent holds no prompt and the root architect's

@@ -27,8 +27,9 @@ const (
 )
 
 // newsRig is one tree on the record store of a database of its own, gated on its spec by the
-// deployment and on its Verification document by its root's registration, and the daemon's answer
-// to supervise's Deps.DesignNews over it (workflowRuntime.designNews).
+// deployment, and the daemon's answer to supervise's Deps.DesignNews over it
+// (workflowRuntime.designNews). Each member that stands on plan rows serves the block of the
+// root's spec that the recorded change set names (putServingPlan), so its holder is told of it.
 type newsRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -53,6 +54,11 @@ func newNewsRig(t *testing.T) *newsRig {
 			Rank: string(rune('A' + i)), LastDispatchSeq: 1}
 		if member.key != newsRoot {
 			issue.Parent = &root
+		}
+		if standsOnPlanRows(member.phase) {
+			r.inTx(func(tx pgx.Tx) error {
+				return putServingPlan(r.ctx, tx, records, issue, servesOf(newsRoot, servedBlock))
+			})
 		}
 		putOutboxIssue(t, pool, records, issue)
 	}
@@ -79,7 +85,7 @@ func newNewsRig(t *testing.T) *newsRig {
 		return records.PutDesignChanges(r.ctx, tx, record.DesignChanges{
 			VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 3, To: 5}, State: record.DesignChangesRead,
 			Sections: []record.SectionChange{{Heading: "Design", Change: "changed"}},
-			Blocks:   []record.BlockChange{{ID: "r2", Type: "requirement", Change: "changed"}}, ReadAt: time.Now()})
+			Blocks:   []record.BlockChange{{ID: servedBlock, Type: "requirement", Change: "changed"}}, ReadAt: time.Now()})
 	})
 	return r
 }
@@ -328,11 +334,13 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 		t.Fatalf("the re-sent task carries %+v, want the item re-keyed to version 4, its unread history kept", carried)
 	}
 
-	// The pair from version 4 is recorded: the re-send tells it, and lets the unread history go.
+	// The pair from version 4 is recorded, a block the tester's task serves among what changed: the
+	// re-send tells it, and lets the unread history go.
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.PutDesignChanges(r.ctx, tx, record.DesignChanges{
 			VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 5}, State: record.DesignChangesRead,
-			Sections: []record.SectionChange{{Heading: "Rollout", Change: "added"}}, ReadAt: time.Now()})
+			Sections: []record.SectionChange{{Heading: "Rollout", Change: "added"}},
+			Blocks:   []record.BlockChange{{ID: servedBlock, Type: "requirement", Change: "changed"}}, ReadAt: time.Now()})
 	})
 	task, carried = r.send(newsTested, claim.RoleTester, *carried)
 	if !strings.Contains(task, "version 5, since version 4, which your phase last took") || !strings.Contains(task, `"Rollout" added`) ||
@@ -433,8 +441,7 @@ func TestTheRootArchitectsSummaryNamesADecisionOnlyMemberAsToldNothing(t *testin
 }
 
 // A member whose owed version holds the same text as the one it took is told nothing, as an
-// ask-only one is, and the summary says so in words true of it: the approved version holds
-// the same text, and no ask block is said to have changed.
+// ask-only one is, and the summary says so in the same words.
 func TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothing(t *testing.T) {
 	t.Parallel()
 	summaryOfAMemberOwedNoWork(t, record.DesignChanges{
@@ -442,9 +449,20 @@ func TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothing(t *testing.
 		Unchanged: true, ReadAt: time.Now()})
 }
 
-// summaryOfAMemberOwedNoWork records changes, a pair from version 4 to 5 that changes nothing of
-// the work (record.DesignChanges.WorkUnchanged), and reads the tester's line of the root
-// architect's summary: it is told nothing, in words true of either such pair.
+// A member whose owed version changes only a block no task of it cites (its plan task serves
+// servedBlock, and the change is to r9) is told nothing: the approved change is news only to a
+// task whose `serves` cites a changed block, and the summary says so in the same words.
+func TestTheRootArchitectsSummaryNamesAMemberWhoseTasksCiteNoChangedBlockAsToldNothing(t *testing.T) {
+	t.Parallel()
+	summaryOfAMemberOwedNoWork(t, record.DesignChanges{
+		VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 5}, State: record.DesignChangesRead,
+		Sections: []record.SectionChange{{Heading: "Design", Change: "changed"}},
+		Blocks:   []record.BlockChange{{ID: "r9", Type: "requirement", Change: "changed"}}, ReadAt: time.Now()})
+}
+
+// summaryOfAMemberOwedNoWork records changes, a pair from version 4 to 5 that changes nothing the
+// tester's work serves, and reads the tester's line of the root architect's summary: it is told
+// nothing, in words true of each such pair.
 func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 	t.Helper()
 	r := newNewsRig(t)
@@ -457,7 +475,8 @@ func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 		if !strings.HasPrefix(line, tested) {
 			continue
 		}
-		if want := tested + "told nothing: the approved version holds the same text as the one it took, apart from ask blocks."; line != want {
+		if want := tested + "told nothing: nothing its work serves changed, since the approved version differs from the one it took " +
+			"only in ask blocks or in blocks its tasks do not cite."; line != want {
 			t.Fatalf("the tester's line = %q, want %q", line, want)
 		}
 		return

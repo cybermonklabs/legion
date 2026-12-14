@@ -36,8 +36,14 @@ func standsOnPlanRows(at phase.Phase) bool {
 
 // putServingPlan writes the plan of issue's generation that SeedAt would write for it, the project's
 // default steps as one task waiting at no act, with that task serving serves, so its holder is told
-// of a change to a block serves cites. SeedAt then places the issue in it.
+// of a change to a block serves cites. SeedAt then places the issue in it. A generation that holds a
+// plan already keeps it, as SeedAt keeps it, so a rig can record a member again in another phase.
 func putServingPlan(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, serves []string) error {
+	var given bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issue_plans where issue = $1 and generation = $2)`,
+		issue.Key, int64(issue.Generation)).Scan(&given); err != nil || given {
+		return err
+	}
 	steps := slices.Clone(record.TodaysSteps)
 	for i := range steps {
 		steps[i].Issue, steps[i].Generation = issue.Key, issue.Generation
@@ -47,6 +53,19 @@ func putServingPlan(ctx context.Context, tx pgx.Tx, records record.Store, issue 
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: stepplan.DefaultTask,
 		BlockText: "The project's default steps.", Serves: serves, StepsByDefault: true, State: record.TaskWaiting}
 	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+}
+
+// serveInRun gives every task of issue's plan at the generation it stands in serves, as an owner's
+// plan for that run would: a run's first step that finds no owner's plan writes the project's
+// default steps, which serve nothing (workflow's takeFirstPlan), so a rig member's later run would
+// hear no news without it.
+func serveInRun(t *testing.T, pool *store.Pool, issue string, serves []string) {
+	t.Helper()
+	tag, err := pool.Exec(context.Background(), `update plan_tasks set serves = $2 from issues
+		where plan_tasks.issue = $1 and issues.key = $1 and plan_tasks.generation = issues.generation`, issue, serves)
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("give the tasks of %s's run serves %v: %v (%d rows)", issue, serves, err, tag.RowsAffected())
+	}
 }
 
 // putOutboxApproval records approval: the record's cache of one design document of a tree root and

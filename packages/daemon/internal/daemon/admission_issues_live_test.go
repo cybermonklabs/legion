@@ -173,11 +173,13 @@ func (r *admissionIssuesLive) seedTrees() {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
-	r.board.show(r.root, "in_progress")
-	r.board.show(r.accepting, "needs_review")
-	// Dispatch shows the root's spec approved at its latest version, for the approval seed's read
-	// before an implementation step of the tree starts.
-	r.board.approve("spec-"+r.root, 1, 1)
+	// Each root names its spec as its primary document, which Dispatch shows a person approved at
+	// its latest version: the approval seed's read before an implementation step of the tree
+	// starts, the children's and the second tree's own after its move back from accepting.
+	for root, status := range map[string]string{r.root: "in_progress", r.accepting: "needs_review"} {
+		r.board.placeParked(root, status, "spec-"+root)
+		r.board.approve("spec-"+root, 1, 1)
+	}
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.board.place(child, "backlog", r.root, false)
 	}

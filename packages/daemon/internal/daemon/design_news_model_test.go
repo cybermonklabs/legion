@@ -86,10 +86,9 @@ import (
 //     prompt's text names, each on the record its agent reads, rendered for the run the prompt was
 //     sent in;
 //   - a clear empties what the issue's agents took: the next run's records start from their entries
-//     — the first at the version approved when it started, each after it from the record of the
-//     agent before it, or, after a re-admission of the tree, the reviewer's own record its
-//     promotion's entry wrote knowing no version, at the version the review history names once the
-//     reconcile has read it — and count only what a prompt sent in that run told;
+//     — the first at the version approved when it started, a re-admission's promotion's included,
+//     each after it from the record of the agent before it — and count only what a prompt sent in
+//     that run told;
 //   - and, once the run quiesces, the reviewer has taken the approved version.
 //
 // The model's claim store fails a write with a plain error (errModelWrite), which supervise's rule
@@ -156,18 +155,15 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Logf("%d seeds of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
 }
 
-// newsModelCISeed is the seed the model test runs where no variable names one. Its 40 steps reach
-// eighteen of the twenty kinds of step — all but the provider error's ladder and the restart — the
-// two hand-overs, a re-entry, a re-admission and the root architect's narrowed task among them.
-// Read from runs of seeds 1 to 100 at 40 steps, under the release before the design gate was
-// deleted: unmutated with -v, which prints the kinds each seed's drive chose (newsModel.kinds),
-// and under each of the seven rules the record kept then, put back wrong one at a time (a credit
-// counted in any run, a credit reaching from any version, a fold that keeps no unreached credit, a
-// read that counts no standing credit, a fold before the turn's result, a carried opening that
-// clears any opening, and a narrowed root task that keeps the news it held). 91 of those seeds
-// failed under all seven, no seed reached all twenty kinds, and 35 is one of the five that fail
-// under all seven and reach eighteen. The opening went with the gate, so six of those rules stand
-// and that measurement has not been made again.
+// newsModelCISeed is the seed the model test runs where no variable names one: one of the five
+// seeds that, in runs of seeds 1 to 100 at 40 steps, failed under each of seven rules of the record
+// put back wrong one at a time (a credit counted in any run, a credit reaching from any version, a
+// fold that keeps no unreached credit, a read that counts no standing credit, a fold before the
+// turn's result, a carried opening that clears any opening, and a narrowed root task that keeps the
+// news it held) and reached eighteen of the twenty kinds of step, all but the provider error's
+// ladder and the restart, as -v prints them (newsModel.kinds). That reading was taken over a model
+// that also drove the design gate's opening; the six other rules are the record's still, and the
+// seeds have not been read again over the model without it.
 const newsModelCISeed = 35
 
 // newsModelReplacementSeed is the second seed the model test runs where no variable names one: the
@@ -387,13 +383,11 @@ type newsModelRecord struct {
 	// from the seed, or once a write for an agent with no record of its own makes it.
 	written bool
 	// base is the version the record started the run from: for an agent's own record what its entry
-	// wrote (record.Store.BaselineAgentTold), the version approved then for the first entry of a run and
-	// the record of the agent before it as every reader read it for each later one, less each credit
-	// of that record it inherited that has been given back since (inherited), and, for the entry a
-	// re-admission's promotion made while the clear left no gate, newsModelUnknown until the
-	// reconcile has read it from the review history; for the architect's, the version it took at a
-	// registration; for the issue's own record, the version of the seed until the first clear; and
-	// for a record the run has not written, newsModelUnknown.
+	// wrote (record.Store.BaselineAgentTold), the version approved then for the first entry of a run
+	// and the record of the agent before it as every reader read it for each later one, less each
+	// credit of that record it inherited that has been given back since (inherited); for the
+	// architect's, the version it took at a registration; for the issue's own record, the version of
+	// the seed until the first clear; and for a record the run has not written, newsModelUnknown.
 	base int
 	// final is every credit of this run the record folded into it: each confirmed copy whose turn's
 	// result landed in the claim store, and each raise of the reconcile.
@@ -644,7 +638,7 @@ func (a newsModelAmbiguity) String() string {
 }
 
 // newsModel is one seed's run: the rig, the machines' clock, the two rows and their claims, and
-// what the model says of the gate and of each run.
+// what the model says of each run.
 type newsModel struct {
 	t      *testing.T
 	seed   int64
@@ -800,8 +794,6 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	return m
 }
 
-// markOpenings is deleted with the opening it read.
-
 // stepRecord is the record of the agent of the child's running step (record.Issue.Running, under
 // the name of the step's claim, record.RunningStep.RunsAsAgent) as that agent reads it
 // (newsModelRow.reads): the one record of the child the reconcile weighs and settles
@@ -841,12 +833,14 @@ func (m *newsModel) gens(row *newsModelRow) (uint64, uint64) {
 }
 
 // answer is Dispatch's change set of pair, by the model's versions: ask-only (DecisionOnly) where
-// every version after From up to To changed only ask blocks, a changed section otherwise.
+// every version after From up to To changed only ask blocks, a changed section and a changed block
+// the members' tasks serve otherwise.
 func (m *newsModel) answer(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 	changes := dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}
 	if !m.workUnchanged(pair.From, pair.To) {
 		changes.DecisionOnly = false
 		changes.Sections = []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}
+		changes.Blocks = []dispatch.BlockChange{{ID: servedBlock, Type: "requirement", Change: dispatch.ChangeChanged}}
 	}
 	return changes, nil
 }
@@ -932,9 +926,8 @@ func (m *newsModel) observe() {
 }
 
 // observeAgent reads each prompt a was given since the model last looked: what its text names, the
-// run it was sent in, the record it told, the one a's agent reads now (newsModelAgent.reads), and
-// the opening it said opened, which is the one standing on that record at its send. The news the
-// delivery records for the prompt it sent is held to that text (invariant 1).
+// run it was sent in, and the record it told, the one a's agent reads now (newsModelAgent.reads).
+// The news the delivery records for the prompt it sent is held to that text (invariant 1).
 func (m *newsModel) observeAgent(a *newsModelAgent) {
 	m.t.Helper()
 	if a.conn == nil {
@@ -1018,7 +1011,7 @@ func newsModelSameLinks(a, b []newsModelLink) bool {
 
 // quiesce ends the run: no write is refused, every row runs, and each agent of the child takes
 // every prompt it is given to its result, until nothing is left to send. The reviewer has then taken
-// the approved version and owes no opening, and the model says it was told that much.
+// the approved version, and the model says it was told that much.
 func (m *newsModel) quiesce() {
 	m.t.Helper()
 	rev := m.reviewer

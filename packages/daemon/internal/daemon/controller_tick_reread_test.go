@@ -31,7 +31,11 @@ import (
 // The periodic turn re-reads from Dispatch exactly the issues something is waiting on, and
 // nothing else: the unfinished blockers of the roots on the waiting line and of the children a
 // blocker holds at phase.Admitted, each asked for once however many issues name it. A blocker the
-// mirror already shows done is asked for nothing, and neither is an issue nothing waits on.
+// mirror already shows done is asked for nothing, and neither is an issue nothing waits on. The
+// held child was released, so its root's design is complete (its plan is given), and both are
+// issues whose first phase the children-first rule can hold: the turn lists the project once for
+// the children under them (blockers.ReadPlan), and that one listing is all it reads of this
+// project. The blockers are another project's, and each is read alone.
 //
 // This fake serves none of them, so every one of those reads answers not-found — an issue
 // Dispatch no longer serves is no error, and the tick is applied all the same.
@@ -48,14 +52,24 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	seedHeldChild(t, pool, "LEGION-CHILD", "LEGION-BLOCKED")
 	seedTickMirror(t, pool, "LEGION-CHILD", "todo", 1, "EXT-1", "EXT-2", "EXT-DONE")
 	seedTickMirror(t, pool, "EXT-DONE", "done", 1)
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		root, err := records.Issue(ctx, tx, "LEGION-BLOCKED")
+		if err != nil {
+			return err
+		}
+		return giveRootPlan(ctx, tx, records, *root)
+	}); err != nil {
+		t.Fatalf("give LEGION-BLOCKED its plan: %v", err)
+	}
 
 	w.applyControllerTick(context.Background(), time.Now())
 
 	if asked, want := client.asked(), []string{"EXT-1", "EXT-2"}; !slices.Equal(asked, want) {
 		t.Fatalf("the turn asked Dispatch for %v, want exactly %v", asked, want)
 	}
-	if listings := client.listings(); listings != 0 {
-		t.Fatalf("the turn listed the project %d times, want none: two blockers are far under the bound", listings)
+	if listings := client.listings(); listings != 1 {
+		t.Fatalf("the turn listed the project %d times, want once, for the children under the two issues the children-first rule can hold", listings)
 	}
 	if processed := tickProcessed(t, pool); processed != 1 {
 		t.Fatalf("processed ticks = %d, want the one tick applied: a read Dispatch answers not-found never costs the turn", processed)

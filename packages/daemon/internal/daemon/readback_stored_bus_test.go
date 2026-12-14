@@ -158,10 +158,10 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		delivered.Actor = busPerson
 		r.handled(r.publish(delivered))
 		ask := r.rootAsk(sessionsAnswer, "ask-"+sessionsAnswer)
-		closed := r.lines(itemLeftLine, map[string]any{"issue": sessionsAnswer, "ask": "ask-" + sessionsAnswer, "left_by": string(record.AnsweredByClosed)})
+		closed := r.lines(questionLeftLine, map[string]any{"issue": sessionsAnswer, "ask": "ask-" + sessionsAnswer, "left_by": string(record.AnsweredByClosed)})
 		if ask.PersonAnswerSeq != 0 || len(closed) != 1 {
 			t.Fatalf("%s's ask has person_answer_seq %d, and lines %q = %v; want no person's answer, the session's close of the last question answering the wait",
-				sessionsAnswer, ask.PersonAnswerSeq, itemLeftLine, closed)
+				sessionsAnswer, ask.PersonAnswerSeq, questionLeftLine, closed)
 		}
 		readOnce(t, event)
 	})
@@ -200,11 +200,12 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 }
 
 // answeredByAskLine is the workflow's line of a root's wait answered by the person's answer of the
-// ask it waits on (record.AnsweredByAsk), and itemLeftLine its line of a wait whose last item left
-// the person by another's act, a session's close among them (record.AnsweredByClosed).
+// ask it waits on (record.AnsweredByAsk), and questionLeftLine its line of a wait whose last
+// question left the person by another's act, a session's close among them
+// (record.AnsweredByClosed).
 const (
 	answeredByAskLine = "workflow: an architect ask was answered"
-	itemLeftLine      = "workflow: an item of a root's wait left the person, and nothing else is with them"
+	questionLeftLine  = "workflow: a question of a root's wait left the person, and nothing else is with them"
 )
 
 // answeredByAsk is every line of key's wait on ask-<key> answered by the person's answer.

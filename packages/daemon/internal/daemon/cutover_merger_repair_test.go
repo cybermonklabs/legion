@@ -134,8 +134,9 @@ const cutoverIdleTick = 250 * time.Millisecond
 //   - G: an open pull request, and a merger the idle release suspended with no backstop row, its
 //     implementer, tester and reviewer released too. Only the repair starts it.
 //   - E: like G, and its old record also holds a design gate closed by a newer version of the spec
-//     than the one approved, which this head's migrations drop. No approval holds a merger's
-//     start, so the repair starts E's merger as it starts G's.
+//     than the one approved. This head's migration keeps only its approval of version 1, as the
+//     record's approval of the spec. No approval holds a merger's start, so the repair starts E's
+//     merger as it starts G's.
 //   - D: a merged pull request, and a merger released as G's is, but D is a root with one open
 //     child in `implementing`, which holds the slot that release kept for an issue at work and has
 //     no claim and no queued start, so the merge does not close D: a merger with nothing left to

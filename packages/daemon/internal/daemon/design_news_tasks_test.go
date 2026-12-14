@@ -19,19 +19,19 @@ import (
 // acceptingAheadOfB records key, a child of the root in implementing, and the plan its owner gave
 // it for generation 1: task a, `implementer reviewer acceptance:owner` on agents implementer-2 and
 // reviewer-2, at its acceptance, and task b, `implementer reviewer` on agents implementer-3 and
-// reviewer-3, at its implementer's step. The child's copy of its phase stands at implementing,
-// where b, the least finished task, stands. It answers the child as the store reads it, its running
-// steps among it.
+// reviewer-3, at its implementer's step, each serving the block the rig's change sets name. The
+// child's copy of its phase stands at implementing, where b, the least finished task, stands. It
+// answers the child as the store reads it, its running steps among it.
 func (r *newsReconcileRig) acceptingAheadOfB(key string) record.Issue {
 	r.t.Helper()
 	r.member(key, reconcileRoot, phase.Implementing)
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
 	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Do a.", State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}},
-		{Issue: key, Generation: 1, Task: "b", PlanVersion: 2, BlockText: "Do b.", State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Do a.", Serves: servesOf(reconcileRoot, servedBlock),
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}},
+		{Issue: key, Generation: 1, Task: "b", PlanVersion: 2, BlockText: "Do b.", Serves: servesOf(reconcileRoot, servedBlock),
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 	}
 	roles := planwords.BuiltinRoles()
 	step := func(task string, position int, role, key string, agent claim.Agent) record.PlanStep {
@@ -96,11 +96,11 @@ func TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother(t *testing.T) {
 	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
 	var drafts []memberDraft
 	r.inTx(func(tx pgx.Tx) error {
-		root, err := r.records.Issue(r.ctx, tx, reconcileRoot)
-		if err != nil {
+		tree, err := readNewsTree(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), map[string]*newsTree{}, reconcileRoot)
+		if err != nil || tree == nil {
 			return err
 		}
-		drafts, err = readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), record.NewNewsClaims(*root, nil))
+		drafts, err = readTreeMembers(r.ctx, tx, r.records, tree)
 		return err
 	})
 	answered := 0

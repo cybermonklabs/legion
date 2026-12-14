@@ -14,53 +14,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A merger released before it reads what changed could merge it, so its start waits while its
-// member is owed news whose change set is not recorded yet; once the pair is recorded the same row
-// runs, and the merger's task carries the news.
-func TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded(t *testing.T) {
-	t.Parallel()
-	r := newNewsReconcileRig(t)
-	r.member(reconcileRoot, "", phase.Merging)
-	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
-	const own = "Merge it."
-	row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleMerger,
-		Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}, time.Now())
-
-	if err := r.runner.execute(r.ctx, row); !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the merger's start with its news unrecorded = %v, want it held (wait.ErrWaiting)", err)
-	}
-	if spawns := len(r.rt.CallsOf("Spawn")); spawns != 0 {
-		t.Fatalf("the runtime spawned %d sessions while the merger's news was unrecorded, want none", spawns)
-	}
-
-	r.record(reconcilePair, "")
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("the merger's start once its news is recorded = %v, want it run", err)
-	}
-	machine, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
-	if !found {
-		t.Fatal("the merger's start created no claim")
-	}
-	task, news := pendingNews(t, machine)
-	if !strings.HasPrefix(task, own+"\n\n") || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
-		t.Fatalf("the merger's task = %q carrying %+v, want its own text and the spec from 4 to 5", task, news)
-	}
-}
-
 // The review history is read under the bound a change set is: a merger whose record knows no
-// version it took waits while Dispatch keeps failing to say which version came before, each attempt
+// version it took is told by Dispatch's failures to say which version came before, each attempt
 // of the design_changes row returning the failure for its retry. The row's third attempt records the
 // history unread, naming the failed read, and writes no version: the told row still knows none, and
 // no pair from version 0 is recorded, since a read that failed says nothing about the document.
-// That releases the merger within the row's bounded attempts, and its task says the version its
-// phase last took could not be read and why, never that the version is a first approval, carrying
-// the item with no earlier version. Once Dispatch answers, the next reconcile reads the history
-// again, fills the told row with the version it gives and clears what it recorded unread.
-func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseTheMerger(t *testing.T) {
+// The merger's start then carries that row: its task says the version its phase last took could
+// not be read and why, never that the version is a first approval, carrying the item with no
+// earlier version. Once Dispatch answers, the next reconcile reads the history again, fills the
+// told row with the version it gives and clears what it recorded unread.
+func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndTellItToTheMerger(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Merging)
@@ -85,9 +50,6 @@ func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseThe
 		if _, held := r.historyUnread(question); held {
 			t.Fatalf("attempt %d recorded the history unread, want nothing recorded before the last attempt", attempts+1)
 		}
-		if err := r.runner.execute(r.ctx, row); !errors.Is(err, wait.ErrWaiting) {
-			t.Fatalf("the merger's start after attempt %d = %v, want it held (wait.ErrWaiting)", attempts+1, err)
-		}
 	}
 	if err := r.reconcile(designChangesAttempts - 1); err != nil {
 		t.Fatalf("the last attempt under a failing review history = %v, want the history recorded unread and the row finished", err)
@@ -108,7 +70,7 @@ func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseThe
 	}
 
 	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("the merger's start once the history is recorded unread = %v, want it released", err)
+		t.Fatalf("the merger's start once the history is recorded unread = %v, want it run", err)
 	}
 	machine, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
 	if !found {
@@ -168,91 +130,6 @@ func (r *newsReconcileRig) reconcilesQueued() int {
 		r.t.Fatalf("count the design_changes rows: %v", err)
 	}
 	return queued
-}
-
-// An unread review history stands only while no reconcile of its tree is pending: a pending one
-// reads the history again and replaces the row. So a merger whose news is an unread history that a
-// finished reconcile recorded is released on it, but once a transition queues the tree's reconcile
-// beside the merger's start, as it does in production, the start waits and its news says nothing of
-// the old failure; and when that reconcile has run, Dispatch answering now, the merger is released
-// with the version the history gives, and never told the failure its confirmation would have kept.
-func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t *testing.T) {
-	t.Parallel()
-	r := newNewsReconcileRig(t)
-	root := r.member(reconcileRoot, "", phase.Merging)
-	r.told(reconcileRoot, record.AudienceHolder, -1)
-	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
-	answers := false
-	r.client.before = func(string, int) (int, error) {
-		if !answers {
-			return 0, errors.New("dispatch: 502 BAD_GATEWAY")
-		}
-		return 3, nil
-	}
-	question := record.DesignHistoryQuestion{ArtifactID: reconcileDoc, To: 5}
-	const own = "Merge it."
-	start := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}
-	row := mustOutboxRow(t, reconcileRoot, start, time.Now())
-
-	// The reconcile's last attempt runs in the outbox and finishes, the history unread.
-	r.queueReconcile(designChangesAttempts - 1)
-	if err := r.runner.RunOnce(r.ctx); err != nil {
-		t.Fatalf("run the tree's reconcile: %v", err)
-	}
-	if _, held := r.historyUnread(question); !held || r.reconcilesQueued() != 0 {
-		t.Fatalf("after the reconcile's last attempt the history is recorded unread %t with %d reconciles queued, want it recorded and the row finished",
-			held, r.reconcilesQueued())
-	}
-	// The control: with no reconcile pending, the unread history stands and the merger would be
-	// released on it.
-	if err := r.runner.mergerWaitsForTheDesignGate(r.ctx, root, claim.RoleMerger); err != nil {
-		t.Fatalf("the merger's hold with the history unread and no reconcile pending = %v, want it released", err)
-	}
-
-	// Dispatch answers again, and a transition queues the tree's reconcile beside the merger's start.
-	answers = true
-	r.queueReconcile(0)
-	if err := r.runner.mergerWaitsForTheDesignGate(r.ctx, root, claim.RoleMerger); !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the merger's hold with a reconcile pending = %v, want it held (wait.ErrWaiting): that reconcile reads the history again", err)
-	}
-	if err := r.runner.execute(r.ctx, row); !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the merger's start with a reconcile pending = %v, want it held (wait.ErrWaiting)", err)
-	}
-	if spawns := len(r.rt.CallsOf("Spawn")); spawns != 0 {
-		t.Fatalf("the runtime spawned %d sessions while the reconcile was pending, want none", spawns)
-	}
-	held, err := r.runner.newsForStart(r.ctx, root, start, mustClaimToken(t, reconcileRoot, claim.RoleMerger))
-	if err != nil {
-		t.Fatalf("read the news the merger's start would carry: %v", err)
-	}
-	if held.task != own || held.news != nil || strings.Contains(held.task, "could not be read") || strings.Contains(held.task, "502 BAD_GATEWAY") {
-		t.Fatalf("the news the merger's start would carry with a reconcile pending = %q carrying %s, want its own text alone and no word of the old failure",
-			held.task, held.news)
-	}
-
-	// The pending reconcile runs, reads the history again, and replaces the unread row.
-	if err := r.runner.RunOnce(r.ctx); err != nil {
-		t.Fatalf("run the pending reconcile: %v", err)
-	}
-	if took, known := r.toldOf(reconcileRoot, record.AudienceHolder).Took(record.DesignStepSpec); !known || took != 3 {
-		t.Fatalf("the merger's told version after the reconcile = %d (known %t), want 3 written from the review history", took, known)
-	}
-	if unread, held := r.historyUnread(question); held || r.reconcilesQueued() != 0 {
-		t.Fatalf("after the reconcile the unread history = %+v (held %t) with %d reconciles queued, want it cleared and the row finished",
-			unread, held, r.reconcilesQueued())
-	}
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("the merger's start once the reconcile read the history = %v, want it released", err)
-	}
-	machine, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
-	if !found {
-		t.Fatal("the merger's start created no claim")
-	}
-	task, news := pendingNews(t, machine)
-	if !strings.Contains(task, "version 5, since version 3, which your phase last took") || strings.Contains(task, "could not be read") ||
-		strings.Contains(task, "502 BAD_GATEWAY") || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 3)}) {
-		t.Fatalf("the merger's task = %q carrying %+v, want the spec from version 3, which the history gave, and no word of the old failure", task, news)
-	}
 }
 
 // A merger released on an unread review history carries the item its start attached until its

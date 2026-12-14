@@ -73,7 +73,7 @@ func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, 
 	}
 	return dispatch.ArtifactChanges{ArtifactID: artifact, From: from, To: to,
 		Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}},
-		Blocks:   []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
+		Blocks:   []dispatch.BlockChange{{ID: servedBlock, Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
 }
 
 func (d *changeSetDispatch) ApprovedVersionBefore(_ context.Context, artifact string, version int) (int, []dispatch.Review, error) {
@@ -413,7 +413,8 @@ func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttemp
 			r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 				if len(r.client.changes) > tc.refused {
 					return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-						Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}, nil
+						Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}},
+						Blocks:   []dispatch.BlockChange{{ID: servedBlock, Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
 				}
 				return dispatch.ArtifactChanges{}, fmt.Errorf("%w: NOT_FOUND: no route for GET /api/v1/artifacts/%s/changes", dispatch.ErrNoChangesRoute, reconcileDoc)
 			}

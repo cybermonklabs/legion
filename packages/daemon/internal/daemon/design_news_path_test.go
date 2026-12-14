@@ -37,13 +37,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The cases here run news of the approved design the whole way, from the fact that moves the gate
-// or the issue to the confirmation that records what a holder was told, through the daemon's own
-// parts: the workflow engine and admission apply each fact as the daemon applies it, the outbox
-// runs each row those facts write through the lanes' own claim, execute and settle (runRow), the
-// supervise machines take the deliveries and send them, and the daemon's store records every claim
-// and delivery and raises the told versions in the write that records a confirmation. Dispatch, the
-// runtime, the worker's connection and Envoy are the doubles; nothing between them is.
+// The cases here run news of the approved design the whole way, from the fact that approves a
+// version or moves the issue to the confirmation that records what a holder was told, through the
+// daemon's own parts: the workflow engine and admission apply each fact as the daemon applies it,
+// the outbox runs each row those facts write through the lanes' own claim, execute and settle
+// (runRow), the supervise machines take the deliveries and send them, and the daemon's store
+// records every claim and delivery and raises the told versions in the write that records a
+// confirmation. Dispatch, the runtime, the worker's connection and Envoy are the doubles; nothing
+// between them is.
 
 const (
 	pathRoot       = "LEGION-800"
@@ -814,94 +815,6 @@ func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *test
 			r.wantTold("before the architect's turn took the task", tc.accepting, record.AudienceHolder, 4)
 			r.startTurn(owner)
 			r.wantTold("after the architect's turn confirmed the task", tc.accepting, record.AudienceHolder, 5)
-		})
-	}
-}
-
-// A merger released before it reads what changed could merge it (Design 6), so its start is held
-// while its member is owed news whose change set is not recorded. The retro's completion moves the
-// issue into merging and queues both the merger's start and the reconcile of the tree's news; the
-// start runs first and waits, launching nothing. The reconcile records the pair, read from Dispatch,
-// or — under a Dispatch without the changes route, which answers 404 on every attempt of the
-// reconcile's row — unavailable with Dispatch's refusal as its reason, on the row's last attempt.
-// Either releases the start once its backoff runs out: the merger is launched with its task
-// carrying the news, and its told version rises at that task's confirmation.
-func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		answer   func(record.VersionPair) (dispatch.ArtifactChanges, error)
-		attempts int
-		state    record.DesignChangesState
-		says     []string
-	}{
-		{name: "recorded read", attempts: 1, state: record.DesignChangesRead, says: []string{`"Design" changed`, `"r2" changed`}},
-		{name: "recorded unavailable by a Dispatch without the route", attempts: designChangesAttempts, state: record.DesignChangesUnavailable,
-			answer: func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-				return dispatch.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v1/artifacts/%s/changes: 404 NOT_FOUND", dispatch.ErrNoChangesRoute, pair.ArtifactID)
-			},
-			says: []string{`The change list could not be read: "Dispatch failed`, "dispatch has no changes route"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newNewsPathRig(t, 5, pathMember{key: pathRoot, at: phase.Retro})
-			r.told(pathRoot, record.AudienceHolder, 4)
-			r.told(pathRoot, record.AudienceArchitect, 5)
-			r.client.answer = tc.answer
-			token := mustClaimToken(t, pathRoot, claim.RoleMerger)
-
-			r.complete(pathRoot)
-			if issue := readIssue(t, r.pool, pathRoot); issue.Phase != phase.Merging {
-				t.Fatalf("%s stands in %s after the retro's completion, want merging", pathRoot, issue.Phase)
-			}
-			starts := r.run(startOf(pathRoot, claim.RoleMerger, false))
-			if len(starts) != 1 {
-				t.Fatalf("the merger's start rows = %d, want the one the move wrote", len(starts))
-			}
-			if still, attempts := r.still(starts[0]); !still || attempts != 1 {
-				t.Fatalf("the merger's start after its run is held %t on %d attempts, want it held and retried once", still, attempts)
-			}
-			if _, found := r.sup.Machine(token); found || len(r.rt.CallsOf("Spawn")) != 0 {
-				t.Fatalf("the merger's held start made a claim (%t) and %d spawns, want neither", found, len(r.rt.CallsOf("Spawn")))
-			}
-
-			for attempt := range tc.attempts {
-				if attempt > 0 {
-					r.later(time.Minute)
-				}
-				if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
-					t.Fatalf("design_changes rows at attempt %d = %d, want the one the move queued", attempt+1, len(got))
-				}
-			}
-			pair := record.VersionPair{ArtifactID: pathDoc, From: 4, To: 5}
-			var recorded map[record.VersionPair]record.DesignChanges
-			r.inTx(func(tx pgx.Tx) error {
-				var err error
-				recorded, err = r.records.DesignChangesOf(r.ctx, tx, []record.VersionPair{pair})
-				return err
-			})
-			if changes, held := recorded[pair]; !held || changes.State != tc.state {
-				t.Fatalf("the change set of %+v = %+v (recorded %t), want it recorded %s", pair, changes, held, tc.state)
-			}
-
-			r.later(time.Minute)
-			r.run(startOf(pathRoot, claim.RoleMerger, false))
-			if still, _ := r.still(starts[0]); still {
-				t.Fatal("the merger's start is still held once the pair is recorded, want it released")
-			}
-			merger, conn := r.connect(pathRoot, claim.RoleMerger)
-			sent := r.delivered(merger)
-			prompted := conn.Prompts()
-			if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
-				t.Fatalf("the merger's prompts = %+v, want its task, once", prompted)
-			}
-			for _, want := range append([]string{starts[0].payload.(record.SuperviseRequest).Task, "version 5, since version 4, which your phase last took"}, tc.says...) {
-				if !strings.Contains(prompted[0].Message, want) {
-					t.Fatalf("the merger's task = %q, want it to say %q", prompted[0].Message, want)
-				}
-			}
-			r.wantTold("before the merger's turn took its task", pathRoot, record.AudienceHolder, 4)
-			r.startTurn(merger)
-			r.wantTold("after the merger's turn confirmed its task", pathRoot, record.AudienceHolder, 5)
 		})
 	}
 }

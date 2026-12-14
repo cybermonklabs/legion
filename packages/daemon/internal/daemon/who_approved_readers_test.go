@@ -224,7 +224,6 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
 				rig := newNewsReconcileRig(t)
 				rig.runner.log = log
-				rig.member(reconcileRoot, "", phase.Reviewing)
 				rig.told(reconcileRoot, record.AudienceHolder, -1)
 				rig.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
 				history := reviewList(m.listed("approved", 4, whoAt(6)), whoMakers()[0].listed("approved", 3, whoAt(5)))
