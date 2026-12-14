@@ -4,17 +4,12 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 
 ## The Inbox open press
 
-`e2e/acceptance/inbox-open-press.sh` is the driver of the check `c-open`: it presses each kind of
-Inbox row (`e2e/inbox-open-press-seed.ts` lists the twelve: comment threads on an issue, anchored
-to its spec, anchored to a project document and on a project document with no anchor, an answered
-ask's thread, an issue message, an agent message, an open question, an approval request, a
-decision block, the Reply row of an answered decision block and an ordinary decision question in
-a retired issue document) over owners as large as production's largest, and judges the press by
-the page's own `dispatch.inbox.open` mark. The `retired-decision` rows use the decision rows'
-selector; both seed sizes open their questions before converting their pre-mortem document
-through `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert`, the server's retirement
-path. It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are installed, a build Job,
-never an issue pod, from `packages/dispatch`:
+`e2e/acceptance/inbox-open-press.sh` is the driver of the check `c-open`:
+it presses each kind of Inbox row (`e2e/inbox-open-press-seed.ts` lists the twelve:
+comment threads on an issue, anchored to its spec, anchored to a project document and on a project document with no anchor, an answered ask's thread, an issue message, an agent message, an open question, an approval request, a decision block, the Reply row of an answered decision block and an ordinary decision question in a retired issue document) over owners as large as production's largest, and judges the press by the page's own `dispatch.inbox.open` mark.
+The `retired-decision` rows use the decision rows' selector;
+both seed sizes open their questions before converting their pre-mortem document through `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert`, the server's retirement path.
+It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are installed, a build Job, never an issue pod, from `packages/dispatch`:
 
 ```bash
 OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>] \
@@ -40,9 +35,11 @@ The modes:
   times, its `/api/` Resource Timing entries and long tasks, its marks with what the result showed
   at each, the comment IDs each comment read answered, and at the bound the pane's state and a
   screenshot.
+
 - `profile` adds a CPU profile and a Chromium trace of each press, an Element Timing probe of the
   result, which tags its elements and so decides no gate, a timeline of what the result showed at
   each frame, and each JSON body's read and parse.
+
 - `production` runs the expert-path reader with `--inbox-repair "$INBOX_REPAIR"` and the arguments
   after `--`, as `packages/dispatch/README.md` ("Expert-path timing report") runs it and describes
   the repair manifest, keeps its record in `$OUT/production.md`, and prints its two cohort verdict
@@ -51,49 +48,40 @@ The modes:
   It exits 0 when the speed condition is `pass.`, 1 when it is `miss.`, 3 when it is `unknown.` or
   `pending.`, and 2 when the reader refused its input or its reads.
 
-`SEED=small` writes small owners for a loop run. `RUNNER_CLASS` and `RUNNER_IMAGE` only name the
-runner in the report's head. `e2e/acceptance/inbox-open-press-report.ts` reads the run
-(`e2e/inbox-open-press-record.ts` holds its shapes) and writes `$OUT/report.md` and
-`$OUT/report.json`; given the web build it also attributes a profile run's CPU time to the source.
-For each case, a layout and a kind, and each sequence, it holds: every press made a mark that
-reached the receiver; each measured mark is the paint of an element of the result (`render_source`
-`element`), at which the result was visible and held each turn of its thread; each run past the
-bound is explained by its evidence as late content or a missing paint observation; a comment read
-that holds the selected thread holds nothing else, before the press too; each press landed on its
-row; and the 90th percentile is at most 200 ms, decided only over the production seed and at least
-20 presses. The script exits 0 when each holds, 1 when one fails or the spec failed, 2 when the
-build failed, and 3 when nothing failed but a percentile was not decided, which is never a pass.
-An answered ask, comment thread, issue-message conversation or Agent conversation with deferred
-turns is judged against the page's complete thread read and the reader's Inbox row before the
-press. Supported reads are `/api/v1/asks/{id}`, `/api/v1/comments/{id}`,
-`/api/v1/issues/{key}/messages/{id}` and `/api/v1/agents/{session}/messages`, including its
-`?root=` form. Each drawn turn must carry the read's ID and words at its place in the normal order
-and fold. Every undrawn turn needs a stand-in outside and below the viewport. No intersecting body
-may wait on Markdown or display raw Markdown. Missing read, row, view or required observations
-fail.
-Whole-drawn records retain the strict seed-order and fold judgement when every turn is accounted
-for and every observed stand-in, pending-body and raw-Markdown count is zero. Stored records retain
-their original marks; missing fields are not observations of zero. Required comment-response bodies
-must prove membership: unavailable bodies fail rather than becoming empty ID lists. The collector
-reads queued response bodies after the endpoint and profile stop, and drains them before another
-press. `bun e2e/acceptance/inbox-open-press-report.ts --compare-stored <out>` prints original and
-final judgements without replacing `report.json`; it exits zero only when judgement fields are
-unchanged.
-`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-press-report.test.ts` runs
-the report's gates over made-up runs.
+`SEED=small` writes small owners for a loop run.
+`RUNNER_CLASS` and `RUNNER_IMAGE` only name the runner in the report's head.
+`e2e/acceptance/inbox-open-press-report.ts` reads the run (`e2e/inbox-open-press-record.ts` holds its shapes) and writes `$OUT/report.md` and `$OUT/report.json`;
+given the web build it also attributes a profile run's CPU time to the source.
+For each case, a layout and a kind, and each sequence, it holds:
+every press made a mark that reached the receiver;
+each measured mark is the paint of an element of the result (`render_source` `element`), at which the result was visible and held each turn of its thread;
+each run past the bound is explained by its evidence as late content or a missing paint observation;
+a comment read that holds the selected thread holds nothing else, before the press too;
+each press landed on its row; and the 90th percentile is at most 200 ms, decided only over the production seed and at least 20 presses.
+The script exits 0 when each holds, 1 when one fails or the spec failed, 2 when the build failed, and 3 when nothing failed but a percentile was not decided, which is never a pass.
+An answered ask, comment thread, issue-message conversation or Agent conversation with deferred turns is judged against the page's complete thread read and the reader's Inbox row before the press.
+Supported reads are `/api/v1/asks/{id}`, `/api/v1/comments/{id}`, `/api/v1/issues/{key}/messages/{id}` and `/api/v1/agents/{session}/messages`, including its `?root=` form.
+Each drawn turn must carry the read's ID and words at its place in the normal order and fold.
+Every undrawn turn needs a stand-in outside and below the viewport.
+No intersecting body may wait on Markdown or display raw Markdown.
+Missing read, row, view or required observations fail.
+Whole-drawn records retain the strict seed-order and fold judgement when every turn is accounted for and every observed stand-in, pending-body and raw-Markdown count is zero.
+Stored records retain their original marks; missing fields are not observations of zero.
+Required comment-response bodies must prove membership: unavailable bodies fail rather than becoming empty ID lists.
+The collector reads queued response bodies after the endpoint and profile stop, and drains them before another press.
+`bun e2e/acceptance/inbox-open-press-report.ts --compare-stored <out>` prints original and final judgements without replacing `report.json`;
+it exits zero only when judgement fields are unchanged.
+`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-press-report.test.ts` runs the report's gates over made-up runs.
 
-`e2e/inbox-ask-view-moves.multiprocess.e2e.ts` runs three rows: an answered ask, issue comment
-thread and Agent conversation, each with 335 replies. Each opens beside the Inbox list at 1440 px
-and runs End, PageDown and one wheel turn, each from a fresh context. Frames are held from the
-page's open mark through any batch already rendering, until the input; each move must still have
-deferred work at input.
-Each move checks the completed thread view at the mark, at input and once still, plus every sampled
-movement frame. Focus stays on the pane; the selected row, selection and draft in that thread's own
-composer stay unchanged. Read routes answer 204 without changing the seed. Comment and Agent read
-marks require the normal one-second, 75% readable-target dwell, including the tall-target container
-rule. Positive End moves must exercise a readable newest turn.
-It runs only where `INBOX_ASK_MOVES` is set, in two-process mode, the one stack that serves the
-mark, against a built web app, in a build Job, never in an issue pod:
+`e2e/inbox-ask-view-moves.multiprocess.e2e.ts` runs three rows: an answered ask, issue comment thread and Agent conversation, each with 335 replies.
+Each opens beside the Inbox list at 1440 px and runs End, PageDown and one wheel turn, each from a fresh context.
+Frames are held from the page's open mark through any batch already rendering, until the input; each move must still have deferred work at input.
+Each move checks the completed thread view at the mark, at input and once still, plus every sampled movement frame.
+Focus stays on the pane; the selected row, selection and draft in that thread's own composer stay unchanged.
+Read routes answer 204 without changing the seed.
+Comment and Agent read marks require the normal one-second, 75% readable-target dwell, including the tall-target container rule.
+Positive End moves must exercise a readable newest turn.
+It runs only where `INBOX_ASK_MOVES` is set, in two-process mode, the one stack that serves the mark, against a built web app, in a build Job, never in an issue pod:
 
 ```bash
 cd packages/dispatch
@@ -103,12 +91,11 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_PROCESSES=2 INBOX_AS
   --retries=0 --output <directory> e2e/inbox-ask-view-moves.multiprocess.e2e.ts
 ```
 
-`INBOX_ASK_MOVES=no-view-flush` drops the staging input and scroll listeners before application
-scripts run. Every kind must fail: End must stop short of the completed thread's end or expose
-deferred content in view. A fully drawn thread at input invalidates the control rather than proving
-sensitivity. Records are `<move>.json` under each row's output directory.
-`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-ask-view-moves.test.ts` runs the
-moves' judgement over made-up records.
+`INBOX_ASK_MOVES=no-view-flush` drops the staging input and scroll listeners before application scripts run.
+Every kind must fail: End must stop short of the completed thread's end or expose deferred content in view.
+A fully drawn thread at input invalidates the control rather than proving sensitivity.
+Records are `<move>.json` under each row's output directory.
+`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-ask-view-moves.test.ts` runs the moves' judgement over made-up records.
 
 ## Inbox thread parity
 
