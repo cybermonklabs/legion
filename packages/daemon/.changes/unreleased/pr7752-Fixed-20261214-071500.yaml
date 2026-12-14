@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The daemon builds with nats.go from the cybermonklabs fork, as Envoy does. The fork releases a
+    request's response waiter on every failed send, cancellation and timeout, so a NATS request that
+    ended early no longer leaves its waiter behind, and it keeps an owner for unsubscribe cleanup
+    that has not reached the wire.
+time: 2026-12-14T07:15:00Z
+custom:
+    Issue: pr7752

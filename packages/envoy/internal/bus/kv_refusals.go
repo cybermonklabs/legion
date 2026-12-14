@@ -22,27 +22,78 @@ func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T
 	return refusedBy(kv.owner, subjects, call)
 }
 
-// watchRefused is watch, the construction of a watcher whose consumer create has the shape create
-// describes, made under ctx and held to the request wait of the client that owns kv's connection
-// (watchWithin), read for the server's refusal of a create of that shape as it arrives
-// (refusedByRecord), in that client's record: a watch the grant refuses ends at once naming its
-// refusal, and one the grant allows returns its own watcher whatever other request on the
-// connection the server refuses meanwhile. A refusal that answers the watch before its
-// construction returns leaves that construction running to its own end, which the request wait
-// bounds too, and a watcher it then builds is retired, since no caller holds it (retireWatcher; a
-// grant that refuses a consumer by name is the one way to get there: watchCreate.matches). A
-// handle on a connection no client owns watches as watch does, under ctx.
+// A subject-wide refusal can arrive before the SDK returns a watcher. Keep
+// construction and any late retirement owned by the connection; that refusal
+// must neither leak the watch nor steal another construction's answer.
 func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch func(context.Context) (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
-	if kv.owner == nil {
+	if kv.Conn() == nil {
 		return watch(ctx)
 	}
-	denied := func(sentAt time.Time) error { return kv.owner.deniedPublishMatching(create.matches, sentAt) }
-	held := func() (jetstream.KeyWatcher, error) { return kv.watchWithin(ctx, watch) }
-	watcher, err := refusedByRecord(kv.owner, denied, held, kv.retireWatcher)
-	if err == nil && kv.owner.hasBucketRefusalLog.Load() {
-		kv.owner.clearBucketRefusals([]string{create.prefix})
+	work, err := lifeOf(kv.Conn()).beginWork(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return watcher, err
+	if kv.owner == nil {
+		defer work.finish()
+		return watch(ctx)
+	}
+	type answer struct {
+		watcher jetstream.KeyWatcher
+		err     error
+	}
+	answers := make(chan answer, 1)
+	accepted := make(chan bool, 1)
+	done := make(chan struct{})
+	signal := kv.owner.refusalSignal()
+	sentAt := time.Now()
+	run, stopped := observeCallAside(func() {
+		defer close(done)
+		defer work.finish()
+		watcher, err := kv.watchWithin(ctx, watch)
+		answers <- answer{watcher, err}
+		if !<-accepted && watcher != nil {
+			kv.retireRead(watcher, watcher.Updates())
+		}
+	})
+	go run()
+	defer stopped()
+	denied := func() error {
+		return kv.owner.deniedPublishMatching(create.matches, sentAt)
+	}
+	for {
+		select {
+		case got := <-answers:
+			if unanswered(got.err) {
+				if denial := denied(); denial != nil {
+					kv.owner.backOffBucketRefusal(denial)
+					got.err = denial
+				}
+			}
+			if got.err != nil {
+				work.retire()
+				accepted <- false
+				return nil, got.err
+			}
+			accepted <- true
+			<-done
+			if kv.owner.hasBucketRefusalLog.Load() {
+				kv.owner.clearBucketRefusals([]string{create.prefix})
+			}
+			return got.watcher, nil
+		case <-signal:
+			signal = kv.owner.refusalSignal()
+			denial := denied()
+			if read := kv.owner.signalledRecordRead; read != nil {
+				read(denial)
+			}
+			if denial != nil {
+				kv.owner.backOffBucketRefusal(denial)
+				work.retire()
+				accepted <- false
+				return nil, denial
+			}
+		}
+	}
 }
 
 // refusedAfterOn is call, a read or a write of one key, which the bus makes on every request it

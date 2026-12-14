@@ -4,6 +4,7 @@
 package bus
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,9 +46,16 @@ type connLife struct {
 	// reports is the listener the drain takes nats.go's reports from, and checks carries the
 	// watch's reads of the reconnect count to the drain. quit closes when the connection closes, and
 	// ends the drain.
-	reports chan nats.Status
-	checks  chan reconnectRead
-	quit    chan struct{}
+	reports     chan nats.Status
+	checks      chan reconnectRead
+	ctx         context.Context
+	cancel      context.CancelFunc
+	watched     chan struct{}
+	quit        chan struct{}
+	work        *connectionWork
+	retiring    int
+	workChanged chan struct{}
+	detached    bool
 
 	mu sync.Mutex
 	// life is closed when the current life ends; end makes the next one at once.
@@ -75,47 +83,193 @@ type reconnectRead struct {
 	acted      chan struct{}
 }
 
-// connLives holds the life of every connection a window or a request follows (lifeOf), until
-// nats.go closes it.
+// Retired work can outlive close, so its connection stays registered until that
+// work and both status observers have actually finished.
 var connLives struct {
-	mu sync.Mutex
-	of map[*nats.Conn]*connLife
+	mu      sync.Mutex
+	of      map[*nats.Conn]*connLife
+	inserts int
 }
 
-// lifeOf returns conn's life, following it from now on when nothing follows it yet. Registering the
-// status listener can wait for nats.go's connection lock, so a caller that must not wait for that
-// lock makes it inside a bound (Bounded), as window.pinFirst does. A request the client builds
-// itself registers it on its caller's goroutine, right before its inbox's subscribe, which waits
-// for that lock too (requestConfirmedOn, RequestCore, StartRequestStoredTo). connLives' lock is not
-// held across that registration.
 func lifeOf(conn *nats.Conn) *connLife {
 	connLives.mu.Lock()
-	life := connLives.of[conn]
-	connLives.mu.Unlock()
-	if life != nil {
+	if life := connLives.of[conn]; life != nil {
+		connLives.mu.Unlock()
 		return life
 	}
+	// Listener registration uses only local SDK state, so first callers share it.
 	reports := conn.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
-	connLives.mu.Lock()
-	if existing := connLives.of[conn]; existing != nil {
+	ctx, cancel := context.WithCancel(context.Background())
+	life := &connLife{conn: conn, reports: reports, checks: make(chan reconnectRead),
+		quit: make(chan struct{}), life: make(chan struct{}), ctx: ctx, cancel: cancel, watched: make(chan struct{})}
+	if connLives.of == nil {
+		connLives.of = make(map[*nats.Conn]*connLife)
+	}
+	connLives.of[conn] = life
+	connLives.inserts++
+	rebaseConnLives()
+	connLives.mu.Unlock()
+	go func() {
+		defer close(life.watched)
+		life.watch(clockOwning(conn))
+	}()
+	go func() {
+		life.drain()
+		conn.RemoveStatusListener(reports)
+		<-life.watched
+		life.mu.Lock()
+		life.detached = true
+		life.mu.Unlock()
+		for {
+			life.joinWork()
+			connLives.mu.Lock()
+			life.mu.Lock()
+			if life.work != nil {
+				life.mu.Unlock()
+				connLives.mu.Unlock()
+				continue
+			}
+			if connLives.of[conn] == life {
+				delete(connLives.of, conn)
+				rebaseConnLives()
+			}
+			life.mu.Unlock()
+			connLives.mu.Unlock()
+			return
+		}
+	}()
+	return life
+}
+
+func rebaseConnLives() {
+	if len(connLives.of) == 0 {
+		connLives.of, connLives.inserts = nil, 0
+	} else if connLives.inserts-len(connLives.of) > len(connLives.of) {
+		fresh := make(map[*nats.Conn]*connLife, len(connLives.of))
+		for conn, life := range connLives.of {
+			fresh[conn] = life
+		}
+		connLives.of, connLives.inserts = fresh, len(fresh)
+	}
+}
+
+type connectionWork struct {
+	life     *connLife
+	next     *connectionWork
+	retiring bool
+	finished bool
+}
+
+// Completed callers must not accumulate cleanup history while a native child
+// is still running; active requests and watches remain concurrent.
+func (l *connLife) beginWork(ctx context.Context) (*connectionWork, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		connLives.mu.Lock()
+		l = l.workOwnerLocked()
+		l.mu.Lock()
+		if l.retiring == 0 {
+			work := &connectionWork{life: l, next: l.work}
+			l.work = work
+			l.mu.Unlock()
+			connLives.mu.Unlock()
+			return work, nil
+		}
+		changed := l.workChangedLocked()
+		l.mu.Unlock()
 		connLives.mu.Unlock()
-		go conn.RemoveStatusListener(reports)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+		}
+	}
+}
+
+func (l *connLife) retiringWork() *connectionWork {
+	connLives.mu.Lock()
+	defer connLives.mu.Unlock()
+	l = l.workOwnerLocked()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	work := &connectionWork{life: l, next: l.work, retiring: true}
+	l.work = work
+	l.retiring++
+	return work
+}
+
+func (l *connLife) workOwnerLocked() *connLife {
+	if existing := connLives.of[l.conn]; existing != nil {
 		return existing
 	}
 	if connLives.of == nil {
-		connLives.of = map[*nats.Conn]*connLife{}
+		connLives.of = make(map[*nats.Conn]*connLife)
 	}
-	life = &connLife{conn: conn, reports: reports, checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{})}
-	connLives.of[conn] = life
-	connLives.mu.Unlock()
-	go func() {
-		life.drain()
-		// The drain returns once the connection is closed, and nats.go keeps a status listener
-		// registered on a closed connection until it is removed.
-		conn.RemoveStatusListener(reports)
-	}()
-	go life.watch(clockOwning(conn))
-	return life
+	connLives.of[l.conn] = l
+	connLives.inserts++
+	rebaseConnLives()
+	return l
+}
+
+func (w *connectionWork) retire() {
+	w.life.mu.Lock()
+	defer w.life.mu.Unlock()
+	if !w.finished && !w.retiring {
+		w.retiring = true
+		w.life.retiring++
+	}
+}
+
+func (w *connectionWork) finish() {
+	l := w.life
+	connLives.mu.Lock()
+	defer connLives.mu.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if w.finished {
+		return
+	}
+	w.finished = true
+	for at := &l.work; *at != nil; at = &(*at).next {
+		if *at == w {
+			*at = w.next
+			w.next = nil
+			if w.retiring {
+				l.retiring--
+			}
+			if l.workChanged != nil {
+				close(l.workChanged)
+				l.workChanged = nil
+			}
+			if l.detached && l.work == nil && connLives.of[l.conn] == l {
+				delete(connLives.of, l.conn)
+				rebaseConnLives()
+			}
+			return
+		}
+	}
+}
+
+func (l *connLife) workChangedLocked() <-chan struct{} {
+	if l.workChanged == nil {
+		l.workChanged = make(chan struct{})
+	}
+	return l.workChanged
+}
+
+func (l *connLife) joinWork() {
+	for {
+		l.mu.Lock()
+		if l.work == nil {
+			l.mu.Unlock()
+			return
+		}
+		changed := l.workChangedLocked()
+		l.mu.Unlock()
+		<-changed
+	}
 }
 
 // pinIf records reconnects for ch's life only while ch is still current and unpinned. pinFirst
@@ -145,13 +299,8 @@ func (l *connLife) current() <-chan struct{} {
 	return l.life
 }
 
-// CurrentLife is the channel closed when conn's current life ends: when nats.go next reports conn
-// reconnecting, disconnected or closed (connLife). A caller that takes it before it subscribes on
-// conn holds a channel that a loss between the two closes too, as StartRequestStoredTo takes it
-// before its inbox's subscribe. It follows conn from now on when nothing follows it yet, and that
-// registration can wait for nats.go's connection lock (lifeOf). A connection nats.go has closed
-// has no life left and is not followed again: CurrentLife returns a closed channel for it, so a
-// caller asking again and again over a connection that is never redialled adds no listener.
+// CurrentLife returns a closed channel for an already closed connection so
+// repeated stale-handle checks do not create status observers.
 func CurrentLife(conn *nats.Conn) <-chan struct{} {
 	if conn.IsClosed() {
 		return endedLife
@@ -224,10 +373,23 @@ func (l *connLife) endReconnected(reconnects uint64) {
 // watch runs check every lifeCheckEvery on c until the connection is closed: each period is a tick
 // of a clock.Ticker on c, armed once the check of the tick before it has returned.
 func (l *connLife) watch(c clock.Clock) {
+	// A close preceding listener registration has no later report to wake us.
+	state, err := l.conn.ConnectionStateWithContext(l.ctx)
+	if err != nil {
+		return
+	}
+	if state.Status == nats.CLOSED {
+		l.end(nats.CLOSED)
+		return
+	}
 	ticks := clock.NewTicker(c, lifeCheckEvery, false)
 	defer ticks.Stop()
 	for {
-		<-ticks.C()
+		select {
+		case <-l.quit:
+			return
+		case <-ticks.C():
+		}
 		ticks.Took()
 		if l.check() {
 			return
@@ -243,17 +405,29 @@ func (l *connLife) watch(c clock.Clock) {
 // window's pin has replaced since the read, and no report the drain has already taken is left to
 // end a life the count ended.
 func (l *connLife) check() (closed bool) {
-	if l.conn.IsClosed() {
+	ctx := l.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	state, err := l.conn.ConnectionStateWithContext(ctx)
+	if err != nil {
+		return true
+	}
+	if state.Status == nats.CLOSED {
 		l.end(nats.CLOSED)
 		return true
 	}
-	read := reconnectRead{reconnects: l.conn.Stats().Reconnects, acted: make(chan struct{})}
+	read := reconnectRead{reconnects: state.Reconnects, acted: make(chan struct{})}
 	if hook := l.checkRead.Load(); hook != nil {
 		(*hook)()
 	}
 	select {
 	case l.checks <- read:
-		<-read.acted
+		select {
+		case <-read.acted:
+		case <-l.quit:
+			return true
+		}
 		return false
 	case <-l.quit:
 		return true
@@ -268,16 +442,12 @@ func (l *connLife) end(status nats.Status) bool {
 	if closed && !l.closed {
 		l.closed = true
 		close(l.quit)
+		if l.cancel != nil {
+			l.cancel()
+		}
 	}
 	l.endLocked()
 	l.mu.Unlock()
-	if closed {
-		connLives.mu.Lock()
-		if connLives.of[l.conn] == l {
-			delete(connLives.of, l.conn)
-		}
-		connLives.mu.Unlock()
-	}
 	return closed
 }
 

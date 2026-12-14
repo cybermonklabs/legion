@@ -264,7 +264,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 				if got.err != nil {
 					t.Fatalf("a watch the grant allows = %v, want its watcher", got.err)
 				}
-				if built := testwait.Receive(t, "what the watch's own create built", held.built); built.watcher != got.watcher {
+				if built := testwait.Receive(t, "what the watch's own create built", held.built); built.watcher.Updates() != got.watcher.Updates() {
 					t.Fatalf("the watch answered a watcher its own construction did not build")
 				}
 				stopWatch(got.watcher)
@@ -321,7 +321,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 					t.Fatalf("the watch's own create = %v, want it allowed: the grant refuses only the consumer named %q", built.err, "named")
 				}
 				if got.err == nil {
-					if got.watcher != built.watcher {
+					if got.watcher.Updates() != built.watcher.Updates() {
 						t.Fatalf("the watch answered a watcher its own construction did not build")
 					}
 					stopWatch(got.watcher)

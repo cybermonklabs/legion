@@ -52,7 +52,7 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for run := range readyRuns {
 			value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()},
-				func() connWatch { return connWatch{} },
+				func(context.Context) connWatch { return connWatch{} },
 				func() (int, error) { return 7, nil })
 			if !answered || err != nil || value != 7 {
 				t.Fatalf("run %d: boundedBeside = %d, answered %t, %v; want the ready answer 7, answered, with no error", run, value, answered, err)
@@ -100,7 +100,7 @@ func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				for run := range readyRuns {
 					value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()},
-						func() connWatch { return connWatch{} },
+						func(context.Context) connWatch { return connWatch{} },
 						func() (int, error) { return 7, row.answer })
 					if answered != row.answered || err != row.want || value != row.value {
 						t.Fatalf("run %d: boundedBeside = %d, answered %t, %v; want %d, answered %t, %v", run, value, answered, err, row.value, row.answered, row.want)
@@ -151,7 +151,7 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsConnectionIsLost(t *testing.T) 
 			close(changed)
 			watch := connWatch{client: &Client{}, conn: &nats.Conn{}, changed: changed}
 			value, answered, err := boundedBeside(&neverEnds{Context: context.Background(), never: make(chan struct{})},
-				func() connWatch { return watch },
+				func(context.Context) connWatch { return watch },
 				func() (int, error) { return 7, nil })
 			if !answered || err != nil || value != 7 {
 				t.Fatalf("run %d: boundedBeside = %d, answered %t, %v; want the ready answer 7, answered, with no error", run, value, answered, err)

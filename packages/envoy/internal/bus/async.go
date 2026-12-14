@@ -251,12 +251,10 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 // client to have one, and at every later one answers ErrUnavailable once that connection is no
 // longer current (current).
 //
-// It holds pinning only to read and to set the pin. The first send's wait for a connection, and its
-// reads of the connection, are made with it released and end at wait on the client's window clock
-// (windowTime) whatever nats.go is doing (Bounded): nats.go holds its connection lock through a
-// reconnect's dial and handshake.
-// The check of a pinned connection waits for no lock nats.go holds
-// (current), so no send of the window waits for a handshake, nor behind another send that does.
+// Connection admission and metadata reads leave pinning free so another send can establish the
+// pin. Admission uses the window clock (windowTime); metadata retains readWithin's context-end
+// grace while nats.go holds its connection lock through a reconnect's dial and handshake.
+// The pinned-connection check (current) waits for no lock nats.go holds.
 func (w *window) pin(wait time.Duration) error {
 	w.pinning.Lock()
 	pinned := w.life != nil
@@ -292,23 +290,33 @@ func (w *window) pinFirst(wait time.Duration) error {
 	if entered := w.connectionWaitEntered.Load(); entered != nil {
 		(*entered)()
 	}
-	got, _, err := Bounded(ctx, nil, func() (connection, error) {
+	acquire := func() (connection, error) {
 		for {
 			if err := w.client.ensureConnWithContext(ctx); err != nil {
 				return connection{}, err
 			}
-			w.client.mu.Lock()
+			if err := w.client.lockWithin(ctx); err != nil {
+				return connection{}, reconnectWaitEnded(ctx)
+			}
 			pinned := connection{conn: w.client.Conn, js: w.client.js}
 			w.client.mu.Unlock()
 			life := lifeOf(pinned.conn)
 			ch := life.current()
-			if !pinned.conn.IsConnected() {
+			before, answered := observeWithin(ctx, pinned.conn)
+			if !answered {
+				return connection{}, reconnectWaitEnded(ctx)
+			}
+			if !before.connected {
 				continue
 			}
 			if connected := w.afterConnected.Load(); connected != nil {
 				(*connected)()
 			}
-			count := pinned.conn.Stats().Reconnects
+			state, answered := readWithin(ctx, pinned.conn.ConnectionStateWithContext)
+			if !answered {
+				return connection{}, reconnectWaitEnded(ctx)
+			}
+			count := state.Reconnects
 			if read := w.pinCountRead.Load(); read != nil {
 				(*read)()
 			}
@@ -318,7 +326,8 @@ func (w *window) pinFirst(wait time.Duration) error {
 			pinned.life = ch
 			return pinned, nil
 		}
-	})
+	}
+	got, err := acquire()
 	if err != nil {
 		return fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
 	}
@@ -519,9 +528,29 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			nats.ExpectedStreamHdr: {Stream},
 		},
 	}
-	replies := make(chan *nats.Msg, requestReplies)
-	inboxSub, err := w.conn.ChanSubscribe(inbox, replies)
+	setup, cancelSetup := w.setupContext()
+	defer cancelSetup()
+	work, err := lifeOf(w.conn).beginWork(setup)
 	if err != nil {
+		if expired := w.expired(); expired != nil {
+			return nil, expired
+		}
+		return nil, w.unsent(err, msg)
+	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			work.finish()
+		}
+	}()
+	replies := make(chan *nats.Msg, requestReplies)
+	inboxSub, err := w.conn.ChanSubscribeWithContext(setup, inbox, replies)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if expired := w.expired(); expired != nil {
+				return nil, expired
+			}
+		}
 		return nil, w.unsent(err, msg)
 	}
 	if subscribed := w.requestSubscribed.Load(); subscribed != nil {
@@ -534,7 +563,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	}
 	before, err := w.observeToSend(deadline)
 	if err != nil {
-		endReplies(inboxSub, false)
+		endReplies(inboxSub)
 		return nil, err
 	}
 	// Read right before the send, so the request takes only a violation the server reported of
@@ -543,10 +572,13 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	// recorded.
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
-	if err := w.conn.PublishMsg(msg); err != nil {
-		endReplies(inboxSub, false)
+	sending, cancelSend := context.WithDeadline(setup, deadline)
+	defer cancelSend()
+	if err := w.conn.PublishMsgWithContext(sending, msg); err != nil {
+		endReplies(inboxSub)
 		return nil, w.unsent(err, msg)
 	}
+	transferred = true
 	return func() (err error) {
 		observation := PublishObservation{EventID: item.EventID, Subject: subject, MsgID: opts.MsgID, Transport: TransportCore, Sent: true}
 		defer func() {
@@ -556,43 +588,30 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				w.observer(observation)
 			}
 		}()
-		// The inbox ends with the wait, on this goroutine only once the wait took a reply that
-		// answered the request as it arrived, on a connection still current (endReplies). A wait
-		// that ends at the connection's loss, a refusal or the timeout - even with an answer found
-		// waiting in replies then (drained) - may end while nats.go holds its connection lock,
-		// which the unsubscribe waits for, and so may one that took its answer after the
-		// connection was lost.
-		replied := false
-		defer func() { endReplies(inboxSub, replied && w.current()) }()
 		var ackWait context.Context
 		if w.client.customAcknowledgementClock() {
 			var cancel context.CancelFunc
 			ackWait, cancel = w.client.publishAcknowledgementClock.WithTimeout(context.Background(), timeout)
 			defer cancel()
 		}
-		// The flush runs beside the wait for the answer rather than ahead of it. nats.go clears
-		// the flushes pending on a connection only as that connection turns from connected to
-		// reconnecting (clearPendingFlushCalls), so a flush begun after that moment - a server
-		// that goes away right behind the publish is enough - queues a PING no server answers and
-		// returns only at its timeout, which is the request's whole remaining time. Waiting for it
-		// there would hold a request whose connection is already gone until its deadline, when the
-		// loss is its answer the moment it is seen. A flush left out this way ends with its own
-		// timeout, on a goroutine that then has nothing left to do; its outcome has no reader, and
-		// settles nothing, because the request is answered already.
+		flushCtx, cancelFlush := context.WithCancel(context.Background())
+		if w.client.windowClock != nil {
+			var cancelDeadline context.CancelFunc
+			flushCtx, cancelDeadline = context.WithDeadline(flushCtx, deadline)
+			defer cancelDeadline()
+		}
 		flushed := make(chan error, 1)
+		defer func() {
+			work.retire()
+			endReplies(inboxSub)
+			cancelFlush()
+		}()
 		go func() {
+			defer work.finish()
 			if tick := w.client.beforeRequestFlush; tick != nil {
 				tick()
 			}
-			ctx := context.Background()
-			if w.client.windowClock != nil {
-				// The request's real answer bound still ends this flush, even if the window
-				// clock does not move.
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithDeadline(ctx, deadline)
-				defer cancel()
-			}
-			flushed <- w.client.confirmFlushed(ctx, w.conn, subject, before, deadline)
+			flushed <- w.client.confirmFlushed(flushCtx, w.conn, subject, before, deadline)
 		}()
 		// denied is the server's refusal of this very send, as the connection recorded it under
 		// the subject (deniedPublish). It is the only evidence of a denial the flush cannot name:
@@ -703,7 +722,6 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				}
 			case reply := <-replies:
 				if settled, err := requestOutcome(subject, reply, &observation); settled {
-					replied = true
 					return err
 				}
 			case <-ended:
@@ -719,6 +737,14 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			}
 		}
 	}, nil
+}
+func (w *window) setupContext() (context.Context, context.CancelFunc) {
+	windowTime := w.client.windowTime()
+	wait := publishAcknowledgementTimeout
+	if w.deadline != nil {
+		wait = min(wait, w.deadline().Sub(windowTime.Now()))
+	}
+	return windowTime.WithTimeout(context.Background(), wait)
 }
 
 // observeToSend reads the window's connection's state before a Request's send (observe), within
@@ -905,6 +931,11 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 // reconnects is named ErrReconnecting (Reconnecting), and still wraps ErrUnavailable: its text is
 // `bus: NATS is reconnecting`, which says the bus is reconnecting rather than that a buffer is full.
 func (w *window) unsent(err error, sent *nats.Msg) error {
+	if errors.Is(err, nats.ErrPublishNotSent) {
+		if expired := w.expired(); expired != nil {
+			return expired
+		}
+	}
 	if !w.current() || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrConnectionDraining) ||
 		errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrReconnectBufExceeded) ||
 		errors.Is(err, nats.ErrTooManyStalledMsgs) {

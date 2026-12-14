@@ -546,12 +546,7 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 // nats.RequestChanLen slots when bounded is set (subscribeReplies). Its error is left for request to
 // name. A send nats.go refuses while the connection is down is retried there within ctx
 // (sentNothingWhileDown). On a reconnect in place, a queued responder message is returned when the
-// loss ends the wait (readyReply). Its reply subscription ends with the wait (endReplies). The
-// request unsubscribes on the caller's goroutine only for a reply it took while the connection was
-// still in the life it subscribed in (connLife). Once nats.go reports the connection lost, a
-// reconnect's handshake can hold nats.go's connection lock, which the unsubscribe waits for. So a
-// reply taken then, also one that was waiting in the inbox, ends the inbox off the caller's
-// goroutine.
+// loss ends the wait (readyReply).
 //
 // It is the raw boundary of the request in the client's bank, under caller: the attempt counts as
 // the request is published (rawSend), past every check publishConfirmed makes first and past the
@@ -564,14 +559,12 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 // request's, are no API requests and count nothing.
 func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller JetStreamCaller, msg *nats.Msg, gated, bounded bool) (*nats.Msg, error) {
 	conn := watch.conn
-	life := lifeOf(conn).current()
 	inbox := conn.NewInbox()
-	replies, err := subscribeReplies(conn, inbox, bounded)
+	replies, err := subscribeReplies(ctx, conn, inbox, bounded)
 	if err != nil {
 		return nil, err
 	}
-	replied := false
-	defer func() { endReplies(replies.subscription, replied && lifeCurrent(life)) }()
+	defer endReplies(replies.subscription)
 	if gated {
 		if err := c.markerUnreadOn(conn); err != nil {
 			return nil, err
@@ -581,9 +574,11 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller
 	if apiRequest(msg.Subject) {
 		send = newRawSend(c.apiBank(), caller, conn)
 	}
-	publish := conn.PublishMsg
-	if send != nil {
-		publish = send.publishMsg
+	publish := func(msg *nats.Msg) error {
+		if send != nil {
+			return send.publishMsg(ctx, msg)
+		}
+		return conn.PublishMsgWithContext(ctx, msg)
 	}
 	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}, publish)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
@@ -607,7 +602,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller
 			return nil, fmt.Errorf("bus: request to %q: %w", msg.Subject, ErrRequestLostWithConnection)
 		}
 	}
-	replied = true
 	if len(reply.Data) == 0 && reply.Header.Get("Status") == "503" {
 		return nil, nats.ErrNoResponders
 	}
@@ -671,10 +665,6 @@ func readyReply(replies confirmedReplies) *nats.Msg {
 // connection (ensureConnWithContext) and its send sends nothing while the connection is down:
 // nats.go refuses the send, and this waits for the connection again within ctx and sends once it
 // is back (sentNothingWhileDown).
-//
-// Its reply subscription ends as requestConfirmedOn's does (endReplies): on the caller's goroutine
-// only for a reply taken while the connection was still in the life it subscribed in, and off it
-// otherwise.
 func (c *Client) RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -697,14 +687,14 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 // take it, as requestConfirmedOn is requestConfirmed's.
 func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, reply string, header nats.Header) (*nats.Msg, error) {
 	conn := watch.conn
-	life := lifeOf(conn).current()
-	replies, err := subscribeReplies(conn, reply, true)
+	replies, err := subscribeReplies(ctx, conn, reply, true)
 	if err != nil {
 		return nil, err
 	}
-	replied := false
-	defer func() { endReplies(replies.subscription, replied && lifeCurrent(life)) }()
-	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: reply, Header: header}, conn.PublishMsg)
+	defer endReplies(replies.subscription)
+	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: reply, Header: header}, func(msg *nats.Msg) error {
+		return conn.PublishMsgWithContext(ctx, msg)
+	})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		return nil, err
 	}
@@ -726,7 +716,6 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 			return nil, fmt.Errorf("bus: request to %q: %w", subject, ErrRequestLostWithConnection)
 		}
 	}
-	replied = true
 	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 		return nil, nats.ErrNoResponders
 	}
@@ -744,13 +733,13 @@ type confirmedReplies struct {
 // subscribeReplies subscribes conn to subject for a request's reply: over a channel of
 // nats.RequestChanLen replies where bounded is set (RequestCore says why that many), and otherwise
 // over conn.SubscribeSync's, whose channel nats.go sizes at nats.Options.SubChanLen.
-func subscribeReplies(conn *nats.Conn, subject string, bounded bool) (confirmedReplies, error) {
+func subscribeReplies(ctx context.Context, conn *nats.Conn, subject string, bounded bool) (confirmedReplies, error) {
 	if !bounded {
-		subscription, err := conn.SubscribeSync(subject)
+		subscription, err := conn.SubscribeSyncWithContext(ctx, subject)
 		return confirmedReplies{subscription: subscription}, err
 	}
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	subscription, err := conn.ChanSubscribe(subject, replies)
+	subscription, err := conn.ChanSubscribeWithContext(ctx, subject, replies)
 	return confirmedReplies{subscription: subscription, replies: replies}, err
 }
 

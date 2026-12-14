@@ -94,7 +94,7 @@ func (p DurablePull) Fetch(ctx context.Context, batch, maxBytes int) ([]*nats.Ms
 	attempt := func(noWait bool) ([]*nats.Msg, bool, error) {
 		inbox := p.conn.NewInbox()
 		ch := make(chan *nats.Msg, batch+4)
-		sub, err := p.conn.ChanSubscribe(inbox, ch)
+		sub, err := p.conn.ChanSubscribeWithContext(waitCtx, inbox, ch)
 		if err != nil {
 			return nil, false, err
 		}
@@ -122,7 +122,7 @@ func (p DurablePull) Fetch(ctx context.Context, batch, maxBytes int) ([]*nats.Ms
 		if err != nil {
 			return nil, false, err
 		}
-		if err := p.conn.PublishRequest(p.next, inbox, req); err != nil {
+		if err := p.conn.PublishMsgWithContext(waitCtx, &nats.Msg{Subject: p.next, Reply: inbox, Data: req}); err != nil {
 			return nil, false, err
 		}
 

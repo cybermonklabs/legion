@@ -169,5 +169,15 @@ body: |-
   active encoding and both generations of two CPUs' idle encoder buffers.
   The warmed baseline restores excluded calibration heap only; production-only state and caches
   remain explicitly unmeasured beside the evidence cache and compiled-process proof.
+  First sends honor cancellation while waiting for client connection snapshots or replacement
+  installation. Rejected replacements remain owned by connection-life retirement until native
+  cleanup ends, without extending the send's wait. Auxiliary connection watches join without
+  adding metadata-read grace to an already selected answer; direct metadata reads retain it.
+  Envoy, the daemon and envoy-infra build with nats.go from the cybermonklabs fork, which
+  releases a request's response waiter on every failed send, cancellation and timeout, and keeps
+  an owner for unsubscribe cleanup that has not reached the wire. The bus publishes, subscribes,
+  flushes and reads connection state through the fork's context-taking calls, so a call returns
+  when its context ends instead of waiting for the connection's lock, and a publish refused before
+  it was written is told apart from one that may have been sent.
 custom:
   Issue: pr7752

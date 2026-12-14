@@ -208,3 +208,12 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
 // (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
 // builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+// nats.go from the cybermonklabs fork, at a commit on upstream v1.55.0. It releases a request's
+// response waiter on every failed send, cancellation and timeout, keeps an owner for unsubscribe
+// cleanup that has not reached the wire, and adds the context-taking calls internal/bus makes
+// (PublishMsgWithContext, ConnectionStateWithContext and the others); upstream has none of these.
+// packages/daemon/go.mod and packages/envoy/infra/go.mod hold the same line for their builds with
+// no workspace, and Go refuses a workspace whose modules disagree on a replace, so moving the
+// fork's version changes all three. The hold ends when an upstream release carries these repairs.
+replace github.com/nats-io/nats.go => github.com/cybermonklabs/nats.go v1.55.1-0.20261213192051-de35b5ce5f84

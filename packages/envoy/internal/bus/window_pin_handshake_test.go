@@ -298,3 +298,249 @@ func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
 		}
 	}
 }
+
+// A window's first send answers when its wait for a connection ends while a holder keeps the
+// client's lock, as Client.ResendRefusedCore keeps it while it waits for nats.go's. Each row stops
+// the send at a hook just before one of its takes of that lock, and holds the lock and arms the
+// send's window (takeWindow) there, so the window ends only once the take has looked at it.
+func TestAWindowsFirstSendAnswersAtItsWaitWhileTheClientsLockIsHeld(t *testing.T) {
+	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
+	t.Run("connection snapshot", func(t *testing.T) {
+		windows := newTakeWindows()
+		client, _ := heldHandshakeClient(t, WithWindowClock(windows))
+		w := client.WindowUntil(nil).(*window)
+		release, err := answerAtHeldTake(t, client, windows, w, func(reach func()) {
+			w.connectionWaitEntered.Store(&reach)
+		})
+		requireEndedWait(t, err)
+		release()
+		requirePinsAgain(t, client)
+	})
+
+	t.Run("replacement install", func(t *testing.T) {
+		windows := newTakeWindows()
+		client, _ := replacingClient(t, windows)
+		var installing atomic.Pointer[nats.Conn]
+		release, err := answerAtHeldTake(t, client, windows, client.WindowUntil(nil).(*window), func(reach func()) {
+			client.beforeReplacementInstall = func(nc *nats.Conn) {
+				installing.CompareAndSwap(nil, nc)
+				reach()
+			}
+		})
+		requireEndedWait(t, err)
+		nc := installing.Load()
+		requireDisposed(t, nc)
+		release()
+		if client.Connection() == nc {
+			t.Fatal("the client installed the replacement its first send gave up on")
+		}
+		requirePinsAgain(t, client)
+	})
+
+	t.Run("replacement disposal under the native lock", func(t *testing.T) {
+		windows := newTakeWindows()
+		client, hold := replacingClient(t, windows)
+		var installing *nats.Conn
+		var thaw func()
+		release, err := answerAtHeldTake(t, client, windows, client.WindowUntil(nil).(*window), func(reach func()) {
+			client.beforeReplacementInstall = func(nc *nats.Conn) {
+				t.Cleanup(func() { client.beforeReplacementInstall = nil })
+				installing = nc
+				thaw = hold.HoldWriteLock(t, nc)
+				reach()
+			}
+		})
+		requireEndedWait(t, err)
+		if installing == nil {
+			t.Fatal("the first send reached the install of no replacement")
+		}
+		testnats.RequireLockHeld(t, installing)
+
+		// Even IsClosed would wait for the native lock, so inspect only the disposal owner.
+		connLives.mu.Lock()
+		life := connLives.of[installing]
+		owned := false
+		if life != nil {
+			life.mu.Lock()
+			work := life.work
+			owned = work != nil && work.retiring && !work.finished && life.retiring > 0
+			life.mu.Unlock()
+		}
+		connLives.mu.Unlock()
+		if !owned {
+			t.Fatal("the rejected replacement had no registered unfinished disposal owner when the first send answered under the held native lock")
+		}
+
+		thaw()
+		testwait.Returns(t, "the rejected replacement's registered disposal owner to finish after the native lock was released", life.joinWork)
+		requireDisposed(t, installing)
+		client.beforeReplacementInstall = nil
+		release()
+		if client.Connection() == installing {
+			t.Fatal("the client installed the replacement its first send gave up on")
+		}
+		requirePinsAgain(t, client)
+	})
+
+	t.Run("pin snapshot", func(t *testing.T) {
+		windows := newTakeWindows()
+		client, _ := replacingClient(t, windows)
+		release, err := answerAtHeldTake(t, client, windows, client.WindowUntil(nil).(*window), func(reach func()) {
+			client.afterInstall = func(*nats.Conn) { reach() }
+		})
+		requireEndedWait(t, err)
+		release()
+		requirePinsAgain(t, client)
+	})
+}
+
+// answerAtHeldTake holds the client's lock and arms the send's window while the send waits in the
+// hook install places just before the take, so both are in force before the take's first look.
+func answerAtHeldTake(t *testing.T, client *Client, windows *takeWindows, w *window, install func(reach func())) (release func(), err error) {
+	t.Helper()
+	reached, proceed := make(chan struct{}), make(chan struct{})
+	goOn := sync.OnceFunc(func() { close(proceed) })
+	install(sync.OnceFunc(func() {
+		close(reached)
+		<-proceed
+	}))
+	answer, finished := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(finished)
+		answer <- w.pinToSend()
+	}()
+	held := false
+	release = func() {
+		if held {
+			held = false
+			client.mu.Unlock()
+		}
+		goOn()
+		testwait.Receive(t, "the first send to return once the row let it go", finished)
+	}
+	t.Cleanup(release)
+	testwait.Receive(t, "the first send to reach the take the row holds", reached)
+	client.mu.Lock()
+	held = true
+	windows.last.Load().arm()
+	goOn()
+	return release, answerWithinTheHeldBound(t, "the first send whose take waits for the client's lock", answer)
+}
+
+func requireEndedWait(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the first send answered %v once its wait for a connection ended at a take of the held client lock, want ErrUnavailable with the wait's context.DeadlineExceeded", err)
+	}
+}
+
+func requirePinsAgain(t *testing.T, client *Client) {
+	t.Helper()
+	if err := firstSend(t, client.WindowUntil(nil).(*window), "control: a new window's first send to pin a connection once the row let the client's lock go"); err != nil {
+		t.Fatalf("control: a new window's first send, once the row let the client's lock go, answered %v, want nil", err)
+	}
+}
+
+// replacingClient's connection is closed, so its next first send dials and installs a replacement.
+// The recovery the close starts would dial one too, so the client's close hook holds it until the
+// test ends.
+func replacingClient(t *testing.T, windows *takeWindows) (*Client, *testnats.HandshakeHold) {
+	t.Helper()
+	recovery := make(chan struct{})
+	client, hold := heldHandshakeClient(t, WithWindowClock(windows), WithClosedHook(func() { <-recovery }))
+	t.Cleanup(sync.OnceFunc(func() { close(recovery) }))
+	client.Connection().Close()
+	return client, hold
+}
+
+// requireDisposed passes a replacement the send dialled and did not install when the send's
+// answer found it closed, or found it still the work of its connection's life, which then closes
+// it. Ownership is read before the close, so an owned close that ends between the two reads passes;
+// a close left to a goroutine nothing joins would outlive the client's Close.
+func requireDisposed(t *testing.T, nc *nats.Conn) {
+	t.Helper()
+	if nc == nil {
+		t.Fatal("the first send reached the install of no replacement")
+	}
+	connLives.mu.Lock()
+	life := connLives.of[nc]
+	connLives.mu.Unlock()
+	owned := false
+	if life != nil {
+		life.mu.Lock()
+		owned = life.work != nil
+		life.mu.Unlock()
+	}
+	if nc.IsClosed() {
+		return
+	}
+	if !owned {
+		t.Fatal("the replacement the first send gave up on was neither closed nor owned by its connection's life when the send answered")
+	}
+	testwait.Returns(t, "the owned close of the replacement the first send gave up on", life.joinWork)
+	if !nc.IsClosed() {
+		t.Fatal("the replacement the first send gave up on was still open once its connection's owned work had finished")
+	}
+}
+
+// After arming, Err ends the window just after reading its answer. A precheck followed by an
+// unconditional Lock therefore cannot pass. Done waits until the next look, so a select/default
+// precheck cannot pass either. AfterFunc delegates to the inner context to keep cancellation
+// watchers from triggering these looks.
+type takeWindow struct {
+	context.Context
+	cancel context.CancelCauseFunc
+
+	mu       sync.Mutex
+	armed    bool
+	lookedAt bool
+}
+
+func (w *takeWindow) arm() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.armed = true
+}
+
+func (w *takeWindow) Value(any) any { return nil }
+
+func (w *takeWindow) Done() <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.lookedAt {
+		w.cancel(context.DeadlineExceeded)
+	}
+	w.lookedAt = w.armed
+	return w.Context.Done()
+}
+
+func (w *takeWindow) Err() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	err := context.Cause(w.Context)
+	if w.armed {
+		w.cancel(context.DeadlineExceeded)
+	}
+	return err
+}
+
+func (w *takeWindow) AfterFunc(f func()) func() bool {
+	return context.AfterFunc(w.Context, f)
+}
+
+// takeWindows is a window clock (WithWindowClock) whose every wait for a connection is a takeWindow.
+type takeWindows struct {
+	*clocktest.Fake
+	last atomic.Pointer[takeWindow]
+}
+
+func newTakeWindows() *takeWindows {
+	return &takeWindows{Fake: clocktest.New(time.Now())}
+}
+
+func (c *takeWindows) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	inner, cancel := context.WithCancelCause(parent)
+	w := &takeWindow{Context: inner, cancel: cancel}
+	c.last.Store(w)
+	return w, func() { cancel(context.Canceled) }
+}
