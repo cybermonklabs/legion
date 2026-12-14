@@ -268,9 +268,10 @@ func (s *indexedSource) aloneOf(id, sum string) (aloneRead, bool) {
 	return read, found && read.sum == sum
 }
 
-// nodesHolding is each node under root, root itself aside, whose bytes in text have the sum sum,
-// the outermost of those that share their bytes, and only root's own children where children is
-// true. A list item is no block of the index, so a list is the node its bytes name.
+// nodesHolding is each node under root, root itself aside, whose bytes in text, or its own bytes
+// (ownEnd), have the sum sum, the outermost of those that share their bytes, and only root's own
+// children where children is true. A list item is no block of the index, so a list is the node
+// its bytes name.
 func nodesHolding(root *pmdoc.SyntaxNode, text, sum string, children bool) []*pmdoc.SyntaxNode {
 	var matches []*pmdoc.SyntaxNode
 	var hex blockSumHex
@@ -280,7 +281,14 @@ func nodesHolding(root *pmdoc.SyntaxNode, text, sum string, children bool) []*pm
 		}
 		if node.Type != "listItem" && node.From >= 0 && node.From <= node.To && node.To <= len(text) {
 			blockTextSum(&hex, text[node.From:node.To])
-			if string(hex[:]) == sum {
+			held := string(hex[:]) == sum
+			if !held {
+				if end := ownEnd(node); end < node.To {
+					blockTextSum(&hex, text[node.From:end])
+					held = string(hex[:]) == sum
+				}
+			}
+			if held {
 				matches = append(matches, node)
 				return false
 			}
@@ -456,8 +464,9 @@ func readsAloneAsInPlace(text string, tree *pmdoc.SyntaxNode, definitions bool) 
 	return safe
 }
 
-// spanningNode is the outermost node below tree's root that spans from to to exactly, nil for
-// none: a list of one item spans the bytes its item does, and the list is the block.
+// spanningNode is the outermost node below tree's root that spans from to to exactly, or whose
+// own bytes do (ownEnd), nil for none: a list of one item spans the bytes its item does, and the
+// list is the block.
 func spanningNode(tree *pmdoc.SyntaxNode, from, to int) *pmdoc.SyntaxNode {
 	if tree == nil {
 		return nil
@@ -467,13 +476,27 @@ func spanningNode(tree *pmdoc.SyntaxNode, from, to int) *pmdoc.SyntaxNode {
 		if found != nil || node.From > to || node.To >= 0 && node.To < from {
 			return false
 		}
-		if node != tree && node.From == from && node.To == to {
+		if node != tree && node.From == from &&
+			(node.To == to || node.To > to && ownEnd(node) == to) {
 			found = node
 			return false
 		}
 		return true
 	})
 	return found
+}
+
+// ownEnd leaves out a list's closing tail beyond its last item's end. In a quote, the parser
+// ends a list that another block follows on the `>` of the blank line between them, where the
+// index ends the list at its last item. Code content, including literal `>` lines, belongs to
+// its code node and to the list item enclosing it, so no byte spelling decides where to stop.
+func ownEnd(node *pmdoc.SyntaxNode) int {
+	if node.Type == "list" && len(node.Children) > 0 {
+		if end := node.Children[len(node.Children)-1].To; end >= node.From && end < node.To {
+			return end
+		}
+	}
+	return node.To
 }
 
 // sameReading reports whether two syntax nodes read as one tree: the same node with the same

@@ -6,8 +6,8 @@ A value's own arithmetic stays beside the value.
 
 ## What the unit step counts and skips
 
-Each of the five static native legs runs the packages `.github/go-legs.yaml` gives it.
-`.github/scripts/go_legs.py` checks the current package listing and gives an unlisted package to leg 5 with a warning.
+Each of the eight static native legs runs the packages `.github/go-legs.yaml` gives it, or, in legs 5 to 7, one group of `internal/dispatch/pmdoc`'s tests.
+`.github/scripts/go_legs.py` checks the current package listing and gives an unlisted package to leg 8 with a warning.
 The native command pipes those packages to `packages/envoy/scripts/database-skips.sh --timeout 20m --skip ... --count-table`.
 The skip counter runs `go test -json -count=1`, keeps its events, and holds the database broker suites
 (`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`) to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing,
@@ -52,7 +52,10 @@ On an error it prints no test arguments, so the caller's `pipefail` and `xargs -
 
 The entry must name a job under `unlisted` whose last leg runs whole packages.
 A package in the current listing but in no placement runs in that job's last leg, after its listed packages, with a warning in every leg.
-For Envoy this is leg 5 of `envoy-go`; a new package therefore still runs before its assignment is added.
+For Envoy this is leg 8 of `envoy-go`; a new package therefore still runs before its assignment is added.
+`internal/dispatch/pmdoc` runs in three groups (`.github/go-legs/packages/envoy/internal/dispatch/pmdoc.yaml`), each in a leg of its own.
+Its engine-cost rows run their children one at a time on one core, so the package can exceed the unit step's 20-minute `-timeout` in one leg.
+`go_legs_groups.py` balances the groups by measured time: each group's serial tests' sum plus its parallel tests' sum over four.
 Add, remove, rename or move its assignment in the same change as the package so its chosen leg and timing remain explicit.
 The document-service test groups have their own [native validation rules](ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated).
 

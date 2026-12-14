@@ -24,6 +24,8 @@ export class EarlyElementStop extends Error {
 }
 
 type GuardContext = TokenizeContext & { _elementGuardFrom?: number };
+/** The kinds of run a closer can close: a closing run matches only an open run of its own kind. */
+type RunKind = "*" | "_" | "~" | "~~";
 interface InlineCount {
   pending: number;
   nested: number;
@@ -32,6 +34,9 @@ interface InlineCount {
   openMarks: number;
   openLabels: number;
   pureMarker: string;
+  /** The runs of each kind opened in the textblock, never lowered: a closer of a kind with none
+   *  open closes nothing, so it nests nothing. */
+  openRuns: Record<RunKind, number>;
 }
 
 interface OpenTable {
@@ -204,10 +209,12 @@ export function weighing<T>(
         openMarks: 0,
         openLabels: 0,
         pureMarker: "",
+        openRuns: { "*": 0, _: 0, "~": 0, "~~": 0 },
       };
       inlineCounts.set(context, state);
     }
     let { pending, nested, previousDataEnd, openMarks, openLabels, pureMarker } = state;
+    const { openRuns } = state;
     // A trailing line ending at a streaming cut needs later events to know whether it is last.
     let end = events.length;
     if (streaming && end >= 2 && events[end - 1]?.[1].type === "lineEnding") end -= 2;
@@ -243,32 +250,41 @@ export function weighing<T>(
         }
       } else if (token.type === "attentionSequence" && (token._open || token._close)) {
         const length = token.end.offset - token.start.offset;
+        const marker = context.sliceSerialize(token)[0] as "*" | "_";
+        const closesARun = token._close === true && openRuns[marker] > 0;
         if (length === 1 && openLabels === 0) {
-          const marker = context.sliceSerialize(token);
           if (token._close && openMarks > 0 && pureMarker === marker) {
             if (openMarks > INLINE_NESTING_BOUND) inlineNestingPossible = true;
             openMarks -= 1;
             if (openMarks === 0) pureMarker = "";
           } else if (token._open) {
-            if (token._close && openMarks > INLINE_NESTING_BOUND) inlineNestingPossible = true;
+            if (closesARun && openMarks > INLINE_NESTING_BOUND) inlineNestingPossible = true;
             pureMarker = openMarks === 0 || pureMarker === marker ? marker : "";
             openMarks += 1;
-          } else if (openMarks > INLINE_NESTING_BOUND) {
+            openRuns[marker] += 1;
+          } else if (closesARun && openMarks > INLINE_NESTING_BOUND) {
             inlineNestingPossible = true;
           }
         } else {
           pureMarker = "";
-          if (token._close && openMarks + openLabels > INLINE_NESTING_BOUND) {
+          if (closesARun && openMarks + openLabels > INLINE_NESTING_BOUND) {
             inlineNestingPossible = true;
           }
-          if (token._open) openMarks += length;
+          if (token._open) {
+            openMarks += length;
+            openRuns[marker] += 1;
+          }
         }
       } else if (token.type === "strikethroughSequenceTemporary") {
+        const run = token.end.offset - token.start.offset === 1 ? "~" : "~~";
         pureMarker = "";
-        if (token._close && openMarks + openLabels > INLINE_NESTING_BOUND) {
+        if (token._close && openRuns[run] > 0 && openMarks + openLabels > INLINE_NESTING_BOUND) {
           inlineNestingPossible = true;
         }
-        if (token._open) openMarks += 1;
+        if (token._open) {
+          openMarks += 1;
+          openRuns[run] += 1;
+        }
       }
       const at = token.start.offset;
       state.lastAt = at;
