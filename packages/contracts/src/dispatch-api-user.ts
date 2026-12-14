@@ -36,7 +36,8 @@ export interface AuthenticatedUser {
  *  `session` is the session the credential itself proved, which only an access token the secrets
  *  broker issued does, and `project` the project key that credential's token names, null where
  *  it names none. Such a token writes other projects' objects as a credential that names none
- *  does, a private project it does not name excepted. `sign_in_required` is whether Dispatch
+ *  does, a private project it does not name excepted, and deletes a file or an image only of the
+ *  project it names. `sign_in_required` is whether Dispatch
  *  refuses every write of the credential until a person signs in on its machine
  *  (`SIGN_IN_REQUIRED`), the decision its write check makes, and false for a read-only
  *  credential, which no sign-in lets write. A client reads an absent `service`, `session`,

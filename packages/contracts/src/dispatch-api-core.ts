@@ -110,7 +110,8 @@ export const ActorSchema = z.union([
        *  reads `service` from a service token; it is absent under every credential that names
        *  none, a browser cookie, a personal token and a broker token scoped to its person
        *  included. A token that names a project also writes other projects' objects, as a
-       *  credential that names none does, except in a private project it does not name. */
+       *  credential that names none does, except in a private project it does not name, and it
+       *  deletes a file or an image only of the project it names. */
       project: z.string().optional(),
       proven: z.literal(true).optional(),
     })

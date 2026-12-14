@@ -11927,9 +11927,9 @@ Of what Legion runs, the operator-launched controller can present such a token, 
 Without that setting, a pod, the daemon and the daemon-launched controller present the daemon's shared bearer that [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod) describes, and a tmux pane always does, since a tmux daemon is refused the setting.
 An operator-launched controller presents the token its own file names, or, under `dispatch_token_broker: true`, a token it trades for at this exchange.
 Dispatch decides a broker token wherever `DISPATCH_AGENT_SECRETS_URL` names the broker (`brokerTokenVerifier`, `packages/envoy/cmd/dispatch/startup_auth.go`): it acts as the session and the person or the service the token names (`packages/envoy/internal/dispatch/api/broker_token.go`).
-A `named` token whose entry names one project writes every project's objects that a token naming no project may write.
-The one exception is a private project that the token does not name.
-Such a write writes nothing, and the token gets the answer of a target that does not exist at the same check.
+A `named` token whose entry names one project writes every project's objects that a token naming no project may write, with two exceptions.
+A write to a private project that the token does not name writes nothing, and the token gets the answer of a target that does not exist at the same check.
+The delete of a file or an image of another project, public or not, is refused `403 PROJECT_SCOPE` once Dispatch reads the file.
 Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/project_scope.go`, `packages/envoy/cmd/dispatch/README.md`).
 A `person` token's list of projects limits no Dispatch write at this release, and neither do the private projects of a job's `public` token.
 Dispatch refuses every write of a token that names a service and no person `403 SIGN_IN_REQUIRED`, unless its project scope is `named` or `public`: a job's token writes under its session, for its service and under no person, and a machine's `person` token, which no person signed in for, writes nothing.
