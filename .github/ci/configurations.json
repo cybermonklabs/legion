@@ -1695,10 +1695,7 @@
       "pattern_sets": [
         {
           "from": "lean-cores/lean-cores",
-          "patterns": [
-            "//packages/daemon/internal/core/...",
-            "//.github/ci/jobs:lean-cores_steps"
-          ]
+          "patterns": ["//packages/daemon/internal/core/...", "//.github/ci/jobs:lean-cores_steps"]
         }
       ]
     },
