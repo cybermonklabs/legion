@@ -720,7 +720,7 @@ func (e indexEntry) inTree(tree map[string]lsTreeEntry) bool {
 // that differs from what the copy's commits and index hold, in path order, or gone where the
 // directory is. trees[0] is the tree of commit, the copy's HEAD, and each tree after it that of a
 // commit origin holds whose files count as saved: the copy's own bookmark that origin holds as
-// HEAD's child, and jj's working-copy commit the run pushed in HEAD's place; each as `git ls-tree
+// HEAD's child, and jj's working-copy commit the run saved in HEAD's place; each as `git ls-tree
 // -r -z --full-tree` wrote it. index is the entries of the copy's git index.
 //
 // A path of a tree is listed only where the working copy matches no tree: a file equal to an
@@ -1530,10 +1530,15 @@ func (c *podClone) workingCopies(disk podDisk, issue string) (copies, refused []
 			continue
 		}
 		switch marks := disk.copies[dir]; {
-		case err == nil && head == "":
-			copied.err = errors.New("its HEAD names no commit yet, so the run read none of its files")
 		case err == nil && marks.jj && !c.jjPointer(dir, marks.jjRepo):
 			copied.err = fmt.Errorf("its .jj/repo names %s, not the clone's own jj repository, so jj's commits there are in no view the run reads", terminalText(cmp.Or(marks.jjRepo, "nothing")))
+		case err == nil && head == "":
+			if !copied.outside && marks.jj {
+				copied.head = c.jjWorkingCopy(filepath.Base(dir))
+			}
+			if copied.head == "" {
+				copied.err = errors.New("its HEAD names no commit yet, so the run read none of its files")
+			}
 		}
 		copies = append(copies, copied)
 	}

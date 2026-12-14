@@ -2552,7 +2552,7 @@ it. The guard runs the shared leak check your environment names and the private-
 `LEGION_PRIVATE_NAME_RULES_FILE`, or of the daemon's `private_name_rules_file` where you name none.
 
 The run saves commits alone. Each tracked file that matches neither the copy's HEAD, nor its own
-bookmark's child of HEAD on origin, nor the jj working-copy commit the run pushed, is listed with
+bookmark's child of HEAD on origin, nor the jj working-copy commit that origin holds, is listed with
 its status, not saved: `M`, `D`, `T`, `A` (in the index and in no tree), `U` (unmerged), or `?` and
 why for a path the run could not compare, such as a submodule, which counts as not read. A file
 that differs only in CRLF line endings, whatever `.gitattributes` says, or holds the Git LFS object

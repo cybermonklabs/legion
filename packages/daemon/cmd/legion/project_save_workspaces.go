@@ -48,10 +48,11 @@ list what it did not save. The project must be paused, and its pause must wait o
 
 For every working copy of every issue pod, the commits under its HEAD that no branch, tag or pull
 request head of origin holds go to legion/<KEY>.cutover-<date>, or legion/<KEY>.cutover-<date>.<task>
-for a task's copy. Where the copy is a jj workspace whose working-copy commit descends from HEAD and
-holds an edit or a description, the commits go up to that commit, so what jj snapshotted is saved
-too. A branch of that name counts only where a run in this --work-dir pushed its tip, and is moved
-only by a fast-forward from that tip, since it can be a task's branch. A push goes only to the
+for a task's copy. Where the copy is a jj workspace whose working-copy commit holds an edit or a
+description, the commits go up to that commit, so what jj snapshotted is saved too. An unrelated
+git HEAD is reported separately if origin lacks its work. A branch of that name counts only where
+a run in this --work-dir pushed its tip, and is moved only by a fast-forward from that tip, since
+it can be a task's branch. A push goes only to the
 repository the daemon's record of the pod's issue names, by the commit's id, once the leak guard a
 pod's own push passes has cleared it.
 
@@ -59,7 +60,7 @@ Listed and not saved: each ref of a clone (a branch, a tag, refs/stash and the s
 refs/notes, any other, a git worktree's own refs, the clone's HEAD) and each head jj shows whose
 commits origin lacks, which no saved copy holds and one of which has a change or a description;
 each tracked file that matches neither the copy's HEAD, nor its own bookmark's child of HEAD on
-origin, nor the jj working-copy commit the run pushed; a clone of any other repository; a directory
+origin, nor the jj working-copy commit origin holds; a clone of any other repository; a directory
 with a .git or a .jj that no git worktree names; and a kept volume that no running pod mounts. A
 file in no commit and not in the copy's git index, such as a new file jj has not snapshotted yet,
 is not listed. A git worktree outside the workspaces, such as a pre-push check's scratch checkout,
@@ -379,9 +380,8 @@ type copySave struct {
 	dir     string
 	head    string
 	outside bool
-	// working is jj's working-copy commit of the copy's own jj workspace where it descends from
-	// head with work of its own (originClone.extends): the commit the run pushes in head's place,
-	// so the edits jj snapshotted are saved with the commits under it.
+	// working is jj's working-copy commit of the copy's workspace when it holds work: the commit
+	// the run pushes in head's place, so the edits jj snapshotted are saved.
 	working string
 	// index is the entries of the git index of the copy's worktree, as the listing read it.
 	index []indexEntry
@@ -595,8 +595,28 @@ func (r *saveRun) saveClone(ctx context.Context, pod projectPod, disk podDisk, c
 			continue
 		}
 		if !c.outside {
-			if c.working != "" && !origin.extends(ctx, c.head, c.working) {
-				c.working = ""
+			if c.working != "" {
+				descends, ancestryErr := origin.isAncestor(ctx, c.head, c.working)
+				if ancestryErr != nil {
+					c.err = ancestryErr
+					continue
+				}
+				if descends {
+					if !origin.extends(ctx, c.head, c.working) {
+						c.working = ""
+					}
+				} else {
+					work, workErr := origin.work(ctx, []string{c.working})
+					if workErr != nil {
+						c.err = workErr
+						continue
+					}
+					if work[c.working] {
+						tips = append(tips, tip{name: "worktree " + c.name + "'s HEAD", commit: c.head})
+					} else {
+						c.working = ""
+					}
+				}
 			}
 			r.push(ctx, pod.issue, origin, c)
 			if c.err == nil && c.withheld == "" {
@@ -653,10 +673,10 @@ func foreignClone(disk podDisk, clone *podClone, issue string, record ghrepo.Rep
 	return saved
 }
 
-// push sends the commits under c's head, or under jj's working-copy commit of the copy where that
-// extends head (c.working), that origin lacks to the copy's branch, unless they change a workflow,
-// since the operator's credential may push a workflow the agents' App could not, the leak guard
-// refuses them, or the branch is one this work directory did not make (originClone.save).
+// push sends commits under c's head or jj's working-copy commit (c.working) that origin lacks to
+// the copy's branch, unless they change a workflow, the leak guard refuses them, or the branch is
+// one this work directory did not make. The operator's credential may push a workflow the agents'
+// App could not.
 func (r *saveRun) push(ctx context.Context, issue string, origin *originClone, c *copySave) {
 	branch := legionclaim.IssueBranch(issue) + ".cutover-" + r.date
 	if c.part != "" {
@@ -687,9 +707,10 @@ func (r *saveRun) push(ctx context.Context, issue string, origin *originClone, c
 }
 
 // readChanges lists the tracked files of c's directory that match neither its commit, nor its own
-// bookmark's child of that commit on origin, nor jj's working-copy commit the run pushed in its
-// place. The child alone would hide an edit to a file it deleted, and it need not be jj's snapshot
-// of this copy, so HEAD is always compared. An outside copy has no bookmark of its own.
+// bookmark's child of that commit on origin, nor jj's working-copy commit of the copy that origin
+// holds once the run pushed it or found it there. The child alone would hide an edit to a file it
+// deleted, and it need not be jj's snapshot of this copy, so HEAD is always compared. An outside
+// copy has no bookmark of its own.
 func (r *saveRun) readChanges(ctx context.Context, pod projectPod, origin *originClone, clone *podClone, c *copySave) {
 	head, err := origin.tree(ctx, c.head)
 	if err != nil {
@@ -707,7 +728,7 @@ func (r *saveRun) readChanges(ctx context.Context, pod projectPod, origin *origi
 		}
 		trees, against = append(trees, child), append(against, bookmark+" at "+tip)
 	}
-	if c.working != "" && c.pushed != "" && c.err == nil {
+	if c.working != "" && c.err == nil && c.withheld == "" {
 		working, err := origin.tree(ctx, c.working)
 		if err != nil {
 			c.changesErr = err

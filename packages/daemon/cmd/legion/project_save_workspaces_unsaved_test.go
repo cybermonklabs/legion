@@ -161,6 +161,72 @@ func TestProjectSaveWorkspacesListsAHeadOnlyJJShows(t *testing.T) {
 	}
 }
 
+// A working-copy commit that origin already holds, as after a role's `jj git push --change @`, is
+// saved though the run pushes nothing: the copy has nothing origin lacks, and a file that matches
+// the commit counts as saved, though neither the copy's HEAD nor its git index holds the file.
+func TestProjectSaveWorkspacesCountsAWorkingCopyCommitOriginHoldsAsSaved(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	run, one, copied := jjPod(t, f)
+	f.write(copied, "wip.txt", "work jj snapshotted\n")
+	run(copied, "status")
+	wip := run(copied, "log", "--no-graph", "-r", "@", "-T", "commit_id")
+	f.git(one.clone(), "push", "-q", "origin", wip+":refs/heads/wip")
+	main := f.git(f.origin, "rev-parse", "main")
+	one.asMounted(t)
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	wantLines(t, code, stdout, stderr, 0,
+		"  acme/widgets wid-1 at "+main+": nothing origin lacks; no uncommitted change to a tracked file (a file that matches jj's working-copy commit "+wip+
+			", which origin holds, counts as saved)")
+}
+
+// The git worktree's HEAD can be stale after a jj rewrite. It must not prevent saving the
+// working-copy commit; an unrelated HEAD with work origin lacks remains separately reported.
+func TestProjectSaveWorkspacesSavesJJWorkingCopyWithUnrelatedGitHead(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	run, pod, copied := jjPod(t, f)
+	f.write(copied, "wip.txt", "snapshotted work\n")
+	run(copied, "status")
+	wip := run(copied, "log", "--no-graph", "-r", "@", "-T", "commit_id")
+	main := f.git(f.origin, "rev-parse", "main")
+	stale := f.git(pod.clone(), "commit-tree", main+"^{tree}", "-p", main, "-m", "unrelated git work")
+	pod.asMounted(t)
+	f.write(filepath.Join(pod.clone(), ".git", "worktrees", "wid-1"), "HEAD", stale+"\n")
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	branch := "legion/WID-1.cutover-" + saveDate
+	wantLines(t, code, stdout, stderr, 1,
+		"  acme/widgets wid-1 at "+stale+": 1 commit origin lacks up to jj's working-copy commit "+wip+", pushed to "+branch+
+			" (new branch); no uncommitted change to a tracked file (a file that matches jj's working-copy commit "+wip+", which origin holds, counts as saved)",
+		"  acme/widgets worktree wid-1's HEAD at "+stale+unsavedLine)
+	if got := f.git(f.origin, "rev-parse", branch); got != wip {
+		t.Fatalf("origin's %s = %s; want working-copy commit %s", branch, got, wip)
+	}
+}
+
+// An unborn git HEAD does not prevent saving a real jj working-copy commit.
+func TestProjectSaveWorkspacesSavesJJWorkingCopyWithUnbornGitHead(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	run, pod, copied := jjPod(t, f)
+	f.write(copied, "wip.txt", "snapshotted work\n")
+	run(copied, "status")
+	wip := run(copied, "log", "--no-graph", "-r", "@", "-T", "commit_id")
+	pod.asMounted(t)
+	f.write(filepath.Join(pod.clone(), ".git", "worktrees", "wid-1"), "HEAD", "ref: refs/jj/root\n")
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	if code != 0 {
+		t.Fatalf("save-workspaces exited %d, want 0; report:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	branch := "legion/WID-1.cutover-" + saveDate
+	if got := f.git(f.origin, "rev-parse", branch); got != wip {
+		t.Fatalf("origin's %s = %s; want working-copy commit %s", branch, got, wip)
+	}
+}
+
 // A directory of the workspaces layout that holds a .git or a .jj and that no git worktree of a
 // clone on the disk names is reported as not read: a jj workspace with no .git and no worktree
 // record beside the issue's own copy, and a working copy of a repository the disk holds no clone

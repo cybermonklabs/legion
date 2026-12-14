@@ -7234,10 +7234,11 @@ Every push leases the tip the run read (`--force-with-lease`), so it creates the
 So a second run of the same day in the same `--work-dir` adds what the first did not have.
 Commits that change a file under `.github/workflows/` are listed and not pushed, because your own credential may push a workflow that the agents' App could not.
 
-A working copy that is a jj workspace has a working-copy commit, which jj makes of the files it snapshotted, as a child of the copy's `HEAD`.
+A working copy that is a jj workspace has a working-copy commit, which jj makes of the files it snapshotted.
 The run finds it in jj's view under the workspace's name, which Legion takes from the copy's directory.
-Where it holds an edit or a description, the run pushes it in the place of `HEAD`, with the commits under it, and a file that matches it counts as saved;
-an empty one with no description, as every new working-copy commit is, is not pushed.
+Where it holds an edit or a description, the run pushes it in the place of `HEAD`, with the commits under it, and a file that matches it counts as saved.
+An unrelated git `HEAD` is compared with origin separately, and work the run cannot save is listed.
+An empty working-copy commit with no description and no work above `HEAD` is not pushed.
 jj makes a new working-copy commit at each snapshot, so a run after an agent edited the copy again finds the copy's branch at an earlier working-copy commit that the new one does not descend from, and refuses the copy.
 
 A push goes only to the repository that the daemon's record of the pod's issue names (its `repo` in `legion state`), never to one the pod's disk names:
@@ -7260,7 +7261,7 @@ So does a directory at `workspaces/<owner>/<repo>/<dir>` that holds a `.git` or 
 A git worktree whose record names a directory outside the workspaces, such as the scratch checkout that a pod's pre-push check makes below `TMPDIR` and a kill can leave the record of, is no working copy:
 nothing of it is pushed, its `HEAD` is compared with origin as a ref is, and its tracked files as a copy's are.
 
-A tracked file is listed when it matches neither the commit the copy's HEAD names, nor, where the copy's own bookmark on origin is a child of that commit, the bookmark's commit, nor jj's working-copy commit that the run pushed: a file that matches either of the last two counts as saved, since origin holds it.
+A tracked file is listed when it matches neither the commit the copy's HEAD names, nor, where the copy's own bookmark on origin is a child of that commit, the bookmark's commit, nor jj's working-copy commit of the copy once the run pushed it or found origin holding it: a file that matches either of the last two counts as saved, since origin holds it.
 Each listed file has a status, as `git status` writes it where git has one:
 `M` for its content or executable bit, `D` for a file that is gone, `T` for one that is no longer a file of its kind, `A` for a file the index holds and no tree does (one `git add`ed, or one jj's working-copy commit added, which jj marks intent-to-add), `U` for an unmerged path, and `?` with a reason for a path the run could not compare, such as a submodule, whose own working copy the run does not read, or a directory it could not read.
 A working copy with a `?` path counts as not read.
