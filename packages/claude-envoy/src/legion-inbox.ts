@@ -165,6 +165,9 @@ export interface InboxReceiptsHost {
   /** The holds the session's saved turn state lists, which a restarted plugin waits on. */
   readonly saved: readonly InboxHold[]
   save(holds: readonly InboxHold[]): void
+  /** Takes the bridge's `settled` line of a hold `saved` listed that no frame of this process
+   *  holds, so no `ChannelHold.decided` reports it: the bridge's durable take of that line. */
+  settled(hold: InboxHold): void
 }
 
 export interface InboxReceipts {
@@ -306,6 +309,7 @@ export function createInboxNotifier(
       else decision.reject(error)
     }
     save()
+    if (error === undefined && hold.code === undefined) host?.settled([hold.id, hold.uuid])
     queueMicrotask(() => {
       if (holds.size > 0) return
       clearTimeout(reconnect)

@@ -368,6 +368,52 @@ test("a native observer records evidence before its owned receipt without confir
   expect(state.nativeWritten("legacy#1")).toBe(false)
 })
 
+// A reservation handled on a Legion bridge that takes receipts records its native write as any
+// other, and its receipt waits for the bridge's durable take: across a restart the file tells a
+// write whose take is pending, a refusal of its line among them, from one whose take came. A file
+// an earlier release wrote names no such reservation, and its written reservation posts as before.
+test("a native write handled awaiting the bridge's take is recorded and posts its receipt only once the take is, across a restart too", async () => {
+  const file = userTurnStateFile(commandState(), "native-take")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const posted: string[] = []
+  const receipt = (key: string) => async () => {
+    posted.push(key)
+  }
+  await state.handleAwaitingTake("pending#1")
+  await state.handleAwaitingTake("taken#1")
+  expect(state.takePending("pending#1")).toBe(true)
+  await state.settleNativeWrite("pending#1", receipt("pending#1"))
+  await state.recordNativeWrite("taken#1")
+  await state.confirmTake("taken#1")
+  expect(posted).toEqual([])
+  expect(state.nativeWritten("pending#1")).toBe(true)
+  expect((await readUserTurnState(file)).receipt_states).toEqual([
+    ["pending#1", "written"],
+    ["taken#1", "written"],
+  ])
+
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect(restarted.takePending("pending#1")).toBe(true)
+  expect(restarted.takePending("taken#1")).toBe(false)
+  await restarted.settleNativeWrite("pending#1", receipt("pending#1"))
+  await restarted.settleNativeWrite("taken#1", receipt("taken#1"))
+  expect(posted).toEqual(["taken#1"])
+  await restarted.confirmTake("pending#1")
+  await restarted.settleNativeWrite("pending#1", receipt("pending#1"))
+  expect(posted).toEqual(["taken#1", "pending#1"])
+  expect(restarted.receiptAttempts()).toEqual([])
+
+  const earlier = userTurnState(userTurnStateFile(commandState(), "native-take-earlier"), {
+    handled: ["earlier#1"],
+    commands: [],
+    rows: [],
+    receipt_states: [["earlier#1", "written"]],
+  })
+  expect(earlier.takePending("earlier#1")).toBe(false)
+  await earlier.settleNativeWrite("earlier#1", receipt("earlier#1"))
+  expect(posted).toEqual(["taken#1", "pending#1", "earlier#1"])
+})
+
 test("an observer record that cannot persist posts no receipt and a later owned settlement retries it", async () => {
   const directory = commandState()
   const file = userTurnStateFile(directory, "native-observer-retry")

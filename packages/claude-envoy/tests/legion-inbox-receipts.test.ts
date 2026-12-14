@@ -100,11 +100,17 @@ function held(outcome: ChannelNotificationOutcome): ChannelHold {
   return outcome
 }
 
-/** A receipts host that records each list of holds the notifier saves. */
+/** A receipts host that records each list of holds the notifier saves, and each saved hold it
+ *  reports settled. */
 function recordingHost(saved: readonly InboxHold[] = []) {
   const saves: (readonly InboxHold[])[] = []
-  const host: InboxReceiptsHost = { saved, save: (holds) => saves.push(holds) }
-  return { host, saves }
+  const settles: InboxHold[] = []
+  const host: InboxReceiptsHost = {
+    saved,
+    save: (holds) => saves.push(holds),
+    settled: (hold) => settles.push(hold),
+  }
+  return { host, saves, settles }
 }
 
 const SEND = { messageId: "33333333-3333-4333-8333-333333333333", attempt: 1 }
@@ -313,16 +319,21 @@ test("a person's Send answered frame_unrecorded gets the generic refusal, never 
   expect(inbox.receipts).toEqual([])
 })
 
-test("a restarted plugin reopens the receipts connection for the holds its turn state saved, acknowledges their lines, and closes it once none is left", async () => {
+test("a restarted plugin reopens the receipts connection for the holds its turn state saved, acknowledges their lines, reports the settled one alone, and closes it once none is left", async () => {
   const inbox = await bridge(({ id }) => ({ id, ok: true }))
   const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
-  const { host, saves } = recordingHost([["evt-saved", "uuid-saved"]])
+  const { host, saves, settles } = recordingHost([
+    ["evt-saved", "uuid-saved"],
+    ["evt-refused", "uuid-refused"],
+  ])
   notifier.receipts?.bind(host)
   const receipts = await until("the reopened receipts connection", () => inbox.receipts[0])
+  send(receipts, { kind: "refused", id: "evt-refused", uuid: "uuid-refused", count: 1 })
   send(receipts, { kind: "settled", id: "evt-saved", uuid: "uuid-saved" })
-  await until("the acknowledgement", () => inbox.acks().length === 1)
+  await until("the acknowledgements", () => inbox.acks().length === 2)
   await until("the closed receipts connection", () => receipts.closed || receipts.destroyed)
   expect(saves.at(-1)).toEqual([])
+  expect(settles).toEqual([["evt-saved", "uuid-saved"]])
 })
 
 test("the host saves each hold as it begins, and the list without it once it ends", async () => {
@@ -335,7 +346,7 @@ test("the host saves each hold as it begins, and the list without it once it end
     return answer === undefined ? undefined : { id, ...answer }
   })
   const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
-  const { host, saves } = recordingHost()
+  const { host, saves, settles } = recordingHost()
   notifier.receipts?.bind(host)
   const undecided = held(await notifier.notification({ content: "a", eventId: "evt-undecided" }))
   const unrecorded = held(
@@ -355,4 +366,6 @@ test("the host saves each hold as it begins, and the list without it once it end
   send(receipts, { kind: "settled", id: "evt-undecided", uuid: uuidOf("evt-undecided") })
   await settled("the undecided delivery's take", undecided.decided)
   expect(saves.at(-1)).toEqual([])
+  // Each hold a frame of this process holds reports its take through that frame alone.
+  expect(settles).toEqual([])
 })
