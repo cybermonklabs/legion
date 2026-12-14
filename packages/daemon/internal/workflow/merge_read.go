@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -570,19 +571,34 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 // whatever status it shows (the daemon's listedWrite), and admission gives the engine its done on
 // the issue at done (admit's applyListed), as the move's own event would reach dispatchIssue.
 func (e *Engine) PersonsMoveDecides(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if record.InWorkflow(issue) {
-		return false, nil
+	decides, err := e.PersonsMoveDecideOf(ctx, tx, []record.Issue{issue})
+	return decides[issue.Key], err
+}
+
+// PersonsMoveDecideOf is PersonsMoveDecides of each of issues, true by its key, with at most one
+// read of the store for all of them: the boot listing asks it once for every recorded issue it
+// prepares.
+func (e *Engine) PersonsMoveDecideOf(ctx context.Context, tx pgx.Tx, issues []record.Issue) (map[string]bool, error) {
+	decides := make(map[string]bool, len(issues))
+	var unread []string
+	for _, issue := range issues {
+		switch {
+		case record.InWorkflow(issue):
+		case issue.MergeReadWaits:
+			decides[issue.Key] = true
+		default:
+			unread = append(unread, issue.Key)
+		}
 	}
-	if issue.MergeReadWaits {
-		return true, nil
+	if len(unread) == 0 {
+		return decides, nil
 	}
-	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	open, err := e.store.OpenPersonRequests(ctx, tx, unread)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return slices.ContainsFunc(open, func(defect record.Defect) bool {
-		return defect.Kind == record.DefectKindRequest && defect.Role == record.RequesterPerson
-	}), nil
+	maps.Copy(decides, open)
+	return decides, nil
 }
 
 // unconfirmedMerge says whether history's known merge (ANSWERED) is one the merge read could not

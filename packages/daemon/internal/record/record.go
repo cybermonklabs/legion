@@ -4636,6 +4636,10 @@ type Store interface {
 	// OpenDefects is every defect of issue that no withdrawal ended and no merged change carried,
 	// oldest first.
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
+	// OpenPersonRequests is, of keys, each issue that holds an open request of a person (a defect
+	// of kind DefectKindRequest whose role is RequesterPerson, as OpenDefects would answer it),
+	// true by its key, in one read.
+	OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error)
 	// Defects is every reason of a next change the issue holds, of any kind and whatever its
 	// state, oldest first: the judge of the close reads it before it records a check's fail as a
 	// reason, so a fail whose deciding result an earlier change carried records none.

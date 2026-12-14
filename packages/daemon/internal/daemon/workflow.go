@@ -2527,20 +2527,25 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			return nil, nil, err
 		}
 	}
+	// Every kept summary is in scope, an issue left out of admission's decision below too: scope
+	// feeds the copy of Dispatch's issues, the claims the boot releases, and the boot refill's check
+	// of which keys the listing holds.
 	scope := make([]dispatch.IssueSummary, 0, len(issues))
-	listed := make([]intake.DispatchIssue, 0, len(issues))
+	for _, summary := range issues {
+		if keep == nil || keep(records, summary) {
+			scope = append(scope, summary)
+		}
+	}
+	decides, err := w.personsMoveDecide(ctx, records, scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	listed := make([]intake.DispatchIssue, 0, len(scope))
 	// leftOut is each recorded issue this listing leaves out of admission on a failed read of the
 	// write of its listed status (listedWriteLeftOut), with what the retry after the boot owes it
 	// once the listing commits.
 	leftOut := map[string]listedWriteOwed{}
-	for _, summary := range issues {
-		if keep != nil && !keep(records, summary) {
-			continue
-		}
-		// Every kept summary is in scope, an issue left out of admission's decision below too:
-		// scope feeds the copy of Dispatch's issues, the claims the boot releases, and the boot
-		// refill's check of which keys the listing holds.
-		scope = append(scope, summary)
+	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
 		labelledTriageRoot := fact.LabelledTriageRoot()
 		switch {
@@ -2585,7 +2590,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// its record and identity as they stand, and owes it to the retry after the boot;
 			// every other failed read fails the listing (listedWriteLeftOut says which is which).
 			if recorded := records[summary.Key]; recorded != nil {
-				change, err := w.listedWrite(ctx, *recorded, fact)
+				change, err := w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
 				if w.listedWriteLeftOut(summary.Key, err) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue

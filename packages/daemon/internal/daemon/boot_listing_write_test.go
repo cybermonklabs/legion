@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,11 +112,17 @@ func commentEvent(seq int64) json.RawMessage {
 // listing's preparation, not the HTTP write.
 func writeBoard(t *testing.T, identity writeIdentity, writeID, status string, seq int64, log []json.RawMessage, readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
 	t.Helper()
+	return writeBoardOn(t, record.NewStore(), identity, writeID, status, seq, log, readErr)
+}
+
+// writeBoardOn is writeBoard whose daemon, engine and admission read and write through records.
+func writeBoardOn(t *testing.T, records record.Store, identity writeIdentity, writeID, status string, seq int64, log []json.RawMessage,
+	readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
+	t.Helper()
 	pool := isolatedOutboxPool(t)
 	consumers := bootClaimConsumers(t, pool)
 	logs := &syncBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
-	records := record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{Key: writeRoot, Tree: writeRoot, Project: "CAPTURE", Title: writeRoot, Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
@@ -714,6 +721,69 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 				t.Fatalf("the request of %s after the listing's done names %q, want a-person, whose todo it was", writeChild, requests[0].person)
 			}
 		})
+	}
+}
+
+// personsMoveReads is the store with its reads of whose move decides an issue out of the workflow
+// counted (workflow.Engine.PersonsMoveDecides): an issue's open defects, and the batched read of
+// open requests of a person.
+type personsMoveReads struct {
+	record.Store
+	openDefects, openPersonRequests atomic.Int64
+}
+
+func (s *personsMoveReads) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]record.Defect, error) {
+	s.openDefects.Add(1)
+	return s.Store.OpenDefects(ctx, tx, issue)
+}
+
+func (s *personsMoveReads) OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error) {
+	s.openPersonRequests.Add(1)
+	return s.Store.OpenPersonRequests(ctx, tx, keys)
+}
+
+// The boot listing reads whose move decides once for the whole listing: three closed children out
+// of the workflow, each behind a listing whose done matches its record's, as a comment after the
+// close leaves one, cost one batched read and no read of one issue's defects. Only the child that
+// holds a person's open request has its event log read (listedWrite).
+func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
+	t.Parallel()
+	reads := &personsMoveReads{Store: record.NewStore()}
+	w, client, _ := writeBoardOn(t, reads, noIdentity, "", record.DoneStatus, 2, []json.RawMessage{commentEvent(2)}, nil)
+	others := []string{"CAPTURE-872", "CAPTURE-873"}
+	for _, key := range append([]string{writeChild}, others...) {
+		closed := closedWriteChild()
+		closed.Key, closed.Title, closed.DispatchStatus = key, key, record.DoneStatus
+		putOutboxIssue(t, w.pool, reads, closed)
+	}
+	under := writeRoot
+	client.listed = append(client.listed,
+		dispatch.IssueSummary{Key: others[0], ResolvedRepo: "acme/widgets", Title: others[0], Status: record.DoneStatus, Rank: "D", Parent: &under, LastSeq: 2},
+		dispatch.IssueSummary{Key: others[1], ResolvedRepo: "acme/widgets", Title: others[1], Status: record.DoneStatus, Rank: "E", Parent: &under, LastSeq: 2})
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		_, err := records.PutDefect(ctx, tx, record.Defect{Issue: writeChild, Generation: 2, Kind: record.DefectKindRequest, Text: "more work",
+			Role: record.RequesterPerson, Person: "a-person", ReportedAt: catchUpClock()})
+		return err
+	})
+
+	if err := w.reconcile(context.Background()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if got := reads.openDefects.Load(); got != 0 {
+		t.Fatalf("the listing read one issue's open defects %d times, want none", got)
+	}
+	if got := reads.openPersonRequests.Load(); got != 1 {
+		t.Fatalf("the listing read the open requests of a person %d times, want once", got)
+	}
+	for _, key := range append([]string{writeChild}, others...) {
+		want := 0
+		if key == writeChild {
+			want = 1
+		}
+		if got := client.logReads[key]; got != want {
+			t.Fatalf("the event log of %s was read %d times, want %d", key, got, want)
+		}
 	}
 }
 

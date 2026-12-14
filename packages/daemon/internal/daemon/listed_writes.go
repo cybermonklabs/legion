@@ -70,11 +70,11 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 // A newer listing of an issue still in the workflow reads the log even when its status matches
 // the record or no marked write is open: the record can commit a close before admission applies
 // the prepared fact. Outside the workflow, a record whose move does what it does by who made it
-// (workflow.Engine.PersonsMoveDecides: its request waits for its merge read, or a person's request
-// of it is open) reads the log whatever status the listing shows. Any other record outside the
-// workflow needs the source only for a different listed status, and only for a committed
-// done/done record or an open marked-write identity (record.Store.OpenStatusWrites). Equal or
-// older sequenced listings read no log.
+// (decides, which the listing reads once for all its records: personsMoveDecide) reads the log
+// whatever status the listing shows. Any other record outside the workflow needs the source only
+// for a different listed status, and only for a committed done/done record or an open
+// marked-write identity (record.Store.OpenStatusWrites). Equal or older sequenced listings read no
+// log.
 //
 // EventsAfter reads after recorded.LastDispatchSeq through the log's current end,
 // outside intake transactions. NewestStatusChange bounds the selected status change by
@@ -83,15 +83,17 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 // retry. A page the client cannot read, or an event the daemon cannot decode at or below
 // the listing's sequence, is a *dispatch.EventLogError; listedWriteLeftOut says what the
 // listing does with each failure.
-func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, error) {
+func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, error) {
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil
 	}
-	if !record.InWorkflow(recorded) {
-		moved := listed.Status != recorded.Status
-		if !moved || recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {
-			read, err := w.outOfWorkflowSource(ctx, recorded, moved)
-			if err != nil || !read {
+	if !record.InWorkflow(recorded) && !decides {
+		if listed.Status == recorded.Status {
+			return nil, nil
+		}
+		if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {
+			open, err := w.outOfWorkflowSource(ctx, recorded)
+			if err != nil || !open {
 				return nil, err
 			}
 		}
@@ -104,23 +106,44 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 	return intake.NewestStatusChange(events, listed.Seq)
 }
 
-// outOfWorkflowSource says whether the listing of recorded, outside the workflow, needs the status
-// source that listedWrite reads: where a move of recorded does what it does by who made it
-// (workflow.Engine.PersonsMoveDecides), and, where the listing shows another status (moved), where
-// a marked write's identity is open.
-func (w *workflowRuntime) outOfWorkflowSource(ctx context.Context, recorded record.Issue, moved bool) (bool, error) {
-	var read bool
+// outOfWorkflowSource says whether the listing of recorded, outside the workflow and showing
+// another status than its record, needs the status source that listedWrite reads where no move of
+// recorded does what it does by who made it: where a marked write's identity is open.
+func (w *workflowRuntime) outOfWorkflowSource(ctx context.Context, recorded record.Issue) (bool, error) {
+	var open bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if read, err = w.engine.PersonsMoveDecides(ctx, tx, recorded); err != nil || read || !moved {
-			return err
-		}
-		read, err = w.records.OpenStatusWrites(ctx, tx, recorded.Key, recorded.LastDispatchSeq)
+		open, err = w.records.OpenStatusWrites(ctx, tx, recorded.Key, recorded.LastDispatchSeq)
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read the open requests and status writes of %s: %w", recorded.Key, err)
+		return false, fmt.Errorf("read the open status writes of %s: %w", recorded.Key, err)
 	}
-	return read, nil
+	return open, nil
+}
+
+// personsMoveDecide is, true by key, whether a move of each recorded issue of scope, out of the
+// workflow and behind its summary, does what it does by who made it
+// (workflow.Engine.PersonsMoveDecideOf), in one read-only transaction for the whole listing, for
+// listedWrite's decides.
+func (w *workflowRuntime) personsMoveDecide(ctx context.Context, records map[string]*record.Issue, scope []dispatch.IssueSummary) (map[string]bool, error) {
+	var behind []record.Issue
+	for _, summary := range scope {
+		if recorded := records[summary.Key]; recorded != nil && !record.InWorkflow(*recorded) && recorded.Behind(summary.LastSeq) {
+			behind = append(behind, *recorded)
+		}
+	}
+	if len(behind) == 0 {
+		return nil, nil
+	}
+	var decides map[string]bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		decides, err = w.engine.PersonsMoveDecideOf(ctx, tx, behind)
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("read whose move decides of the listing's recorded issues out of the workflow: %w", err)
+	}
+	return decides, nil
 }
 
 // listedWriteOwed is what the retry after the boot owes a recorded issue a listing left out
