@@ -30,7 +30,8 @@ of the steps that push. release-push.sh handed checks what each build job handed
 anything acts on it.
 
 So a release waits for a runner five times: for the four build jobs together; for their names
-jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
+jobs and the legion Dispatch-floor proof; for publish beside worker_image's build; for
+worker_image_attest's attestation; and for
 worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
 build needs the plugin pair legion_build decides, and the attestation, which holds id-token and
@@ -368,7 +369,7 @@ Oh My Pi plugins and so goes only once both are on npm. It runs no bun, no node,
 nothing a build job made and no scripts/
 program, only release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed
 tarball) and the pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), so the scopes and the deploy key it holds never meet the
-code the build jobs ran. release-push.sh itself also runs curl, tar and one binary of its own:
+code the build jobs ran. release-push.sh itself also runs yq and jq to read the floor pin and validate an existing floor asset, curl, tar and one binary of its own:
 the gitleaks release it fetches and holds to a pinned sha256, which runs this repository's
 private-name rules (.github/private-names.toml, from this checkout)
 over every write this job's steps make to a public repository and refuses the write when they match. That
@@ -467,6 +468,42 @@ legion: what legion_build built and smoke-tested, once legion_names found no pri
 its changelog entries. It goes only once both plugins it links are on npm, and this first
 step refuses archives that link any pair but the one npm now carries: the binary installs
 that pair from npm on a stale-plugin relaunch.
+
+## The Dispatch floor gates only the legion release
+
+`legion_floor` calls `.github/workflows/ci-job-plugin-pack.yaml` with `job: dispatch-floor` when `legion_build` has a release to publish.
+The checkout and daemon driver are the release run's exact commit, not a previous pull request's head or a recorded CI verdict.
+This call runs the positive named proof only.
+CI also runs its old-daemon control.
+The proof uses GitHub's current `job.check_run_id` and server, repository and run contexts to keep its exact job URL.
+The numeric ID is required.
+There is no jobs-list API read or guessed job ID.
+`legion_floor` declares only `contents: read` and passes no `ci-ok-changes`, so the job's ci-ok report step skips.
+The release call needs no new token scope, secret or write grant.
+
+The `publish` job still runs under `always()` and each plugin keeps its own existing conditions.
+Only `legion_pair` requires `legion_floor.result == 'success'`.
+The proof hands over only its successful job URL through the reusable workflow's `job` output.
+The archives then follow their existing hand-over, tag, attestation and release chain.
+After the GitHub release is published, its step runs `release-push.sh dispatch-floor <tag> <job-url>` to write `dispatch-floor.json`.
+When first uploaded, the file records that release commit's pin and the proof-job output.
+The step uploads it through the `add-asset` command.
+The yq read completes before jq runs, so a failed pin read stops publication even if it printed partial output.
+Its three flat string fields are `tag`, `commit` and `job`; the first two come from `.github/dispatch-floor.yaml`, and the last is the exact successful proof job URL retained from its first publication.
+It is metadata, not a new attestation subject.
+The helper never overwrites an asset of that name.
+On `add-asset` exit 3, it downloads the existing asset and requires its flat `tag` and `commit` strings to equal the current pin, and its `job` string to be a canonical `https://github.com/<repository>/actions/runs/<numeric>/job/<numeric>` URL for `GITHUB_REPOSITORY`.
+A matching record succeeds and keeps the first asset's bytes and proof URL, even when a whole-run rerun supplies a different successful proof job URL.
+Another pin, invalid JSON or proof metadata, a failed download or any other upload error fails without replacement.
+
+`.github/scripts/workflow-expressions.test.sh` holds this gate in pull-request CI, where no publisher can run.
+It reads `publish`'s committed conditions as data and evaluates them for a floor result of success, failure, cancelled and skipped, with every other prerequisite eligible.
+Only success admits `legion_pair`, the steps after it, `publish`'s `version` and `tag` outputs, and `worker_image_release`.
+A copy of the workflow without the floor term must fail the same refusal check.
+The first release that holds a change shows its `dispatch-floor.json`; no release is run to make the floor fail.
+
+The pin file forbids raising the floor until the production pin mover enforces `dispatch-floor.json`.
+Changing that file is a patch input of the legion release, not a second version selector.
 
 ## What legion's hand-over check refuses, and where SHA256SUMS is written
 
