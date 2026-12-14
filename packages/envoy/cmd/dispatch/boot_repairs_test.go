@@ -17,7 +17,6 @@ func TestEveryBootRepairRunsAsALeasedJob(t *testing.T) {
 		"retire-plain-refresh-tokens",
 		"restore-decided-wordings",
 		"fill-review-content-hashes",
-		"rename-repositories",
 		"issue-ask-repair",
 	}
 	got := make([]string, len(bootRepairJobs))

@@ -26,13 +26,11 @@ const bootRepairPassTimeout = 30 * time.Second
 
 type bootRepairDeps struct {
 	api.Deps
-	documents     *docs.Service
-	people        *store.PgPeopleStore
-	canRevoke     bool
-	renamePairs   []store.RepoRename
-	renameReadErr error
-	issueLeases   duty.Leases
-	retry         time.Duration
+	documents   *docs.Service
+	people      *store.PgPeopleStore
+	canRevoke   bool
+	issueLeases duty.Leases
+	retry       time.Duration
 }
 
 type bootRepairJob struct {
@@ -56,9 +54,6 @@ var bootRepairJobs = [...]bootRepairJob{
 		result, err := docs.FillReviewContentHashes(ctx, deps.Store.Pool)
 		return logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
 			err, "filled", result.Filled, "unhashable", result.Unhashable)
-	}},
-	{name: "rename-repositories", run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		return renameRepositories(ctx, deps.Store.Pool, deps.renamePairs, deps.renameReadErr)
 	}},
 	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry)
@@ -141,18 +136,4 @@ func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore) 
 	logBootRepair(ctx, "dispatch: retire the refresh tokens stored in plain text", "dispatch: retired the refresh tokens stored in plain text",
 		err, "retired", retired, "failed", failed)
 	return failed, err
-}
-
-func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.RepoRename, readErr error) bool {
-	const summary = "dispatch: rewrote renamed repositories' old names"
-	pass := store.RewriteRenamedRepositories(ctx, pool, pairs)
-	if readErr != nil {
-		pass.Failures++
-		pass.Left = store.RepoRenamesLeft{}
-		// The process's rename pairs are a boot snapshot. A later boot is needed to replace a
-		// failed snapshot; retrying the write here would only retry with the same empty pairs.
-		logBootRepair(ctx, summary, summary, readErr, pass.LogArgs()...)
-		return true
-	}
-	return logBootRepair(ctx, summary, summary, pass.Err(), pass.LogArgs()...)
 }

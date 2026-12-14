@@ -148,7 +148,7 @@ const candidateTickApplication = "twobuild-candidate-tick"
 func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
-	waitReadyz(t, b.b)
+	waitTwoBuildReady(t, b.b)
 	ready := startLaneReadStream(t, b.b, "/readyz", 25*time.Millisecond)
 	ready.waitForAnswer(t)
 	ask, answered := openEarlierAsk(t, old, issue)
@@ -183,7 +183,7 @@ func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *tes
 		t.Fatalf("ask %s has a node while the candidate is still waiting to register", ask)
 	}
 	unlock()
-	waitReadyz(t, b.b)
+	waitTwoBuildReady(t, b.b)
 	requireAskTick(t, b, ask, answered)
 	reads.finish(t, 0)
 }
@@ -192,7 +192,7 @@ func mixedDecisionPair(t *testing.T) (*twoBuilds, *dispatchProcess, string) {
 	t.Helper()
 	b := unmigratedPair(t, openFirstRolloutBuild(t))
 	old := b.startPrevious(t, nil)
-	b.migrateLane(t, b.binary)
+	b.migrateLane(t, b.executable.path)
 	old.createProject(t, "TICK", "The earlier build writes asks")
 	issue, _ := old.createIssueIn(t, "TICK", "The decisions step", "# Decisions\n")
 	// These rows commit with the writes they witness. The node insert and each ask fact have

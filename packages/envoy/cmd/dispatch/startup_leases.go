@@ -47,7 +47,7 @@ func (startup *startupState) openLeasePool() {
 	//     which runs once overall under the lease search-items-fill, with no period, and which a
 	//     process that finds the lease held tries for again every five minutes until the fill's
 	//     record reads done.
-	//     The four one-shot boot repairs run after listening, in order on one lease caller;
+	//     The three one-shot boot repairs run after listening, in order on one lease caller;
 	//     each has its own lease, and a skipped or failed pass is tried again until done.
 	//     Step-on starts them only after the serving gate opens.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
@@ -208,7 +208,7 @@ func (startup *startupState) reserveLeases() {
 	// The step-off parent status fix (buildAppContext) takes this lease only when the rule is on.
 	// Reserve it in both modes so every configuration has the same lease pool size.
 	leases.parentStatusFix = reserve("parent status fix")
-	// The four sequential one-shot boot repairs take their leases on the same caller: a step-off
+	// The three sequential one-shot boot repairs take their leases on the same caller: a step-off
 	// process finishes the parent status fix above before serve starts them (startBootRepairs),
 	// and a step-on process does not run the fix, so the fix and a repair never hold a connection
 	// at once.

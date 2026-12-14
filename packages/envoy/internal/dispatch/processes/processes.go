@@ -87,12 +87,11 @@ const heartbeatTimeout = 2 * time.Second
 // meanwhile are serialised the same way (Registration.renew).
 // The dashboard prune takes it after its asset lock. A registry transaction must not take the
 // asset lock, so registration, renewal and the prune cannot wait on one another in a cycle.
-// It is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
-// either a hashtext, which Postgres widens from 32 bits and so never reaches this value, or one of
-// four fixed keys of their own (the migration runner's 8150001 in store/store.go, the search index
-// build's "SRCHIDXB" in store/search_indexes.go, the events' commit order "DISPATCH" in
-// events/broker.go and the file backfill's "LEGION52" in files/backfill.go), and the two-key form
-// other locks take is a key space of its own.
+// It is a single 64-bit key, the ASCII of "DPROCREG", which no other fixed key of the server is.
+// The server's other single-key advisory locks are each a fixed key of its own or a hash
+// of a name: a hashtext, which Postgres widens from 32 bits and so never reaches this value, or a
+// hashtextextended, which is 64 bits wide and could meet it only by a collision of its hash. The
+// two-key form other locks take is a key space of its own.
 const registryLock int64 = 0x4450524F43524547
 
 // LockRegistry takes the registry's transaction advisory lock until tx ends.

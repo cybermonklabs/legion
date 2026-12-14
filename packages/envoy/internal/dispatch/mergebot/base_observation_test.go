@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -75,7 +74,7 @@ func TestMergeBotRequiresAMergeableReadSinceProcessStart(t *testing.T) {
 	if err := w.h.Store.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&started); err != nil {
 		t.Fatal(err)
 	}
-	attributor := delivery.NewAttributor(refs.Renames{}).WithMergeWindow([]string{mergewindowtest.Repo}).WithMergeableReadSince(started)
+	attributor := delivery.NewAttributor().WithMergeWindow([]string{mergewindowtest.Repo}).WithMergeableReadSince(started)
 	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		return attributor.LoadWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
 	}
@@ -168,7 +167,7 @@ func TestOlderReconcilerRefreshesForTheNewestLiveEvaluator(t *testing.T) {
 			t.Fatalf("control: read %v must stand between A=%v and B=%v", between, startedA, startedB)
 		}
 		registerReplica("evaluator B", startedB)
-		loaderB := delivery.NewAttributor(refs.Renames{}).WithMergeWindow([]string{mergewindowtest.Repo}).WithMergeableReadSince(startedB)
+		loaderB := delivery.NewAttributor().WithMergeWindow([]string{mergewindowtest.Repo}).WithMergeableReadSince(startedB)
 		w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			return loaderB.LoadWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
 		}

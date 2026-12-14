@@ -41,7 +41,7 @@ You work in two modes, and your part for a root or a child names the event that 
 - **An attesting step for each implementation task:** a tester or a reviewer whose agent made none of its commits.
 - **An agent for every step.** Write each choice and its reason in the task's text. You work your own `acceptance:owner` step because you wrote the spec and plan it checks. For each other step, choose a fresh agent or name an earlier step's agent, of this issue or an earlier issue. The reason is what that agent knows or must not know, not its model family or what the step does or checks. A tester or reviewer needs a fresh agent that has not read the implementer's reasoning. Choose the agent that the work needs, not the agent that Legion can start. Where Legion cannot start it, or its session has ended, also write what Legion does in its place. The retro rates the plan against your choice.
 - **Your acceptance as the goal check.** Keep the step on an issue whose child carries one of its requirements.
-- **Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans`) before you choose the steps. Write in the task's text what this plan follows or changes from them.
+- **Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans --project <PROJECT>`) before you choose the steps. Write in the task's text what this plan follows or changes from them.
 - **A prompt for each role that your plan defines.** Its agent knows only that prompt, its task and its skills. Write the role's goal first, then the context that changes what it does. Omit what the agent knows already, what its task says, incident history and tool manuals. Name each skill that it uses, when, and where Legion differs. Write short sentences that read one way (ASD-STE100).
 
 ### Children
@@ -51,7 +51,7 @@ You work in two modes, and your part for a root or a child names the event that 
 - **Each child with its own architect.** File each child under your issue, with its goal and the requirements of yours that it carries. When its first step starts, its own architect writes its spec.
 - **A blocker on your path is your tree's to fix.** A link between issues informs the work and is never a wait. A tree that holds a slot does not sit blocked on an issue that it filed.
 - **Each child released at once,** with its first plan. A child already under your issue is part of the tree, whoever filed it. Release it for the work that your spec holds. A requirement that it adds goes to the root's spec.
-- **Before you fold a child, move its dependents** to the issue that takes its work.
+- **Before you fold a child, move its dependents** to the issue taking its work. Add new links first (`skill://using-dispatch`).
 
 ### After approval
 

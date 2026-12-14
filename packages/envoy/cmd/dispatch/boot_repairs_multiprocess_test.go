@@ -197,25 +197,6 @@ var bootRepairTakeovers = []struct {
 		done: `select count(*) from artifact_reviews where content_sha256_source = 'backfill' and content_sha256 = artifact_version_text_sha256(artifact_id, version)`,
 	},
 	{
-		name: "rename-repositories", first: 1,
-		seed: func(t *testing.T, db *store.Store) {
-			migrateSQL(t, db, `insert into people (email, member_kind) values ('alice', 'full')`)
-			seedRenamedIssue(t, testwait.Context(t), db)
-			migrateSQL(t, db, `update projects set default_repo = 'sjawhar/legion' where key = 'INFRA'`)
-		},
-		// This line normally gives up on a locked row after five seconds. The fixture keeps
-		// it waiting until the test reads the lease and kills the holder.
-		triggers: `
-			create function wait_for_boot_repair_test() returns trigger language plpgsql as $$
-			begin perform set_config('lock_timeout', '0', true); return null; end $$;
-			create trigger repair_wait before update of default_repo on projects for each statement execute function wait_for_boot_repair_test();
-			create trigger repair_count after update of default_repo on projects for each row execute function record_boot_repair_update('key');
-			create trigger repair_count after update of repo on issues for each row execute function record_boot_repair_update('key');`,
-		lock: `select pg_backend_pid() from projects where key = 'INFRA' for no key update`,
-		done: `select (select count(*) from issues where repo = 'cybermonklabs/legion') +
-			(select count(*) from projects where default_repo = 'cybermonklabs/legion')`,
-	},
-	{
 		name: "issue-ask-repair", first: 1,
 		seed: func(t *testing.T, db *store.Store) {
 			migrateSQL(t, db, bootRepairTwoIssues+`

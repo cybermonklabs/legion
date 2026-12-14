@@ -717,9 +717,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (api.RunEmbeddingProjectKeyFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill).
 //   - parent-status-fix: R25's one-time fix of parents' statuses (api.RunParentStatusFix).
-//   - retire-plain-refresh-tokens, restore-decided-wordings, fill-review-content-hashes and
-//     rename-repositories: the four sequential boot repairs (bootRepairJobs in cmd/dispatch),
-//     which share R25's fix's caller.
+//   - retire-plain-refresh-tokens, restore-decided-wordings and fill-review-content-hashes: the
+//     three sequential boot repairs (bootRepairJobs in cmd/dispatch), which share R25's fix's
+//     caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
@@ -762,7 +762,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more and the search items fill one more. The four sequential boot
+// window's evaluator one more and the search items fill one more. The three sequential boot
 // repairs take R25's fix's caller and add none: a step-off process finishes the fix before it
 // starts them, and a step-on process does not run the fix. A serving process opens at most 124
 // backends (ConnectionsPerProcess, including healthRetirementAllowance taken from sharedPoolSize),

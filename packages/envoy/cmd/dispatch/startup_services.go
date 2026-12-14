@@ -87,7 +87,7 @@ func (startup *startupState) configureRuntime() {
 	dashboardEntry, people, sessions := startup.dashboardEntry, startup.people, startup.sessions
 	requestIdentity, signIn := startup.requestIdentity, startup.signIn
 	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
-	specForm, broker, renames := startup.specForm, startup.broker, startup.renames
+	specForm, broker := startup.specForm, startup.broker
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow, met := startup.mergeWindow, startup.met
@@ -165,7 +165,6 @@ func (startup *startupState) configureRuntime() {
 		SpecForm:       &specForm,
 		Embedder:       embedder,
 		Events:         broker,
-		Renames:        renames,
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
@@ -246,11 +245,6 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
-
-// repoRenamesReadTimeout bounds the boot's read of the rename pairs (store.ReadRepoRenames).
-// The read is of a table of tens of rows, so the bound is reached only when another session
-// holds a lock on that table, and a boot that waited for it would not serve.
-const repoRenamesReadTimeout = 30 * time.Second
 
 // bootClock bounds a boot repair pass and each read of the keyword fill's deferral line
 // (searchFillTableHoldsRow). A test can move the bound on a fake clock.

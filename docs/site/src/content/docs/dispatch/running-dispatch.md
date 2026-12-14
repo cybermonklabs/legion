@@ -356,6 +356,7 @@ with Docker, Bun, and Go installed:
    A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
    A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
+   So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch`, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
 
 2. Build the web app:
 
@@ -1094,15 +1095,15 @@ timeout. A migration that exceeds its timeout fails that run.
 Dispatch repairs rows it already holds in release passes or leased background jobs rather than
 in a migration.
 
-Every server starts five background repairs, and none of them holds up serving. With the step on, the
+Every server starts four background repairs, and none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
 wait until its gate opens; with the step off, they start once the listener is bound and the
-server is registered. Four run in order on one lease-pool connection, each under a lease of its
-own: `retire-plain-refresh-tokens`, `restore-decided-wordings`, `fill-review-content-hashes` and
-`rename-repositories`. Each attempt stops after 30 seconds. A repair that fails, or finds its
+server is registered. Three run in order on one lease-pool connection, each under a lease of its
+own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
+Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. What a repair committed
-stays written (tokens, ask wordings, review hashes in batches of 500, repository renames), so a
+stays written (tokens, ask wordings, review hashes in batches of 500), so a
 server that takes over after another dies starts from what is left.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
@@ -1125,9 +1126,7 @@ server that takes over after another dies starts from what is left.
   settlement of the ask's document and documents holding copies.
   A failed attempt leaves committed asks repaired and retries the rest.
 - The review hash fill ends even when some reviews have no stored version text to hash.
-- A server that could not read the repository renames at startup reports that once and serves
-  with no renames until it restarts; a rename write that fails is tried again.
-- The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+- The fourth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
 

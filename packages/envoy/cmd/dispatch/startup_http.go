@@ -341,7 +341,7 @@ func (state *startupState) serve() {
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, leases.bootRepairs, &bootRepairDeps{
 		Deps: appCtx.APIDeps(), documents: documentService, people: state.people, canRevoke: signIn != nil,
-		renamePairs: state.renamePairs, renameReadErr: state.renamesErr, issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry,
+		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry,
 	})
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.

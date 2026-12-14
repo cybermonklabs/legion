@@ -32,7 +32,7 @@ func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
 	t.Helper()
 	return &twoBuilds{
 		dispatchPair: newPairOn(t, openReleaseDB(t, storetest.Empty(t))),
-		build:        earlier, binary: cmdtest.Build(t, "envoy-dispatch"),
+		build:        earlier, executable: currentExecutableBeside(t, earlier),
 	}
 }
 
@@ -51,7 +51,7 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 		// migrate is still running, regardless of how fast the rest of the step is.
 		unlock := holdReleaseAssetLock(t, b.database)
 		page := lanePage(t)
-		step := startLaneMigrate(t, b.binary, b.databaseURL(t), page)
+		step := startLaneMigrate(t, b.executable.path, b.databaseURL(t), page)
 		waitForReleaseLock(t, b.database, "advisory", "%pg_advisory_xact_lock_shared%", 1, step)
 		getJSON(t, old, laneReadProjects, nil)
 		old.createProject(t, "ROLL", "Written during migrate")
@@ -78,7 +78,7 @@ func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testi
 		b := unmigratedPair(t, earlier)
 		old := b.startPrevious(t, nil)
 		stop(t, old)
-		b.migrateLane(t, b.binary)
+		b.migrateLane(t, b.executable.path)
 		current := b.startCurrent(t, nil)
 		current.createProject(t, "BACK", "Written by the candidate")
 		before := laneRegistry(t, b.database)
@@ -137,8 +137,9 @@ exec %s "$@"
 		t.Fatal(err)
 	}
 	// Ask for a migrate step from the shim too. Only the capability probe can stop the
-	// harness sending it the real subcommand.
-	migrateInOrder(t, dsn, laneStep{shim, "migrate"}, laneStep{binary, "migrate"})
+	// harness sending it the real subcommand. Neither stand-in names a build input, so the
+	// shim's boot is not measured as a build's (migrateInOrder).
+	migrateInOrder(t, dsn, laneStep{twoBuildExecutable{path: shim}, "migrate"}, laneStep{twoBuildExecutable{path: binary}, "migrate"})
 	requireEarlierBuildFirst(t, openReleaseDB(t, dsn), "")
 	got, err := os.ReadFile(recorded)
 	if err != nil {
@@ -166,7 +167,8 @@ func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 	// The exact same binary, including its migrations and commit, stands on both sides.
 	const commit = "a777777777777777777777777777777777777777"
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch", commit)
-	boot, step := laneStep{binary, "boot"}, laneStep{binary, "migrate"}
+	standIn := twoBuildExecutable{path: binary}
+	boot, step := laneStep{standIn, "boot"}, laneStep{standIn, "migrate"}
 	for _, row := range []struct {
 		name  string
 		steps []laneStep
