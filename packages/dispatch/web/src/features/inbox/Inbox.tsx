@@ -1766,6 +1766,7 @@ function InboxBody({
   // live in one hook of their own (`useInboxSelection`).
   const {
     allRows,
+    barByReader: bulkBarByReader,
     barRef: bulkBarRef,
     barShown: bulkBarShown,
     clearSelection,
@@ -2131,8 +2132,10 @@ function InboxBody({
     leave?: { readonly own: boolean; readonly taken: boolean };
   } | null>(null);
   /** The last selection change a step of the reader's own made (`move`): the row it left and the
-   *  row it selected. A selection a read hands on, because the selected row left the list, is no
-   *  step of the reader's and is never written here. */
+   *  row it selected, while that row stays selected. A selection a read hands on, because the
+   *  selected row left the list, is no step of the reader's and is never written here, and once a
+   *  pick, an address or a read selects another row the record ends (below `paneScroller`), so a
+   *  read that later hands the selection back to the step's row is not taken for that step. */
   const readerStep = useRef<{ readonly from: string | undefined; readonly to: string } | null>(
     null
   );
@@ -2418,6 +2421,12 @@ function InboxBody({
     }
     return lost ? stop : null;
   };
+  // A step's record stands only while the row it selected stays selected (`readerStep`).
+  useLayoutEffect(() => {
+    if (readerStep.current !== null && readerStep.current.to !== paneSelection.id) {
+      readerStep.current = null;
+    }
+  });
   // The column's own hand-off (`paneFocus`): at the commit that takes the noted element away it
   // reads the reader's records of the question the column showed - its own Send took the row
   // (`ownSend.tookRow`), or another write of theirs is taking it or took it (`takenByReader`) -
@@ -2519,9 +2528,10 @@ function InboxBody({
   // in the reading strip's place, and in the list's own bar's, while rows are marked: its coming
   // takes away the strip's control that held the focus, or hides the list bar's, and its going
   // takes away the item control it held, each with no focus event, so the note made before the
-  // commit is read after it. Where that coming or going is the reader's own act - a press or a key
-  // of theirs made in this Inbox is still armed (`pressMadeIn`, read of the bar or strip the
-  // control stood in, which may have gone with it, and of the Inbox's region) - the focus goes,
+  // commit is read after it. Where that coming or going is the reader's own act - a change of the
+  // marks of theirs made the bar stand as it now does (`barByReader`), and a press or a key of
+  // theirs made in this Inbox is still armed (`pressMadeIn`, read of the bar or strip the control
+  // stood in, which may have gone with it, and of the Inbox's region) - the focus goes,
   // with no scroll, to the same item control in the bar or the strip that came, else to the
   // reading view's own stop (`paneScroller`), else to the bar's first control, and only where no
   // other control has taken the focus in the meantime. The reader's acts that bring the bar or
@@ -2530,10 +2540,10 @@ function InboxBody({
   // which arm at the bar's root (`SelectionBar`). Escape from a control of the bar over the
   // reading view leaves the view (`leave-reading`) and keeps the marks, so it drops the note rather
   // than taking the bar away. A coming or going the reader did not cause - a refetch, or another
-  // session's change, that takes the marked rows out of the list, with nothing of theirs armed -
-  // leaves the focus where the loss left it, on the body, and nothing scrolls, as
-  // `components/focus-place.ts` answers every such loss. The note is dropped once the page is no
-  // longer the phone's, or the reading view shows another row.
+  // session's change, that takes the marked rows out of the list, whatever press of theirs is live,
+  // such as a Reply still out - leaves the focus where the loss left it, on the body, and nothing
+  // scrolls, as `components/focus-place.ts` answers every such loss. The note is dropped once the
+  // page is no longer the phone's, or the reading view shows another row.
   useLayoutEffect(() => {
     const held = phoneBarFocus.current;
     if (held === null) return;
@@ -2551,7 +2561,10 @@ function InboxBody({
       return;
     }
     const region = regionRef.current;
-    if (!pressMadeIn(held.place) && (region === null || !pressMadeIn(region))) {
+    if (
+      !bulkBarByReader(bulkBarShown) ||
+      (!pressMadeIn(held.place) && (region === null || !pressMadeIn(region)))
+    ) {
       phoneBarFocus.current = null;
       return;
     }

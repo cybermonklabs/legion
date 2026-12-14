@@ -371,6 +371,13 @@ export function useInboxOwnSend({
     if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return pending.takesRow;
     return activeComposer(id) === undefined && sentHere.current.get(id)?.takesRow === true;
   };
+  /** Whether a composer Send of the reader's on row `id` has landed here (`markSent`, whose mark
+   *  names no ask): a composer its landing closes takes its own form away, while an Answer's or a
+   *  Reply's form goes with its own answer only where the Send took the row (`tookRow`). */
+  const composerLanded = (id: string): boolean => {
+    const mark = sentHere.current.get(id);
+    return mark !== undefined && mark.ask === undefined;
+  };
   return {
     /** Decline and pane-head review move the selection at the write answer, not at a read. */
     markOtherAnswer: (id: string) => {
@@ -404,7 +411,9 @@ export function useInboxOwnSend({
       return {
         canLand: (form) => {
           const id = form.closest(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE) ?? paneId;
-          return id !== undefined && leaving(id) && (inInbox(id) || tookRow(id));
+          return (
+            id !== undefined && (tookRow(id) || (inInbox(id) && leaving(id) && composerLanded(id)))
+          );
         },
         // The form stays while its mark keeps its Send (`keepsSend`).
         settling: (press) => {
@@ -499,12 +508,15 @@ export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): v
   }
 }
 
-/** Lands, once the commit is in, the focus the reader's own Send took away with its form, while
- *  its row stays in the Inbox or that Send took the row (`canLand`); a focus already placed
- *  elsewhere is never taken back. A form in a list's row hands it to its own row
- *  while that row stays, else where the row stood (`landWhereRowStood`), by the list's old
- *  ordinal. A form with no row around it, in the reading view or the reading column, reads the
- *  page as it is drawn then (`viewStop`):
+/** Lands, once the commit is in, the focus the reader's own Send took away with its form
+ *  (`canLand`): where that Send took the row (`tookRow`), or, while the row stays in the Inbox,
+ *  where a composer Send of theirs has landed, whose landing can close its composer
+ *  (`composerLanded`). A Reply keeps its form, so a Reply's form that goes while the Reply is out
+ *  went for another reason, such as another session reopening the ask, and its loss moves nothing.
+ *  A focus already placed elsewhere is never taken back. A form in a list's row hands it to its
+ *  own row while that row stays, else where the row stood (`landWhereRowStood`), by the list's old
+ *  ordinal. A form with no row around it, in the reading view or the reading column, reads the page
+ *  as it is drawn then (`viewStop`):
  *
  *  - below 1280 px, a reading view drawn then takes it at its own stop: the commit that takes the
  *    open row off the list draws no view, and where the selection is handed on to another row,

@@ -1,8 +1,18 @@
-/** @stack real the server commits a held Reply, takes a dismissal from another tab, and the page
- *  reads its Inbox back live */
+/** @stack real the server commits a held Reply, takes another tab's dismissal or another session's
+ *  reopen, and the page reads its Inbox back live */
 import { inboxThreadRow } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
-import { createIssue, createProject, dismissInbox, listComments, listMyReplies } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  dismissInbox,
+  getAsk,
+  listComments,
+  listMyReplies,
+  patchIssue,
+} from "./api";
 import { row } from "./dismissed-view";
 import { holdFirstRequest } from "./editor";
 import { frameAndTask, tabWalk } from "./focus";
@@ -16,7 +26,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
-import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { type APIResponse, expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
@@ -77,7 +87,7 @@ async function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void
   await response?.finished();
 }
 
-/** Opens alice's Inbox at 1440 px with the comment threads `listed` as its rows, and steps into
+/** Opens alice's Inbox at 1440 px with the threads `listed` as its rows, and steps into
  *  the reading column of `thread` by keys alone. */
 async function openColumnOf(page: Page, listed: readonly string[], thread: string): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -105,11 +115,15 @@ async function sendHeldReply(
   return { committed: await held.fetch(), held };
 }
 
-/** Reads that the server committed the Reply whose response is held and that its held Send keeps
- *  the focus: the window the row's dismissal is to fall in. */
-async function expectReplyHeld(send: Locator, committed: APIResponse): Promise<void> {
+/** Reads that the server committed the Reply whose response is held and that its held button,
+ *  saying `busy`, keeps the focus: the window the live change is to fall in. */
+async function expectReplyHeld(
+  send: Locator,
+  committed: APIResponse,
+  busy = "Sending…"
+): Promise<void> {
   expect(committed.ok(), "the server committed the Reply whose response is held").toBe(true);
-  await expect(send).toHaveText("Sending…");
+  await expect(send).toHaveText(busy);
   await expect(send).toHaveAttribute("aria-disabled", "true");
   await expect(send).not.toHaveAttribute("disabled");
   await expect(send).toBeFocused();
@@ -478,3 +492,179 @@ test("below 1280 px another tab dismissing the Inbox's one thread open in the re
     await alice.close();
   }
 });
+
+// @webkit: the column's switch takes the focused Send away, the focus fixup WebKit makes with no
+// `focusout` (e2e/README.md, `webkit`).
+// SLOW(>=2s): seed two threads, step from one to the other and pick it again, commit a Reply
+// whose response is held, then dismiss elsewhere.
+test("after a step to the next thread and a pick back, another tab dismissing a thread while its Inbox Reply is pending leaves the focus on the body and scrolls nothing once the Reply lands @webkit", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
+  const thread = await seedCommentThread(issue.key, PAGER, "I do, until six.");
+  const next = await seedCommentThread(issue.key, RUNBOOK, "It was checked last week.");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/");
+    await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(2);
+    await page.mouse.move(0, 0);
+    await page.locator("body").focus();
+    await selectWithKeys(page, replyRowId(thread));
+    // The reader steps on to the other thread, then picks this one again with the pointer, which
+    // is no step: the read that later hands the selection on to the other thread is not this step.
+    await selectWithKeys(page, replyRowId(next));
+    await selectRow(page, replyRowId(thread));
+    await expect(row(page, replyRowId(thread))).toHaveAttribute("data-inbox-selected", "true");
+    await page.mouse.move(0, 0);
+    await page.locator("body").focus();
+    await page.keyboard.press("l");
+    await expect(paneScroller(page)).toBeFocused();
+    const pane = inboxPane(page);
+    const box = pane.getByRole("textbox", { name: "Reply" });
+    const tab = tabWalk(page, 40);
+    await tab(box, "Tab reaches the reply box");
+    await page.keyboard.type(REPLY);
+    const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
+    await tab(send, "Tab reaches the reply box's Send");
+    const { committed, held } = await sendHeldReply(page, `/api/v1/issues/${issue.key}/comments`);
+    let released = false;
+    try {
+      await expectReplyHeld(send, committed);
+      const focused = await send.evaluateHandle((node) => node);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+      await dismissElsewhere(thread);
+      await expect(row(page, replyRowId(thread))).toHaveCount(0);
+      released = true;
+      await landReply(page, issue.key, thread, () => held.fulfill({ response: committed }));
+
+      await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", replyRowId(next));
+      await expect(pane).toContainText(RUNBOOK);
+      expect(
+        await focused.evaluate((node) => node.isConnected),
+        "the focused Send left the page, so the row reads a real loss"
+      ).toBe(false);
+      await expectStillOnBody(
+        page,
+        offsets,
+        before,
+        "another tab's dismissal took the thread the reader had stepped away from and picked again, and the column showed the next thread"
+      );
+    } finally {
+      if (!released) await held.fulfill({ response: committed });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// A Reply keeps its thread, so a Reply's form that goes while the Reply is out went for another
+// reason, and its loss moves nothing (`own-send-landing.ts`'s `canLand`). The ask's issue is
+// bob's, so the ask waits on him, and a close withdrew it: its thread is one of alice's Reply
+// rows, and its record takes a reply (`AskThread`'s `takesReply`). Another session reopens the
+// issue while alice's Reply under that record is out, which brings the ask back open, and an open
+// ask takes no reply, so the Reply's form goes with its focused button. The thread stays listed:
+// an open ask is left out of the Reply rows of the person it waits on alone (`myRepliesOwner`, the
+// server's replies.go). The row runs in the reading column and below 1280 px in the reading view,
+// whose own stop a landing there would take.
+// @webkit: the ask's reopening takes the focused Reply away with its form, the focus fixup WebKit
+// makes with no `focusout` (e2e/README.md, `webkit`).
+// SLOW(>=2s): seed an ask's thread and close its issue, commit a Reply whose response is held, then
+// reopen the issue elsewhere.
+for (const layout of ["reading column", "reading view below 1280 px"] as const) {
+  test(`another session reopening a withdrawn ask's issue while the reader's Inbox Reply on its thread in the ${layout} is pending takes the Reply's form with the thread still listed, and leaves the focus on the body and scrolls nothing @webkit`, async ({
+    browser,
+  }) => {
+    const question = "Ship the canary today?";
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
+    await patchIssue(issue.key, { assignee: "bob" });
+    const ask = await createAsk(issue.key, { question }, asSession());
+    expect(ask, "SETUP: the ask waits on bob").toMatchObject({
+      asked_of: null,
+      state: "open",
+      waiting_on_person: "bob",
+    });
+    await createComment(issue.key, { ask_id: ask.id, body: "Only once the pager is handed over." });
+    await createComment(issue.key, { ask_id: ask.id, body: "Noted: after six." }, asSession());
+    await patchIssue(issue.key, { status: "done" }, asSession());
+    expect((await getAsk(ask.id)).ask.state, "SETUP: the close withdrew the ask").toBe("resolved");
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const opened = async () => {
+        if (layout === "reading column") {
+          await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", replyRowId(ask.id));
+        } else {
+          await expect(readingViewOf(page, replyRowId(ask.id))).toBeVisible();
+        }
+      };
+      if (layout === "reading column") {
+        await openColumnOf(page, [ask.id], ask.id);
+      } else {
+        await page.setViewportSize({ height: 900, width: 1024 });
+        await page.goto("/");
+        await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(1);
+        await selectRow(page, replyRowId(ask.id));
+        // The click leaves the pointer where the row stood, which would hold a row under it drawn
+        // when the list comes back in the view's place.
+        await page.mouse.move(0, 0);
+      }
+      await opened();
+      const pane = inboxPane(page);
+      await expect(
+        pane.getByTestId("ask-resolution-badge"),
+        "SETUP: the column shows the withdrawn ask's record"
+      ).toHaveText("Withdrawn");
+      const box = pane.getByRole("textbox", { name: "Reply" });
+      await box.fill(REPLY);
+      const reply = pane.getByRole("button", { name: /^(Reply|Replying…)$/ });
+      await tabWalk(page, 40)(reply, "SETUP: Tab reaches the Reply under the ask's record");
+      const { committed, held } = await sendHeldReply(page, `/api/v1/issues/${issue.key}/comments`);
+      try {
+        await expectReplyHeld(reply, committed, "Replying…");
+        const focused = await reply.evaluateHandle((node) => node);
+        const offsets = await scrollOffsets(page);
+        const before = await offsets();
+
+        await patchIssue(issue.key, { status: "backlog" }, asSession());
+        expect(
+          (await getAsk(ask.id)).ask.state,
+          "SETUP: the reopen brought the ask back open"
+        ).toBe("open");
+        await expect(
+          box,
+          "SETUP: the reopened ask takes no reply, so its Reply form went"
+        ).toHaveCount(0);
+        await expect(pane.getByTestId("ask-resolution-badge")).toHaveCount(0);
+        await expect(pane).toContainText(question);
+        await opened();
+        const { rows } = await listMyReplies({ kind: ["reply"], state: "inbox" });
+        expect(
+          (rows ?? []).map(inboxThreadRow).some((entry) => entry.thread_id === ask.id),
+          "SETUP: Dispatch still lists the ask's thread among alice's Reply rows"
+        ).toBe(true);
+        expect(
+          await focused.evaluate((node) => node.isConnected),
+          "SETUP: the focused Reply left the page, so the row reads a real loss"
+        ).toBe(false);
+        await frameAndTask(page);
+        await expectStillOnBody(
+          page,
+          offsets,
+          before,
+          "another session's reopening of the ask's issue took the Reply's form while the Reply was out"
+        );
+      } finally {
+        await held.fulfill({ response: committed });
+      }
+    } finally {
+      await alice.close();
+    }
+  });
+}

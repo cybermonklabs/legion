@@ -62,6 +62,7 @@ import {
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
   asksWaitingCountQuery,
+  askThreadQuery,
   dismissedThreadsQuery,
   inboxThreadsQuery,
   projectsQuery,
@@ -2434,6 +2435,50 @@ test.each(["column", "view"] as const)(
   }
 );
 
+// An own Reply keeps its form, so its form going while the Reply is out is no act of the
+// reader's: here another session reopens the ask, whose open state takes no reply (`AskThread`'s
+// `takesReply`), as the read of the ask that a live update brings says, while the thread stays
+// listed. The focus the Reply's held button had stays on the body and nothing scrolls, in the
+// reading column and below 1280 px in the reading view, whose own stop an own Send that takes its
+// row lands on (`own-send-landing.ts`'s `canLand`).
+test.each(["column", "view"] as const)(
+  "an own Reply on an ask's thread from the reading %s, whose form another session's reopening of the ask takes away with the thread still listed, leaves the focus on the body and scrolls nothing",
+  async (layout) => {
+    const own = heldOwnSend("Reply", layout);
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(own.asks);
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threadsAnswer(own.threads));
+    const queryClient = own.render({ main: true });
+    const scrolls: WatchedScroll[] = [];
+    let stopWatching = () => {};
+    try {
+      const listed = await own.pickAndSend();
+      const pane = within(screen.getByTestId("inbox-pane"));
+      await waitFor(() => expect(pane.getByRole("button", { name: /^Replying/ })).toHaveFocus());
+      await afterFrameAndTasks();
+      stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+
+      act(() => {
+        queryClient.setQueryData(askThreadQuery("ask-done").queryKey, (read) =>
+          read === undefined ? read : { ...read, ask: { ...read.ask, state: "open" } }
+        );
+      });
+      await waitFor(() => expect(pane.queryByRole("textbox", { name: "Reply" })).toBeNull());
+      expect(rowIds()).toEqual(listed);
+      await afterFrameAndTasks();
+
+      expect({ onBody: document.activeElement === document.body, scrolls }).toEqual({
+        onBody: true,
+        scrolls: [],
+      });
+    } finally {
+      stopWatching();
+      own.restore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
 /** A step of the reader's after an own Send from row X in the reading column or view, its write
  *  held: a pick of the other row Y; a way back to X, a pick of its row or Escape from its pane;
  *  below 1280 px, Back to the Inbox list from X's reading view (`Back`); a live read that leaves
@@ -4035,11 +4080,14 @@ function holdFrames(): () => Promise<void> {
  *  body. Where the press's write is still out, which keeps X where the reader saw it, Dispatch
  *  then lands it, the press still live. The press records no act of the reader's that takes X,
  *  so once X has left, the focus is on the body, and from the live read on nothing has scrolled
- *  (`components/focus-place.ts`'s doc has the rule). */
+ *  (`components/focus-place.ts`'s doc has the rule). With `steppedAway`, the reader first steps
+ *  from X to Y with `j` or `k` and picks X again with the pointer, so the read that hands the
+ *  selection on to Y once X leaves matches that earlier step, which the pick has ended. */
 async function livePressThenTakenElsewhere(
   kind: LivePressKind,
   layout: "column" | "view",
-  size: OwnSendSize
+  size: OwnSendSize,
+  steppedAway = false
 ): Promise<void> {
   const user = userEvent.setup();
   const narrow = layout === "column" ? widenToReadingPane() : () => {};
@@ -4075,6 +4123,13 @@ async function livePressThenTakenElsewhere(
     });
     await user.click(shortRow(live.x));
     await waitFor(() => expect(selectedIds()).toEqual([live.x]));
+    if (steppedAway) {
+      const ids = rowIds();
+      await user.keyboard(ids.indexOf(live.x) < ids.indexOf("ask-b") ? "j" : "k");
+      await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+      await user.click(shortRow(live.x));
+      await waitFor(() => expect(selectedIds()).toEqual([live.x]));
+    }
     const pane = await screen.findByTestId("inbox-pane");
     await live.press(user, pane);
     await afterFrameAndTasks();
@@ -4163,6 +4218,17 @@ test.each(
   "%s in the %s with %s listed, its row taken by another tab's live read, leaves the focus on the body and scrolls nothing",
   async (kind, _where, size, layout) => {
     await livePressThenTakenElsewhere(kind, layout, size);
+  }
+);
+
+// The same presses in X's reading column beside Y, after the reader stepped from X to Y with `j`
+// or `k` and picked X again with the pointer: the pick ends that step's record, so the read that
+// hands the selection on to Y once another tab takes X out is no step of the reader's, and the
+// focus stays on the body and nothing scrolls (`components/focus-place.ts`'s doc has the rule).
+test.each(Object.keys(LIVE_PRESSES) as LivePressKind[])(
+  "%s in the reading column beside a row the reader stepped to and came back from by a pick, its row taken by another tab's live read, leaves the focus on the body and scrolls nothing",
+  async (kind) => {
+    await livePressThenTakenElsewhere(kind, "column", "two rows", true);
   }
 );
 
