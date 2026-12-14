@@ -1,8 +1,19 @@
 diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
-index 290fda1c1074..71cdaa23251f 100644
+index 290fda1c1074..7b7a55c7c91f 100644
 --- a/packages/daemon/internal/supervise/machine.go
 +++ b/packages/daemon/internal/supervise/machine.go
-@@ -6021,6 +6021,8 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
+@@ -4640,6 +4640,10 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
+ // around the budget's own failure launches such a claim inside that hour.
+ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
+ 	again := func(ctx context.Context) error { return m.launchAfter(ctx, charged, exempt, false, nil, cause) }
++	if m.claim.LastDeathAt.After(m.claim.LastReady) {
++		m.log.Info("v-controller mutation: the dead process's stored suspension holds; the launch is refused and the claim stays suspended", "cause", cause)
++		return m.suspended(ctx, SuspendedByDaemon, nil, stopOwed)
++	}
+ 	if err := m.checkLaunch(ctx); err != nil {
+ 		return m.relaunchRefused(ctx, again, err)
+ 	}
+@@ -6021,6 +6025,8 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
  	if m.held != nil {
  		return m.endHeld(ctx, false, stopSent)
  	}
@@ -11,18 +22,3 @@ index 290fda1c1074..71cdaa23251f 100644
  	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
  	if m.claim.DeathCharged {
  		return m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) })
-diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
-index 5e53121fee8f..1105fc93bf40 100644
---- a/packages/daemon/internal/supervise/table.go
-+++ b/packages/daemon/internal/supervise/table.go
-@@ -3836,6 +3836,10 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string, start Start
- func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
- 	resume := ev.(RequestRuleResume)
- 	rule := resume.Reason
-+	if m.claim.State == StateSuspended && m.claim.SuspendedBy == SuspendedByDaemon && m.claim.LastDeathAt.After(m.claim.LastReady) {
-+		m.log.Info("v-controller mutation: the dead process's stored suspension holds against the rule's resume", "rule", rule)
-+		return nil
-+	}
- 	if !m.claim.RuleMayResume() {
- 		m.log.Info("supervise: not resumed by rule: its suspension holds until a resume lifts it", "rule", rule, "suspendedBy", m.claim.SuspendedBy)
- 		return nil

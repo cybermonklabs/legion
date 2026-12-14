@@ -1,0 +1,63 @@
+diff --git a/packages/daemon/internal/daemon/idle.go b/packages/daemon/internal/daemon/idle.go
+index ca1015d0ca55..64a66a27574a 100644
+--- a/packages/daemon/internal/daemon/idle.go
++++ b/packages/daemon/internal/daemon/idle.go
+@@ -123,6 +123,36 @@ func (w *workflowRuntime) tickIdle(ctx context.Context) {
+ 			return
+ 		case <-ticker.C:
+ 			w.releaseUnownedPods(ctx)
++			w.releaseQuietPods()
++		}
++	}
++}
++
++// releaseQuietPods puts back the release of an issue's pod quiet for the old idle period
++// (podQuietPeriod, idle_minutes' default): every claim with a process of an issue whose claims with
++// a process are all ready or idle and quiet that long is stopped, and nothing starts it again.
++func (w *workflowRuntime) releaseQuietPods() {
++	now := w.clockNow()
++	issues := map[string][]supervise.Claim{}
++	for _, m := range w.quietPods.supervised() {
++		if c := m.Published(); c.Issue != "" && c.Role != claim.RoleController && c.Locator != nil {
++			issues[c.Issue] = append(issues[c.Issue], c)
++		}
++	}
++	for issue, claims := range issues {
++		quiet := true
++		for _, c := range claims {
++			last := slices.MaxFunc([]time.Time{c.LastTurnStart, c.LastTurnEnd, c.LastReady}, time.Time.Compare)
++			if (c.State != supervise.StateReady && c.State != supervise.StateIdle) || now.Sub(last) < podQuietPeriod {
++				quiet = false
++			}
++		}
++		if !quiet {
++			continue
++		}
++		w.log.Info("v-controller mutation: releasing an issue pod quiet for the old idle period", "issue", issue, "claims", len(claims))
++		for _, c := range claims {
++			w.quietPods.post(c.Token, supervise.RequestSuspend{Claim: c.Token, Reason: "its issue pod was quiet for the release period", By: supervise.SuspendedByDaemon})
+ 		}
+ 	}
+ }
+diff --git a/packages/daemon/internal/daemon/workflow.go b/packages/daemon/internal/daemon/workflow.go
+index 485d262990bb..c0b6401ffb4e 100644
+--- a/packages/daemon/internal/daemon/workflow.go
++++ b/packages/daemon/internal/daemon/workflow.go
+@@ -217,6 +217,8 @@ type workflowRuntime struct {
+ 	idleStore   *store.Store
+ 	idleRuntime issuePods
+ 	idleTick    time.Duration
++	// quietPods is the supervisor the idle release the v-controller control puts back stops claims through.
++	quietPods *supervisor
+ 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
+ 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
+ 	// idle, wake and stuck passes read their now from, so a test clock moves all of them
+@@ -3067,7 +3069,7 @@ func (w *workflowRuntime) attachPodPass(supervision *supervision) {
+ 	if !ok {
+ 		return
+ 	}
+-	w.idleStore, w.idleRuntime = supervision.supervisor.store, podRuntime
++	w.idleStore, w.idleRuntime, w.quietPods = supervision.supervisor.store, podRuntime, supervision.supervisor
+ }
+ 
+ // replayTerminal applies the ready or failure fact of every stored claim in either state that no
