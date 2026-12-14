@@ -233,14 +233,6 @@ jobs:
           # shellcheck disable=SC2016 # the pooled bash -c expands these, not this step's shell
           .github/scripts/harness-pool.sh start daemon-api-contract-then-shellcheck bash -c 'failed=0; if [[ $JOB_STATUS == success ]]; then .github/scripts/check-daemon-api-contract.sh || failed=1; else echo "The daemon API contract check is skipped: the job was $JOB_STATUS, not success, when this command was queued"; fi; bash -e -c pooled_shellcheck || failed=1; exit "$failed"'
 
-      # A package's `bun run lint` checks only the paths its recipe names. This is the command the
-      # root README.md's "Development" section documents, over the whole tree, so a fixture,
-      # config or test file that Biome would rewrite fails here instead of on the next person who
-      # runs it. The script runs `biome check .` with every diagnostic shown, and also fails on each
-      # file Biome skips for its size, which Biome reports only in a warning while it exits 0.
-      - name: Check the whole tree with Biome
-        run: .github/scripts/harness-pool.sh start check-biome-tree .github/scripts/check-biome-tree.sh
-
       # No setup-go cache: the notices step below keeps its own (go-notices, the restore right
       # after this step), keyed on the Go version this installs, which the release-path check
       # reads too. A plain step, as the restore is: each pooled command below that runs go takes
@@ -332,14 +324,13 @@ jobs:
 
       # Every Go package's BUILD.bazel is the one Gazelle writes, then the inventory cases over this
       # head's workflows and graph: every job an output selects has its units, each modelled job's
-      # step files are its _steps target's, each directory a step reads whole is its job's, no
-      # directory REPO.bazel ignores holds a tracked file, every test target is in a unit some job
-      # runs, the tree aggregates are whole, the lock files and pins are inputs of the targets that
-      # read them, and the Go name lists are current. A Go change without its BUILD.bazel change
-      # fails lint, so ci-ok fails the run. They ask Bazel about the tree, so they run here, on
-      # lint's Bazel and its caches, and in no Bazel test and not in the first job, which every
-      # other job waits on; the remaining inventory case, bazel/test-inventory.sh, runs in
-      # lint-fast after the image trigger check. Queued after setup-go and the go-notices restore:
+      # step files are its _steps target's, each directory a step reads whole is its job's, every
+      # test target is in a unit some job runs, the tree aggregates are whole, the lock files and
+      # pins are inputs of the targets that read them, and the Go name lists are current. A Go
+      # change without its BUILD.bazel change fails lint, so ci-ok fails the run. They ask Bazel
+      # about the tree, so they run here, on lint's Bazel and its caches, and in no Bazel test and
+      # not in the first job, which every other job waits on; the test inventory and the
+      # ignored-directories case run in lint-fast. Queued after setup-go and the go-notices restore:
       # the Go name lists run go (.github/scripts/go_build_tags.py), which may fetch a toolchain
       # into the module cache the restore extracts into. It is the one command of this job that
       # runs Bazel: the Gazelle diff keeps its 4 minutes and the inventory cases their 10, each
@@ -350,9 +341,8 @@ jobs:
       # The inventory's bound: six of the cases took 202 s in a pod of two shared CPUs (17, 14, 2,
       # 26, 35 and 108 s), once each case asks Bazel a few whole-graph queries in place of one a
       # pattern, a job, a unit or an input, and the other two 38 s (every-test-target-in-a-unit)
-      # and 27 s (step-directories-declared) in the same pod (ignored-directories-untracked reads
-      # git ls-files and REPO.bazel alone, < 1 s); 10 minutes leaves a cold runner's first load of
-      # the graph its room (the image trigger check took 113 s of such a load, cold).
+      # and 27 s (step-directories-declared) in the same pod; 10 minutes leaves a cold runner's
+      # first load of the graph its room (the image trigger check took 113 s of such a load, cold).
       - name: Check every Go package's BUILD.bazel is the one Gazelle writes, then every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph
         run: |
           pooled_bazel_go() {
@@ -363,7 +353,7 @@ jobs:
               else echo "::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle from the repository root and commit what it changes" >&2; fi
               failed=1
             }
-            timeout 10m .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit tree-aggregates-complete lock-inputs pin-inputs go-name-lists || { s=$?; [ "$s" != 124 ] || echo "::error::.github/scripts/ci-bazel-jobs.test.sh ran past its 10 minutes"; failed=1; }
+            timeout 10m .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared every-test-target-in-a-unit tree-aggregates-complete lock-inputs pin-inputs go-name-lists || { s=$?; [ "$s" != 124 ] || echo "::error::.github/scripts/ci-bazel-jobs.test.sh ran past its 10 minutes"; failed=1; }
             exit "$failed"
           }
           export -f pooled_bazel_go
@@ -522,6 +512,15 @@ jobs:
           }
           export -f pooled_bazel_tree
           .github/scripts/harness-pool.sh start bazel-tree bash -e -c pooled_bazel_tree
+
+      # Check the whole tree, including fixtures and configuration files. The script also fails
+      # if Biome skips a file for its size.
+      - name: Check the whole tree with Biome
+        run: .github/scripts/harness-pool.sh start check-biome-tree .github/scripts/check-biome-tree.sh
+
+      # This inventory case reads only REPO.bazel and tracked paths; it does not query Bazel.
+      - name: Check ignored directories contain no tracked files
+        run: .github/scripts/harness-pool.sh start ignored-directories-untracked .github/scripts/ci-bazel-jobs.test.sh ignored-directories-untracked
 
       # After the install, which is what lets each build resolve its packages: it builds every
       # Bun build an image stage runs, with `bun build --metafile` or the build script's own report
