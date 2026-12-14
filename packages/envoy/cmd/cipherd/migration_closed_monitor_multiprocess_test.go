@@ -158,7 +158,8 @@ func (m *closedMonitor) finish(t *testing.T) []closedSnapshot {
 }
 
 // closedCapture is a statement-level relay to dsn's server and dsn through it. Row heads keep each
-// try's boolean and each version-table row's first column, never a bound parameter.
+// try's boolean and each version-table row's first column; a version-table insert keeps its bound
+// values, whose first, the version, names its file. No other statement keeps a bound value.
 func closedCapture(t *testing.T, dsn string) (*pgrelay.Relay, string) {
 	t.Helper()
 	u, err := url.Parse(dsn)
@@ -171,6 +172,7 @@ func closedCapture(t *testing.T, dsn string) (*pgrelay.Relay, string) {
 		t.Fatal(err)
 	}
 	r.KeepRowHeads(16)
+	r.KeepParameters(versionTableInsert)
 	return r, through
 }
 

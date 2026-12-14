@@ -50,8 +50,9 @@ build has a progress row.
 The boot's statement record must show a refused try during the hold, no `0061` build, cleanup or
 version statement while the key is held, and none after explicit migrate records `0061`.
 Explicit migrate's record must precede its unlock.
-A version-table insert on a connection that built no file just before it has a file the record
-cannot name; one inside a recheck, exclusion or idle-retry window makes that property UNKNOWN.
+A version-table insert's bound version names its file, so an insert of `0061`'s version on any
+connection is a `0061` version statement; an insert whose version the record does not hold inside
+a recheck, exclusion or idle-retry window makes that property UNKNOWN.
 `closed-set-builder-exclusion` runs both start orders against the predecessor.
 Each first builder's `0061` build is held database-side; the second starts after its progress row.
 Both builders' complete statement records, not samples or final index state, decide exclusion.
@@ -62,7 +63,7 @@ record of the boot, it is UNKNOWN.
 It records that `0061` indexes `oauth_access_tokens` and that the old build permits the explicit
 transactional prefix to reach its mixed-key acquisition; either missing fact makes it UNKNOWN.
 The statement records reuse `ciphertest/pgrelay`, including prepared and short statements and
-the PostgreSQL result of each try, without recording Bind parameter values.
+the PostgreSQL result of each try; they keep Bind parameter values only of version-table inserts.
 `runner-lock-order` samples both Runner B starts of the two-runner scenario and requires no
 granted or waiting `8330002` on any session of B's application while B retries the
 migration-runner class.

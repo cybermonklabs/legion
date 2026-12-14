@@ -10,8 +10,9 @@
 // ReadyForQuery, for the transaction status; and DataRow, whose whole length it records. From the
 // client: Query, Parse, Bind, Execute, Close and Sync, so that it can name the statement each answer
 // belongs to (the Query's text, or the text of the Parse an Execute's portal was bound from) and
-// when the client sent it. It records the statement text only, never a Bind's parameter values, and
-// it parses no SQL. A CancelRequest packet is recorded with the backend it names and forwarded.
+// when the client sent it. It records the statement text, a Bind's parameter values only for the
+// statements a test names (KeepParameters), and it parses no SQL. A CancelRequest packet is
+// recorded with the backend it names and forwarded.
 //
 // A test reads what the relay saw (Statements, Transactions, Connections, Cancels, DataRows,
 // HeldAnswers) and can steer one statement's answer (Steer): hold the statement at the relay, hold
@@ -118,7 +119,7 @@ const (
 
 // Statement is one statement a client ran through the relay: a simple Query, or an Execute of a
 // portal. Its SQL is the Query's text or the text of the Parse the portal was bound from; the
-// relay never records a parameter's value.
+// relay records a parameter's value only where KeepParameters asked for it.
 type Statement struct {
 	// Conn is the serial of the relay connection it ran on, from 1 in the order the relay
 	// accepted them, and PID the backend the server named on that connection (0 before it had).
@@ -152,6 +153,15 @@ type Statement struct {
 	// Heads holds the first bytes of each DataRow's payload, at most KeepRowHeads' count, in order,
 	// once a test has asked for them.
 	Heads [][]byte
+	// Parameters are its portal's Bind parameters, in order, once a test has asked for this
+	// statement's with KeepParameters; nil otherwise and for a simple Query.
+	Parameters []Parameter
+}
+
+// Parameter is one Bind parameter: its format code (0 text, 1 binary) and its value, nil for NULL.
+type Parameter struct {
+	Format int16
+	Value  []byte
 }
 
 // Transaction is one explicit transaction on one connection: the statements from the one after
@@ -311,6 +321,7 @@ type Relay struct {
 	cancels    []CancelRequest
 	hooks      []*hook
 	heads      int
+	params     func(sql string) bool
 	done       bool
 	wg         sync.WaitGroup
 }
@@ -350,6 +361,7 @@ type relayConn struct {
 type portal struct {
 	sql     string
 	formats []int16
+	params  []Parameter
 }
 
 // entry is one answer the client waits for: an Execute's, a simple Query's (which ends at its
@@ -449,6 +461,15 @@ func (r *Relay) KeepRowHeads(n int) {
 	r.heads = max(n, 0)
 }
 
+// KeepParameters makes the relay keep the parameter values of each later Bind whose statement's
+// text match accepts, in that statement's Parameters: for a test that reads a value it knows is no
+// secret, such as a migration's version. nil stops it.
+func (r *Relay) KeepParameters(match func(sql string) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.params = match
+}
+
 // Statements is every statement the relay has seen, in the order they reached it.
 func (r *Relay) Statements() []Statement {
 	r.mu.Lock()
@@ -477,6 +498,7 @@ func (s *Statement) copy() Statement {
 	c := *s
 	c.Formats = append([]int16(nil), s.Formats...)
 	c.Heads = append([][]byte(nil), s.Heads...)
+	c.Parameters = append([]Parameter(nil), s.Parameters...)
 	return c
 }
 
@@ -871,8 +893,10 @@ func (r *Relay) clientMessage(c *relayConn, kind byte, payload []byte) Steering 
 	case 'B':
 		if portalName, rest, ok := cstring(payload); ok {
 			if statementName, rest, ok := cstring(rest); ok {
-				formats, _ := bindResultFormats(rest)
-				c.portals[portalName] = portal{sql: c.prepared[statementName], formats: formats}
+				bound := portal{sql: c.prepared[statementName]}
+				keep := r.params != nil && r.params(bound.sql)
+				bound.params, bound.formats, _ = bindValues(rest, keep)
+				c.portals[portalName] = bound
 			}
 		}
 		r.mu.Unlock()
@@ -897,12 +921,13 @@ func (r *Relay) clientMessage(c *relayConn, kind byte, payload []byte) Steering 
 	// A Query or an Execute: a statement.
 	var sql string
 	var formats []int16
+	var params []Parameter
 	if kind == 'Q' {
 		sql, _, _ = cstring(payload)
 	} else {
 		name, _, _ := cstring(payload)
 		bound := c.portals[name]
-		sql, formats = bound.sql, bound.formats
+		sql, formats, params = bound.sql, bound.formats, bound.params
 	}
 	start := StatementStart{Conn: c.record.Serial, PID: c.pid, SQL: sql, Ordinal: c.ordinal, Status: c.status}
 	c.ordinal++
@@ -915,7 +940,7 @@ func (r *Relay) clientMessage(c *relayConn, kind byte, payload []byte) Steering 
 			break
 		}
 	}
-	stmt := &Statement{Conn: start.Conn, PID: start.PID, Ordinal: start.Ordinal, SQL: sql, Start: arrived, Formats: formats, Steered: steer.action()}
+	stmt := &Statement{Conn: start.Conn, PID: start.PID, Ordinal: start.Ordinal, SQL: sql, Start: arrived, Formats: formats, Parameters: params, Steered: steer.action()}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.statements = append(r.statements, stmt)
@@ -938,9 +963,9 @@ func cstring(b []byte) (string, []byte, bool) {
 	return string(b[:i]), b[i+1:], true
 }
 
-// bindResultFormats reads the result-format codes at the end of a Bind's payload, past its
-// parameter formats and values, which it skips without keeping.
-func bindResultFormats(b []byte) ([]int16, bool) {
+// bindValues reads a Bind's payload past its portal and statement names: its parameters, copied
+// only when keep is set, and the result-format codes at its end.
+func bindValues(b []byte, keep bool) (params []Parameter, formats []int16, ok bool) {
 	read16 := func() (int, bool) {
 		if len(b) < 2 {
 			return 0, false
@@ -951,35 +976,50 @@ func bindResultFormats(b []byte) ([]int16, bool) {
 	}
 	n, ok := read16()
 	if !ok || n < 0 || len(b) < 2*n {
-		return nil, false
+		return nil, nil, false
+	}
+	codes := make([]int16, n)
+	for i := range codes {
+		codes[i] = int16(binary.BigEndian.Uint16(b[2*i:]))
 	}
 	b = b[2*n:]
-	params, ok := read16()
-	if !ok || params < 0 {
-		return nil, false
+	count, ok := read16()
+	if !ok || count < 0 {
+		return nil, nil, false
 	}
-	for range params {
+	for i := range count {
 		if len(b) < 4 {
-			return nil, false
+			return nil, nil, false
 		}
 		size := int32(binary.BigEndian.Uint32(b))
 		b = b[4:]
-		if size > 0 {
+		var value []byte
+		if size >= 0 {
 			if int64(len(b)) < int64(size) {
-				return nil, false
+				return nil, nil, false
 			}
-			b = b[size:]
+			value, b = b[:size:size], b[size:]
+		}
+		if keep {
+			// One format code applies to every parameter, none means text (the Bind message).
+			p := Parameter{Value: bytes.Clone(value)}
+			if n == 1 {
+				p.Format = codes[0]
+			} else if i < n {
+				p.Format = codes[i]
+			}
+			params = append(params, p)
 		}
 	}
 	results, ok := read16()
 	if !ok || results < 0 || len(b) < 2*results {
-		return nil, false
+		return nil, nil, false
 	}
-	formats := make([]int16, results)
+	formats = make([]int16, results)
 	for i := range formats {
 		formats[i] = int16(binary.BigEndian.Uint16(b[2*i:]))
 	}
-	return formats, true
+	return params, formats, true
 }
 
 // answerKinds are the server's messages that belong to the answer of the statement the client
