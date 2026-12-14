@@ -135,11 +135,13 @@
 //   <shapes>      when it is not span-content, it holds one or more shapes, the head writes
 //                 Markdown for it and for its copy without its shapes, and that copy is written
 //                 alike at base and head: the names of the shapes it holds, joined with "+" in the
-//                 order above (a base refusal the head writes is classed so too). Where the block
-//                 holds space-only-text, that copy's two writings are compared with each
-//                 character past U+FFFF written as one decimal or hex character reference right
-//                 after a delimiter run (`*`, `_` or `~`) read as that character, as R6's writing
-//                 of it, and every other byte as it is (withAstralReferencesRead);
+//                 order above (a base refusal the head writes is classed so too). Original
+//                 R5-only writings may differ only at container/following-block separators, not
+//                 before a definition after paragraph content; a mixed-shape block keeps that
+//                 preceding gap too. R8 may change only authored whitespace-only
+//                 lines. Where the block holds space-only-text, the copies' two writings compare
+//                 each character past U+FFFF written as a reference after a delimiter run as that
+//                 character (withAstralReferencesRead); every other byte stays exact;
 //   moved-edge-space
 //                 when it is neither, the head writes Markdown for it and it holds a run of a mark
 //                 that holds words (a code span excepted) whose first text starts with a space or
@@ -382,6 +384,23 @@ async function proofWriters(checkout: string, window: Window) {
     readFileSync(pmdocPath(checkout, "schema", "blocks.json"), "utf8")
   );
   const engine = await createHeadlessProof({ blockSchema });
+  const sourceEditor = join(checkouts.head, "packages", "proof-editor");
+  const { unified } = await import(Bun.resolveSync("unified", sourceEditor));
+  const { default: remarkParse } = await import(Bun.resolveSync("remark-parse", sourceEditor));
+  const { applyParseRemarkPlugins } = await import(join(sourceEditor, "src", "remark-plugins.ts"));
+  const sourceParser = applyParseRemarkPlugins(unified().use(remarkParse), {
+    rawHtml: "refuse",
+    softBreaks: "space",
+    typedBlocks: { mode: "none" },
+  });
+  const writtenAttrs = new Map<string, string[]>(
+    (blockSchema as Headless.BlockSchema).types.map((type) => [
+      type.name,
+      Object.entries(type.attributes)
+        .filter(([, attribute]) => attribute.markdown !== false)
+        .map(([name]) => name),
+    ])
+  );
 
   /**
    * Runs `run` on a fresh live editor over `ydoc`, built as tests/marks-editor.ts builds one:
@@ -416,6 +435,8 @@ async function proofWriters(checkout: string, window: Window) {
   }
 
   return {
+    writtenAttrs,
+    source: (markdown: string): SourceNode => sourceParser.parse(markdown),
     tree: (doc: DocumentJSON) => documentFromJSON(engine.schema, doc),
     read: (markdown: string) => engine.parseMarkdown(markdown).toJSON() as DocumentJSON,
     headless: (documents: DocumentJSON[]) =>
@@ -1242,6 +1263,208 @@ function withAstralReferencesRead(rendering: Rendering): Rendering {
   };
 }
 
+type SourceNode = {
+  type: string;
+  value?: string;
+  children?: SourceNode[];
+  position?: { start: { line: number; offset: number }; end: { line: number; offset: number } };
+};
+
+type ShapeCopy = {
+  shapes: Shape[];
+  base: Rendering;
+  head: Rendering;
+  doc: DocumentJSON;
+  writer: Writer;
+};
+
+function sourceEndsInParagraph(node: SourceNode | undefined): boolean {
+  if (node?.type === "list" || node?.type === "listItem" || node?.type === "footnoteDefinition")
+    return sourceEndsInParagraph(node.children?.at(-1));
+  if (node?.type === "blockquote") {
+    const last = node.children?.at(-1);
+    return last?.type !== "footnoteDefinition" && sourceEndsInParagraph(last);
+  }
+  return node?.type === "paragraph" && Boolean(node.children?.length);
+}
+
+// A definition can end on a following blank quote line, so separators use its last content line.
+function sourceContentEndLine(node: SourceNode): number | undefined {
+  const last = node.children?.at(-1);
+  return last !== undefined &&
+    ["list", "listItem", "blockquote", "footnoteDefinition"].includes(node.type)
+    ? sourceContentEndLine(last)
+    : node.position?.end.line;
+}
+
+function withoutContainerSeparators(markdown: string, source: SourceNode, go: boolean): string {
+  const lines = markdown.split("\n");
+  const omitted = new Set<number>();
+  const visit = (node: SourceNode, quoted: boolean) => {
+    const children = node.children ?? [];
+    if (node.type === "listItem")
+      for (let index = 1; index < children.length; index++) {
+        const previous = children[index - 1];
+        const before = sourceContentEndLine(previous);
+        const after = children[index].position?.start.line;
+        const container =
+          previous.type === "table" ||
+          ((previous.type === "list" ||
+            previous.type === "blockquote" ||
+            (previous.type === "footnoteDefinition" && !(go && quoted))) &&
+            sourceEndsInParagraph(previous));
+        if (
+          container &&
+          before !== undefined &&
+          after === before + 2 &&
+          /^[ \t]*(?:>[ \t]*)*$/.test(lines[before])
+        )
+          omitted.add(before);
+      }
+    for (const child of children) visit(child, quoted || node.type === "blockquote");
+  };
+  visit(source, false);
+  return lines.filter((_, index) => !omitted.has(index)).join("\n");
+}
+
+function beforeDefinitions(source: SourceNode): (number | undefined)[] {
+  const gaps: (number | undefined)[] = [];
+  const visit = (node: SourceNode, parent?: SourceNode, previous?: SourceNode) => {
+    if (node.type === "footnoteDefinition") {
+      const before = previous?.position?.end.line;
+      const after = node.position?.start.line;
+      gaps.push(
+        parent?.type === "listItem" &&
+          previous?.type === "paragraph" &&
+          before !== undefined &&
+          after !== undefined
+          ? after - before - 1
+          : undefined
+      );
+    }
+    node.children?.forEach((child, index) => {
+      visit(child, node, node.children?.[index - 1]);
+    });
+  };
+  visit(source);
+  return gaps;
+}
+
+function originalShapeBytes(base: Rendering, head: Rendering, copy: ShapeCopy): boolean {
+  if (!("markdown" in head)) return false;
+  const definitions: boolean[] = [];
+  const codes: string[] = [];
+  const visit = (
+    node: DocumentJSON,
+    inDefinition = false,
+    parent?: DocumentJSON,
+    previous?: DocumentJSON
+  ) => {
+    // R4/R6 can change whether breaks-only or whitespace-only paragraphs occupy source lines.
+    if (node.type === "footnote_definition")
+      definitions.push(
+        parent?.type === "list_item" &&
+          previous?.type === "paragraph" &&
+          Boolean(
+            previous.content?.some(
+              (child) =>
+                child.type !== "hardbreak" && (child.type !== "text" || /\S/.test(child.text ?? ""))
+            )
+          )
+      );
+    if (
+      inDefinition &&
+      node.type === "code_block" &&
+      node.content?.some((child) =>
+        (child.text ?? "").split("\n").some((line) => /^[ \t]+$/.test(line))
+      )
+    )
+      codes.push(node.content.map((child) => child.text ?? "").join(""));
+    const inner =
+      node.type === "footnote_definition" || (inDefinition && node.type !== "blockquote");
+    node.content?.forEach((child, index) => {
+      visit(child, inner, node, node.content?.[index - 1]);
+    });
+  };
+  visit(copy.doc);
+  if (!definitions.length && !codes.length) return true;
+  const after = proof.head.source(head.markdown);
+  const before = "markdown" in base ? proof.head.source(base.markdown) : undefined;
+  if (copy.shapes.includes("code-in-definition")) {
+    const readCodes = (source: SourceNode): SourceNode[] => {
+      const found: SourceNode[] = [];
+      const visitCode = (node: SourceNode, inDefinition = false) => {
+        if (
+          inDefinition &&
+          node.type === "code" &&
+          (node.value ?? "").split("\n").some((line) => /^[ \t]+$/.test(line))
+        )
+          found.push(node);
+        const inner =
+          node.type === "footnoteDefinition" || (inDefinition && node.type !== "blockquote");
+        node.children?.forEach((child) => {
+          visitCode(child, inner);
+        });
+      };
+      visitCode(source);
+      return found;
+    };
+    const writtenCodes = readCodes(after);
+    const oldCodes = before === undefined ? undefined : readCodes(before);
+    const rawLines = (markdown: string, node: SourceNode) =>
+      node.position === undefined
+        ? []
+        : markdown.slice(node.position.start.offset, node.position.end.offset).split("\n");
+    if (
+      codes.length !== writtenCodes.length ||
+      (oldCodes !== undefined && codes.length !== oldCodes.length) ||
+      codes.some((text, index) => {
+        const written = (writtenCodes[index].value ?? "").split("\n");
+        const lines = text.split("\n");
+        if ("markdown" in base && oldCodes !== undefined) {
+          const was = rawLines(base.markdown, oldCodes[index]);
+          const now = rawLines(head.markdown, writtenCodes[index]);
+          const fence = /^[ \t]*(?:`{3,}|~{3,})/.test(now[0] ?? "") ? 1 : 0;
+          if (
+            was.length !== now.length ||
+            was.some((line, at) =>
+              /^[ \t]+$/.test(lines[at - fence] ?? "")
+                ? !/^[ \t]*(?:>[ \t]*)*$/.test(line) || !/^[ \t]*(?:>[ \t]*)*$/.test(now[at])
+                : line !== now[at]
+            )
+          )
+            return true;
+        }
+        return (
+          lines.length !== written.length ||
+          lines.some((line, at) =>
+            /^[ \t]+$/.test(line) ? !/^[ \t]*$/.test(written[at]) : line !== written[at]
+          )
+        );
+      })
+    )
+      return false;
+  }
+  if (
+    !("markdown" in base) ||
+    before === undefined ||
+    !copy.shapes.includes("block-after-a-container")
+  )
+    return true;
+  if (definitions.some(Boolean)) {
+    const was = beforeDefinitions(before);
+    const now = beforeDefinitions(after);
+    if (definitions.some((words, index) => words && was[index] !== now[index])) return false;
+  }
+  // Spreading a comparison copy also changes unrelated gaps in its item. Only the original
+  // container/following-block separator may differ when R5 is the block's sole shape.
+  return (
+    copy.shapes.length !== 1 ||
+    withoutContainerSeparators(base.markdown, before, copy.writer === "go") ===
+      withoutContainerSeparators(head.markdown, after, copy.writer === "go")
+  );
+}
+
 /** The writings of a block's neutralized copy, and the head's writings of its copies each without
  *  one span mark (withoutEachSpanMark), where it holds a span mark. */
 type SpanCopies = { neutral: { base: Rendering; head: Rendering }; ownMarkOff: Rendering[] };
@@ -1362,7 +1585,7 @@ function classify(
   head: Rendering,
   spanCopies: SpanCopies | undefined,
   spansIn: (markdown: string) => boolean,
-  shapeCopy: { shapes: Shape[]; base: Rendering; head: Rendering } | undefined,
+  shapeCopy: ShapeCopy | undefined,
   movedSpaces: MovedSpaces<Rendering>[]
 ): string {
   if (isSpanContent(base, head, spanCopies, spansIn)) return "span-content";
@@ -1374,6 +1597,7 @@ function classify(
     shapeCopy !== undefined &&
     "markdown" in head &&
     "markdown" in shapeCopy.head &&
+    originalShapeBytes(base, head, shapeCopy) &&
     show(read(shapeCopy.base)) === show(read(shapeCopy.head))
   )
     return shapeCopy.shapes.join("+");
@@ -1442,12 +1666,9 @@ type ChangedBlock = {
   exempt?: { writer: Writer; path: string; decision: string }[];
 };
 
-/** A tree as the read-back compares it: each node's type and text, in order; each text's mark
- *  types, a link's href and title among their attributes, with adjacent texts whose marks are then
- *  alike joined, as both readers read a strong or an emphasis whatever its stored marker; a list
- *  item's checked state; an ordered list's start; a code block's language; a heading's level; an
- *  image's source, alt and title; a table cell's alignment; a footnote's label; and an inline
- *  HTML node's value. */
+/** Written semantic attributes follow the typed-block manifest's InMarkdown rule and each
+ *  mark's Markdown runner. Block identity, stored delimiters and the contract's list spread
+ *  allowance do not describe the authored words. */
 type ComparedNode = {
   type: string;
   text?: string;
@@ -1467,13 +1688,24 @@ const comparedAttrs: Record<string, readonly string[]> = {
   footnote_reference: ["label"],
   html: ["value"],
 };
-function compared(node: Live.ProseMirrorNode): ComparedNode {
+const comparedMarkAttrs: Record<string, readonly string[]> = {
+  link: ["href", "title"],
+  proofAuthored: ["id", "by"],
+  proofComment: ["id", "by"],
+  proofFlagged: ["id", "by"],
+  proofApproved: ["id", "by"],
+  proofSuggestion: ["id", "by", "kind"],
+  dispatchAsk: ["id", "by"],
+};
+function compared(node: Live.ProseMirrorNode, inCode = false): ComparedNode {
   const attrs = Object.fromEntries(
-    (comparedAttrs[node.type.name] ?? []).map((name) => [name, node.attrs[name]])
+    (proof.head.writtenAttrs.get(node.type.name) ?? comparedAttrs[node.type.name] ?? [])
+      .map((name) => [name, node.attrs[name]])
+      .filter(([, value]) => value !== undefined && value !== null)
   );
   const content: ComparedNode[] = [];
   node.forEach((child) => {
-    const next = compared(child);
+    const next = compared(child, inCode || node.type.name === "code_block");
     const last = content.at(-1);
     if (
       next.text !== undefined &&
@@ -1488,9 +1720,16 @@ function compared(node: Live.ProseMirrorNode): ComparedNode {
     ...(node.text === undefined ? {} : { text: node.text }),
     attrs,
     marks: node.marks.map((mark) =>
-      mark.type.name === "link"
-        ? `link ${JSON.stringify([mark.attrs.href, mark.attrs.title])}`
-        : mark.type.name
+      JSON.stringify([
+        mark.type.name,
+        inCode && mark.type.name.startsWith("proof")
+          ? mark.attrs
+          : Object.fromEntries(
+              (comparedMarkAttrs[mark.type.name] ?? [])
+                .map((name) => [name, mark.attrs[name]])
+                .filter(([, value]) => value !== undefined && value !== null)
+            ),
+      ])
     ),
     content,
   };
@@ -2007,7 +2246,13 @@ for (const writer of writers) {
       },
       shapeless === undefined
         ? undefined
-        : { shapes: unit.shapes[writer], base: base[shapeless], head: head[shapeless] },
+        : {
+            shapes: unit.shapes[writer],
+            base: base[shapeless],
+            head: head[shapeless],
+            doc: documents[doc],
+            writer,
+          },
       unit.movedSpaces.map(({ copy, ...edges }) => ({ ...edges, copy: head[copy] }))
     );
     // A whole document is listed only when it fails: each of its blocks that changed is listed.
