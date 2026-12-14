@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
 const claudeBridgeUsage = "usage: legion claude-bridge -- <claude argv…>"
@@ -48,6 +49,10 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 		fmt.Fprintln(stderr, claudeBridgeUsage)
 		return 2
 	}
+	if err := keepJournalInSessionTable(&cfg); err != nil {
+		printRefusal(stderr, "legion claude-bridge", err)
+		return 1
+	}
 	frames, release, err := ownDescriptor(stdout)
 	if err != nil {
 		printRefusal(stderr, "legion claude-bridge", err)
@@ -61,6 +66,29 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 		return 1
 	}
 	return code
+}
+
+// keepJournalInSessionTable gives cfg the launcher's store of its journal where the environment
+// keeps the session in Oh My Pi's session table, so a record counts as durable only once that row
+// holds it too and a pod whose disk is lost restores it (internal/launcher's claudeKeeper). The
+// launcher and the bridge are separate processes, so the store is opened here, where both
+// packages are in reach. A store the environment names but cannot key refuses the start rather
+// than leave the journal on the pod's disk alone. A journal whose path cannot be resolved gets no
+// store: the bridge's own open of it fails the same way, and it hands nothing over unrecorded.
+func keepJournalInSessionTable(cfg *claudebridge.Config) error {
+	path, err := cfg.JournalPath()
+	if err != nil {
+		return nil
+	}
+	store, err := ompsessions.OpenJournalStore(cfg.Env, path)
+	if err != nil {
+		return err
+	}
+	// A nil *JournalStore in the interface would read as a sink and panic at its first call.
+	if store != nil {
+		cfg.JournalSink = store
+	}
+	return nil
 }
 
 // ownDescriptor is where the bridge writes its frames to the shim: stdout, and when stdout is a file,
