@@ -275,6 +275,10 @@
 //   - judge_close: the close of the issue is judged again (the engine's judgeClose), since a next
 //     change waits for the merger's completion of the generation that merged (changeDue). It
 //     carries nothing and opens no wait.
+//   - tell_close_holds: Merge names the pull request (Repo, Number) merged as the issue's own at a
+//     move into merging that owes the merger because CloseHeld: the runner tells the owner each link
+//     of the set that holds the close and no notice named yet (the engine's tellHolds), or nothing
+//     while this process's boot has not taken the links. It opens no wait.
 //   - take_merge: the runner takes, at T's move into merging, the merge GitHub already made of
 //     Merge, the pull request (Repo, Number), as the issue's own: the merge step's record written
 //     whole on Step (Task, Place, Role and Claim of the merge), and what the engine's take of the
@@ -531,8 +535,10 @@
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
 // hands the architect the acceptance. A merging place takes a merge already made where PullRequest
 // merged as the issue's own (not MergedIntoIssueBase) and CloseHeld is false (the engine's
-// mergeClosesAtMove; where a link holds the close, the merger is owed as at any place): its role's
-// row there loses its completion; no entry rises and no task is owed; every task still owed for that
+// mergeClosesAtMove; where CloseHeld, the merger is owed as at any place, and after the move's
+// phase-finished notice tell_close_holds has the runner tell the owner what holds the close, as the
+// engine's closeMerged does through tellHolds): its role's row there loses its completion; no
+// entry rises and no task is owed; every task still owed for that
 // place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
 // whether a run of the merger given its task stands there, the highest entry (the engine's
 // mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the

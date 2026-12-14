@@ -502,7 +502,7 @@ func retroOwesMerger(start State) State {
 		s.Tasks[0].At = 6
 		s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
 		s.Owed = []Owed{{Effect: 1, Claim: cMerger, Task: "a", Place: 6, Role: Merger, Entry: 1}}
-		s.LastEffect = 5
+		s.LastEffect = 6
 	})
 }
 
@@ -510,8 +510,9 @@ func retroOwesMergerEffects() []Effect {
 	return []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 6, Phase: Merging, Entry: 1,
 		Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}}, openStep(2, "LEG-7/a/6/merger/1", 1),
 		finished(3, "a", 5, Implementer, Retro, "retro", ""),
-		stepEnd(4, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
-		{ID: 5, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+		{ID: 4, Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
+		stepEnd(5, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+		{ID: 6, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
 			Rating: 4, Reason: "fit"}}}
 }
 
@@ -1395,8 +1396,8 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a move into merging over a merge already made owes the merger where the issue's set holds the close",
-			control: "the take of a merge already made reads no hold of the issue's set",
+			name:    "a move into merging over a merge already made owes the merger where the issue's set holds the close, and has the owner told what holds it",
+			control: "the take of a merge already made reads no hold of the issue's set; or the move that owes the merger tells no hold of the close",
 			start:   with(mergedAtRetro(), func(s *State) { s.CloseHeld = true }),
 			steps: []step{
 				{NewReport(300, retroReport(4, "fit")), retroOwesMerger(with(mergedAtRetro(), func(s *State) { s.CloseHeld = true })), retroOwesMergerEffects()},
