@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -423,9 +424,12 @@ func (r *rigDaemon) wantPhaseAfter(action string, want phase.Phase) {
 func (r *rigDaemon) wantStackedMergeNotice() {
 	r.t.Helper()
 	got := writtenNotices(r.t, r.st.Pool(), r.key, record.PRMergedIntoBaseNotice)
-	if len(got) != 1 || got[0].Role != claim.RoleArchitect ||
-		!strings.Contains(got[0].Reason, fmt.Sprintf("#%d", r.number)) || !strings.Contains(got[0].Reason, r.world.base) {
-		r.t.Fatalf("%s notices for %s = %+v, want one for its architect naming #%d and %s", record.PRMergedIntoBaseNotice, r.key, got, r.number, r.world.base)
+	pull := texts.PullRequestRef(r.githubRepository, r.number)
+	// A notice of the list carries its reader in its kind's entry, not in a field of its row.
+	entry, listed := texts.Lookup(record.PRMergedIntoBaseNotice)
+	if len(got) != 1 || !listed || entry.Form != texts.Notice || !slices.Equal(entry.Readers, []claim.Role{claim.RoleArchitect}) ||
+		got[0].PullRequest != pull || got[0].Base != r.world.base {
+		r.t.Fatalf("%s notices for %s = %+v, want one for its architect naming %s and %s", record.PRMergedIntoBaseNotice, r.key, got, pull, r.world.base)
 	}
 }
 

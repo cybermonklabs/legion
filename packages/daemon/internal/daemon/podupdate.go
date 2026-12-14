@@ -4733,28 +4733,38 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 
 // waitReasons is each reason start, a start of issue that waits (startsWaitingForPod), waits on
 // pod, issue's pod, each of runtime.DriftRoles, from what the pod lacks of the start as plans, the
-// reading's one reading of the issue's plan, judges it (startPodLack): one where the pod was built
-// without the slot the start's claim runs in or the role the start is judged by (the role of its
-// step, or its slot where the issue's plan defines that role, runtime.JudgedRole), whose text
-// names what the pod lacks as the outbox names it (runtime.JudgedLack, runtime.PodLack.Names,
-// waitingStartReason), so two starts of one role on different slots are two reasons rather than
-// one the text dedupe folds; and one where the pod cannot adopt the task branch the start names. A
-// role of the plan is judged by its actual slot alone, its own, a numbered own-role slot or a
-// legacy or injected alias. A start in a slot of another name whose role's read failed adds no
-// reason of the first kind (podPlanRoles.judged); a start in its role's own slot needs no read. A
-// start of which the pod lacks nothing answers none. It is the one statement of why a start waits
-// on its pod: the round opens over its reasons (waitingStartDrift), and the wait a decline is read
-// against is dated from each start it gives a reason (waitBegan), so no round opens over a start
-// whose wait goes undated.
+// reading's one reading of the issue's plan, judges it (startPodLack): one for each name the pod
+// was built without, the slot the start's claim runs in and the role the start is judged by (the
+// role of its step, or its slot where the issue's plan defines that role, runtime.JudgedRole), the
+// slot's first, whose text names what the pod lacks as the outbox names it (runtime.JudgedLack,
+// runtime.PodLack.Names, waitingStartReason), so two starts of one role on different slots are two
+// reasons rather than one the text dedupe folds; and one where the pod cannot adopt the task branch
+// the start names. Each reason's item names the setting of what it lacks (runtime.MovedSetting),
+// which the round's ask carries as a setting (supervise.DriftFacts): `slots` for the slot
+// (runtime.SlotsDriftKey), `roles` for the role (runtime.DriftRoles) and `task_branch_adoption`
+// for the task's branch (runtime.TaskBranchDriftKey), so a start whose pod lacks both its slot and
+// its role names both settings. A role of the plan is judged by its actual slot alone, its own, a
+// numbered own-role slot or a legacy or injected alias. A start in a slot of another name whose
+// role's read failed adds no reason of the first kind (podPlanRoles.judged); a start in its role's
+// own slot needs no read. A start of which the pod lacks nothing answers none. It is the one
+// statement of why a start waits on its pod: the round opens over its reasons (waitingStartDrift),
+// and the wait a decline is read against is dated from each start it gives a reason (waitBegan), so
+// no round opens over a start whose wait goes undated.
 func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStart, plans podPlanRoles) runtime.DriftReasons {
 	lack := startPodLack(rt, issue, pod, start.Slot, start.Role, start.Branch, plans)
+	judged, _ := plans.judged(start.Slot, start.Role)
 	var reasons runtime.DriftReasons
-	if lack.PodLack.Any() {
-		judged, _ := plans.judged(start.Slot, start.Role)
-		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, judged, start.Role, lack.PodLack, pod)})
+	if lack.Slot {
+		reasons = append(reasons, runtime.MovedSetting(runtime.DriftRoles, runtime.SlotsDriftKey,
+			waitingStartReason(start.Slot, judged, start.Role, runtime.PodLack{Slot: true}, pod)))
+	}
+	if lack.Role {
+		reasons = append(reasons, runtime.MovedSetting(runtime.DriftRoles, string(runtime.DriftRoles),
+			waitingStartReason(start.Slot, judged, start.Role, runtime.PodLack{Role: true}, pod)))
 	}
 	if lack.Branch {
-		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingTaskBranchReason(start.Role, start.Branch, pod)})
+		reasons = append(reasons, runtime.MovedSetting(runtime.DriftRoles, runtime.TaskBranchDriftKey,
+			waitingTaskBranchReason(start.Role, start.Branch, pod)))
 	}
 	return reasons
 }

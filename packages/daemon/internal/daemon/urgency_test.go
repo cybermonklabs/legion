@@ -6,6 +6,7 @@ package daemon
 // later text, and where its reader has no live session.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -640,7 +641,9 @@ func urgencySample(t *testing.T, kind texts.Kind, v texts.Variant) record.Notice
 // to each of its three readers in each phase. And each kind's delivery sends that urgency in the
 // publish body the Envoy listener reads: every notice through the notice executor to the
 // architect, every controller notice and every controller copy through the controller's, and
-// every role message through its own executor. A CI settlement on the pull request of a parent
+// every role message through its own executor. A controller notice of a kind the daemon sends as
+// an alert (record.ClassAlert) goes through the alert line to the alert topic, with no urgency,
+// and to no controller. A CI settlement on the pull request of a parent
 // standing in awaiting_children queues no role message, wakes no role and queues no start
 // (dispatch://INFRA-3320 R11), and basis-ended is med.
 func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
@@ -711,6 +714,17 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 		// registered session that holds the role live.
 		registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 		listener.holds(string(claim.ControllerToken("legion")), "ses_controller")
+		// The deployment names an alert topic (alertline.TopicVariable), so a controller notice of an
+		// alert kind reaches a person there rather than end refused at the route with no topic.
+		var alertLog bytes.Buffer
+		alertTopic := &pubsubStandin{}
+		runner.alerts = alertRouteTo(t, &alertLog, alertTopic)
+		// The issue a close-wait-standing is queued on waits in verifying: the workflow tells it only
+		// of an issue that stands there (workflow's tellEachStanding), and the delivery finishes it
+		// unpublished on an issue out of verifying (closeWaitHolds), as urgencyIssue, in implementing, is.
+		verifyingKey := "LEGION-211"
+		putOutboxIssue(t, pool, runner.records, record.Issue{Key: verifyingKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Tree: verifyingKey, Title: "Verifying", Phase: phase.Verifying, Generation: 1, Status: "testing", Rank: "W"})
 
 		// The merger's issue, in merging at the head its pull request is open at, so the
 		// merge-queue removal's row is delivered, and with a merge forward asked of that head, so
@@ -759,13 +773,17 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 			reader claim.Role
 			v      texts.Variant
 			want   texts.Urgency
-			key    string
+			id     int64
+			alert  bool
 		}
 		var sent []delivery
 		send := func(kind texts.Kind, reader claim.Role, v texts.Variant, issue string, payload record.OutboxPayload) {
 			t.Helper()
 			id := urgencyEnqueue(t, pool, runner.records, issue, payload)
-			sent = append(sent, delivery{kind, reader, v, texts.UrgencyOf(kind, reader, v), record.OutboxKey(id)})
+			_, toController := payload.(record.ControllerNotice)
+			alert := toController && (kind == texts.WorkerStalled || kind == texts.SessionStoreFault ||
+				kind == texts.ClaimWriteRefused || kind == texts.StallStopped)
+			sent = append(sent, delivery{kind, reader, v, texts.UrgencyOf(kind, reader, v), id, alert})
 		}
 		variantsOf := func(kind texts.Kind) []texts.Variant {
 			var variants []texts.Variant
@@ -784,12 +802,15 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 					seedAcceptanceRun(t, pool, urgencyIssue, "default", 1, mustClaimToken(t, urgencyIssue, claim.RoleArchitect), record.RunOpen, time.Now().UTC())
 				}
 				for _, v := range variantsOf(entry.Kind) {
-					notice := urgencySample(t, entry.Kind, v)
+					notice, issue := urgencySample(t, entry.Kind, v), urgencyIssue
+					if entry.Kind == texts.CloseWaitStanding {
+						notice.Issue, issue = verifyingKey, verifyingKey
+					}
 					if slices.Contains(entry.Readers, claim.RoleArchitect) {
-						send(entry.Kind, claim.RoleArchitect, v, urgencyIssue, notice)
+						send(entry.Kind, claim.RoleArchitect, v, issue, notice)
 					}
 					if slices.Contains(entry.Readers, claim.RoleController) {
-						send(entry.Kind, claim.RoleController, v, urgencyIssue, record.ControllerNotice(notice))
+						send(entry.Kind, claim.RoleController, v, issue, record.ControllerNotice(notice))
 					}
 				}
 			case texts.ControllerNotice:
@@ -853,14 +874,54 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 			return outboxRows(t, pool) == 0
 		})
 		bodies := map[string]listenerPublish{}
+		toListener := map[string]bool{}
 		listener.mu.Lock()
 		for _, accepted := range listener.accepted {
 			bodies[accepted.DedupeKey] = accepted
+			toListener[accepted.DedupeKey] = true
+		}
+		for _, refused := range listener.refused {
+			toListener[refused.DedupeKey] = true
 		}
 		listener.mu.Unlock()
+		_, messages := alertTopic.state()
+		alerted := map[string]map[string]string{}
+		for _, message := range messages {
+			alerted[message["key"]] = message
+		}
+		lines := map[string]map[string]any{}
+		for _, line := range alertLines(t, &alertLog) {
+			key, _ := line["key"].(string)
+			lines[key] = line
+		}
 		kinds := map[texts.Kind]bool{}
 		for _, d := range sent {
-			body, ok := bodies[d.key]
+			key := record.OutboxKey(d.id)
+			if d.alert {
+				if toListener[key] {
+					t.Errorf("%s to %s (%+v) was sent to the listener, want an alert to reach no controller", d.kind, d.reader, d.v)
+				}
+				alertKey := fmt.Sprintf("outbox/%d", d.id)
+				line, lined := lines[alertKey]
+				if !lined || line["kind"] != string(d.kind) {
+					t.Errorf("%s to %s (%+v) wrote the alert line %v, want one of its kind under %s", d.kind, d.reader, d.v, line, alertKey)
+				}
+				message, ok := alerted["legion/LEGION/"+alertKey]
+				if !ok {
+					t.Errorf("%s to %s (%+v) never reached the alert topic", d.kind, d.reader, d.v)
+					continue
+				}
+				kinds[d.kind] = true
+				t.Logf("%s to %s %+v: alerted %q on the alert topic", d.kind, d.reader, d.v, message["summary"])
+				if urgency, has := message["urgency"]; has {
+					t.Errorf("%s to %s with %+v reached the alert topic at urgency %q, want no urgency on an alert", d.kind, d.reader, d.v, urgency)
+				}
+				if urgency, has := line["urgency"]; has {
+					t.Errorf("%s to %s with %+v wrote its alert line at urgency %v, want no urgency on an alert", d.kind, d.reader, d.v, urgency)
+				}
+				continue
+			}
+			body, ok := bodies[key]
 			if !ok {
 				t.Errorf("%s to %s (%+v) was never published", d.kind, d.reader, d.v)
 				continue
@@ -873,7 +934,7 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 		}
 		for _, entry := range texts.Entries() {
 			if entry.Form != texts.Task && !kinds[entry.Kind] {
-				t.Errorf("no delivery of %s was published", entry.Kind)
+				t.Errorf("no delivery of %s was published or alerted", entry.Kind)
 			}
 		}
 	})

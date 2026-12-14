@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The makers of the reviews the pending-basis seed reads in these tests, beside basisSeedPerson
@@ -117,14 +117,16 @@ func runBasisSeedRow(t *testing.T, row basisSeedRow) []string {
 	if row.reads >= 0 && client.reviewReads[basisSeedDoc] != row.reads {
 		t.Fatalf("the seed read the reviews of %s %d times, want %d", basisSeedDoc, client.reviewReads[basisSeedDoc], row.reads)
 	}
+	read := row.approval
 	if row.retry != nil {
-		rig.client.approvals[basisSeedDoc] = *row.retry
+		read = *row.retry
+		rig.client.approvals[basisSeedDoc] = read
 		rig.execute(seed)
 	}
 	gate := rig.gate()
 	ended := noticesOfKind(t, rig.pool, basisSeedRoot, "basis-ended")
-	endedBy := func(words string) bool {
-		return len(ended) == 1 && strings.Contains(ended[0].Reason, words)
+	endedBy := func(end texts.BasisEnd) bool {
+		return len(ended) == 1 && basisEndOf(ended[0]) == end
 	}
 	switch row.outcome {
 	case "open":
@@ -132,12 +134,15 @@ func runBasisSeedRow(t *testing.T, row basisSeedRow) []string {
 			t.Fatalf("the spec step = %s, on basis %t, ended %v; want it open on the basis", gateShown(gate), gate.OnBasis(), ended)
 		}
 	case "newer":
-		if record.GateOpen(gate) || gate.PendingOnBasis() || !endedBy("is newer than version") {
-			t.Fatalf("the spec step = %s, pending %t, ended %v; want the wait ended as a newer version", gateShown(gate), gate.PendingOnBasis(), ended)
+		if record.GateOpen(gate) || gate.PendingOnBasis() || !endedBy(texts.BasisEnd{EndedBy: texts.EndedByNewerVersion, NewerVersion: read.LatestVersion}) {
+			t.Fatalf("the spec step = %s, pending %t, ended %v; want the wait ended as version %d, newer than version %d", gateShown(gate), gate.PendingOnBasis(), ended,
+				read.LatestVersion, row.waits)
 		}
 	case "leave":
-		if record.GateOpen(gate) || gate.PendingOnBasis() || !endedBy("accepted") {
-			t.Fatalf("the spec step = %s, pending %t, ended %v; want the wait ended by the ancestor's leave", gateShown(gate), gate.PendingOnBasis(), ended)
+		if record.GateOpen(gate) || gate.PendingOnBasis() ||
+			!endedBy(texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: row.ancestor.Status}) {
+			t.Fatalf("the spec step = %s, pending %t, ended %v; want the wait ended by the ancestor's leave: Dispatch shows it %s", gateShown(gate), gate.PendingOnBasis(), ended,
+				row.ancestor.Status)
 		}
 	case "pending":
 		if record.GateOpen(gate) || !gate.PendingOnBasis() || len(ended) != 0 {

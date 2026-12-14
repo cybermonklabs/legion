@@ -410,9 +410,7 @@ func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
 		t.Fatalf("after the tester's pass %s's task a stands at %s %d, want step 3", r.key, kind, position)
 	}
 	reviewer := r.worker(claim.RoleReviewer)
-	if task := reviewer.take().Message; !strings.Contains(task, " Task: a. Step 3 of 3: reviewer.") {
-		t.Fatalf("the reviewer's task is %q, want it to stand at step 3 of 3 of task a", task)
-	}
+	holdsStep(t, "reviewer", reviewer.take().Message, "a", 3, "implementer", "tester", "reviewer")
 	reviewer.endTurn()
 	var roles int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_roles where issue = $1`, r.key).Scan(&roles); err != nil {

@@ -57,10 +57,16 @@ func (s *server) escalate(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.now().UTC()
 	reason := texts.Carry(req.Reason, texts.OneAct, false)
+	// A claim's grant names no session (credential.Grant.Session is a controller grant's), so the
+	// words are the session the architect's claim records.
+	session := ""
+	if machine, holds := s.claimHolds(grant); holds {
+		session = machine.Claim().Session
+	}
 	notice, err := record.ControllerNoticeOf(texts.ArchitectEscalationRecord{
 		NoticeHead: texts.NoticeHead{Kind: texts.ArchitectEscalation, Issue: grant.Issue},
 		Role:       claim.RoleArchitect, Reason: reason.Text,
-		Words: map[string]texts.WordsMeta{"reason": {By: grant.Session, At: now, Rest: reason.Rest}},
+		Words: map[string]texts.WordsMeta{"reason": {By: session, At: now, Rest: reason.Rest}},
 	})
 	if err != nil {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ESCALATION", err.Error())

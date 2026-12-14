@@ -1416,7 +1416,7 @@ func TestATickRowAnEarlierReleaseQueuedIsDeliveredWithItsCountsAndNoLine(t *test
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses_controller")
 
-	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: record.NewStore(), notices: publisher}).execute(context.Background(), row); err != nil {
+	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: record.NewStore(), notices: publisher, now: time.Now}).execute(context.Background(), row); err != nil {
 		t.Fatalf("deliver the tick row an earlier release queued: %v", err)
 	}
 	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {

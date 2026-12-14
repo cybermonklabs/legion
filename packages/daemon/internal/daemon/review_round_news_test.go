@@ -164,33 +164,23 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 	return token
 }
 
-// wantCommitSentenceLast fails the test unless task is own (where own is not empty) and a blank
-// line, then the news of the spec from version 4 to 5, and then sentence, the review step's one
-// sentence of its commit, once and last, where the step's prompt reads it, with no entry named.
 func wantCommitSentenceLast(t *testing.T, what, task, own, sentence string) {
 	t.Helper()
 	if !strings.HasSuffix(task, sentence) || strings.Count(task, reviewround.CommitLabel) != 1 || strings.Contains(task, reviewround.EntryLabel) {
 		t.Fatalf("%s = %q, want it to end with the step's one sentence %q, once, after the news, and to name no entry", what, task, sentence)
 	}
 	body := strings.TrimSuffix(task, sentence)
-	if own != "" && !strings.HasPrefix(body, own+"\n\n") {
-		t.Fatalf("%s = %q, want the start's own text, then a blank line, before the news", what, task)
+	if own != "" && !strings.HasPrefix(body, own+"\n\n"+newsKindLine+"\n") {
+		t.Fatalf("%s = %q, want the start's own text, then a blank line, before the news record", what, task)
 	}
-	if !strings.Contains(body, "version 5, since version 4, which your phase last took") || !strings.Contains(body, `"Design" changed`) {
+	if !newsTells(t, body, "spec "+reconcileDoc+" 5 taken=4 listed") || !newsTells(t, body, "0 Design changed") {
 		t.Fatalf("%s = %q, want the spec's news from version 4 to 5 before the step's sentence", what, task)
 	}
 }
 
-// A task of a review step of a role the deployment defines ends with the daemon's one sentence of
-// the commit that step's newest run read (reviewround.CommitSentence), which the step reads as its
-// task's last. A phase start of such a step that carries news of the approved design, from a task
-// the queue named (record.SuperviseRequest.RoundNamed), is rendered with the news between the
-// start's own text and that sentence, at the start and at the send of the held task again
-// (renderNews), so the sentence stays last.
-//
-// Its control is Split reading the reviewer's two sentences alone, with its branch that reads the
-// one sentence removed: the render then keeps the task whole, the news comes after the sentence,
-// and the start's task fails wantCommitSentenceLast.
+// Split must recognize a review step's single commit sentence, including the space-joined form
+// stored by earlier releases. Otherwise news follows the commit, where the review prompt expects
+// the commit itself. A newline also keeps the news record's closing block marker on its own line.
 func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -198,6 +188,7 @@ func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T
 	issue := readIssue(t, r.pool, reconcileRoot)
 	const own = "Work step 1 (critic) of task a. Issue: LEGION-600. Phase: step."
 	sentence := reviewround.CommitSentence(roundNewsHead)
+	lined := "\n" + strings.TrimPrefix(sentence, " ")
 
 	started, err := r.runner.newsForStart(r.ctx, *issue, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: reviewStepRole,
 		Phase: phase.Step, Generation: 1, Entry: 1, Task: own + sentence, RoundNamed: true}, token)
@@ -207,7 +198,7 @@ func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T
 	if !started.roundNamed || len(started.news) == 0 {
 		t.Fatalf("the review step's start carries %+v, want news, and its task marked as named", started)
 	}
-	wantCommitSentenceLast(t, "the review step's start task", started.task, own, sentence)
+	wantCommitSentenceLast(t, "the review step's start task", started.task, own, lined)
 
 	sender := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(),
 		dispatchProject: "LEGION", log: quietLogger()}
@@ -217,19 +208,11 @@ func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T
 	if err != nil {
 		t.Fatalf("send the review step's held task again: %v", err)
 	}
-	wantCommitSentenceLast(t, "the review step's task sent again", resent, own, sentence)
+	wantCommitSentenceLast(t, "the review step's task sent again", resent, own, lined)
 }
 
-// A start of a review step of a role the deployment defines queued for news alone carries no task,
-// so no queue named its sentence. The start executor names it from the record (workflow.RoundTask),
-// and the task is the news and then the commit the step's row holds, with nothing before the news,
-// so no line of it is that sentence standing alone; where the row holds no commit, the task is the
-// news alone. The delivery says the task is named either way, so its send adds nothing.
-//
-// Its control is Split reading the reviewer's two sentences alone, with its branch that reads the
-// one sentence removed: the render then keeps the named task, the sentence alone, whole, and the
-// task is that sentence on a line of its own, a blank line and the news, so the row with a reviewed
-// commit fails.
+// A news-only start has no queued task to name its reviewed commit, so it must read the row.
+// Split must recognize the commit alone too, or the news follows it instead of preceding it.
 func TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -258,14 +241,16 @@ func TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds(t *testing.T) {
 			if pending := machine.Claim().Pending; !pending.NewsOnly || !pending.RoundNamed {
 				t.Fatalf("the critic holds %+v, want a task of news alone that says it is named", pending)
 			}
-			for _, line := range strings.Split(task, "\n") {
-				if strings.HasPrefix(line, " "+reviewround.CommitLabel) {
-					t.Fatalf("the critic's news-only task = %q has the line %q, want the step's sentence after the news, on no line of its own", task, line)
+			lines := strings.Split(task, "\n")
+			for _, line := range lines[:len(lines)-1] {
+				if strings.HasPrefix(strings.TrimLeft(line, " "), reviewround.CommitLabel) {
+					t.Fatalf("the critic's news-only task = %q has the line %q, want the step's sentence after the news, on the task's last line alone", task, line)
 				}
 			}
-			const news = "The approved design of " + reconcileRoot + " changed for " + reconcileRoot + ", which you hold in step:"
-			if !strings.HasPrefix(task, news) {
-				t.Fatalf("the critic's news-only task = %q, want it to begin with the news, %q", task, news)
+			if rec := oneNewsRecord(t, task); !strings.HasPrefix(task, newsKindLine+"\n") || rec.fields["tree"] != reconcileRoot ||
+				rec.fields["issue"] != reconcileRoot || rec.fields["audience"] != string(record.AudienceHolder) || rec.fields["phase"] != string(phase.Step) {
+				t.Fatalf("the critic's news-only task = %q, want it to begin with the news of the approved design of %s for %s, which it holds in step",
+					task, reconcileRoot, reconcileRoot)
 			}
 			if tc.reviewed == "" {
 				if strings.Contains(task, reviewround.CommitLabel) {
@@ -273,7 +258,7 @@ func TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds(t *testing.T) {
 				}
 				return
 			}
-			wantCommitSentenceLast(t, "the critic's news-only task", task, "", reviewround.CommitSentence(tc.reviewed))
+			wantCommitSentenceLast(t, "the critic's news-only task", task, "", "\n"+reviewround.CommitEnding("", tc.reviewed))
 		})
 	}
 }

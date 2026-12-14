@@ -57,10 +57,13 @@ import (
 //     checks that failed or were cancelled, each by GitHub's word for its run where the settlement
 //     carried one, name the 5 that GitHub skipped in a list of their own under the key that says
 //     a skipped check ran nothing (dispatch://INFRA-4135's R1), and name `gh pr checks` with the
-//     pull request and its repository; the settlement and the wake name the phase. The head also
-//     carries 30 commit statuses, 3 of them in state failure or
-//     error: each text names the 3 with their states and counts the other 27 with the 30 checks
-//     that passed, 57 in all.
+//     pull request and its repository; the settlement and the wake name the phase. Of the 30
+//     checks that succeeded, the first rendering's settlement gives 15 GitHub's word neutral: a
+//     neutral check ran and proved no pass, so each text names those 15 in a list of their own
+//     and counts as passed only the 15 with the word success. The second rendering's settlement
+//     carries no word, and each text counts all 30 as passed. The head also carries 30 commit
+//     statuses, 3 of them in state failure or error: each text names the 3 with their states and
+//     counts the other 27 apart from the checks that passed.
 //   - The awaiting-children notice of a parent with 30 open children, the 25th blocked by an issue
 //     above it on its own parent chain, names all 30 with their statuses and that child with its
 //     block. Over a tester's completion of a 3,000-character summary and a handoff record, it
@@ -226,9 +229,16 @@ func TestEveryListNamesWhatNeedsAction(t *testing.T) {
 			if values["each_skipped_check"] != texts.RanNothing {
 				t.Errorf("%s #%d says of each skipped check %q, want %q once beside the list", settled.kind, r.n, values["each_skipped_check"], texts.RanNothing)
 			}
-			if values["passed"] != "30" || values["passed_statuses"] != "27" || checks.passed != 30 || checks.statusesPassed != 27 {
-				t.Errorf("%s #%d counts %s checks and %s commit statuses that passed, want the 30 checks and, apart, the 27 commit statuses",
-					settled.kind, r.n, values["passed"], values["passed_statuses"])
+			passed, neutral := 30, 0
+			if r.n == 1 {
+				passed, neutral = 15, 15
+			}
+			if got := list(values, "neutral"); !slices.Equal(got, checks.neutral) || len(got) != neutral {
+				t.Errorf("%s #%d names the checks %v neutral, want the %d %v", settled.kind, r.n, got, neutral, checks.neutral)
+			}
+			if values["passed"] != strconv.Itoa(passed) || values["passed_statuses"] != "27" || checks.passed != passed || checks.statusesPassed != 27 {
+				t.Errorf("%s #%d counts %s checks and %s commit statuses that passed, want the %d checks and, apart, the 27 commit statuses",
+					settled.kind, r.n, values["passed"], values["passed_statuses"], passed)
 			}
 			if want := fmt.Sprintf("gh pr checks %d --repo %s", settled.number, r.repo); values["list_passed"] != want {
 				t.Errorf("%s #%d lists them with %q, want %q", settled.kind, r.n, values["list_passed"], want)
@@ -402,16 +412,23 @@ var listRules = []listRule{
 	{kind: texts.CheckLook, path: "checks", rule: listWhole},
 	// Each issue beneath that the close waits for, by its key, which the architect reads in state.
 	{kind: texts.CloseWaits, path: "waiting_for", rule: listKeys},
+	// Each task of the plan not done or left holds the close of a stopped child set back from done:
+	// its owning architect fixes that blocker and writes done again, or a person closes the child
+	// (roles/architect.md).
+	{kind: texts.CloseWaits, path: "open_tasks", rule: listWhole},
 	// Each check with no pass holds the close: an agent runs it and records its result.
 	{kind: texts.CloseWaitNoResult, path: "no_pass", rule: listWhole},
 	// Each check a person approves before the issue closes, by its block id.
 	{kind: texts.ChecksUnapproved, path: "checks", rule: listKeys},
 	{kind: texts.CloseWaitStanding, path: "unapproved.checks", rule: listKeys},
 	// Each term that still holds the close is one the architect moves or waits out: an issue
-	// beneath in the workflow, an open child, a check with no pass, a reason a next change carries.
+	// beneath in the workflow, an open child, a check with no pass, a production check, a pull
+	// request of its set, a reason a next change carries.
 	{kind: texts.CloseWaitStanding, path: "beneath", rule: listWhole},
 	{kind: texts.CloseWaitStanding, path: "open_children", rule: listWhole},
 	{kind: texts.CloseWaitStanding, path: "no_pass", rule: listWhole},
+	{kind: texts.CloseWaitStanding, path: "production_checks", rule: listWhole},
+	{kind: texts.CloseWaitStanding, path: "held_pull_requests", rule: listWhole},
 	{kind: texts.CloseWaitStanding, path: "reasons", rule: listWhole},
 	// Each check Dispatch said something of is a reason the read does not count, which the architect reads.
 	{kind: texts.CloseWaitStanding, path: "unread.said", rule: listWhole},
@@ -425,10 +442,17 @@ var listRules = []listRule{
 	{kind: texts.PhaseAssignment, path: "reported", rule: listWhole},
 	{kind: texts.PhaseAssignment, path: "not_passed", rule: listWhole},
 	{kind: texts.PhaseAssignment, path: "skipped", rule: listWhole},
+	// A check GitHub concluded neutral ran and proved no pass: the reader weighs each one as it
+	// decides to wait, fix or run again (roles/pod.md), in every text that names a head's checks.
+	{kind: texts.PhaseAssignment, path: "neutral", rule: listWhole},
 	{kind: texts.PhaseAssignment, path: "not_passed_statuses", rule: listWhole},
 	{kind: texts.PhaseAssignment, path: "stopped_tasks", rule: listWhole},
+	// Each open linked pull request is one the worker works at its head in its own repository, and
+	// each link with a hold is one it leaves to the architect (roles/pod.md).
+	{kind: texts.PhaseAssignment, path: "linked_pull_requests", rule: listWhole},
 	{kind: texts.PhaseResume, path: "steps", rule: listWhole},
 	{kind: texts.PhaseResume, path: "reported", rule: listWhole},
+	{kind: texts.PhaseResume, path: "linked_pull_requests", rule: listWhole},
 	{kind: texts.RootResume, path: "options", rule: listWhole},
 	{kind: texts.RootResume, path: "basis_ended", rule: listWhole},
 	{kind: texts.RootResume, path: "with_person", rule: listWhole},
@@ -442,6 +466,7 @@ var listRules = []listRule{
 	{kind: texts.KeptDecisions, path: "kept", rule: listWhole},
 	{kind: texts.PodWake, path: "not_passed", rule: listWhole},
 	{kind: texts.PodWake, path: "skipped", rule: listWhole},
+	{kind: texts.PodWake, path: "neutral", rule: listWhole},
 	{kind: texts.PodWake, path: "not_passed_statuses", rule: listWhole},
 	// The phases a move back of the issue reaches, of which a request_backward_move picks one.
 	{kind: texts.DesignNews, path: "back", rule: listKeys},
@@ -462,15 +487,27 @@ var listRules = []listRule{
 	{kind: texts.RestingRoots, path: "resting", rule: listWhole},
 	{kind: texts.RelaunchNote, path: "stopped", rule: listWhole},
 	{kind: texts.WorkerBackgroundStalled, path: "work", rule: listWhole},
+	// Each open pull request of the issue's set, and each link holding the close, is one the
+	// architect's acceptance covers at its head (roles/architect.md).
+	{kind: texts.PhaseFinished, path: "acceptance_pull_requests", rule: listWhole},
 	{kind: texts.PRBlocked, path: "children", rule: listWhole},
-	// The agents the cap prompted, and the roles among them that write the patch: few of one task,
-	// and the architect reads each by its role.
+	// The agents the cap prompted, and the planning and testing agents among them that revise the
+	// plan: few of one task, and the architect gives the remedy it chose to each remedy agent.
 	{kind: texts.PRBlocked, path: "prompted", rule: listWhole},
-	{kind: texts.PRBlocked, path: "writers", rule: listWhole},
+	{kind: texts.PRBlocked, path: "remedy", rule: listWhole},
+	// Each open pull request the child left in its set is work for the architect above it: the
+	// daemon closes none (texts.LeftBehind).
+	{kind: texts.ChildClosed, path: "open_pull_requests", rule: listWhole},
 	{kind: texts.ChildClosed, path: "under_not_done", rule: listWhole},
 	// The issues the child waited on, now done: the architect starts nothing for them.
 	{kind: texts.ChildStatus, path: "waited_on", rule: listKeys},
 	{kind: texts.ChildStatus, path: "under_not_done", rule: listWhole},
+	{kind: texts.ChildStatus, path: "open_pull_requests", rule: listWhole},
+	// Each pull request of the set still open keeps the issue out of verifying, and each linked one
+	// that holds the close comes with its hold, which the architect removes, has merged or remedies
+	// (roles/architect.md).
+	{kind: texts.PRClosedOthersOpen, path: "open", rule: listWhole},
+	{kind: texts.PRHoldsClose, path: "pull_request_holds", rule: listWhole},
 	{kind: texts.ChildrenFirst, path: "children", rule: listWhole},
 	// The architect acts on the children, and is told for which repositories GitHub answered.
 	{kind: texts.ChildReleaseStalled, path: "repos", rule: listKeys},
@@ -490,9 +527,13 @@ var listRules = []listRule{
 	{kind: texts.CatchUp, path: "relaunch.stopped", rule: listWhole},
 	{kind: texts.ReviewStuck, path: "not_passed", rule: listWhole},
 	{kind: texts.ReviewStuck, path: "skipped", rule: listWhole},
+	{kind: texts.ReviewStuck, path: "neutral", rule: listWhole},
 	{kind: texts.ReviewStuck, path: "not_passed_statuses", rule: listWhole},
 	// The tasks of the plan that need the stopped task and wait for it while each other task goes on.
 	{kind: texts.TaskStopped, path: "waiting", rule: listKeys},
+	// The models the deployment lists, by name, of which a changed plan names one for the role
+	// whose model is no longer listed.
+	{kind: texts.TaskStopped, path: "listed_models", rule: listKeys},
 	// The architect may give any of those versions again, and the first step deletes their rows,
 	// so no command lists them after.
 	{kind: texts.PlanNotTaken, path: "not_taken", rule: listWhole},
@@ -519,11 +560,14 @@ var listRules = []listRule{
 	{kind: texts.UpdateStalled, path: "commit_ids", rule: listSource, count: "more_commit_ids"},
 	{kind: texts.TreeStalled, path: "members", rule: listWhole},
 	{kind: texts.TreeStalled, path: "members[].turns", rule: listWhole},
+	{kind: texts.TreeStalled, path: "members[].pull_requests", rule: listWhole},
 	{kind: texts.TreeStalled, path: "decide", rule: listWhole},
-	// The roles whose start waits for the pod, and each claim whose held suspension keeps the pod,
-	// which the controller resumes or stops: of one issue they are few, and the daemon reads them
-	// whole (pods.IdleView, the start's own row), so the notice names each.
+	// The roles whose start waits for the pod, each waiter with the role, slot or branch the pod
+	// lacks, and each claim whose held suspension keeps the pod, which the controller resumes or
+	// stops: of one issue they are few, and the daemon reads them whole (pods.IdleView, the start's
+	// own row), so the notice names each.
 	{kind: texts.PodWaitHeld, path: "waiting_roles", rule: listWhole},
+	{kind: texts.PodWaitHeld, path: "pod_waiting", rule: listWhole},
 	{kind: texts.PodWaitHeld, path: "suspended", rule: listWhole},
 	// R8 keeps INFRA-1575's spec: the notice names at most 100 give-ups (record's giveUpNoticeNames)
 	// and counts them all.
@@ -535,21 +579,29 @@ var listRules = []listRule{
 	{kind: texts.RestingRoot, path: "serves", rule: listKeys},
 	{kind: texts.CISettled, path: "not_passed", rule: listWhole},
 	{kind: texts.CISettled, path: "skipped", rule: listWhole},
+	{kind: texts.CISettled, path: "neutral", rule: listWhole},
 	{kind: texts.CISettled, path: "not_passed_statuses", rule: listWhole},
 	{kind: texts.GateMoved, path: "bases", rule: listWhole},
 	{kind: texts.ApprovedRoundStuck, path: "not_passed", rule: listWhole},
 	{kind: texts.ApprovedRoundStuck, path: "skipped", rule: listWhole},
+	{kind: texts.ApprovedRoundStuck, path: "neutral", rule: listWhole},
 	{kind: texts.ApprovedRoundStuck, path: "not_passed_statuses", rule: listWhole},
 	{kind: texts.HookPrompt, path: "counts", rule: listWhole},
-	// Each agent of the task is one the reader talks to on its role topic, and each writer one that
-	// may record the list and close it.
+	// Each agent of the task is one the reader talks to on its role topic, each remedy agent one
+	// that agrees the revised plan on Envoy, and each finisher one that finishes the task with the
+	// others on Envoy (roles/pod.md).
 	{kind: texts.CapPrompt, path: "agents", rule: listWhole},
-	{kind: texts.CapPrompt, path: "writers", rule: listWhole},
+	{kind: texts.CapPrompt, path: "remedy", rule: listWhole},
+	{kind: texts.CapPrompt, path: "finishers", rule: listWhole},
 	// R3: each changed image by a short digest and each changed setting by its key, and the fixed
 	// words of what goes with the pod: the reader does the round's steps, not an act for each.
 	{kind: texts.UpdateAsk, path: "images", rule: listKeys},
 	{kind: texts.UpdateAsk, path: "settings", rule: listKeys},
 	{kind: texts.UpdateAsk, path: "goes_with_pod", rule: listKeys},
+	// The required checks with no pass on the conflicting head, by name: they are why the role is
+	// asked or held, and the reader answers with one merge forward, not an act for each check.
+	{kind: texts.MergeForwardAsk, path: "checks", rule: listKeys},
+	{kind: texts.MergeForwardHold, path: "checks", rule: listKeys},
 	// The read's own bound (shimwire.MaxWorkspaceWorkCommits) names the first 20 and counts the
 	// rest; the command that lists them all in the reader's workspace is the same in every text of
 	// the kind, so R2 puts it in the reader's prompt (roles/pod.md) and not in a field.
@@ -568,6 +620,11 @@ var listRules = []listRule{
 	{kind: texts.WorkspaceKept, path: "commit_ids", rule: listSource, count: "more_commit_ids"},
 	{kind: texts.WorkspaceKept, path: "claims", rule: listWhole},
 	{kind: texts.WorkspaceTaken, path: "not_answered", rule: listWhole},
+	// One sentence for each reader of the pod that the runtime could not use, which the architect
+	// or the controller quotes in its ask of a person, and the roles whose start waits for the
+	// pod's round: of one pod they are few.
+	{kind: texts.WorkspaceNoReader, path: "evidence", rule: listWhole},
+	{kind: texts.WorkspaceNoReader, path: "waiting_roles", rule: listWhole},
 	// The work was on a disk the pod's replacement took, so no command lists it: the read's own
 	// bound counts the rest.
 	{kind: texts.WorkspaceTaken, path: "commit_ids", rule: listSource, count: "more_commit_ids"},

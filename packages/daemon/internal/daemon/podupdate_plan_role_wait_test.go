@@ -32,7 +32,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 	}{
 		{"the pod holds the slot", map[claim.Role]string{"prober": "pod-1"}, nil},
 		{"the pod lacks the slot", map[claim.Role]string{"prober": "pod-1", claim.RoleImplementer: "pod-1"},
-			runtime.DriftReasons{{Kind: runtime.DriftRoles,
+			runtime.DriftReasons{{Kind: runtime.DriftRoles, DriftItem: runtime.DriftItem{Key: runtime.SlotsDriftKey},
 				Text: "start of implementer waits for pod pod-1, built without implementer, the slot of the claim's agent"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,7 +115,8 @@ func TestAFailedReadOfARoleLeavesItsWaitsInItsOwnSlotJudged(t *testing.T) {
 	}
 	rt := podRolesRuntime{podFacts: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}}
 	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}}
-	want := runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: waitingStartReason(own, checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}
+	want := runtime.DriftReasons{{Kind: runtime.DriftRoles, DriftItem: runtime.DriftItem{Key: string(runtime.DriftRoles)},
+		Text: waitingStartReason(own, checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}
 	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); !slices.Equal(got, want) {
 		t.Errorf("waitingStartDrift = %+v, want the reason of the start in the checker's own slot alone, %+v", got, want)
 	}

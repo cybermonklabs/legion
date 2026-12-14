@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -126,13 +127,19 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 	if meta := bounded.Words["reason"]; bounded.Reason != want || meta.By != "ses-architect" || !meta.At.Equal(at) || meta.Rest != 410 || meta.More {
 		t.Fatalf("the bounded escalation = %+v, want 4000 UTF-16 units, 410 left, and the reporting session's attribution", bounded)
 	}
-	rendered, err := texts.Render(bounded)
-	if err != nil {
+	var boundedPayload map[string]any
+	if err := json.Unmarshal([]byte(*published[1].Payload), &boundedPayload); err != nil {
 		t.Fatal(err)
 	}
-	_, blocks := texts.FirstRecord(rendered)
-	if len(blocks) != 1 || blocks[0].Tag == "reason" || blocks[0].Words != want {
-		t.Fatalf("the escalation's words blocks = %+v, want one whole block whose tag cannot be closed by the event words:\n%s", blocks, rendered)
+	// Notices are JSON payloads, not tasks: delimiter text must stay inside the reason field.
+	wantPayload := map[string]any{
+		"kind": "architect-escalation", "issue": root.Key, "role": "architect", "reason": want,
+		"words":  map[string]any{"reason": map[string]any{"by": "ses-architect", "at": at.Format(time.RFC3339Nano), "rest": float64(410)}},
+		"origin": "daemon", "class": "escalation", "key": published[1].DedupeKey,
+	}
+	if !reflect.DeepEqual(boundedPayload, wantPayload) || published[1].Message != "architect-escalation on "+root.Key {
+		t.Fatalf("the bounded escalation = %+v with message %q, want %+v with its words confined to one attributed reason field",
+			boundedPayload, published[1].Message, wantPayload)
 	}
 }
 
