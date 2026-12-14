@@ -613,7 +613,7 @@ type sentences struct{ abandoned, ended bool }
 // Each task of a reviewer carries, before that head and its two closing sentences, the rules of a
 // deciding round and its Legion footer, filled in with the claim's session, that head and the
 // round's entry (reviewround.Contract). Each task of a merger in merging ends with its rules
-// before a merge (mergerContract). Each is the daemon's because a repository role file in
+// before a merge (MergingTask). Each is the daemon's because a repository role file in
 // `mode: replace` takes the place of the role's own text, and the daemon reads what these rules
 // produce.
 //
@@ -646,7 +646,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 		}
 	}
 	if c.Role == claim.RoleMerger && !relaunch && d.Phase == phase.Merging {
-		text += mergerContract(c.Issue)
+		text = MergingTask(text, c.Issue)
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
@@ -679,11 +679,13 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	return d.StartAt.note() + prefix + text, carried
 }
 
-// mergerContract is what each task of a merger in merging ends with (message): its completion
+// MergingTask is task as a merger in merging is sent it (message): followed by its completion
 // before each merge or enqueue, whose receipt the daemon keeps (record.MarkMergerCompletion), and
-// a merge bound to the head it read. issue is the key the `Dispatch:` line of a squash names.
-func mergerContract(issue string) string {
-	return "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names the pull request, the head and any review that a base merge of yours asked for: the call moves nothing. " +
+// a merge bound to the head it read. issue is the key the `Dispatch:` line of a squash names. It
+// is exported for the tests of other packages that hold what a merger is sent to the task its
+// phase composes, as workflow.ResumeTask is; production code outside this package adds no caller.
+func MergingTask(task, issue string) string {
+	return task + "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names the pull request, the head and any review that a base merge of yours asked for: the call moves nothing. " +
 		"`HANDOFF_ALREADY_RECORDED` means Legion already answered your call at that head: where the phase reminder still comes, that answer was a refusal, so tell your architect. " +
 		"Then merge or enqueue the head you read and no other. On GitHub's merge queue, enqueue with `expectedHeadOid` set to that head, and where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the line `Dispatch: " + issue + "` in the pull request's body."
 }
