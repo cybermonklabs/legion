@@ -122,12 +122,30 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			return response
 		}
 	}
+	// Each pass imports a quoted post and a historical reply that quotes its alpha's block through
+	// each fixture hook, on a server with the hooks mounted.
+	fixtureHandler, _, _ := fixtureImportServer(t)
+	fixtureIssue := createInteractionIssue(t, fixtureHandler, "COPY", "Imported reply quotes", "A spec.\n")
+	imported := func(kind string) func(*testing.T, int) *httptest.ResponseRecorder {
+		return func(t *testing.T, pass int) *httptest.ResponseRecorder {
+			t.Helper()
+			wire, parentSource, replyID := fixtureQuotedPair(t, fixtureHandler, fixtureIssue.Key, kind, quotedTwice)
+			block := fixtureReplyBlockOf(kind, parentSource, "b1", quotedTwice)
+			block["quote"], block["occurrence"] = quotedWord, 1
+			record := wire[kind].(map[string]any)
+			record["reply_block"], record["source_origins"], record["created_at"] = block, []string{fixtureSourceOrigin}, importTime(5, pass)
+			f.replies["fixture "+kind] = quotedReply{id: replyID, answers: "fixture " + kind}
+			return dispatchRequest(t, fixtureHandler, http.MethodPost, "/api/v1/"+kind+"s/_test/import", wire, "alice")
+		}
+	}
 	answers := map[string]struct {
 		read func(t *testing.T, pass int) *httptest.ResponseRecorder
 		// carries is the fixture's replies the read gives the block of, in each pass.
 		carries func(pass int) []string
 	}{
 		"POST /api/v1/issues/{key}/comments 201":        {repeat("comment"), always("comment")},
+		"POST /api/v1/comments/_test/import 201":        {imported("comment"), always("fixture comment")},
+		"POST /api/v1/messages/_test/import 201":        {imported("message"), always("fixture message")},
 		"POST /api/v1/artifacts/{id}/comments 201":      {repeat("document"), always("document")},
 		"POST /api/v1/comments/{id}/reply 201":          {repeat("callback"), always("callback")},
 		"POST /api/v1/comments/{id}/reply 200":          {repeat("callback again"), always("callback")},

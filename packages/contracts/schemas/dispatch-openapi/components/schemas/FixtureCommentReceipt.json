@@ -42,6 +42,16 @@
         "null"
       ]
     },
+    "reply_block_mapping": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/FixtureBlockMapping"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "source_id": {
       "type": "string"
     },
@@ -71,7 +81,8 @@
     "stored_sha256",
     "unresolved",
     "protected",
-    "comment"
+    "comment",
+    "reply_block_mapping"
   ],
   "type": "object"
 }

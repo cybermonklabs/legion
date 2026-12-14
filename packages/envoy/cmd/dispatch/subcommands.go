@@ -127,6 +127,9 @@ var subcommands = []subcommand{
 	{"openapi", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)
 	}},
+	{"fixture-reply-check", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return fixtureReplyCheck(args, os.Stdin, stdout, stderr)
+	}},
 }
 
 func writeRegistry[T any](name, key string, args []string, rows func() []T, stdout, stderr io.Writer) int {

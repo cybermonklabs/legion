@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -41,6 +42,12 @@ type fixtureCommentRecord struct {
 	Resolved     bool               `json:"resolved"`
 	ResolvedBy   *model.Actor       `json:"resolved_by"`
 	ResolvedAt   *time.Time         `json:"resolved_at"`
+	// ReplyBlock is the block the source reply quotes, its reply_block as the source read answered
+	// it, SourceOrigins the source's origins, canonical first, which its excerpt was cut under, and
+	// CopyBlockID the copy's id of that block as envoy-dispatch fixture-reply-check answered it.
+	ReplyBlock    *replyBlockRead `json:"reply_block"`
+	SourceOrigins []string        `json:"source_origins"`
+	CopyBlockID   *string         `json:"copy_block_id"`
 }
 
 // fixtureCommentWrite is private to the authenticated fixture boundary. Ordinary inputs cannot
@@ -57,11 +64,13 @@ type fixtureCommentWrite struct {
 	ResolvedAt                 *time.Time
 	Allocated                  []string
 	Unresolved                 []docs.ImportedReference
+	Reply                      *fixtureReplyBlockWrite
 }
 
 type fixtureCommentReceipt struct {
 	fixtureItemReceipt
-	Comment model.Comment `json:"comment"`
+	Comment           model.Comment        `json:"comment"`
+	ReplyBlockMapping *fixtureBlockMapping `json:"reply_block_mapping"`
 }
 
 func (s *server) importCommentFixture(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +165,19 @@ func (input fixtureCommentInput) request(origins text.Origins) (commentInput, *f
 	if replyTo != nil && askID != nil || answers != nil && replyTo == nil && askID == nil {
 		return commentInput{}, nil, errorf(apicode.ArtifactInput, "a source comment names one thread: reply_to or ask_id; answers requires that thread")
 	}
+	commentDirect, askDirect := answers, (*string)(nil)
+	if commentDirect == nil {
+		commentDirect, askDirect = replyTo, askID
+	}
+	reply, err := readFixtureReplyBlock("comment", id, source, row.ReplyBlock, row.SourceOrigins, row.CopyBlockID, mapped,
+		map[refs.ItemKind]*string{refs.ItemComment: commentDirect, refs.ItemAsk: askDirect})
+	if err != nil {
+		return commentInput{}, nil, err
+	}
 	comment := commentInput{Body: body, Anchor: row.Anchor, ReplyTo: replyTo, AskID: askID, Turn: row.Turn}
+	if reply != nil {
+		comment.ReplyToBlock, comment.Quote, comment.Occurrence = &reply.block.BlockID, reply.block.Quote, reply.block.Occurrence
+	}
 	if answers != nil {
 		comment.ReplyTo, comment.AskID = answers, nil
 	}
@@ -166,7 +187,7 @@ func (input fixtureCommentInput) request(origins text.Origins) (commentInput, *f
 	return comment, &fixtureCommentWrite{
 		ID: id, SourceID: source, Author: item.Author, CreatedAt: item.CreatedAt, HandedBack: row.HandedBack,
 		SourceSHA256: digest, ReplyTo: replyTo, AskID: askID, Allocated: preassigned.allocated, Unresolved: unresolved,
-		Resolved: row.Resolved, ResolvedBy: row.ResolvedBy, ResolvedAt: row.ResolvedAt,
+		Resolved: row.Resolved, ResolvedBy: row.ResolvedBy, ResolvedAt: row.ResolvedAt, Reply: reply,
 	}, nil
 }
 
@@ -208,5 +229,6 @@ func (fixture *fixtureCommentWrite) receipt(comment model.Comment) fixtureCommen
 	return fixtureCommentReceipt{
 		fixtureItemReceipt: itemFixtureReceipt(fixture.SourceID, comment.ID, fixture.SourceSHA256, comment.Body, fixture.Allocated, fixture.Unresolved),
 		Comment:            comment,
+		ReplyBlockMapping:  replyBlockMapping(fixture.Reply, comment.ReplyBlock),
 	}
 }

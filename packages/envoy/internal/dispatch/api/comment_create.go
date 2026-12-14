@@ -1005,6 +1005,14 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if !isSuggestion {
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
+	if fixture != nil && fixture.Reply != nil {
+		chosen, stop := checkCopiedReplyParent(r.Context(), tx, fixture.Reply, s.deps.Origins)
+		if stop != nil {
+			s.writeHandlerError(w, r, fixtureReplyRefusal("comment", fixture.ID, fixture.SourceID, stop))
+			return
+		}
+		input.ReplyToBlock = &chosen
+	}
 	threadTarget, err := s.normalizeCommentThreadTarget(r.Context(), tx, ledger, actor, owner, input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

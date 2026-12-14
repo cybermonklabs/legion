@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "copy": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "source",
+    "copy"
+  ],
+  "type": "object"
+}

@@ -25,6 +25,12 @@
     "author": {
       "$ref": "#/components/schemas/Actor"
     },
+    "copy_block_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"
@@ -34,6 +40,16 @@
     },
     "id": {
       "type": "string"
+    },
+    "reply_block": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReplyBlockWithTrees"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "reply_to": {
       "type": [
@@ -69,6 +85,15 @@
     },
     "source_id": {
       "type": "string"
+    },
+    "source_origins": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "source_sha256": {
       "type": "string"

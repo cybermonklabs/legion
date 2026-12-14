@@ -28,8 +28,7 @@ import (
 
 // fixtureMessageInput is the body of POST /api/v1/messages/_test/import: the issue the message is
 // on, the message as its source created it, and the whole preassigned source-to-copy map. It
-// imports creation only: the source's delivery attempts, edits, deletion and the block a reply
-// quotes are no part of it.
+// imports creation only: the source's delivery attempts, edits and deletion are no part of it.
 type fixtureMessageInput struct {
 	Issue   string                  `json:"issue" required:"true"`
 	Message fixtureMessageRecord    `json:"message" required:"true"`
@@ -50,6 +49,12 @@ type fixtureMessageRecord struct {
 	SourceSHA256 string      `json:"source_sha256" required:"true"`
 	InReplyTo    *string     `json:"in_reply_to"`
 	Target       *string     `json:"target"`
+	// ReplyBlock is the block the source reply quotes, its reply_block as the source read answered
+	// it, SourceOrigins the source's origins, canonical first, which its excerpt was cut under, and
+	// CopyBlockID the copy's id of that block as envoy-dispatch fixture-reply-check answered it.
+	ReplyBlock    *replyBlockRead `json:"reply_block"`
+	SourceOrigins []string        `json:"source_origins"`
+	CopyBlockID   *string         `json:"copy_block_id"`
 }
 
 // fixtureMessageWrite is the import as writeFixtureMessage stores it, held to its shape by
@@ -65,16 +70,19 @@ type fixtureMessageWrite struct {
 	InReplyTo, Target                    *string
 	Allocated                            []string
 	Unresolved                           []docs.ImportedReference
+	Reply                                *fixtureReplyBlockWrite
 }
 
 // fixtureMessageReceipt is what the import answers: the copy's id and its source's, the message as
 // stored, every id the map allocated, the one the import created and the difference, which holds
 // only records a later step creates, the source digest that was verified and the stored body's,
-// kept apart, and the references the derivation left as the source wrote them. An item's body
-// holds no ask block, so no reference is protected.
+// kept apart, the references the derivation left as the source wrote them, and the source's and
+// the copy's id of the block a reply quotes. An item's body holds no ask block, so no reference
+// is protected.
 type fixtureMessageReceipt struct {
 	fixtureItemReceipt
-	Message model.Message `json:"message"`
+	Message           model.Message        `json:"message"`
+	ReplyBlockMapping *fixtureBlockMapping `json:"reply_block_mapping"`
 }
 
 // importMessageFixture is POST /api/v1/messages/_test/import. It authenticates the caller and
@@ -153,6 +161,11 @@ func (input fixtureMessageInput) request(origins text.Origins) (fixtureMessageWr
 			return fixtureMessageWrite{}, errorf(apicode.ArtifactInput, "message.target %q is no target a message row stores: role:<name> or session:<id>", *row.Target)
 		}
 	}
+	reply, err := readFixtureReplyBlock("message", id, source, row.ReplyBlock, row.SourceOrigins, row.CopyBlockID, preassigned.targets,
+		map[refs.ItemKind]*string{refs.ItemMessage: inReplyTo})
+	if err != nil {
+		return fixtureMessageWrite{}, err
+	}
 	stored := createMessageInput{Body: body, InReplyTo: inReplyTo}
 	if _, err := validateCreateMessage(&stored); err != nil {
 		return fixtureMessageWrite{}, err
@@ -161,6 +174,7 @@ func (input fixtureMessageInput) request(origins text.Origins) (fixtureMessageWr
 		IssueKey: input.Issue, ID: id, SourceID: source, SourceSHA256: digest,
 		Author: item.Author, CreatedAt: item.CreatedAt, Body: stored.Body,
 		InReplyTo: inReplyTo, Target: row.Target, Allocated: preassigned.allocated, Unresolved: unresolved,
+		Reply: reply,
 	}, nil
 }
 
@@ -201,6 +215,19 @@ func (s *server) writeFixtureMessage(ctx context.Context, fixture fixtureMessage
 	if parent.Deleted {
 		return model.Message{}, deletedPostError(refs.ItemMessage)
 	}
+	var block *namedBlock
+	var parentRepair refs.ItemRepair
+	if reply := fixture.Reply; reply != nil {
+		chosen, stop := checkCopiedReplyParent(ctx, tx, reply, s.deps.Origins)
+		if stop != nil {
+			return model.Message{}, fixtureReplyRefusal("message", fixture.ID, fixture.SourceID, stop)
+		}
+		parentRepair, block, err = s.planReplyBlock(ctx, tx, fixture.Author, refs.ItemMessage, parent.ID,
+			chosen, "in_reply_to_block", apicode.InvalidMessage, reply.block.Quote, reply.block.Occurrence)
+		if err != nil {
+			return model.Message{}, err
+		}
+	}
 	target := fixture.Target
 	if fixture.InReplyTo != nil && fixture.Author.Kind == "user" {
 		thread, err := parent.thread(ctx, tx)
@@ -220,6 +247,8 @@ func (s *server) writeFixtureMessage(ctx context.Context, fixture fixtureMessage
 	if err != nil {
 		return model.Message{}, err
 	}
+	message.RepliesToBlock = block.nodeID()
+	message.ReplyBlock = block.replyBlock(issueKey, "", "")
 	indexing, replacement, _, err := s.planItemIndexAndReferences(
 		ctx, tx, fixture.Author, refs.ItemMessage, fixture.ID, fixture.Body,
 		refs.NewPendingDocument(string(refs.ItemMessage), refs.PendingSource{IssueKey: issueKey}),
@@ -232,12 +261,17 @@ func (s *server) writeFixtureMessage(ctx context.Context, fixture fixtureMessage
 	if err != nil {
 		return model.Message{}, err
 	}
+	quote, occurrence := replyQuote(message.ReplyBlock)
 	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		if block != nil {
+			queueReplyParentMessageLock(b, parent.ID)
+			parentRepair.Queue(b)
+		}
 		graphstore.QueueNodes(b, node)
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7)
-		`, message.ID, issueKey, author, message.Body, message.Target, message.InReplyTo, message.CreatedAt)
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`, message.ID, issueKey, author, message.Body, message.Target, message.InReplyTo, message.RepliesToBlock, quote, occurrence, message.CreatedAt)
 		indexing.Queue(b)
 		replacement.Queue(b)
 		graphstore.QueueCaused(b, node, graphstore.NoEvent)
@@ -269,5 +303,6 @@ func (fixture fixtureMessageWrite) receipt(message model.Message) fixtureMessage
 	return fixtureMessageReceipt{
 		fixtureItemReceipt: itemFixtureReceipt(fixture.SourceID, message.ID, fixture.SourceSHA256, message.Body, fixture.Allocated, fixture.Unresolved),
 		Message:            message,
+		ReplyBlockMapping:  replyBlockMapping(fixture.Reply, message.ReplyBlock),
 	}
 }

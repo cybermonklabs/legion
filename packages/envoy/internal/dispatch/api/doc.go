@@ -441,6 +441,19 @@
 // are imported atomically, including NULL metadata. Later explicit resolution keeps the ordinary
 // operation and clock. Historical edit, deletion and suggestion metadata is not accepted.
 //
+// A comment or message reply that quotes a block carries the source read's reply_block and
+// source_origins, the source's origins with its canonical first, and may carry copy_block_id. A
+// copied parent's block ids are its own index's, so the source's id alone may name another block,
+// and the ordinary writer accepts a quote-less reply for any current id. Under the parent's owner
+// lock the hook reads the copied parent's indexed blocks (or the ask part copy_block_id, else the
+// source's id, names) and keeps those whose excerpt under the source's origins is reply_block's
+// text. One match is written under its copy id; several are written only against copy_block_id,
+// the id the source's whole block list decided (envoy-dispatch fixture-reply-check), which must be
+// one of them; and the chosen block's excerpt under the copy's origins must be the same text. A
+// removed or deleted block, no match, an unnamed duplicate or a copy_block_id that is no match is
+// 400 ARTIFACT_INPUT naming the reply and the stop, before any write. reply_block_mapping answers
+// the source and copy block ids; the server keeps no mapping.
+//
 // POST /api/v1/messages/_test/import stores one mapped issue message as a historical record of its
 // creation. Its strict body names issue, message {source_id, id, author, created_at, source_body,
 // source_sha256}, and the whole preassigned ids map. The chosen id must match that source message's
@@ -462,10 +475,11 @@
 // The import never sends: it appends no event, opens no delivery attempt, keeps no recovery point
 // for a keyed request and calls no listener, for a targeted root or a body that mentions a session
 // too, so no publication, delivery sweep or repeat delivers the copy later. A targeted root keeps
-// its target with no attempt. The source's delivery attempts, edits, deletion and quoted reply
-// block are not imported. Both test-hook switches and authentication are required before body
-// decoding. The hook returns 201 with the stored message, source and target identities,
-// allocation and create lists, source and stored body digests and unresolved references.
+// its target with no attempt. The source's delivery attempts, edits and deletion are not imported;
+// a quoted reply block is checked and written as a comment reply's is. Both test-hook switches and
+// authentication are required before body decoding. The hook returns 201 with the stored message,
+// source and target identities, allocation and create lists, source and stored body digests,
+// unresolved references and reply_block_mapping.
 //
 // POST /api/v1/asks/_test/import imports one mapped standalone question or approval request as a
 // historical record. Its strict body names exactly one owner (issue or artifact), ask {source_id,

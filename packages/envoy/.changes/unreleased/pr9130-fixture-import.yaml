@@ -72,6 +72,15 @@ body: |-
   Artifact-import settlement starts only after the import transaction commits, preserving the
   copy-lock order. Fixture ask receipts include their historical opened_event_id as a required
   value on API v2. The review-writer inventory includes the fixture approval path.
+  Comment and message fixture hooks take a source reply's reply_block with the source's origins
+  and write the reply only against the one copied block whose excerpt, under both servers'
+  origins, is the reply's: under the copy's id where the source's differs, or, where several
+  blocks match, the copy_block_id the source's whole block list decided. The receipt returns the
+  source and copy block ids; a removed or deleted block, no match or an unproven duplicate is
+  refused before any write. An offline envoy-dispatch fixture-reply-check subcommand runs the same
+  check over a planned copy, matches source block lists by position, classifies every block link
+  and document reference of the selected text, and compares the copy's own block ids with the
+  prediction, reading nothing and keeping nothing.
 time: 2026-12-12T04:13:43Z
 custom:
     Issue: pr9130
