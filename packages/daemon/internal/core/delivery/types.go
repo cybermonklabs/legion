@@ -39,6 +39,7 @@ type Facts struct {
 	Owner      string
 	Owners     []string
 	Waiting    bool
+	Role       string
 }
 
 // Work is what the delivery core tells the sessions core about an agent's work.

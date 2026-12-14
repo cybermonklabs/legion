@@ -32,6 +32,7 @@ const (
 	EventFacts            EventKind = "facts"
 	EventTick             EventKind = "tick"
 	EventRestart          EventKind = "restart"
+	EventWorkPoint        EventKind = "work_point"
 )
 
 type Event struct {
@@ -58,6 +59,7 @@ type Event struct {
 	Up           Up
 	Down         Down
 	Facts        AgentFacts
+	WorkPoint    WorkPoint
 }
 
 type TaskReady struct {
@@ -224,6 +226,14 @@ type AgentFacts struct {
 	Facts Facts
 }
 
+// WorkPoint is the work point of the obligation (Kind, Subject, Episode) this core opened: the
+// composed step sends it before it tells any owner.
+type WorkPoint struct {
+	Kind    string
+	Subject string
+	Episode int64
+}
+
 func NewTaskReady(at core.Time, t TaskReady) Event {
 	return Event{Kind: EventTaskReady, At: at, TaskReady: t}
 }
@@ -326,4 +336,8 @@ func NewTick(at core.Time) Event {
 
 func NewRestart(at core.Time) Event {
 	return Event{Kind: EventRestart, At: at}
+}
+
+func NewWorkPoint(at core.Time, kind, subject string, episode int64) Event {
+	return Event{Kind: EventWorkPoint, At: at, WorkPoint: WorkPoint{Kind: kind, Subject: subject, Episode: episode}}
 }
