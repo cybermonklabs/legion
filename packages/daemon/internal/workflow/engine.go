@@ -4059,10 +4059,11 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // refused with the wait's code whatever its tasks stand at. Then an issue no task of which stands
 // at accepting is refused SIGNOFF_OUTSIDE_ACCEPTING, naming the issue's phase; a run with no plan
 // rows stands at accepting only in that phase (actScope). The sign-off is of the task it names or
-// the one task at accepting, read on that task's scope, whatever the plan's count
-// of tasks; a call naming no task while two or more stand there is refused TASK_REQUIRED, and one
-// naming a task not at accepting, a stopped task, named or standing there alone, or any task of a
-// run with no plan rows, is refused TASK_NOT_AT_PHASE, each changing nothing.
+// the one task at accepting, read on that task's scope, whatever the plan's count of tasks; a call
+// naming no task while two or more tasks that are not stopped stand there is refused
+// TASK_REQUIRED, and one naming a task not at accepting, a stopped task, named or standing there
+// alone, or any task of a run with no plan rows, is refused TASK_NOT_AT_PHASE, each changing
+// nothing.
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -4184,9 +4185,10 @@ func transitionSnapshot(at phase.Phase, pr *record.PullRequest) Snapshot {
 // signOffRefusal is SignOffRefusal of issue as the caller read it, and, where it refuses nothing,
 // the scope of the task the sign-off accepts: task, the one the fact names, or, where it names
 // none, the one task that stands at accepting (actScope, which refuses TASK_REQUIRED where two or
-// more do, and TASK_NOT_AT_PHASE for a named task elsewhere, a stopped task, named or standing
-// there alone, or any task of a run with no plan rows), whose standing the holds are read on. The wait's refusal reads the walk of the task the issue
-// stands in (standingScope).
+// more tasks that are not stopped do, and TASK_NOT_AT_PHASE for a named task elsewhere, a stopped
+// task, named or standing there alone, or any task of a run with no plan rows), whose standing the
+// holds are read on. The wait's refusal reads the walk of the task the issue stands in
+// (standingScope).
 func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
 	if issue.Phase == phase.AwaitingChildren {
 		waiting, err := e.standingScope(ctx, tx, issue)

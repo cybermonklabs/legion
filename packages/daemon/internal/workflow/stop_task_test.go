@@ -442,8 +442,8 @@ func TestAnOwnersStopOfOneTaskHoldsNothing(t *testing.T) {
 // of `implementer acceptance:owner reviewer` stands at its owner's acceptance, step 2, when its
 // owner stops it. The owner's sign_off, naming a or naming no task, is refused 409
 // TASK_NOT_AT_PHASE, and so is its move back to implementing, naming no task, which actScopeWith
-// refuses before the table (it was refused BACKWARD_REFUSED before). Each changes nothing: a stays stopped at
-// step 2, and no start is queued. A person's request for changes on a stopped task's pull request
+// refuses before the table. Each changes nothing: a stays stopped at step 2, and no start is
+// queued. A person's request for changes on a stopped task's pull request
 // (TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge) meets the same rule in
 // transition.
 //

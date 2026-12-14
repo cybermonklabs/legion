@@ -1765,6 +1765,9 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope
 // (intake.PullRequestOpened.ForCompletion), whose completion follows in the same request and
 // decides the issue.
 func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, tells bool) error {
+	if s.stopped() {
+		return nil
+	}
 	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleImplementer)
 	if err != nil || !row.Completed() {
 		return err

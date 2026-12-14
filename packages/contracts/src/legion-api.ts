@@ -3678,9 +3678,10 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   returnTo: z.number().int().positive().optional(),
   /** The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
    * architect's move that names none is of the one task at `accepting`, and the daemon answers
-   * `409 TASK_REQUIRED` where two or more stand there and `409 TASK_NOT_AT_PHASE` for a named
-   * task that does not, or for a stopped task, named or, where it alone stands there, unnamed
-   * (entry 20261214085204, stopped-task-holds-nothing); a phase worker's move is of the task of its own step, and a task it names
+   * `409 TASK_REQUIRED` where two or more tasks that are not stopped stand there and
+   * `409 TASK_NOT_AT_PHASE` for a named task that does not, or for a stopped task, named or, where
+   * it alone stands there, unnamed (entry 20261214085204, stopped-task-holds-nothing); a phase
+   * worker's move is of the task of its own step, and a task it names
    * must be that one (`400 TASK_NOT_GRANTS`). On an issue with no plan rows, which holds no task,
    * either move that names a task is refused `409 TASK_NOT_AT_PHASE`. */
   task: nonEmptyString.optional(),
@@ -3760,8 +3761,9 @@ export const LegionStallStoppedRequest = z.strictObject({
  * children and the start it holds, before any of those (R11). `task` names the task of the
  * issue's plan it accepts (entry 20261130093045, owner-acts-task): a sign-off that names none is
  * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED` where two or more
- * stand there and `409 TASK_NOT_AT_PHASE` for a named task that does not, or for a stopped task,
- * named or, where it alone stands there, unnamed (entry 20261214085204). A sign-off that accepts
+ * tasks that are not stopped stand there and `409 TASK_NOT_AT_PHASE` for a named task that does
+ * not, or for a stopped task, named or, where it alone stands there, unnamed (entry
+ * 20261214085204). A sign-off that accepts
  * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The
