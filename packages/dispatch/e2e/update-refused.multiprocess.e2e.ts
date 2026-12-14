@@ -820,7 +820,6 @@ async function refusedDepthRow(
     buildsOn(dependent.update, { ...row.range, from: refusedAt }),
     "the second row builds on it"
   ).toBe(true);
-  const refused = { range: { ...row.range, from: refusedAt }, update: row.update };
   const context = await contextOn(browser, "a");
   try {
     const { page, transport } = await routedPage(context);
@@ -855,7 +854,7 @@ async function refusedDepthRow(
     });
     await holdsWhatTheServerKept(page, transport, document.id, {
       after: afterRefusal,
-      dropped: [refused, dependent],
+      dropped: [row, dependent],
       kept: [],
     });
     const beforeReload = lastFrameIndex(transport);
@@ -864,7 +863,7 @@ async function refusedDepthRow(
     await admittedSocket(transport, socketBeforeReload);
     await holdsWhatTheServerKept(page, transport, document.id, {
       after: beforeReload,
-      dropped: [refused, dependent],
+      dropped: [row, dependent],
       kept: [],
     });
     expect(refusalCloses(transport)).toHaveLength(1);
