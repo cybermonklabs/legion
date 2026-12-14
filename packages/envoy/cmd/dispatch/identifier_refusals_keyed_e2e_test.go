@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -28,6 +29,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -610,6 +614,198 @@ func famKeyedTestHookStacks(t *testing.T, h *identifierRefusalsHarness, builders
 	return head, seeds
 }
 
+// famKeyedLegacySetupEntries are the keyed entries whose request names an identifier that only a
+// legacy row can hold: the builder seeds the session group with the lone-CR member its remove[]
+// names through a group create, which H refuses, so H cannot make the row it is then asked about.
+var famKeyedLegacySetupEntries = map[string]bool{
+	"r12-patch-api-v1-delivery-session-groups-id-remove": true,
+	"r12-patch-api-v2-session-groups-id-remove":          true,
+}
+
+// famKeyedLegacySetupStack builds each legacy-setup entry's fresh-key request on the historical
+// warning-build seeder (W itself in complete mode), which writes the legacy row as the warning
+// release wrote it, on a database of its own. The seeder then stops and H boots on that database
+// to serve the requests, as H boots on W's upgraded database for every other legacy fixture. The
+// requests are by entry ID; the stack is nil when no entry needs one.
+func famKeyedLegacySetupStack(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, freshProject string) (*identifierRoleStack, map[string]identifierBuiltRequest) {
+	t.Helper()
+	var entries []identifierInventoryEntry
+	for _, entry := range h.Inventory.Entries {
+		if famKeyedLegacySetupEntries[entry.ID] && entry.Class == "refuses" && entry.Keyed && entry.Control != nil {
+			entries = append(entries, entry)
+		}
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	db := storetest.Empty(t)
+	seeder := h.Inputs.HistoricalWarningSeed
+	w := startIdentifierRoleStackWith(t, seeder.Role+"-keyed-legacy", seeder, h.Rig, identifierStackOptions{DatabaseURL: db})
+	defer w.stop(t)
+	famKeyedCreateProject(t, w, freshProject)
+	requests := map[string]identifierBuiltRequest{}
+	for _, entry := range entries {
+		reg, ok := builders[entry.ID]
+		form := famKeyedControlForm(entry)
+		if !ok || form == "" || !slices.Contains(reg.Forms, form) {
+			continue
+		}
+		t.Run(entry.ID+"/fresh-key/w-seed", func(t *testing.T) {
+			env := &identifierCaseEnv{Stack: w, Project: freshProject, Form: form, Seq: h.caseCounter.Add(1)}
+			requests[entry.ID] = reg.Builder(t, env, entry, form)
+		})
+	}
+	w.quiesce(t, "keyed legacy-setup W seeds")
+	w.stop(t)
+	head := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-keyed-legacy", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db})
+	famKeyedCreateProject(t, head, freshProject)
+	return head, requests
+}
+
+// famKeyedSettler waits out what a keyed case's setup left running before the case takes its
+// "before" snapshot, each wait on its writer's own observed state, so that the snapshot pair
+// brackets the refused request alone while every table stays in it.
+type famKeyedSettler struct {
+	mu     sync.Mutex
+	stores map[string]*store.Store
+}
+
+func newFamKeyedSettler(t *testing.T) *famKeyedSettler {
+	s := &famKeyedSettler{stores: map[string]*store.Store{}}
+	t.Cleanup(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, db := range s.stores {
+			db.Pool.Close()
+		}
+	})
+	return s
+}
+
+// settle readies target for a snapshot of tables: the decisions step's node backfill first, since
+// it can take a tick; then quiesce on each other stack serving target's database and on target;
+// then the token-use stamp, last, since it holds for a minute only.
+func (s *famKeyedSettler) settle(t *testing.T, label string, target *identifierRoleStack, authorization string, tables []string, others ...*identifierRoleStack) {
+	t.Helper()
+	s.awaitNodeBackfill(t, label, target)
+	for _, stack := range others {
+		stack.quiesce(t, label)
+	}
+	target.quiesce(t, label)
+	famKeyedSettleTokenUse(t, label, target, authorization, tables)
+}
+
+// awaitNodeBackfill waits, while processes of more than one build serve target's database, until
+// the decisions step owes no node. Each tick of the step then writes the node of every row that no
+// node names (docs' DecisionStep.probe, graphcensus.AsksOwed), such as a document the rebuild
+// builders insert by SQL, dated at the row's created_at, so a tick inside a case window adds
+// graph_nodes and graph_tuples rows that the refused request did not write. Every process ticks
+// each docs.BlockIndexReconcileInterval, so a set still owed after two ticks is a backfill that
+// fails, not one that is slow. While one build serves the database, the step stops reading what
+// it owes once a read finds nothing, so nothing would write and nothing is waited for.
+func (s *famKeyedSettler) awaitNodeBackfill(t *testing.T, label string, target *identifierRoleStack) {
+	t.Helper()
+	ctx := context.Background()
+	began := time.Now()
+	testwait.Until(t, label+": the decisions step to owe no node on "+target.Role+"'s database", func() (string, bool) {
+		live, err := processes.Live(ctx, target.Pool)
+		if err != nil {
+			t.Fatalf("%s: read the live processes on %s's database: %v", label, target.Role, err)
+		}
+		builds := map[string]bool{}
+		for _, process := range live {
+			builds[process.Commit] = true
+		}
+		if len(builds) < 2 {
+			return fmt.Sprintf("%d build(s) live", len(builds)), true
+		}
+		owed, err := graphcensus.AsksOwed(ctx, s.storeOf(t, target))
+		if err != nil {
+			t.Fatalf("%s: read what the decisions step owes on %s's database: %v", label, target.Role, err)
+		}
+		if !owed {
+			return "nothing owed", true
+		}
+		if waited := time.Since(began); waited > 2*docs.BlockIndexReconcileInterval+15*time.Second {
+			t.Fatalf("%s: the decisions step still owes nodes on %s's database after %s, two of its ticks", label, target.Role, waited.Round(time.Second))
+		}
+		return fmt.Sprintf("%d builds live, nodes owed", len(builds)), false
+	})
+}
+
+func (s *famKeyedSettler) storeOf(t *testing.T, stack *identifierRoleStack) *store.Store {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if db := s.stores[stack.DatabaseURL]; db != nil {
+		return db
+	}
+	db, err := store.Open(context.Background(), stack.DatabaseURL)
+	if err != nil {
+		t.Fatalf("open %s's database as the store opens it: %v", stack.Role, err)
+	}
+	s.stores[stack.DatabaseURL] = db
+	return db
+}
+
+// famKeyedSettleTokenUse stamps the use of authorization's personal token before a snapshot of a
+// table that holds the token. Authentication writes the token's last_used_at at most once a
+// minute, before any route reads the request (api's personalTokenActor), so a token last used
+// over a minute ago stamps its row inside the window of whatever request it next authenticates, as
+// a W-seeded replay's token does on H. One authenticated read stamps it first, as a fresh case's
+// own setup already does, and the wait reads the stamp from the row: within the last 45 seconds,
+// so no stamp falls due during the case window.
+func famKeyedSettleTokenUse(t *testing.T, label string, stack *identifierRoleStack, authorization string, tables []string) {
+	t.Helper()
+	if !slices.Contains(tables, "agent_tokens") && !slices.Contains(tables, "agent_read_tokens") {
+		return
+	}
+	token, ok := strings.CutPrefix(authorization, "Bearer ")
+	if !ok || !strings.HasPrefix(token, api.PersonalAgentTokenPrefix) {
+		return
+	}
+	hash := sha256.Sum256([]byte(token))
+	ctx := context.Background()
+	readStatus := 0
+	testwait.Until(t, label+": the caller's token use to be stamped on "+stack.Role, func() (string, bool) {
+		var fresh, due bool
+		err := stack.Pool.QueryRow(ctx, `
+			SELECT coalesce(last_used_at > now() - interval '45 seconds', false),
+			       coalesce(last_used_at < now() - interval '1 minute', true)
+			FROM (SELECT last_used_at FROM agent_tokens WHERE token_hash = $1
+			      UNION ALL
+			      SELECT last_used_at FROM agent_read_tokens WHERE token_hash = $1) AS token
+		`, hash[:]).Scan(&fresh, &due)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return "no row holds the token", true
+		case err != nil:
+			t.Fatalf("%s: read the token's last use on %s: %v", label, stack.Role, err)
+		case fresh:
+			return "stamped", true
+		case due:
+			ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodGet, stack.Process.url("/api/v1/me/agent-tokens"), idRefCanonicalHost,
+				http.Header{"Authorization": {authorization}, "User-Agent": {"fam-keyed-token-use"}}, "")
+			readStatus = ans.status
+		}
+		return fmt.Sprintf("fresh=%t due=%t last read status=%d", fresh, due, readStatus), false
+	})
+}
+
+// famKeyedBuiltAuthorization is the Authorization header sendBuilt sends for req on stack.
+func famKeyedBuiltAuthorization(stack *identifierRoleStack, req identifierBuiltRequest) string {
+	if authorization := req.Headers.Get("Authorization"); authorization != "" {
+		return authorization
+	}
+	switch req.Credential {
+	case credPersonalPerson:
+		return "Bearer " + stack.Creds.PersonalPersonToken
+	case credPersonalRead:
+		return "Bearer " + stack.Creds.PersonalReadToken
+	}
+	return ""
+}
+
 func famKeyedSeedOldPathConflict(t *testing.T, w *identifierRoleStack) {
 	t.Helper()
 	const (
@@ -1097,6 +1293,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 	idRefRegistryMu.Lock()
 	builders := make(map[string]registeredEntryBuilder, len(idRefEntryBuilders))
 	maps.Copy(builders, idRefEntryBuilders)
+	githubEntries := maps.Clone(idRefGitHubEntries)
 	idRefRegistryMu.Unlock()
 
 	var upgraded *identifierRoleStack
@@ -1115,6 +1312,9 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 	warningCodes := famKeyedWarningCodes(t)
 	hookHead, hookSeeds := famKeyedTestHookStacks(t, h, builders, warningCodes, freshProject)
 	defer hookHead.stop(t)
+	legacyHead, legacyRequests := famKeyedLegacySetupStack(t, h, builders, freshProject)
+	defer legacyHead.stop(t)
+	settler := newFamKeyedSettler(t)
 	var noControl []string
 	for _, entry := range h.Inventory.Entries {
 		if entry.Class != "refuses" || !entry.Keyed {
@@ -1137,15 +1337,34 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 					t.Fatalf("builder for %s does not register control form %q (registered=%v)", entry.ID, controlForm, reg.Forms)
 				}
 				target := head
-				if entry.TestHook {
+				switch {
+				case entry.TestHook:
 					target = hookHead
+				case famKeyedLegacySetupEntries[entry.ID]:
+					target = legacyHead
+				case githubEntries[entry.ID]:
+					// The clean retry reads the repository through the GitHub App, which only an
+					// entry stack serves; head serves none and answers it 409 SOURCE_ACCESS.
+					target = h.startGitHubEntryStack(t, entry.ID, h.Inputs.Head, entry.TestHook)
+					famKeyedCreateProject(t, target, freshProject)
 				}
 				seq := h.caseCounter.Add(1)
-				env := &identifierCaseEnv{Stack: target, Project: freshProject, Form: controlForm, Seq: seq}
-				req := reg.Builder(t, env, entry, controlForm)
+				var req identifierBuiltRequest
+				if famKeyedLegacySetupEntries[entry.ID] {
+					seeded, ok := legacyRequests[entry.ID]
+					if !ok {
+						t.Fatalf("keyed/%s/fresh-key: no warning-build seed of the legacy row the request names", entry.ID)
+					}
+					req = seeded
+				} else {
+					env := &identifierCaseEnv{Stack: target, Project: freshProject, Form: controlForm, Seq: seq}
+					req = reg.Builder(t, env, entry, controlForm)
+				}
 				key := fmt.Sprintf("fam-fresh-%s-%d", entry.ID, seq)
 				req.IdempotencyKey = key
 				req.UserAgent = h.nextUserAgent("keyed-fresh-" + entry.ID)
+
+				settler.settle(t, "keyed/"+entry.ID+"/fresh-key", target, famKeyedBuiltAuthorization(target, req), req.ExtraTables)
 
 				before := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
 				ans, _, logLines := target.sendBuilt(t, req)
@@ -1193,6 +1412,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 						if beforeRow != seed.RowDigest {
 							t.Fatalf("W-seeded key row changed during migration")
 						}
+						settler.settle(t, "keyed/"+entry.ID+"/warning-key-finished", held, seed.Headers.Get("Authorization"), seed.ExtraTables)
 						beforeSnap := captureEffectSnapshot(t, context.Background(), held.Pool, held.Probes, seed.ExtraTables)
 						replayHeaders := famKeyedReplayHeaders(t, held, seed.Method, seed.Path, seed.Headers, seed.Key)
 						ans, logLines := famKeyedSendRaw(t, held, seed.Method, seed.Path, replayHeaders, seed.Body, h.nextUserAgent("keyed-wfin-"+entry.ID))
@@ -1238,6 +1458,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 						t.Fatalf("B seed for %s (%s): code=%q, want stored refusal %s", entry.ID, controlForm, bAns.code(), code)
 					}
 					login := famKeyedKeyLogin(t, head.Pool, key)
+					settler.settle(t, "keyed/"+entry.ID+"/warning-key-finished", head, fullHeaders.Get("Authorization"), req.ExtraTables, baseOnH)
 					beforeRow := famKeyedKeyRowDigest(t, head.Pool, login, key, true)
 					beforeSnap := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, req.ExtraTables)
 					replayHeaders := famKeyedReplayHeaders(t, head, req.Method, req.Path, fullHeaders, key)
@@ -1260,7 +1481,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 	}
 
 	t.Run("client/lost-answer-and-inflight", func(t *testing.T) {
-		famKeyedRunClient(t, h, head)
+		famKeyedRunClient(t, h, head, settler)
 	})
 
 	if h.Inputs.Mode == idRefModeComplete {
@@ -1553,12 +1774,12 @@ func famKeyedRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded 
 // famKeyedRunClient is the actual dispatch CLI's equivalent of r4/outputs/keyed-lost-answer-and-
 // inflight: a fresh refusal whose key a clean request then takes, an answer W committed and the
 // transport lost retried on H, and B's in-flight first attempt met on H and completed on B.
-func famKeyedRunClient(t *testing.T, h *identifierRefusalsHarness, head *identifierRoleStack) {
+func famKeyedRunClient(t *testing.T, h *identifierRefusalsHarness, head *identifierRoleStack, settler *famKeyedSettler) {
 	cliPath := h.Inputs.Head.DispatchCLI
 	const proj = "FKCL"
 	famKeyedCreateProject(t, head, proj)
 	t.Run("fresh-refusal-then-clean-key", func(t *testing.T) {
-		famKeyedClientFresh(t, h, head, cliPath, proj)
+		famKeyedClientFresh(t, h, head, cliPath, proj, settler)
 	})
 	if h.Inputs.Mode != idRefModeComplete {
 		return
@@ -1571,7 +1792,7 @@ func famKeyedRunClient(t *testing.T, h *identifierRefusalsHarness, head *identif
 	})
 }
 
-func famKeyedClientFresh(t *testing.T, h *identifierRefusalsHarness, head *identifierRoleStack, cliPath, proj string) {
+func famKeyedClientFresh(t *testing.T, h *identifierRefusalsHarness, head *identifierRoleStack, cliPath, proj string, settler *famKeyedSettler) {
 	const (
 		label = "keyed/client/lost-answer-and-inflight/fresh-refusal-then-clean-key"
 		left  = "FKCLFRESHA"
@@ -1580,12 +1801,31 @@ func famKeyedClientFresh(t *testing.T, h *identifierRefusalsHarness, head *ident
 	ctx := context.Background()
 	issueKey, _ := famKeyedCreateIssue(t, head, proj, "Client fresh refusal", "")
 	uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
-	proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head}})
-	head.quiesce(t, label)
+	upload := newFamClientHandoff()
+	proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head, BeforeForward: upload.hook}})
+	settler.settle(t, label, head, "", famKeyedClientTables)
 	beforeLog := len(head.Process.Output.String())
-	before := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, famKeyedClientTables)
-	res := famClientRunCLI(t, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
+	cliDone := famClientStartCLI(t, 90*time.Second, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
 		"artifact", "--issue", issueKey, "--name", left+"\r"+right+".md", "--content", "Fresh refusal.\n", "--force")
+	// The command first sends its own keyed POST /api/v1/markdown/round-trip, whose request_keys
+	// row is stored before its answer, and only then the upload: the snapshot taken while the
+	// upload waits at the proxy brackets the refused upload alone.
+	testwait.Until(t, label+": the CLI's upload to reach the proxy", func() (bool, bool) {
+		select {
+		case <-upload.reached:
+			return true, true
+		case early := <-cliDone:
+			t.Fatalf("%s: the CLI ended (exit=%d err=%v) before its upload reached the proxy", label, early.ExitCode, early.Err)
+		default:
+		}
+		return false, false
+	})
+	before := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, famKeyedClientTables)
+	close(upload.resume)
+	res := testwait.Receive(t, label+": the CLI to end", cliDone)
+	if res.Err != nil {
+		t.Fatalf("%s: run dispatch CLI: %v", label, res.Err)
+	}
 	after := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, famKeyedClientTables)
 	out, err := famClientOutcome(t, label, res)
 
