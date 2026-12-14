@@ -32,6 +32,7 @@ import { sql } from "./psql";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import { seedLargestScaleCopy } from "./scale-seed";
 import { settledValue } from "./settled";
+import { MOST_CLOCK_STEP_MS, readMarkOf, traceEvents, traceReading } from "./span-thread-time";
 import { type Browser, type BrowserContext, test as dispatchTest, expect, type Page } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
@@ -185,6 +186,9 @@ const HEADER_LABELS_MEASURE = "issue-header-labels";
  *  measure: the row's claim is the header's label readings, summed, over that load. */
 const COLD_LOAD_MS = 60_000;
 
+/** How many times slower the row runs the renderer's CPU over the load: Lighthouse's mobile rate. */
+const THROTTLE = 4;
+
 // c-header-labels (R21, decision 500 (3), the plan's g24): on production's build the header's
 // reading of which label chips its line holds (`HeaderLabels`, `IssuePropertiesRow.tsx`) took
 // about 1.1 s of a load of INFRA-1196 with 20 labels, several forced layouts a reading on a page
@@ -201,10 +205,23 @@ const COLD_LOAD_MS = 60_000;
 // and its count names every chip it leaves out.
 // The row slows Chromium's CPU four times (`Emulation.setCPUThrottlingRate`) from before the
 // cold load until it has read the sum. It uses the same rate as Lighthouse's mobile run, as
-// `e2e/issue-page-i.e2e.ts` does for a busy page. Slowing only adds time, so a sum of at most
-// 50 ms still proves R21 at full speed. It also widens the gap between this reading and the
-// merge-base's. At full speed on `main`'s page, the merge-base's reading takes 32 to 74 ms,
-// so it does not fail the row every time.
+// `e2e/issue-page-i.e2e.ts` does for a busy page. What it sums is the renderer main thread's CPU
+// time of each measure, read from a trace of the load (`e2e/span-thread-time.ts`: the pair of
+// marks `measured()` sets round each measure, with the thread's clock on each), and not the
+// measure's wall-clock duration. Chromium's throttler slows the thread by having it busy-wait in a
+// signal handler (`thread_cpu_throttler.cc`), so the thread's CPU time is already the time of a CPU
+// four times slower: 4,000,000 square roots took 32 ms of it at rate 4 against about 10 ms at
+// rate 1 (builds Jobs e2e-rows-qczg8 and -66zfx, INFRA-7716). What it leaves out is the time the
+// system takes the thread off the CPU, which a wall-clock duration holds: on a busy machine a
+// measure of a few tenths of a millisecond of work took 25 to 45 ms of wall time now and then,
+// with no layout, style or collection inside it (e2e-rows-gsdfs, -zjl6x and -h9tkm). The wall-clock
+// sum is printed beside it, with the thread clock's step. The row fails, and never passes, where
+// the trace gives no span, a count of spans before the row's read of the page's measures other
+// than the count of those measures, or a thread clock that steps in more than 1 ms (a gVisor
+// sandbox's ticks every 10 ms, and a span of a fraction of a millisecond reads 0 or 10 ms there):
+// CI's runners (GitHub's `ubuntu-24.04`) have the fine clock. Slowing only adds time, so a sum of
+// at most 50 ms still proves R21 at full speed. At full speed on `main`'s page, the merge-base's
+// reading takes 32 to 74 ms, so it does not fail the row every time.
 // SLOW(>=2s): the copy of INFRA-3149 written - 69 documents of 45,738 blocks, 39 files and 113
 // comments - and the block index's drain waited for, then one cold load with the CPU slowed
 // four times.
@@ -226,10 +243,14 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
     const page = await context.newPage();
     await page.setViewportSize(viewport);
     const cpu = await context.newCDPSession(page);
-    await cpu.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+    await cpu.send("Emulation.setCPUThrottlingRate", { rate: THROTTLE });
     let measures: { duration: number; detail: unknown }[];
+    let trace: Buffer | undefined;
+    let tracing = false;
     try {
       const traffic = watchApiRequests(page);
+      await browser.startTracing(page, { categories: ["-*", "blink.user_timing"] });
+      tracing = true;
       await gotoIssue(page, `/issues/${copy.key}/conversation`, { timeout: COLD_LOAD_MS });
       await expectHeaderDrawn(page);
       await expectLoadSettled(traffic);
@@ -238,31 +259,53 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
       // measured in the frames of that second.
       await page.waitForTimeout(1_000);
       measures = await page.evaluate(
-        (name) =>
-          performance.getEntriesByName(name, "measure").map((entry) => ({
+        ({ name, read }) => {
+          const list = performance.getEntriesByName(name, "measure").map((entry) => ({
             duration: entry.duration,
             detail: (entry as PerformanceMeasure).detail,
-          })),
-        HEADER_LABELS_MEASURE
+          }));
+          performance.mark(read);
+          return list;
+        },
+        { name: HEADER_LABELS_MEASURE, read: readMarkOf(HEADER_LABELS_MEASURE) }
       );
+      trace = await browser.stopTracing();
+      tracing = false;
     } finally {
+      if (tracing) await browser.stopTracing();
       await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
       await cpu.detach();
     }
     const readings = measures.filter(({ detail }) => detail !== "check").length;
-    const sum = measures.reduce((total, { duration }) => total + duration, 0);
-    const each = measures.map(({ duration }) => duration.toFixed(1)).join(", ");
     const counts = `${measures.length} measures (${readings} readings)`;
-    const said = `SCALE header labels ${copy.census} ${viewport.width} px, CPU slowed 4×: ${counts}, ${sum.toFixed(1)} ms (${each})`;
-    console.log(said);
-    test.info().annotations.push({ description: said, type: "header-labels" });
     expect(
       measures.length,
       `${where} took no ${HEADER_LABELS_MEASURE} measure, so the header read none of its labels`
     ).toBeGreaterThan(0);
+    const read = traceReading(
+      trace === undefined ? [] : traceEvents(trace),
+      HEADER_LABELS_MEASURE,
+      measures.length
+    );
+    const wall = measures.reduce((total, { duration }) => total + duration, 0);
+    const cpuEach = read.spans.map(({ cpuMs }) => cpuMs ?? Number.NaN);
+    const cpuSum = cpuEach.reduce((total, cpuMs) => total + cpuMs, 0);
+    const each = measures
+      .map(
+        ({ duration }, index) =>
+          `${duration.toFixed(1)}/${(cpuEach[index] ?? Number.NaN).toFixed(2)}`
+      )
+      .join(", ");
+    const said = `SCALE header labels ${copy.census} ${viewport.width} px, CPU slowed ${THROTTLE}×: ${counts}, thread clock step ${read.clockStepMs ?? "unmeasured"} ms (most ${MOST_CLOCK_STEP_MS}), main-thread CPU ${cpuSum.toFixed(2)} ms (most 50), wall ${wall.toFixed(1)} ms (wall/CPU ms each: ${each})`;
+    console.log(said);
+    test.info().annotations.push({ description: said, type: "header-labels" });
     expect(
-      sum,
-      `the header's label reading took ${sum.toFixed(1)} ms of ${where}, more than 50 ms, in ${counts}: ${each} ms`
+      read.refusal,
+      `the row cannot read the header's label spans of ${where}: ${read.refusal}`
+    ).toBeUndefined();
+    expect(
+      cpuSum,
+      `the header's label reading took ${cpuSum.toFixed(2)} ms of main-thread CPU in ${where} with the CPU slowed ${THROTTLE}×, more than 50 ms, in ${counts} (wall ${wall.toFixed(1)} ms; wall/CPU ms each: ${each})`
     ).toBeLessThanOrEqual(50);
 
     // The line once it is at rest: the chips it holds, those of them drawn whole and those cut,
