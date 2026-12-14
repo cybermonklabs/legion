@@ -1,7 +1,11 @@
 package bus
 
 import (
+	"context"
+	"errors"
 	"log/slog"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -39,8 +43,56 @@ func TestABoundedBesideCallsPanicReachesItsCallerWithTheCallsStack(t *testing.T)
 	}
 }
 
+// A panic of the call after its wait has ended without its answer (here at ctx's end) has no
+// caller left to reach: it ends the process from the call's own goroutine, the one boundedBeside
+// started, rather than vanishing in the recover that carries an earlier panic to the caller. A
+// panic that ends the process cannot be read from inside it, so the test reads it from a copy of
+// the test binary that runs only this test.
+func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(latePanicChildEnv) == "" {
+		child := exec.Command(os.Args[0], "-test.run", "^"+t.Name()+"$", "-test.count=1", "-test.timeout=30s")
+		child.Env = append(os.Environ(), latePanicChildEnv+"=1")
+		output, err := child.CombinedOutput()
+		var exited *exec.ExitError
+		if !errors.As(err, &exited) ||
+			!strings.Contains(string(output), "panic: "+latePanic) ||
+			!strings.Contains(string(output), "created by github.com/sjawhar/envoy/internal/bus.boundedBeside") {
+			t.Fatalf("the copy did not end at the call's late panic, on the goroutine boundedBeside started: %v\n%s", err, output)
+		}
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	started, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		<-started
+		cancel()
+	}()
+	_, answered, err := boundedBeside(ctx, func() connWatch { return connWatch{} }, func() (int, error) {
+		close(started)
+		<-release
+		panic(latePanic)
+	})
+	if answered || !errors.Is(err, context.Canceled) {
+		t.Fatalf("the wait answered %t with %v, want ctx's end", answered, err)
+	}
+	close(release)
+	// Only the call's panic ends this copy. A panic its goroutine swallowed leaves the copy here until
+	// -test.timeout, whose panic the parent does not read as the call's.
+	select {}
+}
+
 // panicsInABoundedBesideCall is the call the row bounds, named so its frame can be read in the
 // log.
 func panicsInABoundedBesideCall() (int, error) {
 	panic("a bounded call panicked")
 }
+
+// latePanic is what the call of TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess panics
+// with once its wait has ended.
+const latePanic = "a bounded call panicked after its wait ended"
+
+// latePanicChildEnv marks the copy of the test binary that
+// TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess reads the late panic from: set, the
+// test makes the panic instead of starting a copy.
+const latePanicChildEnv = "ENVOY_BUS_LATE_PANIC_CHILD"
