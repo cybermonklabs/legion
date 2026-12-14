@@ -2,4 +2,4 @@ kind: Fixed
 body: A plain search of the present sends two fewer statements to the database. The query's reading also gives its number of lexemes, so no statement of its own reads that, and the keyword read's plan settings go with the transaction's opening settings and come off with the bound the read leaves, with no savepoint.
 time: 2026-12-12T03:01:00Z
 custom:
-    Issue: INFRA-8556
+    Issue: pr9370

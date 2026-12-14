@@ -1341,6 +1341,12 @@ type stepClaimant struct {
 	// holdReads, while true, has serve answer no read of the totals. serve still reads every
 	// frame.
 	holdReads atomic.Bool
+	// harnessExits, once set, has serve answer reads of the totals as the shim does once its harness
+	// has exited (shim's totals.exit): it refuses each read (shimwire.ModelTotalsExited), and after
+	// the first refusal it sends the final totals once, the read number raised by 1. finalSent,
+	// under mu, says it has.
+	harnessExits atomic.Bool
+	finalSent    bool
 	// hold is armed by holdTheSocket and spent by the next get_state, whose answer starts the
 	// socket hold (holdSocket).
 	hold atomic.Bool
@@ -1501,6 +1507,22 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 				return
 			}
 		case shimwire.ModelTotals:
+			if c.harnessExits.Load() {
+				reply(shimwire.ModelTotalsResult{ID: f.ID, Error: shimwire.ModelTotalsExited})
+				c.mu.Lock()
+				send := !c.finalSent
+				c.finalSent = true
+				var final shimwire.ModelTotalsFinal
+				if send {
+					c.read++
+					final.Totals = c.totalsLocked()
+				}
+				c.mu.Unlock()
+				if send {
+					reply(final)
+				}
+				continue
+			}
 			if !c.holdReads.Load() {
 				reply(c.readTotals(f.ID))
 			}

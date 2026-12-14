@@ -6,4 +6,4 @@ body: |-
   client released before this drops the mark and prints no notice.
 time: 2026-12-12T03:21:38Z
 custom:
-    Issue: INFRA-8556
+    Issue: pr9139
