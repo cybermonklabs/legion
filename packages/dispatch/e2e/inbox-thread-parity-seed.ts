@@ -4,9 +4,11 @@ import {
   createAgentMessage,
   createArtifactComment,
   createComment,
+  createIssueArtifact,
   createMessage,
   getAsk,
   getComment,
+  getInbox,
   getMessage,
   listAgentMessages,
   listMyReplies,
@@ -19,6 +21,7 @@ import {
   type PressSeed,
   seedInboxOpenPress,
 } from "./inbox-open-press-seed";
+import { decisionBlock } from "./inbox-reading-pane";
 import { agentRowId, asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -39,7 +42,7 @@ export interface ParityThread {
 }
 export interface ParitySeed {
   press: PressSeed;
-  threads: Record<ParityKind, ParityThread>;
+  threads: Record<SeedKind, ParityThread>;
   aliases: Record<string, string>;
 }
 
@@ -49,15 +52,16 @@ const ASK_KINDS: Partial<Record<PressKind, true>> = {
   "open-ask": true,
   approval: true,
   decision: true,
+  "decision-reply": true,
+  "retired-decision": true,
 };
-/** Answered-decision replies and retired-document questions have separate placement rows
- *  (`inbox-document-place.e2e.ts`), outside the frozen parity fixture. */
-const LATER_KINDS: readonly PressKind[] = ["decision-reply", "retired-decision"];
 export const PARITY_KINDS = PRESS_KINDS.filter(
   (kind): kind is Exclude<PressKind, "decision-reply" | "retired-decision"> =>
-    !LATER_KINDS.includes(kind)
+    kind !== "decision-reply" && kind !== "retired-decision"
 );
 export type ParityKind = (typeof PARITY_KINDS)[number];
+const SEED_KINDS = [...PARITY_KINDS, "decision-reply", "retired-decision"] as const;
+type SeedKind = (typeof SEED_KINDS)[number];
 function parityText(kind: PressKind, name: string): string {
   return `PARITY_${kind}_${name}.\n\n> Quoted ${name} words.\n\nThe ${name} passage stays in this thread.`;
 }
@@ -105,8 +109,8 @@ export async function seedThreadParity(
 ): Promise<ParitySeed> {
   const press = await seedInboxOpenPress(context, baseURL, "small");
   const aliases: Record<string, string> = { [press.documentId]: "owner/document" };
-  const threads = {} as Record<ParityKind, ParityThread>;
-  for (const [index, kind] of PARITY_KINDS.entries()) {
+  const threads = {} as Record<SeedKind, ParityThread>;
+  for (const [index, kind] of SEED_KINDS.entries()) {
     const row = press.rows[kind][0].row;
     const id = row.replace(/^(reply|agent):/, "");
     const storage =
@@ -287,6 +291,150 @@ export async function focusedThread(thread: ParityThread) {
   }
   if (thread.issue === null) throw new Error("an issue message must have an issue owner");
   return getMessage(thread.issue, thread.id, { login });
+}
+export async function seedRetiredTimingControl(seed: ParitySeed): Promise<{
+  thread: ParityThread;
+  matched: unknown;
+  selected: { artifact: string; block: string };
+}> {
+  const thread = seed.threads["retired-decision"];
+  const { ask } = await getAsk(thread.id, { login: "alice", process: "b" });
+  if (thread.issue === null || ask.block_id === null || ask.block_artifact === undefined)
+    throw new Error("the retired timing fixture has no issue-owned decision block");
+  expect(ask.state).toBe("open");
+  expect(ask.answer).toBeNull();
+  const blockId = `retired-live-control-${randomUUID()}`;
+  await createIssueArtifact(
+    thread.issue,
+    {
+      content: [
+        "# Live timing control",
+        "",
+        ...decisionBlock(
+          blockId,
+          ask.question,
+          (ask.options ?? []).map((option) => option.label)
+        ),
+      ].join("\n"),
+      name: `${blockId}.md`,
+    },
+    { process: "b" }
+  );
+  let controlId: string | undefined;
+  await expect
+    .poll(async () => {
+      controlId = (await getInbox({ login: "alice", process: "b" })).find(
+        (row) => row.block_id === blockId
+      )?.id;
+      return controlId !== undefined;
+    })
+    .toBe(true);
+  if (controlId === undefined) throw new Error("the real live control was not indexed");
+  const copiedBlock = await createComment(
+    thread.issue,
+    { ask_id: controlId, body: parityText("retired-decision", "block"), reply_to_block: "b1" },
+    { ...asSession(), process: "b" }
+  );
+  const rows = JSON.parse(
+    await sql(`select coalesce(jsonb_agg(id order by created_at, id), '[]')
+      from comments where ask_id = ${sqlLiteral(thread.id)}::uuid`)
+  ) as string[];
+  const prefix = randomUUID().slice(0, 24);
+  const mapping = new Map(
+    [...rows].sort().map((id, index) => [id, `${prefix}${String(index + 1).padStart(12, "0")}`])
+  );
+  mapping.set(thread.blocks[0], copiedBlock.id);
+  const mapped = (id: string) => {
+    const copy = mapping.get(id);
+    if (copy === undefined) throw new Error(`the live control has no corresponding reply ${id}`);
+    return copy;
+  };
+  const mappedColumn = (name: string) =>
+    `case ${name} ${rows.map((id) => `when ${sqlLiteral(id)}::uuid then ${sqlLiteral(mapped(id))}::uuid`).join(" ")} else ${name} end`;
+  for (const id of rows) {
+    if (id === thread.blocks[0]) {
+      await sql(`update comments set created_at = source.created_at
+        from comments source where comments.id = ${sqlLiteral(copiedBlock.id)}::uuid
+        and source.id = ${sqlLiteral(id)}::uuid`);
+      continue;
+    }
+    await sql(`insert into comments
+      (id, issue_key, artifact_id, author, body, reply_to, answers, ask_id, created_at, edited_at, deleted_at, deleted_by)
+      select ${sqlLiteral(mapped(id))}::uuid, issue_key, artifact_id, author, body,
+        ${mappedColumn("reply_to")}, ${mappedColumn("answers")}, ${sqlLiteral(controlId)}::uuid,
+        created_at, edited_at, deleted_at, deleted_by
+      from comments where id = ${sqlLiteral(id)}::uuid`);
+  }
+  await sql(`insert into user_threads
+    (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id)
+    select login, ${sqlLiteral(controlId)}::uuid, kind, project_key, issue_key, artifact_id,
+      read_through, replied_at, ${mappedColumn("last_reply_id")}
+    from user_threads where thread_id = ${sqlLiteral(thread.id)}::uuid
+    on conflict (login, thread_id) do update set read_through = excluded.read_through,
+      replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id`);
+  seed.aliases[controlId] = seed.aliases[thread.id];
+  for (const [id, copy] of mapping) seed.aliases[copy] = seed.aliases[id] ?? id;
+  await sql(`update asks set created_at = source.created_at
+    from asks source where asks.id = ${sqlLiteral(controlId)}::uuid and source.id = ${sqlLiteral(thread.id)}::uuid`);
+  const [selectedRead, controlRead] = await Promise.all([
+    getAsk(thread.id, { login: "alice", process: "b", headers: { "Dispatch-Trees": "1" } }),
+    getAsk(controlId, { login: "alice", process: "b", headers: { "Dispatch-Trees": "1" } }),
+  ]);
+  const core = (read: typeof selectedRead) => {
+    if (read.replies === null || read.replies.length === 0)
+      throw new Error("the retired timing control needs two nonempty conversations");
+    return {
+      question: read.ask.question,
+      options: read.ask.options?.map(({ label, description }) => ({ label, description })),
+      multiple: read.ask.multiple,
+      urgency: read.ask.urgency,
+      state: read.ask.state,
+      answer: read.ask.answer,
+      author: read.ask.author,
+      waitingOn: read.ask.waiting_on,
+      waitingOnPerson: read.ask.waiting_on_person,
+      replies: read.replies.map((reply) => ({
+        id: seed.aliases[reply.id] ?? reply.id,
+        body: reply.body,
+        author: reply.author,
+        ask: seed.aliases[reply.ask_id ?? ""] ?? reply.ask_id,
+        parent: seed.aliases[reply.reply_to ?? ""] ?? reply.reply_to,
+        answers: seed.aliases[reply.answers ?? ""] ?? reply.answers,
+        createdAt: reply.created_at,
+        editedAt: reply.edited_at,
+        deletedAt: reply.deleted_at,
+        deletedBy: reply.deleted_by,
+      })),
+    };
+  };
+  expect(core(controlRead)).toEqual(core(selectedRead));
+  const marks = JSON.parse(
+    await sql(`select jsonb_agg(jsonb_build_object('root', id, 'readThrough',
+    (select read_through from user_threads where thread_id = id and login = 'alice')) order by id)
+    from unnest(array[${sqlLiteral(thread.id)}::uuid, ${sqlLiteral(controlId)}::uuid]) id`)
+  ) as { root: string; readThrough: string | null }[];
+  expect(marks[0].readThrough).toBe(marks[1].readThrough);
+  const decoyId = seed.press.decoy.row.replace(/^reply:/, "");
+  const decoy = await getComment(decoyId, { process: "b" });
+  if (decoy.comment.issue_key === null) throw new Error("the decoy has no issue owner");
+  await createComment(
+    decoy.comment.issue_key,
+    { body: "The timing control is ready.", reply_to: decoyId },
+    { ...asSession(), process: "b" }
+  );
+  return {
+    thread: {
+      ...thread,
+      id: controlId,
+      row: controlId,
+      members: thread.members.map(mapped),
+      selected: mapped(thread.selected),
+      subtree: thread.subtree.map(mapped),
+      blocks: thread.blocks.map(mapped),
+    },
+    matched: { reader: "alice", selected: selectedRead, control: controlRead, marks },
+    selected: { artifact: ask.block_artifact.id, block: ask.block_id },
+  };
 }
 
 export async function seedConversationControl(

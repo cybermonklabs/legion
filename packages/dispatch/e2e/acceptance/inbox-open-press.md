@@ -170,6 +170,13 @@ Unavailable network phases are null.
 Compare those requests with `releasedAt` (the common harness release), each application's `receipt.at` (actual in-page receipt), `contentAt` (matching DOM state), and `paintedAt` / `paintedFrame` (the first native frame whose PNG contains the matching-state witness).
 A DOM commit or requestAnimationFrame callback alone is not paint.
 
+Both pages finish navigation, automatic-selection prerequisites, target-row actionability, pointer positioning and watcher installation before either measured row press.
+The harness then sends real pointer down/up commands concurrently, without per-side readiness waits inside dispatch.
+`readSetup.press` and `native-paint-stages.json` retain that preparation and each page's actual input and query history.
+Concurrent commands are not a claim of simultaneous browser receipt.
+The same setup checks apply to winning and losing pairs; missing or invalid preparation makes the comparison unavailable.
+The common-release frame verdict remains unadjusted: no input-skew subtraction, frame allowance, first-read alignment, cache reset, GET gate, waiting out the real refetch interval or retry-until-aligned.
+
 The retention row launches two independent Chromium headless-shell browsers with `--run-all-compositor-stages-before-draw`, one controlled target and GPU process per side.
 A shared GPU controller rejects overlapping external frame requests from separate targets.
 Each target is created with `Target.createTarget(enableBeginFrameControl: true)`.
@@ -224,8 +231,28 @@ A candidate painting in any later commanded frame than its base control fails.
 Equal frames pass; there is no one-frame allowance, averaging or majority rule.
 The separate opt-in calibration below applies this same comparator to five independent fixtures on frozen B/B as reader Alice.
 The selected-conversation calibration keeps separate conversations in B's list window and exercises refresh, withdrawal and rename (15 pairs).
-The reply calibrations open the same stored thread on both pages: add/edit/delete for nine thread kinds, and add only for Agent conversations (140 pairs).
-The real reply matrix has 28 pairs; together with the selected-conversation updates it gives 31 native-paint comparisons.
+The reply matrix has 34 add/edit/delete pairs, with additions only for Agent conversations; together with the three selected-conversation updates it gives 37 native-paint comparisons.
+Its five-fixture calibration has 170 reply pairs, plus the 15 selected-conversation pairs.
+The `decision-reply` fixture uses the answered decision's actual Reply row through `AskThreadPane` → `ThreadDocumentBody` → `DocumentPane` and the block-framed compact footer.
+It is not the thread-only answered-ask presentation.
+
+For `retired-decision`, the candidate opens the actual document retired by the seed's pre-mortem conversion.
+Frozen B opens a separate, real, unretired decision with the same open/unanswered state, question, options, reader, reply bodies and targets, and read-through state.
+Session-authored mutations keep the open question waiting on its person (`comment_create.go:askReplyTurn`); the same author makes its permitted corrections on both threads.
+Each update makes two real server writes and holds both pages' corresponding live events until the common release.
+The live B surface supplies relative timing only, never expected retired content or permissions.
+The claim is that the retired candidate applies these matched permitted mutations no later than frozen B applies them to the live control; this proves neither a retired-base opening nor the original press's 200 ms budget.
+The retired-key B/B calibration opens only the real live control on both pages and is labelled `live-control-calibration`; it cannot discharge the retired result check.
+
+`inbox-thread-retired.ts` independently reads the actual retired ask, its current document and served block, issue and Inbox membership as Alice from frozen B, retaining the full acting-reader answer.
+It combines those reads with the stored retirement, the ask node's latest invalid-reason tuple and the registered schema versions.
+A successful frozen text read bounds the document's required schema by that frozen version; the check requires the registered versions to agree and applies `schemaFleet.admits` to the page's recorded schema inputs.
+Unknown, invalid, copied, inaccessible, closed or schema-read-only facts grant no controls and fail this fixture.
+The candidate's observed readiness must independently match the retirement admission and selected block.
+Question/options/state, complete expanded reply membership and order, body text and edited/deleted marks, primary action and composer choice are checked before and after updates.
+The final retired menu census must match its owning rules and exclude Rewrite.
+The helper records the exact frozen/server/editor rule paths; neither the live control nor candidate output supplies the expected question, replies or actions.
+`proof-retired-missing-content`, `proof-retired-stale-content`, `proof-retired-slower-update`, `proof-retired-actions` and `proof-retired-empty-control` mutate the actual retired proof and must fail.
 `proof-slower-add`, `proof-slower-edit`, `proof-slower-delete` and `proof-missing-reply-pair` are executable negative controls for the reply proof.
 `paint-calibration.json` preserves every pair, including incomplete observations, signed frame deltas, rejection counts and min/median/max per kind.
 Any later or incomplete pair sets `summary.comparativeProofAvailable=false`: this is an instrument diagnostic, not a product pass or failure.

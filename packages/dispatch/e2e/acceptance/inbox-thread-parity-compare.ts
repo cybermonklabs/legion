@@ -136,12 +136,26 @@ export interface ConversationReadActivity {
   }[];
 }
 
+export interface PairedPressSetup {
+  preparedAt: number;
+  dispatchedAt: number;
+  finishedAt: number;
+  targets: {
+    row: string;
+    readyAt: number;
+    x: number;
+    y: number;
+    selectedBefore: string;
+  }[];
+}
+
 export interface ConversationReadSetup {
   readStart: "quiescent" | "scheduled";
   minimumIntervalMs: number;
   checkedAt: number;
   selected: ConversationReadActivity;
   control: ConversationReadActivity;
+  press?: PairedPressSetup;
 }
 export interface ConversationInteraction {
   draft: string | null;
@@ -253,6 +267,8 @@ export const REPLY_PAIR_UPDATES = {
   "open-ask": ["add", "edit", "delete"],
   approval: ["add", "edit", "delete"],
   decision: ["add", "edit", "delete"],
+  "decision-reply": ["add", "edit", "delete"],
+  "retired-decision": ["add", "edit", "delete"],
 } as const satisfies Record<string, readonly ReplyUpdate[]>;
 export type ReplyPairKind = keyof typeof REPLY_PAIR_UPDATES;
 export type ReplyPairKey = `${ReplyPairKind}/${ReplyUpdate}`;
@@ -278,6 +294,61 @@ export interface ReplyUpdatePair extends PaintedPair {
   arrivals: { selected: number[]; control: number[] };
   before: { selected: Turn[]; control: Turn[] };
   after: { selected: Turn[]; control: Turn[] };
+  retired?: RetiredTimingProof;
+}
+
+export interface RetiredQuestionState {
+  reader: string;
+  question: string;
+  options: string[];
+  state: string;
+  replies: { id: string; body: string; deleted: boolean; edited: boolean }[];
+  menu: { action: string; disabled: boolean }[];
+  primary: { name: string; disabled: boolean } | null;
+  replyComposer: boolean;
+}
+
+export interface RetiredQuestionStage {
+  source: {
+    commit: string;
+    process: string;
+    paths: string[];
+    rules: string[];
+  };
+  facts: {
+    retiredAt: string | null;
+    retiredHeader: string | null;
+    blockValid: boolean;
+    blockId: string;
+    ownBlock: boolean;
+    member: boolean;
+    ownerOpen: boolean;
+    waitingOnPerson: string;
+    answer: Json;
+    readThrough: string | null;
+    schema: {
+      pageVersion: number;
+      pageCreatable: number;
+      frozenVersion: number;
+      fleet: { version: number; creatable: number }[];
+    };
+    read: Json;
+  };
+  expected: RetiredQuestionState;
+  drawn: Omit<RetiredQuestionState, "menu"> & {
+    menu: RetiredQuestionState["menu"] | null;
+    retiredNotice: boolean;
+    roomFree: boolean;
+  };
+}
+
+export interface RetiredTimingProof {
+  kind: "retired-versus-live" | "live-control-calibration";
+  selectedRoot: string;
+  controlRoot: string;
+  before?: RetiredQuestionStage;
+  after?: RetiredQuestionStage;
+  writes: { selected: string; control: string };
 }
 export interface NativePaintFrame {
   index: number;
@@ -384,6 +455,11 @@ const CONTROLS = [
   "proof-slower-edit",
   "proof-slower-delete",
   "proof-missing-reply-pair",
+  "proof-retired-missing-content",
+  "proof-retired-stale-content",
+  "proof-retired-slower-update",
+  "proof-retired-actions",
+  "proof-retired-empty-control",
 ] as const;
 export type Control = (typeof CONTROLS)[number];
 
@@ -678,6 +754,44 @@ function registrySideDifferences(
 
 function pairDeliveryDifferences(pair: PaintedPair, at: string, out: string[]): void {
   differences(pair.selectedEvents, pair.controlEvents, `${at}.delivery.events`, out);
+  const press = pair.readSetup?.press;
+  if (press === undefined) out.push(`${at}: missing two-phase press setup`);
+  else {
+    if (
+      press.targets.length !== 2 ||
+      !(
+        press.preparedAt <= press.dispatchedAt &&
+        press.dispatchedAt <= press.finishedAt &&
+        press.finishedAt <= pair.releasedAt
+      ) ||
+      press.targets.some(
+        (target) =>
+          !Number.isFinite(target.readyAt) ||
+          target.readyAt > press.preparedAt ||
+          !Number.isFinite(target.x) ||
+          !Number.isFinite(target.y) ||
+          target.row === "" ||
+          target.selectedBefore === "" ||
+          target.selectedBefore === target.row
+      )
+    )
+      out.push(`${at}: invalid two-phase press setup`);
+    for (const [index, side] of ["selected", "control"].entries()) {
+      const target = press.targets[index];
+      const observed = pair.observations[side as "selected" | "control"];
+      if (
+        target === undefined ||
+        !observed.inputs.some(
+          (input) =>
+            input.kind === "pointerdown" &&
+            input.row === target.row &&
+            input.at >= press.dispatchedAt &&
+            input.at <= press.finishedAt
+        )
+      )
+        out.push(`${at}.${side}: prepared row has no matching real pointer input`);
+    }
+  }
   if (
     !Number.isFinite(pair.releasedAt) ||
     pair.selected.releasedAt !== pair.releasedAt ||
@@ -844,10 +958,81 @@ export function relativeUpdatePaintDifferences(update: PaintedPair, at: string):
   return out;
 }
 
+export function retiredQuestionDifferences(stage: RetiredQuestionStage, at: string): string[] {
+  const out: string[] = [];
+  differences(FROZEN_THREAD_BASE, stage.source.commit, `${at}.oracle.commit`, out);
+  differences("b", stage.source.process, `${at}.oracle.process`, out);
+  if (stage.source.paths.length < 5 || stage.source.rules.length < 8)
+    out.push(`${at}: incomplete independent question sources`);
+  const facts = stage.facts;
+  if (facts.retiredAt === null || facts.retiredHeader !== "?1")
+    out.push(`${at}: missing actual retirement evidence`);
+  if (
+    !facts.blockValid ||
+    !facts.ownBlock ||
+    !facts.member ||
+    !facts.ownerOpen ||
+    facts.waitingOnPerson !== "alice" ||
+    facts.answer !== null
+  )
+    out.push(`${at}: unknown or ineligible retired-question facts grant no controls`);
+  const schema = facts.schema;
+  const minVersion = Math.min(...schema.fleet.map((process) => process.version));
+  const maxCreatable = Math.max(...schema.fleet.map((process) => process.creatable));
+  if (
+    schema.fleet.length === 0 ||
+    !Number.isInteger(schema.pageVersion) ||
+    !Number.isInteger(schema.pageCreatable) ||
+    schema.pageCreatable < 1 ||
+    schema.frozenVersion < 1 ||
+    schema.fleet.some(
+      (process) => process.version !== schema.frozenVersion || process.creatable < 1
+    ) ||
+    schema.pageVersion < Math.max(schema.frozenVersion, maxCreatable) ||
+    schema.pageCreatable > Math.min(minVersion, maxCreatable)
+  )
+    out.push(`${at}: unknown or read-only schema disposition grants no controls`);
+  const member = (value: Json, key: string): Json | undefined =>
+    value !== null && typeof value === "object" && !Array.isArray(value) ? value[key] : undefined;
+  const readiness = member(facts.read, "readiness");
+  if (readiness === undefined) out.push(`${at}: missing observed retirement admission`);
+  else {
+    differences(
+      { state: "refused", code: "DOCUMENT_RETIRED", otherwise: "writable" },
+      member(readiness, "admission"),
+      `${at}.admission`,
+      out
+    );
+    const token = member(readiness, "document");
+    if (typeof token !== "string" || !/^sha256:[0-9a-f]{64}$/.test(token))
+      out.push(`${at}: missing coherent retired-document token`);
+    const node = member(readiness, "node");
+    const attrs = node === undefined ? undefined : member(node, "attrs");
+    if (
+      node === undefined ||
+      member(node, "type") !== "ask" ||
+      attrs === undefined ||
+      member(attrs, "blockId") !== facts.blockId ||
+      (member(attrs, "invalid") != null && member(attrs, "invalid") !== "")
+    )
+      out.push(`${at}: readiness does not describe the independently validated selected block`);
+  }
+  const { retiredNotice, roomFree, menu, ...drawn } = stage.drawn;
+  const { menu: expectedMenu, ...expected } = stage.expected;
+  if (!retiredNotice || !roomFree) out.push(`${at}: the real retired context was not drawn`);
+  differences(expected, drawn, `${at}.content-and-actions`, out);
+  if (menu !== null) differences(expectedMenu, menu, `${at}.menu`, out);
+  return out;
+}
+
 /** A reply pair's equal delivery, the same content on both builds before and after the change,
  *  a base control that shows the change, and the candidate's first visible paint frame no later
  *  than the base's. */
-export function replyPairDifferences(pair: ReplyUpdatePair, at: string): string[] {
+export function replyPairDifferences(
+  pair: ReplyUpdatePair,
+  at: string,
+  calibration = false
+): string[] {
   const out: string[] = [];
   differences("alice", pair.reader, `${at}.reader`, out);
   pairDeliveryDifferences(pair, at, out);
@@ -875,6 +1060,38 @@ export function replyPairDifferences(pair: ReplyUpdatePair, at: string): string[
   const removes = pair.update === "delete";
   if (shows(pair.before.control) !== removes || shows(pair.after.control) === removes)
     out.push(`${at}: the base control does not show the ${pair.update}`);
+  if (pair.thread === "retired-decision") {
+    const proof = pair.retired;
+    if (proof === undefined) out.push(`${at}: missing independent retired-question oracle`);
+    else if (proof.kind === "live-control-calibration") {
+      if (!calibration) out.push(`${at}: a live calibration cannot prove the retired result`);
+    } else {
+      if (
+        proof.selectedRoot === proof.controlRoot ||
+        proof.writes.selected === proof.writes.control ||
+        proof.selectedRoot === "" ||
+        proof.controlRoot === "" ||
+        proof.writes.selected === "" ||
+        proof.writes.control === ""
+      )
+        out.push(`${at}: retired timing needs separate real threads and paired writes`);
+      for (const key of ["before", "after"] as const) {
+        const stage = proof[key];
+        if (stage === undefined)
+          out.push(`${at}.${key}: missing independent retired-question oracle`);
+        else out.push(...retiredQuestionDifferences(stage, `${at}.retired.${key}`));
+      }
+      if (proof.before !== undefined && proof.after !== undefined)
+        differences(
+          proof.before.facts.readThrough,
+          proof.after.facts.readThrough,
+          `${at}.retired.read-mark`,
+          out
+        );
+      if (pair.update === "delete" && proof.after?.drawn.menu == null)
+        out.push(`${at}: missing retired-action census after the update sequence`);
+    }
+  }
   out.push(...relativeUpdatePaintDifferences(pair, at));
   return out;
 }
@@ -887,7 +1104,9 @@ function calibrationFailures(pair: CalibrationPair): string[] {
       ...relativeUpdatePaintDifferences(pair.update, pair.kind),
     ];
   }
-  return pair.update === null ? ["missing update"] : replyPairDifferences(pair.update, pair.kind);
+  return pair.update === null
+    ? ["missing update"]
+    : replyPairDifferences(pair.update, pair.kind, true);
 }
 
 export function summarizeCalibration(pairs: readonly CalibrationPair[]): CalibrationSummary {
@@ -1368,6 +1587,36 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
     return value;
   };
   if (control.startsWith("proof-")) {
+    if (control.startsWith("proof-retired-")) {
+      const update =
+        control === "proof-retired-stale-content"
+          ? "edit"
+          : control === "proof-retired-actions"
+            ? "delete"
+            : "add";
+      const pair = need(
+        copy.records.find(
+          (record) =>
+            record.replyPair?.thread === "retired-decision" && record.replyPair.update === update
+        )?.replyPair,
+        `a retired ${update} pair`
+      );
+      const proof = need(pair.retired, "the actual retired host's proof");
+      const after = need(proof.after, "the retired after-stage");
+      if (control === "proof-retired-missing-content") after.drawn.replies.pop();
+      else if (control === "proof-retired-stale-content")
+        after.drawn.replies = structuredClone(
+          need(proof.before, "the retired before-stage").drawn.replies
+        );
+      else if (control === "proof-retired-actions")
+        need(after.drawn.menu ?? undefined, "the retired action census").push({
+          action: "rewrite",
+          disabled: false,
+        });
+      else if (control === "proof-retired-empty-control") pair.before.control = [];
+      else pair.selected.paintedFrame = (pair.selected.paintedFrame ?? 0) + 1;
+      return copy;
+    }
     if (control === "proof-missing-reply-pair") {
       const index = copy.records.findIndex((record) => record.replyPair !== undefined);
       if (index < 0) throw new Error(`control ${control} needs a reply pair`);

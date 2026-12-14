@@ -24,20 +24,27 @@ import {
   deleteMessage,
   editComment,
   editMessage,
+  getAsk,
   listAgentMessages,
   replyToMessageDelivery,
 } from "./api";
 import { apiPinCookie, pagePinCookie } from "./harness-processes";
 import { observePairPage, readEventReceipt } from "./inbox-thread-pair-observations";
-import { type ParitySeed, type ParityThread, seedThreadParity } from "./inbox-thread-parity-seed";
+import {
+  type ParitySeed,
+  type ParityThread,
+  seedRetiredTimingControl,
+  seedThreadParity,
+} from "./inbox-thread-parity-seed";
 import {
   type ControlledPaintPair,
   controlledPaintPair,
+  expandThread,
   holdConversationEvents,
   launchPaintBrowsers,
   measureNativePaint,
   normalizedJson,
-  openParityThread,
+  openPairedParityThreads,
   PAINT_BROWSER_FLAGS,
   PAINT_FRAME_INTERVAL_MS,
   type PaintStages,
@@ -46,7 +53,8 @@ import {
   threadSelector,
   writeParity,
 } from "./inbox-thread-parity-snapshot";
-import { THREAD_SESSION } from "./inbox-threads";
+import { captureRetiredQuestion, watchRetiredReadiness } from "./inbox-thread-retired";
+import { asSession, THREAD_SESSION } from "./inbox-threads";
 import { expect } from "./test";
 import { signIn } from "./users";
 
@@ -69,6 +77,9 @@ interface ReplyFixture {
   kind: ReplyPairKind;
   fixture: number;
   thread: ParityThread;
+  controlThread: ParityThread;
+  retiredReadiness?: ReturnType<typeof watchRetiredReadiness>;
+  liveControlCalibration: boolean;
   aliases: Record<string, string>;
   pair: ControlledPaintPair;
   events: readonly [EventHold, EventHold];
@@ -128,9 +139,11 @@ async function writeChange(
   thread: ParityThread,
   update: ReplyUpdate,
   body: string,
-  reply: string | null
+  reply: string | null,
+  process?: Build
 ): Promise<string> {
-  const writer = { login: "bob" };
+  const writer =
+    thread.kind === "retired-decision" ? { ...asSession(), process } : { login: "bob", process };
   if (update !== "add") {
     if (reply === null) throw new Error(`a reply ${update} has no reply to change`);
     if (thread.storage === "message") {
@@ -363,53 +376,90 @@ async function measureReplyUpdate(
   info: TestInfo,
   opened: ReplyFixture,
   update: ReplyUpdate,
-  reply: string | null,
+  reply: readonly [string | null, string | null],
   readStart: ReadStart
-): Promise<{ id: string; replyPair: ReplyUpdatePair; evidence: ParityRecord["evidence"] }> {
-  const { pair, events, thread, aliases } = opened;
+): Promise<{
+  ids: readonly [string, string];
+  replyPair: ReplyUpdatePair;
+  evidence: ParityRecord["evidence"];
+}> {
+  const { pair, events, thread, controlThread, aliases } = opened;
+  const threads = [thread, controlThread] as const;
   const stage = `${opened.kind}/${opened.fixture}/${update}`;
   const key = `reply-${opened.kind}-${opened.fixture}-${update}`;
-  const selector = threadSelector(thread);
+  const selectors = threads.map((target) => threadSelector(target));
   const label = `Paired ${opened.kind} reply ${opened.fixture}`;
   const text = `${label} ${update === "add" ? "added" : "edited"}.`;
   const previous = update === "edit" ? `${label} added.` : null;
   const before = await Promise.all(
     pair.pages.map((page, side) =>
-      pair.stages.run(`${stage}/${side}/before`, () => settledTurns(page, selector), 35_000)
+      pair.stages.run(`${stage}/${side}/before`, () => settledTurns(page, selectors[side]), 35_000)
     )
   );
+  const retiredReadiness = opened.retiredReadiness;
+  const retiredBefore =
+    retiredReadiness === undefined
+      ? undefined
+      : await pair.stages.run(
+          `${stage}/retired-before-oracle`,
+          async () =>
+            captureRetiredQuestion(pair.pages[0], thread, aliases, await retiredReadiness.read()),
+          15_000
+        );
   for (const hold of events) hold.hold();
   let released = false;
   try {
     const mutatedAt = Date.now();
-    const id = await pair.stages.run(
+    const ids = await pair.stages.run(
       `${stage}/write`,
-      () => writeChange(thread, update, text, reply),
+      async (): Promise<readonly [string, string]> => {
+        if (thread.id === controlThread.id) {
+          const id = await writeChange(thread, update, text, reply[0]);
+          return [id, id];
+        }
+        const written = await Promise.all([
+          writeChange(thread, update, text, reply[0], "a"),
+          writeChange(controlThread, update, text, reply[1], "b"),
+        ]);
+        return [written[0], written[1]];
+      },
       15_000
     );
     const answeredAt = Date.now();
     const type = `${thread.storage === "message" ? "message" : "comment"}.${EVENT_ACTIONS[update]}`;
-    const matching = (hold: EventHold) =>
-      hold.events().filter((event) => event.type === type && event.message === id);
-    const named = (hold: EventHold) => matching(hold).map((event) => `${event.type}:reply`);
+    const matching = (hold: EventHold, side: number) =>
+      hold.events().filter((event) => event.type === type && event.message === ids[side]);
+    const named = (hold: EventHold, side: number) =>
+      matching(hold, side).map((event) => `${event.type}:reply`);
     await pair.stages.run(
       `${stage}/events-held`,
       () =>
         expect
-          .poll(() => events.every((hold) => named(hold).length > 0), { timeout: 10_000 })
+          .poll(() => events.every((hold, side) => named(hold, side).length > 0), {
+            timeout: 10_000,
+          })
           .toBe(true),
       12_000
     );
     const delivered = events.map(named);
-    const arrivals = events.map((hold) => matching(hold).map((event) => event.arrivedAt));
+    const arrivals = events.map((hold, side) =>
+      matching(hold, side).map((event) => event.arrivedAt)
+    );
     const held = events.map((hold) => hold.events());
-    const receiptIds = events.map((hold) => matching(hold).map((event) => event.id));
+    const receiptIds = events.map((hold, side) => matching(hold, side).map((event) => event.id));
     const focus = await Promise.all(
       pair.pages.map((page, side) =>
         pair.stages.run(`${stage}/${side}/witness-install`, () =>
           prepareReplyWitness(
             page,
-            { selector, row: thread.row, root: thread.id, update, text, previous },
+            {
+              selector: selectors[side],
+              row: threads[side].row,
+              root: threads[side].id,
+              update,
+              text,
+              previous,
+            },
             aliases
           )
         )
@@ -442,10 +492,43 @@ async function measureReplyUpdate(
     );
     const after = await Promise.all(
       pair.pages.map((page, side) =>
-        pair.stages.run(`${stage}/${side}/after`, () => settledTurns(page, selector), 35_000)
+        pair.stages.run(`${stage}/${side}/after`, () => settledTurns(page, selectors[side]), 35_000)
       )
     );
-    aliases[id] = `${opened.kind}/paired-${opened.fixture}`;
+    for (const id of ids) aliases[id] = `${opened.kind}/paired-${opened.fixture}`;
+    const retiredAfter =
+      retiredReadiness === undefined
+        ? undefined
+        : await pair.stages.run(
+            `${stage}/retired-after-oracle`,
+            async () =>
+              captureRetiredQuestion(
+                pair.pages[0],
+                thread,
+                aliases,
+                await retiredReadiness.read(),
+                update === "delete"
+              ),
+            15_000
+          );
+    const stored =
+      opened.kind !== "retired-decision"
+        ? undefined
+        : await Promise.all(
+            threads.map(async (target, side) => {
+              const read = await getAsk(target.id, { login: "alice", process: "b" });
+              if (read.replies === null) throw new Error("the written ask has no conversation");
+              const saved = read.replies.find((entry) => entry.id === ids[side]);
+              expect(saved?.ask_id).toBe(target.id);
+              expect(saved?.issue_key).toBe(target.issue);
+              expect(saved?.reply_to).toBeNull();
+              expect(saved?.author).toMatchObject({
+                id: THREAD_SESSION.session_id,
+                kind: "session",
+              });
+              return saved;
+            })
+          );
     const delivery = {
       reads: normalizedJson(pair.readActivity(), aliases),
       observations: normalizedJson(measured.observations, aliases),
@@ -455,15 +538,15 @@ async function measureReplyUpdate(
       turns.map((turn) => ({
         ...turn,
         id: aliases[turn.id] ?? turn.id,
-        text: turn.text.replaceAll(id, aliases[id]),
+        text: ids.reduce((text, id) => text.replaceAll(id, aliases[id]), turn.text),
       }));
     return {
-      id,
+      ids,
       replyPair: {
         thread: opened.kind,
         update,
         reader: "alice",
-        reply: aliases[id],
+        reply: aliases[ids[0]],
         text,
         mutatedAt,
         answeredAt,
@@ -478,12 +561,26 @@ async function measureReplyUpdate(
         after: { selected: named_(after[0]), control: named_(after[1]) },
         nativePaint: { selected: measured.evidence[0], control: measured.evidence[1] },
         readSetup: measured.readSetup,
+        retired:
+          opened.kind !== "retired-decision"
+            ? undefined
+            : {
+                kind: opened.liveControlCalibration
+                  ? "live-control-calibration"
+                  : "retired-versus-live",
+                selectedRoot: thread.id,
+                controlRoot: controlThread.id,
+                before: retiredBefore,
+                after: retiredAfter,
+                writes: { selected: ids[0], control: ids[1] },
+              },
       },
       evidence: {
         focus: normalizedJson(focus, aliases),
         held: normalizedJson(held, aliases),
         latest: normalizedJson(measured.states, aliases),
         ...delivery,
+        stored: normalizedJson(stored ?? null, aliases),
       },
     };
   } finally {
@@ -541,6 +638,19 @@ async function withReplyFixture<T>(
 ): Promise<T> {
   const thread = seed.threads[kind];
   const name = `${kind}/${fixture}`;
+  const retiredControl =
+    kind === "retired-decision"
+      ? await stages.run(
+          "seed/retired-live-timing-control",
+          () => seedRetiredTimingControl(seed),
+          30_000
+        )
+      : undefined;
+  const controlThread = retiredControl?.thread ?? thread;
+  if (retiredControl !== undefined)
+    stages.observe("retired/timing-control-matched-state", retiredControl.matched);
+  const threads = [builds[0] === "b" ? controlThread : thread, controlThread] as const;
+  const liveControlCalibration = kind === "retired-decision" && builds[0] === "b";
   const contexts: BrowserContext[] = [];
   const cleanupErrors: string[] = [];
   let pair: ControlledPaintPair | null = null;
@@ -563,8 +673,16 @@ async function withReplyFixture<T>(
       );
       await stages.run(`${name}/${side}/sign-in`, () => signIn(context, "alice"));
     }
-    pair = await controlledPaintPair([contexts[0], contexts[1]], stages, isThreadRead(thread));
-    const pages = pair.pages;
+    const reads = threads.map(isThreadRead);
+    pair = await controlledPaintPair([contexts[0], contexts[1]], stages, (url) =>
+      reads.some((matches) => matches(url))
+    );
+    const activePair = pair;
+    const pages = activePair.pages;
+    const retiredReadiness =
+      retiredControl !== undefined && !liveControlCalibration
+        ? watchRetiredReadiness(pages[0], retiredControl.selected)
+        : undefined;
     const events = [
       await stages.run(`${name}/0/event-hold`, () => holdConversationEvents(pages[0])),
       await stages.run(`${name}/1/event-hold`, () => holdConversationEvents(pages[1])),
@@ -574,18 +692,30 @@ async function withReplyFixture<T>(
     await Promise.all(pages.map((page) => observePairPage(page)));
     await Promise.all(
       pages.map((page, side) =>
-        stages.run(
-          `${name}/${side}/open`,
-          async () => {
-            await page.goto("/?assignee=everyone");
-            await openParityThread(page, seed, thread);
-          },
-          30_000
-        )
+        stages.run(`${name}/${side}/navigation`, () => page.goto("/?assignee=everyone"), 30_000)
       )
     );
+    await stages.run(
+      `${name}/paired-open`,
+      () => openPairedParityThreads(activePair, seed, threads),
+      30_000
+    );
+    if (kind === "retired-decision")
+      await Promise.all(
+        pages.map((page, side) => stages.run(`${name}/${side}/expand`, () => expandThread(page)))
+      );
     outcome = {
-      value: await run({ kind, fixture, thread, aliases: { ...seed.aliases }, pair, events }),
+      value: await run({
+        kind,
+        fixture,
+        thread: threads[0],
+        controlThread: threads[1],
+        retiredReadiness,
+        liveControlCalibration,
+        aliases: { ...seed.aliases },
+        pair,
+        events,
+      }),
     };
   } catch (error) {
     outcome = { error };
@@ -627,10 +757,10 @@ export async function recordReplyPairs(
     await withPaintBrowsers(stages, async (native) => {
       const seed = await seedWithWriter(browser, stages);
       await withReplyFixture(native, stages, ["a", "b"], seed, kind, 1, async (opened) => {
-        let reply: string | null = null;
+        let reply: readonly [string | null, string | null] = [null, null];
         for (const update of updates) {
           const measured = await measureReplyUpdate(info, opened, update, reply, "scheduled");
-          reply = measured.id;
+          reply = measured.ids;
           records.push({
             key: `reply-pair/${kind}/${update}`,
             replyPair: measured.replyPair,
@@ -706,11 +836,11 @@ export async function calibrateReplyPairs(
                 version: opened.pair.version,
                 browserVersion: opened.pair.browserVersion,
               });
-              let reply: string | null = null;
+              let reply: readonly [string | null, string | null] = [null, null];
               for (const update of updates) {
                 const pairKind: ReplyPairKey = `${kind}/${update}`;
                 const measured = await measureReplyUpdate(info, opened, update, reply, "quiescent");
-                reply = measured.id;
+                reply = measured.ids;
                 pairs.push({
                   fixture,
                   kind: pairKind,
@@ -718,9 +848,11 @@ export async function calibrateReplyPairs(
                     measured.replyPair.selected.paintedFrame !== null &&
                     measured.replyPair.control.paintedFrame !== null,
                   update: measured.replyPair,
-                  instrumentFailures: replyPairDifferences(measured.replyPair, pairKind).filter(
-                    (failure) => !failure.includes("slower than")
-                  ),
+                  instrumentFailures: replyPairDifferences(
+                    measured.replyPair,
+                    pairKind,
+                    true
+                  ).filter((failure) => !failure.includes("slower than")),
                   error: null,
                 });
                 await saveReport();

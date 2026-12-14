@@ -64,6 +64,7 @@ import {
   launchPaintBrowsers,
   measureNativePaint,
   normalizedJson,
+  openPairedParityThreads,
   openParityThread,
   PAINT_BROWSER_FLAGS,
   PAINT_FRAME_INTERVAL_MS,
@@ -914,23 +915,28 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     const controlMark = await paint.stages.run("retention/control-read-mark-hook", () =>
       holdAgentReadMark(control.page)
     );
-    await paint.stages.run("retention/selected-open", () => openSelected(fixture), 20_000);
-    await paint.stages.run("retention/control-navigation", () =>
-      control.page.goto("/?assignee=everyone")
+    await Promise.all(
+      [page, control.page].map((tab, side) =>
+        paint.stages.run(`retention/${side}/navigation`, () => tab.goto("/?assignee=everyone"))
+      )
     );
-    await paint.stages.run("retention/control-observer", () =>
-      watchConversation(control.page, control.thread, seed.aliases)
+    await Promise.all([
+      watchConversation(page, thread, seed.aliases),
+      watchConversation(control.page, control.thread, seed.aliases),
+    ]);
+    await paint.stages.run(
+      "retention/paired-open",
+      () => openPairedParityThreads(paint, seed, [thread, control.thread]),
+      30_000
     );
-    await paint.stages.run("retention/control-open", () =>
-      openParityThread(control.page, seed, control.thread)
+    await Promise.all(
+      [page, control.page].map((tab, side) =>
+        paint.stages.run(`retention/${side}/expand`, async () => {
+          await expandThread(tab);
+          await inboxPane(tab).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
+        })
+      )
     );
-    await paint.stages.run("retention/control-expand", async () => {
-      await expandThread(control.page);
-      await inboxPane(control.page)
-        .locator("[data-inbox-thread-turn]")
-        .last()
-        .scrollIntoViewIfNeeded();
-    });
     const stages: ConversationStage[] = [await currentStage("selected", fixture)];
     const selectedPayload = (await paint.stages.run(
       "retention/selected-read-mark-arrival",
@@ -1569,26 +1575,37 @@ async function runNativeCalibration(
           );
         }
         paint = await controlledPaintPair([contexts[0], contexts[1]], diagnostic);
+        const measuring = paint;
         runtimes.push({ fixture, version: paint.version, browserVersion: paint.browserVersion });
         const pages = paint.pages;
         const holds = await diagnostic.run(`calibration/${fixture}/event-hooks`, () =>
           Promise.all(pages.map((page) => holdConversationEvents(page)))
         );
         await Promise.all(pages.map((page) => observePairPage(page)));
-        for (const side of [0, 1] as const) {
-          const page = paint.pages[side];
-          await diagnostic.run(`calibration/${fixture}/${side}/navigation`, () =>
-            page.goto("/?assignee=everyone")
-          );
-          await diagnostic.run(`calibration/${fixture}/${side}/observer`, () =>
-            watchConversation(page, threads[side], aliases)
-          );
-          await diagnostic.run(`calibration/${fixture}/${side}/open`, () =>
-            openParityThread(page, seed, threads[side])
-          );
-          await diagnostic.run(`calibration/${fixture}/${side}/expand`, () => expandThread(page));
-        }
-        const measuring = paint;
+        await Promise.all(
+          pages.map((page, side) =>
+            diagnostic.run(`calibration/${fixture}/${side}/navigation`, () =>
+              page.goto("/?assignee=everyone")
+            )
+          )
+        );
+        await Promise.all(
+          pages.map((page, side) =>
+            diagnostic.run(`calibration/${fixture}/${side}/observer`, () =>
+              watchConversation(page, threads[side], aliases)
+            )
+          )
+        );
+        await diagnostic.run(
+          `calibration/${fixture}/paired-open`,
+          () => openPairedParityThreads(measuring, seed, [threads[0], threads[1]]),
+          30_000
+        );
+        await Promise.all(
+          pages.map((page, side) =>
+            diagnostic.run(`calibration/${fixture}/${side}/expand`, () => expandThread(page))
+          )
+        );
         for (const kind of kinds) {
           let rename: Awaited<ReturnType<typeof registryResponsePair>> | undefined;
           let update: RelativeConversationUpdate | null = null;

@@ -7,6 +7,7 @@ import {
   aliasConversationDrawn,
   browserRequestTiming,
   type CalibrationPair,
+  type ConversationReadSetup,
   type ConversationStage,
   compareFrozenParity,
   compareParity,
@@ -29,6 +30,7 @@ import {
   paintWitnessGreenPrefix,
   type ReplyPairKey,
   type ReplyUpdatePair,
+  type RetiredQuestionStage,
   type ReversePinStage,
   refetchIntervalWaitMs,
   replyPairDifferences,
@@ -788,6 +790,7 @@ function frozenProofs(): SelectedConversationProof[] {
       selected: browserObservation(kind === "registry-rename"),
       control: browserObservation(kind === "registry-rename"),
     },
+    readSetup: pairReadSetup(),
     selectedContent: structuredClone(stage.authoritative),
     controlContent: structuredClone(stage.authoritative),
     selectedEvents: kind === "registry-rename" ? [] : ["event-1"],
@@ -860,6 +863,80 @@ function frozenProofs(): SelectedConversationProof[] {
   ];
 }
 
+function pairReadSetup(): ConversationReadSetup {
+  return {
+    readStart: "scheduled",
+    minimumIntervalMs: 1000,
+    checkedAt: 100,
+    selected: { inFlight: 0, lastObservedAt: 20, requests: [] },
+    control: { inFlight: 0, lastObservedAt: 20, requests: [] },
+    press: {
+      preparedAt: 7,
+      dispatchedAt: 8,
+      finishedAt: 12,
+      targets: [0, 1].map(() => ({
+        row: "reply:root",
+        selectedBefore: "reply:decoy",
+        readyAt: 6,
+        x: 10,
+        y: 20,
+      })),
+    },
+  };
+}
+
+const retiredStage = (turns: { id: string; text: string }[]): RetiredQuestionStage => {
+  const expected = {
+    reader: "alice",
+    question: "Which retained reading ships first?",
+    options: ["The list", "The thread", "Other"],
+    state: "open",
+    replies: turns.map((turn) => ({ id: turn.id, body: turn.text, deleted: false, edited: false })),
+    menu: [
+      { action: "hand-on", disabled: false },
+      { action: "decline", disabled: false },
+      { action: "define", disabled: true },
+    ],
+    primary: { name: "Ask back", disabled: true },
+    replyComposer: false,
+  };
+  return {
+    source: {
+      commit: FROZEN_THREAD_BASE,
+      process: "b",
+      paths: ["/asks/retired", "/text/retired", "/issue", "/inbox", "/artifact/retired"],
+      rules: ["validation", "schema", "owner", "membership", "reader", "state", "menu", "reply"],
+    },
+    facts: {
+      retiredAt: "2026-01-01T00:00:00Z",
+      retiredHeader: "?1",
+      blockValid: true,
+      blockId: "retired-block",
+      ownBlock: true,
+      member: true,
+      ownerOpen: true,
+      waitingOnPerson: "alice",
+      answer: null,
+      readThrough: null,
+      schema: {
+        pageVersion: 3,
+        pageCreatable: 3,
+        frozenVersion: 3,
+        fleet: [{ version: 3, creatable: 3 }],
+      },
+      read: {
+        readiness: {
+          document: `sha256:${"0".repeat(64)}`,
+          admission: { state: "refused", code: "DOCUMENT_RETIRED", otherwise: "writable" },
+          node: { type: "ask", attrs: { blockId: "retired-block" } },
+        },
+      },
+    },
+    expected,
+    drawn: { ...structuredClone(expected), retiredNotice: true, roomFree: true },
+  };
+};
+
 function replyPair(key: ReplyPairKey): ReplyUpdatePair {
   const [kind, update] = key.split("/") as [ReplyUpdatePair["thread"], ReplyUpdatePair["update"]];
   const root = turn(`${kind}/root`, "Root words");
@@ -906,6 +983,18 @@ function replyPair(key: ReplyPairKey): ReplyUpdatePair {
     controlEvents: [event],
     arrivals: { selected: [60], control: [70] },
     observations: { selected: browserObservation(), control: browserObservation() },
+    readSetup: pairReadSetup(),
+    retired:
+      kind !== "retired-decision"
+        ? undefined
+        : {
+            kind: "retired-versus-live",
+            selectedRoot: "retired",
+            controlRoot: "live",
+            before: retiredStage(before),
+            after: retiredStage(after),
+            writes: { selected: "retired-reply", control: "live-reply" },
+          },
     before: { selected: structuredClone(before), control: structuredClone(before) },
     after: { selected: structuredClone(after), control: structuredClone(after) },
     nativePaint: { selected: nativePaintFixture(), control: nativePaintFixture() },
@@ -1054,7 +1143,33 @@ describe("equal-delivery reply pairs", () => {
       "decision/add",
       "decision/edit",
       "decision/delete",
+      "decision-reply/add",
+      "decision-reply/edit",
+      "decision-reply/delete",
+      "retired-decision/add",
+      "retired-decision/edit",
+      "retired-decision/delete",
     ]);
+  });
+
+  test("requires an independent retired-question oracle, not the live timing control", () => {
+    const pair = replyPair("retired-decision/add");
+    delete pair.retired;
+    expect(
+      replyPairDifferences(pair, "retired-decision/add").some((failure) =>
+        failure.includes("missing independent retired-question oracle")
+      )
+    ).toBe(true);
+  });
+
+  test("requires both prepared pointer targets before either real press", () => {
+    const pair = replyPair("issue-comment/add");
+    delete pair.readSetup?.press;
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("missing two-phase press setup")
+      )
+    ).toBe(true);
   });
 
   test("accept the same first paint frame for every reply update", () => {
@@ -1090,7 +1205,14 @@ describe("equal-delivery reply pairs", () => {
   });
 
   test("reject a pair whose base control does not show the change", () => {
-    for (const key of ["decision/add", "decision/edit", "decision/delete"] as const) {
+    for (const key of [
+      "decision/add",
+      "decision/edit",
+      "decision/delete",
+      "decision-reply/add",
+      "decision-reply/edit",
+      "decision-reply/delete",
+    ] as const) {
       const pair = replyPair(key);
       [pair.after.control, pair.after.selected] = [
         structuredClone(pair.before.control),
@@ -1218,15 +1340,16 @@ describe("the executable frozen proof bundle", () => {
   });
 
   test("requires one equal-delivery reply pair for every compared reply key", () => {
-    const missing = bundle();
-    missing.records = missing.records.filter(
-      (record) => record.key !== "reply-pair/decision/delete"
-    );
-    expect(
-      compareFrozenParity(selectedBase(), missing).some((failure) =>
-        failure.includes("reply-pair/decision/delete")
-      )
-    ).toBe(true);
+    for (const key of replyPairKeys()) {
+      const missing = bundle();
+      missing.records = missing.records.filter((record) => record.key !== `reply-pair/${key}`);
+      expect(
+        compareFrozenParity(selectedBase(), missing).some((failure) =>
+          failure.includes(`reply-pair/${key}`)
+        ),
+        key
+      ).toBe(true);
+    }
     const extra = bundle();
     extra.records.push({
       key: "reply-pair/agent/edit",
@@ -1260,6 +1383,11 @@ describe("the executable frozen proof bundle", () => {
     "proof-slower-edit",
     "proof-slower-delete",
     "proof-missing-reply-pair",
+    "proof-retired-missing-content",
+    "proof-retired-stale-content",
+    "proof-retired-slower-update",
+    "proof-retired-actions",
+    "proof-retired-empty-control",
     "selected-blank",
     "selected-stale",
     "selected-withdrawn",
@@ -1338,6 +1466,11 @@ test("the CLI requires and judges frozen paired proof artifacts and their contro
       "proof-slower-edit",
       "proof-slower-delete",
       "proof-missing-reply-pair",
+      "proof-retired-missing-content",
+      "proof-retired-stale-content",
+      "proof-retired-slower-update",
+      "proof-retired-actions",
+      "proof-retired-empty-control",
     ]) {
       const failed = await run([
         ...args,

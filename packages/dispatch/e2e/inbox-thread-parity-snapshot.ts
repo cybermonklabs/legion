@@ -31,6 +31,7 @@ import type {
   NativePaintFrame,
   PaintedApplication,
   PaintImage,
+  PairedPressSetup,
   ParityRecord,
   ParitySnapshot,
   RegistrySideDelivery,
@@ -62,7 +63,7 @@ import type {
   StagedParityRecord,
 } from "./acceptance/inbox-thread-parity-stages";
 import { processPinHeader, responseAttributionHeader } from "./harness-processes";
-import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, inboxRow, selectedRow, selectRow } from "./inbox-pane";
 import type { PairReceiptReading } from "./inbox-thread-pair-observations";
 import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
 import { THREAD_SESSION } from "./inbox-threads";
@@ -546,6 +547,59 @@ export async function openParityThread(
   await watchThreadSurface(page, seed, threadSelector(thread));
   await selectRow(page, thread.row);
   return firstThreadSurface(page);
+}
+
+export async function openPairedParityThreads(
+  pair: ControlledPaintPair,
+  seed: ParitySeed,
+  threads: readonly [ParityThread, ParityThread]
+): Promise<PairedPressSetup> {
+  const targets = await Promise.all(
+    pair.pages.map(async (page, side) => {
+      const thread = threads[side];
+      await watchThreadSurface(page, seed, threadSelector(thread));
+      await expect(inboxPane(page)).toBeVisible();
+      await expect(selectedRow(page)).toHaveCount(1);
+      const selectedBefore = await selectedRow(page).getAttribute("data-inbox-row");
+      if (selectedBefore === null || selectedBefore === thread.row)
+        throw new Error("the paired press must open a different row from the automatic selection");
+      const target = inboxRow(page, thread.row).locator("time").first();
+      await target.click({ trial: true });
+      const rect = await target.boundingBox();
+      if (rect === null) throw new Error("the prepared row has no pointer target");
+      const x = rect.x + rect.width / 2;
+      const y = rect.y + rect.height / 2;
+      await page.mouse.move(x, y);
+      const hit = await page.evaluate(
+        ({ x, y }) =>
+          document
+            .elementFromPoint(x, y)
+            ?.closest("[data-inbox-row]")
+            ?.getAttribute("data-inbox-row"),
+        { x, y }
+      );
+      if (hit !== thread.row) throw new Error("the prepared pointer does not hit its row");
+      return { row: thread.row, selectedBefore, x, y, readyAt: Date.now() };
+    })
+  );
+  const preparedAt = Date.now();
+  pair.stages.observe("paired-press/prepared", { preparedAt, targets, reads: pair.readActivity() });
+  const dispatchedAt = Date.now();
+  await Promise.all(pair.pages.map((page) => page.mouse.down()));
+  await Promise.all(pair.pages.map((page) => page.mouse.up()));
+  const setup = { preparedAt, dispatchedAt, finishedAt: Date.now(), targets };
+  pair.pressSetup = setup;
+  pair.stages.observe("paired-press/dispatched", setup);
+  await Promise.all(
+    pair.pages.map(async (page, side) => {
+      await expect(inboxRow(page, threads[side].row)).toHaveAttribute(
+        "data-inbox-selected",
+        "true"
+      );
+      await firstThreadSurface(page);
+    })
+  );
+  return setup;
 }
 
 export function waitForRegistryTitle(
@@ -1593,6 +1647,7 @@ export interface ControlledPaintPair {
   version: string;
   browserVersion: unknown;
   stages: PaintStages;
+  pressSetup?: PairedPressSetup;
   pause: () => Promise<void>;
   resume: () => void;
   frame: () => Promise<[NativePaintResult, NativePaintResult]>;
@@ -2097,6 +2152,7 @@ export async function measureNativePaint(
       checkedAt: releasedAt,
       selected: activity[0],
       control: activity[1],
+      press: pair.pressSetup,
     };
     pair.stages.observe("conversation-read-setup", readSetup);
     if (
