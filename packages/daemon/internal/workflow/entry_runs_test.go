@@ -66,8 +66,7 @@ func seedStandingEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.
 		}
 		if stored != nil && len(stored.Tasks) == 1 && stored.Tasks[0].State == record.TaskRunning {
 			task := stored.Tasks[0]
-			merging, merges := stored.MergingTask()
-			place, placed := record.RunPlaceAt(role, task.Task, task.Place, stored.Steps[task.Task], merges && merging == task.Task,
+			place, placed := record.RunPlaceAt(role, task.Task, task.Place, stored.Steps[task.Task], stored.Merges(task.Task),
 				record.StandsAtOf(issue.Phase, issue.Hold))
 			_, ran, err := records.LatestRun(ctx, tx, key, place)
 			if err != nil {

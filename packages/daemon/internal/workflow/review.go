@@ -1623,15 +1623,15 @@ type roundPulls struct {
 	others []record.PullRequest
 }
 
-// worksLinks says whether s's task works the pull requests its issue links: the task that merges
-// (record.StoredPlan.MergingTask), on whose scope every fact of a linked pull request that no task
-// holds is read (pullRequestScope), and the one task of a run with no plan rows. The round of any
-// other task judges its own pull request alone.
+// worksLinks says whether s's task works the pull requests its issue links: the task of the
+// issue's merge (record.StoredPlan.LastMerge), on whose scope every fact of a linked pull request
+// that no task holds is read (pullRequestScope), and the one task of a run with no plan rows. The
+// round of any other task judges its own pull request alone.
 func worksLinks(s TaskScope) bool {
 	if s.plan == nil {
 		return true
 	}
-	merging, _ := s.plan.MergingTask()
+	merging, _ := s.plan.LastMerge()
 	return s.walk.Task == merging
 }
 

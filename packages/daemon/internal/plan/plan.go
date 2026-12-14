@@ -165,21 +165,6 @@ type Task struct {
 // NamesSteps says whether t's block names a step at all.
 func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 
-// Sinks returns the sorted IDs of tasks that no task needs. A need is a task ID (FromBlocks).
-// Use Merging to find which tasks merge. A needed task that says it merges is in Merging but not
-// in Sinks. A part that no task needs is in Sinks but not in Merging unless it says it merges.
-func Sinks(tasks []Task) []string {
-	needed := neededIDs(tasks)
-	var sinks []string
-	for _, task := range tasks {
-		if !needed[task.ID] {
-			sinks = append(sinks, task.ID)
-		}
-	}
-	slices.Sort(sinks)
-	return sinks
-}
-
 // neededIDs returns the set of task IDs that any task needs.
 func neededIDs(tasks []Task) map[string]bool {
 	needed := map[string]bool{}
@@ -530,10 +515,9 @@ func (p Plan) WriterOf(task string) Giver {
 }
 
 // Line is the phases a task walks: the phase each step runs as (RunsAs), in the steps' order, so
-// step for a role the deployment defines, then Legion's own retro and merge where the task
-// merges, which no plan names. The work of an issue merges once, at the end of the one task no
-// task needs (Sinks), so that task alone has a retro and a merge, and a task another task needs is
-// done at its last step.
+// step for a role the deployment defines, then Legion's own retro and merge where the task's work
+// merges by itself (Merging), which no plan names. A task another task needs is done at its last
+// step.
 func Line(steps []Step, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {

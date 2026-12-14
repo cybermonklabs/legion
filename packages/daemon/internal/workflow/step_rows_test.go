@@ -274,8 +274,7 @@ func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 		if !ok {
 			return fmt.Errorf("the plan of %s holds no task %s, the task the engine's scope walks", key, s.walk.Task)
 		}
-		merging, ok := stored.MergingTask()
-		merges := ok && running.Task == merging
+		merges := stored.Merges(running.Task)
 		routeRow = record.PhaseRowAt(rows, role, running.Task, running.Place, stored.Steps[running.Task], merges, record.StandsAt(issue))
 		place, placed := record.RunPlaceAt(role, running.Task, running.Place, stored.Steps[running.Task], merges, record.StandsAt(issue))
 		routeEntry = record.EntryRunAt(runs, key, issue.Generation, role, place, placed)

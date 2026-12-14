@@ -152,6 +152,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   An input's own final-step pass permits that start but does not attest the input's merge.
   Tester and reviewer attestations record the input commits they actually read.
   A failed attestation returns only its named inputs and rejoins their corrected work.
+  Each top-level task that no task needs merges by itself on its own pull request, based on the default branch.
+  The merge of one ends that task alone, and only the last merges the issue into `verifying`; the pure step `plan.MergeStep` decides both (`internal/plan/merge_step.go`).
 
 - Stored runs (`.dispatch/architecture/daemon-workflow.md`): Task effects use the store's `record.TaskID`.
   Run effects use `record.StepRef` from an insert or a store read.

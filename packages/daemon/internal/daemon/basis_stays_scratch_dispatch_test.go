@@ -801,7 +801,7 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 	if err != nil || stored == nil {
 		return err
 	}
-	merging, _ := stored.MergingTask()
+	merging, _ := stored.SoleMerge()
 	task, ok := stored.TaskOf(merging)
 	if !ok {
 		return fmt.Errorf("the plan of %s at generation %d holds no one task that merges", issue.Key, issue.Generation)

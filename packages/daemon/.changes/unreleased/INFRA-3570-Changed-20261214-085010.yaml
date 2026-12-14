@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    `register_plan` takes a plan of several tasks that no task needs: each such task merges by itself, on its own pull request based on the default branch, with its own merge step. It refuses `merges` on a task another task needs (`task <id> says merges, and task <id> needs it.`).
+    The merge of one task ends that task alone and closes only the pull requests of the tasks it needs; the issue moves to `verifying` after the last merge, where a production check opens for each merge. A merge waits for the attestation of the tasks it needs, not of every task of the plan.
+    An issue-wide read of the issue's merge (its `mergeWait`, the merge pull request) takes the one task that merges and has not merged, the last in id order of several (contract entry 20261214082508).
+time: 2026-12-14T08:50:10Z
+custom:
+    Issue: INFRA-3570

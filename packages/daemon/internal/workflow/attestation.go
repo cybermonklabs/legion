@@ -546,7 +546,10 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 	return nil
 }
 
-// mergeAttested runs before arrive: a move can take an already-merged PR and start its retro.
+// mergeAttested runs before arrive: a move can take an already-merged PR and start its retro. The
+// merge waits for each task whose work it carries, the tasks s's task needs directly or through
+// others (plan.MergeEffects.Closes), to be done; another task that merges by itself waits for none
+// of it, so two such tasks do not wait for each other.
 func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bool, error) {
 	if s.plan == nil || !s.plan.TaskAttestations {
 		return true, nil
@@ -563,8 +566,9 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 		return false, err
 	}
 	s.plan = stored
+	_, merge := plan.MergeStep(stored.MergeState(), plan.TaskMerged{Task: s.walk.Task})
 	for _, task := range stored.Tasks {
-		if task.Task != s.walk.Task && task.State != record.TaskDone {
+		if slices.Contains(merge.Closes, task.Task) && task.State != record.TaskDone {
 			return false, nil
 		}
 	}

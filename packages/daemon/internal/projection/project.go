@@ -549,11 +549,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
 		view.PullRequests = setPullRequestViews(set, reviewer, merge)
 		// The wait the issue's review round serves (api.Issue.MergeWait). An issue with plan rows,
-		// whatever their count, serves its merging task's (record.StoredPlan.MergingTask, the one
-		// task no task needs), read where that task stands and on that task's own pull request
-		// (taskView), and nil where that task's view holds none or the plan names no task that
-		// merges. The task is found by its id, never by a pull request's number: the merge the
-		// record ranks for the task need not be the pull request the task's run works on. An issue
+		// whatever their count, serves the wait of the task of its merge
+		// (record.StoredPlan.LastMerge: the one unfinished task that merges, the last in id order
+		// of several), read where that task stands and on that task's own pull request (taskView),
+		// and nil where that task's view holds none or the plan names no task that merges. The task
+		// is found by its id, never by a pull request's number: the merge the record ranks for the
+		// task need not be the pull request the task's run works on. An issue
 		// with no plan rows serves the wait of the phase it stands in, on the newest open pull
 		// request of its set, else on its merge (issuePullRequest).
 		if len(tasks) == 0 {
@@ -567,7 +568,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key])
 				if view.Tasks[i].MergeWait != nil {
 					if !mergingRead {
-						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
+						merging, merges = (&record.StoredPlan{Tasks: tasks}).LastMerge()
 						mergingRead = true
 					}
 					if merges && task.Task == merging {

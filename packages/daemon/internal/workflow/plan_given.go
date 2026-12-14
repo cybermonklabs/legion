@@ -356,37 +356,37 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return nil, nil
 }
 
-// mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of
-// stored that merges (record.StoredPlan.MergingTask, the one task no task needs) while that task
-// runs or is held, read as a running task as compareVersion reads it: next keeps that task and
-// makes another task need it, so it would merge no more (intake.MergeMovedFromRunningTask). That
-// task started as the task that merges: its line ends at its retro and its merge (plan.Line,
-// Walk.Merges), and it took the issue's own branch at its first start, whose pull request is the
-// issue's merge (record.StoredPlan.TaskOfBranch); the version would end its line at its last step
-// and give the merge to a task that started on none of that. A task that waits, and a stopped
-// task that starts again, start on whatever the plan in force gives them then (startReady,
-// startAtFirstStep), so a version that moves the merge away from one of those is taken. None where
-// refused, the reasons compareVersion gives already, names that task (a change of it beyond its
-// text, plan.RunningChange), so no task is named twice.
+// mergeMovedFromRunning is the refusal of next for each task of stored whose work merges by itself
+// (record.StoredPlan.Merging), in id order, where next moves the merge away from it while it runs
+// or is held, read as a running task as compareVersion reads it: next keeps that task and makes
+// another task need it, so it would merge no more (intake.MergeMovedFromRunningTask). That task
+// started as a task that merges: its line ends at its retro and its merge (plan.Line,
+// Walk.Merges), and its pull request is based on the default branch (record.StoredPlan.BaseOf);
+// the version would end its line at its last step and give its merge to a task that started on
+// none of that. A task that waits, and a stopped task that starts again, start on whatever the
+// plan in force gives them then (startReady, startAtFirstStep), so a version that moves the merge
+// away from one of those is taken. A task a reason in refused names already, a change of it
+// beyond its text (plan.RunningChange), gets none here, so no task is named twice.
 func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
-	merging, ok := stored.MergingTask()
-	if !ok || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {
-		return nil
-	}
-	if task, _ := stored.TaskOf(merging); !task.State.RunningOrHeld() && task.State != record.TaskPassed {
-		return nil
-	}
-	var needers []string
-	for _, task := range next.Tasks {
-		if slices.Contains(task.Needs, merging) {
-			needers = append(needers, task.ID)
+	merging := stored.Merging()
+	var moved []plan.Refusal
+	for _, task := range stored.Tasks {
+		if !merging[task.Task] || !task.State.RunningOrHeld() && task.State != record.TaskPassed ||
+			slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == task.Task }) {
+			continue
+		}
+		var needers []string
+		for _, other := range next.Tasks {
+			if slices.Contains(other.Needs, task.Task) {
+				needers = append(needers, other.ID)
+			}
+		}
+		if len(needers) > 0 {
+			slices.Sort(needers)
+			moved = append(moved, intake.MergeMovedFromRunningTask(task.Task, needers))
 		}
 	}
-	if len(needers) == 0 {
-		return nil
-	}
-	slices.Sort(needers)
-	return []plan.Refusal{intake.MergeMovedFromRunningTask(merging, needers)}
+	return moved
 }
 
 // startedTasksMoved is the refusal of the version for each task of the plan in force that runs or
