@@ -5,8 +5,9 @@ import { createContext } from "react";
  * which holds the column's one scroll: the thread scrolls nothing itself.
  */
 export interface DocumentThreadPlacement {
-  /** The thread's turns have drawn. `firstUnread` is the turn the thread's own unread-selection
-   *  and reading-order rule opens it at, or null where it opens at its start. */
+  /** The thread's turns have drawn, or it has since come to stand alone or gone under its block.
+   *  `firstUnread` is the turn the thread's own unread-selection and reading-order rule opens it
+   *  at while it stands alone, or null where it opens where it stands. */
   readonly opened: (threadId: string, firstUnread: HTMLElement | null) => void;
   /** The thread's own read gave up with nothing to draw. */
   readonly failed: (threadId: string) => void;

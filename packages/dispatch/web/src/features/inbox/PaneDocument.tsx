@@ -339,6 +339,9 @@ interface EarlyThread {
   /** The thread stands alone above the document with its turns drawn, so the reader reads it
    *  there: no section or mark is placed over it. */
   readonly holds: () => boolean;
+  /** The thread stands alone still to open: not under its block, neither opened there nor its
+   *  read given up. The placement's clocks wait for it (`holdSection`). */
+  readonly opening: () => boolean;
   /** The turn the early stage and then the placement hold in place. */
   readonly theirTurn: RefObject<TheirTurn | undefined>;
 }
@@ -398,7 +401,8 @@ function keepTheirTurn(
  * it. While the stage stands alone above the document nothing is placed over it, and the turn it
  * opened at is kept where that scroll put it; once the thread stands under its block, that turn
  * is held in the column instead of the section, with the comment's mark brought into view beside
- * it (`keepTheirTurn`). A thread that falls back to standing alone lets the column go.
+ * it (`keepTheirTurn`). A thread that falls back to standing alone opens there unless the reader
+ * has acted, and then lets the column go.
  */
 function useDocumentAtBlock({
   artifactId,
@@ -456,7 +460,10 @@ function useDocumentAtBlock({
   useLayoutEffect(() => {
     const column = scroller.current;
     if (hasEarly && column !== null) {
-      placement.current = { hold: holdSection(column), item };
+      placement.current = {
+        hold: holdSection(column, { opening: () => earlyRef.current?.opening() === true }),
+        item,
+      };
     }
     return () => {
       placement.current?.hold.release();
@@ -515,7 +522,10 @@ function useDocumentAtBlock({
     // for each item the reader opens, and no document of that item's is placed twice.
     if (placement.current?.item !== item) {
       placement.current?.hold.release();
-      placement.current = { hold: holdSection(column), item };
+      placement.current = {
+        hold: holdSection(column, { opening: () => earlyRef.current?.opening() === true }),
+        item,
+      };
     }
     const place = () => {
       // The ref owns the hold, so each pass reads it rather than closing over one: an item the
@@ -540,9 +550,12 @@ function useDocumentAtBlock({
         );
         return;
       }
-      // The clocks are of the placement's own drawing, which starts once nothing stands over it.
+      // The clocks are of the placement's own drawing, which starts once nothing stands over it,
+      // or once the whole document has drawn with the early stage still over it: a block drawn by
+      // a view of its own - a typed block, an `ask` - holds no slot for the thread
+      // (`installTypedBlocks`), so the thread stands alone over it for good.
       const early = earlyRef.current?.holds() === true;
-      if (!early) hold?.drawing();
+      if (!early || documentDrawn) hold?.drawing();
       setFound((current) =>
         current?.item === item && current.found ? current : { found: true, item }
       );
@@ -1042,10 +1055,10 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const itemRef = useRef(item);
   itemRef.current = item;
   const theirTurn = useRef<TheirTurn | undefined>(undefined);
-  // Whether the item's thread is done opening - opened (`placement.opened`), or its own read gave
-  // up (`placement.failed`) - and whether it fell back before that: a thread that falls back first
-  // still opens at its first unread message, as a thread the pane shows alone does, and lets the
-  // column go only once that scroll is made or will never be.
+  // Whether the item's thread is done opening - opened standing alone (`placement.opened`), or its
+  // own read gave up (`placement.failed`) - and whether it fell back before that: a thread that
+  // falls back first, its read still out or answered under its block, still opens as a thread the
+  // pane shows alone does, and lets the column go only once that opening is made or will never be.
   const openingDone = useRef(false);
   const fellBeforeOpening = useRef(false);
   const hasThread = thread !== undefined;
@@ -1062,10 +1075,11 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         ? {
             holds: () =>
               !placedRef.current && host.querySelector(drawnSelectorRef.current) !== null,
+            opening: () => hasThread && !placedRef.current && !openingDone.current,
             theirTurn,
           }
         : undefined,
-    [hasEarly, host]
+    [hasEarly, hasThread, host]
   );
   const readiness = useQuery({
     ...decisionReadinessQuery(artifactId, blockId),
@@ -1239,8 +1253,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       },
       opened: (threadId, firstUnread) => {
         // The thread's own rule picks the turn it opens at; the scroll is this column's, and
-        // only while the reader has not taken the column over. A thread opened under its block
-        // is placed with its section instead, as it always was.
+        // only while the reader has not taken the column over. A thread under its block is placed
+        // with its section instead, and opens here once it falls back to standing alone.
         const column = scroller.current;
         if (threadId !== itemRef.current || placedRef.current) return;
         openingDone.current = true;

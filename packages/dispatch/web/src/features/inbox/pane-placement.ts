@@ -1,7 +1,8 @@
 /**
  * How long the Inbox's reading column keeps the document it opened at the section it was opened
  * for: until its drawing has been quiet for `quietMs` with no diagram still waiting, and never
- * past `limitMs` after the first drawing pass.
+ * past `limitMs` after the first drawing pass - but for a thread still to open, which holds the
+ * column past both until it has opened or its read has given up.
  *
  * One scroll is never enough: the editor draws its blocks in pieces, a diagram or a picture
  * draws later still, and every block landing above the heading pushes it down again, so the
@@ -130,15 +131,19 @@ function holdsOn(column: HTMLElement): Set<() => void> {
  * Holds `column` at its section until its drawing settles, the limit passes, the reader presses,
  * scrolls, touches or types in it, somebody else scrolls it (above), or the hold is released.
  *
- * `bounds` is there for a row that proves the limit without waiting the column's bound out, as
+ * `opening` says whether the column's item is a thread still to open: one standing alone that has
+ * neither opened nor had its read give up. Neither clock ends the hold while it is, since a hold
+ * ended first would leave the thread unopened, however late its read lands. `limitMs` and
+ * `quietMs` are there for a row that proves the limit without waiting the column's bound out, as
  * `resetMermaidDiagrams(limitMs)` is for the worker's own.
  */
 export function holdSection(
   column: HTMLElement,
-  bounds?: { limitMs?: number; quietMs?: number }
+  options?: { limitMs?: number; opening?: () => boolean; quietMs?: number }
 ): SectionHold {
-  const limitMs = bounds?.limitMs ?? COLUMN_LIMIT_MS;
-  const quietMs = bounds?.quietMs ?? COLUMN_QUIET_MS;
+  const limitMs = options?.limitMs ?? COLUMN_LIMIT_MS;
+  const quietMs = options?.quietMs ?? COLUMN_QUIET_MS;
+  const opening = options?.opening ?? (() => false);
   const holds = holdsOn(column);
   const anchoring = new AnchoringHold();
   let writes = true;
@@ -156,13 +161,23 @@ export function holdSection(
   };
   // The drawing has been quiet for `quietMs`. A diagram still waiting will move the text above
   // the reader and raise the next drawing pass itself, so the quiet is waited out again rather
-  // than taken as settled.
+  // than taken as settled, as it is for a thread still to open.
   const settled = () => {
     if (!writes) {
       return;
     }
-    if (mermaidDrawsWaiting()) {
+    if (mermaidDrawsWaiting() || opening()) {
       quiet = window.setTimeout(settled, quietMs);
+      return;
+    }
+    release();
+  };
+  const limited = () => {
+    if (!writes) {
+      return;
+    }
+    if (opening()) {
+      limit = window.setTimeout(limited, quietMs);
       return;
     }
     release();
@@ -173,7 +188,7 @@ export function holdSection(
     }
     window.clearTimeout(quiet);
     quiet = window.setTimeout(settled, quietMs);
-    limit ??= window.setTimeout(release, limitMs);
+    limit ??= window.setTimeout(limited, limitMs);
   };
   holds.add(release);
   anchoring.hold(column);
