@@ -232,7 +232,7 @@ export const SHARED_RUNS: readonly ClaimedRun[] = [
  *  with nothing left to take back. After each key one read of the page takes both boxes, whether
  *  the card's box holds the focus and when the key's inputs came, so no read between two keys of
  *  a run holds the next key back. Fails unless the margin's box held the draft after every key and
- *  the focus never left the card's box. Answers the card's box after each key. */
+ *  the card's box held the focus after every key. Answers the card's box after each key. */
 export async function sharedDraftKeys(
   page: Page
 ): Promise<{ readonly inputs: InputTimes; readonly typed: readonly Reading[] }> {
