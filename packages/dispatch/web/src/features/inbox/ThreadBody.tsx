@@ -227,7 +227,7 @@ function ThreadTurns({
   /** Whether the thread opens at its first unread message, which the reading pane's own thread
    *  body and its fall-backs do under **Oldest first**, and which a thread drawn inside a
    *  document the pane has placed and a card never do. A thread the column's document owner
-   *  draws tells it that message (`DocumentThreadPlacementContext`), which scrolls it; any other
+   *  draws tells it where it opens (`DocumentThreadPlacementContext`), which scrolls it; any other
    *  scrolls it into view itself. */
   openAtFirstUnread: boolean;
   /** The thread's replies, oldest first. */
@@ -255,17 +255,24 @@ function ThreadTurns({
   // scrolls nothing.
   const openedIn = useRef({ order, threadId });
   if (openedIn.current.threadId !== threadId) openedIn.current = { order, threadId };
-  const openAt = openAtFirstUnread && openedIn.current.order === "oldest" ? threadId : undefined;
+  const openedOldestFirst = openedIn.current.order === "oldest";
+  const openAt = openAtFirstUnread && openedOldestFirst ? threadId : undefined;
   const placement = use(DocumentThreadPlacementContext);
+  // The document owner is told again each time the thread comes to stand alone, under either
+  // order, since it opens a thread standing alone as the pane opens one, and lets the column go
+  // after that.
   useEffect(() => {
     if (placement !== undefined) {
-      placement.opened(threadId, openAt === undefined ? null : firstUnread.current);
+      placement.opened(
+        threadId,
+        openAtFirstUnread && openedOldestFirst ? firstUnread.current : null
+      );
       return;
     }
     if (openAt === undefined) return;
     const unreadFrom = firstUnread.current;
     if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
-  }, [openAt, placement, threadId]);
+  }, [openAt, openAtFirstUnread, openedOldestFirst, placement, threadId]);
   /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
     unread.has(turn.id)

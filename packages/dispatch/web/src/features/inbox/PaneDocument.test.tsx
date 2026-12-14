@@ -25,6 +25,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DWELL_MS } from "../shell/useDwell";
+import { userPreferenceStorageKey } from "../shell/userPreference";
 import { COLUMN_LIMIT_MS } from "./column-limit";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { mockMissingCommentReads } from "./inbox-page-fixture";
@@ -645,13 +646,14 @@ test("bringing the mark into view moves no focus", async () => {
 /** Where each turn of `THREAD_READ` and `SECOND_THREAD_READ` stands down the column's content,
  *  each `TURN_HEIGHT` tall: alone above the document while it is read and built (the early
  *  stage), the reply being the thread's first unread message, and under the block holding the
- *  comment's mark once the document places the thread. */
+ *  comment's mark once the document places the thread. The second thread's reply stands lower
+ *  than the first's, so only its own opening scroll brings it to the column's top. */
 const TURN_HEIGHT = 80;
 const EARLY_TURNS: Record<string, number> = {
   "comment-1": 40,
   "comment-2": 200,
   "comment-5": 40,
-  "comment-6": 200,
+  "comment-6": 260,
 };
 const PLACED_TURNS: Record<string, number> = {
   "comment-1": MARK_AT + 60,
@@ -1095,16 +1097,21 @@ const SECOND_THREAD_READ = {
 /**
  * What happens to one anchored thread's open, in the order it reaches the column:
  * - `T+` the thread's own read answers: it draws, and opens at its first unread reply - the
- *   opening scroll - while the column is held;
+ *   opening scroll - while it stands alone and the column is held;
  * - `T-` the thread's own read gives up;
+ * - `T!` a later read of a thread that has answered fails, and its turns give way to the failure;
  * - `D+` the document reads and draws, and places the thread under its block;
- * - `D-` the document's read fails, and the thread falls back to standing alone;
+ * - `Ds` the document draws the thread's block, which draws its own view and holds no slot for the
+ *   thread (a typed block, where a comment's quote spans two of its paragraphs);
+ * - `D-` the document's read fails - its first read, or a later one once it has drawn - and the
+ *   thread falls back to standing alone;
  * - `Dx` the document draws without the thread's block, and the thread falls back;
  * - `D-+` the read of a document that failed lands;
+ * - `C` the placement's clocks run out: its quiet, and its limit;
  * - `R` the reader's wheel in the column, and the scroll it makes;
  * - `L` the reader leaves the thread for another of the same block, whose read has answered.
  */
-type OpenEvent = "D+" | "D-" | "D-+" | "Dx" | "L" | "R" | "T+" | "T-";
+type OpenEvent = "C" | "D+" | "D-" | "D-+" | "Ds" | "Dx" | "L" | "R" | "T!" | "T+" | "T-";
 
 /**
  * What the column shows once an event has landed: whether the column is still held, and how the
@@ -1112,8 +1119,8 @@ type OpenEvent = "D+" | "D-" | "D-+" | "Dx" | "L" | "R" | "T+" | "T-";
  * - `opens`: the selected thread's first unread reply stands at the column's top;
  * - `marked`: the thread stands under its block, with the comment's mark brought into view at
  *   the column's top and that reply under it;
- * - `section`: the thread stands under its block with no turn to hold, the section's heading put
- *   at the column's top and the mark then brought up to its foot;
+ * - `section`: the section's heading put at the column's top and the mark then brought up to its
+ *   foot, by a drawing pass of this event's, with no turn to hold;
  * - `steady`: the turn the reader was reading keeps its line as the thread moves under its block;
  * - `none`: the pane writes nothing (a reader's wheel writes the reader's own scroll alone).
  */
@@ -1126,50 +1133,73 @@ interface OpenOutcome {
 const SECTION_AT = MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT;
 
 /** What each event of `order` leaves, by the rules of one open, applied in order:
- *  1. the opening scroll is made only while the column is held;
+ *  1. the opening scroll is made only while the column is held, and only of a thread standing
+ *     alone: Oldest first at its first unread reply, Newest first where it stands;
  *  2. a thread that fell back before it was done opening lets the column go once it is;
- *  3. a thread that falls back once done opening - opened, or its read given up - lets the
- *     column go at once, keeping the reply it opened at in place through the change;
+ *  3. a thread that falls back once done opening - opened alone, or its read given up - lets the
+ *     column go at once, keeping the reply it opened at in place through the change; one whose
+ *     read answered under its block opens alone as it falls back, and lets the column go after;
  *  4. a document that comes back before the opening leaves the placement on;
  *  5. each item the reader selects starts with a hold of its own and nothing of the last one's;
  *  6. after the reader's act the pane writes nothing, but for keeping the turn they read on its
  *     line as the thread moves under its block;
- *  and the placement under the block is released by the column's own clocks. */
-function outcomesOf(order: readonly OpenEvent[]): OpenOutcome[] {
+ *  7. the placement's clocks run from the drawing passes of a drawn block - the thread placed
+ *     under it, or standing alone above a block that holds no slot for it - and end the hold,
+ *     but never while the thread stands alone still to open. */
+function outcomesOf(order: readonly OpenEvent[], newest = false): OpenOutcome[] {
   let held = true;
+  let clocks = false;
   let left = false;
   let documentState: "drawn" | "failed" | "pending" = "pending";
+  let slotless = false;
+  let answered = false;
   let done = false;
   let turn = false;
+  let turnGone = false;
   let drawnAlone = false;
   let fellBefore = false;
   let placed = false;
   return order.map((event): OpenOutcome => {
     let moves: OpenOutcome["moves"] = "none";
+    const opensAlone = () => {
+      done = true;
+      drawnAlone = true;
+      if (held && !newest) {
+        moves = "opens";
+        turn = true;
+      }
+    };
     if (event === "R") {
       held = false;
+    } else if (event === "C") {
+      if (clocks && (placed || done)) held = false;
+    } else if (event === "T!") {
+      turnGone = true;
+      drawnAlone = false;
     } else if (event === "T+" || event === "T-") {
       // The read of a thread the reader has left lands on nothing.
       if (!left) {
-        done = true;
-        if (placed) {
-          if (held) moves = "section";
-        } else if (event === "T+") {
-          drawnAlone = true;
-          if (held) {
-            moves = "opens";
-            turn = true;
-          }
+        if (event === "T-") {
+          done = true;
+          if (held && documentState === "drawn") moves = "section";
+        } else {
+          answered = true;
+          if (!placed) opensAlone();
+          else if (held) moves = "section";
         }
-        if (fellBefore) {
+        if (fellBefore && done) {
           held = false;
           fellBefore = false;
         }
       }
     } else if (event === "D-" || event === "Dx") {
       documentState = "failed";
+      placed = false;
       if (done) {
-        if (held && turn) moves = "opens";
+        if (held && turn && !turnGone) moves = "opens";
+        held = false;
+      } else if (answered) {
+        opensAlone();
         held = false;
       } else {
         fellBefore = true;
@@ -1180,26 +1210,50 @@ function outcomesOf(order: readonly OpenEvent[]): OpenOutcome[] {
     } else if (event === "D+") {
       documentState = "drawn";
       placed = true;
-      if (held) moves = turn ? "marked" : "section";
-      else if (drawnAlone) moves = "steady";
+      if (held) {
+        clocks = true;
+        moves = !turn ? "section" : turnGone ? "none" : "marked";
+      } else if (drawnAlone) {
+        moves = "steady";
+      }
+      drawnAlone = false;
+    } else if (event === "Ds") {
+      documentState = "drawn";
+      slotless = true;
+      if (held) {
+        clocks = true;
+        if (!drawnAlone) moves = "section";
+      }
     } else {
       left = true;
       held = true;
-      done = true;
+      clocks = false;
+      answered = true;
+      done = false;
+      turn = false;
+      turnGone = false;
+      drawnAlone = false;
       fellBefore = false;
-      placed = documentState === "drawn";
-      turn = !placed;
-      drawnAlone = !placed;
-      moves = placed ? "section" : "opens";
-      if (documentState === "failed") held = false;
+      placed = documentState === "drawn" && !slotless;
+      if (placed) {
+        clocks = true;
+        moves = "section";
+      } else {
+        opensAlone();
+        if (documentState === "drawn") clocks = true;
+        if (documentState === "failed") held = false;
+      }
     }
     return { held, moves };
   });
 }
 
+const DOCUMENT_EVENTS: readonly OpenEvent[] = ["D+", "D-", "D-+", "Ds", "Dx"];
+
 /** Every order the events of one open can come in: the thread's read answers or gives up, once;
- *  the document draws, fails, draws without the block, or fails and comes back before it draws;
- *  a document drawn before the thread's read is done is built at the open's bound. */
+ *  the document draws, draws a block with no slot, fails, draws without the block, fails and comes
+ *  back before it draws, or fails once drawn; a document drawn before the thread's read is done is
+ *  built at the open's bound. */
 const OPEN_ORDERS: readonly (readonly OpenEvent[])[] = [
   ["T+", "D+"],
   ["D+", "T+"],
@@ -1213,6 +1267,16 @@ const OPEN_ORDERS: readonly (readonly OpenEvent[])[] = [
   ["Dx", "T+"],
   ["T-", "Dx"],
   ["Dx", "T-"],
+  ["T+", "Ds"],
+  ["Ds", "T+"],
+  ["T-", "Ds"],
+  ["Ds", "T-"],
+  ["T+", "D+", "D-"],
+  ["D+", "T+", "D-"],
+  ["T-", "D+", "D-"],
+  ["D+", "T-", "D-"],
+  ["D+", "D-", "T+"],
+  ["D+", "D-", "T-"],
   ["D-", "D-+", "T+", "D+"],
   ["D-", "T+", "D-+", "D+"],
   ["T+", "D-", "D-+", "D+"],
@@ -1223,21 +1287,41 @@ const OPEN_ORDERS: readonly (readonly OpenEvent[])[] = [
   ["D-", "D-+", "D+", "T-"],
 ];
 
-/** Each order alone, with the reader's wheel before each event and after the last, and with the
- *  reader leaving the thread after each event. */
-const OPEN_ROWS: readonly (readonly OpenEvent[])[] = OPEN_ORDERS.flatMap((order) => [
-  order,
-  ...[...order.keys(), order.length].map((at) => [
-    ...order.slice(0, at),
-    "R" as const,
-    ...order.slice(at),
-  ]),
-  ...[...order.keys()].map((at) => [
-    ...order.slice(0, at + 1),
-    "L" as const,
-    ...order.slice(at + 1),
-  ]),
-]);
+interface OpenRow {
+  readonly newest?: boolean;
+  readonly order: readonly OpenEvent[];
+}
+
+/** Each order alone; with the reader's wheel before each event and after the last; with the
+ *  reader leaving the thread after each event; and with the placement's clocks running out after
+ *  each event of the document's and before each of the thread's read. Then the orders that need
+ *  Newest first, whose thread opens where it stands, and a thread whose later read fails. */
+const OPEN_ROWS: readonly OpenRow[] = [
+  ...OPEN_ORDERS.flatMap((order) => [
+    order,
+    ...[...order.keys(), order.length].map((at) => [
+      ...order.slice(0, at),
+      "R" as const,
+      ...order.slice(at),
+    ]),
+    ...[...order.keys()].map((at) => [
+      ...order.slice(0, at + 1),
+      "L" as const,
+      ...order.slice(at + 1),
+    ]),
+    ...[...order.keys(), order.length]
+      .filter(
+        (at) =>
+          DOCUMENT_EVENTS.includes(order[at - 1] ?? "R") || order[at] === "T+" || order[at] === "T-"
+      )
+      .map((at) => [...order.slice(0, at), "C" as const, ...order.slice(at)]),
+  ]).map((order) => ({ order })),
+  { newest: true, order: ["D+", "T+", "D-"] },
+  { newest: true, order: ["D+", "T+", "C", "D-"] },
+  { newest: true, order: ["D+", "T+", "R", "D-"] },
+  { newest: true, order: ["D+", "L", "D-"] },
+  { order: ["T+", "T!", "D+"] },
+];
 
 /** The first turn of the column's thread that reaches into the column, and where it stands. */
 function turnInColumn(container: HTMLElement): { element: Element; top: number } | undefined {
@@ -1247,27 +1331,36 @@ function turnInColumn(container: HTMLElement): { element: Element; top: number }
   return element === undefined ? undefined : { element, top: element.getBoundingClientRect().top };
 }
 
-for (const order of OPEN_ROWS) {
-  test(`an anchored thread's open, ${order.join(" ")}`, async () => {
+for (const { newest = false, order } of OPEN_ROWS) {
+  test(`an anchored thread's open, ${order.join(" ")}${newest ? ", Newest first" : ""}`, async () => {
     // On the fake clock, which only the row moves: the settle, the open's bound and the
     // placement's own clocks run when a step says.
     jest.useFakeTimers();
+    const threadOrder = userPreferenceStorageKey("alice", "inbox.thread-order");
+    if (newest) window.localStorage.setItem(threadOrder, "newest");
     const threadRead = Promise.withResolvers<typeof THREAD_READ>();
     threadRead.promise.catch(() => {});
+    let threadFails = false;
     const documentRead = Promise.withResolvers<Artifact>();
     documentRead.promise.catch(() => {});
-    let documentBack = false;
-    getArtifact.mockImplementation((id) =>
-      id === "artifact-1" && !documentBack ? documentRead.promise : Promise.resolve(spec(id))
-    );
-    getComment.mockImplementation((id) =>
-      id === "comment-5" ? Promise.resolve(SECOND_THREAD_READ) : threadRead.promise
-    );
+    let documentAnswers: "fails" | "first" | "lands" = "first";
+    getArtifact.mockImplementation((id) => {
+      if (id !== "artifact-1" || documentAnswers === "lands") return Promise.resolve(spec(id));
+      return documentAnswers === "first"
+        ? documentRead.promise
+        : Promise.reject(new Error("the document is gone"));
+    });
+    getComment.mockImplementation((id) => {
+      if (id === "comment-5") return Promise.resolve(SECOND_THREAD_READ);
+      return threadFails ? Promise.reject(new Error("the thread is gone")) : threadRead.promise;
+    });
     const { client, rerender, runtime, view } = renderPane(
       issueThread(),
       order.includes("Dx")
         ? drawDocument([], '<h2 data-block-id="rollout">Rollout</h2>')
-        : drawMarkedSection
+        : order.includes("Ds")
+          ? drawDocument([])
+          : drawMarkedSection
     );
     const layout = layOutThread(COLUMN_HEIGHT);
     const scroller = screen.getByTestId("inbox-pane-scroller");
@@ -1285,6 +1378,11 @@ for (const order of OPEN_ROWS) {
         `[data-inbox-thread-turn="${left ? "comment-6" : "comment-2"}"]`
       );
     const fellBack = () => view.container.querySelector("[data-inbox-pane-fallback]") !== null;
+    const readAgain = async (key: readonly unknown[]) => {
+      await act(async () => {
+        await client.invalidateQueries({ exact: true, queryKey: [...key] });
+      });
+    };
     // The document's room syncs once the column builds the document.
     const syncRoom = async () => {
       await onRealTurns(
@@ -1302,27 +1400,39 @@ for (const order of OPEN_ROWS) {
       await flush();
     };
     const steps: Record<OpenEvent, () => Promise<void>> = {
+      C: async () => {
+        await tick(COLUMN_LIMIT_MS);
+        await flush();
+      },
       "D+": () =>
         drawDocumentOut(
           () => view.container.querySelector("[data-inbox-placed]") !== null,
           "the thread placed under its block"
         ),
       "D-": async () => {
-        await act(async () => {
-          documentRead.reject(new Error("the document is gone"));
-          await documentRead.promise.catch(() => {});
-        });
+        if (view.container.querySelector("[data-inbox-placed]") === null) {
+          await act(async () => {
+            documentRead.reject(new Error("the document is gone"));
+            await documentRead.promise.catch(() => {});
+          });
+        } else {
+          documentAnswers = "fails";
+          await readAgain(["artifact", "artifact-1"]);
+        }
         await onRealTurns(fellBack, "the thread fallen back");
         await flush();
       },
       "D-+": async () => {
-        documentBack = true;
-        await act(async () => {
-          await client.invalidateQueries({ exact: true, queryKey: ["artifact", "artifact-1"] });
-        });
+        documentAnswers = "lands";
+        await readAgain(["artifact", "artifact-1"]);
         await onRealTurns(() => !fellBack(), "the document read again");
         await flush();
       },
+      Ds: () =>
+        drawDocumentOut(
+          () => view.container.querySelector('[data-block-id="budget"]') !== null,
+          "the thread's block drawn"
+        ),
       Dx: async () => {
         blockless = true;
         await drawDocumentOut(fellBack, "the thread fallen back from a document without its block");
@@ -1346,6 +1456,15 @@ for (const order of OPEN_ROWS) {
           scroller.scrollTop = readerAt;
           scroller.dispatchEvent(new Event("scroll"));
         });
+        await flush();
+      },
+      "T!": async () => {
+        threadFails = true;
+        await readAgain(["comment", "comment-1"]);
+        await onRealTurns(
+          () => view.container.textContent?.includes("Could not load this thread.") === true,
+          "the thread's later read failed"
+        );
         await flush();
       },
       "T+": async () => {
@@ -1372,12 +1491,15 @@ for (const order of OPEN_ROWS) {
     try {
       // The document is read once the selection has settled.
       await tick(DOCUMENT_SETTLE_MS);
-      const outcomes = outcomesOf(order);
+      const outcomes = outcomesOf(order, newest);
       for (const [index, event] of order.entries()) {
+        const outcome = outcomes[index];
+        // Moved off its section by a scroll nobody hears, the column stands at the section after
+        // this step only where a drawing pass of the step puts it back.
+        if (outcome?.moves === "section") scroller.scrollTop += 7;
         const before = writes.length;
         const reading = turnInColumn(view.container);
         await steps[event]();
-        const outcome = outcomes[index];
         const step = `${event}, step ${index + 1}`;
         expect(scroller.style.getPropertyValue("overflow-anchor"), step).toBe(
           outcome?.held === true ? "none" : ""
@@ -1401,6 +1523,7 @@ for (const order of OPEN_ROWS) {
     } finally {
       view.unmount();
       layout.restore();
+      window.localStorage.removeItem(threadOrder);
       realClock();
     }
   });

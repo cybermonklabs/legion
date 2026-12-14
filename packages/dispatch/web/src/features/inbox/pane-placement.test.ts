@@ -60,6 +60,25 @@ test("a hold nothing has drawn in writes on, however long it waits", () => {
   }
 });
 
+// A hold ended before the thread's opening scroll would leave the thread unopened, however soon
+// its read lands after.
+test("a thread still to open is held past both clocks, and let go a quiet after it opens", () => {
+  const { box } = column();
+  let opening = true;
+  const hold = holdSection(box, { ...BOUNDS, opening: () => opening });
+  try {
+    hold.drawing();
+    jest.advanceTimersByTime(BOUNDS.limitMs + QUIET_MS);
+    expect(hold.writes()).toBe(true);
+    opening = false;
+    jest.advanceTimersByTime(QUIET_MS);
+    expect(hold.writes()).toBe(false);
+  } finally {
+    hold.release();
+    box.remove();
+  }
+});
+
 test("a hold is let go once the drawing has been quiet", () => {
   const { box } = column();
   const hold = holdSection(box, BOUNDS);

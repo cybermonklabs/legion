@@ -339,6 +339,9 @@ interface EarlyThread {
   /** The thread stands alone above the document with its turns drawn, so the reader reads it
    *  there: no section or mark is placed over it. */
   readonly holds: () => boolean;
+  /** The thread stands alone still to open: not under its block, and its opening scroll neither
+   *  made nor given up (`pane-placement.ts`, whose clocks wait for it). */
+  readonly opening: () => boolean;
   /** The turn the early stage and then the placement hold in place. */
   readonly theirTurn: RefObject<TheirTurn | undefined>;
 }
@@ -456,7 +459,10 @@ function useDocumentAtBlock({
   useLayoutEffect(() => {
     const column = scroller.current;
     if (hasEarly && column !== null) {
-      placement.current = { hold: holdSection(column), item };
+      placement.current = {
+        hold: holdSection(column, { opening: () => earlyRef.current?.opening() === true }),
+        item,
+      };
     }
     return () => {
       placement.current?.hold.release();
@@ -515,7 +521,10 @@ function useDocumentAtBlock({
     // for each item the reader opens, and no document of that item's is placed twice.
     if (placement.current?.item !== item) {
       placement.current?.hold.release();
-      placement.current = { hold: holdSection(column), item };
+      placement.current = {
+        hold: holdSection(column, { opening: () => earlyRef.current?.opening() === true }),
+        item,
+      };
     }
     const place = () => {
       // The ref owns the hold, so each pass reads it rather than closing over one: an item the
@@ -540,9 +549,11 @@ function useDocumentAtBlock({
         );
         return;
       }
-      // The clocks are of the placement's own drawing, which starts once nothing stands over it.
+      // The clocks are of the placement's own drawing, which starts once nothing stands over it,
+      // or once the whole document has drawn with the early stage still over it: the block draws
+      // its own view, with no slot to place the thread in, and the thread stands alone for good.
       const early = earlyRef.current?.holds() === true;
-      if (!early) hold?.drawing();
+      if (!early || documentDrawn) hold?.drawing();
       setFound((current) =>
         current?.item === item && current.found ? current : { found: true, item }
       );
@@ -1062,10 +1073,11 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         ? {
             holds: () =>
               !placedRef.current && host.querySelector(drawnSelectorRef.current) !== null,
+            opening: () => hasThread && !placedRef.current && !openingDone.current,
             theirTurn,
           }
         : undefined,
-    [hasEarly, host]
+    [hasEarly, hasThread, host]
   );
   const readiness = useQuery({
     ...decisionReadinessQuery(artifactId, blockId),
