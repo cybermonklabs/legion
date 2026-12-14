@@ -205,7 +205,65 @@ type identifierBuiltRequest struct {
 	// check that fails leaves values unbound rather than failing the case.
 	AfterComparison     func(t testing.TB, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
 	AfterWToHComparison func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
-	inventoryEffects    *identifierRequestEffectDelta
+	// ExchangeHook reads a source of the case's answer on the stack that serves each request of the
+	// case, at that request (identifierExchangeHook).
+	ExchangeHook     identifierExchangeHook
+	inventoryEffects *identifierRequestEffectDelta
+}
+
+// identifierExchangeMoment is when sendBuiltWitnessed calls a request's exchange hook.
+type identifierExchangeMoment string
+
+const (
+	// identifierBeforeExchange is just before the request is written.
+	identifierBeforeExchange identifierExchangeMoment = "before"
+	// identifierAfterExchange is right after the request's whole answer is read.
+	identifierAfterExchange identifierExchangeMoment = "after"
+)
+
+// identifierExchangePoint is one call of a request's exchange hook: the stack that serves the
+// request, the method it is sent with (GET for a HEAD's paired GET) and the moment.
+type identifierExchangePoint struct {
+	Stack  *identifierRoleStack
+	Method string
+	Moment identifierExchangeMoment
+}
+
+// identifierExchangeHook reads, on the stack that serves a request, a source the case binds a
+// value of the answer to, at the request itself: a read when the comparison runs finds what the
+// stack's later requests wrote there (a pin, a singleton's updated_at, a token's last_used_at).
+// sendBuiltWitnessed calls Read on that stack before and after every request it sends, warning-build's
+// W, refusal-build's B and H and each HEAD's paired GET, and keeps what it answers on that stack
+// under Key (identifierRoleStack.exchangeReads), where the case's binder reads each side's from its
+// own stack in AfterComparison. A Read only reads: it runs inside the request's capture window.
+type identifierExchangeHook struct {
+	// Key names the case's reads on each stack. Every build of a case shares it (the case's Seq),
+	// so the W-to-B binder, which runs with B's request, finds W's reads under it on W's stack.
+	Key  string
+	Read func(ctx context.Context, at identifierExchangePoint) (any, error)
+}
+
+// identifierExchangeRead is what one call of a request's exchange hook answered.
+type identifierExchangeRead struct {
+	Method string
+	Moment identifierExchangeMoment
+	Value  any
+	Err    error
+}
+
+// identifierExchangeReads is each read one key's exchange hook made on one stack, in the order made.
+type identifierExchangeReads []identifierExchangeRead
+
+// value is what the last read at moment of an exchange sent with method answered, and whether it
+// answered one: a binder that finds none leaves its value unbound. A binder that binds a HEAD's
+// paired GET reads method GET.
+func (r identifierExchangeReads) value(method string, moment identifierExchangeMoment) (any, bool) {
+	for i := len(r) - 1; i >= 0; i-- {
+		if read := r[i]; strings.EqualFold(read.Method, method) && read.Moment == moment {
+			return read.Value, read.Err == nil
+		}
+	}
+	return nil, false
 }
 
 type identifierCaseEnv struct {
@@ -694,13 +752,38 @@ type identifierListenerProxy struct {
 
 func startIdentifierListenerProxy(t *testing.T, targetURL string) *identifierListenerProxy {
 	t.Helper()
+	return startIdentifierProxy(t, targetURL, false)
+}
+
+// startIdentifierBlobProxy is the proxy in front of a stack's blob stand-in. Its answers carry no
+// Date: the AWS SDK signs each call at its own clock plus the skew it measured from the Date of an
+// earlier answer (aws/middleware RecordResponseTiming), and the stand-in's Date has one-second
+// resolution, so a measured skew could date a call's X-Amz-Date up to a second before its capture
+// window. With no Date the SDK measures none, and each call is signed at Dispatch's own clock.
+func startIdentifierBlobProxy(t *testing.T, targetURL string) *identifierListenerProxy {
+	t.Helper()
+	return startIdentifierProxy(t, targetURL, true)
+}
+
+func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identifierListenerProxy {
+	t.Helper()
 	parsed, err := url.Parse(targetURL)
 	if err != nil {
 		t.Fatalf("parse listener target %s: %v", targetURL, err)
 	}
 	lp := &identifierListenerProxy{}
 	rp := httputil.NewSingleHostReverseProxy(parsed)
+	if dateless {
+		rp.ModifyResponse = func(resp *http.Response) error {
+			resp.Header.Del("Date")
+			return nil
+		}
+	}
 	lp.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if dateless {
+			// A nil value keeps net/http from adding a Date of its own.
+			w.Header()["Date"] = nil
+		}
 		var request *identifierCapturedRequest
 		if identifierInventoryEnabled() {
 			request = captureIdentifierHTTPRequest(r)
@@ -736,6 +819,42 @@ func startIdentifierListenerProxy(t *testing.T, targetURL string) *identifierLis
 	}))
 	t.Cleanup(lp.server.Close)
 	return lp
+}
+
+// TestIdentifierBlobProxyAnswersWithoutDate holds the blob stand-in's proxy to answers that carry
+// no Date, from which the AWS SDK measures no clock skew, while the listener's proxy passes its
+// upstream's Date on.
+func TestIdentifierBlobProxyAnswersWithoutDate(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "stored")
+	}))
+	t.Cleanup(upstream.Close)
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	for _, c := range []struct {
+		name  string
+		proxy *identifierListenerProxy
+		date  bool
+	}{
+		{"blob", startIdentifierBlobProxy(t, upstream.URL), false},
+		{"listener", startIdentifierListenerProxy(t, upstream.URL), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			resp, err := client.Get(c.proxy.URL() + "/" + idRefBlobBucket + "/object")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusOK || string(body) != "stored" {
+				t.Fatalf("status=%d body=%q err=%v, want the upstream's 200 stored", resp.StatusCode, body, err)
+			}
+			if _, has := resp.Header["Date"]; has != c.date {
+				t.Errorf("answer carries Date=%v (%q), want %v", has, resp.Header.Get("Date"), c.date)
+			}
+		})
+	}
 }
 
 type statusRecorder struct {
@@ -900,21 +1019,96 @@ type identifierBrokerFront struct {
 	// lastIntrospection is when the front last answered an introspection: every Dispatch process
 	// remembers a broker's answer for ciphertoken.AffirmativeCacheTTL from its answer.
 	lastIntrospection time.Time
+	// lastMetadata is when the front last relayed the broker's metadata document with 200, which
+	// every Dispatch process answers from for identifierBrokerMetadataTTL from its read.
+	lastMetadata time.Time
 }
 
-// awaitIntrospectionCacheExpiry waits until each answer the front gave has left every Dispatch
-// process's cache of broker answers, which keeps one for ciphertoken.AffirmativeCacheTTL from the
-// answer (internal/ciphertoken/brokertoken.go), so the next request on a broker token is
-// introspected on whichever stack serves it.
-func (bf *identifierBrokerFront) awaitIntrospectionCacheExpiry() {
+// identifierBrokerMetadataPath is the broker's RFC 8414 metadata document, which Dispatch reads to
+// learn what the broker serves (internal/dispatch/cipher's metadataPath).
+const identifierBrokerMetadataPath = "/.well-known/oauth-authorization-server"
+
+// identifierBrokerMetadataTTL is how long a Dispatch process answers from one read of the broker's
+// metadata (internal/dispatch/cipher's metadataTTL, the same five seconds in W's build).
+const identifierBrokerMetadataTTL = 5 * time.Second
+
+// identifierBrokerCacheWait is how long a capture opening at now waits for every Dispatch process
+// to have let go of each broker answer it can still hold, so each stack asks the broker itself
+// inside its own window wherever its request reads one: the introspection the front last answered,
+// for a request that presents a broker token (identifierPresentsBrokerToken), and for every request
+// the metadata document it last relayed. Each cache counts from Dispatch's own clock reading once
+// the answer arrives, a moment after the front wrote it.
+func identifierBrokerCacheWait(now, lastIntrospection, lastMetadata time.Time, introspects bool) time.Duration {
+	const margin = 250 * time.Millisecond
+	until := lastMetadata.Add(identifierBrokerMetadataTTL + margin)
+	if introspected := lastIntrospection.Add(ciphertoken.AffirmativeCacheTTL + margin); introspects && introspected.After(until) {
+		until = introspected
+	}
+	return max(until.Sub(now), 0)
+}
+
+// awaitAnswerCaches waits out identifierBrokerCacheWait for a request that introspects or not.
+func (bf *identifierBrokerFront) awaitAnswerCaches(introspects bool) {
 	bf.mu.Lock()
-	last := bf.lastIntrospection
+	lastIntrospection, lastMetadata := bf.lastIntrospection, bf.lastMetadata
 	bf.mu.Unlock()
-	// The cache counts from Dispatch's own clock reading once the answer arrives, a moment after
-	// the front wrote it.
-	if wait := time.Until(last.Add(ciphertoken.AffirmativeCacheTTL + 250*time.Millisecond)); wait > 0 {
+	if wait := identifierBrokerCacheWait(time.Now(), lastIntrospection, lastMetadata, introspects); wait > 0 {
 		time.Sleep(wait)
 	}
+}
+
+// identifierPresentsBrokerToken reports whether req presents a broker token, which Dispatch
+// introspects unless it holds the broker's answer: by its credential, or by the DPoP proof of a
+// token of its own (an approval form's), which sendBuiltWitnessed signs again.
+func identifierPresentsBrokerToken(req identifierBuiltRequest) bool {
+	return req.Credential == credBrokerPerson || req.Headers.Get("DPoP") != ""
+}
+
+// TestIdentifierCaptureWaitsOutEachBrokerToken holds the capture start's broker settle: a request
+// that presents a broker token, by its credential or by a DPoP proof of its own, waits until no
+// Dispatch process holds the introspection the front last answered, a request that presents none
+// does not, and every request waits until no process holds the metadata document the front last
+// relayed.
+func TestIdentifierCaptureWaitsOutEachBrokerToken(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	proof := http.Header{}
+	proof.Set("Authorization", "DPoP idref-approve-token")
+	proof.Set("DPoP", "idref-approve-proof")
+	personal := http.Header{}
+	personal.Set("Authorization", "Bearer dsp_idref-approve")
+	for _, c := range []struct {
+		name        string
+		req         identifierBuiltRequest
+		introspects bool
+	}{
+		{"broker credential", identifierBuiltRequest{Credential: credBrokerPerson}, true},
+		{"unauthenticated with its own DPoP proof", identifierBuiltRequest{Credential: credUnauthenticated, Headers: proof}, true},
+		{"unauthenticated with a personal token", identifierBuiltRequest{Credential: credUnauthenticated, Headers: personal}, false},
+		{"personal credential", identifierBuiltRequest{Credential: credPersonalPerson}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := identifierPresentsBrokerToken(c.req); got != c.introspects {
+				t.Fatalf("presents a broker token=%v, want %v", got, c.introspects)
+			}
+			want := time.Duration(0)
+			if c.introspects {
+				want = ciphertoken.AffirmativeCacheTTL + 250*time.Millisecond - time.Second
+			}
+			if got := identifierBrokerCacheWait(now, now.Add(-time.Second), time.Time{}, identifierPresentsBrokerToken(c.req)); got != want {
+				t.Errorf("wait after an introspection a second ago=%s, want %s", got, want)
+			}
+		})
+	}
+	t.Run("metadata relayed a second ago", func(t *testing.T) {
+		if got, want := identifierBrokerCacheWait(now, time.Time{}, now.Add(-time.Second), false), identifierBrokerMetadataTTL+250*time.Millisecond-time.Second; got != want {
+			t.Errorf("wait=%s, want %s", got, want)
+		}
+	})
+	t.Run("metadata relayed 34 seconds ago", func(t *testing.T) {
+		if got := identifierBrokerCacheWait(now, time.Time{}, now.Add(-34*time.Second), true); got != 0 {
+			t.Errorf("wait=%s, want none", got)
+		}
+	})
 }
 
 func startIdentifierBrokerFront(t *testing.T, stub *ciphertokentest.StubBroker) *identifierBrokerFront {
@@ -955,6 +1149,9 @@ func startIdentifierBrokerFront(t *testing.T, stub *ciphertokentest.StubBroker) 
 			_, _ = io.WriteString(rec, `{"code":"NOT_FOUND","error":"no broker relay fixture registered"}`)
 		}
 		bf.mu.Lock()
+		if r.Method == http.MethodGet && r.URL.Path == identifierBrokerMetadataPath && rec.status == http.StatusOK {
+			bf.lastMetadata = time.Now()
+		}
 		bf.calls = append(bf.calls, brokerRelayCall{
 			Method:     r.Method,
 			Path:       r.URL.Path,
@@ -1244,7 +1441,7 @@ type identifierRoleStack struct {
 	Creds              identifierCredentials
 	natsDisabled       bool
 	listenerSessionsMu sync.Mutex
-	listenerSessions   map[string]bool
+	listenerSessions   identifierListenerRegistrations
 	stopped            bool
 	startupDur         time.Duration
 	dutyLeaseConn      *pgx.Conn
@@ -1259,6 +1456,10 @@ type identifierRoleStack struct {
 	// awaitSessionReaps first reads them.
 	sessionWindowsMu sync.Mutex
 	sessionWindows   identifierSessionWindows
+	// exchanges are the reads each request's exchange hook made on the stack, by the hook's key
+	// (exchangeReads).
+	exchangeMu sync.Mutex
+	exchanges  map[string]identifierExchangeReads
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -1314,7 +1515,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	probes.BlobStore = blobStore
 	probes.BlobBucket = blobBucket
 	s3Endpoint := *blobStore.Config().BaseEndpoint
-	probes.BlobProxy = startIdentifierListenerProxy(t, s3Endpoint)
+	probes.BlobProxy = startIdentifierBlobProxy(t, s3Endpoint)
 	noneAWS := filepath.Join(t.TempDir(), "aws-none")
 
 	env := map[string]string{
@@ -1413,7 +1614,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		HTTPClient:       httpClient,
 		DirectHTTP:       directClient,
 		natsDisabled:     opts.DisableNATS,
-		listenerSessions: map[string]bool{},
+		listenerSessions: identifierListenerRegistrations{},
 		startupDur:       time.Since(t0),
 	}
 
@@ -1858,23 +2059,53 @@ func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 	}
 }
 
-// ensureListenerSession registers sessionID on this stack's native listener directly (bypassing
-// ListenerProxy so probes stay zero) and waits until GET /v1/sessions lists it.
+// identifierListenerRegistrations is when a stack last registered each of its fixture sessions on
+// its listener: the sessions its start registers (ensureListenerSession), which no case owns.
+type identifierListenerRegistrations map[string]time.Time
+
+// renewal is each fixture session a case's settle registers again: every one, whatever its age. A
+// session reads live only within session.LiveWindow of its last registration, and past
+// session.GoneHorizon its listener's reaper deletes it, so a fixture session registered once stands
+// in a state its stack's age sets, which differs between the builds a case compares. Registered
+// again seconds before each request, it stands live on every build, and owes no reap.
+func (r identifierListenerRegistrations) renewal() []string {
+	return slices.Sorted(maps.Keys(r))
+}
+
+// ensureListenerSession registers sessionID on this stack's native listener as one of its fixture
+// sessions (registerListenerSession), unless the stack has registered it already.
 func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID string) {
 	t.Helper()
 	if s == nil || s.Listener == nil || sessionID == "" {
 		return
 	}
 	s.listenerSessionsMu.Lock()
-	if s.listenerSessions == nil {
-		s.listenerSessions = map[string]bool{}
+	_, registered := s.listenerSessions[sessionID]
+	s.listenerSessionsMu.Unlock()
+	if !registered {
+		s.registerListenerSession(t, sessionID)
 	}
-	if s.listenerSessions[sessionID] {
-		s.listenerSessionsMu.Unlock()
+}
+
+// renewFixtureSessions registers each of the stack's fixture sessions again (renewal).
+func (s *identifierRoleStack) renewFixtureSessions(t *testing.T) {
+	t.Helper()
+	if s == nil || s.Listener == nil {
 		return
 	}
+	s.listenerSessionsMu.Lock()
+	ids := s.listenerSessions.renewal()
 	s.listenerSessionsMu.Unlock()
+	for _, id := range ids {
+		s.registerListenerSession(t, id)
+	}
+}
 
+// registerListenerSession registers sessionID on this stack's native listener directly (bypassing
+// ListenerProxy so probes stay zero), waits until GET /v1/sessions lists it, and records it as a
+// fixture session registered then.
+func (s *identifierRoleStack) registerListenerSession(t *testing.T, sessionID string) {
+	t.Helper()
 	body, err := json.Marshal(map[string]any{
 		"session_id":      sessionID,
 		"dir":             "/work/idref",
@@ -1897,6 +2128,7 @@ func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID stri
 	if ans.status != http.StatusOK {
 		t.Fatalf("%s register listener session %s: status=%d body=%s", s.Role, sessionID, ans.status, string(ans.body))
 	}
+	registered := time.Now()
 
 	deadline := time.Now().Add(15 * time.Second)
 	var last string
@@ -1907,7 +2139,10 @@ func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID stri
 				for _, sess := range sessions {
 					if sess.SessionID == sessionID {
 						s.listenerSessionsMu.Lock()
-						s.listenerSessions[sessionID] = true
+						if s.listenerSessions == nil {
+							s.listenerSessions = identifierListenerRegistrations{}
+						}
+						s.listenerSessions[sessionID] = registered
 						s.listenerSessionsMu.Unlock()
 						return
 					}
@@ -1920,10 +2155,11 @@ func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID stri
 	t.Fatalf("%s listener never listed session %s within 15s (%s)", s.Role, sessionID, last)
 }
 
-// quiesce waits up to 20s for background outbox publishing and delivery retries on this stack to
-// settle before taking an effect snapshot or cross-build comparison read, and then for every reap
-// the listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps), settling
-// the rest again after such a wait. It waits out a listener_ready report due within
+// quiesce registers the stack's fixture sessions again (renewFixtureSessions) and waits up to 20s
+// for background outbox publishing and delivery retries on this stack to settle before taking an
+// effect snapshot or cross-build comparison read, and then for every reap the listener's session
+// reaper owes within identifierSessionReapLead (awaitSessionReaps), settling the rest again after
+// such a wait. It waits out a listener_ready report and a document compaction due within
 // identifierCaseReadyLead. No columns are excluded from table fingerprints; if background work
 // stays busy past the deadline, the case fails naming exactly what remained busy.
 func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
@@ -1932,6 +2168,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	if s == nil || s.Pool == nil || s.stopped {
 		return
 	}
+	s.renewFixtureSessions(t)
 	if err := s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead); err != nil {
 		t.Fatal(err)
 	}
@@ -2018,7 +2255,7 @@ func identifierSessionReapOwed(r identifierSessionReapReading, now time.Time, ho
 
 // awaitSessionReaps waits until the session reaper of the stack's listener owes no reap within
 // identifierSessionReapLead (identifierSessionReapOwed). A session registered once and never
-// refreshed, as each session a case or the stack's start registers is, reaches the listener's gone
+// refreshed, as each session a case registers is, reaches the listener's gone
 // horizon that long after it registered, and its reap publishes on the stack's notification stream
 // although no request made it. Each owed session is waited for until it registered again, or until
 // its record and its consumer are both gone, for at most the stack's reapBound from the read that
@@ -2251,8 +2488,43 @@ func TestIdentifierOwedReapsBoundsEachSessionFromItsOwnRead(t *testing.T) {
 	}
 }
 
+// TestIdentifierFixtureSessionsRefreshEachCase replays a stack's case settles at three of its
+// ages, the last past the listener's gone horizon. Each settle registers every fixture session
+// again (renewal), so at each request, however late within the lead it comes, every fixture session
+// was registered less than the lead before and owes no reap, on whichever build. A session a case
+// registered itself is not the stack's to renew: it ages, and its reap is still awaited.
+func TestIdentifierFixtureSessionsRefreshEachCase(t *testing.T) {
+	const horizon = time.Hour
+	started := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	regs := identifierListenerRegistrations{idRefSharedAgentSess: started, idRefBrokerSession: started}
+	const caseSession = "0195d1a0-3242-7000-8000-00000000ca5e"
+	caseRegistered := started.Add(5 * time.Minute)
+	for _, age := range []time.Duration{10 * time.Minute, 50 * time.Minute, 76 * time.Minute} {
+		settle := started.Add(age)
+		renewed := regs.renewal()
+		if slices.Contains(renewed, caseSession) {
+			t.Fatalf("stack age %s: the settle renews a case's session", age)
+		}
+		for _, id := range renewed {
+			regs[id] = settle
+		}
+		request := settle.Add(identifierSessionReapLead - time.Second)
+		for _, id := range []string{idRefSharedAgentSess, idRefBrokerSession} {
+			reading := identifierSessionReapReading{record: true, updatedAt: regs[id], consumer: true}
+			if registered := request.Sub(regs[id]); registered >= identifierSessionReapLead || identifierSessionReapOwed(reading, request, horizon, identifierSessionReapLead) {
+				t.Errorf("stack age %s: fixture session %s registered %s before the request, want under %s and no reap owed", age, id, registered, identifierSessionReapLead)
+			}
+		}
+	}
+	caseReading := identifierSessionReapReading{record: true, updatedAt: caseRegistered, consumer: true}
+	if !identifierSessionReapOwed(caseReading, started.Add(76*time.Minute), horizon, identifierSessionReapLead) {
+		t.Error("a session a case registered 71 minutes before must still be awaited")
+	}
+}
+
 // quiesceResult waits for the stack's background writers to settle, and for a listener_ready
-// report due within readyLead; a readyLead of 0 waits for none.
+// report and a document compaction due within readyLead (identifierCompactionOwed); a readyLead of 0
+// waits for neither.
 func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
@@ -2437,6 +2709,22 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				}
 			}
 		}
+		if readyLead > 0 {
+			due, err := s.compactionsDue(ctx)
+			if err != nil {
+				return fmt.Errorf("%s quiesce (%s) check document compactions: %w", s.Role, label, err)
+			}
+			for _, artifact := range slices.Sorted(maps.Keys(due)) {
+				dueIn := due[artifact]
+				if !identifierCompactionOwed(dueIn, readyLead) {
+					continue
+				}
+				if dueDeadline := time.Now().Add(dueIn + identifierCompactionGrace); dueDeadline.After(deadline) {
+					deadline = dueDeadline
+				}
+				busy = append(busy, fmt.Sprintf("doc compaction of artifact %s due in %s", artifact, dueIn.Round(time.Millisecond)))
+			}
+		}
 		if len(busy) == 0 {
 			return nil
 		}
@@ -2449,6 +2737,47 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
+}
+
+// compactionsDue is how long until Dispatch's compaction queue is due to compact each document of
+// the stack that holds rows after its first (identifierCompactionDueIn), read against the
+// database's clock, which the queue reads row ages by (docs' checkCompaction), and over the rows at
+// or below each document's head, which a compaction folds under.
+func (s *identifierRoleStack) compactionsDue(ctx context.Context) (map[string]time.Duration, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT artifact_id::text, array_agg(age ORDER BY age_rank)
+		FROM (
+			SELECT u.artifact_id, extract(epoch FROM now() - u.created_at)::float8 AS age,
+				row_number() OVER (PARTITION BY u.artifact_id ORDER BY u.created_at, u.version) AS age_rank
+			FROM doc_updates u
+			WHERE u.version > (SELECT min(f.version) FROM doc_updates f WHERE f.artifact_id = u.artifact_id)
+				AND u.version <= coalesce(
+					(SELECT c.ceiling FROM doc_checkpoints c WHERE c.artifact_id = u.artifact_id),
+					(SELECT max(m.version) FROM doc_updates m WHERE m.artifact_id = u.artifact_id),
+					0)
+		) later
+		WHERE age_rank <= $1
+		GROUP BY artifact_id`, identifierCompactMinRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	due := map[string]time.Duration{}
+	for rows.Next() {
+		var artifact string
+		var seconds []float64
+		if err := rows.Scan(&artifact, &seconds); err != nil {
+			return nil, err
+		}
+		ages := make([]time.Duration, len(seconds))
+		for i, age := range seconds {
+			ages[i] = time.Duration(age * float64(time.Second))
+		}
+		if dueIn, ok := identifierCompactionDueIn(ages); ok {
+			due[artifact] = dueIn
+		}
+	}
+	return due, rows.Err()
 }
 
 func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCredentialKind, method, path string) http.Header {
@@ -2514,12 +2843,18 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	if !s.githubWindowStart.IsZero() && time.Since(s.githubWindowStart) >= 10*time.Minute {
 		t.Fatalf("%s App entry group exceeded its 10m rate-reading window", s.Role)
 	}
+	if req.ExchangeHook.Read != nil && req.ExchangeHook.Key == "" {
+		t.Fatalf("%s %s %s: an exchange hook needs the key every build of its case shares", s.Role, req.Method, req.Path)
+	}
+	// Every request meets the stack's fixture sessions freshly registered, as the same request
+	// does on each other build (renewal); a capture's settle takes the registrations' writes.
+	s.renewFixtureSessions(t)
 	// The capture's waits come before the credential is signed, so a DPoP proof is as fresh as
 	// the request it signs. A builder signs the proof it puts in req.Headers when the case is
 	// built, before the caller's quiesce, whose wait for owed session reaps can outlast the
 	// proof's window, so that proof is signed again here.
 	if req.inventoryEffects != nil {
-		capture := s.beginInventoryEffectCapture(req.ExtraTables, req.Credential == credBrokerPerson)
+		capture := s.beginInventoryEffectCapture(req.ExtraTables, identifierPresentsBrokerToken(req))
 		defer func() {
 			delta, guard := s.finishInventoryEffectCapture(capture, req.ExtraTables)
 			*req.inventoryEffects = *delta
@@ -2541,6 +2876,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	if req.IdempotencyKey != "" {
 		h.Set("Idempotency-Key", req.IdempotencyKey)
 	}
+	s.readAroundExchange(t, req, identifierBeforeExchange)
 	beforeLogLen := len(s.Process.Output.String())
 	winStart := time.Now().UTC().Add(-100 * time.Millisecond)
 	bracket := s.beginClockBracket(t, req.Method, req.Path)
@@ -2548,6 +2884,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	bracket.exchanged(h, te)
 	clocks := bracket.end(t)
 	winEnd := time.Now().UTC().Add(100 * time.Millisecond)
+	s.readAroundExchange(t, req, identifierAfterExchange)
 	if req.UserAgent != "" {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
@@ -2568,6 +2905,111 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		t.Fatalf("%s parse request logs: %v", s.Role, err)
 	}
 	return ans, te, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines, clocks
+}
+
+// sentRequest is req as s sent it (sendBuiltWitnessed), for the inventory entry whose route pattern
+// is pattern: the target's path and query as they went on the wire, the Content-Type the request
+// went with (doHTTPRequestWithTE sends a body that names none as application/json), and the body.
+// A request_keys row's request_digest is taken over these on the side that stored the row.
+func (s *identifierRoleStack) sentRequest(req identifierBuiltRequest, pattern string) *identifierSentRequest {
+	target, err := url.Parse(s.Process.url(req.Path))
+	if err != nil {
+		return nil
+	}
+	contentType := req.Headers.Get("Content-Type")
+	if contentType == "" && req.Body != "" {
+		contentType = "application/json"
+	}
+	return &identifierSentRequest{
+		Method: req.Method, Pattern: pattern, Path: target.EscapedPath(), RawQuery: target.RawQuery,
+		ContentType: contentType, Body: []byte(req.Body),
+	}
+}
+
+// readAroundExchange calls req's exchange hook on s at moment and keeps what it read on s under the
+// hook's key. A read that failed is kept as failed and logged: the binder then finds no value and
+// leaves the value it would bind unbound, a difference, rather than the read failing the case.
+func (s *identifierRoleStack) readAroundExchange(t *testing.T, req identifierBuiltRequest, moment identifierExchangeMoment) {
+	t.Helper()
+	hook := req.ExchangeHook
+	if hook.Read == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	value, err := hook.Read(ctx, identifierExchangePoint{Stack: s, Method: req.Method, Moment: moment})
+	if err != nil {
+		t.Logf("%s %s %s: the exchange hook's read %s the exchange failed: %v", s.Role, req.Method, req.Path, moment, err)
+	}
+	s.keepExchangeRead(hook.Key, identifierExchangeRead{Method: req.Method, Moment: moment, Value: value, Err: err})
+}
+
+func (s *identifierRoleStack) keepExchangeRead(key string, read identifierExchangeRead) {
+	s.exchangeMu.Lock()
+	defer s.exchangeMu.Unlock()
+	if s.exchanges == nil {
+		s.exchanges = map[string]identifierExchangeReads{}
+	}
+	s.exchanges[key] = append(s.exchanges[key], read)
+}
+
+// exchangeReads is each read the exchange hook keyed key made on s, in the order made: W's at
+// warning-build on W's stack, which a W-to-B comparison finds on the same stack, B's and H's at
+// refusal-build on theirs, and a HEAD's paired GET's after the HEAD's own. A case binder reads each
+// side's from its own stack in AfterComparison:
+//
+//	l, lok := leftStack.exchangeReads(req.ExchangeHook.Key).value(http.MethodGet, identifierAfterExchange)
+//	r, rok := rightStack.exchangeReads(req.ExchangeHook.Key).value(http.MethodGet, identifierAfterExchange)
+func (s *identifierRoleStack) exchangeReads(key string) identifierExchangeReads {
+	if s == nil {
+		return nil
+	}
+	s.exchangeMu.Lock()
+	defer s.exchangeMu.Unlock()
+	return slices.Clone(s.exchanges[key])
+}
+
+// TestIdentifierExchangeReadsAnswerEachExchangesOwnRead holds what a case binder reads of the
+// exchange hook's reads: each stack keeps its own under the case's key, and a binder finds the read
+// of the exchange and moment it names, the last such read, and no value where that read failed or
+// none was made.
+func TestIdentifierExchangeReadsAnswerEachExchangesOwnRead(t *testing.T) {
+	const key = "7"
+	w, b := &identifierRoleStack{Role: "W"}, &identifierRoleStack{Role: "B"}
+	for _, read := range []identifierExchangeRead{
+		{Method: http.MethodHead, Moment: identifierBeforeExchange, Value: "w-head-before"},
+		{Method: http.MethodHead, Moment: identifierAfterExchange, Value: "w-head-after"},
+		{Method: http.MethodGet, Moment: identifierBeforeExchange, Value: "w-get-before"},
+		{Method: http.MethodGet, Moment: identifierAfterExchange, Value: "w-get-after"},
+	} {
+		w.keepExchangeRead(key, read)
+	}
+	b.keepExchangeRead(key, identifierExchangeRead{Method: http.MethodGet, Moment: identifierAfterExchange, Value: "b-first"})
+	b.keepExchangeRead(key, identifierExchangeRead{Method: http.MethodGet, Moment: identifierAfterExchange, Value: "b-last"})
+	b.keepExchangeRead(key, identifierExchangeRead{Method: http.MethodHead, Moment: identifierAfterExchange, Err: errors.New("read failed")})
+	for _, c := range []struct {
+		name   string
+		stack  *identifierRoleStack
+		key    string
+		method string
+		moment identifierExchangeMoment
+		want   any
+		ok     bool
+	}{
+		{"a HEAD's own read after it", w, key, http.MethodHead, identifierAfterExchange, "w-head-after", true},
+		{"its paired GET's read before it", w, key, http.MethodGet, identifierBeforeExchange, "w-get-before", true},
+		{"its paired GET's read after it", w, key, http.MethodGet, identifierAfterExchange, "w-get-after", true},
+		{"the other side's, on its own stack", b, key, http.MethodGet, identifierAfterExchange, "b-last", true},
+		{"a read that failed", b, key, http.MethodHead, identifierAfterExchange, nil, false},
+		{"an exchange the side made no read of", b, key, http.MethodGet, identifierBeforeExchange, nil, false},
+		{"another case's key", w, "8", http.MethodGet, identifierAfterExchange, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got, ok := c.stack.exchangeReads(c.key).value(c.method, c.moment); got != c.want || ok != c.ok {
+				t.Errorf("value=%v ok=%v, want %v ok=%v", got, ok, c.want, c.ok)
+			}
+		})
+	}
 }
 
 func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer, headWindow identifierTimeWindow) *identifierObservedAnswer {
@@ -2856,6 +3298,7 @@ func (h *identifierRefusalsHarness) recordRefusalBuildWToB(t *testing.T, id, for
 			}
 		}
 		bindWriteRecipientRows(&built, wStack, base, wAns, bAns, wObs.Window, bObs.Window, binder)
+		bindFixtureTokenRows(t, wStack, base, binder)
 	}
 	stored := func(side, source string, value any) bool {
 		table, expr, ok := identifierWToBSourceQuery(source)
@@ -2886,7 +3329,7 @@ func (h *identifierRefusalsHarness) recordRefusalBuildWToB(t *testing.T, id, for
 		W: wObs, B: bObs, BEffects: baseReq.inventoryEffects,
 	})
 	_ = compareIdentifierAnswers(wObs, bObs, identifierRefusalBuildWToBConfig(wObs, bObs, identifierRefusalBuildWToB{
-		Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, Rules: rules, DeriveETag: baseReq.DeriveETag, Stored: stored,
+		Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, Rules: rules, DeriveETag: built.DeriveETag, Stored: stored,
 		Effects: h.effectConfig(t, baseReq),
 	}))
 }
@@ -3014,6 +3457,52 @@ func bindWriteRecipientRows(req *identifierBuiltRequest, left, right *identifier
 		req.IDPaths = map[string]string{}
 	}
 	identifierBindWriteRecipients(leftAns.body, rightAns.body, leftWin, rightWin, rows(left.Pool), rows(right.Pool), binder, req.IDPaths)
+}
+
+// identifierFixtureTokenNames are the personal tokens of idRefPersonEmail that each stack's
+// fixtures mint once on that stack: idref-person and idref-read at its start (signInAndMintTokens)
+// and actrow-approve for the act family's approval forms (actRowEnsurePersonalApproveToken).
+var identifierFixtureTokenNames = []string{"idref-person", "idref-read", "actrow-approve"}
+
+// bindFixtureTokenRows binds the id of each fixture token on left to its counterpart on right
+// (identifierBindFixtureTokens), each read from its own side's database. A request sent with one of
+// them writes its id into the rows and messages it makes (an actor's act.token_id, a
+// writing_check_events row's token_id), and no answer carries it. A read that fails binds nothing.
+func bindFixtureTokenRows(t *testing.T, left, right *identifierRoleStack, binder *identifierIDBinder) {
+	t.Helper()
+	rows := func(s *identifierRoleStack) (map[string][]identifierFixtureTokenRow, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		found, err := s.Pool.Query(ctx, `
+			SELECT 'agent_tokens', name, id::text FROM agent_tokens WHERE owner = $1 AND name = ANY($2)
+			UNION ALL
+			SELECT 'agent_read_tokens', name, id::text FROM agent_read_tokens WHERE owner = $1 AND name = ANY($2)`,
+			idRefPersonEmail, identifierFixtureTokenNames)
+		if err != nil {
+			return nil, err
+		}
+		defer found.Close()
+		out := map[string][]identifierFixtureTokenRow{}
+		for found.Next() {
+			var table, name, id string
+			if err := found.Scan(&table, &name, &id); err != nil {
+				return nil, err
+			}
+			out[name] = append(out[name], identifierFixtureTokenRow{Table: table, ID: id})
+		}
+		return out, found.Err()
+	}
+	lRows, err := rows(left)
+	if err != nil {
+		t.Logf("W-to-B fixture tokens stay unbound: read %s's: %v", left.Role, err)
+		return
+	}
+	rRows, err := rows(right)
+	if err != nil {
+		t.Logf("W-to-B fixture tokens stay unbound: read %s's: %v", right.Role, err)
+		return
+	}
+	identifierBindFixtureTokens(lRows, rRows, binder)
 }
 
 func (h *identifierRefusalsHarness) seedWarningOnce(t *testing.T, w *identifierRoleStack) {
@@ -3354,7 +3843,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						if err != nil {
 							t.Fatalf("parse W logs: %v", err)
 						}
-						wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: wClocks}
+						wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: wClocks, Sent: target.sentRequest(req, entry.Pattern)}
 						wObs.RequestEffects = req.inventoryEffects
 						if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
 							wObs.PairedGET = target.sendPairedGETWitnessed(t, "W "+id+"/"+form, req, ans, win, wClocks)
@@ -3609,7 +4098,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if baseReq.AfterBaseWrite != nil {
 										baseReq.AfterBaseWrite(t, targetBase, ansBase)
 									}
-									h.recordRefusalBuildWToB(t, id, form, baseReq, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks}, targetBase)
+									h.recordRefusalBuildWToB(t, id, form, baseReq, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}, targetBase)
 								}
 
 							case formClassCompat:
@@ -3666,10 +4155,10 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
 									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
-									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
 									cmpRes := compareIdentifierAnswers(
 										baseObs,
-										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks},
+										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)},
 										identifierComparisonConfig{
 											Mode:           compareBToH,
 											IDBinder:       binder,
@@ -3698,7 +4187,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								}
 
 								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
-								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks}
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
@@ -3724,7 +4213,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
 									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
-									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
 									cmpRes := compareIdentifierAnswers(
 										baseObs,
 										headObs,
@@ -4197,16 +4686,17 @@ const identifierWakeSettle = 300 * time.Millisecond
 
 // beginInventoryEffectCapture reads the before snapshot of one request's effects. A request
 // introspects a broker token only where no Dispatch process holds the broker's answer
-// (ciphertoken.AffirmativeCacheTTL), so for a broker credential the snapshot waits until every
-// earlier answer has left each cache: each stack then introspects the request's token itself.
+// (ciphertoken.AffirmativeCacheTTL), and reads the broker's metadata only where none holds its last
+// read of it, so the snapshot waits until every earlier answer has left each cache
+// (identifierBrokerCacheWait): each stack then asks the broker itself.
 func (s *identifierRoleStack) beginInventoryEffectCapture(tables []string, introspects bool) identifierInventoryEffectCapture {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	if err := s.quiesceResult(ctx, "inventory before request", true, identifierCaptureReadyLead); err != nil {
 		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-quiesce", err)}
 	}
-	if introspects && s.Probes != nil && s.Probes.BrokerFront != nil {
-		s.Probes.BrokerFront.awaitIntrospectionCacheExpiry()
+	if s.Probes != nil && s.Probes.BrokerFront != nil {
+		s.Probes.BrokerFront.awaitAnswerCaches(introspects)
 	}
 	ready := s.listenerReadyReports()
 	snap, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true)
