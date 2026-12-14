@@ -338,18 +338,18 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	requireLeftOut(t, "at the cut after the respelling, read after the rewording", respelled)
 }
 
-// TestAChecksDigestIsLeftOutAtACutAcrossAReindexInPlace: a re-index of a stored version in place,
-// the block index's reconciliation of a document owed an index (docs' indexOwedDocument), indexes
-// that version again and writes no version. Where the stored bytes, which another renderer version
-// wrote, read as this build's rendering of the live text, it indexes those bytes
-// (refs.StoredVersionBlocks), so check k1 keeps its changed version, its text and its digest; no
-// record gives the time of the re-index. A later version this build writes in its own spelling
-// keeps k1's changed version under a new digest. A read of the results at a cut taken before the
-// re-index leaves out the version and the sha256 of both checks and whether the words of the pass
-// moved, and names each in Dispatch-As-Of-Absent, whatever the block index holds: the version at
-// the cut under the digest the read then gave, no version while the document is owed its index,
-// the version the re-index indexed, and a later version.
-func TestAChecksDigestIsLeftOutAtACutAcrossAReindexInPlace(t *testing.T) {
+// TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut: a re-index of a stored version in
+// place, the block index's reconciliation of a document owed an index (docs' indexOwedDocument),
+// indexes that version again and writes no version. Where the stored bytes, which another
+// renderer version wrote, read as this build's rendering of the live text, it indexes those bytes
+// (refs.StoredVersionBlocks). So check k1, whose row already held its stored spelling, keeps its
+// version and its digest, and check k3, which this build's upload had written in its own spelling,
+// keeps its version under the digest of its stored spelling. No record gives the time of the
+// re-index. A read of the results at a cut taken before it leaves out the version and the sha256
+// of both checks and whether the words of the pass moved, and names each in Dispatch-As-Of-Absent,
+// whatever the block index holds: the version at the cut under the digest the read then gave, no
+// version while the document is owed its index, the digest the re-index moved, and a later version.
+func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
@@ -414,8 +414,10 @@ func TestAChecksDigestIsLeftOutAtACutAcrossAReindexInPlace(t *testing.T) {
 		t.Fatalf("after the re-index the present read gives check k1 version %d and sha256 %s, want version %d under the stored bytes' sha256 %s",
 			now.Version, now.SHA256, number, k1.SHA256)
 	}
-	if now := checkOf(t, reindexed, "k3"); now.SHA256 != k3.SHA256 {
-		t.Fatalf("after the re-index the present read gives check k3 sha256 %s, want %s, which the re-index left alone", now.SHA256, k3.SHA256)
+	storedK3 := strings.TrimSuffix(strings.TrimPrefix(respelledCheck, respelledCheckBlock+"\n\n"), "\n")
+	if now := checkOf(t, reindexed, "k3"); now.Version != k3.Version || now.SHA256 != refs.BlockTextSum(storedK3) || now.SHA256 == k3.SHA256 {
+		t.Fatalf("after the re-index the present read gives check k3 version %d and sha256 %s, want version %d under the digest of its stored spelling %q, not %s",
+			now.Version, now.SHA256, k3.Version, storedK3, k3.SHA256)
 	}
 
 	requireLeftOut(t, "after the re-index")
