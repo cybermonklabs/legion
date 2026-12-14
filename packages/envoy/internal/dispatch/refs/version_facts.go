@@ -6,22 +6,23 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"unique"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // versionFactsHeld is the most block facts a VersionTexts holds across the versions whose facts it
 // read (versionBlockFacts), the least recently read version leaving first. A fact is one block id of
-// one version and its text's sha256, about 56 bytes, since a block id's bytes are held once
-// however many versions name it (unique.Make), so the bound holds about 56 MB: the 645,000 facts
-// of 300 versions of a document of 2,150 blocks fit. A read whose history holds more facts than
-// the bound still answers from every version, reading again the ones that left.
+// one version and its text's sha256, 48 bytes, since a block id's bytes are held once however many
+// versions name it (unique.Handle), so the bound holds about 50 MB: the 645,000 facts of 300
+// versions of a document of 2,150 blocks fit. A read whose history holds more facts than the bound
+// still answers from every version, reading again the ones that left.
 const versionFactsHeld = 1 << 20
 
 // factsKind is the record one version's facts are read from.
@@ -72,7 +73,7 @@ const (
 
 // blockFact is what one version holds of one block id: the first block of that id.
 type blockFact struct {
-	id    string
+	id    unique.Handle[string]
 	sum   [sha256.Size]byte
 	state factState
 }
@@ -93,7 +94,7 @@ type factsEntry struct {
 
 // find is what f holds of block id, and found false where the version holds no block of that id.
 func (f *versionBlockFacts) find(id string) (blockFact, bool) {
-	index, found := slices.BinarySearchFunc(f.blocks, id, func(block blockFact, id string) int { return strings.Compare(block.id, id) })
+	index, found := slices.BinarySearchFunc(f.blocks, id, func(block blockFact, id string) int { return strings.Compare(block.id.Value(), id) })
 	if !found {
 		return blockFact{}, false
 	}
@@ -133,7 +134,7 @@ func listingFacts(kind factsKind, encoded []byte) (*versionBlockFacts, error) {
 			continue
 		}
 		seen[block.ID] = struct{}{}
-		fact := blockFact{id: unique.Make(block.ID).Value(), state: factUnsummed}
+		fact := blockFact{id: unique.Make(block.ID), state: factUnsummed}
 		if kind == factsWritten && len(block.Sum) == hex.EncodedLen(sha256.Size) {
 			if _, err := hex.Decode(fact.sum[:], []byte(block.Sum)); err == nil {
 				fact.state = factSummed
@@ -141,23 +142,27 @@ func listingFacts(kind factsKind, encoded []byte) (*versionBlockFacts, error) {
 		}
 		facts.blocks = append(facts.blocks, fact)
 	}
-	slices.SortFunc(facts.blocks, func(a, b blockFact) int { return strings.Compare(a.id, b.id) })
+	sortFacts(facts)
 	return facts, nil
 }
 
-// storedFactsOf is the facts of a version's stored markdown: the sum of each block's text as
-// versionTextsOf cuts it, and each repeated typed block marked so.
-func storedFactsOf(markdown string) *versionBlockFacts {
-	blocks := versionTextsOf(markdown)
+// sortFacts sorts f's blocks by id, the order find searches.
+func sortFacts(f *versionBlockFacts) {
+	slices.SortFunc(f.blocks, func(a, b blockFact) int { return strings.Compare(a.id.Value(), b.id.Value()) })
+}
+
+// storedFactsOf is the facts of a version's stored markdown, as versionTextsOf read it (blocks):
+// the sum of each block's text, and each repeated typed block marked so.
+func storedFactsOf(blocks versionBlocks) *versionBlockFacts {
 	facts := &versionBlockFacts{kind: factsStored, blocks: make([]blockFact, 0, len(blocks.texts))}
 	for id, text := range blocks.texts {
-		fact := blockFact{id: unique.Make(id).Value(), sum: sha256.Sum256([]byte(text))}
+		fact := blockFact{id: unique.Make(id), sum: sha256.Sum256([]byte(text))}
 		if _, repeated := blocks.repeated[id]; repeated {
 			fact.state = factRepeated
 		}
 		facts.blocks = append(facts.blocks, fact)
 	}
-	slices.SortFunc(facts.blocks, func(a, b blockFact) int { return strings.Compare(a.id, b.id) })
+	sortFacts(facts)
 	return facts
 }
 
@@ -190,40 +195,40 @@ func heldSources(held map[factsSource]*versionBlockFacts) ([]int, []string) {
 	return versions, xmins
 }
 
-// listedFacts is the facts of each listing a read's statement listed (layout) after indexed, the
-// version document artifactID's block index holds, in version order: each element is the
-// listing's version, whether the reconciliation carried rows through it, its row's xmin, and its
-// blocks, or null where held holds that listing already. A listing the statement sent is read once
-// and held from then on, and a held one is marked the most recently read. The listings c holds of
-// versions up to indexed leave, since the reconciliation deleted their rows when the index took
-// those versions, and the index holds no earlier version again.
-func (c *VersionTexts) listedFacts(artifactID string, indexed int, layout []byte, held map[factsSource]*versionBlockFacts) ([]historyVersion, error) {
+// listingRow is one listing a read's statement listed: its version, whether the reconciliation
+// carried rows through it, its row's xmin, and its blocks, nil where the read holds that listing
+// already (listingBlocksUnlessHeld).
+type listingRow struct {
+	version int
+	carried bool
+	xmin    string
+	blocks  []byte
+}
+
+// listedFacts is the facts of each listing a read's statement listed (rows) after indexed, the
+// version document artifactID's block index holds, in version order. A listing the statement sent
+// is read once and held from then on, and a held one is marked the most recently read. The
+// listings c holds of versions up to indexed leave, since the reconciliation deleted their rows
+// when the index took those versions, and the index holds no earlier version again.
+func (c *VersionTexts) listedFacts(artifactID string, indexed int, rows []listingRow, held map[factsSource]*versionBlockFacts) ([]historyVersion, error) {
 	c.forgetListingsThrough(artifactID, indexed)
-	var rows [][4]json.RawMessage
-	if err := json.Unmarshal(layout, &rows); err != nil {
-		return nil, fmt.Errorf("decode the listings of %s: %w", artifactID, err)
-	}
 	listed := make([]historyVersion, 0, len(rows))
 	for _, row := range rows {
-		var source factsSource
-		var carried bool
-		if err := errors.Join(json.Unmarshal(row[0], &source.version), json.Unmarshal(row[1], &carried), json.Unmarshal(row[2], &source.xmin)); err != nil {
-			return nil, fmt.Errorf("decode a listing of %s: %w", artifactID, err)
-		}
-		source.kind = factsWritten
-		if carried {
+		source := factsSource{version: row.version, kind: factsWritten, xmin: row.xmin}
+		if row.carried {
 			source.kind = factsCarried
 		}
+		key := factsKey{artifactID: artifactID, source: source}
 		facts, found := held[source]
 		if found {
-			c.heldFacts(factsKey{artifactID: artifactID, source: source})
+			c.heldFacts(key)
 		}
-		if string(row[3]) != "null" {
-			read, err := listingFacts(source.kind, row[3])
+		if row.blocks != nil {
+			read, err := listingFacts(source.kind, row.blocks)
 			if err != nil {
 				return nil, fmt.Errorf("decode the listing of %s version %d: %w", artifactID, source.version, err)
 			}
-			facts, found = c.holdFacts(factsKey{artifactID: artifactID, source: source}, read), true
+			facts, found = c.holdFacts(key, read), true
 		}
 		if !found {
 			return nil, fmt.Errorf("the listing of %s version %d came with no blocks, and the read holds none of it", artifactID, source.version)
@@ -233,14 +238,41 @@ func (c *VersionTexts) listedFacts(artifactID string, indexed int, layout []byte
 	return listed, nil
 }
 
+// scanListingRows reads the listing columns of each row of rows, a statement that answers one row
+// for each listing, its columns after the leading ones its caller scans into leading: the
+// listing's version, its carried flag, its row's xmin as text and its blocks, each null on the
+// one row of a statement that lists none. It answers false where rows held no row at all.
+func scanListingRows(rows pgx.Rows, leading ...any) ([]listingRow, bool, error) {
+	defer rows.Close()
+	var listed []listingRow
+	found := false
+	for rows.Next() {
+		found = true
+		var version *int
+		var carried *bool
+		var xmin *string
+		var blocks []byte
+		if err := rows.Scan(append(leading, &version, &carried, &xmin, &blocks)...); err != nil {
+			return nil, false, err
+		}
+		if version != nil {
+			listed = append(listed, listingRow{version: *version, carried: carried != nil && *carried, xmin: *xmin, blocks: blocks})
+		}
+	}
+	return listed, found, rows.Err()
+}
+
 // storedFacts is the facts of version of document artifactID read from its stored markdown, read
-// and parsed where c holds none yet, and held from then on. Reads that miss one version at the
-// same moment share one parse; each reads the markdown on its own context, so no read's end fails
-// another's parse.
+// and parsed where c holds neither them nor the version's texts (BlockText) yet, and held from
+// then on. Reads that miss one version at the same moment share one parse; each reads the markdown
+// on its own context, so no read's end fails another's parse.
 func (c *VersionTexts) storedFacts(ctx context.Context, q store.Queryer, artifactID string, version int) (*versionBlockFacts, error) {
 	key := factsKey{artifactID: artifactID, source: factsSource{version: version, kind: factsStored}}
 	if facts, found := c.heldFacts(key); found {
 		return facts, nil
+	}
+	if blocks, found := c.get(versionKey{artifactID: artifactID, version: version}); found {
+		return c.holdFacts(key, storedFactsOf(blocks)), nil
 	}
 	var markdown string
 	if err := q.QueryRow(ctx, `select coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid and number = $2`,
@@ -252,7 +284,7 @@ func (c *VersionTexts) storedFacts(ctx context.Context, q store.Queryer, artifac
 			return facts, nil
 		}
 		c.parses.Add(1)
-		return c.holdFacts(key, storedFactsOf(markdown)), nil
+		return c.holdFacts(key, storedFactsOf(versionTextsOf(markdown))), nil
 	})
 	return read.(*versionBlockFacts), nil
 }

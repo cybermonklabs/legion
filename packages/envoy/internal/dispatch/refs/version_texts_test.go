@@ -163,7 +163,8 @@ func (m markdownRow) Scan(dest ...any) error {
 }
 
 // Each version of an owed history is read once for every block of its document: the first read
-// of a block parses each earlier build's version once, and every later read, of any block, after a
+// of a block parses each earlier build's version once, the owed version's own included, whose
+// texts the read of its text holds already, and every later read, of any block, after a
 // write that records its own listing and after the reconciliation carries rows through one of
 // those versions, reads nothing of the store and parses nothing, even once the versions' texts
 // have left the cache. Each read still answers its own block: one a version changed, and one a
@@ -190,9 +191,12 @@ func TestEachVersionOfAnOwedHistoryIsReadOnceForEveryBlock(t *testing.T) {
 			t.Fatalf("block %s through version %d reads unchanged %t, error %v, want %t", id, owed, unchanged, err, want)
 		}
 	}
+	if text, held, err := cache.BlockText(ctx, stored, document, 5, "a"); err != nil || !held || text != versionTextsOf(same).texts["a"] {
+		t.Fatalf("block a of the owed version 5 answers %q, held %t, error %v", text, held, err)
+	}
 	read(stored, "a", same, 5, nil, true)
 	if reads != 4 || cache.Parses() != 4 {
-		t.Fatalf("the first read read %d versions and parsed %d, want each of the 4 once", reads, cache.Parses())
+		t.Fatalf("the owed version's text and the first read read %d versions and parsed %d, want each of the 4 once", reads, cache.Parses())
 	}
 	read(stored, "b", changed, 5, nil, false)
 	read(stored, "c", pasted, 5, nil, false)
@@ -204,16 +208,16 @@ func TestEachVersionOfAnOwedHistoryIsReadOnceForEveryBlock(t *testing.T) {
 	clear(cache.entries)
 	cache.order.Init()
 	cache.mu.Unlock()
-	written := `[[6, false, "x6", [{"id": "a", "sum": "` + sumOf(same, "a") + `"}, {"id": "b", "sum": "` + sumOf(changed, "b") + `"}]]]`
-	listed, err := cache.listedFacts(document, 1, []byte(written), cache.heldListings(document))
+	written := []listingRow{{version: 6, xmin: "x6", blocks: []byte(`[{"id": "a", "sum": "` + sumOf(same, "a") + `"}, {"id": "b", "sum": "` + sumOf(changed, "b") + `"}]`)}}
+	listed, err := cache.listedFacts(document, 1, written, cache.heldListings(document))
 	if err != nil {
 		t.Fatal(err)
 	}
 	read(storeUnread{t}, "a", same, 6, listed, true)
 	read(storeUnread{t}, "b", changed, 6, listed, false)
 
-	carried := `[[2, true, "x2", [{"id": "a"}]], [6, false, "x6", null]]`
-	listed, err = cache.listedFacts(document, 1, []byte(carried), cache.heldListings(document))
+	carried := []listingRow{{version: 2, carried: true, xmin: "x2", blocks: []byte(`[{"id": "a"}]`)}, {version: 6, xmin: "x6"}}
+	listed, err = cache.listedFacts(document, 1, carried, cache.heldListings(document))
 	if err != nil {
 		t.Fatal(err)
 	}
