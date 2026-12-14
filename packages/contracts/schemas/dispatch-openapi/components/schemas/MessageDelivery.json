@@ -49,6 +49,7 @@
       "enum": [
         "record_unsaved",
         "behind_undecided",
+        "undecided_input",
         null
       ],
       "type": [

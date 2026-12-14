@@ -58,8 +58,9 @@ A redraw of the box while a keystroke is still being stored, such as a width cha
 With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
 This uses an additional controls row instead of cutting off the delivery mode.
 
-The live view shows `Output held: the session record cannot be saved yet` while the session reports blocked output.
+The live view shows `Output held: the session record cannot be saved yet` while the session reports blocked output, and adds `N messages held.` while messages are held at the same time.
 That notice is separate from each Send's delivery status: a taken Send may have output waiting to be saved.
+A live attempt held as the undecided input reads `Claude Code cannot tell whether this message reached the session. It may already have arrived. It was not sent again.` in place of the waiting line, with `Held: the session has not confirmed whether this message arrived` under it, and offers no Retry.
 When output drains, the notice clears and any remaining session hold count and attempt explanations stay visible.
 Clearing the session's count alone does not clear an unresolved attempt's hold, including one reported by a legacy session.
 Reload reads the stored facts again; a gone or expired attempt keeps its held explanation beside the late-resume warning rather than claiming Delivered or offering Retry.

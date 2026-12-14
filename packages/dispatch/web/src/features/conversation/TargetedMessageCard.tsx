@@ -15,6 +15,7 @@ import { Timestamp } from "../refs/Timestamp";
 import type { DwellRef } from "../shell/useDwell";
 import {
   acceptedAsUserTurn,
+  attemptNotice,
   attemptOutcome,
   type DeliveryOutcome,
   duplicateText,
@@ -23,7 +24,6 @@ import {
   heldNotice,
   isSafeRetry,
   MODE_LABELS,
-  nativeWriteNotice,
   queuedAttemptParts,
   resendable,
   withGuidance,
@@ -112,7 +112,7 @@ function deliveryHeadline(
       asking: false,
     };
   }
-  const notice = nativeWriteNotice(outcome);
+  const notice = attemptNotice(outcome, delivery?.heldReason);
   if (notice !== undefined) return { parts: [notice], asking: false };
   if (outcome === "refused" && delivery !== undefined) {
     const cause = failedText(delivery);

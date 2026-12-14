@@ -18,7 +18,11 @@ import {
  * broadcast that groups many sends into one, and the payloads of every `message.*` event.
  */
 
-export const DeliveryHeldReasonSchema = z.enum(["record_unsaved", "behind_undecided"]);
+export const DeliveryHeldReasonSchema = z.enum([
+  "record_unsaved",
+  "behind_undecided",
+  "undecided_input",
+]);
 export type DeliveryHeldReason = z.output<typeof DeliveryHeldReasonSchema>;
 
 export const messageDeliveryFields = {

@@ -2,8 +2,9 @@ kind: Added
 body: |-
   DispatchClient adds setMessageDeliveryHeld and setSessionHeld for a host's held reports.
   Their answers preserve held reasons, timestamps and counts, including clearing a hold.
-  Session reports accept output_unsaved through their own reason type and answer decoder;
-  attempt reports and attempt answers retain only record_unsaved and behind_undecided.
+  Session reports accept output_unsaved and output_and_messages through their own reason type
+  and answer decoder; attempt reports and attempt answers take record_unsaved, behind_undecided
+  and undecided_input only.
 time: 2026-12-13T22:05:36Z
 custom:
   Issue: pr7226

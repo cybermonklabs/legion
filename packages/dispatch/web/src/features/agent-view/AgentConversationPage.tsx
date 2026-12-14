@@ -10,7 +10,7 @@ import { Link } from "react-router-dom";
 
 import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
-import type { Message } from "../../api/types";
+import type { Agent, Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
@@ -243,6 +243,24 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
  *  (`AgentThread.tsx`'s `matchingModes` and the adapter that joins the two lists). */
 function slashHint(hasCommands: boolean): string {
   return hasCommands ? ", / for commands" : ", / for send modes";
+}
+
+/** The session line of a session's held report: output held, with the messages held beside it
+ *  under `output_and_messages`, else how many messages are held and why. */
+function sessionHeldLine(count: number, reason: NonNullable<Agent["held_reason"]>): string {
+  const messages = `${count} ${count === 1 ? "message" : "messages"} held`;
+  switch (reason) {
+    case "output_unsaved":
+      return "Output held: the session record cannot be saved yet";
+    case "output_and_messages":
+      return `Output held: the session record cannot be saved yet. ${messages}.`;
+    case "record_unsaved":
+      return `${messages}: the session's record cannot be saved`;
+    case "undecided_input":
+      return `${messages}: the session has not confirmed whether it arrived`;
+    case "behind_undecided":
+      return `${messages}: waiting behind an earlier message the session has not confirmed`;
+  }
 }
 
 /**
@@ -603,16 +621,7 @@ export function AgentConversationPage({
       </header>
       {agent !== undefined && (agent.held_count ?? 0) > 0 && agent.held_reason != null ? (
         <p className={`mt-2 text-sm ${textMutedOnCanvas}`} data-testid="session-held">
-          {agent.held_reason === "output_unsaved" ? (
-            "Output held: the session record cannot be saved yet"
-          ) : (
-            <>
-              {agent.held_count} {agent.held_count === 1 ? "message" : "messages"} held:{" "}
-              {agent.held_reason === "record_unsaved"
-                ? "the session's record cannot be saved"
-                : "waiting behind an earlier message the session has not confirmed"}
-            </>
-          )}
+          {sessionHeldLine(agent.held_count ?? 0, agent.held_reason)}
         </p>
       ) : null}
       {stored.isError ? (

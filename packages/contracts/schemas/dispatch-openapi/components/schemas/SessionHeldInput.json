@@ -20,7 +20,9 @@
       "enum": [
         "record_unsaved",
         "behind_undecided",
-        "output_unsaved"
+        "undecided_input",
+        "output_unsaved",
+        "output_and_messages"
       ],
       "type": "string"
     }

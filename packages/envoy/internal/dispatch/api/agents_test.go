@@ -198,6 +198,8 @@ func TestAgentsTmuxPlaceFromAListenerThatPredatesTheFieldChangesNothing(t *testi
 		"state":         "live",
 		"open_asks":     float64(0),
 		"last_activity": nil,
+		"held_count":    float64(0),
+		"held_reason":   nil,
 	}
 	if !reflect.DeepEqual(rows[0], want) {
 		t.Fatalf("row = %v, want the answer this release already gives: %v", rows[0], want)

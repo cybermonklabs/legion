@@ -241,6 +241,28 @@ func threadsTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/held-reports", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"session_id": tourRecipient},
+					Body: map[string]any{"actor": asRecipient, "count": 1, "reason": "record_unsaved"}, As: recipient,
+				}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/messages/{id}/deliveries/{attempt}/held-reports", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"id": tour.directMessage(t), "attempt": "1"},
+					Body: map[string]any{"actor": asRecipient, "held": true, "reason": "record_unsaved"}, As: recipient,
+				}
+			},
+			Missing: []tourMissing{
+				{Param: "id", Value: uuid.NewString(), Code: apicode.MessageNotFound},
+				{Param: "attempt", Value: "9", Code: apicode.MessageNotFound},
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/broadcasts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.broadcast(t)

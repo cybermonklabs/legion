@@ -61,6 +61,8 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",
 	"PATCH /api/v1/priorities/{id}",
+	// A session's plugin reports its own held state; no person's tool reports it for a session.
+	"POST /api/v1/agents/{session_id}/held-reports",
 	// The stop belongs to the live view, not the command bar's graph operations.
 	"POST /api/v1/agents/{session_id}/interrupts",
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
@@ -128,6 +130,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/me/inbox/read-by-type",
 	"POST /api/v1/messages/{id}/deliveries",
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/held-reports",
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/recover",
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/written",
 	"POST /api/v1/priorities",

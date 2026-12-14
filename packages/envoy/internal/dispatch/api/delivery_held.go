@@ -15,27 +15,28 @@ import (
 type deliveryHeldInput struct {
 	Actor  *model.Actor `json:"actor"`
 	Held   *bool        `json:"held"`
-	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided"`
+	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided,undecided_input"`
 }
 
 type sessionHeldInput struct {
 	Actor  *model.Actor `json:"actor"`
 	Count  *int         `json:"count"`
-	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided,output_unsaved"`
+	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided,undecided_input,output_unsaved,output_and_messages"`
 }
 
 type sessionHeldResponse struct {
 	SessionID  string  `json:"session_id"`
 	HeldCount  int     `json:"held_count"`
-	HeldReason *string `json:"held_reason" enum:"record_unsaved,behind_undecided,output_unsaved"`
+	HeldReason *string `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input,output_unsaved,output_and_messages"`
 }
 
 func validHeldReason(reason *string) bool {
-	return reason != nil && (*reason == "record_unsaved" || *reason == "behind_undecided")
+	return reason != nil && (*reason == "record_unsaved" || *reason == "behind_undecided" || *reason == "undecided_input")
 }
 
+// validSessionHeldReason adds the reasons of the session's own output, which no attempt takes.
 func validSessionHeldReason(reason *string) bool {
-	return validHeldReason(reason) || (reason != nil && *reason == "output_unsaved")
+	return validHeldReason(reason) || (reason != nil && (*reason == "output_unsaved" || *reason == "output_and_messages"))
 }
 
 func refuseUnprovenHeldReport(ctx context.Context, q queryer, actor model.Actor, issue *string) error {
@@ -67,7 +68,7 @@ func refuseUnprovenHeldReport(ctx context.Context, q queryer, actor model.Actor,
 }
 
 func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
-	if !requireBearerCaller(w, r, apicode.HeldForbidden, "held reports require an agent bearer token") {
+	if !s.requireAuthenticated(w, r) || !requireBearerCaller(w, r, apicode.HeldForbidden, "held reports require an agent bearer token") {
 		return
 	}
 	input := v2Body[deliveryHeldInput](r)
@@ -77,7 +78,7 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Held == nil || (*input.Held && !validHeldReason(input.Reason)) ||
 		(input.Reason != nil && *input.Reason != "" && !validHeldReason(input.Reason)) {
-		writeError(w, r, apicode.HeldInput, "held is required; a held attempt needs record_unsaved or behind_undecided as its reason")
+		writeError(w, r, apicode.HeldInput, "held is required; a held attempt needs record_unsaved, behind_undecided or undecided_input as its reason")
 		return
 	}
 	number, err := strconv.Atoi(r.PathValue("attempt"))
@@ -155,7 +156,7 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordSessionHeld(w http.ResponseWriter, r *http.Request) {
-	if !requireBearerCaller(w, r, apicode.HeldForbidden, "held reports require an agent bearer token") {
+	if !s.requireAuthenticated(w, r) || !requireBearerCaller(w, r, apicode.HeldForbidden, "held reports require an agent bearer token") {
 		return
 	}
 	input := v2Body[sessionHeldInput](r)
@@ -169,7 +170,7 @@ func (s *server) recordSessionHeld(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Count == nil || *input.Count < 0 || !fitsIntegerColumn(*input.Count) || (*input.Count > 0 && !validSessionHeldReason(input.Reason)) {
-		writeError(w, r, apicode.HeldInput, "count must be a nonnegative integer; a positive count needs record_unsaved, behind_undecided or output_unsaved as its reason")
+		writeError(w, r, apicode.HeldInput, "count must be a nonnegative integer; a positive count needs record_unsaved, behind_undecided, undecided_input, output_unsaved or output_and_messages as its reason")
 		return
 	}
 	if err := refuseUnprovenHeldReport(r.Context(), s.deps.Store.Pool, actor, nil); err != nil {

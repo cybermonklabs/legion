@@ -244,6 +244,77 @@ for (const reason of ["record_unsaved", "behind_undecided"] as const) {
   });
 }
 
+const NOT_YET_KNOWN =
+  "Claude Code cannot tell whether this message reached the session. It may already have arrived. It was not sent again.";
+const UNDECIDED_INPUT = "Held: the session has not confirmed whether this message arrived";
+
+test("the live view shows the undecided input as not yet known with its own held line, and replays it", async () => {
+  const read = withdrawnSend(false, {
+    withdrawn_at: undefined,
+    write_receipt: "pending",
+    held_reason: "undecided_input",
+    held_at: "2026-09-27T21:16:17Z",
+  });
+  try {
+    for (const pass of ["first read", "reload"]) {
+      openLiveView(structuredClone(read));
+      expect(await screen.findByText(NOT_YET_KNOWN), pass).toBeInTheDocument();
+      expect(screen.getByText(UNDECIDED_INPUT), pass).toBeInTheDocument();
+      expect(
+        screen.queryByText("Waiting for the session to confirm a transcript write or store a reply."),
+        pass
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" }), pass).not.toBeInTheDocument();
+      cleanup();
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test("a gone session's undecided input keeps today's late-resume words in the live row", async () => {
+  const read = withdrawnSend(false, {
+    withdrawn_at: undefined,
+    write_receipt: "pending",
+    held_reason: "undecided_input",
+    held_at: "2026-09-27T21:16:17Z",
+  });
+  try {
+    const client = openLiveView(read);
+    expect(await screen.findByText(NOT_YET_KNOWN)).toBeInTheDocument();
+    await act(async () => {
+      seedChunk(client, [`session:${SESSION}`], []);
+    });
+    expect(await screen.findByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+    expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+    expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
+});
+
+for (const [count, reason, line] of [
+  [1, "undecided_input", "1 message held: the session has not confirmed whether it arrived"],
+  [2, "undecided_input", "2 messages held: the session has not confirmed whether it arrived"],
+  [
+    3,
+    "output_and_messages",
+    "Output held: the session record cannot be saved yet. 3 messages held.",
+  ],
+  [1, "output_and_messages", "Output held: the session record cannot be saved yet. 1 message held."],
+] as const) {
+  test(`the session line reads ${reason} with ${count} held`, async () => {
+    const read = withdrawnSend(false, { withdrawn_at: undefined });
+    try {
+      openLiveView(read, [{ ...agent, held_count: count, held_reason: reason }]);
+      expect(await screen.findByTestId("session-held")).toHaveTextContent(line);
+      expect(screen.getByTestId("session-held").textContent).toBe(line);
+    } finally {
+      cleanup();
+    }
+  });
+}
+
 test("the live view replays and clears the session held count for a Send behind the backlog", async () => {
   const read = withdrawnSend(false, {
     accepted_as: null,

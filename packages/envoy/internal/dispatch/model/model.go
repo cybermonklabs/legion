@@ -4151,7 +4151,7 @@ type MessageDelivery struct {
 	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
 	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
-	HeldReason  *string    `json:"held_reason" enum:"record_unsaved,behind_undecided"`
+	HeldReason  *string    `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input"`
 	HeldAt      *time.Time `json:"held_at"`
 }
 
@@ -4274,7 +4274,7 @@ type MessageDeliveryEventPayload struct {
 	// WriteReceiptExpiredAt is the attempt's MessageDelivery.WriteReceiptExpiredAt as the write
 	// that appended this receipt left it.
 	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
-	HeldReason            *string    `json:"held_reason,omitempty" enum:"record_unsaved,behind_undecided"`
+	HeldReason            *string    `json:"held_reason,omitempty" enum:"record_unsaved,behind_undecided,undecided_input"`
 	HeldAt                *time.Time `json:"held_at,omitempty"`
 }
 

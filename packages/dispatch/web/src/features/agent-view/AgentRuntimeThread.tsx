@@ -27,10 +27,10 @@ import {
 import { compareTimestamps } from "../../lib/timestamps";
 import { latestAttemptTo, withdrawnFromSession } from "../agents/attempts";
 import {
+  attemptNotice,
   attemptOutcome,
   deliveryOutcome,
   heldNotice,
-  nativeWriteNotice,
 } from "../conversation/delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
@@ -263,10 +263,11 @@ function storedDeliveryNotice(
   if (latest === undefined) return undefined;
   const outcome = attemptOutcome({ ...deliveryOutcome(latest), sessionGone });
   if (outcome === "refused") return `Failed: ${latest.error ?? "delivery failed"}`;
+  const notice = attemptNotice(outcome, latest.held_reason);
   if (latest.held_reason != null && (outcome === "pending" || outcome === "unconfirmed")) {
-    return [nativeWriteNotice(outcome), heldNotice(latest.held_reason)].filter(Boolean).join("\n");
+    return [notice, heldNotice(latest.held_reason)].filter(Boolean).join("\n");
   }
-  return nativeWriteNotice(outcome);
+  return notice;
 }
 
 /** `storedDeliveryNotice` of each message against `stored`, the session's stored reads. A read

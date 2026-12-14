@@ -3636,3 +3636,53 @@ test("session output holds decode through drain and clear without widening attem
   ).rejects.toMatchObject({ code: "ANSWER_LOST" });
   expect(requests).toHaveLength(4);
 });
+
+test("held writes carry the undecided input on an attempt and output with messages on the session", async () => {
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse({
+      message_id: "message",
+      body: "stored",
+      delivery: "steer",
+      held_reason: "undecided_input",
+      held_at: "2026-12-14T00:00:00Z",
+    }),
+    jsonResponse({ session_id: "session-1", held_count: 3, held_reason: "undecided_input" }),
+    jsonResponse({ session_id: "session-1", held_count: 2, held_reason: "output_and_messages" }),
+    jsonResponse({
+      message_id: "message",
+      body: "stored",
+      delivery: "steer",
+      held_reason: "output_and_messages",
+      held_at: "2026-12-14T00:00:00Z",
+    }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const attempt = await client.setMessageDeliveryHeld("message", 1, {
+    actor,
+    held: true,
+    reason: "undecided_input",
+  });
+  expect(attempt.held_reason).toBe("undecided_input");
+  const input = await client.setSessionHeld("session-1", {
+    actor,
+    count: 3,
+    reason: "undecided_input",
+  });
+  expect(input.held_reason).toBe("undecided_input");
+  const both = await client.setSessionHeld("session-1", {
+    actor,
+    count: 2,
+    reason: "output_and_messages",
+  });
+  expect(both.held_reason).toBe("output_and_messages");
+  expect(both.held_count).toBe(2);
+  await expect(
+    client.setMessageDeliveryHeld("message", 1, { actor, held: true, reason: "undecided_input" })
+  ).rejects.toMatchObject({ code: "ANSWER_LOST" });
+  expect(requests.map(requestBody)).toEqual([
+    { actor, held: true, reason: "undecided_input" },
+    { actor, count: 3, reason: "undecided_input" },
+    { actor, count: 2, reason: "output_and_messages" },
+    { actor, held: true, reason: "undecided_input" },
+  ]);
+});

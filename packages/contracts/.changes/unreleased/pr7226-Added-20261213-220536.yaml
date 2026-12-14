@@ -9,10 +9,13 @@ body: |-
   never report a hold keep their existing delivery behavior.
   Gone and expired attempts keep their held explanation beside the late-resume warning,
   without changing delivery outcomes, receipt precedence or Retry.
-  Session reports also accept output_unsaved for output that cannot yet be durably recorded;
-  attempt reports and delivery events retain only their two delivery-hold reasons. The session
-  count includes each distinct held delivery or blocked-output identity once. Output draining
-  removes only that contribution and leaves unresolved attempt holds visible.
+  An attempt's reason is record_unsaved, behind_undecided or undecided_input, the last for the
+  input its session has not confirmed itself. Session reports also accept output_unsaved for
+  output that cannot yet be durably recorded, and output_and_messages for that output while
+  deliveries are held too; attempt reports and delivery events take neither. The session count
+  is the distinct held deliveries, the undecided input included, except under output_unsaved,
+  where it is the hand-overs whose output is held. Output draining removes only that
+  contribution and leaves unresolved attempt holds visible.
 time: 2026-12-13T22:05:36Z
 custom:
   Issue: pr7226

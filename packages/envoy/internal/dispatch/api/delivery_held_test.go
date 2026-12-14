@@ -25,7 +25,7 @@ func TestAttemptHeldWriteReadClear(t *testing.T) {
 	world := newWriteReceiptWorld(t)
 	world.accept(t, "required")
 	path := fmt.Sprintf("/api/v1/messages/%s/deliveries/1/held-reports", world.message.ID)
-	for _, reason := range []string{"record_unsaved", "behind_undecided", ""} {
+	for _, reason := range []string{"record_unsaved", "behind_undecided", "undecided_input", ""} {
 		input := map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}, "held": reason != ""}
 		if reason != "" {
 			input["reason"] = reason
@@ -53,7 +53,7 @@ func TestAttemptHeldWriteReadClear(t *testing.T) {
 			}
 		}
 	}
-	for _, reason := range []*string{new("record_unsaved"), new("behind_undecided"), nil} {
+	for _, reason := range []*string{new("record_unsaved"), new("behind_undecided"), new("undecided_input"), nil} {
 		var cut time.Time
 		if err := world.database.Pool.QueryRow(t.Context(), `select created_at from events
 			where type = 'message.delivery' and payload->>'message_id' = $1
@@ -87,7 +87,7 @@ func TestAttemptHeldRefusesAnotherSessionWithoutChanges(t *testing.T) {
 	}
 }
 
-func TestAttemptHeldRefusesOutputUnsavedWithoutChanges(t *testing.T) {
+func TestAttemptHeldRefusesSessionOnlyReasonsWithoutChanges(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	world.accept(t, "required")
@@ -109,21 +109,23 @@ func TestAttemptHeldRefusesOutputUnsavedWithoutChanges(t *testing.T) {
 		return state
 	}
 	before := snapshot()
-	for _, version := range []string{"v1", "v2"} {
-		for _, held := range []bool{true, false} {
-			path := fmt.Sprintf("/api/%s/messages/%s/deliveries/1/held-reports", version, world.message.ID)
-			response := bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{
-				"actor": map[string]any{"kind": "session", "id": "s1"}, "held": held, "reason": "output_unsaved",
-			})
-			if response.Code != http.StatusBadRequest || decodeBody[map[string]any](t, response)["code"] != "HELD_INPUT" {
-				t.Fatalf("%s held=%v: %d %s, want 400 HELD_INPUT", version, held, response.Code, response.Body.String())
-			}
-			if after := snapshot(); after != before {
-				t.Fatalf("refused attempt reason changed state:\nbefore: %s\nafter:  %s", before, after)
+	for _, sessionOnly := range []string{"output_unsaved", "output_and_messages"} {
+		for _, version := range []string{"v1", "v2"} {
+			for _, held := range []bool{true, false} {
+				path := fmt.Sprintf("/api/%s/messages/%s/deliveries/1/held-reports", version, world.message.ID)
+				response := bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{
+					"actor": map[string]any{"kind": "session", "id": "s1"}, "held": held, "reason": sessionOnly,
+				})
+				if response.Code != http.StatusBadRequest || decodeBody[map[string]any](t, response)["code"] != "HELD_INPUT" {
+					t.Fatalf("%s %s held=%v: %d %s, want 400 HELD_INPUT", sessionOnly, version, held, response.Code, response.Body.String())
+				}
+				if after := snapshot(); after != before {
+					t.Fatalf("refused attempt reason %s changed state:\nbefore: %s\nafter:  %s", sessionOnly, before, after)
+				}
 			}
 		}
 	}
-	for _, reason := range []string{"", "record_unsaved", "behind_undecided"} {
+	for _, reason := range []string{"", "record_unsaved", "behind_undecided", "undecided_input"} {
 		reportAttemptHeld(t, world, 1, "record_unsaved")
 		response := bearerRequest(t, world.handler, http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/1/held-reports", world.message.ID), map[string]any{
 			"actor": map[string]any{"kind": "session", "id": "s1"}, "held": false, "reason": reason,
@@ -176,7 +178,7 @@ func TestSessionHeldCountWriteReadClear(t *testing.T) {
 	for _, report := range []struct {
 		count  int
 		reason string
-	}{{17, "record_unsaved"}, {4, "behind_undecided"}, {17, "output_unsaved"}, {2, "behind_undecided"}, {0, ""}} {
+	}{{17, "record_unsaved"}, {4, "behind_undecided"}, {1, "undecided_input"}, {17, "output_unsaved"}, {3, "output_and_messages"}, {2, "behind_undecided"}, {0, ""}} {
 		count := report.count
 		input := map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}, "count": count}
 		if count != 0 {

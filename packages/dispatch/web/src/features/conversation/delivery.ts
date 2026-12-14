@@ -309,11 +309,29 @@ export function nativeWriteNotice(outcome: AttemptOutcome): string | undefined {
   return undefined;
 }
 
+/** What a live attempt held as the input its session has not confirmed reads in place of the
+ *  waiting line: whether it arrived cannot be told, and it was not sent again. */
+export const notYetKnownText =
+  "Claude Code cannot tell whether this message reached the session. It may already have arrived. It was not sent again.";
+
+/** The outcome line of an attempt held for `heldReason`: not yet known for the undecided input
+ *  while its session lives, and `nativeWriteNotice` otherwise, so once its session is gone it
+ *  reads unconfirmed as every other held attempt does. */
+export function attemptNotice(
+  outcome: AttemptOutcome,
+  heldReason: MessageDelivery["held_reason"] | undefined
+): string | undefined {
+  if (outcome === "pending" && heldReason === "undecided_input") return notYetKnownText;
+  return nativeWriteNotice(outcome);
+}
+
 export function heldNotice(reason: MessageDelivery["held_reason"]): string | undefined {
   if (reason === "record_unsaved")
     return "Held: the session's record of this message cannot be saved yet";
   if (reason === "behind_undecided")
     return "Held: waiting behind an earlier message the session has not confirmed";
+  if (reason === "undecided_input")
+    return "Held: the session has not confirmed whether this message arrived";
   return undefined;
 }
 

@@ -46,7 +46,7 @@ func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 		{"ses-c", 200, envoy.StateLive, "host-c"},
 		{"ses-stalled", 100, envoy.StateUnresponsive, "host-s"},
 	}
-	fields := []string{"capabilities", "dir", "host", "last_activity", "last_seen", "machine_id", "open_asks", "roles", "session_id", "state", "title"}
+	fields := []string{"capabilities", "dir", "held_count", "held_reason", "host", "last_activity", "last_seen", "machine_id", "open_asks", "roles", "session_id", "state", "title"}
 	if len(rows) != len(want) {
 		t.Fatalf("GET /api/v1/agents lists %d rows, want %d: %s", len(rows), len(want), response.Body.String())
 	}
@@ -323,10 +323,10 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 // TestTheStatesReadOrdersBySessionID: three sessions whose last_seen order is not their id order
 // answer in id order, at /api/v1 and at /api/v2 alike, with the same bytes; a session named by id
 // that also holds a named role is listed once, and a session neither named nor holding a named role
-// is not listed. Each item carries the nine fields of a state row and no other, so neither
-// open_asks, last_activity nor the tmux_place the listener named reaches it; last_seen is null for
-// a live session and the listener's number for an unresponsive one, and host is machine_id where
-// the listener names none.
+// is not listed. Each item carries the eleven fields of a state row, held_count and held_reason
+// among them, and no other, so neither open_asks, last_activity nor the tmux_place the listener
+// named reaches it; last_seen is null for a live session and the listener's number for an
+// unresponsive one, and host is machine_id where the listener names none.
 func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 	t.Parallel()
 	// Newest heartbeat first would answer ses-order-1, ses-order-3, ses-order-2.
@@ -340,7 +340,7 @@ func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 	rig := newStatesRig(t, three, one, unnamed, two)
 
 	query := url.Values{"id": {"ses-order-3", "ses-order-1", "ses-order-2"}, "role": {statesRole}}.Encode()
-	fields := []string{"capabilities", "dir", "host", "last_seen", "machine_id", "roles", "session_id", "state", "title"}
+	fields := []string{"capabilities", "dir", "held_count", "held_reason", "host", "last_seen", "machine_id", "roles", "session_id", "state", "title"}
 	var answered []byte
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		target := prefix + "/agents/states?" + query

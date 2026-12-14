@@ -386,6 +386,7 @@ WORKFLOW_NOT_SHOWN 409 # #4184, a CI run's token writes its project's results an
 WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 HELD_FORBIDDEN 403 # held reports are writable only by their session
 HELD_INPUT 400 # held reports need a nonnegative count and a known reason while held
+HELD_NOT_PROVEN 403 # held reports of a session that a project records as proven need a credential that proves it
 
 # Answered at c8a44f97 and no longer, since a merge on main dropped the refusal.
 # INVALID_REPO_PROJECT 400 # #4457, Dispatch writes no repository mapping, and the App's installation read answers INVALID_REPOSITORY

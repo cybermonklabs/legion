@@ -21,7 +21,7 @@ type agentResponse struct {
 	OpenAsks     int     `json:"open_asks"`
 	LastActivity *string `json:"last_activity"`
 	HeldCount    *int    `json:"held_count,omitempty"`
-	HeldReason   *string `json:"held_reason" enum:"record_unsaved,behind_undecided,output_unsaved"`
+	HeldReason   *string `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input,output_unsaved,output_and_messages"`
 }
 
 // agentOpenAskCounts counts each session's open asks on open issues and on project documents. The
@@ -236,7 +236,7 @@ type agentStateRow struct {
 	State        string   `json:"state" enum:"live,unresponsive"`
 	LastSeen     *int64   `json:"last_seen"`
 	HeldCount    *int     `json:"held_count,omitempty"`
-	HeldReason   *string  `json:"held_reason" enum:"record_unsaved,behind_undecided,output_unsaved"`
+	HeldReason   *string  `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input,output_unsaved,output_and_messages"`
 }
 
 type agentStatesQuery struct {

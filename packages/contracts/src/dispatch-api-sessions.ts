@@ -11,6 +11,7 @@ import { DeliveryHeldReasonSchema } from "./dispatch-api-messages";
 export const SessionHeldReasonSchema = z.enum([
   ...DeliveryHeldReasonSchema.options,
   "output_unsaved",
+  "output_and_messages",
 ]);
 export type SessionHeldReason = z.output<typeof SessionHeldReasonSchema>;
 

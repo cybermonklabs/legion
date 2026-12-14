@@ -175,3 +175,45 @@ test("a held attempt without receipt metadata explains the hold rather than clai
     view.unmount();
   }
 });
+
+const NOT_YET_KNOWN =
+  "Claude Code cannot tell whether this message reached the session. It may already have arrived. It was not sent again.";
+const UNDECIDED_INPUT = "Held: the session has not confirmed whether this message arrived";
+
+for (const receipt of ["pending", "legacy"] as const) {
+  test(`a live ${receipt} attempt held as the undecided input reads not yet known with its own held line and no Retry`, () => {
+    const held = row({
+      withdrawn_at: undefined,
+      write_receipt: receipt === "legacy" ? undefined : receipt,
+      held_reason: "undecided_input",
+    });
+    const view = render(card(deliveryAttempts([held], "planner", "session:planner")));
+    try {
+      expect(screen.getByText(NOT_YET_KNOWN)).toBeInTheDocument();
+      expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+      expect(
+        screen.queryByText("Waiting for the session to confirm a transcript write or store a reply.")
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a gone session's undecided input keeps today's late-resume words beside its held line", () => {
+  const held = row({
+    withdrawn_at: undefined,
+    write_receipt: "pending",
+    held_reason: "undecided_input",
+  });
+  const view = render(card(deliveryAttempts([held], "planner", "session:planner", [])));
+  try {
+    expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+    expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+    expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});

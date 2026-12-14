@@ -94,9 +94,11 @@ The agent reads join held state only onto sessions the listener still lists, so 
 The prior release reads neither the columns nor the table, and a rollback needs no schema change.
 Migration `20261214042049_session_output_holds` widens only the session reason check to accept `output_unsaved`.
 It rewrites no row and takes `ACCESS EXCLUSIVE` only on `session_holds` for the catalog change, with no validation scan.
-The attempt check still accepts only `record_unsaved` and `behind_undecided`.
-An image rollback needs no schema change.
-The optional down migration must run after the output reporter stops and its output holds drain; it refuses while any `output_unsaved` row remains, without changing holds or its migration record.
+Its optional down migration must run after the output reporter stops and its output holds drain; it refuses while any `output_unsaved` row remains, without changing holds or its migration record.
+Migration `20261214193336_held_undecided_input` widens the attempt check to accept `undecided_input`, and the session check to accept `undecided_input` and `output_and_messages`.
+Each check is replaced not valid, so it rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` and `session_holds` only for the catalog change.
+The attempt check still refuses `output_unsaved` and `output_and_messages`.
+An image rollback needs no schema change: the earlier build writes neither new reason and serves a stored one as it is.
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.

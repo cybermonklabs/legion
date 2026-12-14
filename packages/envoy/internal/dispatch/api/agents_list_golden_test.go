@@ -116,6 +116,11 @@ type agentsListGolden struct {
 	Bodies     map[string]string `json:"bodies"`
 }
 
+// agentsListHeldSinceBase is how each row of the list ends after the base for a session with no
+// hold reported: the held state the list gained after the golden was recorded. The golden stays
+// the base's bytes, so the test cuts this from each row before comparing the rest with it.
+const agentsListHeldSinceBase = `,"held_count":0,"held_reason":null}`
+
 // agentsListSeen is the moment the stand-in listener's sessions were last seen: a whole second of
 // UTC, as milliseconds since the epoch on the wire.
 var agentsListSeen = time.Date(2026, time.October, 26, 12, 0, 0, 0, time.UTC)
@@ -217,9 +222,10 @@ func servedKeyPaths(value any, prefix string, paths map[string]bool) {
 // TestTheAgentsListAnswersTheSameBytes holds the agents list's bytes, which the collaborators
 // view's move off the listener's Legion agent registry does not change: GET /api/v1/agents and GET
 // /api/v2/agents, read whole, answer exactly the bodies the base commit answered
-// (agentsListGoldenPath), over a stand-in listener whose session list is agentsListSessions, an
-// open ask of ses-full's on an open issue (open_asks) and an event of ses-stalled's at a fixed time
-// (last_activity).
+// (agentsListGoldenPath) once each row's held state, which the list gained after the base
+// (agentsListHeldSinceBase), is cut, over a stand-in listener whose session list is
+// agentsListSessions, an open ask of ses-full's on an open issue (open_asks) and an event of
+// ses-stalled's at a fixed time (last_activity).
 //
 // The list carries every key of listenerwire.SessionInfo on at least one row, the tmux place's
 // with it: a walk of the struct's json tags (jsonKeyPaths) fails the test on a key no row serves,
@@ -284,8 +290,12 @@ func TestTheAgentsListAnswersTheSameBytes(t *testing.T) {
 			t.Errorf("%s holds no body of %s", agentsListGoldenPath, route)
 			continue
 		}
-		if bodies[route] != want {
-			t.Errorf("%s answered other bytes than at %s (recorded with %s): %s", route, golden.BaseCommit, golden.RecordedBy, bodyDifference(bodies[route], want))
+		got := bodies[route]
+		if held := strings.Count(got, agentsListHeldSinceBase); held != len(agentsListSessions) {
+			t.Errorf("%s ends %d rows with %s, want each of its %d rows to: %s", route, held, agentsListHeldSinceBase, len(agentsListSessions), got)
+		}
+		if got = strings.ReplaceAll(got, agentsListHeldSinceBase, "}"); got != want {
+			t.Errorf("%s answered other bytes than at %s (recorded with %s): %s", route, golden.BaseCommit, golden.RecordedBy, bodyDifference(got, want))
 		}
 	}
 }
