@@ -43,10 +43,9 @@ type PersonOrderCandidate struct {
 }
 
 type PersonOrderResult struct {
-	Candidate     PersonOrderCandidate
-	AnswerEventID int64
-	Order         PersonOrder
-	Reason        string
+	Candidate PersonOrderCandidate
+	Order     PersonOrder
+	Reason    string
 	// ProofUnread is that the order would decide its pull request but whether it covers the
 	// current head could not be read: no fact against the pull request, so a recheck waits.
 	ProofUnread bool
@@ -138,7 +137,7 @@ func SelectPersonOrders(candidates []PersonOrderCandidate) (map[int]PersonOrder,
 	undated := make(map[int]string)
 	for i, candidate := range candidates {
 		order, reason := parsePersonOrder(candidate)
-		results[i] = PersonOrderResult{Candidate: candidate, Order: order, AnswerEventID: candidate.AnswerEventID, Reason: reason}
+		results[i] = PersonOrderResult{Candidate: candidate, Order: order, Reason: reason}
 		if order.Number == 0 {
 			continue
 		}

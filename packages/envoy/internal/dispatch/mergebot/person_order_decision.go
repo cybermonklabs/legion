@@ -112,7 +112,7 @@ func (b *Bot) journalPersonOrders(ctx context.Context, repo string, results []Pe
 	for _, result := range results {
 		order := result.Order
 		entry := PersonOrderJournal{
-			Repo: repo, AskID: order.AskID, AnswerEventID: result.AnswerEventID, Number: order.Number,
+			Repo: repo, AskID: order.AskID, AnswerEventID: order.AnswerEventID, Number: order.Number,
 			OrderedHead: order.Head, Choice: order.Decision, Reason: result.Reason,
 		}
 		if placement, covered := placements[order.Number]; covered && result.Reason == "" {
