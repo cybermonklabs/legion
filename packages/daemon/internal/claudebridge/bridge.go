@@ -99,10 +99,12 @@ type nativeStep struct {
 }
 
 // ownResult is a result that ended one of the turn's own steps, with the failure words and
-// provider refusal shown for it at that step.
+// provider refusal shown for it at that step. sequence is the report number reserved for it when
+// another turn's result was reported after it (anotherTurnsResult), and 0 until then.
 type ownResult struct {
 	res              resultLine
 	failure, refusal string
+	sequence         uint64
 }
 
 // bridge is Run's state. Everything but the readers, the outputs' writers and end runs on Run's
@@ -991,7 +993,13 @@ func (b *bridge) anotherTurnsResult(res resultLine) {
 	} else if res.isError {
 		_, refusal = b.showFailure(res)
 	}
-	b.reports.turnEnded(refusal, res.httpStatus, false)
+	// The turn's own newest result came before this one, so its report is numbered first
+	// (turnReports.reserve): a clean step that ended before another turn's failure must not end
+	// the run that failure is part of.
+	if b.hasTurnOwn && b.turnOwn.sequence == 0 {
+		b.turnOwn.sequence = b.reports.reserve()
+	}
+	b.reports.turnEnded(0, refusal, res.httpStatus, false)
 	b.foreignTurn = false
 	if !b.native.hasDeferred {
 		b.native.deferred, b.native.hasDeferred = res, true
@@ -1065,8 +1073,9 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	// The turn is the daemon's prompt's while promptRun names it, which the prompt_result below
 	// says to the daemon; a turn with none ran no prompt of the daemon's, and its report alone is
 	// what the daemon judges it by (turnReports).
+	var sequence uint64
 	if ran {
-		b.reports.turnEnded(own.refusal, own.res.httpStatus, b.promptRun != "")
+		sequence = b.reports.turnEnded(own.sequence, own.refusal, own.res.httpStatus, b.promptRun != "")
 	}
 	if prompt := b.promptRun; prompt != "" {
 		b.promptRun = ""
@@ -1097,7 +1106,7 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 		} else if own.res.isError {
 			status = "error"
 		}
-		result := shimwire.PromptResult{ID: prompt, AgentInvoked: true, Status: status}
+		result := shimwire.PromptResult{ID: prompt, AgentInvoked: true, Status: status, TurnSequence: sequence}
 		if !aborted && providerFailed(own.res) {
 			result.Error = &shimwire.PromptError{Message: own.failure, HTTPStatus: own.res.httpStatus}
 		}

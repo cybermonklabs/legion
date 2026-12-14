@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // providerErrorTaskText is the work the cases below give the claim, so a prompt's own sentence is
@@ -97,6 +98,69 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 	}
 	if state := h.state(); state != StateWorking {
 		t.Fatalf("the claim is %s after eight provider errors, want it still working its task", state)
+	}
+}
+
+// The Claude Code bridge numbers a prompt's result with its turn report's sequence
+// (StreamPromptResult.TurnSequence), and the daemon orders the result against the claim's other
+// reports by it, whichever reaches it first. An errorless result, completed or aborted, whose
+// turn ended before another turn's refusal ends no run that refusal is part of, and an error
+// result whose turn ended before another turn's clean report counts in no run that report ended,
+// while its task is still kept on its own retry count. A result numbered after the other report,
+// or naming none as every Oh My Pi result does, ends or counts the run as before.
+func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
+	const completed = shimwire.PromptStatusCompleted
+	for _, tc := range []struct {
+		name          string
+		status        string
+		reportRefused bool
+		turnSequence  uint64
+		resultFirst   bool
+		wantRun       int
+	}{
+		{"clean before a later refusal, the refusal first", completed, true, 1, false, 1},
+		{"clean before a later refusal, the result first", completed, true, 1, true, 1},
+		{"aborted before a later refusal, the refusal first", "aborted", true, 1, false, 1},
+		{"clean after the refusal", completed, true, 3, false, 0},
+		{"clean naming no report", completed, true, 0, false, 0},
+		{"error before a later clean report, the report first", "error", false, 1, false, 0},
+		{"error before a later clean report, the result first", "error", false, 1, true, 0},
+		{"error after the clean report", "error", false, 3, false, 1},
+		{"error naming no report", "error", false, 0, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := workingClaim(t)
+			result := StreamPromptResult{Claim: h.token, AgentInvoked: true, DeliveryID: h.pending().ID, Status: tc.status,
+				TurnSequence: tc.turnSequence}
+			if tc.status == "error" {
+				result.Error, result.HTTPStatus = "overloaded_error", 529
+			}
+			answer := func() {
+				h.mustQuiet(StreamTurnEnd{Claim: h.token})
+				h.must(result)
+			}
+			status := 0
+			if tc.reportRefused {
+				status = 529
+			}
+			if tc.resultFirst {
+				answer()
+				h.pluginTurn(2, tc.reportRefused, status)
+			} else {
+				h.pluginTurn(2, tc.reportRefused, status)
+				answer()
+			}
+			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != tc.wantRun || stored != tc.wantRun {
+				t.Fatalf("provider-error run live=%d stored=%d, want %d", live, stored, tc.wantRun)
+			}
+			if tc.status == "error" {
+				if p := h.claim().Pending; p == nil || p.ProviderErrorRetries != 1 {
+					t.Fatalf("the failed prompt's task is %+v, want it kept with one send counted", p)
+				}
+			} else if p := h.claim().Pending; p != nil {
+				t.Fatalf("the prompt's task is %+v, want it retired", p)
+			}
+		})
 	}
 }
 

@@ -86,12 +86,19 @@ func promptRetryDelay(attempt int) time.Duration {
 // the task goes to the same session again on the ladder. Oh My Pi's Retryable flag is logged and
 // read by nothing: the status and the class decide.
 //
+// A result whose turn report the Claude Code bridge numbered before a clean report of another turn
+// already in the claim's window (StreamPromptResult.TurnSequence, cleanTurnAfter) is in no run, as
+// such a refused report is (unpromptedTurnEnded): the provider answered that later turn, so the
+// run this error was part of has ended. The task is kept and sent again all the same, on its own
+// retry count.
+//
 // The cause is named once here and handed to whoever writes it down, since one failed turn has
 // one cause and the words are the same in the claim's failure, in the prompt the task goes
 // behind and in the notice at providerErrorRunTold.
 func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) error {
+	beforeClean := r.TurnSequence != 0 && m.cleanTurnAfter(TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence})
 	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
-		status: r.HTTPStatus, code: r.Code, model: r.Model,
+		status: r.HTTPStatus, code: r.Code, model: r.Model, beforeCleanTurn: beforeClean,
 		line:  "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again",
 		attrs: []any{"delivery", r.DeliveryID, "retryable", r.Retryable, "provider", r.Provider, "code", r.Code},
 		turn:  "this claim's turn",

@@ -458,24 +458,32 @@ func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T
 	t.Log("consumer: interrupted deferred finish withdrew dispatch-next, refused unrun prompt busy without false prompt_result, and resent task completed cleanly")
 }
 
-// Through the real bridge, stream and Machine: the daemon's prompt runs its own clean step, a
-// queued person's Send continues the same turn, and another turn's result (clean, a provider's
-// 529, or interrupted under a person's Stop) comes before the Send's own final row. The prompt is
-// never refused busy or sent again. Without the Stop the turn's end completes it from its own
-// result and Machine retires it once; under the Stop the turn ends aborted, as on main, with no
-// error object. The other turn's result is judged once, unprompted.
+// Through the real bridge, stream and Machine: the daemon's prompt runs its own step, a queued
+// person's Send continues the same turn, and another turn's result (clean, a provider's 529, or
+// interrupted under a person's Stop) comes before the Send's own final row. The prompt is never
+// refused busy. Its own result ended before the other turn's, so the bridge numbers the turn's
+// report first and names that number on the prompt_result, and the newer evidence decides the
+// provider-error run: the other turn's 529 keeps the run at 1 after the prompt's clean turn, and
+// the other turn's clean result keeps the prompt's own older 529 out of the run, while that task
+// is kept to be sent again. A clean prompt is retired once with its phase completion; under the
+// Stop the turn ends aborted, as on main, with no error object. The other turn's result is judged
+// once, unprompted.
 func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testing.T) {
 	for _, tc := range []struct {
-		foreign, outcome, prompt string
-		status, run              int
-		stop                     bool
+		name, own, foreign            string
+		foreignOutcome, turnOutcome   string
+		foreignStatus, turnStatus     int
+		runAfterForeign, runAfterTurn int
+		prompt                        string
+		promptError, stop, kept       bool
 	}{
-		{"clean", claim.TurnClean, shimwire.PromptStatusCompleted, 0, 0, false},
-		{"529", claim.TurnRefused, shimwire.PromptStatusCompleted, 529, 1, false},
-		{"stop", claim.TurnClean, "aborted", 0, 0, true},
+		{"clean", "", "clean", claim.TurnClean, claim.TurnClean, 0, 0, 0, 0, shimwire.PromptStatusCompleted, false, false, false},
+		{"529", "", "529", claim.TurnRefused, claim.TurnClean, 529, 0, 1, 1, shimwire.PromptStatusCompleted, false, false, false},
+		{"stop", "", "stop", claim.TurnClean, claim.TurnClean, 0, 0, 0, 0, "aborted", false, true, false},
+		{"own_529_foreign_clean", "529", "clean", claim.TurnClean, claim.TurnRefused, 0, 529, 0, 0, "error", true, false, true},
 	} {
-		t.Run(tc.foreign, func(t *testing.T) {
-			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-"+tc.foreign)
+		t.Run(tc.name, func(t *testing.T) {
+			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-"+tc.foreign, "LEGION_BRIDGE_CONSUMER_OWN="+tc.own)
 			h := r.h
 			h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
 				Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
@@ -505,26 +513,25 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 				writeInboxJSON(t, stopConn, map[string]string{"id": "stop", "kind": "stop", "turn": turn})
 			}
 			report := testwait.ReceiveWithin(t, helperWait(t), "foreign report", "no report for the foreign turn", r.reports)
-			if !report.Unprompted || report.Outcome != tc.outcome || report.HTTPStatus != tc.status {
+			if !report.Unprompted || report.Outcome != tc.foreignOutcome || report.HTTPStatus != tc.foreignStatus {
 				t.Fatalf("foreign report: %+v", report)
 			}
-			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != tc.run || stored != tc.run {
-				t.Fatalf("after the foreign report: provider-error run live=%d stored=%d, want %d", live, stored, tc.run)
-			}
+			wantRun(t, h, "after the foreign report", tc.runAfterForeign)
 			r.release(t)
 			seen := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
-			if seen.lateRefusal || seen.promptResults != 1 || seen.promptStatus != tc.prompt || seen.promptError != "" {
-				t.Fatalf("the prompt that ran: %+v, want no late refusal and one %s prompt_result with no error", seen, tc.prompt)
+			if seen.lateRefusal || seen.promptResults != 1 || seen.promptStatus != tc.prompt || (seen.promptError != "") != tc.promptError {
+				t.Fatalf("the prompt that ran: %+v, want no late refusal and one %s prompt_result (error %v)", seen, tc.prompt, tc.promptError)
 			}
 			turnReport := testwait.ReceiveWithin(t, helperWait(t), "the prompt's turn report", "no report for the prompt's turn", r.reports)
-			if turnReport.Unprompted || turnReport.Outcome != claim.TurnClean || turnReport.HTTPStatus != 0 {
-				t.Fatalf("the prompt's turn report: %+v, want prompted clean", turnReport)
+			if turnReport.Unprompted || turnReport.Outcome != tc.turnOutcome || turnReport.HTTPStatus != tc.turnStatus ||
+				turnReport.Sequence >= report.Sequence {
+				t.Fatalf("the prompt's turn report: %+v, want prompted %s numbered before the foreign report %d", turnReport, tc.turnOutcome, report.Sequence)
 			}
-			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != 0 || stored != 0 {
-				t.Fatalf("after the prompt's clean turn: provider-error run live=%d stored=%d, want 0", live, stored)
-			}
+			wantRun(t, h, "after the prompt's turn", tc.runAfterTurn)
 			personAnswer := readInboxAnswer(t, personReader)
-			if tc.stop {
+			c, stored := h.claim(), h.store.load(h.token)
+			switch {
+			case tc.stop:
 				stopAnswer := readInboxAnswer(t, stopReader)
 				if stopAnswer.ID != "stop" || !stopAnswer.OK || stopAnswer.Outcome != "stopped" || stopAnswer.Withdrawn == nil || !slices.Equal(*stopAnswer.Withdrawn, []string{"dispatch-next"}) {
 					t.Fatalf("stop answer: %+v, want stopped withdrawing [dispatch-next]", stopAnswer)
@@ -533,33 +540,203 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 					t.Fatalf("person delivery answer: %+v, want withdrawn", personAnswer)
 				}
 				// Machine retires an aborted turn without certifying the phase assignment as completed.
-				c, stored := h.claim(), h.store.load(h.token)
 				if c.Pending != nil || c.ServingGeneration != 7 {
 					t.Fatalf("the aborted prompt's task: pending=%+v serving=%d, want retired as ran", c.Pending, c.ServingGeneration)
 				}
 				if c.CompletedPhase != (PhaseCompletion{}) || stored.CompletedPhase != (PhaseCompletion{}) {
 					t.Fatalf("aborted stop certified phase completion: live=%+v stored=%+v, want empty", c.CompletedPhase, stored.CompletedPhase)
 				}
-				h.wantBudgets(Budgets{})
-				t.Log("consumer: stop ended the turn aborted with empty live/stored CompletedPhase and exact withdrawal [dispatch-next]")
-				return
+			case tc.kept:
+				if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "" || personAnswer.Error == "" {
+					t.Fatalf("person delivery answer: %+v, want not taken", personAnswer)
+				}
+				if c.Pending == nil || c.Pending.ProviderErrorRetries != 1 || c.CompletedPhase != (PhaseCompletion{}) {
+					t.Fatalf("the failed prompt's task: pending=%+v completion=%+v, want it kept with one send counted and no completion", c.Pending, c.CompletedPhase)
+				}
+			default:
+				if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "" || personAnswer.Error == "" {
+					t.Fatalf("person delivery answer: %+v, want not taken", personAnswer)
+				}
+				if c.Pending != nil || c.ServingGeneration != 7 {
+					t.Fatalf("the prompt that ran was not retired once: pending=%+v serving=%d", c.Pending, c.ServingGeneration)
+				}
+				if !c.CompletedPhase.Matches(c.Session, 7, "testing", "", 4, c.WorkRevision) ||
+					!stored.CompletedPhase.Matches(stored.Session, 7, "testing", "", 4, stored.WorkRevision) {
+					t.Fatalf("completed prompt did not record phase completion: live=%+v stored=%+v (session=%q rev=%d)",
+						c.CompletedPhase, stored.CompletedPhase, c.Session, c.WorkRevision)
+				}
 			}
-			if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "" || personAnswer.Error == "" {
-				t.Fatalf("person delivery answer: %+v, want not taken", personAnswer)
-			}
-			c, stored := h.claim(), h.store.load(h.token)
-			if c.Pending != nil || c.ServingGeneration != 7 {
-				t.Fatalf("the prompt that ran was not retired once: pending=%+v serving=%d", c.Pending, c.ServingGeneration)
-			}
-			if !c.CompletedPhase.Matches(c.Session, 7, "testing", "", 4, c.WorkRevision) ||
-				!stored.CompletedPhase.Matches(stored.Session, 7, "testing", "", 4, stored.WorkRevision) {
-				t.Fatalf("completed prompt did not record phase completion: live=%+v stored=%+v (session=%q rev=%d)",
-					c.CompletedPhase, stored.CompletedPhase, c.Session, c.WorkRevision)
-			}
+			quietReports(t, r, tc.runAfterTurn)
 			h.wantBudgets(Budgets{})
-			t.Log("consumer: prompt that ran answered completed once from its own result, retired with live/stored CompletedPhase, no late refusal or resend; foreign result judged once")
 		})
 	}
+}
+
+// Through the real bridge, stream and Machine, in a turn no prompt of the daemon's started: a
+// person's Send runs its own clean step, and another turn's provider failure comes either after
+// that step ended (while a queued Send waits for its own final row) or before it. The bridge
+// numbers the Send's turn report by when its own result ended, so the newer evidence decides the
+// run: a clean step that ended before the failure leaves the run at 1, and one that ended after it
+// ends the run. The failure is judged once, and no prompt_result is invented.
+func TestClaudeBridgeSendOnlyTurnIsOrderedByItsOwnResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode        string
+		ownFirst          bool
+		runAfterOwnReport int
+	}{
+		{"own_clean_before_the_foreign_529", "send-ran-foreign-529", true, 1},
+		{"own_clean_after_the_foreign_529", "", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := []string{"LEGION_BRIDGE_CONSUMER_BOOT_INBOX=1", "LEGION_BRIDGE_CONSUMER_MODE=" + tc.mode}
+			if !tc.ownFirst {
+				env = append(env, "LEGION_BRIDGE_CONSUMER_OWN=runs")
+			}
+			r := startBridgeConsumer(t, env...)
+			h := r.h
+			session := h.claim().Session
+			var boot bridgeConsumerInput
+			if err := r.inputs.Decode(&boot); err != nil || boot.Inbox == "" {
+				t.Fatalf("the child named no inbox: %+v, %v", boot, err)
+			}
+			r.waitLogged(t, "initialize control response: success")
+			firstConn, firstReader := dialBridgeInbox(t, boot.Inbox)
+			writeInboxJSON(t, firstConn, claudebridge.InboxDelivery{ID: "first", Message: "dispatch-first", Content: "say first"})
+			var first bridgeConsumerInput
+			if err := r.inputs.Decode(&first); err != nil {
+				t.Fatal(err)
+			}
+			event := testwait.ReceiveWithin(t, helperWait(t), "the Send's turn start", "no turn start", r.listener.Events())
+			start, ok := event.(stream.TurnStart)
+			if !ok {
+				t.Fatalf("first consumer event %T, want stream.TurnStart", event)
+			}
+			h.mustQuiet(StreamTurnStart{Claim: start.Claim, DeliveryID: start.DeliveryID})
+			var nextReader *bufio.Reader
+			if tc.ownFirst {
+				var nextConn net.Conn
+				nextConn, nextReader = dialBridgeInbox(t, boot.Inbox)
+				writeInboxJSON(t, nextConn, claudebridge.InboxDelivery{ID: "next", Message: "dispatch-next", Content: "say next"})
+				r.waitLogged(t, "Envoy delivery next waits")
+				r.release(t)
+				var next bridgeConsumerInput
+				if err := r.inputs.Decode(&next); err != nil {
+					t.Fatal(err)
+				}
+			}
+			foreign := testwait.ReceiveWithin(t, helperWait(t), "the foreign 529 report", "no report for the foreign turn", r.reports)
+			if !foreign.Unprompted || foreign.Outcome != claim.TurnRefused || foreign.HTTPStatus != 529 {
+				t.Fatalf("foreign report: %+v", foreign)
+			}
+			wantRun(t, h, "after the foreign report", 1)
+			r.release(t)
+			seen := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
+			if seen.lateRefusal || seen.promptResults != 0 {
+				t.Fatalf("the Send-only turn's events: %+v, want no prompt disposition", seen)
+			}
+			own := testwait.ReceiveWithin(t, helperWait(t), "the Send's turn report", "no report for the Send's turn", r.reports)
+			if !own.Unprompted || own.Outcome != claim.TurnClean || own.HTTPStatus != 0 || (own.Sequence < foreign.Sequence) != tc.ownFirst {
+				t.Fatalf("the Send's turn report: %+v, want unprompted clean numbered before the foreign report %d: %v", own, foreign.Sequence, tc.ownFirst)
+			}
+			wantRun(t, h, "after the Send's turn report", tc.runAfterOwnReport)
+			if answer := readInboxAnswer(t, firstReader); answer.ID != "first" || !answer.OK {
+				t.Fatalf("the first Send's answer: %+v, want taken", answer)
+			}
+			if nextReader != nil {
+				if answer := readInboxAnswer(t, nextReader); answer.ID != "next" || answer.OK || answer.Error == "" {
+					t.Fatalf("the queued Send's answer: %+v, want not taken", answer)
+				}
+			}
+			if c := h.claim(); c.Pending != nil || c.Session != session || c.CompletedPhase != (PhaseCompletion{}) {
+				t.Fatalf("after the Send-only turn: pending=%+v session=%q completion=%+v", c.Pending, c.Session, c.CompletedPhase)
+			}
+			quietReports(t, r, tc.runAfterOwnReport)
+			h.wantBudgets(Budgets{})
+		})
+	}
+}
+
+// Through the real bridge, stream and Machine: the daemon's prompt runs clean, another turn's 529
+// reaches the queued Send's step, which reserves a report number for the prompt's turn, and the
+// Send's own clean result then ends after that 529, so the reservation goes unused. The turn
+// reports under the next number after the 529's and ends the run, the prompt retires once, and the
+// next turn's report, after the unused number, is judged in order.
+func TestClaudeBridgeAnUnusedReservationLeavesTheReportsInOrder(t *testing.T) {
+	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-529-runs")
+	h := r.h
+	h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
+		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
+	var input bridgeConsumerInput
+	if err := r.inputs.Decode(&input); err != nil || input.Inbox == "" {
+		t.Fatalf("first native input: %+v, %v", input, err)
+	}
+	nextConn, nextReader := dialBridgeInbox(t, input.Inbox)
+	writeInboxJSON(t, nextConn, claudebridge.InboxDelivery{ID: "next", Message: "dispatch-next", Content: "say next"})
+	r.waitLogged(t, "Envoy delivery next waits")
+	r.release(t)
+	var queued bridgeConsumerInput
+	if err := r.inputs.Decode(&queued); err != nil {
+		t.Fatal(err)
+	}
+	foreign := testwait.ReceiveWithin(t, helperWait(t), "the foreign 529 report", "no report for the foreign turn", r.reports)
+	if !foreign.Unprompted || foreign.Outcome != claim.TurnRefused || foreign.HTTPStatus != 529 || foreign.Sequence != 2 {
+		t.Fatalf("foreign report: %+v, want refused 529 at sequence 2 after the prompt's reservation", foreign)
+	}
+	wantRun(t, h, "after the foreign report", 1)
+	r.release(t)
+	seen := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
+	if seen.lateRefusal || seen.promptResults != 1 || seen.promptStatus != shimwire.PromptStatusCompleted || seen.promptError != "" {
+		t.Fatalf("the prompt that ran: %+v, want one completed prompt_result", seen)
+	}
+	turnReport := testwait.ReceiveWithin(t, helperWait(t), "the prompt's turn report", "no report for the prompt's turn", r.reports)
+	if turnReport.Unprompted || turnReport.Outcome != claim.TurnClean || turnReport.Sequence != 3 {
+		t.Fatalf("the prompt's turn report: %+v, want prompted clean at sequence 3", turnReport)
+	}
+	wantRun(t, h, "after the prompt's turn", 0)
+	if answer := readInboxAnswer(t, nextReader); answer.ID != "next" || !answer.OK {
+		t.Fatalf("the queued Send's answer: %+v, want taken", answer)
+	}
+	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 || !c.CompletedPhase.Matches(c.Session, 7, "testing", "", 4, c.WorkRevision) {
+		t.Fatalf("the prompt that ran: pending=%+v serving=%d completion=%+v, want retired once with its phase completion", c.Pending, c.ServingGeneration, c.CompletedPhase)
+	}
+	thirdConn, thirdReader := dialBridgeInbox(t, input.Inbox)
+	writeInboxJSON(t, thirdConn, claudebridge.InboxDelivery{ID: "third", Message: "dispatch-third", Content: "say third"})
+	var third bridgeConsumerInput
+	if err := r.inputs.Decode(&third); err != nil {
+		t.Fatal(err)
+	}
+	r.release(t)
+	consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-2")
+	thirdReport := testwait.ReceiveWithin(t, helperWait(t), "the third turn's report", "no report for the third turn", r.reports)
+	if !thirdReport.Unprompted || thirdReport.Outcome != claim.TurnClean || thirdReport.Sequence != 4 {
+		t.Fatalf("the third turn's report: %+v, want unprompted clean at sequence 4", thirdReport)
+	}
+	wantRun(t, h, "after the third turn", 0)
+	if answer := readInboxAnswer(t, thirdReader); answer.ID != "third" || !answer.OK {
+		t.Fatalf("the third Send's answer: %+v, want taken", answer)
+	}
+	quietReports(t, r, 0)
+	h.wantBudgets(Budgets{})
+}
+
+// wantRun fails the case unless the claim's provider-error run is want, live and stored.
+func wantRun(t *testing.T, h *harness, when string, want int) {
+	t.Helper()
+	if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != want || stored != want {
+		t.Fatalf("%s: provider-error run live=%d stored=%d, want %d", when, live, stored, want)
+	}
+}
+
+// quietReports waits one second after the last report a case expects and fails it if another
+// report comes or the run moves in that time.
+func quietReports(t *testing.T, r *bridgeConsumerRig, run int) {
+	t.Helper()
+	select {
+	case extra := <-r.reports:
+		t.Fatalf("a report after the last one expected: %+v", extra)
+	case <-time.After(time.Second):
+	}
+	wantRun(t, r.h, "after a quiet second", run)
 }
 
 type consumerSeen struct {
@@ -585,7 +762,7 @@ func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Liste
 			seen.promptStatus, seen.promptError = ev.Status, ev.Error
 			h.mustQuiet(StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID, AgentInvoked: ev.AgentInvoked,
 				Status: ev.Status, Error: ev.Error, Retryable: ev.Retryable, HTTPStatus: ev.HTTPStatus,
-				Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome})
+				Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome, TurnSequence: ev.TurnSequence})
 		case stream.LateRefusal:
 			seen.lateRefusal = true
 			h.mustQuiet(StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error,
@@ -641,6 +818,13 @@ func runBridgeConsumerNative() error {
 	waitGate := func() bool {
 		_, err := io.ReadFull(gate, make([]byte, 1))
 		return err == nil
+	}
+	// A turn a person's Send starts has no native input before it to carry the inbox, so the
+	// child names it first.
+	if os.Getenv("LEGION_BRIDGE_CONSUMER_BOOT_INBOX") == "1" {
+		if err := trace.Encode(bridgeConsumerInput{Inbox: os.Getenv(claudebridge.InboxVariable)}); err != nil {
+			return err
+		}
 	}
 	turn := 0
 	for rows.Scan() {
@@ -767,7 +951,7 @@ func runBridgeConsumerNative() error {
 					return err
 				}
 			}
-		case strings.HasPrefix(mode, "prompt-ran-foreign-"):
+		case strings.Contains(mode, "-ran-foreign-"):
 			if turn == 1 {
 				if !waitGate() {
 					return nil
@@ -775,10 +959,16 @@ func runBridgeConsumerNative() error {
 				if err := lifecycle("started"); err != nil {
 					return err
 				}
+				ownResult := map[string]any{"type": "result", "subtype": "success", "num_turns": 1, "user_message_uuids": []string{input.UUID}}
+				if own == "529" {
+					ownResult = map[string]any{"type": "result", "subtype": "success", "is_error": true, "num_turns": 1,
+						"terminal_reason": "api_error", "api_error_status": 529, "errors": []string{"own-provider-failure"},
+						"user_message_uuids": []string{input.UUID}}
+				}
 				for _, line := range []map[string]any{
 					{"type": "system", "subtype": "init", "session_id": "consumer", "user_message_uuids": []string{input.UUID}},
 					{"type": "user", "isReplay": true, "uuid": input.UUID, "message": input.Message},
-					{"type": "result", "subtype": "success", "num_turns": 1, "user_message_uuids": []string{input.UUID}},
+					ownResult,
 				} {
 					if err := out.Encode(line); err != nil {
 						return err
@@ -789,12 +979,23 @@ func runBridgeConsumerNative() error {
 				}
 				continue
 			}
+			if turn > 2 {
+				if !waitGate() {
+					return nil
+				}
+				if err := runClean(fmt.Sprintf("consumer-boundary-%d", turn-1)); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := out.Encode(map[string]any{"type": "system", "subtype": "init", "session_id": "consumer"}); err != nil {
 				return err
 			}
 			foreign := map[string]any{"type": "result", "subtype": "success", "num_turns": 1,
 				"origin": map[string]any{"kind": "task-notification"}}
-			switch strings.TrimPrefix(mode, "prompt-ran-foreign-") {
+			_, kind, _ := strings.Cut(mode, "-ran-foreign-")
+			kind, ownRuns := strings.CutSuffix(kind, "-runs")
+			switch kind {
 			case "529":
 				foreign = map[string]any{"type": "result", "subtype": "success", "is_error": true,
 					"terminal_reason": "api_error", "api_error_status": 529, "errors": []string{"background-provider-failure"},
@@ -819,6 +1020,12 @@ func runBridgeConsumerNative() error {
 			}
 			if !waitGate() {
 				return nil
+			}
+			if ownRuns {
+				if err := runClean("consumer-boundary-1"); err != nil {
+					return err
+				}
+				continue
 			}
 			if err := lifecycle("cancelled"); err != nil {
 				return err

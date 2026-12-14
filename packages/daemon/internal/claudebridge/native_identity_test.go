@@ -810,7 +810,9 @@ func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
 // person's Send continues the same turn, and another turn's result comes before the Send's own
 // final row. The prompt is never refused busy: the turn's end answers it and reports the turn
 // from the prompt's own result, while the other turn's result stays reported once as unprompted.
-// A Stop that ends the turn on a held interrupted result keeps the turn aborted, with no error.
+// The prompt's own result ended first, so the turn's report is numbered before the other turn's
+// (sequence 1, then 2), and the prompt_result names that number. A Stop that ends the turn on a
+// held interrupted result keeps the turn aborted, with no error.
 func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 	for _, tc := range []struct {
 		name, prompt, foreign string
@@ -864,12 +866,12 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 			case "aborted":
 				expectAbortedFrame(t, r.rig)
 			}
-			if report := r.reported(); !report.Unprompted || report.Outcome != foreignOutcome || report.HTTPStatus != foreignStatus || report.Sequence != 1 {
+			if report := r.reported(); !report.Unprompted || report.Outcome != foreignOutcome || report.HTTPStatus != foreignStatus || report.Sequence != 2 {
 				t.Fatalf("foreign report: %+v", report)
 			}
 			r.release("own")
 			r.expect("agent_end", nil)
-			result := r.expect("prompt_result", map[string]any{"id": "p1", "status": tc.status})
+			result := r.expect("prompt_result", map[string]any{"id": "p1", "status": tc.status, "turnSequence": float64(1)})
 			if tc.httpStatus == 0 && result["error"] != nil {
 				t.Fatalf("prompt result carries an error: %v", result)
 			}
@@ -879,7 +881,7 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 					t.Fatalf("prompt result error = %v, want the prompt's own %d", result["error"], tc.httpStatus)
 				}
 			}
-			if report := r.reported(); report.Unprompted || report.Outcome != tc.outcome || report.HTTPStatus != tc.httpStatus || report.Sequence != 2 {
+			if report := r.reported(); report.Unprompted || report.Outcome != tc.outcome || report.HTTPStatus != tc.httpStatus || report.Sequence != 1 {
 				t.Fatalf("the prompt's turn report: %+v", report)
 			}
 			if tc.stop {
@@ -899,7 +901,8 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 // provider, and a second queued Send's step ends on another turn's clean result: the prompt's
 // result and the turn's report carry the Send's 529. A turn no prompt started (a person's Send
 // runs clean, then a queued Send's step ends on another turn's 529) still reports its own clean
-// outcome once, after the other turn's refused report.
+// outcome once. Each turn's report is numbered before the other turn's, whose result came after
+// the turn's newest own result.
 func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 	t.Run("prompt_own_clean_send_own_529_foreign_clean", func(t *testing.T) {
 		r := newReportingRig(t, "-p", "--resume", sessionID)
@@ -917,18 +920,18 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 		d.deliveryAnswer("s1", "", "")
 		r.sawInput("background-first")
 		r.release("background")
-		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
 			t.Fatalf("foreign report: %+v", report)
 		}
 		r.release("own")
 		r.expect("agent_end", nil)
-		result := r.expect("prompt_result", map[string]any{"id": "p1", "status": "error"})
+		result := r.expect("prompt_result", map[string]any{"id": "p1", "status": "error", "turnSequence": float64(1)})
 		failure, _ := result["error"].(map[string]any)
 		message, _ := failure["message"].(string)
 		if failure == nil || failure["httpStatus"] != float64(529) || !strings.Contains(message, "API Error: 529 overloaded") {
 			t.Fatalf("prompt result error = %v, want the newest own step's 529 and its words", result["error"])
 		}
-		if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 2 {
+		if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 1 {
 			t.Fatalf("the turn's report: %+v", report)
 		}
 		d.deliveryAnswer("next", errNotTaken.Error(), "")
@@ -949,15 +952,75 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 		if frame := r.expect("message_end", nil); frame["message"].(map[string]any)["stopReason"] != "error" {
 			t.Fatalf("foreign failure frame: %v", frame)
 		}
-		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 1 {
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 2 {
 			t.Fatalf("foreign report: %+v", report)
 		}
 		r.release("own")
 		r.expect("agent_end", nil)
-		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.HTTPStatus != 0 || report.Sequence != 2 {
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.HTTPStatus != 0 || report.Sequence != 1 {
 			t.Fatalf("the Send's turn report: %+v", report)
 		}
 		d.deliveryAnswer("next", errNotTaken.Error(), "")
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
+}
+
+// Through Run: a turn's report is numbered by its newest own result. The prompt runs clean and
+// another turn's clean result reaches the queued Send's step, which reserves sequence 1 for the
+// prompt's turn and reports the other turn at 2; the Send's own result then ends after it, so the
+// reservation goes unused and the turn reports at 3, and the next turn at 4. A turn Claude Code
+// exits in reports nothing after the other turn's report, as before.
+func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) {
+	t.Run("a_newer_own_result_leaves_the_reservation_unused", func(t *testing.T) {
+		r := newReportingRig(t, "-p", "--resume", sessionID)
+		r.prompt("p1", "wait p-own")
+		r.expect("agent_start", nil)
+		d := r.dialInbox()
+		d.person("next", "dispatch-next", "background-first success runs completed")
+		r.logged("Envoy delivery next waits")
+		r.release("p-own")
+		r.sawInput("background-first")
+		r.release("background")
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
+			t.Fatalf("foreign report: %+v", report)
+		}
+		r.release("own")
+		r.expect("agent_end", nil)
+		r.expect("prompt_result", map[string]any{"id": "p1", "status": shimwire.PromptStatusCompleted, "turnSequence": float64(3)})
+		if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 3 {
+			t.Fatalf("the turn's report: %+v", report)
+		}
+		d.deliveryAnswer("next", "", "")
+		d.person("third", "dispatch-third", "say the third")
+		r.expect("agent_start", nil)
+		r.expect("agent_end", nil)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 4 {
+			t.Fatalf("the next turn's report: %+v", report)
+		}
+		d.deliveryAnswer("third", "", "")
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
+	t.Run("an_exit_with_a_reservation_reports_nothing_more", func(t *testing.T) {
+		r := newReportingRig(t, "-p", "--resume", sessionID)
+		r.prompt("p1", "wait p-own")
+		r.expect("agent_start", nil)
+		d := r.dialInbox()
+		d.person("next", "dispatch-next", "background-first failure exit completed")
+		r.logged("Envoy delivery next waits")
+		r.release("p-own")
+		r.sawInput("background-first")
+		r.release("background")
+		if frame := r.expect("message_end", nil); frame["message"].(map[string]any)["stopReason"] != "error" {
+			t.Fatalf("foreign failure frame: %v", frame)
+		}
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 2 {
+			t.Fatalf("foreign report: %+v", report)
+		}
+		r.release("own")
+		d.deliveryAnswer("next", errClaudeExited.Error(), "")
+		r.logged("Claude Code exited with status 0")
 		expectNoExtraReport(t, r)
 		r.quiet()
 	})
