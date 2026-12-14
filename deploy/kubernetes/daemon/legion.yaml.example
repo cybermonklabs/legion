@@ -53,9 +53,10 @@ controller: operator                   # who runs the controller: operator (legi
 # controller_session_max_age_hours: 72 # under controller: daemon, how old the controller's session,
 #                                      # read from its id, may grow before a relaunch the daemon
 #                                      # makes of it starts a fresh session instead of resuming it;
-#                                      # no live controller is stopped for it, and an operator's own
-#                                      # resume keeps the session. 72 by default, decimals allowed,
-#                                      # 0 the rule off
+#                                      # no live controller is stopped for its age. An operator's
+#                                      # task to a suspended controller or retry of a controller
+#                                      # held for failed launches keeps its session. 72 by default,
+#                                      # decimals allowed, 0 the rule off
 # worker_wakes_per_minute:             # a bound on the wakes the daemon causes a minute: the role
 #                                      # processes it starts, each paced one exactly an interval
 #                                      # after the one before it. The pacing is off
@@ -500,9 +501,8 @@ runtime:
     #                                  # While an issue pod runs in a microVM, scheduling must not
     #                                  # name sandbox.gke.io/runtime: the RuntimeClass places the pod.
     #                                  # A change of type moves the controller's pod at its next
-    #                                  # launch that installs nothing, and legion claims suspend,
-    #                                  # then legion claims resume, of its claim moves it at once
-    #                                  # where the resume installs nothing.
+    #                                  # launch that installs nothing. After `legion claims stop` of
+    #                                  # its claim, the keeper's retry builds the new pod.
     # repository_cache:                # the cache pod of each repository a live record names, which every issue pod's feed is
     #   volume: 20Gi                   # filled from before GitHub is asked for the rest: the cache's own volume,
     #   refresh_minutes: 10            # holding a bare clone; how often it fetches GitHub; how long it outlives
