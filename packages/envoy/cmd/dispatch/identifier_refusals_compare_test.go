@@ -130,6 +130,7 @@ type identifierObservedAnswer struct {
 	HeadVolatileTimestamps []string
 	Storage                map[string]string
 	Effects                map[string]int64
+	RequestEffects         *identifierRequestEffectDelta
 }
 
 type identifierEffectSnapshot struct {
@@ -140,6 +141,7 @@ type identifierEffectSnapshot struct {
 	StreamName      string                             `json:"-"`
 	StreamSubjectAt func(uint64) (string, error)       `json:"-"`
 	GitHubCalls     []identifierSnapshotGitHubCall     `json:"-"`
+	Calls           map[string][]map[string]any        `json:"-"`
 }
 
 type identifierSnapshotTable struct {
@@ -354,12 +356,14 @@ type identifierComparisonConfig struct {
 }
 
 type identifierComparisonResult struct {
-	Equal       bool                      `json:"equal"`
-	Mode        identifierComparisonMode  `json:"mode"`
-	CompatList  string                    `json:"compat_list,omitempty"`
-	Bindings    []identifierBindingRecord `json:"bindings"`
-	Differences []string                  `json:"differences"`
-	facts       []identifierDifferenceFact
+	Equal           bool                      `json:"equal"`
+	Mode            identifierComparisonMode  `json:"mode"`
+	CompatList      string                    `json:"compat_list,omitempty"`
+	Bindings        []identifierBindingRecord `json:"bindings"`
+	Differences     []string                  `json:"differences"`
+	facts           []identifierDifferenceFact
+	uncomparedAreas []string
+	unexaminedAreas []identifierEffectCaptureFailure
 }
 
 func compareIdentifierAnswers(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
@@ -372,7 +376,8 @@ func compareIdentifierAnswers(left, right identifierObservedAnswer, cfg identifi
 // an R4 observation's answer) is recorded by the comparison that holds it.
 func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
 	res := identifierComparisonResult{
-		Mode: cfg.Mode,
+		Mode:            cfg.Mode,
+		uncomparedAreas: identifierAnswerUncomparedAreas(left, right),
 	}
 	if cfg.Mode == compareWToB || cfg.Mode == compareWToH {
 		res.CompatList = wToBCompatibilityListV1Version
@@ -406,9 +411,63 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 	compareHeaders(left, right, cfg, bodyEqual, pairedGETEqual, &res)
 	compareStorageSnapshots(left.Storage, right.Storage, cfg, &res)
 	compareEffectCounters(left.Effects, right.Effects, &res)
+	compareIdentifierRequestEffects(left.RequestEffects, right.RequestEffects, left.Window, right.Window, cfg, &res)
 
 	res.Equal = len(res.Differences) == 0
 	return res
+}
+
+// A nil snapshot means the caller did not observe that area. An explicitly supplied empty map
+// observes an empty set, so it can be compared without claiming unobserved effects are absent.
+func identifierAnswerUncomparedAreas(left, right identifierObservedAnswer) []string {
+	if identifierRequestEffectsObserved(left.RequestEffects) && identifierRequestEffectsObserved(right.RequestEffects) {
+		return []string{"logs"}
+	}
+	areas := []string{"logs", "probes", "tables"}
+	if left.Storage == nil || right.Storage == nil {
+		areas = append(areas, "storage")
+	}
+	if left.Effects == nil || right.Effects == nil {
+		areas = append(areas, "effects")
+	}
+	slices.Sort(areas)
+	return areas
+}
+
+func identifierR4UncomparedAreas(left, right r4Observation) []string {
+	missing := map[string]bool{}
+	if left.Tables == nil || right.Tables == nil {
+		missing["tables"] = true
+	}
+	if left.Logs == nil || right.Logs == nil {
+		missing["logs"] = true
+	}
+	if left.Probes == nil || right.Probes == nil {
+		missing["probes"] = true
+	}
+	names := sortedMapKeys(left.Answers, right.Answers)
+	if len(names) == 0 {
+		for _, area := range []string{"status", "headers", "body", "storage", "effects"} {
+			missing[area] = true
+		}
+	}
+	for _, name := range names {
+		l, lok := left.Answers[name]
+		r, rok := right.Answers[name]
+		if !lok || !rok {
+			for _, area := range []string{"status", "headers", "body", "storage", "effects"} {
+				missing[area] = true
+			}
+			continue
+		}
+		if l.Storage == nil || r.Storage == nil {
+			missing["storage"] = true
+		}
+		if l.Effects == nil || r.Effects == nil {
+			missing["effects"] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(missing))
 }
 
 func compareStatus(left, right identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) {
@@ -4263,6 +4322,237 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				t.Fatalf("an ID W does not store must stay unbound and be recorded as a generated ID: %v", unbound)
 			}
 		})
+
+		t.Run("uncompared-areas-are-not-no-difference", func(t *testing.T) {
+			dir := t.TempDir()
+			inv, err := newIdentifierDifferenceInventory(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			obs := answer(leftTime, `{"state":"open"}`+"\n", nil)
+			fullAnswer := obs
+			fullAnswer.Storage = map[string]string{"issues": "same-digest"}
+			fullAnswer.Effects = map[string]int64{"listener_sends": 0}
+			full := r4Observation{
+				Answers: map[string]identifierObservedAnswer{"write": fullAnswer},
+				Tables:  map[string][]r4TableRow{},
+				Logs:    map[string][]r4LogEntry{},
+				Probes:  map[string]int64{},
+			}
+			missingLogs := full
+			missingLogs.Logs = nil
+			wantCases := map[string][]string{
+				"TestIdentifierRefusalsLive/refusal-build/issue-labels-create-v1/ordinary": {"effects", "logs", "probes", "storage", "tables"},
+				"TestIdentifierRefusalsLive/r4/full":                                       {},
+				"TestIdentifierRefusalsLive/r4/missing-logs":                               {"logs"},
+				"TestIdentifierRefusalsLive/r4/unattributed":                               {"effects", "logs", "probes", "storage", "tables"},
+			}
+			refusalCase := &fakeInventoryT{name: "TestIdentifierRefusalsLive/refusal-build/issue-labels-create-v1/ordinary"}
+			inv.bind(refusalCase, "request")
+			for range 2 {
+				if res := compareIdentifierAnswers(obs, obs, identifierRefusalBuildWToBConfig(obs, obs, nil, nil, nil, nil, nil)); !res.Equal {
+					t.Fatalf("area metadata must not change the answer verdict: %v", res.Differences)
+				}
+			}
+			// A later complete comparison cannot erase an earlier comparison's skipped areas.
+			if res := compareR4WToB(full, full, r4ComparisonConfig{}); !res.Equal {
+				t.Fatal(res.Differences)
+			}
+			refusalCase.end()
+
+			for _, tc := range []struct {
+				name  string
+				right r4Observation
+			}{
+				{name: "TestIdentifierRefusalsLive/r4/full", right: full},
+				{name: "TestIdentifierRefusalsLive/r4/missing-logs", right: missingLogs},
+			} {
+				fake := &fakeInventoryT{name: tc.name}
+				inv.bind(fake, "comparison")
+				_ = compareR4WToB(full, tc.right, r4ComparisonConfig{})
+				fake.end()
+			}
+			unattributed := inv.unattributedCase(1)
+			unattributed.id = "TestIdentifierRefusalsLive/r4/unattributed"
+			result := compareIdentifierAnswersUnrecorded(obs, obs, identifierComparisonConfig{Mode: compareWToB})
+			inv.recordComparison(unattributed, "answers", &result)
+			if _, err := inv.writeSummary(nil); err != nil {
+				t.Fatal(err)
+			}
+			cases := readLines(t, filepath.Join(dir, idRefInventoryCasesFile))
+			if len(cases) != len(wantCases) {
+				t.Fatalf("got %d cases, want %d", len(cases), len(wantCases))
+			}
+			for _, rec := range cases {
+				id := rec["case_id"].(string)
+				want, ok := wantCases[id]
+				if !ok {
+					t.Fatalf("unexpected case %s", id)
+				}
+				var got []string
+				if areas, exists := rec["uncompared_areas"]; exists {
+					for _, area := range areas.([]any) {
+						got = append(got, area.(string))
+					}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s uncompared areas=%v, want %v", id, got, want)
+				}
+			}
+			summaryBytes, err := os.ReadFile(filepath.Join(dir, idRefInventorySummaryFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var summary struct {
+				PartialCases int            `json:"cases_with_uncompared_areas"`
+				Cases        map[string]int `json:"cases_by_uncompared_area"`
+				Comparisons  map[string]int `json:"comparisons_by_uncompared_area"`
+			}
+			if err := json.Unmarshal(summaryBytes, &summary); err != nil {
+				t.Fatal(err)
+			}
+			if summary.PartialCases != 3 ||
+				!maps.Equal(summary.Cases, map[string]int{"effects": 2, "logs": 3, "probes": 2, "storage": 2, "tables": 2}) ||
+				!maps.Equal(summary.Comparisons, map[string]int{"effects": 3, "logs": 4, "probes": 3, "storage": 3, "tables": 3}) {
+				t.Fatalf("summary must count skipped areas per case and per comparison: %+v", summary)
+			}
+		})
+		t.Run("request-effect-deltas-record-rows-probes-and-capture-failures", func(t *testing.T) {
+			rawRow := func(id, title string) map[string]json.RawMessage {
+				return map[string]json.RawMessage{"id": json.RawMessage(strconv.Quote(id)), "title": json.RawMessage(strconv.Quote(title))}
+			}
+			before := identifierEffectSnapshot{
+				Rows: map[string]identifierSnapshotTable{"issues": {
+					PrimaryKey: []string{"id"},
+					Rows: map[string]map[string]json.RawMessage{
+						"one": rawRow("one", "original"), "same": rawRow("same", fixtureWord), "gone": rawRow("gone", "original"),
+					},
+				}},
+				Probes: map[string]int64{"listener_requests": 7},
+				Calls:  map[string][]map[string]any{"listener": {{"method": "GET", "path": "/before"}}},
+			}
+			after := identifierEffectSnapshot{
+				Rows: map[string]identifierSnapshotTable{"issues": {
+					PrimaryKey: []string{"id"},
+					Rows: map[string]map[string]json.RawMessage{
+						"one": rawRow("one", protected), "same": rawRow("same", fixtureWord), "added": rawRow("added", "new"),
+					},
+				}},
+				Probes: map[string]int64{"listener_requests": 8},
+				Calls: map[string][]map[string]any{"listener": {
+					{"method": "GET", "path": "/before"}, {"method": "POST", "path": "/" + protected, "status": 201},
+				}},
+			}
+			wDelta, err := identifierRequestEffectsDelta(before, after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(wDelta.Tables["issues"]) != 3 || len(wDelta.Calls["listener"]) != 1 || wDelta.Probes["listener_requests"] != 1 {
+				t.Fatal("collection must retain only changed rows and request call/counter deltas")
+			}
+			operations := map[string]bool{}
+			for _, row := range wDelta.Tables["issues"] {
+				operations[row.Columns["operation"].(string)] = true
+				if row.Key == "id=same" {
+					t.Fatal("an unchanged accumulated row was retained")
+				}
+			}
+			if !maps.Equal(operations, map[string]bool{"added": true, "changed": true, "deleted": true}) {
+				t.Fatalf("missing row operations: %v", operations)
+			}
+			wObs := answer(leftTime, `{"code":"OK"}`+"\n", nil)
+			bObs := answer(rightTime, `{"code":"OK"}`+"\n", nil)
+			wObs.RequestEffects, bObs.RequestEffects = wDelta, wDelta
+			if res := compareIdentifierAnswersUnrecorded(wObs, bObs, identifierComparisonConfig{Mode: compareWToB}); !res.Equal || !slices.Equal(res.uncomparedAreas, []string{"logs"}) {
+				t.Fatal("identical observed effect deltas must compare without claiming logs were observed")
+			}
+			after.Rows["issues"].Rows["one"]["title"] = json.RawMessage(strconv.Quote(swapped))
+			after.Probes["listener_requests"] = 9
+			after.Calls["listener"][1] = map[string]any{"method": "POST", "path": "/" + protected, "status": 500}
+			bDelta, err := identifierRequestEffectsDelta(before, after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bObs.RequestEffects = bDelta
+			dir := t.TempDir()
+			inv, err := newIdentifierDifferenceInventory(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inv.protect(tok.Left, tok.Right, fixtureWord)
+			fake := &fakeInventoryT{name: "TestIdentifierRefusalsLive/refusal-build/effect-control/ordinary"}
+			inv.bind(fake, "request")
+			if res := compareIdentifierAnswers(wObs, bObs, identifierComparisonConfig{Mode: compareWToB}); res.Equal {
+				t.Fatal("a changed row column, call response and probe count must produce differences")
+			}
+			bObs.RequestEffects = identifierFailedEffects("after-quiesce", fmt.Errorf("boundary %s", protected))
+			res := compareIdentifierAnswers(wObs, bObs, identifierComparisonConfig{Mode: compareWToB})
+			if !res.Equal || !slices.Contains(res.uncomparedAreas, "effects") || len(res.unexaminedAreas) != 1 || res.unexaminedAreas[0].Stage != "after-quiesce" {
+				t.Fatal("capture failure must leave effect coverage explicitly unexamined, without inventing equality or a verdict failure")
+			}
+			fake.end()
+			if _, err := inv.writeSummary(nil); err != nil {
+				t.Fatal(err)
+			}
+			recs := readLines(t, filepath.Join(dir, idRefInventoryDifferencesFile))
+			if !slices.ContainsFunc(recs, func(rec map[string]any) bool {
+				location := rec["location"].(string)
+				return strings.HasPrefix(location, "table:issues[") && strings.HasSuffix(location, ".after.title") &&
+					side(rec, "left")["class"] == idRefInventoryClassFixture && side(rec, "right")["class"] == idRefInventoryClassFixture
+			}) {
+				t.Fatal("changed protected column must have a structured table-column record")
+			}
+			recordAt(t, recs, "effect:listener_requests")
+			if !slices.ContainsFunc(recs, func(rec map[string]any) bool {
+				return strings.HasPrefix(rec["location"].(string), "effect:listener-calls[") && strings.HasSuffix(rec["location"].(string), ".status")
+			}) {
+				t.Fatal("changed probe call must have a structured effect record")
+			}
+			cases := readLines(t, filepath.Join(dir, idRefInventoryCasesFile))
+			if len(cases) != 1 || len(cases[0]["unexamined_areas"].([]any)) != 1 {
+				t.Fatal("capture failure must survive in the case metadata")
+			}
+			for _, name := range []string{idRefInventoryDifferencesFile, idRefInventoryCasesFile, idRefInventorySummaryFile} {
+				data, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if findings := scanDispatchLogLines(strings.Split(string(data), "\n"), identifierLeakScanConfig{CaseID: "effect-inventory/" + name, Tokens: []identifierSideTokenPair{tok}}); len(findings) != 0 {
+					t.Fatalf("%s: %s", name, formatLeakFindingsSummary(findings))
+				}
+			}
+		})
+		t.Run("request-effect-bindings-use-only-verified-answer-sources", func(t *testing.T) {
+			const wID, bID = "0195d1a0-3242-7000-8000-0000000000c1", "0195d1a0-3242-7000-8000-0000000000c2"
+			wCreated, bCreated := leftTime.UTC().Format(time.RFC3339Nano), rightTime.UTC().Format(time.RFC3339Nano)
+			wObs := answer(leftTime, mustBody(map[string]any{"id": wID, "created_at": wCreated}), nil)
+			bObs := answer(rightTime, mustBody(map[string]any{"id": bID, "created_at": bCreated}), nil)
+			delta := func(id, created string) *identifierRequestEffectDelta {
+				return &identifierRequestEffectDelta{
+					Tables: map[string][]r4TableRow{"issues": {{Key: "id=" + id, Columns: map[string]any{
+						"operation": "added", "after": map[string]any{"id": id, "created_at": created},
+					}}}},
+					Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
+				}
+			}
+			wObs.RequestEffects, bObs.RequestEffects = delta(wID, wCreated), delta(bID, bCreated)
+			config := func(verified bool) identifierComparisonConfig {
+				return identifierRefusalBuildWToBConfig(wObs, bObs,
+					map[string]string{"$.id": "issues.id"},
+					map[string]identifierTimestampBinding{"$.created_at": {SourceColumn: "issues.created_at", LeftExpected: rightTime}},
+					nil, nil, func(side, source string, value any) bool {
+						return verified && ((side == "W" && source == "issues.id" && value == wID) ||
+							(side == "B" && source == "issues.id" && value == bID) ||
+							(side == "W" && source == "issues.created_at" && value == leftTime))
+					})
+			}
+			if res := compareIdentifierAnswersUnrecorded(wObs, bObs, config(true)); !res.Equal {
+				t.Fatal("verified resource/event-source bindings and request windows must also bind effect values")
+			}
+			if res := compareIdentifierAnswersUnrecorded(wObs, bObs, config(false)); res.Equal {
+				t.Fatal("an effect comparison must not invent a generated-ID or timestamp binding")
+			}
+		})
 	})
 }
 
@@ -4493,7 +4783,7 @@ func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) id
 }
 
 func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4ComparisonConfig) identifierComparisonResult {
-	res := identifierComparisonResult{Mode: cfg.Mode}
+	res := identifierComparisonResult{Mode: cfg.Mode, uncomparedAreas: identifierR4UncomparedAreas(left, right)}
 	if cfg.Mode == compareWToB || cfg.Mode == compareWToH {
 		res.CompatList = wToBCompatibilityListV1Version
 	}
@@ -6104,18 +6394,20 @@ type identifierInventoryT interface {
 }
 
 type identifierInventoryCase struct {
-	inv         *identifierDifferenceInventory
-	id          string
-	t           identifierInventoryT
-	phase       string
-	reason      string
-	detail      string
-	labels      []string
-	comparisons int
-	differences int
-	hasChild    bool
-	finished    bool
-	goroutines  []uint64
+	inv             *identifierDifferenceInventory
+	id              string
+	t               identifierInventoryT
+	phase           string
+	reason          string
+	detail          string
+	labels          []string
+	comparisons     int
+	differences     int
+	hasChild        bool
+	finished        bool
+	goroutines      []uint64
+	uncomparedAreas []string
+	unexaminedAreas []identifierEffectCaptureFailure
 }
 
 type identifierInventorySide struct {
@@ -6148,17 +6440,19 @@ type identifierDifferenceRecord struct {
 }
 
 type identifierInventoryCaseRecord struct {
-	Record      string   `json:"record"`
-	CaseID      string   `json:"case_id"`
-	Status      string   `json:"status"`
-	Reason      string   `json:"reason,omitempty"`
-	Detail      string   `json:"detail,omitempty"`
-	Comparisons int      `json:"w_to_b_comparisons"`
-	Differences int      `json:"unexplained_differences"`
-	Failed      bool     `json:"failed"`
-	Skipped     bool     `json:"skipped"`
-	LastPhase   string   `json:"last_phase,omitempty"`
-	Labels      []string `json:"labels,omitempty"`
+	Record          string                           `json:"record"`
+	CaseID          string                           `json:"case_id"`
+	Status          string                           `json:"status"`
+	Reason          string                           `json:"reason,omitempty"`
+	Detail          string                           `json:"detail,omitempty"`
+	Comparisons     int                              `json:"w_to_b_comparisons"`
+	Differences     int                              `json:"unexplained_differences"`
+	UncomparedAreas []string                         `json:"uncompared_areas,omitempty"`
+	UnexaminedAreas []identifierEffectCaptureFailure `json:"unexamined_areas,omitempty"`
+	Failed          bool                             `json:"failed"`
+	Skipped         bool                             `json:"skipped"`
+	LastPhase       string                           `json:"last_phase,omitempty"`
+	Labels          []string                         `json:"labels,omitempty"`
 }
 
 type identifierInventorySideShape struct {
@@ -6185,40 +6479,46 @@ type identifierInventoryGroup struct {
 }
 
 type identifierInventorySummary struct {
-	Record              string                      `json:"record"`
-	CompatList          string                      `json:"compat_list"`
-	Run                 map[string]string           `json:"run,omitempty"`
-	Comparisons         int                         `json:"w_to_b_comparisons"`
-	Differences         int                         `json:"unexplained_differences"`
-	CasesCompared       int                         `json:"cases_compared"`
-	CasesNotCompared    int                         `json:"cases_not_compared"`
-	NotComparedByReason map[string]int              `json:"not_compared_by_reason"`
-	UnattributedCases   int                         `json:"unattributed_cases"`
-	Groups              []*identifierInventoryGroup `json:"difference_groups"`
-	Files               map[string]string           `json:"files_sha256"`
-	WriteErrors         int                         `json:"write_errors"`
+	Record                      string                      `json:"record"`
+	CompatList                  string                      `json:"compat_list"`
+	Run                         map[string]string           `json:"run,omitempty"`
+	Comparisons                 int                         `json:"w_to_b_comparisons"`
+	Differences                 int                         `json:"unexplained_differences"`
+	CasesCompared               int                         `json:"cases_compared"`
+	CasesNotCompared            int                         `json:"cases_not_compared"`
+	NotComparedByReason         map[string]int              `json:"not_compared_by_reason"`
+	CasesWithUncomparedAreas    int                         `json:"cases_with_uncompared_areas"`
+	CasesByUncomparedArea       map[string]int              `json:"cases_by_uncompared_area"`
+	ComparisonsByUncomparedArea map[string]int              `json:"comparisons_by_uncompared_area"`
+	UnattributedCases           int                         `json:"unattributed_cases"`
+	Groups                      []*identifierInventoryGroup `json:"difference_groups"`
+	Files                       map[string]string           `json:"files_sha256"`
+	WriteErrors                 int                         `json:"write_errors"`
 }
 
 // identifierDifferenceInventory writes differences.jsonl and cases.jsonl as comparisons and cases
 // end, so a run that stops early keeps every record written before the stop, and summary.json at
 // the end. No record holds a compared value except an exact literal (identifierInventorySide).
 type identifierDifferenceInventory struct {
-	dir          string
-	mu           sync.Mutex
-	diffs        *os.File
-	cases        *os.File
-	closed       bool
-	writeErr     error
-	writeErrs    int
-	byID         map[string]*identifierInventoryCase
-	prefixes     map[string]bool
-	protected    map[string]bool
-	comparisons  int
-	differences  int
-	compared     int
-	notCompared  map[string]int
-	groups       map[string]*identifierInventoryGroup
-	unattributed map[uint64]*identifierInventoryCase
+	dir                         string
+	mu                          sync.Mutex
+	diffs                       *os.File
+	cases                       *os.File
+	closed                      bool
+	writeErr                    error
+	writeErrs                   int
+	byID                        map[string]*identifierInventoryCase
+	prefixes                    map[string]bool
+	protected                   map[string]bool
+	comparisons                 int
+	differences                 int
+	compared                    int
+	notCompared                 map[string]int
+	groups                      map[string]*identifierInventoryGroup
+	casesWithUncomparedAreas    int
+	casesByUncomparedArea       map[string]int
+	comparisonsByUncomparedArea map[string]int
+	unattributed                map[uint64]*identifierInventoryCase
 }
 
 // idRefInventoryState binds goroutines to cases: the comparator takes no *testing.T and families
@@ -6274,15 +6574,17 @@ func newIdentifierDifferenceInventory(dir string) (*identifierDifferenceInventor
 	}
 	idRefInventoryState.active.Add(1)
 	return &identifierDifferenceInventory{
-		dir:          dir,
-		diffs:        diffs,
-		cases:        cases,
-		byID:         map[string]*identifierInventoryCase{},
-		prefixes:     map[string]bool{},
-		protected:    map[string]bool{},
-		notCompared:  map[string]int{},
-		groups:       map[string]*identifierInventoryGroup{},
-		unattributed: map[uint64]*identifierInventoryCase{},
+		dir:                         dir,
+		diffs:                       diffs,
+		cases:                       cases,
+		byID:                        map[string]*identifierInventoryCase{},
+		prefixes:                    map[string]bool{},
+		protected:                   map[string]bool{},
+		notCompared:                 map[string]int{},
+		casesByUncomparedArea:       map[string]int{},
+		comparisonsByUncomparedArea: map[string]int{},
+		groups:                      map[string]*identifierInventoryGroup{},
+		unattributed:                map[uint64]*identifierInventoryCase{},
 	}, nil
 }
 
@@ -6338,6 +6640,8 @@ func identifierInventoryStart(t *testing.T, run map[string]string) {
 		}
 		t.Logf("difference inventory %s: %d W-to-B comparisons, %d unexplained differences in %d groups; %d cases compared, %d not compared %v; summary sha256=%s",
 			inv.dir, sum.Comparisons, sum.Differences, len(sum.Groups), sum.CasesCompared, sum.CasesNotCompared, sum.NotComparedByReason, sum.Files[idRefInventorySummaryFile])
+		t.Logf("difference inventory: %d cases have uncompared areas; cases by area=%v; comparisons by area=%v (not no-difference evidence)",
+			sum.CasesWithUncomparedAreas, sum.CasesByUncomparedArea, sum.ComparisonsByUncomparedArea)
 	})
 	inv.bind(t, "harness")
 }
@@ -6519,6 +6823,13 @@ func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventor
 	defer inv.mu.Unlock()
 	c.comparisons++
 	inv.comparisons++
+	c.unexaminedAreas = append(c.unexaminedAreas, res.unexaminedAreas...)
+	for _, area := range res.uncomparedAreas {
+		inv.comparisonsByUncomparedArea[area]++
+		if !slices.Contains(c.uncomparedAreas, area) {
+			c.uncomparedAreas = append(c.uncomparedAreas, area)
+		}
+	}
 	facts := make(map[int]identifierDifferenceFact, len(res.facts))
 	for _, f := range res.facts {
 		facts[f.index] = f
@@ -6589,6 +6900,8 @@ func (inv *identifierDifferenceInventory) finishCase(c *identifierInventoryCase)
 	rec := identifierInventoryCaseRecord{
 		Record: "case", CaseID: c.id, Comparisons: c.comparisons, Differences: c.differences,
 		Failed: failed, Skipped: skipped, LastPhase: c.phase, Labels: c.labels,
+		UncomparedAreas: c.uncomparedAreas,
+		UnexaminedAreas: c.unexaminedAreas,
 	}
 	switch {
 	case c.comparisons > 0:
@@ -6627,6 +6940,13 @@ func (inv *identifierDifferenceInventory) notComparedCase(caseID, reason, detail
 func (inv *identifierDifferenceInventory) writeCaseLocked(rec identifierInventoryCaseRecord) {
 	if rec.Status == "compared" {
 		inv.compared++
+		slices.Sort(rec.UncomparedAreas)
+		if len(rec.UncomparedAreas) > 0 {
+			inv.casesWithUncomparedAreas++
+		}
+		for _, area := range rec.UncomparedAreas {
+			inv.casesByUncomparedArea[area]++
+		}
 	} else {
 		inv.notCompared[rec.Reason]++
 	}
@@ -6646,18 +6966,25 @@ func (inv *identifierDifferenceInventory) writeSummary(run map[string]string) (i
 	slices.Sort(unattributed)
 	for _, g := range unattributed {
 		c := inv.unattributed[g]
-		inv.writeCaseLocked(identifierInventoryCaseRecord{Record: "case", CaseID: c.id, Status: "compared", Comparisons: c.comparisons, Differences: c.differences})
+		inv.writeCaseLocked(identifierInventoryCaseRecord{
+			Record: "case", CaseID: c.id, Status: "compared", Comparisons: c.comparisons, Differences: c.differences,
+			UncomparedAreas: c.uncomparedAreas,
+			UnexaminedAreas: c.unexaminedAreas,
+		})
 	}
 	sum := identifierInventorySummary{
-		Record:              "summary",
-		CompatList:          wToBCompatibilityListV1Version,
-		Run:                 run,
-		Comparisons:         inv.comparisons,
-		Differences:         inv.differences,
-		CasesCompared:       inv.compared,
-		NotComparedByReason: maps.Clone(inv.notCompared),
-		UnattributedCases:   len(unattributed),
-		Files:               map[string]string{},
+		Record:                      "summary",
+		CompatList:                  wToBCompatibilityListV1Version,
+		Run:                         run,
+		Comparisons:                 inv.comparisons,
+		Differences:                 inv.differences,
+		CasesCompared:               inv.compared,
+		NotComparedByReason:         maps.Clone(inv.notCompared),
+		CasesWithUncomparedAreas:    inv.casesWithUncomparedAreas,
+		CasesByUncomparedArea:       maps.Clone(inv.casesByUncomparedArea),
+		ComparisonsByUncomparedArea: maps.Clone(inv.comparisonsByUncomparedArea),
+		UnattributedCases:           len(unattributed),
+		Files:                       map[string]string{},
 	}
 	for _, n := range inv.notCompared {
 		sum.CasesNotCompared += n
@@ -7118,4 +7445,237 @@ func identifierJSONAt(root any, path string) (any, bool) {
 		}
 	}
 	return cur, true
+}
+
+type identifierEffectCaptureFailure struct {
+	Area        string `json:"area"`
+	Side        string `json:"side,omitempty"`
+	Stage       string `json:"stage"`
+	ErrorSHA256 string `json:"error_sha256"`
+}
+
+type identifierRequestEffectDelta struct {
+	Tables  map[string][]r4TableRow
+	Probes  map[string]int64
+	Calls   map[string][]map[string]any
+	Failure *identifierEffectCaptureFailure
+}
+
+func identifierFailedEffects(stage string, err error) *identifierRequestEffectDelta {
+	return &identifierRequestEffectDelta{Failure: &identifierEffectCaptureFailure{
+		Area: "effects", Stage: stage, ErrorSHA256: sha256HexString(err.Error()),
+	}}
+}
+
+func identifierRequestEffectsObserved(d *identifierRequestEffectDelta) bool {
+	return d != nil && d.Failure == nil && d.Tables != nil && d.Probes != nil && d.Calls != nil
+}
+
+// Only changed rows survive collection. Table digests never establish cross-build equality.
+// Snapshot closures and unchanged rows are not referenced by the returned delta.
+func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*identifierRequestEffectDelta, error) {
+	d := &identifierRequestEffectDelta{
+		Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
+	}
+	for _, table := range sortedMapKeys(before.Rows, after.Rows) {
+		l, r := before.Rows[table], after.Rows[table]
+		d.Tables[table] = []r4TableRow{}
+		pk := l.PrimaryKey
+		if len(pk) == 0 {
+			pk = r.PrimaryKey
+		}
+		for _, key := range sortedMapKeys(l.Rows, r.Rows) {
+			old, oldOK := l.Rows[key]
+			next, nextOK := r.Rows[key]
+			equal := oldOK == nextOK && len(old) == len(next)
+			for col, value := range old {
+				if !bytes.Equal(value, next[col]) {
+					equal = false
+					break
+				}
+			}
+			if equal {
+				continue
+			}
+			columns := map[string]any{}
+			operation := "changed"
+			if !oldOK {
+				operation = "added"
+			} else if !nextOK {
+				operation = "deleted"
+			}
+			columns["operation"] = operation
+			for _, side := range []struct {
+				name string
+				row  map[string]json.RawMessage
+				has  bool
+			}{{"before", old, oldOK}, {"after", next, nextOK}} {
+				if !side.has {
+					continue
+				}
+				decoded := make(map[string]any, len(side.row))
+				for col, raw := range side.row {
+					value, err := decodeStrictJSON(raw)
+					if err != nil {
+						return nil, fmt.Errorf("decode effect column %s.%s: %w", table, col, err)
+					}
+					// request_keys.response is a bytea JSON answer; compare its members, not hex.
+					if table == "request_keys" && col == "response" {
+						if text, ok := value.(string); ok && strings.HasPrefix(text, `\x`) {
+							body, err := hex.DecodeString(text[2:])
+							if err != nil {
+								return nil, fmt.Errorf("decode request_keys.response bytea: %w", err)
+							}
+							if jsonBody, err := decodeStrictJSON(body); err == nil {
+								value = map[string]any{"json": jsonBody, "trailing_lf": bytes.HasSuffix(body, []byte{'\n'})}
+							}
+						}
+					}
+					decoded[col] = value
+				}
+				columns[side.name] = decoded
+			}
+			keyRow := next
+			if !nextOK {
+				keyRow = old
+			}
+			var parts []string
+			for _, col := range pk {
+				value, err := decodeStrictJSON(keyRow[col])
+				if err != nil {
+					return nil, fmt.Errorf("decode effect primary key %s.%s: %w", table, col, err)
+				}
+				parts = append(parts, fmt.Sprintf("%s=%v", col, value))
+			}
+			rowKey := key
+			if len(parts) > 0 {
+				rowKey = strings.Join(parts, ",")
+			}
+			d.Tables[table] = append(d.Tables[table], r4TableRow{Key: rowKey, Columns: columns})
+		}
+	}
+	for _, name := range sortedMapKeys(before.Probes, after.Probes) {
+		old, lok := before.Probes[name]
+		next, rok := after.Probes[name]
+		if !lok || !rok || next < old {
+			return nil, fmt.Errorf("effect counter %s unavailable or went backwards", name)
+		}
+		d.Probes[name] = next - old
+	}
+	for _, name := range sortedMapKeys(before.Calls, after.Calls) {
+		l, r := before.Calls[name], after.Calls[name]
+		if len(r) < len(l) {
+			return nil, fmt.Errorf("effect call log %s went backwards", name)
+		}
+		d.Calls[name] = slices.Clone(r[len(l):])
+	}
+	start, end := before.Probes["nats_stream_head"], after.Probes["nats_stream_head"]
+	if end > start {
+		if after.StreamSubjectAt == nil {
+			return nil, fmt.Errorf("NATS subject reader unavailable")
+		}
+		for seq := start + 1; seq <= end; seq++ {
+			subject, err := after.StreamSubjectAt(uint64(seq))
+			if err != nil {
+				return nil, fmt.Errorf("read NATS effect subject: %w", err)
+			}
+			d.Calls["nats"] = append(d.Calls["nats"], map[string]any{"subject": subject})
+		}
+	}
+	return d, nil
+}
+
+// This walk reuses verified answer bindings only. It never invents an ID pair, timestamp
+// expectation, row match, compatibility rule, or R4 permission for a stored effect.
+func identifierEffectBindings(path string, left, right any, cfg identifierComparisonConfig, ids map[string]string, times map[string]identifierTimestampBinding) {
+	if ls, lok := jsonScalarString(left); lok {
+		if rs, rok := jsonScalarString(right); rok {
+			if cfg.IDBinder != nil {
+				if source, ok := cfg.IDBinder.match(ls, rs); ok {
+					ids[path] = source
+					return
+				}
+			}
+			lt, le := time.Parse(time.RFC3339Nano, ls)
+			rt, re := time.Parse(time.RFC3339Nano, rs)
+			if le == nil && re == nil {
+				for _, binding := range cfg.TimestampPaths {
+					if !binding.LeftExpected.IsZero() && !binding.RightExpected.IsZero() &&
+						lt.Equal(binding.LeftExpected) && rt.Equal(binding.RightExpected) {
+						times[path] = binding
+						return
+					}
+				}
+			}
+		}
+	}
+	switch l := left.(type) {
+	case map[string]any:
+		if r, ok := right.(map[string]any); ok {
+			for key, lv := range l {
+				if rv, has := r[key]; has {
+					identifierEffectBindings(path+"."+key, lv, rv, cfg, ids, times)
+				}
+			}
+		}
+	case []any:
+		if r, ok := right.([]any); ok {
+			for i := 0; i < len(l) && i < len(r); i++ {
+				identifierEffectBindings(fmt.Sprintf("%s[%d]", path, i), l[i], r[i], cfg, ids, times)
+			}
+		}
+	}
+}
+
+func compareIdentifierRequestEffects(left, right *identifierRequestEffectDelta, lWin, rWin identifierTimeWindow, cfg identifierComparisonConfig, res *identifierComparisonResult) {
+	for _, side := range []struct {
+		name string
+		d    *identifierRequestEffectDelta
+	}{{"W", left}, {"B", right}} {
+		if side.d != nil && side.d.Failure != nil {
+			failure := *side.d.Failure
+			failure.Side = side.name
+			res.unexaminedAreas = append(res.unexaminedAreas, failure)
+		}
+	}
+	if !identifierRequestEffectsObserved(left) || !identifierRequestEffectsObserved(right) {
+		return
+	}
+	binder := cfg.IDBinder
+	if binder == nil {
+		binder = newIdentifierIDBinder()
+	}
+	tableCfg := r4ComparisonConfig{Mode: cfg.Mode, IDBinder: binder, TableIDPaths: map[string]string{}, TableTimestamps: map[string]identifierTimestampBinding{}}
+	for table, lrows := range left.Tables {
+		rrows, _ := indexR4TableRows(right.Tables[table])
+		for _, row := range lrows {
+			if key, ok := resolveR4RightRowKey(row.Key, rrows, binder); ok {
+				root := fmt.Sprintf("table:%s[%s]", table, row.Key)
+				identifierEffectBindings(root, row.Columns, rrows[key].Columns, cfg, tableCfg.TableIDPaths, tableCfg.TableTimestamps)
+			}
+		}
+	}
+	compareR4Tables(r4Observation{Tables: left.Tables, Window: lWin}, r4Observation{Tables: right.Tables, Window: rWin}, tableCfg, nil, nil, res)
+	compareEffectCounters(left.Probes, right.Probes, res)
+	for _, name := range sortedMapKeys(left.Calls, right.Calls) {
+		l, lok := left.Calls[name]
+		r, rok := right.Calls[name]
+		path := "effect:" + name + "-calls"
+		if !lok || !rok {
+			res.differ(path+" call-log presence mismatch", identifierDifferenceFact{
+				Kind: "effect-call", Location: path, Detail: "call-log presence mismatch",
+				Left: identifierFactPresence(lok, len(l)), Right: identifierFactPresence(rok, len(r)),
+			})
+			continue
+		}
+		if len(l) != len(r) {
+			res.differ(path+" call-count mismatch", identifierJSONFact("effect-call", path, "call-count mismatch", len(l), len(r)))
+		}
+		for i := 0; i < len(l) && i < len(r); i++ {
+			at := fmt.Sprintf("%s[%d]", path, i)
+			callCfg := identifierComparisonConfig{Mode: cfg.Mode, IDBinder: binder, IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}}
+			identifierEffectBindings(at, l[i], r[i], cfg, callCfg.IDPaths, callCfg.TimestampPaths)
+			compareJSONValues(at, l[i], r[i], identifierObservedAnswer{Window: lWin}, identifierObservedAnswer{Window: rWin}, callCfg, nil, res)
+		}
+	}
 }

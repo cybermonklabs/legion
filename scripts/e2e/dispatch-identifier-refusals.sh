@@ -770,6 +770,10 @@ with open(sys.argv[1], encoding="utf-8") as f:
 groups = s.get("difference_groups") or []
 print(f"   difference inventory: {s['w_to_b_comparisons']} W-to-B comparisons, {s['unexplained_differences']} unexplained differences in {len(groups)} groups; "
       f"{s['cases_compared']} cases compared, {s['cases_not_compared']} not compared {json.dumps(s['not_compared_by_reason'], sort_keys=True)}")
+print(f"   uncompared areas: {s['cases_with_uncompared_areas']} cases; "
+      f"cases by area={json.dumps(s['cases_by_uncompared_area'], sort_keys=True)}; "
+      f"comparisons by area={json.dumps(s['comparisons_by_uncompared_area'], sort_keys=True)}; "
+      "these areas are not no-difference evidence")
 for g in groups[:40]:
     left, right = g["left"], g["right"]
     print(f"   difference group count={g['count']} cases={g['case_count']} area={g['area']} kind={g['kind']} location={g['location_group']} detail={g['detail']!r} "

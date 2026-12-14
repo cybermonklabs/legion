@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -172,6 +173,7 @@ type identifierBuiltRequest struct {
 	AfterWarningWrite      func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
 	AfterComparison        func(t *testing.T, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
 	AfterWToHComparison    func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
+	inventoryEffects       *identifierRequestEffectDelta
 }
 
 type identifierCaseEnv struct {
@@ -875,6 +877,15 @@ var defaultSnapshotTables = []string{
 func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
+	snap, err := captureEffectSnapshotResult(ctx, pool, probes, extraTables, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
+// Inventory collection returns errors instead of changing the caller's test verdict.
+func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string, calls bool) (identifierEffectSnapshot, error) {
 	tableSet := map[string]struct{}{}
 	for _, tbl := range defaultSnapshotTables {
 		tableSet[tbl] = struct{}{}
@@ -901,7 +912,7 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		var exists bool
 		err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)`, tbl).Scan(&exists)
 		if err != nil {
-			t.Fatalf("check table %s existence: %v", tbl, err)
+			return identifierEffectSnapshot{}, fmt.Errorf("check table %s existence: %w", tbl, err)
 		}
 		if !exists {
 			continue
@@ -914,25 +925,25 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			  AND i.indisprimary
 			ORDER BY array_position(i.indkey, a.attnum)`, tbl)
 		if err != nil {
-			t.Fatalf("read primary key of %s: %v", tbl, err)
+			return identifierEffectSnapshot{}, fmt.Errorf("read primary key of %s: %w", tbl, err)
 		}
 		var pkCols []string
 		for pkRows.Next() {
 			var col string
 			if err := pkRows.Scan(&col); err != nil {
 				pkRows.Close()
-				t.Fatalf("scan primary key column of %s: %v", tbl, err)
+				return identifierEffectSnapshot{}, fmt.Errorf("scan primary key column of %s: %w", tbl, err)
 			}
 			pkCols = append(pkCols, col)
 		}
 		pkRows.Close()
 		if err := pkRows.Err(); err != nil {
-			t.Fatalf("iterate primary key columns of %s: %v", tbl, err)
+			return identifierEffectSnapshot{}, fmt.Errorf("iterate primary key columns of %s: %w", tbl, err)
 		}
 
 		rows, err := pool.Query(ctx, fmt.Sprintf(`SELECT row_to_json(r)::text FROM %s r ORDER BY 1`, tbl))
 		if err != nil {
-			t.Fatalf("snapshot table %s: %v", tbl, err)
+			return identifierEffectSnapshot{}, fmt.Errorf("snapshot table %s: %w", tbl, err)
 		}
 		h := sha256.New()
 		count := 0
@@ -941,7 +952,7 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			var line string
 			if err := rows.Scan(&line); err != nil {
 				rows.Close()
-				t.Fatalf("scan snapshot row of %s: %v", tbl, err)
+				return identifierEffectSnapshot{}, fmt.Errorf("scan snapshot row of %s: %w", tbl, err)
 			}
 			_, _ = h.Write([]byte(line))
 			_, _ = h.Write([]byte{'\n'})
@@ -949,18 +960,18 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			var cols map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(line), &cols); err != nil {
 				rows.Close()
-				t.Fatalf("decode snapshot row of %s: %v", tbl, err)
+				return identifierEffectSnapshot{}, fmt.Errorf("decode snapshot row of %s: %w", tbl, err)
 			}
 			rowKey, err := identifierSnapshotRowKey(pkCols, cols)
 			if err != nil {
 				rows.Close()
-				t.Fatalf("key snapshot row of %s: %v", tbl, err)
+				return identifierEffectSnapshot{}, fmt.Errorf("key snapshot row of %s: %w", tbl, err)
 			}
 			rowMap[rowKey] = cols
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			t.Fatalf("iterate snapshot rows of %s: %v", tbl, err)
+			return identifierEffectSnapshot{}, fmt.Errorf("iterate snapshot rows of %s: %w", tbl, err)
 		}
 		snap.Tables[tbl] = hex.EncodeToString(h.Sum(nil))
 		snap.Counts[tbl] = count
@@ -988,7 +999,15 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			snap.Probes["blob_writes"] = int64(len(probes.BlobStore.Requests()))
 		}
 		if probes.NATSJetStream != nil {
-			snap.Probes["nats_stream_head"] = int64(streamHead(t, probes.NATSJetStream))
+			info, err := probes.NATSJetStream.StreamInfo(bus.Stream, natsgo.Context(ctx))
+			if err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
+				return identifierEffectSnapshot{}, fmt.Errorf("read the notification stream: %w", err)
+			}
+			if info != nil {
+				snap.Probes["nats_stream_head"] = int64(info.State.LastSeq)
+			} else {
+				snap.Probes["nats_stream_head"] = 0
+			}
 			snap.StreamName = bus.Stream
 			snap.StreamSubjectAt = func(seq uint64) (string, error) {
 				msg, err := probes.NATSJetStream.GetMsg(bus.Stream, seq)
@@ -999,7 +1018,10 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			}
 		}
 	}
-	return snap
+	if calls {
+		snap.Calls = captureIdentifierProbeCalls(probes)
+	}
+	return snap, nil
 }
 
 func isSafeSQLIdent(name string) bool {
@@ -1405,7 +1427,10 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T) {
 	// Holding settlement-resumption keeps un-armed doc_settlements_pending rows
 	// (such as RebuildDocument's recordLatestEditSource, docs/rebuild.go:299 on W)
 	// from waking on the 1-minute resumption timer inside a later case window.
-	for _, name := range []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption"} {
+	// The block-index object pass periodically gives older fixture rows their graph nodes and
+	// tuples. Its real lease waits out an active pass and keeps that unrelated writer outside
+	// every request window, as block_index_lease_test.go does for measured process windows.
+	for _, name := range []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index"} {
 		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), name); err != nil {
 			t.Fatalf("%s hold duty %s: %v", s.Role, name, err)
 		}
@@ -1826,27 +1851,45 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	if s == nil || s.Pool == nil || s.stopped {
 		return
 	}
-	ctx := context.Background()
+	if err := s.quiesceResult(context.Background(), label, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool) error {
+	if s == nil || s.Pool == nil || s.stopped {
+		return fmt.Errorf("quiesce unavailable stack")
+	}
 	var hasCommentDeliveries, hasMessageDeliveries, hasFallbackCopies, hasDutyHolds bool
-	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'comment_deliveries')`).Scan(&hasCommentDeliveries)
-	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'message_deliveries')`).Scan(&hasMessageDeliveries)
-	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'comment_fallback_copies')`).Scan(&hasFallbackCopies)
-	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'duty_holds')`).Scan(&hasDutyHolds)
+	for _, table := range []struct {
+		name string
+		has  *bool
+	}{
+		{"comment_deliveries", &hasCommentDeliveries},
+		{"message_deliveries", &hasMessageDeliveries},
+		{"comment_fallback_copies", &hasFallbackCopies},
+		{"duty_holds", &hasDutyHolds},
+	} {
+		err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)`, table.name).Scan(table.has)
+		if strict && err != nil {
+			return fmt.Errorf("%s quiesce (%s) check %s table: %w", s.Role, label, table.name, err)
+		}
+	}
 
 	var hasEvents, hasSettlements, hasArtifactDeletions, hasAskRewrites bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.events') IS NOT NULL`).Scan(&hasEvents); err != nil {
-		t.Fatalf("%s quiesce (%s) check events table: %v", s.Role, label, err)
+		return fmt.Errorf("%s quiesce (%s) check events table: %w", s.Role, label, err)
 	}
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.doc_settlements_pending') IS NOT NULL`).Scan(&hasSettlements); err != nil {
-		t.Fatalf("%s quiesce (%s) check settlement table: %v", s.Role, label, err)
+		return fmt.Errorf("%s quiesce (%s) check settlement table: %w", s.Role, label, err)
 	}
 	if hasSettlements {
 		if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.artifact_deletions') IS NOT NULL`).Scan(&hasArtifactDeletions); err != nil {
-			t.Fatalf("%s quiesce (%s) check artifact_deletions table: %v", s.Role, label, err)
+			return fmt.Errorf("%s quiesce (%s) check artifact_deletions table: %w", s.Role, label, err)
 		}
 	}
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
-		t.Fatalf("%s quiesce (%s) check ask_rewrites table: %v", s.Role, label, err)
+		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
 	}
 	start := time.Now()
 	deadline := start.Add(20 * time.Second)
@@ -1859,7 +1902,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 			// ask.edited or ask.rewrite_failed (api/ask_rewrite.go:26-48, 666-685).
 			var rewriting int
 			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM ask_rewrites WHERE state = 'rewriting'`).Scan(&rewriting); err != nil {
-				t.Fatalf("%s quiesce (%s) check ask_rewrites: %v", s.Role, label, err)
+				return fmt.Errorf("%s quiesce (%s) check ask_rewrites: %w", s.Role, label, err)
 			}
 			if rewriting > 0 {
 				if rewriteDeadline := start.Add(90 * time.Second); rewriteDeadline.After(deadline) {
@@ -1884,7 +1927,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 					WHERE d.artifact_id = p.artifact_id AND d.deleted_at IS NOT NULL)`
 			}
 			if err := s.Pool.QueryRow(ctx, settlementQuery).Scan(&pending, &oldest); err != nil {
-				t.Fatalf("%s quiesce (%s) check settlements: %v", s.Role, label, err)
+				return fmt.Errorf("%s quiesce (%s) check settlements: %w", s.Role, label, err)
 			}
 			if pending != 0 {
 				busy = append(busy, fmt.Sprintf("doc_settlements_pending(live documents: %d oldest_marked_at=%v settle_delay=2s)", pending, oldest))
@@ -1896,7 +1939,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 				  AND pid <> pg_backend_pid()
 				  AND state <> 'idle'
 				  AND query ILIKE '%doc_settlements_pending%'`).Scan(&activeSettle); err != nil {
-				t.Fatalf("%s quiesce (%s) check active settlement queries: %v", s.Role, label, err)
+				return fmt.Errorf("%s quiesce (%s) check active settlement queries: %w", s.Role, label, err)
 			}
 			if activeSettle > 0 {
 				busy = append(busy, fmt.Sprintf("doc_settlements_pending(active queries: %d)", activeSettle))
@@ -1913,7 +1956,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 				WHERE published_at IS NULL
 				  AND (next_attempt_at IS NULL OR next_attempt_at <= now())
 				  AND (payload ->> 'pending') IS DISTINCT FROM 'true'`).Scan(&unpublished); err != nil {
-				t.Fatalf("%s quiesce (%s) check events: %v", s.Role, label, err)
+				return fmt.Errorf("%s quiesce (%s) check events: %w", s.Role, label, err)
 			}
 			if unpublished > 0 {
 				busy = append(busy, fmt.Sprintf("events(unpublished due non-pending rows: %d)", unpublished))
@@ -1922,7 +1965,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 		if hasCommentDeliveries {
 			var pending int
 			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM comment_deliveries WHERE state = 'pending'`).Scan(&pending); err != nil {
-				t.Fatalf("%s quiesce (%s) check comment_deliveries: %v", s.Role, label, err)
+				return fmt.Errorf("%s quiesce (%s) check comment_deliveries: %w", s.Role, label, err)
 			}
 			if pending > 0 {
 				busy = append(busy, fmt.Sprintf("comment_deliveries(pending: %d)", pending))
@@ -1931,7 +1974,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 		if hasMessageDeliveries {
 			var pending int
 			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM message_deliveries WHERE state = 'pending'`).Scan(&pending); err != nil {
-				t.Fatalf("%s quiesce (%s) check message_deliveries: %v", s.Role, label, err)
+				return fmt.Errorf("%s quiesce (%s) check message_deliveries: %w", s.Role, label, err)
 			}
 			if pending > 0 {
 				busy = append(busy, fmt.Sprintf("message_deliveries(pending: %d)", pending))
@@ -1940,7 +1983,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 		if !s.natsDisabled && hasFallbackCopies {
 			var unsettled int
 			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM comment_fallback_copies WHERE settled_at IS NULL`).Scan(&unsettled); err != nil {
-				t.Fatalf("%s quiesce (%s) check comment_fallback_copies: %v", s.Role, label, err)
+				return fmt.Errorf("%s quiesce (%s) check comment_fallback_copies: %w", s.Role, label, err)
 			}
 			if unsettled > 0 {
 				busy = append(busy, fmt.Sprintf("comment_fallback_copies(unsettled: %d)", unsettled))
@@ -1954,7 +1997,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 				  AND pid <> pg_backend_pid()
 				  AND state <> 'idle'
 				  AND (query ILIKE '%duty_holds%' OR query ILIKE '%published_at%' OR query ILIKE '%comment_deliveries%' OR query ILIKE '%message_deliveries%')`).Scan(&activeOutboxTx); err != nil {
-				t.Fatalf("%s quiesce (%s) check active outbox/delivery queries: %v", s.Role, label, err)
+				return fmt.Errorf("%s quiesce (%s) check active outbox/delivery queries: %w", s.Role, label, err)
 			}
 			if activeOutboxTx > 0 {
 				busy = append(busy, fmt.Sprintf("outbox/delivery active queries: %d", activeOutboxTx))
@@ -1966,9 +2009,9 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 			}
 		}
 		if s.Probes != nil && s.Probes.ListenerDurable != "" {
-			info, err := s.Probes.NATSJetStream.ConsumerInfo(bus.Stream, s.Probes.ListenerDurable)
+			info, err := s.Probes.NATSJetStream.ConsumerInfo(bus.Stream, s.Probes.ListenerDurable, natsgo.Context(ctx))
 			if err != nil {
-				t.Fatalf("%s quiesce (%s) read listener durable %s: %v", s.Role, label, s.Probes.ListenerDurable, err)
+				return fmt.Errorf("%s quiesce (%s) read listener durable %s: %w", s.Role, label, s.Probes.ListenerDurable, err)
 			}
 			if info.NumPending != 0 || info.NumAckPending != 0 {
 				busy = append(busy, fmt.Sprintf("listener durable %s(pending=%d ack_pending=%d)", info.Name, info.NumPending, info.NumAckPending))
@@ -1998,12 +2041,16 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 			}
 		}
 		if len(busy) == 0 {
-			return
+			return nil
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s quiesce (%s) timed out after %s; still busy: %s", s.Role, label, time.Since(start).Round(time.Millisecond), strings.Join(busy, "; "))
+			return fmt.Errorf("%s quiesce (%s) timed out after %s; still busy: %s", s.Role, label, time.Since(start).Round(time.Millisecond), strings.Join(busy, "; "))
 		}
-		time.Sleep(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
 }
 
@@ -2056,6 +2103,12 @@ func (s *identifierRoleStack) sendBuiltWithTE(t *testing.T, req identifierBuiltR
 	if req.IdempotencyKey != "" {
 		h.Set("Idempotency-Key", req.IdempotencyKey)
 	}
+	if req.inventoryEffects != nil {
+		capture := s.beginInventoryEffectCapture(req.ExtraTables)
+		defer func() {
+			*req.inventoryEffects = *s.finishInventoryEffectCapture(capture, req.ExtraTables)
+		}()
+	}
 	beforeLogLen := len(s.Process.Output.String())
 	winStart := time.Now().UTC().Add(-100 * time.Millisecond)
 	ans, te := doHTTPRequestWithTE(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
@@ -2093,6 +2146,7 @@ func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq 
 	s.quiesce(t, label+" before paired GET")
 	beforeGET := captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, headReq.ExtraTables)
 	getReq := headReq
+	getReq.inventoryEffects = nil
 	getReq.Method = http.MethodGet
 	if getReq.UserAgent != "" {
 		getReq.UserAgent += "-paired-get"
@@ -2284,7 +2338,7 @@ func (h *identifierRefusalsHarness) warningOnlyForms() []string {
 // never asserted, and a database read that fails leaves its value unbound (a recorded
 // difference) rather than failing the case. req holds the declarations the case's B-to-H
 // comparison bound, B on the left.
-func (h *identifierRefusalsHarness) recordRefusalBuildWToB(t *testing.T, id, form string, req identifierBuiltRequest, bObs identifierObservedAnswer, base *identifierRoleStack) {
+func (h *identifierRefusalsHarness) recordRefusalBuildWToB(t *testing.T, id, form string, req identifierBuiltRequest, bObs identifierObservedAnswer, base *identifierRoleStack, effects *identifierRequestEffectDelta) {
 	t.Helper()
 	if !identifierInventoryEnabled() {
 		return
@@ -2294,6 +2348,14 @@ func (h *identifierRefusalsHarness) recordRefusalBuildWToB(t *testing.T, id, for
 		identifierInventoryNotComparedReason(t, "w-answer-not-observed", "warning-build stored no W answer for this form")
 		return
 	}
+	bObs.RequestEffects = effects
+	defer func() {
+		h.warningMu.Lock()
+		obs := h.warningAnswers[id+"/"+form]
+		obs.RequestEffects = nil
+		h.warningAnswers[id+"/"+form] = obs
+		h.warningMu.Unlock()
+	}()
 	h.warningMu.Lock()
 	wStack := h.warningSources[id+"/"+form]
 	h.warningMu.Unlock()
@@ -2646,6 +2708,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						}
 						env := &identifierCaseEnv{Stack: target, Project: idRefProjectKey, Form: form, Seq: h.caseCounter.Add(1)}
 						req := reg.Builder(t, env, entry, form)
+						if inputs.Mode == idRefModeComplete && identifierInventoryEnabled() {
+							req.inventoryEffects = &identifierRequestEffectDelta{}
+						}
 						if req.UserAgent == "" {
 							req.UserAgent = h.nextUserAgent("w-" + id + "-" + form)
 						}
@@ -2660,6 +2725,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							t.Fatalf("parse W logs: %v", err)
 						}
 						wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, HeadVolatileTimestamps: req.HeadVolatileTimestamps}
+						wObs.RequestEffects = req.inventoryEffects
 						if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
 							wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans, win)
 						}
@@ -2875,6 +2941,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
+									if identifierInventoryEnabled() {
+										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									}
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, baseWindow, baseLogsRaw := targetBase.sendBuilt(t, baseReq)
 									var basePairedGET *identifierObservedAnswer
@@ -2907,7 +2976,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									} else {
 										assertWarningLogCount(t, "B", id, form, baseLogs, baseReq)
 									}
-									h.recordRefusalBuildWToB(t, id, form, req, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps}, targetBase)
+									h.recordRefusalBuildWToB(t, id, form, req, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps}, targetBase, baseReq.inventoryEffects)
 								}
 
 							case formClassCompat:
@@ -2943,6 +3012,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
+									if identifierInventoryEnabled() {
+										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									}
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, winBase, _ := targetBase.sendBuilt(t, baseReq)
 									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, winBase)
@@ -2976,7 +3048,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s, compat) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
 									}
-									h.recordRefusalBuildWToB(t, id, form, req, baseObs, targetBase)
+									h.recordRefusalBuildWToB(t, id, form, req, baseObs, targetBase, baseReq.inventoryEffects)
 								}
 
 							case formClassOrdinary, formClassLineEndings:
@@ -2996,6 +3068,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
+									if identifierInventoryEnabled() {
+										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									}
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, winBase, _ := targetBase.sendBuilt(t, baseReq)
 									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, winBase)
@@ -3030,7 +3105,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
 									}
-									h.recordRefusalBuildWToB(t, id, form, req, baseObs, targetBase)
+									h.recordRefusalBuildWToB(t, id, form, req, baseObs, targetBase, baseReq.inventoryEffects)
 								}
 								if inputs.Mode == idRefModeComplete && len(req.WToHCompatRules) > 0 {
 									if wObs, ok := h.warningAnswer(id, form); ok {
@@ -3392,6 +3467,80 @@ func r4ProbeDelta(before, after map[string]int64) map[string]int64 {
 	out := make(map[string]int64, len(after))
 	for k, av := range after {
 		out[k] = av - before[k]
+	}
+	return out
+}
+
+// The before snapshot lives for one request only. After collection keeps changed rows and
+// call/counter deltas, not the accumulated databases or any probe-reading closure.
+type identifierInventoryEffectCapture struct {
+	before  identifierEffectSnapshot
+	failure *identifierRequestEffectDelta
+}
+
+func (s *identifierRoleStack) beginInventoryEffectCapture(tables []string) identifierInventoryEffectCapture {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	if err := s.quiesceResult(ctx, "inventory before request", true); err != nil {
+		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-quiesce", err)}
+	}
+	snap, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true)
+	if err != nil {
+		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-snapshot", err)}
+	}
+	return identifierInventoryEffectCapture{before: snap}
+}
+
+func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, tables []string) *identifierRequestEffectDelta {
+	if c.failure != nil {
+		return c.failure
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	if err := s.quiesceResult(ctx, "inventory after request", true); err != nil {
+		return identifierFailedEffects("after-quiesce", err)
+	}
+	after, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true)
+	if err != nil {
+		return identifierFailedEffects("after-snapshot", err)
+	}
+	delta, err := identifierRequestEffectsDelta(c.before, after)
+	if err != nil {
+		return identifierFailedEffects("delta", err)
+	}
+	return delta
+}
+
+func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]map[string]any {
+	out := map[string][]map[string]any{}
+	if probes == nil {
+		return out
+	}
+	if lp := probes.ListenerProxy; lp != nil {
+		lp.mu.Lock()
+		out["listener"] = make([]map[string]any, 0, len(lp.calls))
+		for _, call := range lp.calls {
+			out["listener"] = append(out["listener"], map[string]any{"method": call.Method, "path": call.Path, "status": call.Status})
+		}
+		lp.mu.Unlock()
+	}
+	if probes.BrokerFront != nil {
+		out["broker"] = []map[string]any{}
+		for _, call := range probes.BrokerFront.RelayCalls() {
+			out["broker"] = append(out["broker"], map[string]any{"method": call.Method, "path": call.Path, "status": call.Status})
+		}
+	}
+	if probes.GitHubRequests != nil {
+		out["github"] = []map[string]any{}
+		for _, call := range probes.GitHubCalls() {
+			out["github"] = append(out["github"], map[string]any{"method": call.Method, "path": call.Path, "status": call.Status})
+		}
+	}
+	if probes.BlobStore != nil {
+		out["blob"] = []map[string]any{}
+		for _, request := range probes.BlobStore.Requests() {
+			out["blob"] = append(out["blob"], map[string]any{"request": fmt.Sprint(request)})
+		}
 	}
 	return out
 }

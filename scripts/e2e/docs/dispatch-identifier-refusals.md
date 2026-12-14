@@ -167,7 +167,19 @@ A comparison on a goroutine no case touched is kept under `unattributed/goroutin
 With the inventory set, each complete-mode `refusal-build/<id>/<form>` case also compares, for the records alone, the `W` answer `warning-build` stored for that form (with its paired GET for a `HEAD`) to the `B` answer the case observed.
 It asserts nothing and fails no case: a declared ID path (the builder's, plus the paths its B-to-H binding declared) binds `W`'s value to `B`'s only where each side's database stores the value in the path's source column, a declared timestamp keeps `B`'s source value from the B-to-H binding and takes `W`'s value only where `W`'s database stores it, and a value the reads cannot verify stays a recorded difference.
 The builder's compatibility-list entries (`WToHCompatRules`, list v1 only) apply, and no R4 permission does.
-Effects are not compared, since `refusal-build` takes no `B` effect snapshot.
+In inventory-enabled complete mode, each builder finishes its fixture writes before the core quiesces and captures `W`'s or `B`'s actual request.
+The collection keeps whole added, deleted and changed table rows (both old and new columns), probe-counter deltas, and the newly observed listener, broker, GitHub, blob and NATS calls.
+Listener, broker and GitHub call records compare the recorded method, path and status; blob records compare recorded requests, and NATS records compare subjects.
+The agent-stream stop probe compares its counter.
+It reuses only the answer comparison's already verified ID and timestamp bindings, adds no R4 permission or effect exemption, and records every other value difference.
+Table storage is compared through row columns, not digest equality.
+Logs remain in `uncompared_areas`.
+If collection cannot quiesce, read a snapshot or derive a delta, effects stay unexamined rather than equal: the case keeps those areas in `uncompared_areas` and lists the side, stage and error SHA-256 in `unexamined_areas`.
+These collection errors and differences do not change the test's assertions or verdict.
+Full snapshots and their probe closures live for one request only; `W` retains only its compact request delta until the corresponding `B` comparison, then releases it.
+The process holds the real `block-index` duty lease with its other idle-duty leases, waiting out any active pass before fixture writes: the periodic object-node fill must not materialize older fixtures' graph nodes and tuples inside a later request's effect window.
+No table, row or column is excluded.
+An uncompared area is never evidence of no difference, even when the answers compare equal and the case has no difference records.
 `warning-build` runs `W` alone, so its cases are listed as not compared and point at the `refusal-build` case of the same form.
 
 - `differences.jsonl` holds one record per unexplained difference: `case_id`, `mode`, `compat_list`, `comparison` (its number within the case), `comparator` (`answers` or `r4-observations`), `area` (`status`, `header`, `body`, `table`, `log`, `storage`, `effect`, `answer`, `paired-get`), `kind`, `location` and `location_group`, a fixed `detail`, `left` (`W`) and `right` (`B`), and `message_sha256`.
@@ -178,8 +190,14 @@ Effects are not compared, since `refusal-build` takes no `B` effect snapshot.
 
 - `cases.jsonl` holds one record per case: `compared` (with `w_to_b_comparisons` and `unexplained_differences`) or `not-compared` with a `reason`: `not-built-at-head`, `unreachable-entry`, `did-not-run`, `ran-only-in-warning-build` (a `warning-build` form no `refusal-build` case ran), `w-answer-not-observed` (a `refusal-build` case whose form `warning-build` stored no answer for), `no-w-or-b-in-mode` (production), `ended-by-start-failure`, `ended-by-migration-failure`, `ended-by-sign-in-failure`, `ended-by-harness-failure` (with the last step), `skipped`, or `no-w-to-b-comparison-in-case` (with why, such as `warning-build` cases that run `W` alone).
   A test whose subtests are cases is not listed itself.
+  A `compared` case also lists its sorted `uncompared_areas`: the union of the areas skipped by any of its W-to-B comparisons.
+  The areas are `status`, `headers`, `body`, `storage`, `tables`, `logs`, `probes`, and `effects`.
+  An answer comparator without request-effect observations cannot compare tables, logs, or probes; an R4 comparator can, but reports each area missing observations on either side.
+  A nil storage/effect snapshot or table/log/probe map means unobserved; an explicitly supplied empty map means an observed empty set.
+  A later complete comparison does not erase an earlier comparison's skipped areas, and a case that compared every area has no `uncompared_areas` field.
 
 - `summary.json`, written after every subtest and cleanup ends, holds the run's mode and commits, the comparison, difference and case counts, the not-compared counts by reason, every difference group with its count, case count and first 50 case IDs, and the SHA-256 of both JSONL files.
+  It also counts `cases_with_uncompared_areas`, `cases_by_uncompared_area` (each case once per area), and `comparisons_by_uncompared_area` (each comparison once per area); the wrapper prints these counts.
   A run stopped before its last cleanup has no summary; both JSONL files keep every record written before the stop.
 
 No record prints a compared value other than an exact literal, and the comparator self-test (`TestIdentifierComparisonsRejectUnexplainedValues/difference-inventory-records-without-protected-values`) runs the layered scanner over every record file.
