@@ -1250,17 +1250,15 @@ const PROJECT_UPDATE_SETTING_RULE =
   "Name exactly one setting: proven_sessions (--proven-sessions on|off) or default_repository " +
   "(--default-repository owner/name or --clear-default-repository).";
 
+const projectUpdateSettingValidation = oneOfTwoValidation(
+  "proven_sessions",
+  "default_repository",
+  PROJECT_UPDATE_SETTING_RULE
+);
+
 const projectUpdateValidation: NonNullable<DispatchToolSpec["validation"]> = {
-  check: (value) => {
-    const { proven_sessions, default_repository } = value as {
-      readonly proven_sessions?: unknown;
-      readonly default_repository?: unknown;
-    };
-    return (
-      projectKeyValidation.check(value) &&
-      (proven_sessions !== undefined) !== (default_repository !== undefined)
-    );
-  },
+  check: (value) =>
+    projectKeyValidation.check(value) && projectUpdateSettingValidation.check(value),
   message: `${projectKeyValidation.message}; ${PROJECT_UPDATE_SETTING_RULE}`,
   refusal: (value) =>
     projectKeyValidation.check(value) ? PROJECT_UPDATE_SETTING_RULE : projectKeyValidation.message,

@@ -1554,6 +1554,7 @@
             "//packages/envoy-client:bun_test_issue_blocker",
             "//packages/envoy-client:bun_test_typed_block_insert",
             "//packages/envoy-client:bun_test_retired_document_read",
+            "//packages/envoy-client:bun_test_project_default_repository",
             "//packages/envoy-client:bun_test_result_role",
             "//packages/envoy/scripts:count_filters_typecheck",
             "//packages/envoy/scripts:count_filters",

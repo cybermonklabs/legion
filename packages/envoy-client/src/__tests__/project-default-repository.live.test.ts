@@ -32,13 +32,12 @@ function expectSuccess(run: DispatchRun, project: string, stored: string): void 
   expect(run.stdout, shown).toContain(stored);
 }
 
-function expectRefusal(run: DispatchRun, code: number, reason?: string): string {
+function expectRefusal(run: DispatchRun, code: number, reason: string): void {
   const shown = JSON.stringify(run);
   expect(run.code, shown).toBe(code);
   const output = `${run.stderr}${run.stdout}`;
-  if (reason !== undefined) expect(output, shown).toContain(reason);
+  expect(output, shown).toContain(reason);
   expect(output, shown).not.toMatch(/^Project /m);
-  return output;
 }
 
 describe.skipIf(!dispatchStackEnabled)(
@@ -168,19 +167,41 @@ describe.skipIf(!dispatchStackEnabled)(
       ROW_GUARD_MS
     );
 
+    const SETTING_FLAGS = [
+      "--proven-sessions",
+      "--default-repository",
+      "--clear-default-repository",
+    ];
+    const REPOSITORY_FLAGS = ["--default-repository", "--clear-default-repository"];
     test.each([
-      { name: "no setting", flags: [] },
+      { name: "no setting", flags: [], reason: "Name exactly one setting", names: SETTING_FLAGS },
       {
-        name: "proven sessions mixed with a repository set",
+        name: "proven sessions beside a repository set",
         flags: ["--proven-sessions", "off", "--default-repository", "other/widgets"],
+        reason: "Name exactly one setting",
+        names: SETTING_FLAGS,
       },
       {
-        name: "proven sessions mixed with a repository clear",
+        name: "proven sessions beside a repository clear",
         flags: ["--proven-sessions", "off", "--clear-default-repository"],
+        reason: "Name exactly one setting",
+        names: SETTING_FLAGS,
+      },
+      {
+        name: "a set before a clear",
+        flags: ["--default-repository", "other/widgets", "--clear-default-repository"],
+        reason: "both set default_repository",
+        names: REPOSITORY_FLAGS,
+      },
+      {
+        name: "a clear before a set",
+        flags: ["--clear-default-repository", "--default-repository", "other/widgets"],
+        reason: "both set default_repository",
+        names: REPOSITORY_FLAGS,
       },
     ])(
-      "$name is an input refusal with no field or event changes, also in a dry run",
-      async ({ flags }) => {
+      "$name is an input refusal naming the choices, with no field or event changes, also in a dry run",
+      async ({ flags, reason, names }) => {
         const project = await seededProject();
         const before = await snapshot();
         for (const mode of [[], ["--dry-run"]]) {
@@ -190,32 +211,10 @@ describe.skipIf(!dispatchStackEnabled)(
             ...flags,
             ...mode,
           ]);
-          expectRefusal(run, 2, "Name exactly one setting");
+          expectRefusal(run, 2, reason);
+          const line = `${run.stderr}${run.stdout}`.split("\n").find((l) => l.includes(reason));
+          for (const flag of names) expect(line, JSON.stringify(run)).toContain(flag);
           expect(await snapshot()).toEqual(before);
-        }
-      },
-      ROW_GUARD_MS
-    );
-
-    test(
-      "set and clear together retain the parser refusal without a write in either flag order or dry-run mode",
-      async () => {
-        const project = await seededProject();
-        const before = await snapshot();
-        for (const flags of [
-          ["--default-repository", "other/widgets", "--clear-default-repository"],
-          ["--clear-default-repository", "--default-repository", "other/widgets"],
-        ]) {
-          for (const mode of [[], ["--dry-run"]]) {
-            const run = await runAs(SESSION, "project-update", [
-              "--project",
-              project,
-              ...flags,
-              ...mode,
-            ]);
-            expectRefusal(run, 2, "both set default_repository");
-            expect(await snapshot()).toEqual(before);
-          }
         }
       },
       ROW_GUARD_MS
