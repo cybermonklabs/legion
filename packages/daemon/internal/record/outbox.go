@@ -4906,11 +4906,6 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // lostStop), whose notice names that role. The task's owner reads which task, and which step,
 // which architect or which role, in its reason.
 //
-// `late-report` is the completion of a step whose task was stopped where it stood after the run
-// that completes it started and before it reported, which the workflow core refuses TASK_STOPPED
-// and tells the task's owner of (the core's late-report stop): which task, which step and which
-// handoff record, so the owner can read the report its stop left unread.
-//
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
 // retro because it passed its last step, or moved back out of merging, while a hold on its
 // acceptance holds it: issues beneath it whose work has still to happen (WorkBeneath), roots that
@@ -5065,7 +5060,7 @@ var validNoticeKinds = []NoticeKind{
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
-	"task-stopped", "late-report", "plan-not-taken", "retro-held",
+	"task-stopped", "plan-not-taken", "retro-held",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
