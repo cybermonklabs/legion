@@ -137,8 +137,9 @@ func (r claimsRead) String() string {
 	return fmt.Sprintf("%s with %v (callers: %v)", r.SQL, r.Args, r.Callers)
 }
 
-// claimsRelation matches the same statement forms as pgplan's claims meter.
-var claimsRelation = regexp.MustCompile(`(?is)(?:\bfrom|\bjoin|\busing|\bupdate|\binto|,)\s+claims\b`)
+// claimsRelation recognizes the claims table in the statement forms these paths send.
+// A comma alone is not a relation marker: pod_releases has a column named claims.
+var claimsRelation = regexp.MustCompile(`(?is)\b(?:from|join|using|update|into)\s+claims\b`)
 
 // claimsCallers captures the complete stack, including inlined function frames. A full buffer
 // may have omitted callers, so grow it until runtime.Callers says they all fit.
@@ -276,6 +277,12 @@ func claimsReads(t *testing.T, sent []tracedStatement) []claimsRead {
 
 // TestClaimsReadCallers checks the method-name and category controls independently of SQL text.
 func TestClaimsReadCallers(t *testing.T) {
+	if claimsRelation.MatchString("select roles, claims, at from pod_releases") {
+		t.Error("a column named claims was mistaken for the claims table")
+	}
+	if !claimsRelation.MatchString("select token from claims where token = $1") {
+		t.Error("a read of the claims table was not recognized")
+	}
 	methods := []claimsMethod{
 		{key: "internal/store Store.EveryClaimOfProjectTx 1", kind: "project"},
 		{key: "internal/store PodRecords.ClaimByToken 1", kind: "token"},
