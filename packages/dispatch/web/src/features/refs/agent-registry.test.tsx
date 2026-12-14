@@ -298,7 +298,7 @@ test("a reader under a hold names nothing and follows no answer, reads what the 
 });
 
 function TitleReader({ ids, name }: { ids: readonly string[]; name: string }): ReactNode {
-  const titles = useAgentTitles();
+  const titles = useAgentTitles(ids.join("\n"));
   for (const id of ids) titles.name(id);
   return (
     <p data-testid={name}>{JSON.stringify(ids.map((id) => titles.registry.title(id) ?? null))}</p>

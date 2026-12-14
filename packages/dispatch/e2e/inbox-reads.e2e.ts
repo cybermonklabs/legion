@@ -10,15 +10,8 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 import { describeReads, INBOX, recordWireReads } from "./wire-reads";
 
-// The inventory of the Inbox readers: only the Inbox page and drawer subscribe the inbox live
-// view, and no page reads GET /api/v1/inbox. The rows by route group open every
-// reviewed route of `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`), as
-// `foot-sweep.e2e.ts` walks them, the project page's two tabs among them. Each load is read until
-// its page has settled (`waitForRouteSettled`). The Inbox page must receive its view's snapshot;
-// every other page, including the sidebar and project pages, must receive no Inbox frame.
-// Every page the router adds is reviewed or excluded with a reason
-// (`e2e/__tests__/review-routes.test.ts`). One more row opens the Inbox drawer over an issue page
-// and requires its snapshot. Each route's finding is soft, so a run names every extra reader.
+// Use the reviewed-route inventory so new routes join this check without a second list.
+// Keep findings soft so a run reports every route that reads the Inbox.
 
 /** The router path of the one page that lists the Inbox (`<InboxPage />` at `/`, `app.tsx`). The
  *  router's `/credentials/*` draws it too, which `reviewRoutes` excludes for that reason. */
@@ -33,7 +26,6 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
   // SLOW(>=2s): the review corpus, then a load of each route read until its page has settled.
   test(`only the Inbox page reads the Inbox: ${names}`, async ({ browser }) => {
     test.setTimeout(120_000);
-    // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
     const seed = await seedReviewRoutes({ boundMs: expectTimeout });
     const alice = await asUser(browser, "alice");
     try {

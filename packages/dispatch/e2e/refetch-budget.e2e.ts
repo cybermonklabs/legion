@@ -546,8 +546,6 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
-    // The sidebar's three reads: the count of the asks waiting on alice, which its Inbox number
-    // adds up (`useInboxCount`), and its two lists. No page but the Inbox reads the Inbox's own.
     const reads = {
       pinned: (url: URL) =>
         url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
@@ -746,8 +744,6 @@ test("assignee write: an assignee moved between two other people sends no read f
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
-    // Every read of the count of the asks waiting on her, the only read of asks her Inbox
-    // number makes.
     let countReads = 0;
     page.on("request", (request) => {
       if (
@@ -808,7 +804,6 @@ test("project default: a project's default moved to this reader reads her Inbox 
   const open = await createIssue({ project: "CORE", title: "Alice's open page" });
   const hers = await createIssue({ project: "CORE", title: "Alice's own" });
   await createAsk(hers.key, { question: "Alice's decision" }, bob);
-  // Create each project's issue and clear its assignee.
   for (const project of ["CORE", "OPS"]) {
     const unheld = await createIssue({ project, title: `Nobody holds this in ${project}` }, bob);
     await patchIssue(unheld.key, { assignee: null }, bob);
@@ -830,7 +825,6 @@ test("project default: a project's default moved to this reader reads her Inbox 
     });
     await page.clock.install();
     await page.goto(`/issues/${open.key}`);
-    // One question waits on her: CORE's question nobody holds waits on bob, OPS's on carol.
     await expect(inboxCountBadge(page)).toHaveText(inboxCountText(1));
     expect(countReads, "count reads at the page's load").toBeGreaterThan(0);
     let title = await eventBarrier(page, traffic, open.key, open.title);
@@ -857,8 +851,6 @@ test("project default: a project's default moved to this reader reads her Inbox 
       return { countReads, window };
     };
 
-    // 1. CORE's default moves from bob to her, and the write names her: one read of her count,
-    // which now holds CORE's question nobody holds too.
     const core = await counted(
       () => putProjectDefaultAssignee("CORE", { assignee: "alice" }, { as: "user", login: "bob" }),
       "CORE"
@@ -870,8 +862,6 @@ test("project default: a project's default moved to this reader reads her Inbox 
       `GETs in the window, by path:\n${byPath(core.window)}`
     ).toBeLessThanOrEqual(5);
 
-    // 2. OPS's default moves from carol to bob, carrying OPS's question nobody holds between
-    // their counts: the write does not name her, her count does not move, and she reads nothing.
     const ops = await counted(
       () => putProjectDefaultAssignee("OPS", { assignee: "bob" }, { as: "user", login: "carol" }),
       "OPS"

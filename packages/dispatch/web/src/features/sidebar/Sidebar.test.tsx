@@ -15,6 +15,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Agent, MyRepliesResponse, UserAgentStates } from "../../api/types";
 import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { liveViewsOf } from "../agent-view/live-views";
+import { useCredentialRequestsView } from "../credentials/pending";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { Sidebar } from "./Sidebar";
 
@@ -73,6 +74,7 @@ function Probe(): ReactNode {
 }
 
 function Rail(): ReactNode {
+  useCredentialRequestsView();
   const workspace = useAgentWorkspace("alice", false);
   return (
     <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
@@ -317,15 +319,15 @@ test("a move between pinned agents from the rail replaces the address, and one f
 test("the rail's Inbox link is marked while a read of its number is out, and loses the mark in the commit that draws the number", async () => {
   const unread = Promise.withResolvers<MyRepliesResponse>();
   spies.push(
-    spyOn(api, "listMyReplies").mockReturnValue(unread.promise),
-    spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 0 })
+    spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 }),
+    spyOn(api, "listMyReplies").mockReturnValue(unread.promise)
   );
   const commits = recordCommits<null>(drawnInbox);
   const { queryClient } = renderRail({ commits });
 
-  // The link is drawn once the pinned issues and the projects have answered, and its number's
-  // other reads - the count of the asks waiting on alice and the credential requests' view, both
-  // empty - answer at once, so the unread total is then the one read still out.
+  // The link is drawn once the pinned issues and the projects have answered; the count of the
+  // asks waiting on alice and the credential list answer at once, and the unread total is then
+  // the one read still out.
   await waitFor(() => expect(queryClient.isFetching()).toBe(1));
   expect(drawnInbox()).toBe("Inbox marked");
 
@@ -339,5 +341,5 @@ test("the rail's Inbox link is marked while a read of its number is out, and los
     .map((commit) => commit.drawn)
     .filter((state) => state !== "Inbox marked");
   expect(drawn.length).toBeGreaterThan(0);
-  expect(drawn).toEqual(drawn.map(() => "Inbox 2"));
+  expect(drawn).toEqual(drawn.map(() => "Inbox 3"));
 });

@@ -370,8 +370,8 @@ test("an Agent thread is read by reply id, and moves no session read mark", asyn
   const viewport = installIntersectionObserver();
   const state = answerAgentStates().mockResolvedValue({ unread_replies: 0 });
   const threadMark = answerThreadReads().mockResolvedValue(undefined);
-  // The listener lists the session, as both registry reads answer it.
-  restores.push(answerRegistry([session]).listAgents, answerRegistry([session]).listAgentStates);
+  const registry = answerRegistry([session]);
+  restores.push(registry.listAgents, registry.listAgentStates);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),

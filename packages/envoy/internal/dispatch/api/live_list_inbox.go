@@ -86,6 +86,7 @@ var inboxMarkRules = map[string]inboxMarkRule{
 	"artifact.human_edited":                     {inboxRuleNone, "the delayed edit notice changes no row field; the stored version and ask events already mark their changes"},
 	"artifact.removed":                          {inboxRuleDocument, ""},
 	"artifact.renamed":                          {inboxRuleDocument, ""},
+	"artifact.restored":                         {inboxRuleDocument, ""},
 	"artifact.version":                          {inboxRuleDocument, ""},
 	"ask.anchor_refreshed":                      {inboxRuleAsk, ""},
 	"ask.answered":                              {inboxRuleAsk, ""},

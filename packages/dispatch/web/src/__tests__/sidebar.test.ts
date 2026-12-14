@@ -121,9 +121,7 @@ function renderSidebar(
 ) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(priorities);
   railSpies.push(listPriorities);
-  // The asks waiting on alice, whose turn they are: the count read answers that number alone,
-  // and the rail reads no Inbox row (a read of `/api/v1/inbox` reaches the network, which fails
-  // the row).
+  // Leave the Inbox unmocked so an accidental list read reaches the network and fails the row.
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount");
   railSpies.push(getAsksWaitingCount);
   if (waiting instanceof Error) {
@@ -467,9 +465,6 @@ test("the rail draws no Inbox number while the credential list is not current, a
     getCredentialPending.mockRestore();
   }
 });
-
-// The navigation waits on its own two lists alone (the pinned issues and the projects): the hide
-// control is there while they are out.
 test("sidebar keeps its hide control available while navigation loads", async () => {
   const user = userEvent.setup();
   // Dispatch answers nothing of the credential requests' view.
@@ -547,10 +542,6 @@ test("the rail's Priorities entry carries no number where no priority exists", a
   }
 });
 
-// The rail shows on every page, and reads no Inbox for its number. The asks part is the count
-// read's alone, added to the credential requests and the unread threads; the Inbox read itself is
-// spied through, so a call reaches the network and fails too. Nor does the rail hold the Inbox's
-// view.
 test("the rail's Inbox number is the count read's, and the rail reads no Inbox", async () => {
   const getInbox = spyOn(api, "getInbox");
   const sidebar = renderSidebar("/", undefined, undefined, 1, 4);
@@ -585,7 +576,6 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
   try {
     await screen.findByRole("link", { name: /CORE.*Core/ });
     await waitFor(() => expect(sidebar.getAsksWaitingCount).toHaveBeenCalled());
-    // The count's read has failed, so what the rail draws now is its answer to that failure.
     await waitFor(() =>
       expect(sidebar.queryClient.getQueryState(asksWaitingCountQuery().queryKey)?.status).toBe(
         "error"

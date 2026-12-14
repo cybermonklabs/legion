@@ -6037,13 +6037,8 @@ test("the Delivery page's session-groups editor draws no count from the previous
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// The List's Claimed by filter draws no count of lapsed claims until the state rows of the
-// sessions holding its claims have answered. An unknown state is judged held, so the unclaimed
-// issue and the issue held by a stopped session cannot be counted as the final lapsed set before
-// that answer. The states read supplies that judgment (`GET /api/v1/agents/states`,
-// `claimIsTakeable`). The table's header filters must wait for it as well. This row covers
-// Chromium, Firefox and WebKit at 1440x900, before and after the held agents snapshot. The engine
-// tags are selected as described in e2e/README.md, "The Playwright configuration".
+// Before the registry answers, unknown sessions' claims still count as held. A premature
+// Nobody-or-lapsed count would omit the issue whose claimant has ended.
 // SLOW(>=2s): two issues and a claim, then the filter before and after a held agents snapshot.
 test("the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers @firefox @webkit", async ({
   page,
@@ -6062,7 +6057,6 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
     token,
   });
   await setLiveSessions([]);
-  // The scoped view is held until the row lets its first snapshot through.
   const gate = await gateListFrames(page, "agents", { holding: true });
   const claimOptions = async (): Promise<string[]> => {
     const trigger = page.getByRole("button", { name: /^Filter Claimed by(?:: \d+ picked)?$/u });
@@ -6083,7 +6077,6 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
     .map((name) => `the registry's read out: Claimed by offers "${name}"`);
   await expect.poll(() => gate.held()).toBeGreaterThan(0);
   gate.release();
-  // Once the snapshot lands, the lapsed claim counts beside the unclaimed issue.
   await expect.poll(claimOptions).toContain("Nobody or lapsed, 2 issues");
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -6717,11 +6710,8 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
   }
 });
 
-/** The session that runs and holds a claim in the List rows below. */
 const RUNNING_HOLDER = { session_id: "e2e-claim-running", title: "Running holder" };
 
-/** Lists `RUNNING_HOLDER` as the listener's one session and has it claim `issueKey`: a claim the
- *  registry's answered read keeps held. */
 async function claimByRunningSession(issueKey: string): Promise<void> {
   await setLiveSessions([RUNNING_HOLDER]);
   await claimIssue(issueKey, {
@@ -6774,16 +6764,12 @@ test("with the agent list refused, the project List's header filters draw each c
     await patchIssue(more.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
     return { alice: alice.key, bob: bob.key, more: more.key };
   };
-  // CORE: no issue is claimed, so the page asks the registry about no session - the List reads
-  // the states of the sessions holding its claims alone - and nothing is refused: every count is
-  // drawn, Nobody or lapsed's among them. HELD: one issue is claimed by a session that runs, so
-  // the answered read keeps that claim held, and Nobody or lapsed lists the same two issues it
-  // lists while the read is refused, where the page counts every claim as held.
+  // Seed a running claimant in HELD: a project with no claim sends no registry read to refuse.
   const core = await seed("CORE", "Core", ["Harbour crane", "Signal tower", "Ferry ramp"]);
   const held = await seed("HELD", "Held", ["Granite quarry", "Orchard fence", "Lantern repair"]);
   await claimByRunningSession(held.more);
-  // Listener failures arrive in the agents body's listener field. The request counters below
-  // count view subscribes: the browser sends no HTTP read of the roster.
+  // Listener failures arrive in the agents body's listener field. These counters count view
+  // subscribes because the browser sends no HTTP read of the roster.
   const frames = listFrames(page);
   const subscribes = () =>
     frames.sockets.sent.filter(
@@ -6863,8 +6849,6 @@ test("with the agent list refused, the project List's header filters draw each c
     for (const row of listed) await expect(page.locator(`[data-issue-row="${row}"]`)).toBeVisible();
     for (const row of hidden)
       await expect(page.locator(`[data-issue-row="${row}"]`)).toHaveCount(0);
-    // The page says the registry's read failed after its retries, so every read these filters
-    // count has answered or been refused. A page with no claim sends no such read.
     if (claims) await expect(page.getByTestId("unclaimed-unchecked")).toBeVisible();
     for (const { count, header, wanted } of filters) {
       await expect
@@ -6883,9 +6867,7 @@ test("with the agent list refused, the project List's header filters draw each c
         )
       );
     }
-    // Read after Claimed by's own poll above, so the panel has drawn whatever it will draw: every
-    // value but Nobody counts what the refused read decides, and draws no count. With no claim the
-    // read decides nothing, and was never sent: Claimed by draws every count.
+    // Read after Claimed by's poll so the panel has rendered its answer.
     const claimedOffered = await headerFilterOptions("Claimed by", claimed.length);
     wrong.push(
       ...(claims
@@ -6904,8 +6886,6 @@ test("with the agent list refused, the project List's header filters draw each c
         `${at}: the page subscribed agents for a project nobody claims`
       ).toBe(0);
     }
-    // The control: with the registry's read answered, the same page draws every count, the ones
-    // the read decides right. `since` counts this load's agents subscribes alone.
     const answeredAt = frames.of("agents").length;
     since = subscribes();
     await setListsState("ok");
@@ -7368,15 +7348,11 @@ test("with the agent list refused, the project List's header filters keep each c
   await patchIssue(bob.key, { assignee: "bob", priority: 2 });
   const more = await createIssue({ project: "CORE", title: "Ferry ramp" });
   await patchIssue(more.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
-  // The List reads the registry about the sessions holding its claims and no other, so a project
-  // nobody claims sends no read to refuse. A fourth issue, alice's at P1 labelled `alpha` as
-  // `more` is, is claimed by a session that runs: while no read has answered every claim counts
-  // as held, so Nobody or lapsed hides it and no filter gains a value.
+  // Seed a running claimant: a project with no claim sends no registry read to refuse.
   const claimed = await createIssue({ project: "CORE", title: "Lantern repair" });
   await patchIssue(claimed.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
   await claimByRunningSession(claimed.key);
-  // The first snapshot says the listener is unreachable. A later resume's answer is held
-  // while the filters are read again, preserving the last listener reason.
+  // A held resume must preserve the last listener reason, not turn it into an initial load.
   await setListsState("down");
   const gate = await gateListFrames(page, "agents");
   const headerFilterOptions = async (header: string, count: number): Promise<string[]> => {
@@ -7590,10 +7566,7 @@ test("with the agent list refilling from the start, the project List still says 
   await patchIssue(alice.key, { assignee: "alice" });
   const bob = await createIssue({ project: "CORE", title: "Signal tower" });
   await patchIssue(bob.key, { assignee: "bob" });
-  // The List reads the registry about the sessions holding its claims and no other, so a project
-  // nobody claims sends no read that could answer it is refilling. A third issue, alice's as the
-  // first is, is claimed by a session that runs: while no read has answered every claim counts as
-  // held, so Nobody or lapsed hides it and Assignee gains no value.
+  // Seed a running claimant: a project with no claim sends no registry read to refuse.
   const claimed = await createIssue({ project: "CORE", title: "Ferry ramp" });
   await patchIssue(claimed.key, { assignee: "alice" });
   await claimByRunningSession(claimed.key);

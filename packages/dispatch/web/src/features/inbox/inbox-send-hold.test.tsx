@@ -23,9 +23,10 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { errorFrame, serveListViews } from "../../__tests__/live-socket-harness";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
@@ -39,6 +40,8 @@ import type {
   InboxRow,
   MyRepliesResponse,
 } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { MentionComposer } from "../conversation/MentionComposer";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
@@ -57,6 +60,7 @@ import {
 } from "./outstanding-answers";
 import { InboxOwnSendContext, useInboxOwnSend } from "./own-send-landing";
 import type { PlacedRow } from "./pane-selection";
+import { threadSendKey } from "./ThreadBody";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -71,10 +75,12 @@ function OwnSendHold({
   children,
   onLanded,
   subject,
+  viewStop,
 }: {
   children: ReactNode;
   onLanded?: (askId: string) => void;
   subject: InboxListRow;
+  viewStop?: () => HTMLElement | null;
 }): ReactNode {
   const [, setReleased] = useState(0);
   const renders = useRef(0);
@@ -89,7 +95,7 @@ function OwnSendHold({
     retained: () => subject,
     shownId: rowId(subject),
     threads: subject.kind === "thread" ? [subject] : [],
-    viewStop: () => null,
+    viewStop: () => viewStop?.() ?? null,
   });
   useEffect(() => ownSend.afterSelection());
   const host = ownSend.contextFor(subject);
@@ -114,10 +120,12 @@ function InboxWrites({
   children,
   onLanded,
   subject,
+  viewStop,
 }: {
   children: ReactNode;
   onLanded?: (askId: string) => void;
   subject: InboxListRow;
+  viewStop?: () => HTMLElement | null;
 }): ReactNode {
   const answers = useOutstandingAnswerWrites();
   const declines = useOutstandingAnswerWrites();
@@ -128,7 +136,7 @@ function InboxWrites({
       <AskDeclineWritesContext value={declines}>
         <AskClarificationWritesContext value={clarifications}>
           <AskReplyWritesContext value={replies}>
-            <OwnSendHold onLanded={onLanded} subject={subject}>
+            <OwnSendHold onLanded={onLanded} subject={subject} viewStop={viewStop}>
               {children}
             </OwnSendHold>
           </AskReplyWritesContext>
@@ -895,6 +903,149 @@ test.each(["read completes", "read deadline expires"] as const)(
           post.resolve(ownReply);
           threadRead.resolve(emptyReplies);
         });
+      }
+    })
+);
+
+test.each(["initial Send", "retry via Send"] as const)(
+  "an Inbox composer reply keeps its press through agent-state preparation and the write (%s)",
+  (mode) =>
+    onFakeClock(async () => {
+      const retry = mode === "retry via Send";
+      const user = userOnFakeClock();
+      const { listAgents, listAgentStates: states, views } = answerRegistry([]);
+      views.agents.hold();
+      const post = Promise.withResolvers<Comment>();
+      let writePress: WritePress = null;
+      const createComment = spyOn(api, "createComment").mockImplementation(() => {
+        writePress = pressOfWrite();
+        return post.promise;
+      });
+      if (retry) {
+        createComment.mockRejectedValueOnce(
+          new ApiError(400, { code: "COMMENT_INPUT", error: "The reply was refused" })
+        );
+      }
+      const parent = "preparing-reply";
+      const subject: InboxListRow = { kind: "thread", thread: replyRow(parent) };
+      function Reply() {
+        const [landed, setLanded] = useState(false);
+        const next = useRef<HTMLButtonElement>(null);
+        return (
+          <InboxWrites subject={subject} viewStop={() => next.current}>
+            <div data-testid="inbox-pane">
+              {landed ? null : (
+                <MentionComposer
+                  box="inbox-thread-reply"
+                  inline
+                  kind="comment"
+                  mutationKey={threadSendKey(parent)}
+                  onClose={() => {}}
+                  onSent={() => setLanded(true)}
+                  owner={{ issueKey: "CORE-1", kind: "issue" }}
+                  replyTo={{
+                    actor: { id: "alice", kind: "user" },
+                    excerpt: "Please take a look.",
+                    id: parent,
+                    parentKind: "comment",
+                  }}
+                  standing
+                />
+              )}
+            </div>
+            <button ref={next} type="button">
+              Next thread
+            </button>
+          </InboxWrites>
+        );
+      }
+      const { view } = renderCard(<Reply />);
+      try {
+        const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+        const send = view.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+        let refusedPress: WritePress = null;
+        if (retry) {
+          await user.click(field);
+          await user.paste("Shipping it today.");
+          await user.click(send);
+          refusedPress = pressOfWrite();
+          await tick(20);
+          expect(view.getByRole("alert")).toHaveTextContent("The reply was refused");
+          expect(view.getByRole("button", { name: "Retry" })).toBeVisible();
+          expect(field.readOnly).toBe(false);
+          await act(nextFrame);
+          await tick(20);
+          expect(pressOfWrite()).toBeNull();
+          expect(states).not.toHaveBeenCalled();
+          expect(listAgents).not.toHaveBeenCalled();
+          expect(views.agents.subscribes()).toEqual([]);
+        }
+        await user.click(field);
+        await user.paste("[@Planner](dispatch://agent/preparing-planner) please look.");
+        const body = field.value;
+        // Keep the recipient's capabilities unknown through Send, even before the draft rests.
+        await user.click(send);
+        const press = pressOfWrite();
+        expect(press).not.toBeNull();
+        if (retry) expect(press).not.toBe(refusedPress);
+        expect(views.agents.subscribes().map(({ view }) => view)).toContainEqual({
+          kind: "agents",
+          all: true,
+        });
+        expect(states).not.toHaveBeenCalled();
+        expect(listAgents).not.toHaveBeenCalled();
+        expect(createComment).toHaveBeenCalledTimes(retry ? 1 : 0);
+        expect(field.readOnly).toBe(true);
+        expect(heldNotDisabled(send, "Send")).toBe(true);
+        expect(send).toHaveFocus();
+        await act(nextFrame);
+        await tick(200);
+        expect(pressOfWrite()).toBe(press);
+
+        views.agents.serve([
+          {
+            capabilities: ["aside"],
+            dir: "/workspaces/planner",
+            host: "host-a",
+            last_activity: null,
+            last_seen: Date.now(),
+            machine_id: "host-a",
+            open_asks: 0,
+            roles: [],
+            session_id: "preparing-planner",
+            state: "live",
+            title: "Planner",
+          },
+        ]);
+        await views.agents.release();
+        await tick(20);
+        expect(createComment).toHaveBeenLastCalledWith(
+          "CORE-1",
+          { body, delivery: "aside", reply_to: parent },
+          expect.objectContaining({ key: expect.any(String) })
+        );
+        // The capture runs in the write's mock, which control-flow narrowing does not follow.
+        expect(writePress as WritePress).toBe(press);
+        expect(heldNotDisabled(send, "Send")).toBe(true);
+        expect(field.readOnly).toBe(true);
+        expect(send).toHaveFocus();
+        await act(nextFrame);
+        await tick(200);
+        expect(pressOfWrite()).toBe(press);
+
+        await act(async () => post.resolve({ ...ownReply, ask_id: null, body, reply_to: parent }));
+        await tick(20);
+        expect(field).not.toBeInTheDocument();
+        expect(view.getByRole("button", { name: "Next thread" })).toHaveFocus();
+        expect(createComment).toHaveBeenCalledTimes(retry ? 2 : 1);
+      } finally {
+        view.unmount();
+        await act(async () => {
+          post.resolve(ownReply);
+        });
+        states.mockRestore();
+        listAgents.mockRestore();
+        createComment.mockRestore();
       }
     })
 );

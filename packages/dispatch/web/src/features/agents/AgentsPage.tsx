@@ -159,7 +159,7 @@ function useAgentDeliveryRetry(
   messageId: string,
   holdThroughRead: AgentExchangeProps["holdThroughRead"]
 ) {
-  const text = useAgentText();
+  const text = useAgentText(agent.session_id);
   const label = text.sessionText(agent.session_id, agent.title);
   return useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
@@ -400,7 +400,7 @@ function AgentMessageList({
     agent.session_id,
     !open || messages.isPending || agentState.isPending ? undefined : rendered
   );
-  const text = useAgentText();
+  const text = useAgentText(agent.session_id);
   const label = text.sessionText(agent.session_id, agent.title);
   // The cutoff is the newest visible message's own timestamp, not the browser clock: both are
   // compared against `created_at` (the server's clock), so a slow browser clock would otherwise
@@ -622,7 +622,7 @@ function AgentRow({
    *  rather than as what is left of `open_asks`. */
   waitingOnAgent: number;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(agent.session_id);
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
   const machineAndDir = `${agent.host} · ${agent.dir}`;

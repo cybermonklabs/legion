@@ -161,7 +161,6 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
       "not-running"
     );
     await expect(agentIn(messageTurn(page, seeded.untitledMessage), untitledId)).toBeVisible();
-    // One scoped view names every agent the page draws, and sends no list HTTP read.
     await expect
       .poll(() => {
         const latest = frames.sockets.sent

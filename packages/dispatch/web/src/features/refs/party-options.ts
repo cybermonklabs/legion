@@ -21,6 +21,10 @@ import { recordedRoles, roleHolders } from "./role-holders";
  * composer's draft names a party it delivers to (`useAgentStateRows`), else the states of the
  * parties a draft names or a thread delivers to (`useAgentStates`) - and the issue's
  * collaborators, both already fetched.
+ *
+ * The host supplies `useCachedAgentText()`, which resolves registry titles without registering
+ * candidates before the picker filters them. Drawn references and addressed parties hold their
+ * own names.
  */
 export interface MentionOption {
   readonly capabilities: readonly string[];
@@ -47,18 +51,14 @@ export interface MentionOption {
   readonly title: string;
 }
 
-/** A row of either registry read, by the fields an option reads: the full list's rows each have a
- *  `last_seen`, the states read's live rows none. */
 type OptionRow = Pick<
   AgentRow,
   "capabilities" | "dir" | "last_seen" | "roles" | "session_id" | "title"
 >;
 
-/** The option of `agent`'s session, addressed `target` and named `title`: its seen time none
- *  for a row the read gave none. */
 function optionOf(
   agent: OptionRow,
-  text: Pick<AgentText, "sessionText">,
+  text: Pick<AgentText["cached"], "sessionText">,
   target: string,
   title: string
 ): MentionOption {
@@ -74,7 +74,6 @@ function optionOf(
   };
 }
 
-/** The newest seen first, then by title; a row seen at no time after every row seen at one. */
 function bySeen(left: OptionRow, right: OptionRow): number {
   if (left.last_seen !== right.last_seen) {
     if (left.last_seen === null) return 1;
@@ -86,7 +85,7 @@ function bySeen(left: OptionRow, right: OptionRow): number {
 
 function roleOptions(
   agents: readonly OptionRow[],
-  text: Pick<AgentText, "sessionText">
+  text: Pick<AgentText["cached"], "sessionText">
 ): MentionOption[] {
   return [...roleHolders(agents).entries()]
     .sort(([left], [right]) => {
@@ -103,7 +102,7 @@ function roleOptions(
 
 export function mentionOptions(
   agents: readonly OptionRow[],
-  text: Pick<AgentText, "sessionText">
+  text: Pick<AgentText["cached"], "sessionText">
 ): MentionOption[] {
   return [
     ...roleOptions(agents, text),
@@ -139,7 +138,7 @@ export function mentionOptions(
 export function stoppedRoleOptions(
   live: readonly OptionRow[],
   collaborators: readonly IssueCollaboratorAgent[],
-  text: Pick<AgentText, "sessionText">,
+  text: Pick<AgentText["cached"], "sessionText">,
   notRunning: RefPickerWords["stoppedRole"] = REF_PICKER_DEFAULT_WORDS.stoppedRole
 ): MentionOption[] {
   const held = roleHolders(live);

@@ -77,8 +77,6 @@ export function useIssueFilters(listed: readonly IssueSummary[] = NO_ISSUES): Is
   const needsYou = params["needs-you"];
   const unread = params.unread;
   const unclaimed = params.unclaimed;
-  // The states of the claim holders of every listed issue, read only while the filter that
-  // needs them is on, and walked once per list.
   const holders = useMemo(() => (unclaimed ? claimHolders(listed) : []), [listed, unclaimed]);
   const registry = useAgentRegistry({ sessions: holders }, unclaimed);
   const setSearch = useCallback((next: string) => setParams({ q: next }), [setParams]);

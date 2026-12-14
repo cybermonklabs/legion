@@ -51,6 +51,100 @@
       ],
       "view": {
         "kind": "agents",
+        "query": "id=e2e-run-agent"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "delta",
+          "seq": "3",
+          "changed_at": null,
+          "set": {},
+          "items": {},
+          "maps": {},
+          "counts": {},
+          "revs": {}
+        }
+      ],
+      "resume": {
+        "seq": "2",
+        "revs": {
+          "items": {
+            "agents": {
+              "e2e-run-agent": "2a1d7ea069d24904"
+            }
+          },
+          "maps": {
+            "last_activity": {},
+            "last_seen": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "counts": {},
+          "fields": {
+            "complete": "5b5c98ef514dbfa5",
+            "listener": "4539379743e73c34",
+            "total": "af63ac4c86019afc"
+          }
+        }
+      },
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-run-agent"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [
+              {
+                "session_id": "e2e-run-agent",
+                "title": "Running agent (current)",
+                "dir": "",
+                "machine_id": "",
+                "host": "",
+                "roles": [],
+                "capabilities": [],
+                "state": "live",
+                "last_seen": null
+              }
+            ],
+            "total": 1,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {
+                "e2e-run-agent": "2a1d7ea069d24904"
+              }
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ac4c86019afc"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
         "query": "id=e2e-run-agent&id=e2e-stop-agent"
       }
     },

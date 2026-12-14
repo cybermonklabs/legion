@@ -805,31 +805,35 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
 
   const drawn = { ready: (current: Page) => [current.getByRole("main")] };
 
-  let answeredAt = 0;
-  const answer = (async () => {
-    // Held long enough that a wait which ignored the read would settle well before it is answered.
-    await page.waitForTimeout(HOLD_MS);
-    answeredAt = Date.now();
-    await shown.fulfill({ json: { count: 0 } });
-  })();
-  await waitForRouteSettled(page, drawn, requests);
-  const settledOnRead = Date.now();
-  await answer;
+  let settledOnRead: number | undefined;
+  const settlingRead = waitForRouteSettled(page, drawn, requests).then(() => {
+    settledOnRead = Date.now();
+  });
+  const heldReadAt = Date.now();
+  await expect
+    .poll(() => settledOnRead !== undefined || Date.now() - heldReadAt >= HOLD_MS)
+    .toBe(true);
+  expect(settledOnRead, "the settle wait returned while the shown read was held").toBeUndefined();
+  const answeredAt = Date.now();
+  await shown.fulfill({ json: { count: 0 } });
+  await settlingRead;
   expect(settledOnRead).toBeGreaterThanOrEqual(answeredAt);
 
   // The mark, with nothing in flight: the shown read has had its answer.
   const marked = page.getByRole("main");
   await marked.evaluate((element) => element.setAttribute("data-inbox-count-pending", ""));
-  let unmarkedAt = 0;
-  const unmark = (async () => {
-    // Held as the read was, so a wait which ignored the mark would settle well before it goes.
-    await page.waitForTimeout(HOLD_MS);
-    unmarkedAt = Date.now();
-    await marked.evaluate((element) => element.removeAttribute("data-inbox-count-pending"));
-  })();
-  await waitForRouteSettled(page, drawn, requests);
-  const settledOnMark = Date.now();
-  await unmark;
+  let settledOnMark: number | undefined;
+  const settlingMark = waitForRouteSettled(page, drawn, requests).then(() => {
+    settledOnMark = Date.now();
+  });
+  const heldMarkAt = Date.now();
+  await expect
+    .poll(() => settledOnMark !== undefined || Date.now() - heldMarkAt >= HOLD_MS)
+    .toBe(true);
+  expect(settledOnMark, "the settle wait returned while the Inbox mark was held").toBeUndefined();
+  const unmarkedAt = Date.now();
+  await marked.evaluate((element) => element.removeAttribute("data-inbox-count-pending"));
+  await settlingMark;
   expect(settledOnMark).toBeGreaterThanOrEqual(unmarkedAt);
 
   await widthChangeFinishesLateChildRead(page);

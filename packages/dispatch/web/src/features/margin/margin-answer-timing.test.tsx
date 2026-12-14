@@ -67,9 +67,7 @@ test.each(tabs)("the %s margin uses a fixed action without a named mark", async 
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  // The margin's open asks are its issue's own list (`["asks", key]`), as `listIssueAsks` answers
-  // it: every open ask of an open issue, anchored or not.
-  queryClient.setQueryData(["asks", issue.key], [{ ...ask, last_reply: null }]);
+  queryClient.setQueryData(["asks", issue.key], [ask]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
@@ -85,7 +83,9 @@ test.each(tabs)("the %s margin uses a fixed action without a named mark", async 
     route_status_reason: null,
   });
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
+    { ...ask, last_reply: null },
+  ]);
   // Use the real transport and a valid response timing ID. A margin answer must not opt in.
   const answerPath = `/api/v1/asks/${ask.id}/answer`;
   async function answerFetch(input: RequestInfo | URL): Promise<Response> {

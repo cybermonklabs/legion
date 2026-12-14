@@ -617,8 +617,6 @@ test("a pane whose session the viewer has unread replies from reads Needs you", 
   }
 });
 
-// The asks part of a pane's Needs you is the by-session read's `waiting_on_you`, and the page
-// reads no Inbox.
 test("a pane whose session has an ask waiting on the viewer reads Needs you, from the by-session read", async () => {
   const machine = renderMachine([session(id("a"), PLACE), session(id("b"), undefined)], HOST, {}, [
     { issue_keys: ["CORE-1"], session_id: id("a"), waiting_on_agent: 0, waiting_on_you: 1 },

@@ -104,7 +104,7 @@
       ],
       "view": {
         "kind": "agents",
-        "query": "id=019a1c07-6d4b-7e80-bf39-4a1b5c8d9e07&id=019a5200-0001-7a00-8000-000000000001&id=019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01&id=019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03"
+        "query": "id=019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01&id=019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03&id=019a1c07-6d4b-7e80-bf39-4a1b5c8d9e07&id=019a5200-0001-7a00-8000-000000000001"
       }
     },
     {

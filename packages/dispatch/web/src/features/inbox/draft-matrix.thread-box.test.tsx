@@ -261,6 +261,7 @@ async function openColumn(
 ): Promise<Column> {
   const user = userEvent.setup();
   const client = commentsClient();
+  const registry = answerRegistry([planner]);
   const reads = [
     spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded")),
     spyOn(api, "getArtifactText").mockResolvedValue({
@@ -276,9 +277,8 @@ async function openColumn(
     spyOn(api, "listComments").mockImplementation(async (issueKey) => [
       rootComment(issueKey === "CORE-1" ? "comment-1" : "comment-9", issueKey),
     ]),
-    answerRegistry([planner]).listAgents,
-    // The box reads the state row of the party it delivers to.
-    answerRegistry([planner]).listAgentStates,
+    registry.listAgents,
+    registry.listAgentStates,
   ];
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(
     plannerThread(["reply-1"])

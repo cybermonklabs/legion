@@ -64,7 +64,7 @@
           "body": {
             "asks": [
               {
-                "id": "9b17ecbf-bad7-48e6-b7f6-40cf163b868a",
+                "id": "0f9cea89-bc92-4264-ba92-d1872d03c93f",
                 "issue_key": "PANE-1",
                 "artifact_id": null,
                 "block_id": null,
@@ -79,18 +79,18 @@
                 "anchor": null,
                 "state": "open",
                 "opened_event_id": 4,
-                "created_at": "2026-12-06T18:54:31.557527Z",
+                "created_at": "2026-12-13T23:39:18.22365Z",
                 "referenced_by_count": 0,
                 "revision": 1,
                 "edited_at": null,
                 "approval": {
-                  "artifact_id": "d2bcebae-76a5-456c-a07f-c29f816361f6",
+                  "artifact_id": "8d3a9eda-ec30-406d-8857-3fc61ea85bb7",
                   "name": "spec.md",
                   "version": 1,
                   "requested_version": 1,
                   "documents": [
                     {
-                      "artifact_id": "d2bcebae-76a5-456c-a07f-c29f816361f6",
+                      "artifact_id": "8d3a9eda-ec30-406d-8857-3fc61ea85bb7",
                       "name": "spec.md",
                       "version": 1,
                       "requested_version": 1
@@ -200,6 +200,22 @@
                 "resolved_priority": 0,
                 "priority_from": null,
                 "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "8d3a9eda-ec30-406d-8857-3fc61ea85bb7",
+                    "approval": {
+                      "state": "awaiting",
+                      "latest_version": 1,
+                      "ask_id": "0f9cea89-bc92-4264-ba92-d1872d03c93f",
+                      "requested_by": {
+                        "kind": "session",
+                        "id": "e2e-keyboard-inbox"
+                      },
+                      "waiting_on": "human",
+                      "carries_version": null
+                    }
+                  }
+                ],
                 "snoozed_until": null,
                 "thread": {
                   "replies": [],
@@ -208,7 +224,7 @@
                   "followers": [
                     {
                       "session_id": "e2e-keyboard-inbox",
-                      "since": "2026-12-06T18:54:31.557527Z"
+                      "since": "2026-12-13T23:39:18.22365Z"
                     }
                   ],
                   "claimant": null,
@@ -219,7 +235,7 @@
                 }
               },
               {
-                "id": "39600334-eb4a-44c1-90da-d7b3a5603c58",
+                "id": "2989628d-c679-4b4b-91fc-5a0e24aff4c8",
                 "issue_key": "PANE-2",
                 "artifact_id": null,
                 "block_id": null,
@@ -234,7 +250,7 @@
                 "anchor": null,
                 "state": "open",
                 "opened_event_id": 7,
-                "created_at": "2026-12-06T18:54:31.621626Z",
+                "created_at": "2026-12-13T23:39:18.434958Z",
                 "referenced_by_count": 0,
                 "revision": 1,
                 "edited_at": null,
@@ -305,6 +321,16 @@
                 "resolved_priority": 1,
                 "priority_from": null,
                 "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "4f1300dc-9686-4d26-bb3f-9eb61ac64e61",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
                 "snoozed_until": null,
                 "thread": {
                   "replies": [],
@@ -313,7 +339,7 @@
                   "followers": [
                     {
                       "session_id": "e2e-keyboard-inbox",
-                      "since": "2026-12-06T18:54:31.621626Z"
+                      "since": "2026-12-13T23:39:18.434958Z"
                     }
                   ],
                   "claimant": null,
@@ -329,8 +355,8 @@
           "revs": {
             "items": {
               "asks": {
-                "39600334-eb4a-44c1-90da-d7b3a5603c58": "3dc72d2252460e83",
-                "9b17ecbf-bad7-48e6-b7f6-40cf163b868a": "190c295515ecbccd"
+                "0f9cea89-bc92-4264-ba92-d1872d03c93f": "ce416c0bddd381bf",
+                "2989628d-c679-4b4b-91fc-5a0e24aff4c8": "1a17190b1c2ff785"
               }
             },
             "maps": {},

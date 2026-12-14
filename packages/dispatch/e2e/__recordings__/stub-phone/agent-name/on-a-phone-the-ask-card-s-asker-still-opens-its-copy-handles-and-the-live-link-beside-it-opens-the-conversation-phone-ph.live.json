@@ -51,6 +51,100 @@
       ],
       "view": {
         "kind": "agents",
+        "query": "id=e2e-run-agent"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "delta",
+          "seq": "2",
+          "changed_at": null,
+          "set": {},
+          "items": {},
+          "maps": {},
+          "counts": {},
+          "revs": {}
+        }
+      ],
+      "resume": {
+        "seq": "1",
+        "revs": {
+          "items": {
+            "agents": {
+              "e2e-run-agent": "2a1d7ea069d24904"
+            }
+          },
+          "maps": {
+            "last_activity": {},
+            "last_seen": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "counts": {},
+          "fields": {
+            "complete": "5b5c98ef514dbfa5",
+            "listener": "4539379743e73c34",
+            "total": "af63ac4c86019afc"
+          }
+        }
+      },
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-run-agent"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [
+              {
+                "session_id": "e2e-run-agent",
+                "title": "Running agent (current)",
+                "dir": "",
+                "machine_id": "",
+                "host": "",
+                "roles": [],
+                "capabilities": [],
+                "state": "live",
+                "last_seen": null
+              }
+            ],
+            "total": 1,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {
+                "e2e-run-agent": "2a1d7ea069d24904"
+              }
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ac4c86019afc"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
         "query": "id=e2e-run-agent&id=e2e-stop-agent"
       }
     },
@@ -118,79 +212,7 @@
           "body": {
             "asks": [
               {
-                "id": "23f4dc17-36b3-4c03-9b7c-bd0339753c72",
-                "issue_key": "AGT-1",
-                "artifact_id": null,
-                "block_id": null,
-                "author": {
-                  "kind": "session",
-                  "id": "e2e-run-agent",
-                  "origin": {
-                    "tmux": "dev:1.1",
-                    "session_title": "Running agent (stamped)"
-                  }
-                },
-                "kind": "question",
-                "question": "Question from the running agent",
-                "multiple": false,
-                "urgency": "med",
-                "anchor": null,
-                "state": "open",
-                "opened_event_id": 9,
-                "created_at": "2026-12-06T18:40:11.541469Z",
-                "referenced_by_count": 0,
-                "revision": 1,
-                "edited_at": null,
-                "asked_of": null,
-                "asked_of_by": null,
-                "asked_of_at": null,
-                "waiting_on": "human",
-                "waiting_on_person": "alice",
-                "question_tree": {
-                  "type": "doc",
-                  "content": [
-                    {
-                      "type": "paragraph",
-                      "content": [
-                        {
-                          "type": "text",
-                          "text": "Question from the running agent"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                "options": [],
-                "answer": null,
-                "issue": {
-                  "key": "AGT-1",
-                  "title": "Held by a running agent",
-                  "assignee": "alice"
-                },
-                "priority": null,
-                "resolved_priority": null,
-                "priority_from": null,
-                "last_reply": null,
-                "snoozed_until": null,
-                "thread": {
-                  "replies": [],
-                  "edits": [],
-                  "answers": [],
-                  "followers": [
-                    {
-                      "session_id": "e2e-run-agent",
-                      "since": "2026-12-06T18:40:11.541469Z"
-                    }
-                  ],
-                  "claimant": "e2e-run-agent",
-                  "route": null,
-                  "route_status": null,
-                  "route_holder": null,
-                  "route_status_reason": null
-                }
-              },
-              {
-                "id": "ed8495c8-76ce-440b-97f9-39f7f29942cb",
+                "id": "aa545493-a148-4fe5-ac40-fc4dbdf6411d",
                 "issue_key": "AGT-1",
                 "artifact_id": null,
                 "block_id": null,
@@ -208,8 +230,8 @@
                 "urgency": "med",
                 "anchor": null,
                 "state": "open",
-                "opened_event_id": 8,
-                "created_at": "2026-12-06T18:40:11.54103Z",
+                "opened_event_id": 12,
+                "created_at": "2026-12-13T23:48:24.481846Z",
                 "referenced_by_count": 0,
                 "revision": 1,
                 "edited_at": null,
@@ -243,6 +265,16 @@
                 "resolved_priority": null,
                 "priority_from": null,
                 "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "c07c1ef1-0191-4f73-b1d4-42142c01b1c4",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
                 "snoozed_until": null,
                 "thread": {
                   "replies": [],
@@ -251,7 +283,89 @@
                   "followers": [
                     {
                       "session_id": "e2e-stop-agent",
-                      "since": "2026-12-06T18:40:11.54103Z"
+                      "since": "2026-12-13T23:48:24.481846Z"
+                    }
+                  ],
+                  "claimant": "e2e-run-agent",
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "ee61c346-916a-48a2-ae08-4a846ab4a09d",
+                "issue_key": "AGT-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-run-agent",
+                  "origin": {
+                    "tmux": "dev:1.1",
+                    "session_title": "Running agent (stamped)"
+                  }
+                },
+                "kind": "question",
+                "question": "Question from the running agent",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 11,
+                "created_at": "2026-12-13T23:48:24.479319Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Question from the running agent"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "AGT-1",
+                  "title": "Held by a running agent",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "approval_gate": [
+                  {
+                    "artifact_id": "c07c1ef1-0191-4f73-b1d4-42142c01b1c4",
+                    "approval": {
+                      "state": "draft",
+                      "latest_version": 1,
+                      "carries_version": null
+                    }
+                  }
+                ],
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-run-agent",
+                      "since": "2026-12-13T23:48:24.479319Z"
                     }
                   ],
                   "claimant": "e2e-run-agent",
@@ -267,8 +381,8 @@
           "revs": {
             "items": {
               "asks": {
-                "23f4dc17-36b3-4c03-9b7c-bd0339753c72": "e09ff9387ac925b8",
-                "ed8495c8-76ce-440b-97f9-39f7f29942cb": "b8e8704f14680a08"
+                "aa545493-a148-4fe5-ac40-fc4dbdf6411d": "2817caaab6b06173",
+                "ee61c346-916a-48a2-ae08-4a846ab4a09d": "5809340783aa5582"
               }
             },
             "maps": {},

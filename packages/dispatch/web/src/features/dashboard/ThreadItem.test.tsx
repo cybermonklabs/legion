@@ -89,8 +89,6 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
  *  sent, which the box kept under the thread's send key. */
 function draw(thread: MyReplyRow, kept?: SentDraft) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The shell holds scoped views while a states reader is mounted. Text-only names read the
-  // cache; a draft naming a party or an open picker starts the view it needs.
   if (kept !== undefined) {
     unsentDraftsOf(client).write(composerNameOf(replySendKey(thread.thread_id)), kept);
   }
@@ -205,9 +203,6 @@ test("a thread whose root its author deleted draws no reply box, only a kept dra
   }
 });
 
-// A reply the reader kept for a deleted root stands in the box's place, naming the root's author
-// from what the client holds (`agentNames="cache"`): drawing it sends no agents read (R8), where
-// `AgentName`'s live form would read the author's state.
 test("a reply kept for a deleted root names its author from the cache and reads no agents", async () => {
   const author = {
     id: "dashboard-planner-titled",
@@ -237,10 +232,6 @@ test("a reply kept for a deleted root names its author from the cache and reads 
   }
 });
 
-// The reply control reads the full list only while its draft names a party or its picker is open:
-// drawn, and reached by focus, with a draft that names nobody, it sends no agents read; once
-// its draft names a party, it holds the view of every session without `seen`, whose rows give the
-// mode that party takes, and reads no route.
 test("the reply control sends no agents read while its draft names nobody, and holds the view of every session once its draft names a party", async () => {
   const user = userEvent.setup();
   const read: CommentRead = {

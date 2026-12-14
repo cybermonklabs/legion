@@ -30,7 +30,6 @@ import type {
  * it too and the options module is the picker's.
  */
 
-/** A row of either registry read, by the one field `roleHolders` reads. */
 type HoldsRoles = Pick<AgentStateRow, "roles">;
 
 const holdersOf = new WeakMap<readonly HoldsRoles[], ReadonlyMap<string, HoldsRoles>>();

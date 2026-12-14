@@ -219,6 +219,12 @@ export function useLiveHoldAnswered(queryKey: QueryKey | undefined): boolean {
   return useAnswerState(queryKey, true) !== undefined;
 }
 
+/** Whether the read `queryKey` holds an answer of its view as held now, as `useLiveAnswered`
+ *  reads it, for a caller outside React that reads it once. */
+export function liveAnswered(client: QueryClient, queryKey: QueryKey): boolean {
+  return answeredOf(client).get(hashKey(queryKey)) === true;
+}
+
 /** The read `queryKey`'s answer state, followed while `subscribed` (`useLiveAnswered` says what a
  *  reader that is not reads). */
 function useAnswerState(queryKey: QueryKey | undefined, subscribed: boolean): boolean | undefined {
