@@ -1418,20 +1418,55 @@ var r4PreparedHistorySweepLines = map[string]string{
 	"mention-superseded":     "dispatch: settle the attempts a comment mention's send superseded",
 }
 
-// r4PreparedCommentListBasis is what api's readCommentListBasis (api/comment_queries.go:169) reads
-// for an issue's comment list: the list's watermark, the issue's last_seq and its created_at.
+// r4PreparedCommentListBasis is what api's readCommentListBasis (api/comment_queries.go:198) reads
+// for an issue's comment list: the list's watermark, the transaction that last raised it, the start
+// of the database server and its storage (api/comment_list_rows.go:123-156), the issue's last_seq
+// and its created_at.
 type r4PreparedCommentListBasis struct {
 	watermark, lastSeq, createdMicros int64
+	raisedBy                          uint32
+	epoch                             int64
+	storage                           string
 }
+
+// r4PreparedCommentListStorageSQL is api's commentListStorageSQL (api/comment_list_rows.go:139),
+// which a test of another package cannot name, read from the same side's database.
+const r4PreparedCommentListStorageSQL = `coalesce((
+	select case when count(*) = 11 then md5(string_agg(part, ',' order by part)) end
+	from (
+		select concat_ws(' ', 'table', c.relname, c.oid, c.relfilenode) as part
+		from unnest(array['comments', 'comment_mentions', 'comment_deliveries', 'comment_watermarks', 'comment_list_marks']) as kept(name)
+		join pg_class c on c.oid = to_regclass(kept.name)
+		union all
+		select concat_ws(' ', 'trigger', t.tgname, t.oid, t.xmin, p.oid, p.xmin)
+		from (values ('comments', 'comments_watermark'), ('comment_mentions', 'comment_mentions_watermark'),
+		             ('comment_deliveries', 'comment_deliveries_watermark'), ('comment_watermarks', 'comment_watermarks_guard'),
+		             ('comment_list_marks', 'comment_list_marks_guard')) as kept(rel, name)
+		join pg_trigger t on t.tgrelid = to_regclass(kept.rel) and t.tgname = kept.name and t.tgenabled = 'A'
+		join pg_proc p on p.oid = t.tgfoid
+		union all
+		select concat_ws(' ', 'function', p.proname, p.oid, p.xmin)
+		from pg_proc p where p.oid = to_regprocedure('comment_list_mark(text, uuid, uuid)')
+	) as storage
+), '')`
 
 func r4PreparedReadCommentListBasis(t *testing.T, s *r4PreparedStack, issueKey string) r4PreparedCommentListBasis {
 	t.Helper()
 	var basis r4PreparedCommentListBasis
 	var created time.Time
 	if err := s.Pool.QueryRow(context.Background(), `
-		select coalesce((select seq from comment_watermarks where issue_key = $1), 0), coalesce(i.last_seq, 0), i.created_at
-		from issues i where i.key = $1`, issueKey).Scan(&basis.watermark, &basis.lastSeq, &created); err != nil {
+		select coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
+		       floor(extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint, `+r4PreparedCommentListStorageSQL+`,
+		       coalesce(i.last_seq, 0), i.created_at
+		from issues i
+		left join (select seq, xmin from comment_watermarks where issue_key = $1) w on true
+		where i.key = $1`, issueKey).Scan(&basis.watermark, &basis.raisedBy, &basis.epoch, &basis.storage, &basis.lastSeq, &created); err != nil {
 		t.Fatalf("%s read the comment list's basis: %v", s.Role, err)
+	}
+	// An empty storage is a list the server keeps under a random stamp (commentListStamp.settle),
+	// whose tag no reading can derive.
+	if basis.storage == "" {
+		t.Fatalf("%s comment list storage of %s reads empty: a comment table, trigger or function is missing or disabled", s.Role, issueKey)
 	}
 	basis.createdMicros = created.UnixMicro()
 	return basis
@@ -1439,15 +1474,16 @@ func r4PreparedReadCommentListBasis(t *testing.T, s *r4PreparedStack, issueKey s
 
 // r4PreparedCommentListETag is the ETag api answers an issue's whole comment list under when it is
 // read with no display trees and no page: commentListETag's lines over basis
-// (api/comment_queries.go:203), closed by listETag's with the display parser version and the build
-// commit of the process that answered (api/list_answers.go:264). B (main at fd466c8eb295) and H
+// (api/comment_queries.go:240), closed by listETag's with the display parser version and the build
+// commit of the process that answered (api/list_answers.go:276). B (main at d4ead431a7e3) and H
 // hold both functions at those lines, byte for byte, and the parser version as the constant
 // pmdoc.DisplayTreeVersion (pmdoc/display_tree_version.go:30), which this test, built from H's
 // tree, reads. Each input comes from the answering side alone, so a tag that side's function did
 // not produce from it fails the comparison.
 func r4PreparedCommentListETag(issueKey string, basis r4PreparedCommentListBasis, commit string) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=\nfilter=\nwatermark=%d\nlast_seq=%d\n", issueKey, basis.createdMicros, basis.watermark, basis.lastSeq)
+	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=\nfilter=\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
+		issueKey, basis.createdMicros, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq)
 	_, _ = fmt.Fprintf(hash, "trees=false\nparser=%d\nbuild=%q\n", pmdoc.DisplayTreeVersion, commit)
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }

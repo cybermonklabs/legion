@@ -466,10 +466,15 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 	})
 	t.Run("historical-comment-list-etag-from-its-own-basis", func(t *testing.T) {
 		// Each side's comment list carries the tag its build's commentListETag and listETag
-		// (api/comment_queries.go:203, api/list_answers.go:264) derive from that side's own issue,
+		// (api/comment_queries.go:240, api/list_answers.go:276) derive from that side's own issue,
 		// list basis and build commit. The bodies are equal, so the tags compare by derivation.
-		bBasis := r4PreparedCommentListBasis{watermark: 7, lastSeq: 29, createdMicros: leftTime.UnixMicro()}
-		hBasis := r4PreparedCommentListBasis{watermark: 8, lastSeq: 30, createdMicros: rightTime.UnixMicro()}
+		bBasis := r4PreparedCommentListBasis{watermark: 7, lastSeq: 29, createdMicros: leftTime.UnixMicro(), raisedBy: 811, epoch: leftTime.UnixMicro() - 1, storage: "0f1e"}
+		hBasis := r4PreparedCommentListBasis{watermark: 8, lastSeq: 30, createdMicros: rightTime.UnixMicro(), raisedBy: 812, epoch: rightTime.UnixMicro() - 1, storage: "1e2f"}
+		withField := func(change func(*r4PreparedCommentListBasis)) r4PreparedCommentListBasis {
+			basis := hBasis
+			change(&basis)
+			return basis
+		}
 		const bCommit, hCommit = "fd466c8eb29549598b0eaa4e26aba8b8429543ab", "74cb076fd92e74cb076fd92e74cb076fd92e74cb"
 		bTag, hTag := r4PreparedCommentListETag("R4AT-1", bBasis, bCommit), r4PreparedCommentListETag("R4AT-2", hBasis, hCommit)
 		list := func(role, etag string) *r4Observation {
@@ -492,6 +497,9 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		for name, etag := range map[string]string{
 			"b-tag-on-h":        bTag,
 			"other-side-basis":  r4PreparedCommentListETag("R4AT-2", bBasis, hCommit),
+			"other-raised-by":   r4PreparedCommentListETag("R4AT-2", withField(func(b *r4PreparedCommentListBasis) { b.raisedBy = bBasis.raisedBy }), hCommit),
+			"other-epoch":       r4PreparedCommentListETag("R4AT-2", withField(func(b *r4PreparedCommentListBasis) { b.epoch = bBasis.epoch }), hCommit),
+			"other-storage":     r4PreparedCommentListETag("R4AT-2", withField(func(b *r4PreparedCommentListBasis) { b.storage = bBasis.storage }), hCommit),
 			"other-side-commit": r4PreparedCommentListETag("R4AT-2", hBasis, bCommit),
 			"other-side-issue":  r4PreparedCommentListETag("R4AT-1", hBasis, hCommit),
 			"weak-tag":          "W/" + hTag,
