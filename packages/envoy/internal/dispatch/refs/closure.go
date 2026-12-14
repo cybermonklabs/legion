@@ -471,19 +471,20 @@ type linkRow struct {
 // link to a block reaches the block's document while a current version of the document holds
 // that block, and a link to a block that moved reaches the document of the block its moved_to
 // tuples reach (graphstore.MovedTo), or, where a move ends at an ask, the document the ask's row
-// names, the document it was decided in. A retired document's address names its issue
-// (loadArtifactNodes), which each list holds in its place, once however many of its rows name it
-// (related), so it is no member. Each member is of kind artifact at the document's own address,
-// but for a link to a document's own address that moved to a lens - the pre-mortem conversion
-// retires a document into one and moves its address there (api.ConvertPremortem): that member is
-// the lens, of kind lens at the lens's address, with the document's ref_key, where who may see
-// both the document and the lens, which resolveNodes reads with the rest. A document whose lens
-// who may not see stays the document, as it reads to a reader who sees no move, so the read says
-// nothing of that lens. Every statement it sends, through q, starts with ClosureTag. A link is a
-// mention, or a typed block's pointer of a kind the installed schema declares while the graph read
-// lists it (blockRefLinked): a decision's decided_by and from_ask, which block_refs holds beside
-// them, are neither and are no link. origins are the server's, whose dashboard URLs are
-// references, which a node's name is cut around (resolvedNode.name).
+// names, the document it was decided in. A retired document's address names its issue while the
+// document is not deleted (loadArtifactNodes), which each list holds in its place, once however
+// many of its rows name it (related), so it is no member. Each member is of kind artifact at the
+// document's own address, but for a link to a document's own address that moved to a lens - the
+// pre-mortem conversion retires a document into one and moves its address there
+// (api.ConvertPremortem): that member is the lens, of kind lens at the lens's address, with the
+// document's ref_key, where who may see both the document and the lens, which resolveNodes reads
+// with the rest. A document whose lens who may not see stays the document, as it reads to a
+// reader who sees no move, so the read says nothing of that lens. Every statement it sends,
+// through q, starts with ClosureTag. A link is a mention, or a typed block's pointer of a kind the
+// installed schema declares while the graph read lists it (blockRefLinked): a decision's
+// decided_by and from_ask, which block_refs holds beside them, are neither and are no link.
+// origins are the server's, whose dashboard URLs are references, which a node's name is cut
+// around (resolvedNode.name).
 //
 // It answers for who: a link whose source, or the block it is read at, who may not see is no
 // link of the read, and a node who may not see is neither listed nor named as a via, so a node
@@ -562,8 +563,9 @@ func readLinkRows(ctx context.Context, q store.Queryer, statement string, args [
 
 // related is one link for each node of rows that nodes names, in the order of the node's kind,
 // then its id, each named as resolvedNode.name names it under origins. Two rows can name one
-// node: a retired document's address names its issue (loadArtifactNodes), so content that links
-// both the issue and that document, or two retired documents of one issue, reads as a row for each
+// node: a retired document's address names its issue while it is not deleted
+// (loadArtifactNodes), so content that links both the issue and that document, or two retired
+// documents of one issue, reads as a row for each
 // address, which the statement grouped by (oneRowPerNode). Such rows are one link, holding the
 // kinds of both, each once and in order, and the lower of their vias, by kind and then id. It is
 // never nil.

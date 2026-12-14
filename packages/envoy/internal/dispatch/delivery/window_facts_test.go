@@ -408,26 +408,6 @@ func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, num
 		State: "APPROVED", CommitSHA: commit, SubmittedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, true); err != nil {
 		t.Fatal(err)
 	}
-	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	historyReview := windowReview{
-		DatabaseID: int64(number), State: "APPROVED", SubmittedAt: at, CanPush: new(true),
-		Author: &struct {
-			Login string `json:"login"`
-		}{Login: windowReviewer(reviewer)},
-		Commit: &struct {
-			OID string `json:"oid"`
-		}{OID: commit},
-	}
-	encoded, err := json.Marshal(windowApprovalHistory{First: &historyReview, Reviews: []windowReview{historyReview}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `
-		update pull_request_window_facts
-		set approval_history = $3::jsonb, approval_history_at = updated_at
-		where repo = $1 and number = $2`, "acme/widgets", number, encoded); err != nil {
-		t.Fatal(err)
-	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -564,11 +544,11 @@ func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 // different check, and an older settlement can come last; none of them loses a failure or brings
 // one back. Beside its failed checks the fact names each check that passed (a run concluded
 // success, neutral or skipped, a status in state success) and each that still runs (a run with no
-// conclusion, a pending status): a name passed only where each of its runs and statuses passed,
-// and failed wherever one failed. A run that concluded with another word in no failed group, such
-// as action_required, neither passed nor runs. The three lists come from the reduced view alone,
-// never from the row's failed_checks column: a column that names a check the view holds passed,
-// which no writer stores, leaves that check passed and in no other list.
+// conclusion or one of pending or waiting, a pending status): a name passed only where each of its
+// runs and statuses passed, and failed wherever one failed. A run that concluded with another word
+// in no failed group, such as action_required, neither passed nor runs. The three lists come from
+// the reduced view alone, never from the row's failed_checks column: a column that names a check
+// the view holds passed, which no writer stores, leaves that check passed and in no other list.
 func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 	t.Parallel()
 	ok, failed := "success", "failure"
@@ -617,6 +597,14 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ""}, {"docs", 101, "neutral"}, {"lint", 102, "skipped"}},
 				cistore.StatusRef{Context: "deploy", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
 		}, "checks=h1 failed=[] passed=[docs lint] running=[ci-ok deploy] unread=false"},
+		{"pending and waiting conclusions still run", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1,
+				CheckRuns: []cistore.CheckRunRef{
+					{Name: "build", ID: 100, Conclusion: "pending"},
+					{Name: "ci-ok", ID: 101, Conclusion: "waiting"},
+				}})
+		}, "checks=h1 failed=[] passed=[] running=[build ci-ok] unread=false"},
 		{"a running check that completes", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
 			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ""}}))

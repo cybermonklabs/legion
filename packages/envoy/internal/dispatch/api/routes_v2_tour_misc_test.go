@@ -46,6 +46,12 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(url.Values{"limit": {"5"}}),
 		},
 		{
+			// The tour's recipient session by id and a role no session holds; the tour's listener
+			// lists no session, so the read answers no item.
+			Method: http.MethodGet, Pattern: "/agents/states", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {tourRecipient}, "role": {"tour-role"}}),
+		},
+		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				from, to := window()
@@ -437,10 +443,11 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	processAllPending(t, database, embedder)
 	want := []string{keys["MSVA"], keys["MSVB"]}
 	slices.Sort(want)
-	parameters := searchParameters{text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit}
-	for name, statement := range map[string]string{"column": searchQueryMeaningSeveral, "joined": searchQueryMeaningSeveralJoined} {
+	parameters := searchParameters{text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	present := searchKinds(0).statements()
+	for name, statement := range map[string]string{"column": present.meaningSeveral, "joined": present.meaningSeveralJoined} {
 		rows, err := database.Pool.Query(context.Background(), statement,
-			searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity())...)
+			presentMeaningArguments(t, context.Background(), database, parameters, queryVector(), embedder.Identity())...)
 		if err != nil {
 			t.Fatalf("%s: run the statement: %v", name, err)
 		}

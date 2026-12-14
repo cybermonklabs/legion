@@ -181,16 +181,20 @@ A change with no own pull request and only an external record corrected can use 
 Only a new version of the Verification document that you approve removes or rewords a check.
 Where the issue's task has the architect's acceptance step, the architect accepted the change before the merge (on the default steps, once the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal and each requirement of its spec among it; the daemon refuses that acceptance while an issue beneath it is still being worked, so a parent is accepted after its children.
 After the merge the role your project's `production_check` names — the tester, unless the setting is `off` — checks the change in production and records what it saw as results of the issue's checks that run after the merge, with each result's line on the pull request, so look in both places.
-Each look that finds the deploy missing says when it wants to look again; besides that, only the
-check's bound and the retry of a look nobody reported bring it back. On its last look a requirement
-still unobserved is `pending`, which closes the check as not run and leaves the issue open; after
-that, each result recorded for a check without a pass brings it back once more.
+Each look that finds the deploy missing says when it wants to look again.
+The named time, the check's bound and the retry of an unreported look start looks.
+The checking session stays reachable between looks, including after the issue closes or its tree starts lingering.
+Role-topic messages, direct Envoy messages and human comments or answers routed by Dispatch reach that session.
+After ordinary idle release frees its unused pod, a message resumes the same saved session without a controller resume.
+It changes no look, next-look time, bound or verdict.
+On its last look a requirement still unobserved is `pending`, which closes the check as not run and leaves the issue open; after that, each result recorded for a check without a pass brings it back once more.
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
 resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
 a re-admission makes them afresh.
 An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
-An issue whose production check is open has its pod for each look: the pod goes when the look
-ends, comes back for the next look, and goes for good when the check closes.
+An open production check keeps its session and schedule, not otherwise-unused compute.
+Normal workspace checks, other active roles, project pause and independent holds still apply.
+When its last check closes, the issue's ordinary close removes any remaining pod.
 
 ## Stop, park or rerun
 
@@ -236,7 +240,7 @@ of the phase the issue stands in, at each boot and then every `controller_wake_i
 | `icebox` | a person or the controller | Parked for the long term. Legion does not run it. |
 | `backlog` | a person, the controller, or the architect that owns a child | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. The architect that owns a child writes `backlog` on it only when a person asked for that, or as the first step of a restart (`backlog`, then `rerun_child`), and it closes a child whose work is done, folded or no longer needed with `done`. Legion does not run it. |
 | `todo` | a person, the controller, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
-| `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner or implementer is working. Work sent back by a failed test or a review returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
+| `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner, the implementer or a role the deployment defines is working its step. Work sent back by a failed test, a review or the fail of such a role's step returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
 | `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
 | `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through the merge and the retro beside it. |

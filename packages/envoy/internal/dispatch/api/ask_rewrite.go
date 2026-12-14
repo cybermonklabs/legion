@@ -114,7 +114,8 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 // before. It decides on the ask as it stands under its owner's lock, so an answer, a decline or an
 // agent's edit that committed while the request waited for that lock is what it reads, and the
 // wording it keeps as the run's original is the ask's then. It answers the ask's project and
-// whether the ask exists, for the request's record.
+// whether the ask exists, for the request's record: once it has read the project, every refusal,
+// the 410 of a deleted document among them, is of an ask that exists.
 func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id string, chosen reviewer.Model) (askRewriteAnswer, string, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -125,19 +126,27 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	if err != nil {
 		return askRewriteAnswer{}, "", false, err
 	}
-	// The owner first, as every write of an ask takes it, so the run's row and its event never
-	// wait on a writer that holds the owner and waits on the ask. The ask is read again under it,
-	// as applyAskRewrite reads it: the read above ran before the lock.
-	if _, _, err := ownerStatus(ctx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx)); err != nil {
-		return askRewriteAnswer{}, "", false, err
-	}
-	ask, scope, err := s.readAskForTransition(ctx, tx, id)
-	if err != nil {
-		return askRewriteAnswer{}, "", false, err
-	}
 	project, err := readAskProject(ctx, tx, id)
 	if err != nil {
 		return askRewriteAnswer{}, "", false, err
+	}
+	// The owner first, as every write of an ask takes it, so the run's row and its event never
+	// wait on a writer that holds the owner and waits on the ask. The ask is read again under it,
+	// as applyAskRewrite reads it: the read above ran before the lock. A question held in,
+	// anchored to or owned by a deleted document is refused 410 ARTIFACT_DELETED before its state
+	// is read. The record's document check is shared with Define (refuseDeletedAskDocument).
+	if _, _, err := ownerStatus(ctx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx), refusesDeleted); err != nil {
+		return askRewriteAnswer{}, project, true, err
+	}
+	ask, document, scope, err := s.readAskForTransition(ctx, tx, id)
+	if err != nil {
+		return askRewriteAnswer{}, project, true, err
+	}
+	if err := document.deletedError(); err != nil {
+		return askRewriteAnswer{}, project, true, err
+	}
+	if err := refuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask, "")); err != nil {
+		return askRewriteAnswer{}, project, true, err
 	}
 	switch {
 	case s.deps.RewriteDefine == nil:
@@ -189,6 +198,9 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		return askRewriteAnswer{}, project, true, err
 	}
 	s.publish(ctx, event)
+	// The run sends the asking session its side question and appends the rewrite's events after
+	// this answer (runAskRewrite), so the answer cannot name who the write reaches.
+	partialWriteRecipients(ctx)
 	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
 	return askRewriteAnswer{AskID: ask.ID, Started: true, Rewrite: rewrite}, project, true, nil
 }
@@ -346,12 +358,14 @@ type reviewerCall struct {
 	Fault            string `json:"fault,omitempty"`
 }
 
-// callsOf is calls as a record keeps them (reviewerCall).
+// callsOf is calls as a record keeps them (reviewerCall). The served model is the provider's
+// text, so it is kept with line feeds alone (pmdoc.LineFeeds), as every text a write stores is;
+// the deployment is the configured one and is kept as it is.
 func callsOf(calls []reviewer.Call) []reviewerCall {
 	read := make([]reviewerCall, len(calls))
 	for i, call := range calls {
 		read[i] = reviewerCall{
-			Purpose: call.Purpose, Deployment: call.Deployment, Served: call.Served,
+			Purpose: call.Purpose, Deployment: call.Deployment, Served: pmdoc.LineFeeds(call.Served),
 			InputTokens: call.Usage.Input, OutputTokens: call.Usage.Output,
 			CacheWriteTokens: call.Usage.CacheWrite, CacheReadTokens: call.Usage.CacheRead,
 			Fault: string(call.Fault),
@@ -466,8 +480,9 @@ func (s *server) askAddress(ctx context.Context, id string) string {
 // "", where the run is no longer the ask's run in progress; it writes nothing, and answers why,
 // where the ask is no longer open or its wording is no longer read, the wording the run read. A
 // refusal of the edit path, the document's or the route's own (askRewriteRefusal), is a reason
-// too. Everything up to Commit is the read phase (Docs.Join): the edit and the run's row queue
-// their writes on the ledger, and Commit sends them as one batch.
+// too, and so is the 410 ARTIFACT_DELETED of a document a delete marked during the run.
+// Everything up to Commit is the read phase (Docs.Join): the edit and the run's row queue their
+// writes on the ledger, and Commit sends them as one batch.
 func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (string, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -480,12 +495,27 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 	if err != nil {
 		return "", err
 	}
-	if _, _, err := ownerStatus(documentCtx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx)); err != nil {
+	// A question held in, anchored to or owned by a document deleted during the run takes no
+	// rewrite, as startAskRewrite refuses one. Each 410 ARTIFACT_DELETED is the run's reason
+	// (askRewriteRefusal), so the person reads who deleted the document and when.
+	refused := func(err error) (string, error) {
+		if reason := s.askRewriteRefusal(err); reason != "" {
+			return reason, nil
+		}
 		return "", err
 	}
-	ask, scope, err := s.readAskForTransition(documentCtx, tx, run.askID)
+	if _, _, err := ownerStatus(documentCtx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx), refusesDeleted); err != nil {
+		return refused(err)
+	}
+	ask, document, scope, err := s.readAskForTransition(documentCtx, tx, run.askID)
 	if err != nil {
 		return "", err
+	}
+	if err := document.deletedError(); err != nil {
+		return refused(err)
+	}
+	if err := refuseDeletedAskDocument(documentCtx, tx, refs.AskScopeOf(ask, "")); err != nil {
+		return refused(err)
 	}
 	// The run's row is read under the ask's owner's lock, which every writer of its run and its
 	// state holds first (startAskRewrite, writeAskRewriteFailure), so it takes no row lock.
@@ -653,7 +683,8 @@ func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, 
 	if err != nil {
 		return err
 	}
-	if _, _, err := ownerStatus(ctx, owner, lockedOwnerRead(tx)); err != nil {
+	// The failure writes no text of the ask's document, so it is recorded on a deleted one too.
+	if _, _, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), readsDeleted); err != nil {
 		return err
 	}
 	var (

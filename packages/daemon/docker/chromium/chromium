@@ -1,0 +1,93 @@
+#!/bin/sh
+# chromium on the worker image's PATH: /usr/local/bin/chromium is a link to
+# /opt/chromium-launcher/bin/chromium, this file (packages/daemon/docker/worker.Dockerfile, the
+# toolchain stage). The image carries no browser. This launcher runs the Chrome for Testing
+# release that /opt/chromium-launcher/pin names, the image's ARG CHROMIUM_VERSION and ARG
+# CHROMIUM_SHA256, and downloads it from Google's Chrome for Testing archive the first time a pod
+# launches it. Oh My Pi's browser tools and agent-browser both find it as `chromium` on PATH, so
+# neither downloads a browser of its own.
+#
+# `chromium --version`, that one argument alone, prints the pinned version and exits 0: it
+# downloads nothing and starts nothing. The image build's toolchain step and the browser row of
+# the capability check (packages/daemon/internal/capabilities/image.go) run it, so neither ever
+# fetches the browser.
+#
+# Every other call runs the browser. Where the pod's install of the pin is there, the launcher
+# execs its chrome with the caller's arguments unchanged: it adds none, the sandbox flags among
+# them, so each caller's own launch flags reach the browser as they would reach any chrome. Where
+# the install is not there, chromium-install beside this file makes it: it fetches the pinned
+# chrome-linux64.zip, checks its SHA-256 before it unpacks anything, leaves the archive's
+# WidevineCdm directory out, and renames the unpacked tree into place in one step, so a launch
+# finds a whole install or none. A failed fetch, a SHA-256 that does not match or any other failed
+# step installs nothing and runs nothing: the launcher exits 1 after `chromium: ...` lines on
+# stderr that name the failure. Nothing falls back to another browser.
+#
+# The install is <cache>/<version>-<SHA-256>. In an issue pod <cache>
+# is /legion/scratch/cache/ms-playwright/legion-chrome-for-testing. ms-playwright is already
+# protected by the pod's cache trimmer (playwrightRegistryDir, internal/launcher/volumepaths.go).
+# The child name starts with no browser prefix recognized by Playwright 1.64.1's
+# isBrowserDirectory, so its normal registry garbage collection leaves this tree alone.
+# The launcher uses that fixed pod path rather than XDG_CACHE_HOME, which a role's command may
+# override, so every role reuses one install. Outside a writable /legion/scratch it uses
+# ${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright/legion-chrome-for-testing.
+#
+# chromium-install runs under /usr/bin/flock on <cache>, so the pod's roles launching at once
+# download the browser once, and in a session of its own (setsid), so a caller that stops waiting
+# for a first launch and kills its process group does not stop the install with it: agent-browser
+# 0.45.0 waits 30 seconds for the browser and then sends its process group SIGKILL
+# (cli/src/native/cdp/chrome.rs), and the next launch finds the install there. An installer killed
+# before its rename leaves staging that the next installer removes under the lock; one killed
+# after it leaves at most an empty staging directory (chromium-install). The installer's output
+# goes to a log the launcher unlinks as soon as it opens it, so a launcher killed mid-install
+# leaves no file in the cache; a failed install prints the log on stderr.
+set -eu
+pin=/opt/chromium-launcher/pin
+version='' sha256=''
+while IFS='=' read -r key value; do
+	case $key in
+	CHROMIUM_VERSION) version=$value ;;
+	CHROMIUM_SHA256) sha256=$value ;;
+	esac
+done <"$pin"
+case $version in
+'' | *[!0-9.]*)
+	echo "chromium: $pin names no Chrome for Testing version" >&2
+	exit 1
+	;;
+esac
+case $sha256 in
+*[!0-9a-f]*) sha256= ;;
+esac
+if [ "${#sha256}" -ne 64 ]; then
+	echo "chromium: $pin names no SHA-256" >&2
+	exit 1
+fi
+
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+	printf 'Chrome for Testing %s (the pin of /usr/local/bin/chromium, which downloads it at its first launch in a pod)\n' "$version"
+	exit 0
+fi
+
+if [ -d /legion/scratch ] && [ -w /legion/scratch ]; then
+	cache=/legion/scratch/cache/ms-playwright/legion-chrome-for-testing
+else
+	cache=${XDG_CACHE_HOME:-${HOME:?}/.cache}/ms-playwright/legion-chrome-for-testing
+fi
+install=$cache/$version-$sha256
+
+if [ ! -x "$install/chrome" ]; then
+	mkdir -p -- "$cache" 2>/dev/null || { rm -f -- "$cache" && mkdir -p -- "$cache"; }
+	log=$(mktemp "$cache/install.XXXXXX.log")
+	exec 3>"$log" 4<"$log"
+	rm -f -- "$log"
+	echo "chromium: installing Chrome for Testing $version into $install" >&2
+	if ! setsid -w /usr/bin/flock -w 600 -- "$cache" \
+		/opt/chromium-launcher/bin/chromium-install "$cache" "$install" "$version" "$sha256" \
+		</dev/null >&3 2>&3 4<&-; then
+		cat <&4 >&2
+		echo "chromium: Chrome for Testing $version is not installed, so no browser was started" >&2
+		exit 1
+	fi
+	exec 3>&- 4<&-
+fi
+exec "$install/chrome" "$@"
