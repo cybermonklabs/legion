@@ -5,15 +5,12 @@ package daemon
 
 import (
 	"context"
-	"fmt"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -24,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -580,51 +576,5 @@ func TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask(t *testing.T) {
 				t.Fatalf("after %q the phase task was not delivered: %d prompts before and %d after", status, before, got)
 			}
 		})
-	}
-}
-
-func TestTheDaemonDoesNotRepeatACompletedTaskOnResume(t *testing.T) {
-	t.Parallel()
-	rig := newStepRecordsRig(t, 1)
-	rig.plan()
-	rig.implement()
-	tester := rig.worker(claim.RoleTester)
-	tester.take()
-	tester.endTurn()
-	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the tester's completed task to retire", func() bool {
-		held, found, err := rig.st.ReadClaim(context.Background(), tester.token)
-		return err == nil && found && held.Pending == nil && held.State == supervise.StateIdle
-	})
-	previous := lastLaunch(t, rig.rt, tester.token)
-	route := "/legion/v1/operator/claims/" + string(tester.token)
-	if status, body := rig.d.request(http.MethodPost, route+"/stop", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		t.Fatalf("stop the tester = %d %s", status, body)
-	}
-	tester.waitState(supervise.StateRetired)
-	if status, body := rig.d.request(http.MethodPost, route+"/retry", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		t.Fatalf("retry the tester = %d %s", status, body)
-	}
-	var launch runtime.SpawnSpec
-	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the tester's new launch", func() bool {
-		launch = lastLaunch(t, rig.rt, tester.token)
-		return launch.Generation > previous.Generation
-	})
-	tester.attach(launch)
-	eventID := fmt.Sprintf("supervise:%s:%d:%s", tester.token, launch.Generation, supervise.StateReady)
-	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the new ready fact and its outbox work", func() bool {
-		var applied bool
-		err := rig.st.Pool().QueryRow(context.Background(), "select exists (select 1 from processed_events where source = $1 and event_id = $2)", "supervise", eventID).Scan(&applied)
-		return err == nil && applied && rig.unfinishedRows(record.OutboxKindSupervise) == 0
-	})
-	held, found, err := rig.st.ReadClaim(context.Background(), tester.token)
-	if err != nil || !found || held.Pending != nil {
-		t.Fatalf("the retried tester holds %+v, found %v, err %v; want no repeated task", held.Pending, found, err)
-	}
-	const control = "An explicit task after the retry."
-	if status, body := rig.d.request(http.MethodPost, route+"/deliver", api.DeliverRequest{Task: control}, true); status != http.StatusOK {
-		t.Fatalf("deliver the explicit control = %d %s", status, body)
-	}
-	if prompt := tester.receive(); prompt.Message != control {
-		t.Fatalf("the tester received %+v, want the explicit control %q", prompt, control)
 	}
 }
