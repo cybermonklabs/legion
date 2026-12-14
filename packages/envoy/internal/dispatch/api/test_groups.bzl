@@ -9,15 +9,19 @@ function it reaches runs a command (os/exec) or reads the checkout (testcheckout
 GROUPS are the race legs' groups, each as long as one leg. Each group but the last is a
 go_test_part of the package with a -test.run of its names; the package's own go_test skips them
 and NO_DATABASE, so it runs the last group, and a test added later lands there with no edit.
-Moving names from the last group into another, or between groups, rebalances the legs: deal them
-again from one run's race times on the legs' runner, longest first to the group with the least
-modelled time (a serial test's time, or a parallel test's over the package's -parallel of 8),
-starting the second group at api_no_database_test's own modelled time, since that part shares the
-second group's leg. The tests that read the whole repository are in no group: they are
-REPOSITORY_WALKS of the package's BUILD.bazel, a part of their own.
+Moving names from the last group into another, or between groups, rebalances the legs. Deal them
+from one run's race times on the legs' runner, longest first to the group with the least modelled
+time (a serial test's time, or a parallel test's over the package's -parallel of 8, where a test
+with parallel subtests weighs the sum of its outermost parallel subtests' own times), starting the
+second group at api_no_database_test's own modelled time, since that part shares the second
+group's leg. A leg's time follows the CPU its tests and its Postgres spend, and modelled time
+does not see the Postgres side, so then move the heaviest tests out of the group whose leg spends
+the most CPU, test process and Postgres together, until the legs spend about the same. The tests
+that read the whole repository are in no group: they are REPOSITORY_WALKS of the package's
+BUILD.bazel, a part of their own.
 
-Times: the race legs on a 4-core stand-in of the CI runner at 6d7b28b7, a test with parallel subtests weighed by the sum of its outermost parallel subtests' own times.
-Modelled times: group 1 610 s (1422 tests), group 2 610 s (1400 tests), group 3 610 s (1401 tests).
+Times and CPU: the race legs on a 4-core stand-in of the CI runner at a83d0d3a, each leg's test
+binary pinned to 4 CPUs beside its own Postgres on the same CPUs.
 """
 
 NO_DATABASE = [
@@ -598,7 +602,6 @@ GROUPS = [
         "TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding",
         "TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut",
         "TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns",
-        "TestAPriorityListAnswersAsTheMergeBaseAnswers",
         "TestAPriorityPageAnswersAsTheGeneralListing",
         "TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLock",
         "TestAProjectNameOverTheCapIsCapExceededForABearerAndAPerson",
@@ -1760,7 +1763,6 @@ GROUPS = [
         "TestV2ProjectPatchDoesNotWriteRankOrder",
         "TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit",
         "TestV2Retries",
-        "TestV2RouteTour",
         "TestV2StepTasksMatchV1AndPage",
         "TestV2StepWriteOfWhatTheRecordHoldsWritesNothing",
         "TestV2UploadReplacingADocumentChecksTheBaseItNames",
@@ -3169,6 +3171,7 @@ GROUPS = [
         "TestV2RoleHolderSessionSetRefusesABadClaim",
         "TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing",
         "TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing",
+        "TestV2RouteTour",
         "TestV2RouteTourRefusalsAreListedOnTheirOperations",
         "TestWhileTwoBuildsServeAReopenThatRestoresAnAskKeepsTheApprovalCurrent",
         "TestWhoamiAnswersTheScopesEachCredentialHolds",
@@ -3429,6 +3432,7 @@ GROUPS = [
         "TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding",
         "TestAPriorityChangeWithNoEventShowsAtTheNextFreshRead",
         "TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText",
+        "TestAPriorityListAnswersAsTheMergeBaseAnswers",
         "TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill",
         "TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex",
         "TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsToken",
