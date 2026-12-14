@@ -9,8 +9,8 @@ body: |-
     nothing was written. The documentation of the wave release and rerun_child requests says that
     their write of todo answers the same way where it is not made or not known to be made. The
     daemon API contract entries 20261205210926 (merged-new-work-requests) and 20261208114946
-    (check-report-result-prefix) add no route and no answer: the daemon, the plugin and the worker
-    image pair on them.
+    (check-report-result-prefix) add no route, request key or answer key: the daemon, the plugin
+    and the worker image pair on them.
 time: 2026-12-14T13:17:52Z
 custom:
     Issue: pr6106

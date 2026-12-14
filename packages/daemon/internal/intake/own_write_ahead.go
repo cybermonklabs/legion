@@ -20,12 +20,13 @@ type OwnWrite struct {
 	// Asker is the write's row: its issue, reading, status, who asked and its operation.
 	Asker record.OwnWriteAsker
 	// RetakesSameWrite sends the write again under a row of the same write that already holds the
-	// reading (record.OwnWriteAsker.SameWrite), an earlier attempt of it whose key Dispatch answers
-	// how that attempt ended under. Without it any row at the reading holds the write.
+	// reading (record.OwnWriteAsker.SameWrite: the same operation at the same reading), as an outbox
+	// row's next attempt does. Without it any row at the reading holds the write.
 	RetakesSameWrite bool
 	// Send makes the write under row, the row that holds the reading, which this call recorded
-	// where recorded is true. It answers whether Dispatch's answer settles that the write never
-	// lands, which deletes the row: no event of the write comes to take it.
+	// where recorded is true. It answers whether the write never lands, which deletes the row, since
+	// no event of the write comes to take it: Dispatch's answer that settles it, or a write Send
+	// never sent (an acceptance whose set-back could not be queued).
 	Send func(row record.OwnWriteAsker, recorded bool) (neverLands bool, err error)
 	// DropFailed is told a delete of row that failed. The row stands for the issue's next event
 	// past the reading, which takes it, and the write's answer is answered all the same.
@@ -52,10 +53,10 @@ func (e *OwnWriteHeld) Error() string {
 
 // WriteOwnStatus makes write by the protocol each of the daemon's fenced status writes follows. The
 // write is in flight in this daemon's registry (store.InFlight) from before its row is recorded
-// until Send returns, so an event of its issue that would take its asker waits for its answer. Its
-// row is recorded in a transaction of its own that commits before the write goes
-// (record.Store.RecordOwnWriteAsker), so the write's event takes no asker another writer recorded
-// below it. Dispatch's answer that settles that the write never lands deletes the row
+// until WriteOwnStatus returns, after any delete of its row, so an event of its issue that would
+// take its asker waits for its answer. Its row is recorded in a transaction of its own that commits
+// before the write goes (record.Store.RecordOwnWriteAsker), so the write's event takes no asker
+// another writer recorded below it. Send's answer that the write never lands deletes the row
 // (record.Store.DropOwnWriteAsker); every other answer keeps it for the write's event. A nil pool
 // (a test's server) records and tracks nothing and sends the write as recorded.
 func WriteOwnStatus(ctx context.Context, pool *store.Pool, records record.Store, write OwnWrite) error {

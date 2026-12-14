@@ -531,7 +531,7 @@ func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // keeps reason for its first start and, where a held root's release ends the stop
 // (withReadmission), that person's re-admission (record.Store.KeepStartAtNoAct). Admission or a
 // need's completion makes that start on a later fact (startReady), which reads both before moving
-// the task, and reads the reports a return carries for the task from their own rows (carriedFor).
+// the task, and reads the reports a return carries for the task from their own rows (carriedForTask).
 func (e *Engine) waitAtNoAct(ctx context.Context, tx pgx.Tx, s *TaskScope, reason string) (record.Issue, error) {
 	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
 		return record.Issue{}, err

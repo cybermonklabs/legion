@@ -88,7 +88,7 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // carries, whatever its kind (carriedByChange, withChangeReasons, D7), as transition's start names
 // them on a run with no plan rows. Every first start names the reason its own task kept while
 // waiting at no act (waitAtNoAct), and the reported defects the generation carries for that task
-// from a return (carriedFor, withCarried), read from the record: a restart that waited for
+// from a return (carriedForTask, withCarried), read from the record: a restart that waited for
 // unfinished needs, and a later restart after a stop of the waiting task, both name them. A sibling
 // names none, and the gate's opening names none twice, since the change's carry names no task. A
 // child wait keeps that same disclosure.

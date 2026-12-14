@@ -1187,7 +1187,8 @@ A link counts only in the issue's own repository, or in the one Dispatch resolve
 Or they confirm that the work never merged: they set the issue to `backlog`, then `todo`, in
 Dispatch.
 A `backlog` by anyone else leaves the issue closed, so its next `todo` waits again.
-So does a `backlog` that Legion reads only in its boot listing, which names no person.
+A `backlog` that Legion reads only in its boot listing is that person's own where the issue's event log shows the person made that change, so it confirms that the work never merged.
+Where the log shows no person, it names nobody and leaves the issue closed.
 That holds for the operator's `legion issue status` too: under `controller: operator`, the
 controller's agent holds the operator token as well.
 For a closed issue, only that confirmation runs the tree again whole, as a new generation from its

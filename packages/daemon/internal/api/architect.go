@@ -1927,8 +1927,8 @@ type acceptAct struct {
 //  3. It records, before each request it sends, the request's row of the daemon's fenced status
 //     writes, with no asker, under the request's key (record.Store.RecordOwnWriteAsker): so the
 //     request's event takes no route's asker. Where another write's row holds that reading, a write
-//     that has not settled, it fences that write (writeAtRead, fenceOwnWrite) and reads again; a
-//     fence that cannot be posted, and a read after it that fails, are answered 502
+//     that has not settled, it fences that write (writeAtRead, intake.FenceOwnWrite) and reads
+//     again; a fence that cannot be posted, and a read after it that fails, are answered 502
 //     DISPATCH_FAILED naming that fence or that read, whatever code it carries, and nothing is
 //     written or recorded. A row that cannot be recorded is answered 500 RECORD_UNAVAILABLE, and
 //     nothing is written or recorded. Dispatch's verdict refusing the request drops the row; its
