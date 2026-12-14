@@ -375,10 +375,12 @@ type writerOnly struct{ io.Writer }
 
 // FlushError flushes the underlying response writer and returns its error, so
 // http.ResponseController.Flush sees failures through this layer. A flush before any write sends
-// the implicit 200's headers, so it starts the response as that write would. It notes that the
-// answer has been flushed, which serveLogged's last flush reads.
+// the implicit 200's headers where the writer beneath can flush, so there it starts the response
+// as that write would; through one that cannot, it sends nothing, and the status the handler
+// writes after it is still the answer's. It notes that the answer has been flushed, which
+// serveLogged's last flush reads.
 func (rec *recorder) FlushError() error {
-	if rec.status == 0 {
+	if rec.status == 0 && flushes(rec.ResponseWriter) {
 		rec.startResponse(http.StatusOK)
 	}
 	rec.flushed = true
@@ -387,6 +389,21 @@ func (rec *recorder) FlushError() error {
 
 func (rec *recorder) Flush() {
 	_ = rec.FlushError()
+}
+
+// flushes reports whether http.ResponseController can flush w: whether w, or a writer it unwraps
+// to, has FlushError or Flush, where the controller looks for them.
+func flushes(w http.ResponseWriter) bool {
+	for {
+		switch layer := w.(type) {
+		case interface{ FlushError() error }, http.Flusher:
+			return true
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = layer.Unwrap()
+		default:
+			return false
+		}
+	}
 }
 
 // Hijack serves the websocket upgrade, which writes its own answer on the connection it takes.

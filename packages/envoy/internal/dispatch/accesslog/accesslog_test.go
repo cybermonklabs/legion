@@ -1574,6 +1574,40 @@ func TestASmallAnswerKeepsItsContentLengthAndALargeOneStaysChunked(t *testing.T)
 	}
 }
 
+// A handler's flush starts the answer, as the implicit 200 of a first write would, only where the
+// writer beneath the line can flush: through one that cannot, the flush answers
+// http.ErrNotSupported and sends nothing, so the status the handler writes after it is the
+// answer's and the line's. Through one that can, unwrapped or not, the flush sends the 200 and a
+// later status changes neither.
+func TestAFlushStartsTheAnswerOnlyWhereTheWriterCanFlush(t *testing.T) {
+	for _, row := range []struct {
+		name        string
+		writer      func() http.ResponseWriter
+		unsupported bool
+		status      string
+	}{
+		{name: "a writer that cannot flush", writer: func() http.ResponseWriter { return &writerWithoutReadFrom{header: http.Header{}} },
+			unsupported: true, status: "404"},
+		{name: "a writer that flushes", writer: func() http.ResponseWriter { return httptest.NewRecorder() }, status: "200"},
+		{name: "a layer that unwraps to a writer that flushes", writer: func() http.ResponseWriter { return unwrapping{httptest.NewRecorder()} }, status: "200"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			HandlerFunc("/api/v1/issues", func(w http.ResponseWriter, _ *http.Request) {
+				err := http.NewResponseController(w).Flush()
+				if unsupported := errors.Is(err, http.ErrNotSupported); unsupported != row.unsupported || (err != nil && !unsupported) {
+					t.Errorf("the handler's flush answered %v, want http.ErrNotSupported: %v", err, row.unsupported)
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}).ServeHTTP(row.writer(), httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil))
+			got := line(t, logged)
+			if status, _ := valueOf(t, got, "status"); status != row.status {
+				t.Errorf("access-log line %q names status %q, want %q", got, status, row.status)
+			}
+		})
+	}
+}
+
 // Route metadata follows the same recorder through normal, keyed and websocket contexts.
 func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
 	t.Parallel()

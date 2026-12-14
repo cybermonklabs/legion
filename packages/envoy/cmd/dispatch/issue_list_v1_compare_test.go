@@ -141,6 +141,7 @@ type v1Fixture struct {
 	quietParent             string
 	quietOpen               int
 	sessionRoutes           []string
+	priorityAfter           string
 }
 
 // readV1Fixture reads the fixture of corpus from database, and fails t where the corpus holds no
@@ -256,10 +257,10 @@ func v1Pick(choices ...string) (key, what string) {
 // any with own, open, moved, pinned and each route_status with the roster up; each judged
 // route_status with the roster down over a list with a routed issue (the base's 503) and over one
 // with none (the base's 200 and []), and route_status=unknown with it down; updated_since,
-// closed_since and closed_before on boundary times; and pages at the first, a middle, the last and
-// a past-end offset. Every case without limit or offset is an unpaged listing, which the head
-// streams at the present unless it filters a judged route_status. A case names the size or the
-// issue it stands for, and where the corpus holds none such, the nearest it reads instead.
+// closed_since and closed_before on boundary times; pages at the first, a middle, the last and
+// a past-end offset; and priority cursor pages with their refusals on other forms and at a cut.
+// With no limit, offset or after, the present streams unless it judges route_status or serves one
+// priority's stored order. Where the corpus lacks the named size, the case names its substitute.
 func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 	c := f.corpus
 	var cases []v1CompareCase
@@ -318,6 +319,16 @@ func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 	add("advances the largest priority", v1Query("advances", priorities[0]))
 	add("advances repeated: the two largest priorities", v1Query("advances", priorities[0], "advances", priorities[1]))
 	add("advances "+openListIs+", open", v1Query("advances", openList, "open", "true"))
+	add("priority page: the first two issues", v1Query("advances", priorities[0], "limit", "2"))
+	add("priority page: after the first two issues", v1Query("advances", priorities[0], "limit", "2", "after", f.priorityAfter))
+	add("priority page: after alone uses the default limit", v1Query("advances", priorities[0], "after", f.priorityAfter))
+	add("priority page: open after the first two issues", v1Query("advances", priorities[0], "open", "true", "limit", "2", "after", f.priorityAfter))
+	add("after refused without a priority", v1Query("after", f.priorityAfter))
+	add("after refused beside project", v1Query("advances", priorities[0], "project", c.LargestProject, "after", f.priorityAfter))
+	add("after refused beside two priorities", v1Query("advances", priorities[0], "advances", priorities[1], "after", f.priorityAfter))
+	add("after refused beside an offset", v1Query("advances", priorities[0], "offset", "1", "after", f.priorityAfter))
+	add("after refused when malformed", v1Query("advances", priorities[0], "after", "not-a-cursor"))
+	add("after refused when repeated", v1Query("advances", priorities[0], "after", f.priorityAfter, "after", f.priorityAfter))
 	add("advances none", v1Query("advances", "none"))
 	add("advances any", v1Query("advances", "any"))
 	add("advances any and own over backlog and icebox, the second fault of GET /api/v1/priorities",
@@ -707,6 +718,10 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	f := readV1Fixture(t, database, corpus)
 	roster := startV1Roster(t, f.sessionRoutes)
 	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
+	f.priorityAfter = v1PriorityCursor(t, pair.reader, pair.head, corpus.Priorities[0].ID)
+	if baseAfter := v1PriorityCursor(t, pair.reader, pair.base, corpus.Priorities[0].ID); baseAfter != f.priorityAfter {
+		t.Fatalf("the first priority pages answered different cursors: head=%q base=%q", f.priorityAfter, baseAfter)
+	}
 	cases := v1CompareMatrix(f)
 	var up, down []v1CompareCase
 	for _, c := range cases {
@@ -749,6 +764,30 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	roster.down.Store(false)
 	t.Logf("%s: the head streamed %d of its answers to the matrix (their request lines carry stream_fetches)", profile, streamed+v1StreamedAnswers(pair.head)-before)
 	tally.report(t, "c-v1-same over "+profile.String())
+}
+
+// v1PriorityCursor waits for process to serve priority's first two-issue page from its stored
+// order, because only that page answers next_after, and answers that cursor.
+func v1PriorityCursor(t *testing.T, reader *v1Reader, process *dispatchProcess, priority string) string {
+	t.Helper()
+	read := v1CompareRead{name: "the first stored priority page", path: "/api/v1/issues?" + v1Query("advances", priority, "limit", "2")}
+	return testwait.Until(t, "the priority page to answer its continuation cursor after the fills finish", func() (string, bool) {
+		answer := reader.read(t, process, read)
+		if answer.cut != nil || answer.status != http.StatusOK {
+			t.Fatalf("the first priority page: status=%d cut=%v body=%.300s", answer.status, answer.cut, answer.body)
+		}
+		var page struct {
+			Issues    []json.RawMessage `json:"issues"`
+			NextAfter string            `json:"next_after"`
+		}
+		if err := json.Unmarshal(answer.body, &page); err != nil {
+			t.Fatalf("decode the first priority page: %v", err)
+		}
+		if len(page.Issues) != 2 {
+			t.Fatalf("the first priority page holds %d issues, want 2", len(page.Issues))
+		}
+		return page.NextAfter, page.NextAfter != ""
+	})
 }
 
 // v1StreamedAnswers is how many of the comparison's reads p has logged as streamed answers so far:
@@ -1104,4 +1143,65 @@ func TestTheV1CompareMatrixCoversEveryIssueListQueryKey(t *testing.T) {
 		}
 	}
 	t.Logf("%d cases read the %d query keys issueListQuery declares: %s", len(cases), len(declared), strings.Join(declared, ", "))
+}
+
+// TestTheV1CompareMatrixResumesAStoredPriorityPage reads the matrix's after rows from one built
+// server: the page after the cursor holds the rows after the first two, and each refusal, and
+// every after at a cut, answers 400 INVALID_QUERY.
+func TestTheV1CompareMatrixResumesAStoredPriorityPage(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(t.Context(), database.Pool, issuelistseed.AccessTree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{})
+	process.waitHealthy(t)
+	reader := newV1Reader(t, corpus.PinnedBy)
+	priority := corpus.Priorities[0].ID
+	after := v1PriorityCursor(t, reader, process, priority)
+	firstFour := reader.read(t, process, v1CompareRead{
+		name: "the first four priority issues",
+		path: "/api/v1/issues?" + v1Query("advances", priority, "limit", "4"),
+	})
+	var first struct {
+		Issues []struct{ Key string } `json:"issues"`
+	}
+	if err := json.Unmarshal(firstFour.body, &first); err != nil || len(first.Issues) != 4 {
+		t.Fatalf("the first four priority issues: status=%d body=%.300s err=%v", firstFour.status, firstFour.body, err)
+	}
+	for _, row := range v1CompareMatrix(v1Fixture{corpus: corpus, priorityAfter: after}) {
+		if !strings.HasPrefix(row.name, "priority page:") && !strings.HasPrefix(row.name, "after refused") {
+			continue
+		}
+		for _, read := range row.reads() {
+			t.Run(read.name, func(t *testing.T) {
+				answer := reader.read(t, process, read)
+				parsed, err := url.Parse(read.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantStatus := http.StatusOK
+				if strings.HasPrefix(row.name, "after refused") || (parsed.Query().Has("after") && parsed.Query().Has("as_of")) {
+					wantStatus = http.StatusBadRequest
+				}
+				if answer.cut != nil || answer.status != wantStatus {
+					t.Fatalf("status=%d cut=%v body=%.300s, want %d", answer.status, answer.cut, answer.body, wantStatus)
+				}
+				if wantStatus == http.StatusBadRequest {
+					var refusal struct{ Code string }
+					if err := json.Unmarshal(answer.body, &refusal); err != nil || refusal.Code != "INVALID_QUERY" {
+						t.Fatalf("body=%.300s err=%v, want INVALID_QUERY", answer.body, err)
+					}
+				} else if row.name == "priority page: after the first two issues" {
+					var resumed struct {
+						Issues []struct{ Key string } `json:"issues"`
+					}
+					if err := json.Unmarshal(answer.body, &resumed); err != nil || !slices.Equal(resumed.Issues, first.Issues[2:]) {
+						t.Fatalf("the resumed page=%v err=%v, want %v", resumed.Issues, err, first.Issues[2:])
+					}
+				}
+			})
+		}
+	}
 }

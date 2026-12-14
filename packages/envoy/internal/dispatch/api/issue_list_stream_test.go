@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -204,7 +206,7 @@ func streamFakeListener(t *testing.T, roster *fakeRoster) string {
 		roster.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL
 }
 
@@ -347,7 +349,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 			})
 			setIssueStreamTestBlock(t, served)
 			ts := httptest.NewServer(handler)
-			t.Cleanup(ts.Close)
+			testcleanup.Add(t, ts.Close)
 
 			target := "/api/v1/issues?project=" + corpus.LargestProject
 			// Capture the buffered reference bytes once via the buffered seam.
@@ -376,7 +378,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 						}
 						return nil
 					})
-					t.Cleanup(func() {
+					testcleanup.Add(t, func() {
 						select {
 						case <-release:
 						default:
@@ -691,7 +693,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		})
 		setIssueStreamTestBlock(t, served)
 		ts := httptest.NewServer(handler)
-		t.Cleanup(ts.Close)
+		testcleanup.Add(t, ts.Close)
 		rigs = append(rigs, scaleRig{
 			n:      n,
 			ts:     ts,
@@ -742,7 +744,7 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	logged := captureLog(t)
 
 	ts := httptest.NewServer(handler)
-	t.Cleanup(ts.Close)
+	testcleanup.Add(t, ts.Close)
 
 	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
 	if err != nil {
@@ -1763,8 +1765,10 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 // TestEveryUnpagedListingFormStreams is the inventory test over every query key declared on
 // issueListQuery (routes_shapes.go): it fails if any key of issueListQuery has no row, verifies
 // that every unpaged form at the present streams (writing its first block before its last fetch
-// over a list longer than one block), and verifies that paged forms, as_of reads, and judged
-// route_status states stay buffered.
+// over a list longer than one block), and verifies that paged forms, as_of reads, judged
+// route_status states, an after= this server cannot page (400 INVALID_QUERY) and an unpaged
+// listing of one priority's issues once the server sends that page its own statement
+// (priorityPageSource, after the fills of priority_members) stay buffered.
 //
 // Base verdict: fails at the base commit (no unpaged form streams at the base).
 func TestEveryUnpagedListingFormStreams(t *testing.T) {
@@ -1835,6 +1839,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	}
 	// Read a valid as_of cut slightly after seeding.
 	cut := time.Now().UTC().Format(time.RFC3339)
+	cursor := priorityPageCursorOf(model.IssueSummary{Key: parentKey, Status: "todo", Rank: "a", CreatedAt: time.Now().UTC()})
 
 	// Build the inventory table covering every query tag of issueListQuery.
 	type formRow struct {
@@ -1842,8 +1847,13 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		name       string
 		target     string
 		wantStream bool
+		// wantStatus is the answer's status, 200 where it is zero.
+		wantStatus int
 		// listenerDown disables the fake listener so route_status=unknown matches >= 3 rows.
 		listenerDown bool
+		// servedPage runs the fills of priority_members before the row, so the server sends a
+		// listing of one priority's issues that page's own statement; it is the last row's.
+		servedPage bool
 	}
 	rows := []formRow{
 		{key: "", name: "bare unpaged", target: "/api/v1/issues", wantStream: true},
@@ -1867,6 +1877,8 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		{key: "limit", name: "paged limit (buffered)", target: "/api/v1/issues?project=INV&limit=2", wantStream: false},
 		{key: "offset", name: "paged offset (buffered)", target: "/api/v1/issues?project=INV&offset=1", wantStream: false},
 		{key: "as_of", name: "as_of cut (buffered)", target: "/api/v1/issues?project=INV&as_of=" + url.QueryEscape(cut), wantStream: false},
+		{key: "after", name: "after while the server sends the listing's text (refused, buffered)", target: "/api/v1/issues?advances=" + prioID + "&after=" + url.QueryEscape(cursor), wantStream: false, wantStatus: http.StatusBadRequest},
+		{key: "", name: "advances=<id> once its page is served (buffered)", target: "/api/v1/issues?advances=" + prioID, wantStream: false, servedPage: true},
 	}
 
 	// Inventory check: every query tag declared on issueListQuery must appear in rows.
@@ -1897,6 +1909,13 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	logged := captureLog(t)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			if row.servedPage {
+				fillPriorityMembers(t, rawDB)
+				testwait.Until(t, "the server to send a priority's page its own statement", func() (struct{}, bool) {
+					_, served := served.priorityPageSource(ctx)
+					return struct{}{}, served
+				})
+			}
 			roster.down.Store(row.listenerDown)
 			served.rosters.ttl, served.rosters.silenceTTL = 0, 0
 
@@ -1923,8 +1942,8 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, row.target, nil)
 			req.Header.Set("X-Dispatch-User", "alice")
 			handler.ServeHTTP(sink, req)
-			if sink.Code != http.StatusOK {
-				t.Fatalf("GET %s: status=%d body=%s", row.target, sink.Code, sink.Body.String())
+			if want := cmp.Or(row.wantStatus, http.StatusOK); sink.Code != want {
+				t.Fatalf("GET %s: status=%d body=%s, want %d", row.target, sink.Code, sink.Body.String(), want)
 			}
 
 			stmts := sent.Statements()[before:]
@@ -1970,8 +1989,8 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 // TestEveryStreamedListingAnswersTheUnpagedStatementsBytes proves R6's fourth term (and R3) over
 // seedListCorpus with its component attachments and routed issues: every streamed form of the
 // inventory answers byte for byte the buffered answer of the same request (through the base path
-// readIssueListing + WriteJSON, including listPinnedIssuesQuery with the caller's login for
-// pinned=true), with and without Dispatch-Trees: 1, and for an empty list.
+// readIssueListing + WriteJSON, including the pinned listing text (listingTextsV1) with the
+// caller's login for pinned=true), with and without Dispatch-Trees: 1, and for an empty list.
 //
 // Base verdict: passes at the base commit (both sides run the buffered path when the buffered
 // seam is absent); at the head it proves the streamed path is byte-identical to the buffered path.

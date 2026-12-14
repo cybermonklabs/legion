@@ -107,7 +107,10 @@ type issueStream struct {
 	blockSize   int
 	// issues holds one fetch's issues, which fetch resets and refills: each block is written
 	// before the next fetch reads its rows.
-	issues []model.IssueSummary
+	issues  []model.IssueSummary
+	row     issueSummaryRow
+	targets []any
+	actors  actorDecodeCache
 	// block holds one fetch's bytes: the stream builds each block of the body in it, then
 	// writes it with one Write. encoder writes each issue into block.
 	block   bytes.Buffer
@@ -142,6 +145,8 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 		blockSize: cmp.Or(s.issueStreamBlockSize, defaultIssueStreamBlockSize),
 	}
 	stream.issues = make([]model.IssueSummary, 0, stream.blockSize)
+	stream.targets = stream.row.targets()
+	stream.actors = make(actorDecodeCache)
 	stream.encoder = json.NewEncoder(&stream.block)
 	if cause, err := stream.run(ctx, bound); err != nil {
 		stream.fail(ctx, cause, err)
@@ -235,14 +240,16 @@ func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) (
 	}
 	defer rows.Close()
 	stream.issues = stream.issues[:0]
+	// Distinct actors across a listing must not make the cache grow with the project.
+	clear(stream.actors)
 	fetched := 0
 	for rows.Next() {
-		var row issueSummaryRow
-		if err := rows.Scan(row.targets()...); err != nil {
+		stream.row = issueSummaryRow{}
+		if err := rows.Scan(stream.targets...); err != nil {
 			return nil, 0, err
 		}
 		fetched++
-		issue, err := row.resolveWith(nil)
+		issue, err := stream.row.resolveWith(stream.actors)
 		if err != nil {
 			return nil, 0, err
 		}

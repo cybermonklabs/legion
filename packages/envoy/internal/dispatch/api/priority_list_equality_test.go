@@ -38,9 +38,9 @@ import (
 // of them open, listCorpusAdvancing under any and the rest under none.
 //
 // /api/v2's list writes texts of its own (issue_list_v2.go), over its own filters, which main's
-// frozen texts do not cover, so each of its requests is held to the bytes a server whose priority
-// page is off answers (newGeneralListingServer), and to answering an issue. Last, an issue
-// parentDepthCap+1 links below an issue that states the same priority is
+// frozen texts do not cover; its answers are held by the /api/v2 issue-list tests
+// (v2_issue_filters_test.go, v2_issue_page_test.go). Last, an issue parentDepthCap+1 links below an
+// issue that states the same priority is
 // added to the corpus (seedOriginPastTheCap), which `own=true` must keep as main's text does, and a
 // chain of parentDepthCap+2 issues whose root alone holds a priority, a repository and a component
 // attachment (seedValuesPastTheCap), whose issue parentDepthCap links below the root takes all
@@ -204,68 +204,12 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	// Direct database writes can leave statuses outside the lifecycle. The complete listing
 	// must keep their place after every lifecycle status, on both plans and in every fill phase.
 	archivePriorityMembers(t, corpus.database, third, true)
-	thirdTotal := 0
 	for _, priority := range corpus.priorities[:3] {
 		for _, open := range []bool{false, true} {
 			target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
-			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
-			if want.total == 0 {
+			if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); want.total == 0 {
 				t.Fatalf("%s answers no issue, so its complete-listing comparison proves nothing", target)
 			}
-			if priority == third && !open {
-				thirdTotal = want.total
-			}
-		}
-	}
-
-	generalHandler, _ := newGeneralListingServer(t, corpus.database)
-	readV2 := func(handler http.Handler, target string) *httptest.ResponseRecorder {
-		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, target, nil)
-		request.Header.Set("X-Dispatch-User", "alice")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
-		}
-		return response
-	}
-	for _, target := range []string{
-		"/api/v2/issues?advances=" + largest + "&limit=50",
-		"/api/v2/issues?advances=" + largest + "&open=true&limit=50",
-		"/api/v2/issues?advances=" + largest,
-		"/api/v2/issues?advances=" + second + "&limit=50",
-		"/api/v2/issues?advances=" + second + "&open=true&limit=50",
-		"/api/v2/issues?advances=" + third + "&limit=50",
-		"/api/v2/issues?advances=" + third + "&open=true&limit=50",
-		fmt.Sprintf("/api/v2/issues?advances=%s&limit=50&offset=%d", third, max(0, thirdTotal-4)),
-		"/api/v2/issues?advances=" + largest + "&status=in_progress&limit=50",
-		"/api/v2/issues?advances=" + largest + "&status=&limit=50",
-		"/api/v2/issues?advances=" + largest + "&parent=" + corpus.parents[0] + "&limit=50",
-		"/api/v2/issues?advances=" + largest + "&parent=&limit=50",
-		"/api/v2/issues?advances=" + largest + "&label=alpha&limit=50",
-		"/api/v2/issues?advances=" + largest + "&priority=1&limit=50",
-		"/api/v2/issues?advances=" + largest + "&moved=true&limit=50",
-		"/api/v2/issues?advances=" + largest + "&moved=false&limit=50",
-		"/api/v2/issues?advances=" + largest + "&own=false&limit=50",
-		"/api/v2/issues?advances=" + largest + "&pinned=false&limit=50",
-		"/api/v2/issues?advances=" + largest + "&updated_from=" + moment(listCorpusIssues/2) + "&limit=50",
-		"/api/v2/issues?advances=" + largest + "&updated_to=" + moment(listCorpusIssues/2) + "&limit=50",
-		"/api/v2/issues?advances=" + largest + "&closed_from=" + moment(listCorpusIssues/3) + "&limit=50",
-		"/api/v2/issues?advances=" + largest + "&closed_to=" + moment(2*listCorpusIssues/3) + "&limit=50",
-		"/api/v2/issues?advances=" + largest + "&project=PRD02&limit=50",
-		"/api/v2/issues?advances=" + largest + "&ref=" + corpus.parents[0] + "&limit=50",
-		"/api/v2/issues?advances=" + largest + "&session=&limit=50",
-		"/api/v2/issues?advances=" + largest + "&own=true&limit=50",
-		"/api/v2/issues?advances=none&limit=50&offset=100",
-		"/api/v2/issues?advances=" + largest + "&advances=" + second + "&limit=50",
-	} {
-		response := readV2(handler, target)
-		if !bytes.Equal(response.Body.Bytes(), readV2(generalHandler, target).Body.Bytes()) {
-			t.Fatalf("%s answered other bytes than the general /api/v2 listing", target)
-		}
-		if listed := decodeBody[issueListPageV2](t, response); listed.Total == nil || *listed.Total == 0 {
-			t.Errorf("%s answers no issue, so its comparison proves nothing", target)
 		}
 	}
 
