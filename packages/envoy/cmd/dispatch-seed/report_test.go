@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestRunSeedsATinyScaleUnderEachProfile holds the command to exiting 0 at minScale under each
@@ -65,7 +66,7 @@ func TestReportDistributionsReadsEveryFigureOfAnEmptyDatabase(t *testing.T) {
 		t.Run(profile.name, func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
-			r := seedRun{database: database, sizes: profile.sizes, out: &out}
+			r := seedRun{database: database, sizes: profile.sizes, out: &out, form: versions.HeadForm}
 			if err := r.reportDistributions(t.Context()); err != nil {
 				t.Fatalf("reportDistributions on an empty database: %v", err)
 			}
