@@ -157,8 +157,9 @@ func readExcerptFreshness(t *testing.T, database *store.Store, artifactID string
 // GET /api/v2/references answer every excerpt state for a reader who sees all (alice) and a reader
 // who may not see the citing document (bob): an unmentioned target, a recorded artifact mention
 // and rendered block mention, a version that leaves excerpts unchanged, one that changes an
-// excerpt, an upload over 2,000 blocks before and after its drains, an edit of a document over
-// 2,000 blocks through POST /api/v1/artifacts/{id}/edits, an unrendered upload before and after
+// excerpt, an upload over the block bound before and after its drains, an edit of a document over
+// that bound through POST /api/v1/artifacts/{id}/edits before and after the block-index pass, an
+// unrendered upload before and after
 // its drains, a deleted target block, and a document behind its latest version before and after
 // MarkStaleExcerpts and reconciliation.
 func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
@@ -288,7 +289,8 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("notes v3 stored row = %+v, want version 3 and text %q", row, smallText3)
 	}
 
-	// State 5 (and State 2's artifact mentions edge): an upload of a version over 2,000 blocks.
+	// State 5 (and State 2's artifact mentions edge): an upload of a version over the block bound
+	// (docs' deferBlockIndexBlocks).
 	// Before its drains, no block_refs exist and excerpt_version is null, so the routes list the
 	// document's artifact mentions edge with the document's name; after excerpt reconciliation
 	// (before block index), the routes serve the artifact mentions edge with the block's text;
@@ -335,10 +337,13 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	assertMention("large upload after drains (keep)", largeKeepRef, heavy.RefKey, "block", heavy.ID, keepBlock, largeKeepText)
 	assertMention("large upload after drains (edit)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditBefore)
 
-	// State 6: an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits.
-	// The edit renders and records in its own request: new text right after it, nothing owed
-	// (DriftedExcerptsAt lists no document), the row whose cut changed is stamped at the edit's
-	// version (2) while the unchanged row keeps its stamp (1), and freshness moves to 2.
+	// State 6: an edit of a document over the block bound through POST /api/v1/artifacts/{id}/edits.
+	// The edit's version holds more blocks than a write indexes in its own request, so it leaves
+	// its blocks to the block-index reconciliation as an upload does (docs' indexDocument): the
+	// edited target's block edge keeps the text the index holds until the block-index pass, which
+	// gives it the new text. Then nothing is owed (DriftedExcerptsAt lists no document), the row
+	// whose cut changed is stamped at the edit's version (2) while the unchanged row keeps its stamp
+	// (1), and freshness moves to 2.
 	editedLarge := editDocument(t, handler, heavy.ID, map[string]any{
 		"ops":     []map[string]any{{"op": "replace", "find": "Initial passage", "with": "Edited passage"}},
 		"summary": "Edit one cited paragraph of a large document",
@@ -346,6 +351,14 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	if editedLarge.Code != http.StatusOK {
 		t.Fatalf("edit large document: status=%d body=%s", editedLarge.Code, editedLarge.Body.String())
 	}
+	if indexed := blockIndexVersion(t, database, heavy.ID); indexed != nil {
+		t.Fatalf("large edit indexed blocks at %d, want nil (deferred past %d)", *indexed, itemsOverTheBlockBound)
+	}
+	assertMention("large document edit before the block-index pass (edited target)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditBefore)
+	if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
+		t.Fatalf("reconcile large edit block index = %+v, %v; want 1 document", tick, err)
+	}
+	requireIndexedAt(t, database, heavy.ID, 2)
 	assertMention("large document edit (unchanged target)", largeKeepRef, heavy.RefKey, "block", heavy.ID, keepBlock, largeKeepText)
 	assertMention("large document edit (edited target)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditAfter)
 	if drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 50, nil); err != nil || len(drifted) != 0 {
