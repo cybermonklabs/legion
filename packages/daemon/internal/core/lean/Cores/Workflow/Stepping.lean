@@ -98,6 +98,19 @@ def entryRun (runs : List Run) (task : String) (place : Int64) (role : String) :
       ran := true
   return (found, ran)
 
+/-- Go's `roleEntryRun`: `role`'s run of its highest entry on the issue; equal entries prefer the
+later task, then the later place. -/
+def roleEntryRun (runs : List Run) (role : String) : Run × Bool := Id.run do
+  let mut found : Run := default
+  let mut ran := false
+  for run in runs do
+    if run.role == role &&
+        (!ran || ((compare run.entry found.entry).then <| (compare run.task found.task).then
+          (compare run.place found.place)) == .gt) then
+      found := run
+      ran := true
+  return (found, ran)
+
 def highestEntry (runs : List Run) (role : String) : Int64 := Id.run do
   let mut high : Int64 := 0
   for run in runs do
@@ -254,6 +267,8 @@ def reportedPhase (s : State) (r : Report) (stands : Phase) : Phase := Id.run do
   let (found, ok) := reportedRun s r
   if !ok then
     return stands
+  if found.phase != "" then
+    return found.phase
   let (ti, ok) := taskIndex s.tasks found.task
   if ok then
     let (step, ok) := stepAt (s.tasks.getD ti default) found.place

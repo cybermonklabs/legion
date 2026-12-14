@@ -50,6 +50,7 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   let place := rolePlace t r.role
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
+  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
   let mut worker := entry.claim
   let (_, ok) := stepAt t place
   if ok && !ran then
@@ -128,8 +129,8 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   if deferred then
     row := { row with decision.deferred := deferredStuck s.pullRequest row }
   st := { st with s.rows := putRow st.s.rows row }
-  st := closeOwed st (fun o => o.task == t.id && o.place == place && o.role == r.role && o.entry == entry.entry)
-    OutcomeAdvanced
+  st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
+    o.entry == entry.entry) OutcomeAdvanced
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
@@ -140,7 +141,8 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
       st := (emit st { (default : Effect) with
         kind := EffectReportStep
         step := { (default : StepRecord) with
-          task := t.id, place, role := r.role, claim := row.claim, entry := entry.entry, record := row.record } }).2
+          task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
+          record := row.record } }).2
     return settleStep st
   if !takes then
     word := ""
@@ -234,7 +236,8 @@ def moveOnMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Noti
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
   return st
 
-def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
+def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool) : Bool × Stepping :=
+    Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
   if !st.s.attests || implements t || (attestedInputs st.s t t.«at»).length == 0 then
@@ -257,16 +260,24 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Boo
       continue
     let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
                                reviewHead := row.decision.head, reviewBody := row.decision.body }
+    let «from» := input.«at»
     input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
+    let mut tells : List Effect := []
+    if round then
+      let (counted, told) := countRound st.s input (ownPull input) «from»
+      input := counted
+      tells := told
     st := { st with s.tasks := putTask st.s.tasks ii input }
-    let «from» := st.effects.length
+    let owed := st.effects.length
     st := enterMovedBack st input true carried "" default
-    st := { st with effects := oweFailedFrom st.effects «from» id why }
+    st := { st with effects := oweFailedFrom st.effects owed id why }
+    for e in tells do
+      st := (emit st e).2
   return (true, st)
 
 def returnWorkMovedBack (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (round : Bool) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let (returned, st) := returnAttestedMovedBack st ti carried
+  let (returned, st) := returnAttestedMovedBack st ti carried round
   if returned then
     return st
   let mut st := st
@@ -444,6 +455,7 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   let place := rolePlace t r.role
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
+  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
   let mut worker := entry.claim
   let (_, ok) := stepAt t place
   if ok && !ran then
@@ -523,8 +535,8 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
     row := { row with decision.deferred := deferredStuck s.pullRequest row }
   st := { st with s.rows := putRow st.s.rows row }
   st := { st with s.movedAt := «at» }
-  st := closeOwed st (fun o => o.task == t.id && o.place == place && o.role == r.role && o.entry == entry.entry)
-    OutcomeAdvanced
+  st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
+    o.entry == entry.entry) OutcomeAdvanced
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
@@ -535,7 +547,8 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
       st := (emit st { (default : Effect) with
         kind := EffectReportStep
         step := { (default : StepRecord) with
-          task := t.id, place, role := r.role, claim := row.claim, entry := entry.entry, record := row.record } }).2
+          task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
+          record := row.record } }).2
     return settleStep st
   if !takes then
     word := ""

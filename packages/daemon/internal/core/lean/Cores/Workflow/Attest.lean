@@ -651,6 +651,11 @@ def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
   if t.wait != WaitAttestation then { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
   else st
 
+/-- Go's `ownPull`: the pull request of `t`'s own branch, which a review round counted on `t` reads.
+It follows `returnAttested` in `attest.go`, whose copy is in `Step.lean`. -/
+def ownPull (t : Task) : PullRequest :=
+  { (default : PullRequest) with state := t.pullState, head := t.pullHead, mergeForward := t.pullMergeForward }
+
 def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
