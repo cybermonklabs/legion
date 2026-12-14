@@ -151,9 +151,7 @@ export function MessageBox({
     unsent.write(name, { body: quoted.text, replacement: "" });
     placeQuote(quoted);
   });
-  // A body sends as written, except one that opens with `/` after whitespace, which goes trimmed:
-  // `deliveryPlan` reads `/btw` and `/aside` only at the start of the body.
-  const words = body.trimStart().startsWith("/") ? body.trim() : body;
+  const words = body.trim();
   // A quote alone (`> ` lines) is the words a reply answers, not the reader's own.
   const empty = ownWords(body).trim() === "";
   const send = () => {

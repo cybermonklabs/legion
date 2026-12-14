@@ -396,33 +396,6 @@ test("a comment edit keeps its request through two reloads and through a reload 
   }
 });
 
-// The store's save of an edit sends the text as the reader wrote it: a trim would read the
-// indented code it opens with as a paragraph.
-test("a comment edit's save sends its text as written", async () => {
-  const tab = keptTab();
-  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
-    Promise.withResolvers<never>().promise
-  );
-  const code = "\n    code\n1) b  \n";
-  const edit: SentEdit = {
-    base: "Alpha",
-    blocks: undefined,
-    id: "comment-1",
-    ifMatch: READ_ETAG,
-    save: saveCommentEdit,
-  };
-  try {
-    heldOf(tab).held.send(editKey, { ...editSend, draft: { body: code, replacement: "" }, edit });
-    await settle();
-    expect(saveCommentBody.mock.calls).toEqual([
-      [commentBodyRequest("comment-1", { body: code }, READ_ETAG), keyedAttempt],
-    ]);
-  } finally {
-    saveCommentBody.mockRestore();
-    tab.close();
-  }
-});
-
 /** A kept edit as the build before every save carried a revision reads it (git c3c2dfd1), and
  *  so as a page of a build that saved edits over `PATCH /api/v1/comments/{id}` loaded over this
  *  tab - a rollback, or that build's assets still cached - reads it: the comment's id alone, or

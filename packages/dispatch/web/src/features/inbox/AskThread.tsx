@@ -470,7 +470,7 @@ export function AskReplyComposer({
       ask,
       inboxSend: inInbox,
       questionWords: question.line(),
-      text: draft.text,
+      text: draft.text.trim(),
     });
   };
 

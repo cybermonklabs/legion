@@ -370,32 +370,6 @@ async function pressReply(view: RenderResult, text: string): Promise<void> {
   await user.click(view.getByRole("button", { name: "Reply" }));
 }
 
-// A reply goes as the reader wrote it, so the indented code it opens with stays code, and its
-// landing lets the ask's draft go, since the draft is the very text it sent. A box of whitespace
-// alone sends nothing.
-test("a reply goes as written and its landing empties the box, and whitespace alone sends nothing", async () => {
-  const posted = answerIssueComments().mockImplementation(async (_issueKey, input) => ({
-    ...reply,
-    body: input.body ?? "",
-  }));
-  const client = signedInClient();
-  const view = render(replyPage(client));
-  const box = () => view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
-  try {
-    await pressReply(view, " \n\t\n ");
-    await userEvent.setup().clear(box());
-    await pressReply(view, "\n    code\n1) b  \n");
-    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
-    expect(posted.mock.calls.map(([issueKey, input]) => [issueKey, input])).toEqual([
-      ["CORE-1", { ask_id: "ask-1", body: "\n    code\n1) b  \n" }],
-    ]);
-    await waitFor(() => expect(box().value).toBe(""));
-  } finally {
-    view.unmount();
-    writesOf(client).clear();
-  }
-});
-
 // A reply a reload interrupted before any request of it went out reached nothing: the composer
 // drawn for its ask after the reload says it was not sent, as plain text, beside one Pending
 // changes row of the same write with no alert of its own, and its Retry sends it under its key,

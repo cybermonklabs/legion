@@ -910,7 +910,7 @@ export function useAskAnswerForm({
   };
   const sendClarification = () => {
     if (clarificationRefusal !== null) return;
-    const text = answerText;
+    const text = answerText.trim();
     submitGuard.guard(() => {
       markAnswerQuestionBack(ask.id, answerText);
       clarification.mutate({ ask, questionWords: question.line(), text });
