@@ -1247,7 +1247,7 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
-		name string
+		name    string
 		stopped bool
 	}{
 		{name: "admitted"},
