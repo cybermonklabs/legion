@@ -495,12 +495,12 @@ module stall_notice_envoy_claim_clock_replay {
 module stall_notice_envoy_fast_liveness {
   import stall_notice_envoy_scenarios as S
   import stall_notice_envoy(
-    PRS=Set("A"),READS=Set(false,true),MAX_HEAD=0,MAX_BASE=1,MAX_LOST=1,MAX_REPEAT=0,
+    PRS=Set("A"),READS=Set(false,true),MAX_HEAD=1,MAX_BASE=1,MAX_LOST=1,MAX_REPEAT=0,
     MAX_CLOSE=1,MAX_OFFLINE=0,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=0,
   ) as M from "./stall_notice_envoy"
   var phase: int
   action init = {
-    nondet scenario=0.to(3).oneOf()
+    nondet scenario=0.to(4).oneOf()
     nondet reads=Set(false,true).oneOf()
     all {
       phase'=if(scenario==3) 0 else 12,
@@ -508,6 +508,7 @@ module stall_notice_envoy_fast_liveness {
         if(scenario==3) {...S::idle,leave:1,subscribe:1,close:1}
         else if(scenario==1) {...S::idle,base:1,lost:1}
         else if(scenario==2) {...S::idle,scanDeadline:false}
+        else if(scenario==4) {...S::idle,head:1}
         else S::idle),
     }
   }
