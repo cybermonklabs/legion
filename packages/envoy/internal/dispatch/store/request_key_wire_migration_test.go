@@ -169,8 +169,8 @@ func TestTheRequestRoleNormalizesOnlyTheRequestKeyAnswerItWrites(t *testing.T) {
 	const audience = `{"known":true,"items":[],"event_ids":[]}`
 	const value = `{"n":9007199254740993,"text":"\u003cprivate\u003e"}`
 	if _, err := database.Pool.Exec(ctx, `
-		insert into request_keys (login, idempotency_key, request_digest, method, path, status, headers, response)
-		values ('bob@example.com', 'other', 'digest', 'POST', '/write', 200, '{"X-Other":["kept"]}', convert_to('other answer', 'UTF8'))
+		insert into request_keys (login, idempotency_key, request_digest, method, path, status, headers, response, leased_at, committed_at)
+		values ('bob@example.com', 'other', 'digest', 'POST', '/write', 200, '{"X-Other":["kept"]}', convert_to('other answer', 'UTF8'), null, now())
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -179,9 +179,9 @@ func TestTheRequestRoleNormalizesOnlyTheRequestKeyAnswerItWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := request.Exec(viewer, `
-		insert into request_keys (login, idempotency_key, request_digest, method, path, status, headers, response)
+		insert into request_keys (login, idempotency_key, request_digest, method, path, status, headers, response, leased_at, committed_at)
 		values ('alice@example.com', 'own', 'digest', 'POST', '/write', 200,
-			'{"Dispatch-Canonical-Write-Value":["OK"]}', $1)
+			'{"Dispatch-Canonical-Write-Value":["OK"]}', $1, null, now())
 	`, []byte(`{"value":`+value+`,"write_recipients":`+audience+"}\n")); err != nil {
 		t.Fatalf("normalize an answer under the request role: %v", err)
 	}
@@ -197,9 +197,9 @@ func TestTheRequestRoleNormalizesOnlyTheRequestKeyAnswerItWrites(t *testing.T) {
 		t.Errorf("request-role normalization stored body %q and headers %v, want the original value and its recipient metadata", body, headers)
 	}
 	if _, err := request.Exec(viewer, `
-		insert into request_keys (login, idempotency_key, request_digest, method, path, status, headers, response)
+		insert into request_keys (login, idempotency_key, request_digest, method, path, status, headers, response, leased_at, committed_at)
 		values ('alice@example.com', 'invalid', 'digest', 'POST', '/write', 200,
-			'{"Dispatch-Canonical-Write-Value":["OK"]}', convert_to('{"write_recipients":{}}', 'UTF8'))
+			'{"Dispatch-Canonical-Write-Value":["OK"]}', convert_to('{"write_recipients":{}}', 'UTF8'), null, now())
 	`); !isSQLState(err, "22023") {
 		t.Fatalf("request-role write of an envelope without its value returned %v, want SQLSTATE 22023", err)
 	}
