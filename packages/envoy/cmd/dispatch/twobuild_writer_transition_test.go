@@ -54,6 +54,36 @@ type writerTransitionFile struct {
 	OwnLossLimit string                      `json:"own_loss_limit"`
 	Admitted     []writerTransitionAdmission `json:"admitted"`
 	Inputs       []writerTransitionInput     `json:"inputs"`
+	// SharedWritings are the earlier builds' browser writings of the shared set's inputs, by input
+	// name and then by commit. They live here, not in the shared file, because the record task's
+	// script regenerates that file whole.
+	SharedWritings map[string]map[string]writerTransitionWritings `json:"shared_writings"`
+
+	// shared is the shared input set row A adds where DISPATCH_WRITER_TRANSITION_SHARED_INPUTS
+	// names it.
+	shared *writerTransitionShared
+}
+
+// writerTransitionShared is the shared input set (pmdoc/testdata/twobuild-shared-inputs.json): the
+// head and main commits its generator ran at, and its inputs.
+type writerTransitionShared struct {
+	Recorded struct {
+		Head string `json:"head"`
+		Main string `json:"main"`
+	} `json:"recorded"`
+	Inputs []writerTransitionInput `json:"inputs"`
+
+	path string
+}
+
+// writerTransitionMark is a cell of a shared input whose reading c-writer-trees leaves unasserted:
+// the head's writer whose writing it reads (go, live or headless), the reader (parse,
+// parseForWrite or engine), the path of the subtree it leaves out, and the sentence that leaves it.
+type writerTransitionMark struct {
+	Writer   string `json:"writer"`
+	Reader   string `json:"reader"`
+	Path     string `json:"path"`
+	Sentence string `json:"sentence"`
 }
 
 type writerTransitionAdmission struct {
@@ -103,9 +133,14 @@ type writerTransitionInput struct {
 	POpen            string                                     `json:"p_open"`
 	PreviousWritings map[string]writerTransitionWritings        `json:"previous_writings"`
 	CurrentWritings  map[string]writerTransitionWritings        `json:"current_writings"`
+	Unasserted       []writerTransitionMark                     `json:"unasserted"`
+	// ExpectedByWriter holds a writer's (go, live or headless) readings to its tree alone, in place
+	// of expected and allowed.
+	ExpectedByWriter map[string]json.RawMessage `json:"expected_by_writer"`
 
 	seed, expected, roomExpected, deleted, roomDeleted *pmdoc.Node
 	allowed                                            []*pmdoc.Node
+	expectedByWriter                                   map[string]*pmdoc.Node
 	// otherSeed and otherExpected are a task's seed and expected tree with the other checked
 	// state; afterOnly is deleted as a plain item.
 	otherSeed, otherExpected, afterOnly *pmdoc.Node
@@ -245,7 +280,9 @@ func writerTransitionTasked(raw json.RawMessage, change func(attrs map[string]an
 	return tree, task, err
 }
 
-func writerTransitionLoad(t *testing.T) writerTransitionFile {
+// writerTransitionLoad reads the witness's input file, and with withShared, row A's, the shared input
+// set that DISPATCH_WRITER_TRANSITION_SHARED_INPUTS names, where it names one.
+func writerTransitionLoad(t *testing.T, withShared bool) writerTransitionFile {
 	t.Helper()
 	path := os.Getenv("DISPATCH_WRITER_TRANSITION_INPUTS")
 	if path == "" {
@@ -275,6 +312,22 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 	if len(file.Inputs) == 0 {
 		t.Fatalf("%s holds no input", path)
 	}
+	if sharedPath := os.Getenv("DISPATCH_WRITER_TRANSITION_SHARED_INPUTS"); withShared && sharedPath != "" {
+		raw, err := os.ReadFile(sharedPath)
+		if err != nil {
+			t.Fatalf("read the shared input set: %v", err)
+		}
+		shared := &writerTransitionShared{path: sharedPath}
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(shared); err != nil {
+			t.Fatalf("decode %s: %v", sharedPath, err)
+		}
+		if file.Inputs, err = writerTransitionJoin(file.Inputs, shared.Inputs, file.SharedWritings); err != nil {
+			t.Fatalf("%s and %s: %v", path, sharedPath, err)
+		}
+		file.shared = shared
+	}
 	names := map[string]bool{}
 	for index := range file.Inputs {
 		input := &file.Inputs[index]
@@ -282,6 +335,12 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 			t.Fatalf("%s: input name %q is empty, repeated or holds more than lower-case letters, digits and -", path, input.Name)
 		}
 		names[input.Name] = true
+		for _, mark := range input.Unasserted {
+			if !slices.Contains([]string{"go", "live", "headless"}, mark.Writer) || !slices.Contains([]string{"parse", "parseForWrite", "engine"}, mark.Reader) ||
+				mark.Sentence == "" || strings.Trim(mark.Path, "0123456789.") != "" {
+				t.Fatalf("%s: input %s: unasserted mark %+v names no writer (go, live, headless), reader (parse, parseForWrite, engine), dotted path or sentence", path, input.Name, mark)
+			}
+		}
 		decode := func(member string, raw json.RawMessage) *pmdoc.Node {
 			tree, err := writerTransitionDecode(raw)
 			if err != nil {
@@ -348,6 +407,15 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 		}
 		for _, allowed := range input.Allowed {
 			input.allowed = append(input.allowed, decode("allowed", allowed))
+		}
+		for writer, tree := range input.ExpectedByWriter {
+			if !slices.Contains([]string{"go", "live", "headless"}, writer) {
+				t.Fatalf("%s: input %s: expected_by_writer names %q, not go, live or headless", path, input.Name, writer)
+			}
+			if input.expectedByWriter == nil {
+				input.expectedByWriter = map[string]*pmdoc.Node{}
+			}
+			input.expectedByWriter[writer] = decode("expected_by_writer "+writer, tree)
 		}
 		for index := range input.RoomAllowed {
 			allowance := &input.RoomAllowed[index]
@@ -418,6 +486,34 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 		}
 	}
 	return file
+}
+
+// writerTransitionJoin is the default file's inputs and then the shared set's, each shared input
+// holding the earlier builds' writings shared_writings records for it. A name that stands twice
+// across both files is refused. An entry for an input the set lacks is left unread, so that a part
+// of the set runs alone.
+func writerTransitionJoin(defaults, shared []writerTransitionInput, writings map[string]map[string]writerTransitionWritings) ([]writerTransitionInput, error) {
+	names := map[string]bool{}
+	for _, input := range defaults {
+		names[input.Name] = true
+	}
+	joined := slices.Clone(defaults)
+	for _, input := range shared {
+		if names[input.Name] {
+			return nil, fmt.Errorf("the input name %q stands twice across both files", input.Name)
+		}
+		names[input.Name] = true
+		input.PreviousWritings = writings[input.Name]
+		joined = append(joined, input)
+	}
+	return joined, nil
+}
+
+// writerTransitionSharedNote names the commits the shared set records and the head this run is at,
+// which the run does not check against each other.
+func writerTransitionSharedNote(shared *writerTransitionShared, head string) string {
+	return fmt.Sprintf("the shared input set %s, %d inputs, recorded at head %s and main %s; this run is at %s",
+		shared.path, len(shared.Inputs), shared.Recorded.Head, shared.Recorded.Main, head)
 }
 
 // writerTransitionEarlierKey answers whether key names an earlier build in the input file: its full
@@ -559,11 +655,11 @@ type writerTransitionWant struct {
 	markdown, room, version []*pmdoc.Node
 }
 
-// writerTransitionWritten is the want of a document whose input blocks the operation wrote, with
-// before's and after's blocks beside them.
-func writerTransitionWritten(input *writerTransitionInput, before, after []*pmdoc.Node) writerTransitionWant {
+// writerTransitionWritten is the want of a document whose input blocks the operation wrote from
+// copy, with before's and after's blocks beside them.
+func writerTransitionWritten(input *writerTransitionInput, copy string, before, after []*pmdoc.Node) writerTransitionWant {
 	var trees []*pmdoc.Node
-	for _, tree := range append([]*pmdoc.Node{input.expected}, input.allowed...) {
+	for _, tree := range input.expectedFor(copy) {
 		trees = append(trees, writerTransitionWith(tree, before, after))
 	}
 	return writerTransitionWant{markdown: trees, room: trees}
@@ -572,10 +668,45 @@ func writerTransitionWritten(input *writerTransitionInput, before, after []*pmdo
 // writerTransitionUntouched is the want of a document whose input blocks no route wrote: a room
 // update, an edit of another block, or a write the build answered as unchanged, none of which
 // settles the room's list attributes.
-func writerTransitionUntouched(input *writerTransitionInput, after []*pmdoc.Node) writerTransitionWant {
-	want := writerTransitionWritten(input, nil, after)
+func writerTransitionUntouched(input *writerTransitionInput, copy string, after []*pmdoc.Node) writerTransitionWant {
+	want := writerTransitionWritten(input, copy, nil, after)
 	want.room = []*pmdoc.Node{writerTransitionWith(input.roomExpected, nil, after)}
 	return want
+}
+
+// writerTransitionCopyWriter is the writer whose writing each browser copy holds; every other copy,
+// and a document a room holds, is a build's Go writing.
+var writerTransitionCopyWriter = map[string]string{"current-live": "live", "previous-live": "live", "current-headless": "headless", "previous-headless": "headless"}
+
+// expectedFor is each tree a reading of a document written from copy may give: for each writer
+// whose writing copy holds, its expected_by_writer tree where the input has one, else expected
+// and allowed.
+func (input *writerTransitionInput) expectedFor(copy string) []*pmdoc.Node {
+	names, _, _ := strings.Cut(copy, "-to-")
+	writers := map[string]bool{}
+	for _, name := range strings.Split(names, "+") {
+		writer, browser := writerTransitionCopyWriter[name]
+		if !browser {
+			writer = "go"
+		}
+		writers[writer] = true
+	}
+	var trees []*pmdoc.Node
+	general := false
+	for _, writer := range []string{"go", "live", "headless"} {
+		if !writers[writer] {
+			continue
+		}
+		if tree, held := input.expectedByWriter[writer]; held {
+			trees = append(trees, tree)
+		} else {
+			general = true
+		}
+	}
+	if general {
+		trees = append(append(trees, input.expected), input.allowed...)
+	}
+	return trees
 }
 
 // writerTransitionWantOf is the want of a document every read of which must give tree, an
@@ -632,11 +763,12 @@ var writerTransitionHostRoutes = []string{"insert", "block-replace", "suggestion
 func (doc *writerTransitionDocument) cellOf(mode, build, read, outcome, detail string) writerTransitionCell {
 	authored := ""
 	if doc.input.expected != nil && len(doc.want.markdown) > 0 {
+		authoredTree := doc.input.expectedFor(doc.copy)[0]
 		switch {
-		case writerTransitionDifference(doc.input.expected, doc.want.markdown[0]) == "":
+		case writerTransitionDifference(authoredTree, doc.want.markdown[0]) == "":
 			authored = "input"
 		case slices.Contains(writerTransitionHostRoutes, doc.route) &&
-			writerTransitionDifference(writerTransitionWith(doc.input.expected, []*pmdoc.Node{writerTransitionParagraph("Host.")}, nil), doc.want.markdown[0]) == "":
+			writerTransitionDifference(writerTransitionWith(authoredTree, []*pmdoc.Node{writerTransitionParagraph("Host.")}, nil), doc.want.markdown[0]) == "":
 			authored = "host"
 		}
 	}
@@ -757,6 +889,9 @@ func (run *writerTransitionRun) report() {
 	assert(run.t, root)
 	run.t.Logf("writer transition timing: whole row %s, process stops and starts %s, cells %s; %d cells",
 		time.Since(run.started).Round(time.Second), run.restarts.Round(time.Second), (time.Since(run.started) - run.restarts).Round(time.Second), len(run.cells))
+	if run.file.shared != nil {
+		run.t.Log(writerTransitionSharedNote(run.file.shared, run.currentCommit))
+	}
 }
 
 func (run *writerTransitionRun) judge(t *testing.T, cell writerTransitionCell) {
@@ -805,6 +940,15 @@ func (run *writerTransitionRun) verdict(cell writerTransitionCell) (string, stri
 		return "fail", "a missing entry or capture fails the cell in the gate-open pairing, never a skip: " + cell.skip
 	case cell.skip != "":
 		return "skip", cell.skip
+	}
+	if mark, marked := run.markOf(cell); marked && !cell.stored {
+		observed := cell.outcome
+		if observed == "" {
+			observed = "the authored tree"
+		}
+		return "pass", fmt.Sprintf("marked evidence, which the release check does not grade: left unasserted by its mark, writer %s, reader %s, path %q (%s); observed: %s", mark.Writer, mark.Reader, mark.Path, mark.Sentence, observed)
+	}
+	switch {
 	case cell.outcome == "":
 		return "pass", ""
 	case cell.stored && !run.cutoverEvidence():
@@ -837,6 +981,42 @@ func (run *writerTransitionRun) verdict(cell writerTransitionCell) (string, stri
 // build that lacks the change. Beside one that carries it, every cell of both rows is graded.
 func (run *writerTransitionRun) cutoverEvidence() bool {
 	return run.cutover && !run.self && !run.earlierCarries
+}
+
+// writerTransitionMarkedCopies are the current build's copies whose writing a mark's writer names.
+var writerTransitionMarkedCopies = map[string]string{"go": "current-live-text", "live": "current-live", "headless": "current-headless"}
+
+// markOf answers the mark of the shared input that leaves cell unasserted. Only a reading cell is
+// marked: a write's answer, its refusal included, and every count stay graded. A marked cell holds
+// the head's marked reading of the marked writer's copy: under reader parse, a read on the current
+// build of exactly that copy's bytes; under parseForWrite, a read of a document that copy's write
+// to the current build stored, and was not since written by the other build, since every read of
+// it holds what that write parsed. The witness takes no reading of the browser engine, so an
+// engine mark leaves no cell of it unasserted.
+func (run *writerTransitionRun) markOf(cell writerTransitionCell) (writerTransitionMark, bool) {
+	if !slices.Contains(writerTransitionTextReads, cell.read) && cell.read != "room" {
+		return writerTransitionMark{}, false
+	}
+	for _, mark := range run.marks[cell.input] {
+		name := writerTransitionMarkedCopies[mark.Writer]
+		switch mark.Reader {
+		case "parse":
+			if cell.build != "current" || cell.read == "room" {
+				continue
+			}
+			for _, copy := range run.copies[cell.input] {
+				if copy.skip == "" && slices.Contains(copy.names, name) && cell.text == copy.text {
+					return mark, true
+				}
+			}
+		case "parseForWrite":
+			names, target, _ := strings.Cut(cell.copy, "-to-")
+			if strings.HasPrefix(target, "current") && cell.writer == "current" && slices.Contains(strings.Split(names, "+"), name) {
+				return mark, true
+			}
+		}
+	}
+	return writerTransitionMark{}, false
 }
 
 // evidenceAllowed keeps predecessor and recorded-control exemptions out of every pairing whose
@@ -1102,7 +1282,9 @@ type writerTransitionRun struct {
 	// control and input.
 	unrelated map[string]*writerTransitionDocument
 	// ownLoss are each input's measured copies of the own_loss entry the run reads.
-	ownLoss  map[string][]writerTransitionMeasured
+	ownLoss map[string][]writerTransitionMeasured
+	// marks are the unasserted marks of each shared input that holds any.
+	marks    map[string][]writerTransitionMark
 	mu       sync.Mutex
 	cells    []writerTransitionCell
 	restarts time.Duration
@@ -1142,6 +1324,15 @@ func writerTransitionNewRun(t *testing.T, file writerTransitionFile) *writerTran
 	run.carriesOwnCopy = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, writerTransitionMarkerRoots, file.OwnCopyMarker), "current": writerTransitionHolds(t, current, writerTransitionMarkerRoots, file.OwnCopyMarker)}
 	run.currentCommit = defectsCheckoutCommit(t)
 	run.self = run.builds.build.commit == run.currentCommit
+	if file.shared != nil {
+		t.Log(writerTransitionSharedNote(file.shared, run.currentCommit))
+	}
+	run.marks = map[string][]writerTransitionMark{}
+	for _, input := range file.Inputs {
+		if len(input.Unasserted) > 0 {
+			run.marks[input.Name] = input.Unasserted
+		}
+	}
 	run.gateOpen = writerTransitionGateOpen(run.self, run.earlierCarries, run.carriesP["earlier"])
 	t.Logf("P (p_marker %q): the earlier build %t, the current build %t; the equal-byte fallback (fallback_marker %q): the earlier build %t, the current build %t; the own-rendering rule (own_copy_marker %q): the earlier build %t, the current build %t; the current build %s the change; the gate-open pairing %t, whose entries a missing commit key reads under gate-open; own_loss_limit %q",
 		file.PMarker, run.carriesP["earlier"], run.carriesP["current"], file.FallbackMarker, run.carriesFallback["earlier"], run.carriesFallback["current"],
@@ -1497,7 +1688,7 @@ func writerTransitionEdit(editor *docstest.Peer, change func(*pmdoc.Node) error)
 // page's first open with that build's page parameters sends it.
 func (run *writerTransitionRun) seed(input *writerTransitionInput, build, route string, after []*pmdoc.Node) *writerTransitionDocument {
 	doc := &writerTransitionDocument{input: input, phase: run.phase, route: route, issue: run.issue,
-		name: route + "-" + input.Name + "-" + uuid.NewString()[:8] + ".md", writer: build, want: writerTransitionUntouched(input, after)}
+		name: route + "-" + input.Name + "-" + uuid.NewString()[:8] + ".md", writer: build, want: writerTransitionUntouched(input, "", after)}
 	doc.id, _ = uploadVersionedDocument(run.t, run.process(build), run.issue, doc.name, "Seeding.\n")
 	editor := openPageEditor(run.t, run.process(build), doc.id, run.pages[build], "Seeding.\n")
 	// openPageEditor returns with the answer to one of its asks still on its way.
@@ -2024,7 +2215,7 @@ var writerTransitionRoutes = []string{"whole-upload", "new-spec", "rebuild-with-
 
 func (run *writerTransitionRun) document(input *writerTransitionInput, route, group, copy, build string) *writerTransitionDocument {
 	return &writerTransitionDocument{input: input, phase: run.phase, route: route, group: group, copy: copy, issue: run.issue,
-		name: route + "-" + input.Name + "-" + uuid.NewString()[:8] + ".md", writer: build, want: writerTransitionWritten(input, nil, nil)}
+		name: route + "-" + input.Name + "-" + uuid.NewString()[:8] + ".md", writer: build, want: writerTransitionWritten(input, copy, nil, nil)}
 }
 
 func (run *writerTransitionRun) upload(doc *writerTransitionDocument, build, text string, header http.Header) bool {
@@ -2099,7 +2290,7 @@ func (run *writerTransitionRun) submit(input *writerTransitionInput, copy writer
 			_, ok = run.write(doc, build, http.MethodPost, "/api/v1/artifacts/"+doc.id+"/rebuild", writerTransitionBody(map[string]string{"markdown": copy.text}), user)
 		case "insert", "block-replace", "suggestion-accept":
 			doc.id, _ = uploadVersionedDocument(run.t, run.process(build), run.issue, doc.name, "Host.\n\nTarget.\n")
-			doc.want = writerTransitionWritten(input, host, nil)
+			doc.want = writerTransitionWritten(input, doc.copy, host, nil)
 			edits := "/api/v1/artifacts/" + doc.id + "/edits"
 			switch route {
 			case "insert":
@@ -2282,7 +2473,7 @@ func (run *writerTransitionRun) writtenUnlessUnchanged(doc *writerTransitionDocu
 	case err != nil:
 		run.add(doc, "once", doc.writer, "room", "not observed: "+err.Error(), "")
 	case after != before:
-		doc.want = writerTransitionWritten(doc.input, nil, nil)
+		doc.want = writerTransitionWritten(doc.input, doc.copy, nil, nil)
 	default:
 		run.add(doc, "once", doc.writer, "response", "", "the build answered the write as unchanged: its room took no update")
 	}
@@ -2366,11 +2557,11 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 				continue
 			}
 			doc.writer = build
-			doc.want = writerTransitionUntouched(input, []*pmdoc.Node{writerTransitionParagraph("Tail, edited.")})
+			doc.want = writerTransitionUntouched(input, doc.copy, []*pmdoc.Node{writerTransitionParagraph("Tail, edited.")})
 		case "old-page-append":
 			paragraph := writerTransitionParagraph("Appended by a page of the earlier build.")
-			doc.want = writerTransitionUntouched(input, []*pmdoc.Node{paragraph})
-			doc.want.version = writerTransitionWritten(input, nil, nil).markdown
+			doc.want = writerTransitionUntouched(input, doc.copy, []*pmdoc.Node{paragraph})
+			doc.want.version = writerTransitionWritten(input, doc.copy, nil, nil).markdown
 			if !run.pending(doc, build, run.pages["earlier"], func(tree *pmdoc.Node) error {
 				tree.Children = append(tree.Children, writerTransitionClone(paragraph))
 				return nil
@@ -2513,7 +2704,7 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 			}
 			run.add(doc, "once", build, "response", "", "restored")
 			doc.writer = build
-			doc.want = writerTransitionUntouched(input, []*pmdoc.Node{paragraph})
+			doc.want = writerTransitionUntouched(input, doc.copy, []*pmdoc.Node{paragraph})
 		case "unrelated-append":
 			var source *writerTransitionDocument
 			if uploads := run.uploaded[input.Name+"|"+other]; build == "earlier" && len(uploads) > 0 {
@@ -2570,7 +2761,7 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 				continue
 			}
 			if control == "own-copy-after-edit" {
-				if difference := writerTransitionMatch(writerTransitionWritten(input, nil, nil).markdown, reading); difference != "" {
+				if difference := writerTransitionMatch(writerTransitionWritten(input, "", nil, nil).markdown, reading); difference != "" {
 					run.add(doc, "once", build, "own-copy", "the own copy departs from its authored reading: "+difference, strconv.Quote(text))
 					continue
 				}
@@ -2630,7 +2821,7 @@ func (run *writerTransitionRun) unrelatedSources(phases []string) {
 				if !run.upload(doc, "current", text, asUser(dispatchTestLogin)) {
 					continue
 				}
-				doc.want = writerTransitionWritten(input, nil, target)
+				doc.want = writerTransitionWritten(input, "", nil, target)
 				doc.want.room = slices.Concat(doc.want.room, input.roomAllowedFor("whole-upload", "current", nil, target))
 				run.unrelated[phase+"|"+control+"|"+input.Name] = doc
 			}
@@ -2866,13 +3057,13 @@ func (run *writerTransitionRun) ownCopy(doc *writerTransitionDocument, build, te
 		return false
 	}
 	run.ungraded(doc, build, writerTransitionOwnCopyFailure, "own_copy_marker")
-	doc.want = writerTransitionUntouched(doc.input, nil)
+	doc.want = writerTransitionUntouched(doc.input, doc.copy, nil)
 	reading, err := pmdoc.Parse(text)
 	if err != nil {
 		run.add(doc, "once", build, "own-copy", "the own copy does not read: "+err.Error(), strconv.Quote(text))
 		return false
 	}
-	if difference := writerTransitionMatch(writerTransitionWritten(doc.input, nil, nil).markdown, reading); difference != "" {
+	if difference := writerTransitionMatch(writerTransitionWritten(doc.input, doc.copy, nil, nil).markdown, reading); difference != "" {
 		run.add(doc, "once", build, "own-copy", "the own copy departs from its authored reading: "+difference, strconv.Quote(text))
 		return false
 	}
@@ -3141,7 +3332,7 @@ func (run *writerTransitionRun) oldCopy(doc *writerTransitionDocument, build, te
 		detail: fmt.Sprintf("the earlier build's old copy %q", text)}
 	want, wanted := []*pmdoc.Node{doc.input.afterOnly}, "the item holding only After"
 	if run.earlierCarries {
-		want, wanted = writerTransitionWritten(doc.input, nil, nil).markdown, "the input's authored tree"
+		want, wanted = writerTransitionWritten(doc.input, doc.copy, nil, nil).markdown, "the input's authored tree"
 	}
 	difference := ""
 	if tree, err := pmdoc.Parse(text); err != nil {
@@ -3185,7 +3376,7 @@ func (run *writerTransitionRun) unchangedUnderP(doc *writerTransitionDocument, b
 	if !run.upload(doc, build, text, asUser(dispatchTestLogin)) {
 		return false
 	}
-	doc.want = writerTransitionUntouched(doc.input, nil)
+	doc.want = writerTransitionUntouched(doc.input, doc.copy, nil)
 	run.versionCount(doc, build, number)
 	carried := true
 	doc.approval = &carried
@@ -3225,7 +3416,7 @@ func (run *writerTransitionRun) matchedUpload(doc *writerTransitionDocument, bui
 		run.add(doc, "once", build, "response", "not observed: the old copy does not read: "+err.Error(), strconv.Quote(text))
 		return false
 	}
-	doc.want = writerTransitionUntouched(doc.input, nil)
+	doc.want = writerTransitionUntouched(doc.input, doc.copy, nil)
 	if !keeps {
 		doc.want = writerTransitionWantOf(reading, nil)
 	}
@@ -3363,7 +3554,7 @@ func (run *writerTransitionRun) description(input *writerTransitionInput, build 
 	if cell.tree, err = pmdoc.Parse(stored); err != nil {
 		cell.outcome = "the stored description does not read: " + err.Error()
 	} else {
-		cell.outcome = writerTransitionMatch(writerTransitionWritten(input, nil, nil).markdown, cell.tree)
+		cell.outcome = writerTransitionMatch(writerTransitionWritten(input, doc.copy, nil, nil).markdown, cell.tree)
 	}
 	cell.evidence = cell.outcome != "" && !run.earlierCarries && !run.gateOpen
 	run.cell(cell)
@@ -3579,8 +3770,8 @@ func (run *writerTransitionRun) returned(pages map[*writerTransitionDocument]*do
 			run.add(doc, "once", build, "room", "not observed: "+err.Error(), "")
 			continue
 		}
-		doc.want = writerTransitionUntouched(doc.input, []*pmdoc.Node{paragraph})
-		doc.want.version = writerTransitionWritten(doc.input, nil, nil).markdown
+		doc.want = writerTransitionUntouched(doc.input, doc.copy, []*pmdoc.Node{paragraph})
+		doc.want.version = writerTransitionWritten(doc.input, doc.copy, nil, nil).markdown
 		err = writerTransitionEdit(reconnected, func(tree *pmdoc.Node) error {
 			tree.Children = append(tree.Children, writerTransitionClone(paragraph))
 			return nil
@@ -3795,7 +3986,7 @@ func (run *writerTransitionRun) seedPages(build string) []*writerTransitionDocum
 // build holds the room, after the other build's version, while a room edit has made no version,
 // and cold on processes started anew after the phase's writes.
 func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
-	file := writerTransitionLoad(t)
+	file := writerTransitionLoad(t, true)
 	t.Run("comparison-holds-an-empty-first-paragraph", func(t *testing.T) { writerTransitionComparison(t, file) })
 	t.Run("blocks-read-holds-footnote-calls", writerTransitionFootnoteBlocks)
 	t.Run("deletion-version-uses-running-build-and-route", writerTransitionDeletionVersionUsesTheRunningBuildAndRoute)
@@ -3809,6 +4000,7 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 	t.Run("gate-open-own-loss-by-measured-bytes", writerTransitionGateOpenOwnLoss)
 	t.Run("gate-open-row-a-parity", writerTransitionGateOpenParity)
 	t.Run("gate-open-exempt-refusal", writerTransitionGateOpenException)
+	t.Run("shared-input-set", writerTransitionSharedInputSet)
 	run := writerTransitionNewRun(t, file)
 	defer run.report()
 	both := []string{"earlier", "current"}
@@ -3886,7 +4078,7 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 // on the same database, and the rollback to the earlier build alone. Each phase submits the texts
 // a page or a client of either build holds through every route, and reads back.
 func TestAWriterChangeCrossesACutover(t *testing.T) {
-	file := writerTransitionLoad(t)
+	file := writerTransitionLoad(t, false)
 	run := writerTransitionNewRun(t, file)
 	run.cutover = true
 	defer run.report()
@@ -4408,7 +4600,7 @@ func writerTransitionGateOpenSelector(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("DISPATCH_WRITER_TRANSITION_INPUTS", path)
-		input := writerTransitionLoad(t).Inputs[0]
+		input := writerTransitionLoad(t, false).Inputs[0]
 		if copies := input.measured["gate-open"]; len(copies) != 2 || copies[0].name != "earlier-live-text" || copies[0].tree == nil || copies[1].name != "insert" {
 			t.Fatalf("own_loss under gate-open measured %+v", copies)
 		}
@@ -4598,6 +4790,148 @@ func writerTransitionGateOpenException(t *testing.T) {
 		unrelatedWithWords.outcome = withWords.outcome
 		for _, cell := range []writerTransitionCell{refused, otherCode, storedWithWords, unrelatedWithWords} {
 			grade(t, gate, cell, "fail", "")
+		}
+	})
+}
+
+// writerTransitionSharedInputSet holds row A's reading of the shared input set: the set joins the
+// default file's inputs under names unique across both, with the earlier builds' writings the
+// default file records for it; the row's result names the set's recorded head and main and the
+// head the run is at; a marked input leaves only the reading cells that hold its marked reading
+// unasserted, passing them with their mark as marked evidence in every pairing, while each other
+// cell of it, a write's answer included, is graded; and a writer's expected_by_writer tree alone
+// holds the readings of a document written from that writer's copy.
+func writerTransitionSharedInputSet(t *testing.T) {
+	const head, mainCommit, at = "a31d4534a1717f0ba5ee98078f9c33379b484f22", "fd466c8eb29549598b0eaa4e26aba8b8429543ab", "e3be56707d7b805e1b30c66ab4e0fc30a2d31ee7"
+	t.Run("the-result-names-the-recorded-commits-and-its-head", func(t *testing.T) {
+		shared := &writerTransitionShared{path: "shared.json", Inputs: make([]writerTransitionInput, 3)}
+		shared.Recorded.Head, shared.Recorded.Main = head, mainCommit
+		note := writerTransitionSharedNote(shared, at)
+		for _, want := range []string{"shared.json", "3 inputs", "head " + head, "main " + mainCommit, "at " + at} {
+			if !strings.Contains(note, want) {
+				t.Fatalf("%q does not name %q", note, want)
+			}
+		}
+	})
+	t.Run("the-join-keeps-names-unique-and-takes-the-recorded-writings", func(t *testing.T) {
+		live := "- \n"
+		defaults := []writerTransitionInput{{Name: "class-tight"}}
+		writings := map[string]map[string]writerTransitionWritings{"shared-one": {mainCommit: {Live: &live}}, "shared-two": {}}
+		joined, err := writerTransitionJoin(defaults, []writerTransitionInput{{Name: "shared-one"}}, writings)
+		if err != nil || len(joined) != 2 || joined[1].PreviousWritings[mainCommit].Live != &live {
+			t.Fatalf("joined %+v, %v; want class-tight and then shared-one with its recorded writing", joined, err)
+		}
+		if _, err := writerTransitionJoin(defaults, []writerTransitionInput{{Name: "class-tight"}}, nil); err == nil {
+			t.Fatal("a shared input named as a default input joined")
+		}
+		if _, err := writerTransitionJoin(defaults, []writerTransitionInput{{Name: "shared-one"}, {Name: "shared-one"}}, nil); err == nil {
+			t.Fatal("a name the shared set repeats joined")
+		}
+	})
+	t.Run("a-one-input-shared-file-joins-row-a-only", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "shared.json")
+		raw := `{"recorded":{"head":"` + head + `","main":"` + mainCommit + `"},"inputs":[{"name":"shared-one",` +
+			`"seed":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"One."}]}]},` +
+			`"expected":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"One."}]}]},` +
+			`"expected_by_writer":{"live":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"One"}]}]}},` +
+			`"unasserted":[{"writer":"live","reader":"parse","path":"0","sentence":"The live editor's reading of the paragraph is such a path."}]}]}`
+		if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DISPATCH_WRITER_TRANSITION_SHARED_INPUTS", path)
+		withShared, without := writerTransitionLoad(t, true), writerTransitionLoad(t, false)
+		last := withShared.Inputs[len(withShared.Inputs)-1]
+		if len(withShared.Inputs) != len(without.Inputs)+1 || last.Name != "shared-one" || len(last.Unasserted) != 1 || last.expected == nil || last.expectedByWriter["live"] == nil || without.shared != nil {
+			t.Fatalf("row A loaded %d inputs ending in %+v, and without the set %d inputs (set %v); want the default inputs and then shared-one with its mark, its trees and live's own tree, and row B without it",
+				len(withShared.Inputs), last.Unasserted, len(without.Inputs), without.shared)
+		}
+		if withShared.shared == nil || withShared.shared.Recorded.Head != head || withShared.shared.Recorded.Main != mainCommit {
+			t.Fatalf("the set's recorded commits are %+v", withShared.shared)
+		}
+	})
+	t.Run("a-marked-input-leaves-only-its-marked-cells-unasserted", func(t *testing.T) {
+		const written = "* One\n"
+		mark := func(writer, reader string) []writerTransitionMark {
+			return []writerTransitionMark{{Writer: writer, Reader: reader, Path: "0", Sentence: "the c-writer-trees sentence"}}
+		}
+		stored := writerTransitionCell{phase: "overlap", route: "whole-upload", input: "shared-one", copy: "current-live+current-headless-to-current", mode: "once", build: "current", read: "live",
+			writer: "current", outcome: "the tree read differs"}
+		served := writerTransitionCell{phase: "overlap", route: "whole-upload", input: "shared-one", copy: "current-live-to-current", mode: "once", build: "current", read: "version",
+			writer: "current", text: written, outcome: "the tree read differs"}
+		other := func(cell writerTransitionCell, change func(*writerTransitionCell)) writerTransitionCell {
+			change(&cell)
+			return cell
+		}
+		copies := map[string][]writerTransitionCopy{"shared-one": {{names: []string{"current-live", "current-headless"}, text: written}}}
+		for _, pairing := range []struct {
+			name                           string
+			self, earlierCarries, gateOpen bool
+		}{{"beside-an-earlier-build", false, false, false}, {"the-same-build", true, true, false}, {"the-gate-open-pairing", false, false, true}} {
+			for _, test := range []struct {
+				name   string
+				marks  []writerTransitionMark
+				cell   writerTransitionCell
+				passes bool
+			}{
+				{"parse-for-write-holds-a-read-of-the-written-document", mark("live", "parseForWrite"), stored, true},
+				{"parse-for-write-holds-the-earlier-build's-read-of-it", mark("live", "parseForWrite"), other(stored, func(cell *writerTransitionCell) { cell.build = "earlier" }), true},
+				{"parse-for-write-holds-a-matching-read", mark("live", "parseForWrite"), other(stored, func(cell *writerTransitionCell) { cell.outcome = "" }), true},
+				{"parse-for-write-leaves-another-writer's-copy-graded", mark("headless", "parseForWrite"), other(stored, func(cell *writerTransitionCell) { cell.copy = "current-live-to-current" }), false},
+				{"parse-for-write-leaves-a-write-to-the-earlier-build-graded", mark("live", "parseForWrite"), other(stored, func(cell *writerTransitionCell) { cell.copy, cell.writer = "current-live-to-earlier", "earlier" }), false},
+				{"parse-for-write-leaves-a-document-the-earlier-build-wrote-since-graded", mark("live", "parseForWrite"), other(stored, func(cell *writerTransitionCell) { cell.writer = "earlier" }), false},
+				{"parse-for-write-leaves-a-refusal-that-stored-graded", mark("live", "parseForWrite"), other(stored, func(cell *writerTransitionCell) { cell.read, cell.stored = "response", true }), false},
+				{"parse-for-write-leaves-the-write's-refusal-graded", mark("live", "parseForWrite"), other(stored, func(cell *writerTransitionCell) { cell.read, cell.outcome = "response", "refused: 400" }), false},
+				{"parse-for-write-leaves-a-version-count-graded", mark("live", "parseForWrite"), other(stored, func(cell *writerTransitionCell) { cell.read = "version-count" }), false},
+				{"parse-holds-the-current-build's-read-of-the-writing", mark("live", "parse"), served, true},
+				{"parse-leaves-other-bytes-graded", mark("live", "parse"), other(served, func(cell *writerTransitionCell) { cell.text = "* Two\n" }), false},
+				{"parse-leaves-the-earlier-build's-read-graded", mark("live", "parse"), other(served, func(cell *writerTransitionCell) { cell.build = "earlier" }), false},
+				{"parse-leaves-a-room-read-graded", mark("live", "parse"), other(served, func(cell *writerTransitionCell) { cell.read = "room" }), false},
+				{"a-go-mark-leaves-the-browser-copy-graded", mark("go", "parse"), served, false},
+				{"an-engine-mark-leaves-the-witness's-cells-graded", mark("live", "engine"), stored, false},
+				{"another-input-stays-graded", mark("live", "parseForWrite"), other(stored, func(cell *writerTransitionCell) { cell.input = "class-tight" }), false},
+			} {
+				t.Run(pairing.name+"/"+test.name, func(t *testing.T) {
+					run := &writerTransitionRun{self: pairing.self, earlierCarries: pairing.earlierCarries, gateOpen: pairing.gateOpen,
+						marks: map[string][]writerTransitionMark{"shared-one": test.marks}, copies: copies}
+					verdict, message := run.verdict(test.cell)
+					if test.passes && (verdict != "pass" || !strings.Contains(message, "left unasserted by its mark") || !strings.Contains(message, test.marks[0].Sentence)) {
+						t.Fatalf("graded %s (%s), want a pass that logs the mark", verdict, message)
+					}
+					if !test.passes && verdict != "fail" {
+						t.Fatalf("graded %s (%s), want the cell graded, and failed for its outcome", verdict, message)
+					}
+				})
+			}
+		}
+	})
+	t.Run("a-writer's-own-expected-tree-holds-its-copies-alone", func(t *testing.T) {
+		expected, allowed := writerTransitionTree(t, "One *two*\n"), writerTransitionTree(t, "One *two* \n")
+		live := writerTransitionTree(t, "One *two *\n")
+		input := &writerTransitionInput{expected: expected, allowed: []*pmdoc.Node{allowed}, expectedByWriter: map[string]*pmdoc.Node{"live": live}}
+		for _, test := range []struct {
+			copy string
+			want []*pmdoc.Node
+		}{
+			{"current-live-to-current", []*pmdoc.Node{live}},
+			{"previous-live-to-earlier", []*pmdoc.Node{live}},
+			{"current-headless-to-current", []*pmdoc.Node{expected, allowed}},
+			{"current-live-text-to-current-by-current-cli", []*pmdoc.Node{expected, allowed}},
+			{"", []*pmdoc.Node{expected, allowed}},
+			{"current-live+current-headless-to-earlier", []*pmdoc.Node{live, expected, allowed}},
+		} {
+			got := writerTransitionWritten(input, test.copy, nil, nil).markdown
+			if len(got) != len(test.want) {
+				t.Fatalf("copy %q: %d trees, want %d", test.copy, len(got), len(test.want))
+			}
+			for index := range got {
+				if difference := writerTransitionDifference(test.want[index], got[index]); difference != "" {
+					t.Fatalf("copy %q, tree %d: %s", test.copy, index, difference)
+				}
+			}
+		}
+		withGo := &writerTransitionInput{expected: expected, roomExpected: expected, expectedByWriter: map[string]*pmdoc.Node{"go": live}}
+		if got := writerTransitionUntouched(withGo, "", nil); len(got.markdown) != 1 || writerTransitionDifference(live, got.markdown[0]) != "" || writerTransitionDifference(expected, got.room[0]) != "" {
+			t.Fatalf("a document the room seeded: versions held to %d trees, room to %v; want go's tree alone and the room's authored tree", len(got.markdown), got.room)
 		}
 	})
 }
