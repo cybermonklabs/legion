@@ -892,8 +892,8 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     );
   }
 
-  /** Runs `create` until JetStream takes it, asking again only after a refusal a cluster that
-   *  has just started can give (STARTING_REFUSAL). */
+  /** A meta leader can temporarily lack placement peers during startup or stream replacement;
+   *  permanent create refusals must still fail immediately. */
   function created<T>(what: string, deadline: number, create: () => Promise<T>): Promise<T> {
     return poll(`NATS cluster ${name} creating ${what}`, deadline, () =>
       create().catch((error: unknown) => {
@@ -1159,7 +1159,9 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       const jsm = await manager(remaining(deadline));
       await jsm.streams.delete(ENVOY_MAILBOXES_STREAM);
       const identity = randomId128();
-      await jsm.streams.add(mailboxesConfig(identity));
+      await created(ENVOY_MAILBOXES_STREAM, deadline, () =>
+        jsm.streams.add(mailboxesConfig(identity))
+      );
       await serving(ENVOY_MAILBOXES_STREAM, deadline);
       return identity;
     },
@@ -1168,7 +1170,9 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       const jsm = await manager(remaining(deadline));
       await jsm.streams.delete(NOTIFICATIONS_STREAM);
       const identity = randomId128();
-      await jsm.streams.add(notificationsConfig(identity, options.notificationsMaxMsgSize));
+      await created(NOTIFICATIONS_STREAM, deadline, () =>
+        jsm.streams.add(notificationsConfig(identity, options.notificationsMaxMsgSize))
+      );
       await serving(NOTIFICATIONS_STREAM, deadline);
       return identity;
     },
