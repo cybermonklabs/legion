@@ -2244,6 +2244,8 @@ test("r on a statement in the Spec view writes a comment on its text", async ({ 
 // up, and keeps the 64 px `bottom` of its fixed look below 640 px, so a wide window whose foot
 // meets its bottom edge counted it, published its whole height and drew the shell's status corner
 // above the screen's top edge, which `main` never does (R10).
+// SLOW(>=2s): the seeded page loads, and its viewport is resized until its foot meets the
+// docked composer.
 test("today's docked composer lifts nothing at the foot of a short wide window", async ({
   browser,
 }) => {
