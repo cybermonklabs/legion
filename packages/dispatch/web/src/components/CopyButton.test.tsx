@@ -175,11 +175,10 @@ test("inside NoTooltips a copy that lands after a live update took away the cont
   });
 });
 
-// The row above, with a clipboard that refuses the write once the live update has taken the
-// control away, so `copyText` copies through its fallback: the box takes the focus from the body,
-// where the live update left it, and leaves the page. The reader moved the focus off the copy
-// button before the box ran, so the body is the live update's, and the copy gives the focus to no
-// control: it stays on the body, and the copy button takes none.
+// The row above, with focus moved by script without a reader act and a clipboard that refuses the
+// write once the live update has taken the control away. `copyText` copies through its fallback:
+// the box takes the focus from the body, where the live update left it, and leaves the page.
+// The copy gives the focus to no control: it stays on the body, and the copy button takes none.
 test("inside NoTooltips a copy whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<void>();

@@ -183,8 +183,7 @@ describe("open, Back and Escape (R12)", () => {
 
   // The Escape that ends an input method's composition is the input method's: in a message's
   // box it takes the caret from no field and closes nothing, and the words stay. Safari sends it
-  // unmarked, at keyCode 229, which the record took for the reader's own Escape and took the
-  // caret out of the box on.
+  // unmarked, at keyCode 229.
   test.each(COMPOSITION_MARKS)(
     "an Escape that ends an IME composition in a message's box, marked by %s, leaves the caret and the words there and the record open",
     async (_mark, composing) => {

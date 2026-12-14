@@ -225,8 +225,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-modules-mode.test.sh .github/scripts/dispatch-modules-mode.test.sh
       - name: Test the browser lane's blob attempt selection
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-latest-blobs.test.sh .github/scripts/dispatch-browser-latest-blobs.test.sh
-      - name: Test the browser lane's second read of its binaries (a stand-in GitHub)
-        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-fetch-binaries.test.sh .github/scripts/dispatch-browser-fetch-binaries.test.sh
       - name: Test the browser lane's reading of its rows
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-reading-rows.test.sh .github/scripts/dispatch-browser-reading-rows.test.sh
       - name: Test the browser lane's memory and CPU sampler

@@ -16,8 +16,8 @@ function Palette({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** The search bar's stand-in: the same palette, whose box focuses itself as it is drawn
- *  (`autoFocus`), in the commit that opens the dialog, before any layout effect of the dialog's. */
+/** A palette stand-in whose box focuses itself as it is drawn (`autoFocus`), in the commit that
+ *  opens the dialog, before the dialog's layout effect. */
 function FieldPalette({ onClose }: { onClose: () => void }) {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
@@ -163,11 +163,10 @@ test("with no marked ancestor the focus goes to the body, as before", async () =
   }
 });
 
-// A dialog whose field focuses itself as it opens - the search bar's box, by `autoFocus` - finds
-// the focus in that field at its layout effect, and reads the act it was opened from before that
-// field took it (`openerRef`). The row marked around the act is the act's: closed after the act
-// has gone with the row's focus, the palette gives the focus to that row, without scrolling the
-// page. Read around the field, which stands in no row, the mark gave it to the body.
+// A dialog whose field focuses itself as it opens by `autoFocus` finds the focus in that field at
+// its layout effect, and reads the act it was opened from before that field took it (`openerRef`).
+// The row marked around the act is the act's: closed after the act has gone with the row's focus,
+// the palette gives the focus to that row, without scrolling the page.
 test("a dialog whose field focused itself, closed after its act has gone, gives the focus to the act's row", async () => {
   const { rowFocus, unmount } = await closeAfterTheActWent({ field: true, marked: true });
   try {

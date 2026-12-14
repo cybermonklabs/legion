@@ -3886,10 +3886,9 @@ test("a copy pressed by Enter keeps the focus on its button", async () => {
   });
 });
 
-// A reader who moves the focus to another control while a copy is out keeps it there, on both
-// surfaces: the clipboard refuses after the move, the fallback's text box takes the focus and
-// leaves the page, and `copyText` gives the focus back to where the reader put it, not to the
-// copy button.
+// When focus moves to another control without a reader act while a copy is out, on either surface,
+// the clipboard refuses after the move, the fallback's text box takes the focus and leaves the
+// page, and `copyText` gives the focus back to that control, not to the copy button.
 test("a copy leaves a focus the reader moved elsewhere where it is", async () => {
   const user = userEvent.setup();
   await withCopyFallback(async (copied) => {

@@ -58,10 +58,8 @@ function frameOf(request: Request): Frame | null {
  * `web/src/api/client.ts` lets a write with no body, or a JSON body under
  * `maxKeepaliveBodyBytes`, finish as the page goes (`keepalive`), and Chromium reports no end to
  * it once that document is gone, since its answer reaches no page. A request of the document a
- * `page.goto` tears down never ends either: issue-page-q.e2e.ts's "an address the view draws no
- * row for draws the outline's line for it in the view's place" loads eleven addresses under one
- * watcher and waited out its 30 s quiet wait about half its runs while such requests counted. So
- * when a frame commits a new document (a `framenavigated` at the URL of the navigation request
+ * `page.goto` tears down may never end either. So when a frame commits a new document
+ * (a `framenavigated` at the URL of the navigation request
  * that frame sent last), what the old document sent and still waits on stops counting, and the
  * navigation's own request and what the new document sends count as before. A navigation inside
  * one document (`history.pushState`, a fragment) sends no navigation request, and a navigation

@@ -150,6 +150,7 @@ import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { onBody } from "./keyboard-issue";
 import { expectIssueReference } from "./reference-surfaces";
+import { rewriteScripts } from "./rewrite-scripts";
 import { spendPageClock } from "./round-trips";
 import {
   expectMarkedBoxIsNamedStop,
@@ -2190,60 +2191,54 @@ test("a collaborator's caret label near a line's end hangs back inside the row's
 });
 
 /**
- * Holds, on `page` as it stands, both sides of a race that a key pressed just after the page
- * places a caret can lose. Every timer that the focus of an editable sets waits for
- * `runFocusTimers`, the editor's own check of the caret among them, which its focus handler sets
- * last (`handlers.focus`, prosemirror-view). While the page's root carries
- * `data-hold-caret-reports`, the browser's reports that the caret moved (`selectionchange`) reach
- * none of the page's listeners, so the editor reads no move a key made.
+ * Rewrites only ProseMirror's page focus check: its timer compares both the focus node and offset
+ * captured by `handlers.focus` before calling `selectionToDOM`. The markdown worker includes a
+ * copy of ProseMirror but cannot focus the editor, so its script is left unchanged. Other timers
+ * run normally. Install before the page loads, then arm the check just before entering the editor.
  */
-async function holdTheCaretRace(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const root = document.documentElement;
+async function holdTheCaretRace(page: Page): Promise<() => number> {
+  const rewritten = await rewriteScripts(page.context(), (source, url) => {
+    if (/\.worker-[^/]+\.js$/.test(new URL(url).pathname)) return { code: source, rewritten: 0 };
+    let count = 0;
+    const code = source.replace(
+      /setTimeout\(\(\)=>\{(?=[^{}]*\.focusNode==)(?=[^{}]*\.focusOffset==)[^{}]*\},20\)/g,
+      (call) => {
+        count += 1;
+        return call.replace("setTimeout(", "globalThis.__holdFocusCheck(");
+      }
+    );
+    return { code, rewritten: count };
+  });
+  await page.addInitScript(() => {
+    let armed = false;
+    const held: (() => void)[] = [];
     document.addEventListener(
       "selectionchange",
       (event) => {
-        if (root.hasAttribute("data-hold-caret-reports")) event.stopImmediatePropagation();
+        if (document.documentElement.hasAttribute("data-hold-caret-reports")) {
+          event.stopImmediatePropagation();
+        }
       },
       { capture: true }
     );
-    const held: (() => void)[] = [];
-    let focusing: (() => void)[] | null = null;
-    const schedule = window.setTimeout.bind(window);
     Object.assign(window, {
-      setTimeout: (handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
-        if (focusing === null || typeof handler !== "function") {
-          return schedule(handler, timeout, ...rest);
-        }
-        focusing.push(() => handler(...rest));
+      __holdFocusCheck: (handler: () => void, timeout: number) => {
+        if (!armed) return window.setTimeout(handler, timeout);
+        held.push(handler);
+        document.documentElement.dataset.heldFocusTimers = String(held.length);
         return 0;
       },
     });
-    // A focus event reaches the window first, in its capture phase, and its `focusin` comes once
-    // every listener of the focus has run.
-    window.addEventListener(
-      "focus",
-      (event) => {
-        if (event.target instanceof HTMLElement && event.target.isContentEditable) focusing = [];
-      },
-      true
-    );
-    window.addEventListener(
-      "focusin",
-      () => {
-        if (focusing === null) return;
-        held.push(...focusing);
-        focusing = null;
-        root.dataset.heldFocusTimers = String(held.length);
-      },
-      true
-    );
+    document.addEventListener("hold-focus-check", () => {
+      armed = true;
+    });
     document.addEventListener("run-focus-timers", (event) => {
       const count = event instanceof CustomEvent ? Number(event.detail) : 0;
       for (const run of held.splice(0, count)) run();
-      root.dataset.heldFocusTimers = String(held.length);
+      document.documentElement.dataset.heldFocusTimers = String(held.length);
     });
   });
+  return rewritten;
 }
 
 /** How many timers `holdTheCaretRace` holds. */
@@ -2322,16 +2317,20 @@ test("End pressed before the editor's check of a caret just placed, its move not
       title: "An issue whose statement the reader edits",
     });
     const statement = blockNodeId(await primarySlug(spec.key), "r-plain");
+    const rewrittenFocusChecks = await holdTheCaretRace(page);
     await enterNode(page, spec.key, statement, "the statement", { enter: false });
-    await holdTheCaretRace(page);
+    await page.evaluate(() => document.dispatchEvent(new Event("hold-focus-check")));
     await page.keyboard.press("Enter");
     await expect
       .poll(() => caretInNode(page), { message: "Enter did not put the caret in the statement" })
       .toBe(true);
-    // The editor's check is the last timer the editable's focus set; the others run now.
-    const held = await heldFocusTimers(page);
-    expect(held, "the editable's focus set no timer for the editor's check").toBeGreaterThan(0);
-    expect(await runFocusTimers(page, held - 1), "the timers before the check did not run").toBe(1);
+    expect(
+      rewrittenFocusChecks(),
+      "the page did not load exactly one ProseMirror focus check"
+    ).toBe(1);
+    expect(await heldFocusTimers(page), "the editor did not schedule exactly one focus check").toBe(
+      1
+    );
     await page.evaluate(() => document.documentElement.setAttribute("data-hold-caret-reports", ""));
     await page.keyboard.press("End");
     expect(await runFocusTimers(page, 1), "the editor's check did not run").toBe(0);
@@ -2347,37 +2346,68 @@ test("End pressed before the editor's check of a caret just placed, its move not
 });
 
 /**
- * Holds, on each document `page` loads from now on, the hand-backs the editor's build makes
- * between its tasks: a timer of no delay whose handler is a native function, a promise's
- * `resolve` (`endOfTask`, proof-editor's `progressive-build.ts`). They are the one before the
- * binding adopts the document, the one before the editor installs collaborators' carets
- * (`lib.ts`), and the one after that install. A held hand-back waits for `runHandBacks`, oldest
- * first, and the `let-hand-backs-go` event stops the holding and runs every one still held. Every
- * other timer is set as before. The root's `data-held-hand-backs` says how many are held.
+ * Names the three calls of `endOfTask` around adoption and cursor installation in the served
+ * build. The function is identified by its promise/resolver timer, and the calls by the
+ * surrounding composition and awareness operations. Other calls and timers run unchanged.
  */
-async function holdTheBuildsHandBacks(page: Page): Promise<void> {
+async function holdTheBuildsHandBacks(page: Page): Promise<() => number> {
+  const rewritten = await rewriteScripts(page.context(), (source) => {
+    const definition =
+      /function\s+([$\w]+)\(\)\{const\{promise:([$\w]+),resolve:([$\w]+)\}=Promise\.withResolvers\(\);return setTimeout\(\3,0\),\2\}/.exec(
+        source
+      );
+    const symbol = definition?.[1];
+    if (symbol === undefined) return { code: source, rewritten: 0 };
+    const name = symbol.replace(/[$]/g, "\\$&");
+    const call = `await ${name}\\(\\)`;
+    let count = 0;
+    let code = source.replace(
+      new RegExp(`${call},([\\w$]+)\\.composing&&!\\1\\.isDestroyed`, "g"),
+      (site) => {
+        count += 1;
+        return site.replace(
+          new RegExp(call),
+          `await globalThis.__holdBuildHandBack("adopt",()=>${symbol}())`
+        );
+      }
+    );
+    code = code.replace(
+      new RegExp(
+        `${call},!([\\w$]+)\\)\\|\\|([\\w$]+)\\.awareness&&\\([^;{}]*?\\.setLocalStateField\\("user",[^;{}]*?${call}`,
+        "g"
+      ),
+      (site) => {
+        let position = 0;
+        return site.replace(new RegExp(call, "g"), () => {
+          count += 1;
+          const phase = position++ === 0 ? "before-cursors" : "after-cursors";
+          return `await globalThis.__holdBuildHandBack("${phase}",()=>${symbol}())`;
+        });
+      }
+    );
+    return { code, rewritten: count };
+  });
   await page.addInitScript(() => {
-    const held: (() => void)[] = [];
+    const held: { phase: string; run: () => void }[] = [];
     let holding = true;
-    const schedule = window.setTimeout.bind(window);
+    const report = () => {
+      document.documentElement.dataset.heldHandBacks = String(held.length);
+      document.documentElement.dataset.heldHandBackPhases = JSON.stringify(
+        held.map((handBack) => handBack.phase)
+      );
+    };
     Object.assign(window, {
-      setTimeout: (handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
-        if (
-          !holding ||
-          (timeout ?? 0) !== 0 ||
-          typeof handler !== "function" ||
-          !Function.prototype.toString.call(handler).includes("[native code]")
-        ) {
-          return schedule(handler, timeout, ...rest);
-        }
-        held.push(() => handler(...rest));
-        document.documentElement.dataset.heldHandBacks = String(held.length);
-        return 0;
+      __holdBuildHandBack: (phase: string, task: () => Promise<void>) => {
+        if (!holding) return task();
+        const { promise, resolve, reject } = Promise.withResolvers<void>();
+        held.push({ phase, run: () => void task().then(resolve, reject) });
+        report();
+        return promise;
       },
     });
     const run = (count: number) => {
-      for (const handBack of held.splice(0, count)) handBack();
-      document.documentElement.dataset.heldHandBacks = String(held.length);
+      for (const handBack of held.splice(0, count)) handBack.run();
+      report();
     };
     document.addEventListener("run-hand-backs", (event) => {
       run(event instanceof CustomEvent ? Number(event.detail) : 0);
@@ -2387,11 +2417,17 @@ async function holdTheBuildsHandBacks(page: Page): Promise<void> {
       run(held.length);
     });
   });
+  return rewritten;
 }
 
 /** How many hand-backs `holdTheBuildsHandBacks` holds. */
 async function heldHandBacks(page: Page): Promise<number> {
   return Number(await page.evaluate(() => document.documentElement.dataset.heldHandBacks ?? 0));
+}
+
+/** The named build boundaries currently held, in scheduling order. */
+async function heldHandBackPhases(page: Page): Promise<string> {
+  return page.evaluate(() => document.documentElement.dataset.heldHandBackPhases ?? "[]");
 }
 
 /** Runs the oldest `count` hand-backs that `holdTheBuildsHandBacks` holds. */
@@ -2437,12 +2473,17 @@ test("End pressed on a caret that a collaborator's caret shares as the editor in
       await withIssuePage(bob, "bob");
       const bobPage = await bob.newPage();
       await bobPage.setViewportSize({ height: 900, width: 1280 });
-      await holdTheBuildsHandBacks(bobPage);
+      const rewrittenBuildHandBacks = await holdTheBuildsHandBacks(bobPage);
       await enterNode(bobPage, spec.key, statement, "the statement on bob's page", { enter: true });
+      expect(
+        rewrittenBuildHandBacks(),
+        "bob's page did not load the three editor build hand-back sites"
+      ).toBe(3);
       expect(
         await heldHandBacks(bobPage),
         "bob's editor holds no hand-back before its binding adopts the document"
       ).toBe(1);
+      expect(await heldHandBackPhases(bobPage)).toBe('["adopt"]');
       // The binding adopts the document in the task that hand-back runs in, and the install runs
       // in the task the next one runs in.
       await runHandBacks(bobPage, 1);
@@ -2451,12 +2492,14 @@ test("End pressed on a caret that a collaborator's caret shares as the editor in
           message: "bob's editor did not hand back before it installs collaborators' carets",
         })
         .toBe(1);
+      expect(await heldHandBackPhases(bobPage)).toBe('["before-cursors"]');
       await runHandBacks(bobPage, 1);
       await expect
         .poll(() => heldHandBacks(bobPage), {
           message: "bob's editor did not hand back after it installed collaborators' carets",
         })
         .toBe(1);
+      expect(await heldHandBackPhases(bobPage)).toBe('["after-cursors"]');
       await bobPage.keyboard.press("End");
       await bobPage.evaluate(() => {
         document.dispatchEvent(new CustomEvent("let-hand-backs-go"));
@@ -2739,10 +2782,10 @@ test("the words the caret Enter puts in a statement stand still while the editor
 // title, its status, what blocks it and who holds it, with its key as the tag; and `/children`
 // and `t h` move the focus to that group. The header's bar and counts are the header's own to
 // read.
-// SLOW(>=2s): two seeds and seventeen cold loads - each view's address at two sizes, each waited
+// SLOW(>=2s): two seeds and twenty-three cold loads - each view's address at two sizes, each waited
 // out until its reads settle - and the children's keys pressed at two sizes.
 test("the children are one group of rows of the outline @phone", async ({ browser }) => {
-  // Two seeds and seventeen cold loads of the issue page.
+  // Two seeds and twenty-three cold loads of the issue page.
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     // No seed claims a child, and the check reads who holds the running one, so this test puts a
@@ -3495,12 +3538,8 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     // (`REF_PREVIEW_OPEN_DELAY_MS`), so the page's own clock spends them, as the hover rows of
     // `pictures.e2e.ts` spend it, and the clock is the page's from here, for the walks alone,
     // running with the wall clock between rests (`resume`); a timer set through the page's
-    // `setTimeout` from here on is the clock's to fire. Installed before the load instead, the
-    // clock ran the page's own frames late: the frame in which the outline drawn again after
-    // Spec puts the focus on the question that waits on the reader (`landOnRow`) came some
-    // 230 ms after the press on Conversation, after the focus above had been taken off the
-    // tree, where it comes within the press on the browser's own frames, and its body was read
-    // as one the pointer opened on the first row it rested on.
+    // `setTimeout` from here on is the clock's to fire. A clock installed before the load delays
+    // the page's own frames, so the opening's focus can land after it has left the tree.
     await page.clock.install();
     await page.clock.resume();
     const resting = REF_PREVIEW_OPEN_DELAY_MS + 200;
@@ -3511,8 +3550,7 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
      *  reason: the two walks below spend some thirty seconds of page time in fifteen seconds of
      *  real time, and the live socket, which hears the server's heartbeat every 15 s of real
      *  time, replaces itself, every subscription sent again, once the page's date says 45 s
-     *  passed with no frame: with the date left ahead, a run ended its walks 32 s ahead of the
-     *  wall clock. Only the date goes back: the timers keep the time the rest moved them to. */
+     *  passed with no frame. Only the date goes back: the timers keep the time the rest moved them to. */
     const rest = async (): Promise<void> => {
       await page.clock.runFor(resting);
       await page.clock.setSystemTime(Date.now());

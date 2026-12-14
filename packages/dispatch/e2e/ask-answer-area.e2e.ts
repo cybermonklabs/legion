@@ -124,7 +124,7 @@ const ASKED_BEFORE_MS = 45 * 60_000;
  *  time's drawn words are checked here as one reported check each: they are `relativeTimeLabel`
  *  of that instant in the form the place draws, at the page's own clock.
  *
- *  A session asker's name comes from the agent registry (`GET /api/v1/agents`), which a fresh
+ *  A session asker's name comes from the agent registry (`GET /api/v1/agents/states`), which a fresh
  *  page reads once a session name is drawn (`SessionName.tsx`). Until the page has taken that
  *  read's answer, the name is the session's short id and its mark inside the header carries
  *  `data-agent-state="unknown"`, so each place is read once no session its headers draw is

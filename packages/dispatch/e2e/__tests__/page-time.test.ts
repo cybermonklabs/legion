@@ -7,10 +7,10 @@ import { spendPageTimeUntil } from "../agents";
 // for the part of a page the helper touches, so it starts no browser. The rows of the agent list,
 // the agent view and the refused claim (`agent-list-refilling.e2e.ts`, `agent-view.e2e.ts`,
 // `claim-refilling.e2e.ts`) wait through `spendPageTimeUntil` for a view to say what the page's
-// own timers bring - a poll, a retry, a `Retry-After` - and dropped the longer budgets their waits
-// on the wall clock needed. A helper that waited on the wall clock instead would still pass those
-// rows on a quick machine, a few seconds under the suite's 60 s budget, so this row holds the
-// helper itself: the page's time is spent by moving the page's clock, and no wall time is waited.
+// own timers bring - a poll, a retry, a `Retry-After`. A helper that waited on the wall clock
+// instead would still pass those rows on a quick machine, a few seconds under the suite's 60 s
+// budget, so this row holds the helper itself: the page's time is spent by moving the page's clock,
+// and no wall time is waited.
 test("spendPageTimeUntil brings what the page's timers bring by moving the page's clock, and waits on no wall clock", async () => {
   // The page's own time, which only the page's clock moves.
   let pageTime = 0;

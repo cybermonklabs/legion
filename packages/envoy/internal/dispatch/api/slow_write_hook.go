@@ -19,10 +19,8 @@ type slowWriteInput struct {
 	DelayMS int64  `json:"delay_ms"`
 }
 
-// slowWriteRecord is what the slow-write hook did on one route, held beside the route's armed
-// delay so a test can ask afterwards whether the hook really ran. A disarm leaves the record
-// standing - only the delay goes - because what a test wants to know once it has disarmed a route
-// is what the hook did while it was armed, and whether it did anything since.
+// slowWriteRecord records how many runs the hook delayed on one route and how long they waited.
+// Disarming the route releases waiting runs but leaves this record available for inspection.
 //
 // The count is of runs that entered the hook's delay branch, not of the time they waited there: a
 // hook that stored a zero delay instead of deleting the disarmed route would still enter the
@@ -123,16 +121,15 @@ func (s *server) waitSlowWrite(ctx context.Context, route string, arm *slowWrite
 	record := held.(*slowWriteRecord)
 	clock := s.clock()
 	entered := clock.Now()
-	wait, release := context.WithCancel(ctx)
-	defer release()
-	go func() {
-		select {
-		case <-arm.released:
-			release()
-		case <-wait.Done():
-		}
-	}()
-	goesOn := clock.Sleep(wait, arm.delay) == nil || ctx.Err() == nil
+	timer := clock.NewTimer(arm.delay)
+	defer timer.Stop()
+	goesOn := true
+	select {
+	case <-timer.C():
+	case <-arm.released:
+	case <-ctx.Done():
+		goesOn = false
+	}
 	record.runs.Add(1)
 	record.waited.Add(int64(clock.Now().Sub(entered)))
 	return goesOn
