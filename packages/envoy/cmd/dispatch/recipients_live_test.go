@@ -165,6 +165,7 @@ func TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver(t *test
 	head := r.caughtUp(t)
 	holderBefore, otherBefore := holder.Metrics(t), other.Metrics(t)
 	stated := r.storeA(t, a, dispatch)
+	waitForEveryEventPublished(t, database)
 	last = r.caughtUp(t)
 	families := r.familiesBetween(t, head, last)
 	holderAfter, otherAfter := holder.Metrics(t), other.Metrics(t)
@@ -206,6 +207,7 @@ func TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver(t *test
 	// C2, a kill: the stopped listener started again, the prefix of C counted and acknowledged by
 	// the survivor, which then counts the batch after it, is held before its record and killed.
 	restarted := r.start(t, r.ids[holder])
+	r.caughtUp(t)
 	counting := other
 	prefix, batch, rest := r.killedBatch(t, counting)
 	from := restarted.Stored(t, "team")
@@ -307,6 +309,7 @@ func (r *recipientsRig) start(t *testing.T, machineID string) *listenertest.List
 		}
 	})
 	listener.AwaitHealthy(t)
+	listener.WaitForOutput(t, `"msg":"legion wake report published"`)
 	r.ids[listener] = machineID
 	return listener
 }
@@ -482,17 +485,33 @@ func (r *recipientsRig) storeA(t *testing.T, listener *listenertest.Listener, di
 		"notifications.ghostwispr.recip",
 		"notifications.legion.recip.state",
 		bus.ExceptionTopicPrefix + recipientsTeam,
-		bus.KeptRoleSubject(recipientsRole),
 		bus.SessionResumeSubject("ses_recip_reader"),
 		bus.TakeoverSubject(recipientsRole, "ses_recip_reader", "1"),
 		recipientsOther,
 	} {
 		r.store(t, subject)
 	}
+	// The kept sample starts a real drain; its cursor writes and inbox copy belong to A,
+	// not to the next takeover batch.
+	kept := r.store(t, bus.KeptRoleSubject(recipientsRole))
+	claimRecipientRole(t, listener, "ses_recip_holder", recipientsRole)
+	testwait.Until(t, "the kept sample's drain cursor to confirm its inbox copy", func() (string, bool) {
+		message, err := r.stream.GetLastMsgForSubject(testwait.Context(t), bus.KeptRoleCursorSubject(recipientsRole))
+		if err != nil {
+			return err.Error(), false
+		}
+		var cursor bus.KeptRoleCursor
+		if err := json.Unmarshal(message.Data, &cursor); err != nil {
+			t.Fatalf("decode the kept sample's drain cursor at %d: %v", message.Sequence, err)
+		}
+		return fmt.Sprintf("%+v", cursor), cursor.Kept == kept && cursor.Claiming == 0
+	})
 	recipientsCall(t, listener, "/v1/messages/publish", `{"topic":"`+recipientsTeam+`","message":"A's team message"}`)
+	// The kept sample's envelope names its storage lane, not a role topic or role mark,
+	// so the inbox copy adds a session recipient, not another role recipient.
 	return map[string]recipientsCount{
 		"team":             {2, 0, 3},
-		"agent":            {1, 1, 4},
+		"agent":            {2, 1, 6},
 		"github":           {1, 0, 2},
 		"dispatch":         {},
 		"slack":            {1, 0, 2},
