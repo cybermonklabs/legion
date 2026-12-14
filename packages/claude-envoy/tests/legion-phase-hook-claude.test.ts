@@ -725,14 +725,11 @@ test.skipIf(claude === undefined)(
   180_000,
 )
 
-// A turn that ends while a background task of the worker's own is still running is a
-// worker waiting to be woken, not a stalled one: the `Stop` carries `${background_tasks}` with
-// that task `"status":"running"` (measured on 2.1.310), the endpoint buys the quiet wait instead
-// of a reminder, and the task's own result starts the next turn with nothing prompting it. Only
-// the real binary shows all three: that the substitution reaches an `mcp_tool` hook's input at
-// all, that the run then ends rather than continuing, and that Claude Code wakes itself.
+// The background task's result starts a new turn without a reminder. Once that turn ends with no
+// background work, the still-owed step earns a reminder. Only the real binary shows that the task's
+// notification starts a UserPromptSubmit and that the quiet wait ends with it.
 test.skipIf(claude === undefined)(
-  "a turn that ends with a background task running earns no reminder, and the task's result starts the next turn",
+  "a background task suppresses the reminder until its result starts the next turn",
   async () => {
     if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
     const run = await runWorker({
@@ -752,30 +749,30 @@ test.skipIf(claude === undefined)(
         ],
         [{ type: "text", text: "I started the build; I will be woken when it is done." }],
         [{ type: "text", text: "The build is done." }],
+        [{ type: "text", text: "I will complete the step." }],
       ],
     })
 
-    // 1. The real server read the assignment's settling turn as leaving background work running,
-    // and the woken turn's as leaving none. Only the last two are read: the seed's `Stop` races
-    // the claim boot and records nothing when it wins, as in the cases above.
-    expect(run.backgroundWork.slice(-2)).toEqual([true, false])
-    // 2. No reminder followed: every hook answered with nothing, and no `Stop hook feedback`
-    // message was ever written into the session.
-    expect(run.hooks.map(({ answer }) => answer)).toEqual(run.hooks.map(() => ({})))
-    expect(syntheticMessages(run)).toEqual([])
-    expect(run.stopHookActive.slice(-2)).toEqual(["false", "false"])
-    // 3. The task's result started the next turn: a fourth model request nothing prompted,
-    // carrying the task's own output, after a `system` `init` of its own.
-    expect(run.turns).toHaveLength(4)
+    // The background-running Stop must not be blocked. The task's result starts a new turn, whose
+    // Stop sees no background task and is blocked because the daemon still says the step is owed.
+    expect(run.backgroundWork.slice(-3)).toEqual([true, false, false])
+    const stops = run.hooks.filter(({ event }) => event === "Stop")
+    expect(stops.slice(-3).map(({ answer }) => answer)).toEqual([
+      {},
+      { decision: "block", reason: REMINDER },
+      {},
+    ])
+    expect(syntheticMessages(run)).toEqual([`Stop hook feedback:\n${REMINDER}`])
+    expect(run.stopHookActive.slice(-3)).toEqual(["false", "false", "true"])
+    expect(run.turns).toHaveLength(5)
     expect(userText(run.turns[3] as Request)).toContain("background-done")
+    expect(userText(run.turns[4] as Request)).toContain(REMINDER)
     expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
-    // 4. The rhythm is still waiting underneath: the quiet is a wait the reminder's own interval
-    // ends (`LEGION_STALL_REMINDER_MS`), never a reminder forgotten.
     expect(run.record).toEqual({
-      state: "waiting",
-      count: 0,
+      state: "active",
+      count: 1,
       reported: false,
-      lastMessage: "The build is done.",
+      lastMessage: "I will complete the step.",
     })
   },
   180_000,
