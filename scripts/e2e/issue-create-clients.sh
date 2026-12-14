@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real-process/browser c-issue-create-clients and eight independent source controls.
+# Real-process/browser c-issue-create-clients and nine independent source controls.
 # Build runner only: LEGION_TEST_PG_DSN=... TMPDIR=<private scratch> bash scripts/e2e/issue-create-clients.sh
 # Needs Go, Bun, Git, tar, patch, curl, openssl, Python 3, libpq, Chromium's OS libraries,
 # and loopback PostgreSQL with pgvector, with a login that creates and drops databases.
@@ -187,7 +187,7 @@ print_log "$evidence/baseline.log"
 [ "$status" -eq 0 ] || fail "real-process/browser baseline exited $status"
 missing=$(go_tests_passed "$evidence/baseline.log" TestIssueCreateClientsLive) || fail "no actual PASS for $missing"
 if [ "$baseline_only" = true ]; then
-  printf 'Baseline only: eight mutation families were not run. This is not c-issue-create-clients.\n'
+  printf 'Baseline only: nine mutation families were not run. This is not c-issue-create-clients.\n'
   run_end
   exit 0
 fi
@@ -197,7 +197,7 @@ mkdir "$work/source" || fail 'create private control source tree'
 (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph --exclude=e2e-evidence --exclude=dist -cf - . | tar -x -C "$work/source") || fail 'copy control build inputs'
 (cd "$work/source" && timed control-dependencies bun install --frozen-lockfile --ignore-scripts) || fail 'install private control dependencies'
 (cd "$work/source" && timed control-gen-api bun packages/contracts/scripts/gen-api.ts) || fail 'generate private control API types'
-for control in signin-scopes old-constraint edit-drops read-beside p0 mint-authority read-only settings-drops; do
+for control in signin-scopes old-constraint edit-drops read-beside p0 mint-authority read-only settings-drops guard-person; do
   stage="control-$control"
   fixture=$root/scripts/e2e/testdata/issue-create-clients-$control.patch
   patch --batch --fuzz=0 -p1 -d "$work/source" <"$fixture" || fail 'apply independent control'
@@ -244,6 +244,7 @@ for control in signin-scopes old-constraint edit-drops read-beside p0 mint-autho
     mint-authority) assertions=('issue-create-only-v1-mint-refuses' 'issue-create-only-v2-mint-refuses') ;;
     read-only) assertions=('read-plus-resources-v1-write-refuses' 'read-plus-resources-v2-write-refuses') ;;
     settings-drops) assertions=('settings-tick-messages-real-patch' 'settings-tick-messages-stored' 'settings-untick-messages-real-patch' 'settings-untick-messages-stored' 'settings-final-v1-creates-once' 'settings-final-v2-creates-once') ;;
+    guard-person) assertions=('settings-unticked-v1-refuses' 'settings-unticked-v2-refuses') ;;
   esac
   for assertion in "${assertions[@]}"; do
     grep -F -- "ASSERT $assertion FAIL" "$evidence/$control.log" || fail 'mutation missed its intended live assertion'

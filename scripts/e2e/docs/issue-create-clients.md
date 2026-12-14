@@ -30,11 +30,11 @@ The nightly run and an explicit `e2e` label selection also run it.
 It never runs automatically on push or pull-request synchronization and is not a required check.
 
 The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
-It reuses that compiled driver and producer for the baseline and all eight independent controls.
+It reuses that compiled driver and producer for the baseline and all nine independent controls.
 Controls run serially.
 Each real-process run keeps the receiver proof's `-test.timeout 12m` bound.
 The registration's 45-minute outer limit permits twice the 1350-second elapsed time of one complete off-pod run; its timed stages totaled 1323 seconds.
-That run passed the baseline and all eight controls.
+That run passed the baseline and the eight controls the script then held; the ninth, `guard-person`, adds one Dispatch build and one live run.
 This is one observation, not a percentile or a GitHub-hosted measurement.
 Before nesting the work and Go test directories, the launcher creates one short mode-0700 browser temporary directory directly below its original `TMPDIR`.
 It passes this path through the private proof input and overrides `TMPDIR` only in Chromium's child environment, keeping Chromium's Unix socket path short.
@@ -48,7 +48,7 @@ No container, deployed service or private credential is needed.
 That binary must support the real consent and personal-token APIs and must not carry migration `20261211035406`.
 `BASE_BIN`, `DISPATCH_BIN`, `BROKER_BIN`, `WEB_DIST`, `CHROMIUM` and `RELEASED_CLI_TGZ` can supply existing inputs.
 The controls still rebuild the components their patch touches from a private source copy.
-`--baseline-only` runs the real client matrix without the eight controls and does not represent the complete check.
+`--baseline-only` runs the real client matrix without the controls and does not represent the complete check.
 
 ## Previous released CLI
 
@@ -86,7 +86,9 @@ The person removes the grant through each token-edit API, verifies stored scopes
 The person restores `issue-create` through each token-edit API, verifies stored scopes and requires both issue APIs to create once.
 
 6. In the real Settings editor on `/settings`, the person starts with an `issue-create`-only token, keeps `Create issues` selected, ticks `Messages` and then unticks `Messages`.
-The driver captures both real PATCH responses, verifies stored scopes after each autosave (`["messages", "issue-create"]` then `["issue-create"]`) and creates through both issue APIs afterward.
+The driver captures both real PATCH responses and verifies stored scopes after each autosave (`["messages", "issue-create"]` then `["issue-create"]`).
+The person then unticks `Create issues`: the saved and stored set is empty, and both issue APIs return 403 `ISSUE_CREATE_SCOPE_REQUIRED` with a challenge naming `issue-create` and unchanged state.
+The person ticks `Create issues` again: the stored set is `["issue-create"]`, and both issue APIs create once.
 
 7. Through both token APIs, requesting `["read", "issue-create"]` must return 400 `TOKEN_SCOPES_INPUT` and leave both `agent_tokens` and `agent_read_tokens` collections and counts unchanged.
 
@@ -113,10 +115,11 @@ Each control must compile (and typecheck for TypeScript mutants), retain real br
 | `mint-authority` | Treats `issue-create` as the `approve` scope the personal-token mint routes require | `issue-create-only-v1-mint-refuses`, `issue-create-only-v2-mint-refuses` |
 | `read-only` | Removes the read-only write fence in `refuseLimitedToken` | `read-plus-resources-v1-write-refuses`, `read-plus-resources-v2-write-refuses` |
 | `settings-drops` | Drops `issue-create` from the scope list saved by `AgentTokensSection` | `settings-tick-messages-real-patch`, `settings-tick-messages-stored`, `settings-untick-messages-real-patch`, `settings-untick-messages-stored`, `settings-final-v1-creates-once`, `settings-final-v2-creates-once` |
+| `guard-person` | Makes `refuseIssueCreateWithoutScope` read the person mark (`ActsAsPerson`) in place of the `issue-create` scope | `settings-unticked-v1-refuses`, `settings-unticked-v2-refuses` |
 
 ## Evidence, screenshots and credential safety
 
-`ISSUE_CREATE_CLIENTS_EVIDENCE_DIR` holds `versions-and-hashes.txt`, `timings.tsv`, the baseline and control logs, before/after token snapshots that name only each row's table, id, name and scopes, credential-checked process logs and safe screenshots (`machine-consent.png`, `settings-before.png`, `settings-tick-messages.png`, `settings-untick-messages.png`).
+`ISSUE_CREATE_CLIENTS_EVIDENCE_DIR` holds `versions-and-hashes.txt`, `timings.tsv`, the baseline and control logs, before/after token snapshots that name only each row's table, id, name and scopes, credential-checked process logs and safe screenshots (`machine-consent.png`, `settings-before.png`, `settings-tick-messages.png`, `settings-untick-messages.png`, `settings-untick-create.png`, `settings-retick-create.png`).
 Private scratch stays outside the evidence directory at mode 0700 with secret files at mode 0600 and is removed on exit.
 Chromium's short temporary directory also stays outside evidence and is removed by the same exit cleanup on success, failure or interruption.
 No browser trace, HAR, video, storage dump or raw subprocess diagnostic is exported.
@@ -128,4 +131,4 @@ Before exporting structured output or process logs, the Go driver rejects any by
 Short database passwords are checked in DSN context (`user:password@` and `password=<value>`), and bare passwords are checked when at least 8 characters long.
 Both shell entry points use [`lib/print-log.sh`](lib/print-log.md) to copy each sanitized log in full, restoring blocking output and propagating a copy failure.
 
-A complete result requires executing the baseline and all eight independent controls on the same candidate tree.
+A complete result requires executing the baseline and all nine independent controls on the same candidate tree.

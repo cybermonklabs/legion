@@ -880,55 +880,67 @@ async function settings() {
   );
   need(token, "settings-real-token-prerequisite");
   await page.goto("/settings");
-  const createBox = page.getByRole("checkbox", {
-    name: "Create issues (Settings preservation)",
-    exact: true,
-  });
+  const createName = "Create issues (Settings preservation)";
+  const createBox = page.getByRole("checkbox", { name: createName, exact: true });
   const messagesName = "Messages (Settings preservation)";
-  await page
-    .getByRole("checkbox", {
-      name: "Create issues (Settings preservation)",
-      exact: true,
-      checked: true,
-    })
-    .waitFor();
+  await page.getByRole("checkbox", { name: createName, exact: true, checked: true }).waitFor();
   await page.getByRole("checkbox", { name: messagesName, exact: true, checked: false }).waitFor();
   const cell = page.getByRole("cell").filter({ has: createBox });
   await screenshot("settings-before", cell);
-  for (const [ticked, expected, name] of [
-    [true, ["messages", "issue-create"], "tick-messages"],
-    [false, ["issue-create"], "untick-messages"],
-  ] as const) {
-    const response = page.waitForResponse(
+  // The closure below loses need()'s narrowing of the module's page; this const keeps it.
+  const settingsPage = page;
+  const toggle = async (
+    box: string,
+    ticked: boolean,
+    expected: readonly string[],
+    name: string
+  ) => {
+    // A box already in the state the click should reach would be ticked the other way; the
+    // step records its failure instead, so the steps after it still run.
+    if (
+      (await settingsPage.getByRole("checkbox", { name: box, exact: true }).isChecked()) === ticked
+    ) {
+      record(`settings-${name}-real-patch`, false, { already_checked: ticked });
+      return;
+    }
+    const response = settingsPage.waitForResponse(
       (answer) =>
         new URL(answer.url()).pathname === `/api/v1/me/agent-tokens/${token.id}` &&
         answer.request().method() === "PATCH"
     );
     // The box is controlled by the saved token: it shows the new state only once the PATCH
     // answers, so the click is a person's real click and the wait below reads the saved state.
-    await page.getByRole("checkbox", { name: messagesName, exact: true, checked: !ticked }).click();
+    await settingsPage.getByRole("checkbox", { name: box, exact: true, checked: !ticked }).click();
     const answered = await response;
     const data: unknown = await answered.json();
     await capture(data);
     const sent = z.object({ scopes: z.array(z.string()) }).parse(answered.request().postDataJSON());
     const parsed = tokenSchema.safeParse(data);
-    await page
-      .getByRole("checkbox", { name: messagesName, exact: true, checked: ticked })
-      .and(page.locator(':not([aria-disabled="true"])'))
-      .waitFor();
-    const stillChosen = await createBox.isChecked();
+    // A save that drops the clicked scope never shows the box in its new state; the bound
+    // records that as this step's failure rather than stopping the steps after it.
+    const settled = await settingsPage
+      .getByRole("checkbox", { name: box, exact: true, checked: ticked })
+      .and(settingsPage.locator(':not([aria-disabled="true"])'))
+      .waitFor({ timeout: 15_000 })
+      .then(
+        () => true,
+        () => false
+      );
+    const createChecked = await createBox.isChecked();
     record(
       `settings-${name}-real-patch`,
       answered.status() === 200 &&
         exact(sent.scopes, expected) &&
         parsed.success &&
         exact(parsed.data.scopes, expected) &&
-        stillChosen,
+        settled &&
+        createChecked === expected.includes("issue-create"),
       {
         status: answered.status(),
         sent_scopes: sent.scopes,
         returned_scopes: parsed.success ? parsed.data.scopes : null,
-        create_issues_checked: stillChosen,
+        settled,
+        create_issues_checked: createChecked,
       }
     );
     await storedToken(token.id, [...expected], `settings-${name}-stored`, {
@@ -937,7 +949,22 @@ async function settings() {
       challenge: "",
     });
     await screenshot(`settings-${name}`, cell);
-  }
+  };
+  await toggle(messagesName, true, ["messages", "issue-create"], "tick-messages");
+  await toggle(messagesName, false, ["issue-create"], "untick-messages");
+  await toggle(createName, false, [], "untick-create");
+  for (const version of ["v1", "v2"])
+    await create(
+      `settings-unticked-${version}-refuses`,
+      token.token,
+      version,
+      "clients-settings",
+      403,
+      {
+        code: "ISSUE_CREATE_SCOPE_REQUIRED",
+      }
+    );
+  await toggle(createName, true, ["issue-create"], "retick-create");
   await whoami("settings-final-issue-create-only-whoami", token.token, ["issue-create"]);
   for (const version of ["v1", "v2"])
     await create(
