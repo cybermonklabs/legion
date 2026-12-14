@@ -17,7 +17,8 @@ import (
 // (testdata/fixtures.json), a document of the written cases (writtenCases, one of which carries an
 // attribute), tables laid out on spans, and a table whose cells carry what encoding/json spells
 // otherwise than plainly: a non-finite number in a core attribute, fractions and numbers past 1e21,
-// and text holding `<`, `>`, `&`, controls, quotes, U+2028 and invalid UTF-8.
+// text holding `<`, `>`, `&`, controls, quotes, U+2028 and invalid UTF-8, and text whose only
+// escapes are a quote, a backslash, a carriage return, a line feed and a tab.
 func TestEngineWriteJSONIsNodeJSON(t *testing.T) {
 	t.Parallel()
 	trees := map[string]*Node{}
@@ -65,7 +66,7 @@ func TestEngineWriteJSONIsNodeJSON(t *testing.T) {
 		}},
 		{Type: "table_row", Children: []*Node{
 			cell("table_cell", map[string]any{"rowspan": math.Inf(-1)}, "\u2029 plain"),
-			cell("table_cell", nil, "x"),
+			cell("table_cell", nil, "\"q\" \\ \r\n\tonly short escapes"),
 		}},
 	}}}}
 

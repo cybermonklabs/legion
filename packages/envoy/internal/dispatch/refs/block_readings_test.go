@@ -77,20 +77,26 @@ func bulletSpeller(t *testing.T) func(string) string {
 	return strings.NewReplacer("{w}", written, "{o}", other).Replace
 }
 
-// A block whose earlier reading the plan cannot place, or cannot read in place, keeps the byte
-// rule, and the plan counts it as unknown rather than as a comparison made: a pass over a version
-// no pass indexed, a slice its parents leave on two nodes that read apart, a text that calls a
-// footnote, whose reading depends on definitions outside it, and a list that stood indented on its
-// line, whose items alone take other content columns. Ambiguous candidates are not counted as
-// comparisons made either. A respelled block that reads the same counts as the same, a list in a
-// quote that another block follows among them, whose node the parser ends on the `>` of the blank
-// line after it; and a reworded one counts as different.
+// The plan counts each block it compares once: the same, different, unknown where it cannot place
+// or read the block's earlier reading, or ambiguous where the block's candidates disagree. A
+// respelled block that reads the same counts as the same: a list, a list in a quote that another
+// block follows among them (whose node the parser ends on the `>` of the blank line after it), an
+// indented list, and a text calling a footnote; a reworded one counts as different. A pass over a
+// version no pass indexed is unknown. Each version is read whole, so a list that stood indented on
+// its line and now nests an item reads as different, and a slice its parents leave on two nodes
+// that read apart is ambiguous. The comparison reads a block's own subtree: a footnote call's
+// paragraph reads the same where only its definition's text changes, a change the definition's
+// own block takes, and otherwise where the definition is gone or the call's label changes. A
+// one-line block that keeps its bytes is not compared (planReadings' byte rule).
 func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 	t.Parallel()
 	type cut = struct{ nodeType, text string }
 	// A list version 1 spells with {o} is one this build writes otherwise, so the plan reads it
-	// again; the lists the slice row's version 2 keeps whole are spelled with {w} (bulletSpeller).
+	// again; the lists the slice row's version 2 keeps whole are spelled with {w}, and the inner
+	// lists the two-blocks row lifts with {o}, whichever bullet this build writes (bulletSpeller).
 	spell := bulletSpeller(t)
+	relabel := func(node *pmdoc.Node) { node.Attrs.Core = pmdoc.FootnoteAttrs{Label: pmdoc.Some("2")} }
+	footnoted := []cut{{"paragraph", "Alpha _beta_ calls[^1]."}, {"footnote_definition", "[^1]: The note."}, {"paragraph", "The note."}}
 	for _, row := range []struct {
 		name   string
 		before string
@@ -98,6 +104,9 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 		after  func(tree *pmdoc.Node)
 		skip   bool
 		want   ReadingCounts
+		// versions is, where set, the version each block of cuts stands at once version 2 is
+		// indexed.
+		versions []int
 	}{
 		{
 			name:   "a respelled list reads the same",
@@ -131,15 +140,15 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 			after: func(tree *pmdoc.Node) {
 				tree.Children = []*pmdoc.Node{tree.Children[0].Children[0].Children[1]}
 			},
-			want: ReadingCounts{Unknown: 1, Ambiguous: 1},
+			want: ReadingCounts{Ambiguous: 1},
 		},
 		{
 			name:   "a block its parents leave on two blocks of its sum",
-			before: "- a\n\n  * b\n    * c\n-   d\n\n    * b\n    * c\n",
+			before: "{w} a\n\n  {o} b\n    {o} c\n{w}   d\n\n    {o} b\n    {o} c\n",
 			cuts: []cut{
-				{"bullet_list", "- a\n\n  * b\n    * c\n-   d\n\n    * b\n    * c"}, {"paragraph", "a"},
-				{"bullet_list", "* b\n    * c"}, {"paragraph", "b"}, {"bullet_list", "* c"}, {"paragraph", "c"},
-				{"paragraph", "d"}, {"bullet_list", "* b\n    * c"}, {"paragraph", "b"}, {"paragraph", "c"},
+				{"bullet_list", "{w} a\n\n  {o} b\n    {o} c\n{w}   d\n\n    {o} b\n    {o} c"}, {"paragraph", "a"},
+				{"bullet_list", "{o} b\n    {o} c"}, {"paragraph", "b"}, {"bullet_list", "{o} c"}, {"paragraph", "c"},
+				{"paragraph", "d"}, {"bullet_list", "{o} b\n    {o} c"}, {"paragraph", "b"}, {"paragraph", "c"},
 			},
 			after: func(tree *pmdoc.Node) {
 				tree.Children = []*pmdoc.Node{tree.Children[0].Children[0].Children[1]}
@@ -149,9 +158,42 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 		{
 			name:   "a text calling a footnote",
 			before: "Alpha _beta_ calls[^1].\n\n[^1]: The note.\n",
-			cuts:   []cut{{"paragraph", "Alpha _beta_ calls[^1]."}, {"footnote_definition", "[^1]: The note."}, {"paragraph", "The note."}},
+			cuts:   footnoted,
 			after:  func(*pmdoc.Node) {},
-			want:   ReadingCounts{Unknown: 1},
+			want:   ReadingCounts{Same: 1},
+		},
+		{
+			name:   "a text calling a footnote whose definition's text changes",
+			before: "Alpha _beta_ calls[^1].\n\n[^1]: The note.\n",
+			cuts:   footnoted,
+			after: func(tree *pmdoc.Node) {
+				tree.Children[1].Children[0].Children[0].Text = "The other note."
+			},
+			want:     ReadingCounts{Same: 1, Different: 2},
+			versions: []int{1, 2, 2},
+		},
+		{
+			name:   "a text calling a footnote whose definition is gone",
+			before: "Alpha _beta_ calls[^1].\n\n[^1]: The note.\n",
+			cuts:   footnoted,
+			after: func(tree *pmdoc.Node) {
+				tree.Children = tree.Children[:1]
+			},
+			want: ReadingCounts{Different: 1},
+		},
+		{
+			name:   "a text calling a footnote by another label",
+			before: "Alpha _beta_ calls[^1].\n\n[^1]: The note.\n",
+			cuts:   footnoted,
+			after: func(tree *pmdoc.Node) {
+				for _, inline := range tree.Children[0].Children {
+					if inline.Type == "footnote_reference" {
+						relabel(inline)
+					}
+				}
+				relabel(tree.Children[1])
+			},
+			want: ReadingCounts{Different: 2},
 		},
 		{
 			name:   "a pass over a version no pass indexed",
@@ -171,7 +213,15 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 				itemA.Children = append(itemA.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemB}})
 				list.Children = list.Children[:1]
 			},
-			want: ReadingCounts{Unknown: 1},
+			want: ReadingCounts{Different: 1},
+		},
+		{
+			name:     "a list that stood indented on its line, respelled",
+			before:   "  {o} a\n  {o} b\n",
+			cuts:     []cut{{"bullet_list", "{o} a\n  {o} b"}, {"paragraph", "a"}, {"paragraph", "b"}},
+			after:    func(*pmdoc.Node) {},
+			want:     ReadingCounts{Same: 1},
+			versions: []int{1, 1, 1},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -182,7 +232,7 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 			}
 			tx := windowFixture(t)
 			artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "readings-md")
-			tree, _ := indexOtherRendererVersionOne(t, tx, artifact, before, cuts)
+			tree, stored := indexOtherRendererVersionOne(t, tx, artifact, before, cuts)
 			row.after(tree)
 			pmdoc.EnsureBlockIDs(tree)
 			markdown, blocks := renderedBlocks(t, tree)
@@ -195,6 +245,17 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 			if counts := planVersion(t, tx, artifact, number, at, markdown, blocks).readings; counts != row.want {
 				t.Errorf("version %d of %q, written %q, counts the readings %+v, want %+v", number, before, markdown, counts, row.want)
 			}
+			if row.versions == nil {
+				return
+			}
+			if _, won, _, err := IndexBlocks(context.Background(), tx, artifact, number, at, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+				t.Fatalf("index version %d: won %t, %v", number, won, err)
+			}
+			for index, block := range stored {
+				if version, _, _, _ := indexedChange(t, tx, artifact, block.ID, number); version != row.versions[index] {
+					t.Errorf("version %d of %q leaves the %s %q at version %d, want %d", number, before, cuts[index].nodeType, cuts[index].text, version, row.versions[index])
+				}
+			}
 		})
 	}
 }
@@ -205,11 +266,14 @@ func nestNextItem(list *pmdoc.Node) {
 	list.Children = []*pmdoc.Node{first}
 }
 
-// While a release rolls, a build that writes with the editor's engine writes the next version in
-// its own spelling, rewording one paragraph, and then this build writes the one after, rewording
-// another. Each block neither version reworded reads the same in place at every version, so it
-// keeps version 1 though its bytes changed twice; each reworded paragraph takes the version that
-// reworded it. No block's reading is left unknown.
+// While a release rolls, another build writes the next version in its own spelling, rewording one
+// paragraph, and then this build writes the one after, rewording another. The other build is the
+// switch's engine at an earlier head (refstest's engine spellings), the Go writer of the release
+// before the engine, or a hand respelling, and version 2 carries that build's renderer version.
+// Each block neither version reworded reads the same in place at every version, so it keeps
+// version 1 though its bytes changed twice; each reworded paragraph takes the version that
+// reworded it. No block's reading is left unknown. Each row says whether its version 2 respells
+// this build's writing, so a row whose other spelling starts or stops doing so fails.
 func TestABlockAnotherBuildRespelledKeepsItsVersionAcrossTheNextWrites(t *testing.T) {
 	t.Parallel()
 	mixed, engineReworded := refstest.EngineSpelling(t, "mixed v1"), refstest.EngineSpelling(t, "mixed v2")
@@ -218,18 +282,23 @@ func TestABlockAnotherBuildRespelledKeepsItsVersionAcrossTheNextWrites(t *testin
 		t.Fatal(err)
 	}
 	mixedDocument, _ := renderedBlocks(t, mixedTree)
-	for _, row := range []struct{ name, before, respelled string }{
-		{"mixed", mixedDocument, engineReworded},
+	for _, row := range []struct {
+		name, before, respelled string
+		stamp                   int
+		respells                bool
+	}{
+		{"mixed", mixedDocument, engineReworded, pmdoc.RendererVersion + 1, true},
 		{"a quote ending in marker-only lines", "first\n\n> quoted\n>\n> more\n\nClosing paragraph.\n",
-			"first\n\n> quoted\n>\n> more\n>\n>\n\nClosing paragraph, reworded.\n"},
-		// The switch keeps this build's quote spelling, so the hand-respelled quote above
-		// retains coverage of a changed quote spelling that the comparison must read.
-		{"identical rules, switch-written", "first\n\n---\n\nmiddle\n\n---\n\nClosing paragraph.\n",
-			refstest.EngineRowSpelling(t, "corpus identical-rules.md")},
+			"first\n\n> quoted\n>\n> more\n>\n>\n\nClosing paragraph, reworded.\n", pmdoc.RendererVersion + 1, true},
+		// The Go writer of the release before the engine wrote a rule as `---`.
+		{"identical rules, Go-written", "first\n\n***\n\nmiddle\n\n***\n\nClosing paragraph.\n",
+			"first\n\n---\n\nmiddle\n\n---\n\nClosing paragraph, reworded.\n", pmdoc.RendererVersion - 1, true},
 		{"identical lists, switch-written", "first\n\n- x\n- y\n\nmiddle\n\n- x\n- y\n\nClosing paragraph.\n",
-			refstest.EngineRowSpelling(t, "corpus identical-lists.md")},
+			refstest.EngineRowSpelling(t, "corpus identical-lists.md"), pmdoc.RendererVersion + 1, true},
+		// The switch's engine writes this quote in this build's bytes, so this row's version 2
+		// needs no reading; the hand-respelled quote above covers a changed quote spelling.
 		{"a quote ending in marker-only lines, switch-written", "first\n\n> quoted\n>\n> more\n\nClosing paragraph.\n",
-			refstest.EngineRowSpelling(t, "corpus a-quote-ending-in-marker-only-lines.md")},
+			refstest.EngineRowSpelling(t, "corpus a-quote-ending-in-marker-only-lines.md"), pmdoc.RendererVersion + 1, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tx := windowFixture(t)
@@ -259,16 +328,18 @@ func TestABlockAnotherBuildRespelledKeepsItsVersionAcrossTheNextWrites(t *testin
 
 			closing := reword("Closing paragraph.", "Closing paragraph, reworded.")
 			rendering, renderingBlocks := renderedBlocks(t, tree)
+			if respells := row.respelled != rendering; respells != row.respells {
+				t.Fatalf("the other build's %q respells this build's %q: %t, want %t", row.respelled, rendering, respells, row.respells)
+			}
 			respelled, placed := pmdoc.PlacedIn(row.respelled, rendering, renderingBlocks)
 			if !placed {
-				t.Fatalf("the engine's %q is not placed as this build's %q", row.respelled, rendering)
+				t.Fatalf("the other build's %q is not placed as this build's %q", row.respelled, rendering)
 			}
 			versionTwoAt := versionOneAt.Add(time.Hour)
-			// A block the switch wrote in this build's bytes needs no reading, so only a respelled
-			// version must count some blocks read the same.
-			respells := row.respelled != rendering
-			if counts := indexVersion(t, tx, artifact, 2, pmdoc.RendererVersion+1, versionTwoAt, row.respelled, respelled); counts.Unknown != 0 || counts.Ambiguous != 0 || (respells && counts.Same == 0) {
-				t.Errorf("version 2, the engine's spelling, counts the readings %+v; want no unknown or ambiguous, and some the same where it respells (%t)", counts, respells)
+			// A version written in this build's bytes needs no reading, so only a respelled one must
+			// count some blocks read the same.
+			if counts := indexVersion(t, tx, artifact, 2, row.stamp, versionTwoAt, row.respelled, respelled); counts.Unknown != 0 || counts.Ambiguous != 0 || (row.respells && counts.Same == 0) {
+				t.Errorf("version 2, the other build's spelling, counts the readings %+v; want no unknown or ambiguous, and some the same where it respells (%t)", counts, row.respells)
 			}
 
 			first := reword("first", "first, again")

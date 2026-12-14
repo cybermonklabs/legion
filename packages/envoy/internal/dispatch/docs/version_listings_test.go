@@ -406,7 +406,7 @@ func TestAWriteAfterAnUnindexedVersionLeavesItsBlocksToTheReconciliation(t *test
 
 // An upload of exactly the live text changes nothing in the live document, and leaves its version
 // owed without rendering it; it still records that version's listing, in the transaction that
-// writes the version, from the live tree it read. The live document holds an unsettled third `---`
+// writes the version, from the live tree it read. The live document holds an unsettled third `***`
 // rule after version 1's two, so the reconciliation can tell the two rules apart only by the ids that
 // listing names: once it has indexed the upload's version and a later settled one, both original
 // rules stand at version 1, the added rule at the upload's version and the reworded closing
@@ -414,9 +414,9 @@ func TestAWriteAfterAnUnindexedVersionLeavesItsBlocksToTheReconciliation(t *test
 func TestAnIdenticalUploadRecordsItsListing(t *testing.T) {
 	t.Parallel()
 	const (
-		original   = "Intro.\n\n---\n\n---\n\nClosing paragraph.\n"
-		threeRules = "Intro.\n\n---\n\n---\n\n---\n\nClosing paragraph.\n"
-		reworded   = "Intro.\n\n---\n\n---\n\n---\n\nClosing paragraph, reworded.\n"
+		original   = "Intro.\n\n***\n\n***\n\nClosing paragraph.\n"
+		threeRules = "Intro.\n\n***\n\n***\n\n***\n\nClosing paragraph.\n"
+		reworded   = "Intro.\n\n***\n\n***\n\n***\n\nClosing paragraph, reworded.\n"
 	)
 	ctx := context.Background()
 	database, service := blockIndexService(t)

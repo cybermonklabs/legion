@@ -15,10 +15,11 @@ import (
 // value can be one no JSON holds, which Node.JSON refuses, and would refuse the write of a document
 // the writer can write. Where nothing is carried, the bytes are Node.JSON's, so the engine's answer
 // and any key made of those bytes are the same.
-// Node.JSON builds a tree of attribute maps that encoding/json then walks by reflection; a string
-// or a number that encoding/json writes otherwise than as its plain spelling, and any attribute
-// value but a string, a number, a bool, null or a list of numbers, is handed to encoding/json
-// itself.
+// Node.JSON builds a tree of attribute maps that encoding/json then walks by reflection. A string
+// is escaped here where it needs no escape but encoding/json's \", \\, \n, \r and \t; any other
+// string encoding/json writes otherwise than as its plain spelling, a number it writes so, and any
+// attribute value but a string, a number, a bool, null or a list of numbers is handed to
+// encoding/json itself.
 func engineWriteJSON(doc *Node) ([]byte, error) {
 	if err := doc.Validate(); err != nil {
 		return nil, err
@@ -38,12 +39,14 @@ type jsonAppender struct {
 }
 
 // Doubling bounds the total bytes copied while encoding large expanded tables. Slice append's
-// smaller growth factor otherwise allocates several times the finished document's size.
+// smaller growth factor otherwise allocates several times the finished document's size. Doubling
+// the length needed, not only the capacity, also spares a long text appended in one step from a
+// second copy at the next small append.
 func (w *jsonAppender) grow(extra int) {
 	if extra <= cap(w.buf)-len(w.buf) {
 		return
 	}
-	buf := make([]byte, len(w.buf), max(2*cap(w.buf), len(w.buf)+extra))
+	buf := make([]byte, len(w.buf), max(2*cap(w.buf), 2*(len(w.buf)+extra)))
 	copy(buf, w.buf)
 	w.buf = buf
 }
@@ -195,14 +198,19 @@ func (w *jsonAppender) number(number float64) error {
 	return w.marshaled(number)
 }
 
-// string appends text quoted: as it is where encoding/json escapes none of it, else as
-// encoding/json writes it, which escapes `<`, `>` and `&` for HTML, U+2028 and U+2029, controls,
-// quotes and backslashes, and spells invalid UTF-8 as U+FFFD.
+// string appends text quoted as encoding/json writes it. A quote, a backslash, a line feed, a
+// carriage return and a tab it escapes as \", \\, \n, \r and \t, which are escaped here, into
+// buf, so a long code text is not copied through encoding/json's buffers. Any other character
+// encoding/json writes otherwise - `<`, `>` and `&` for HTML, U+2028 and U+2029, other controls,
+// and invalid UTF-8, which it spells as U+FFFD - hands the whole text to encoding/json.
 func (w *jsonAppender) string(text string) {
+	escapes := 0
 	for index := 0; index < len(text); {
 		b := text[index]
 		if b < utf8.RuneSelf {
-			if b < 0x20 || b == '"' || b == '\\' || b == '<' || b == '>' || b == '&' {
+			if shortJSONEscape(b) != 0 {
+				escapes++
+			} else if b < 0x20 || b == '<' || b == '>' || b == '&' {
 				w.quotedByJSON(text)
 				return
 			}
@@ -216,10 +224,35 @@ func (w *jsonAppender) string(text string) {
 		}
 		index += size
 	}
-	w.grow(len(text) + 2)
+	w.grow(len(text) + escapes + 2)
 	w.buf = append(w.buf, '"')
-	w.buf = append(w.buf, text...)
+	start := 0
+	for index := 0; escapes > 0; index++ {
+		if escaped := shortJSONEscape(text[index]); escaped != 0 {
+			w.buf = append(w.buf, text[start:index]...)
+			w.buf = append(w.buf, '\\', escaped)
+			start = index + 1
+			escapes--
+		}
+	}
+	w.buf = append(w.buf, text[start:]...)
 	w.buf = append(w.buf, '"')
+}
+
+// shortJSONEscape is the letter encoding/json writes after a backslash for b, 0 for a byte it
+// writes otherwise.
+func shortJSONEscape(b byte) byte {
+	switch b {
+	case '"', '\\':
+		return b
+	case '\n':
+		return 'n'
+	case '\r':
+		return 'r'
+	case '\t':
+		return 't'
+	}
+	return 0
 }
 
 func (w *jsonAppender) quotedByJSON(text string) {

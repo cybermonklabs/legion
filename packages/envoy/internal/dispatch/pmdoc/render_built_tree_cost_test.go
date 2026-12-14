@@ -108,14 +108,14 @@ func TestRenderBuiltTreeCost(t *testing.T) {
 			cpuBound = time.Second + time.Duration(input)*time.Microsecond
 			shortest = 700_000
 		case "spans":
-			// N code spans after a span of spaces, before one of B = 100·N backticks: every
-			// writing of the respelling search orders the marks by how far each reaches, and the
-			// code span's mark reaches every later text.
+			// N code spans after a span of spaces, before one of B = 100·N backticks. The floor is
+			// that last span alone, fenced by one backtick and padded by a space on each side: no
+			// code span holding B backticks and nothing else is written in fewer bytes.
 			tree = codeSpanWorkTree(2050, 204_800, true, true)
 			input := 204_800 + 2049 + 2
 			allocationBound = uint64(192*input+64*2050) + 4<<20
 			cpuBound = time.Second + time.Duration(input)*time.Microsecond
-			shortest = 3*204_800 + 2
+			shortest = 204_800 + 4
 		case "exception":
 			// The trial sizes each span's fences past the alt's m lengths.
 			const spans, m = 1024, 267

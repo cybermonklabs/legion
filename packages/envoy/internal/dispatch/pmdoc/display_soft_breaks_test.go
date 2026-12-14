@@ -71,26 +71,60 @@ func TestDisplayJSONWithSoftBreaksAsLinesBreaksEveryLineOfText(t *testing.T) {
 	}
 }
 
-// A block the whole read refuses sends the read to read each block on its own, which is a parse
-// of its own: the line reading reaches those parses too, so the paragraph after a refused fence
-// still breaks its lines, while the fence is the literal text every reading draws it as.
+// A text whose whole parse throws MisplacedDisplayBlock is read again span by span, each span a
+// parse of its own (the engine host's readDisplaySpans). The line reading reaches those parses
+// too: a reading typed block standing where no decision or ask holds it (the row
+// existing-placement-test:document of testdata/display-reading-placement.json) reads alone as its
+// literal lines in either reading, and the paragraph after it breaks its lines only when read as
+// lines. The DisplayVersion runs read the spans under the live typed-block policy.
+//
+// The fence row is a reading difference: the goldmark display read refused a fence whose info
+// string holds a character reference and drew it as its literal text, where the engine reads it
+// as code of language go&x, as CommonMark decodes an info string.
 func TestDisplayJSONWithSoftBreaksAsLinesReachesABlockReadOnItsOwn(t *testing.T) {
 	t.Parallel()
-	const markdown = "```go&amp;x\nx := 1\n```\n\none\ntwo\n"
-	fence := []string{"paragraph", ":```go&amp;x", "hardbreak", ":x := 1", "hardbreak", ":```"}
+	after := map[bool][]string{false: {"paragraph", ":one two"}, true: {"paragraph", ":one", "hardbreak", ":two"}}
+	const misplaced = ":::reading{#r1}\nThe agent reads it as Friday.\n:::\n\none\ntwo\n"
+	literal := []string{"paragraph", "::::reading{#r1}", "hardbreak", ":The agent reads it as Friday.", "hardbreak", "::::"}
 	for _, mode := range []struct {
-		lines bool
-		want  []string
-	}{{false, []string{"paragraph", ":one two"}}, {true, []string{"paragraph", ":one", "hardbreak", ":two"}}} {
-		tree, err := DisplayJSONWithSoftBreaks(markdown, DisplayBody, mode.lines)
+		name string
+		mode DisplayMode
+	}{{"body", DisplayBody}, {"version", DisplayVersion}} {
+		for _, lines := range []bool{false, true} {
+			tree, err := DisplayJSONWithSoftBreaks(misplaced, mode.mode, lines)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := blockReading(t, tree, 0); !slices.Equal(got, literal) {
+				t.Errorf("%s, lines %v: the misplaced reading reads as %q, want its literal lines %q: %s", mode.name, lines, got, literal, tree)
+			}
+			if got := blockReading(t, tree, 1); !slices.Equal(got, after[lines]) {
+				t.Errorf("%s, lines %v: the paragraph after the misplaced reading reads as %q, want %q: %s", mode.name, lines, got, after[lines], tree)
+			}
+		}
+	}
+
+	const fence = "```go&amp;x\nx := 1\n```\n\none\ntwo\n"
+	for _, lines := range []bool{false, true} {
+		tree, err := DisplayJSONWithSoftBreaks(fence, DisplayBody, lines)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := blockReading(t, tree, 0); !slices.Equal(got, fence) {
-			t.Errorf("lines %v: the refused fence reads as %q, want its literal text %q: %s", mode.lines, got, fence, tree)
+		if got, want := blockReading(t, tree, 0), []string{"code_block", ":x := 1"}; !slices.Equal(got, want) {
+			t.Errorf("lines %v: the fence reads as %q, want %q: %s", lines, got, want, tree)
 		}
-		if got := blockReading(t, tree, 1); !slices.Equal(got, mode.want) {
-			t.Errorf("lines %v: the paragraph after the fence reads as %q, want %q: %s", mode.lines, got, mode.want, tree)
+		var doc struct {
+			Content []struct {
+				Attrs struct {
+					Language string `json:"language"`
+				} `json:"attrs"`
+			} `json:"content"`
+		}
+		if err := json.Unmarshal(tree, &doc); err != nil || len(doc.Content) == 0 || doc.Content[0].Attrs.Language != "go&x" {
+			t.Errorf("lines %v: the fence's code is of language %+v (%v), want go&x: %s", lines, doc.Content, err, tree)
+		}
+		if got := blockReading(t, tree, 1); !slices.Equal(got, after[lines]) {
+			t.Errorf("lines %v: the paragraph after the fence reads as %q, want %q: %s", lines, got, after[lines], tree)
 		}
 	}
 }
