@@ -174,9 +174,11 @@ below), a required reachable observation (`witness`), and a Go conformance check
 | `noticeFollowsOwner` | hold | A notice that told no session follows the phase's owner on a move. | `noticeDropped`, `toldInReviewing` |
 | `livenessHeadDomain` | hold | The quantified head domain contains every head an instance can reach. | `toldTwoHeads` |
 | `told` | hold, temporal | A stable open conflicting head eventually tells an owner of a phase it stood in, by a delivered notice, ask or hold. | `toldIn*`, `askedInImplementing`, `mergerAskedOnEntry` |
-| `toldCurrentHead` | hold, temporal, CI only | Equivalent recurring current-head receipt check beside the original per-head `told`; the first-head-only delivery fault breaks it. | `toldWithout*` |
+| `toldCurrentHead` | hold, temporal, CI only | Equivalent recurring current-head receipt check beside the original per-head `told`; the first-head-only delivery fault breaks it. | `toldDespiteALostEventCurrentHead`, `toldWithout*CurrentHead` |
 | `toldDespiteALostEvent` | violate, temporal | Without the no-loss premise a conflict can stay unread and untold. | `toldDespiteALostEvent` |
 | `toldWithout*` | violate, temporal | Removing one fairness premise, or ignoring delivered holds or the architect's head-bearing merge-forward notice, allows an untold stable conflict. | `toldWithout*` |
+| `toldDespiteALostEventCurrentHead` | violate, temporal, CI only | The lost-event control of the current-head form: without the no-loss premise its conflict can stay untold too. | `toldDespiteALostEventCurrentHead` |
+| `toldWithout*CurrentHead` | violate, temporal, CI only | Each premise-dropping and message-list control of `told`, checked against the current-head form, which each must refute. | `toldWithout*CurrentHead` |
 | `noReceiptIn*` | violate, temporal | Each owner path in the temporal fixtures reaches a live notice, ask or hold receipt; the counterexample to each never-receipt control is its witness. | `noReceiptIn*` |
 | `engineAgrees` | hold, Go | Workflow records, rows, phases, reads and selected refusal probes follow the replayed model; the action catalogue states the probe scope. | `toldIn*`, `askAfterReview`, `askWithdrawnOnEntry` |
 | `deliveryAgrees` | hold, Go | Outbox row runs match the model, including absent holders and pauses. | `toldInTesting`, `noticeDropped` |
@@ -229,8 +231,10 @@ to deliver every transient head. `livenessHeadDomain` checks the quantified boun
 
 CI also checks `toldCurrentHead`: for each issue,
 `[]<> (!stuckAt(issue, currentHead) || ownerTold(issue, currentHead))`.
-Deep binds `told` and its premise-dropping controls to this current-head form;
-it does not repeat the CI-only comparison property.
+CI checks each of `told`'s eleven controls against this form too
+(`toldDespiteALostEventCurrentHead` and `toldWithout*CurrentHead`), so each premise is shown
+necessary to both forms. Deep binds `told` and its controls to this current-head form;
+it does not repeat the CI-only comparison properties.
 
 The forms agree because GitHub heads increase within a finite scenario bound
 (`pushHeadWith`) and joined owner credit is durable (`settleOwnerReceipts`).
@@ -674,7 +678,7 @@ The daemon negative controls run only in private copies, one Go command at a tim
 ```sh
 results=$(mktemp -d)
 (
-for control in old-policy notice-keyed-on-base conflict-defers-false; do
+for control in old-policy notice-keyed-on-base conflict-defers-false notice-dropped-without-a-session; do
   go -C tools run ./stallcontrols "$control" --output "$results/$control" || exit 1
 done
 )
@@ -682,9 +686,12 @@ done
 
 `old-policy` restores the conflict and base-read rules of `824cea7ea76f` on the
 current storage/API and runs all three replays. The other controls each plant one
-fault and run the engine replay. Each verdict records the command, source/daemon/
-policy heads, elapsed time, mutation patch and full Go JSON output. A caught fault
-requires a failing named test and a numbered model state: a build error, missing
+fault and run the replay that reads it: `notice-keyed-on-base` keys the notice's mark on
+the base push and `conflict-defers-false` makes `classify.ConflictDefersForRound` answer
+false, each read by the engine replay; `notice-dropped-without-a-session` ends a conflict
+notice that reached no live session, read by the delivery replay. Each verdict records the
+command, source/daemon/policy heads, elapsed time, mutation patch and full Go JSON output.
+A caught fault requires a failing named test and a numbered model state: a build error, missing
 prerequisite, timeout or passing mutant is not a caught fault. `old-main` instead
 copies the literal historical daemon tree; if the current replay requires APIs
 absent there, its result is `NORESULT`, not evidence that a rule was caught.

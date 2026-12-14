@@ -426,6 +426,105 @@
           "timeout": "2m55s"
         },
         {
+          "name": "toldDespiteALostEventCurrentHead",
+          "kind": "violate",
+          "temporal": true,
+          "depths": [
+            "ci"
+          ],
+          "timeout": "1m30s"
+        },
+        {
+          "name": "toldWithoutEventsCurrentHead",
+          "kind": "violate",
+          "temporal": true,
+          "depths": [
+            "ci"
+          ],
+          "timeout": "55s"
+        },
+        {
+          "name": "toldWithoutGitHubCurrentHead",
+          "kind": "violate",
+          "temporal": true,
+          "depths": [
+            "ci"
+          ],
+          "timeout": "55s"
+        },
+        {
+          "name": "toldWithoutReadsCurrentHead",
+          "kind": "violate",
+          "temporal": true,
+          "depths": [
+            "ci"
+          ],
+          "timeout": "55s"
+        },
+        {
+          "name": "toldWithoutTicksCurrentHead",
+          "kind": "violate",
+          "temporal": true,
+          "depths": [
+            "ci"
+          ],
+          "timeout": "55s"
+        },
+        {
+          "name": "toldWithoutOutboxCurrentHead",
+          "kind": "violate",
+          "temporal": true,
+          "depths": [
+            "ci"
+          ],
+          "timeout": "2m55s"
+        },
+        {
+          "name": "toldWithoutSessionsCurrentHead",
+          "kind": "violate",
+          "temporal": true,
+          "depths": [
+            "ci"
+          ],
+          "timeout": "2m55s"
+        },
+        {
+          "name": "toldWithoutListenerCurrentHead",
+          "kind": "violate",
+          "temporal": true,
+          "depths": [
+            "ci"
+          ],
+          "timeout": "2m55s"
+        },
+        {
+          "name": "toldWithoutResumeCurrentHead",
+          "kind": "violate",
+          "temporal": true,
+          "depths": [
+            "ci"
+          ],
+          "timeout": "2m55s"
+        },
+        {
+          "name": "toldWithoutHoldsCurrentHead",
+          "kind": "violate",
+          "temporal": true,
+          "depths": [
+            "ci"
+          ],
+          "timeout": "5m5s"
+        },
+        {
+          "name": "toldWithoutConflictNoticesCurrentHead",
+          "kind": "violate",
+          "temporal": true,
+          "depths": [
+            "ci"
+          ],
+          "timeout": "5m5s"
+        },
+        {
           "name": "toldInTimeWithoutAcceptance",
           "kind": "violate"
         },

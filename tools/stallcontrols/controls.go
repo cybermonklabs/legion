@@ -44,7 +44,15 @@ var replays = []replay{
 	{"TestStallNoticeReadsAgreeWithTheModel", "daemon"},
 }
 
-var controls = []string{"old-main", "old-policy", "notice-keyed-on-base", "conflict-defers-false"}
+var controls = []string{"old-main", "old-policy", "notice-keyed-on-base", "conflict-defers-false", "notice-dropped-without-a-session"}
+
+// plantedReplay is the replay that reads each planted fault: the engine's for a workflow rule, the
+// delivery's for the outbox.
+var plantedReplay = map[string]string{
+	"notice-keyed-on-base":             "TestStallNoticeAgreesWithTheModel",
+	"conflict-defers-false":            "TestStallNoticeAgreesWithTheModel",
+	"notice-dropped-without-a-session": "TestStallNoticeDeliveryAgreesWithTheModel",
+}
 
 var modules = []string{"packages/daemon", "packages/envoy"}
 
@@ -141,6 +149,9 @@ func mutate(tree, control string) (string, error) {
 				"func ConflictDefersForRound(issue record.Issue) bool {\n\tat := record.StandsAt(issue)\n\treturn at == phase.Testing || at == phase.Reviewing\n}",
 				"func ConflictDefersForRound(issue record.Issue) bool {\n\treturn false\n}")
 		}
+	case "notice-dropped-without-a-session":
+		target = outboxPath
+		change = dropHolderlessNotice
 	default:
 		return "", fmt.Errorf("unknown mutation %q", control)
 	}
@@ -263,22 +274,7 @@ func oldPolicy(root, tree string) (string, error) {
 					"\t\tif err != nil {\n\t\t\tpanic(err)\n\t\t}\n"+
 					"\t\tif eligible {\n\t\t\trequests = append(requests, baseRequest{pull: pullReadOf(read.Repo, read.Number), once: read.Once})\n\t\t}\n\t}")
 		}},
-		{outboxPath, func(text string) (string, error) {
-			text, err := replaceOnce(text, "\"github.com/sjawhar/legion/daemon/internal/intake\"",
-				"\"github.com/sjawhar/legion/daemon/internal/intake\"\n\t\"github.com/sjawhar/legion/daemon/internal/notify\"")
-			if err != nil {
-				return "", err
-			}
-			if text, err = replaceOnce(text, "return r.deliverHeld(ctx, row,", "err := r.deliverHeld(ctx, row,"); err != nil {
-				return "", err
-			}
-			start, end, err := functionBody(text, "conflictRoleMessage")
-			if err != nil {
-				return "", err
-			}
-			return withBody(text, "conflictRoleMessage", text[start:end]+
-				"\tif errors.Is(err, notify.ErrNoHolder) {\n\t\treturn nil // main ended a row that reached no live session\n\t}\n\treturn err\n")
-		}},
+		{outboxPath, dropHolderlessNotice},
 	}
 	var patches strings.Builder
 	for _, c := range changes {
@@ -295,6 +291,25 @@ func oldPolicy(root, tree string) (string, error) {
 		patches.WriteString(patch)
 	}
 	return patches.String(), nil
+}
+
+// dropHolderlessNotice makes the outbox end a conflict notice that reached no live session, as
+// oldMain did, where the current executor holds it for the role's return.
+func dropHolderlessNotice(text string) (string, error) {
+	text, err := replaceOnce(text, "\"github.com/sjawhar/legion/daemon/internal/intake\"",
+		"\"github.com/sjawhar/legion/daemon/internal/intake\"\n\t\"github.com/sjawhar/legion/daemon/internal/notify\"")
+	if err != nil {
+		return "", err
+	}
+	if text, err = replaceOnce(text, "return r.deliverHeld(ctx, row,", "err := r.deliverHeld(ctx, row,"); err != nil {
+		return "", err
+	}
+	start, end, err := functionBody(text, "conflictRoleMessage")
+	if err != nil {
+		return "", err
+	}
+	return withBody(text, "conflictRoleMessage", text[start:end]+
+		"\tif errors.Is(err, notify.ErrNoHolder) {\n\t\treturn nil // control: a notice that reached no live session ends\n\t}\n\treturn err\n")
 }
 
 // git runs git in root and answers its standard output.

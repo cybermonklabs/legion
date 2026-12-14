@@ -11,8 +11,9 @@
 //
 // old-main copies the literal historical tree; current replay APIs can be absent there, which is
 // NORESULT, never a caught rule. old-policy instead restores that commit's conflict and base-read
-// rules on the current storage/API and runs all three replays. The other controls each run the
-// engine replay with one independently planted fault.
+// rules on the current storage/API and runs all three replays. The other controls each plant one
+// fault and run the replay that reads it: the engine's for a workflow rule, the delivery's for the
+// outbox.
 package main
 
 import (
@@ -74,7 +75,7 @@ func execute(args []string, stdout, stderr io.Writer) int {
 			names = append(names, r.test)
 		}
 	default:
-		names = []string{replays[0].test}
+		names = []string{plantedReplay[control]}
 	}
 	ok, err := run(control, *output, names, stdout)
 	if err != nil {

@@ -139,6 +139,24 @@ func TestTheDeferralFaultReplacesTheFunctionNotOtherReturns(t *testing.T) {
 	}
 }
 
+func TestTheHolderlessDropEndsAConflictNoticeThatReachedNoSession(t *testing.T) {
+	t.Parallel()
+	source := "import (\n\t\"github.com/sjawhar/legion/daemon/internal/intake\"\n)\n" +
+		"func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow) error {\n\treturn r.deliverHeld(ctx, row, held)\n}\n" +
+		"func (r *outbox) other() error {\n\treturn nil\n}\n"
+	tree := plant(t, outboxPath, source)
+	if _, err := mutate(tree, "notice-dropped-without-a-session"); err != nil {
+		t.Fatal(err)
+	}
+	want := "import (\n\t\"github.com/sjawhar/legion/daemon/internal/intake\"\n\t\"github.com/sjawhar/legion/daemon/internal/notify\"\n)\n" +
+		"func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow) error {\n\terr := r.deliverHeld(ctx, row, held)\n" +
+		"\tif errors.Is(err, notify.ErrNoHolder) {\n\t\treturn nil // control: a notice that reached no live session ends\n\t}\n\treturn err\n}\n" +
+		"func (r *outbox) other() error {\n\treturn nil\n}\n"
+	if got := read(t, tree, outboxPath); got != want {
+		t.Fatalf("the mutated outbox is %q, want %q", got, want)
+	}
+}
+
 func TestSourceDriftIsNoSuccessfulMutation(t *testing.T) {
 	t.Parallel()
 	tree := plant(t, noticePath, "different source\n")
