@@ -724,6 +724,54 @@ func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *
 	}
 }
 
+// The proof-frontier service passes the writer hold as the topology service does
+// (TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade): its entry's caller is
+// refused held while the hold row holds held, and under released and prepare is answered
+// natsgrant.ProofFrontier of the entry's projects whole while BROKER_NATS_STREAMS_OPERATOR_MADE is
+// off and what natsgrant.ForCallout leaves of it while the setting is on, with no stream create,
+// update, delete or restore. ProofFrontier reaches none of those calls, so ForCallout leaves it
+// whole; a call added to it is one the setting-on rows require the answer to lose.
+func TestTheProofFrontierServiceIsRefusedWhileHeldAndNarrowedWhenStreamsAreOperatorMade(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	services, err := config.ParseNATSServices("proof-frontier/-/EXAMPLE="+proofFrontierAccount, boot.Settings{})
+	require.NoError(t, err)
+	grant, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
+	require.NoError(t, err)
+	signer := newHoldSigner(t)
+	for _, operatorMade := range []bool{false, true} {
+		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
+			t.Run(fmt.Sprintf("operator-made=%t/%s", operatorMade, phase), func(t *testing.T) {
+				stub := &holdStub{}
+				stub.set(rowOf(signer.reading(t, 1, phase, "h-proof-frontier")))
+				deps := Deps{
+					ServiceToken: serviceTokens(map[string]platformToken{
+						"proof-frontier-token": {account: proofFrontierAccount, issued: now, expiry: now.Add(30 * time.Minute)},
+					}),
+					Now: func() time.Time { return now }, Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil),
+					StreamsOperatorMade: operatorMade,
+				}
+				decision, err := Decide(t.Context(), deps, services, serviceRequest("proof-frontier-token"))
+				if phase == natsgrant.OperatorPhaseHeld {
+					var refused *Refusal
+					require.ErrorAs(t, err, &refused, "the proof-frontier service was admitted under held")
+					require.Equal(t, labelHeld, refused.Label)
+					return
+				}
+				require.NoError(t, err)
+				want := grant
+				if operatorMade {
+					want = natsgrant.ForCallout(grant)
+				}
+				require.Equal(t, Decision{Name: "proof-frontier/" + proofFrontierAccount, Grant: want, Expires: now.Add(30 * time.Minute)}, decision)
+				if operatorMade {
+					require.Empty(t, streamWriters(decision.Grant))
+				}
+			})
+		}
+	}
+}
+
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each
 // account its Legion pods run under, is answered by the CONNECT user its connection sends, one
 // entry's grant on each connection: the user stepdown with natsgrant.StepDown as

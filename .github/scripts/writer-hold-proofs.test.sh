@@ -357,7 +357,7 @@ FORK = WORK / "gh-event-fields-fork"
 dump(FORK / "event-fields.json", event_fields(repository="someone/legion"))
 
 online_case("online: pull request 6707's one run at the head is proven", [listed(9)])
-# Red first: the reader took the newest pull_request run at the head, whichever pull request ran it.
+# A newer pull_request run at the head whose event-fields names another pull request is refused.
 online_case("online: a newer run at the head whose event-fields names pull request 6708 is refused, "
             "and pull request 6707's run is proven", [listed(9), listed(10)],
             [(("10", "event-fields"), OTHER_PULL)],

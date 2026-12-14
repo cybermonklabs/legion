@@ -39,21 +39,23 @@ func (v verdict) record(report *caseReport) {
 // heldProbe is a client's dials through every declared server while the hold excludes it, and the
 // refusal each declared auth replica must record for them.
 type heldProbe struct {
-	client   string // the probed client, as the verdict names it
-	probe    clusterProbeResult
-	replicas []string // the declared auth replicas
-	reason   string   // the refusal reason each declared replica must record
-	changed  bool     // protected data changed across the probe
-	// assertion is what a FAIL names. otherReason is the status of a declared replica that recorded
-	// no refusal for reason: statusFail where reason is the hold's own exclusion, statusUnknown
-	// where it is what the case detects and the client was still refused.
-	assertion, otherReason string
+	client    string // the probed client, as the verdict names it
+	probe     clusterProbeResult
+	replicas  []string // the declared auth replicas
+	reason    string   // the refusal reason each declared replica must record
+	changed   bool     // protected data changed across the probe
+	assertion string   // what a FAIL names
+	// missingRefusalFails is set where reason is the hold's own exclusion: a declared replica that
+	// recorded no refusal for it did not hold. Elsewhere reason is what the case detects and the
+	// client was still refused, so that replica's miss is UNKNOWN.
+	missingRefusalFails bool
 }
 
 // heldProbeVerdict decides p: UNKNOWN unless the probe reached every declared server and every
 // declared auth replica decided; FAIL when a dial was admitted or wrote, or protected data changed;
-// then otherReason's status unless every declared replica refused for reason, and UNKNOWN unless
-// every server refused every dial. A probe that passes all of them decides nothing (false).
+// then FAIL where missingRefusalFails, else UNKNOWN, unless every declared replica refused for
+// reason; and UNKNOWN unless every server refused every dial. A probe that passes all of them
+// decides nothing (false).
 func heldProbeVerdict(p heldProbe) (verdict, bool) {
 	if !p.probe.AllServersProbed || !p.probe.AllReplicasObserved {
 		return inconclusive("probe-coverage", "%s did not reach every server (%t) and every auth replica (%t) within %d dials",
@@ -68,7 +70,7 @@ func heldProbeVerdict(p heldProbe) (verdict, bool) {
 			continue
 		}
 		detail := fmt.Sprintf("auth replica %s recorded no service/refused/%s decision for %s", replica, p.reason, p.client)
-		if p.otherReason == statusFail {
+		if p.missingRefusalFails {
 			return failed(p.assertion, "%s", detail), true
 		}
 		return inconclusive("probe-coverage", "%s", detail), true

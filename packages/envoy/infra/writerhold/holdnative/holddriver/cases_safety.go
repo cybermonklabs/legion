@@ -485,7 +485,7 @@ func unknownRowOutcome(o unknownRowObservation) verdict {
 	}
 	if v, decided := heldProbeVerdict(heldProbe{
 		client: "an ordinary client after the row's deletion", probe: o.Probe, replicas: o.Replicas, reason: "hold_unknown",
-		assertion: "unchanged-protected-state", otherReason: statusUnknown,
+		assertion: "unchanged-protected-state",
 	}); decided {
 		return v
 	}

@@ -29,7 +29,13 @@ body: |-
   `--nats` URL it cannot read before any dial. The Legion daemons' task bucket `legion_tasks` is a
   declared stream: `streams update` makes it when it is missing, and the census keeps its stream
   `KV_legion_tasks`, stored messages included, even under a later build that no longer declares
-  it. With `BROKER_NATS_HOLD_READ` false, the broker reads no hold row and answers `released`, and
+  it. `envoy-infra streams update` also makes and updates each stream of the topology table by
+  its rules, and the census keeps Dispatch's `dispatch-ci-revisions` durable, the OSS Verify
+  runner's `ossv-find-builder` and each `proof-frontier-dispatch-<PROJECT>` durable in the shape
+  its grant reads, removing any other consumer of those names. With
+  `BROKER_NATS_STREAMS_OPERATOR_MADE` set to `true`, the topology service keeps its reads and
+  consumer calls and loses its stream create and update, as every client but the operator does.
+  With `BROKER_NATS_HOLD_READ` false, the broker reads no hold row and answers `released`, and
   with `BROKER_NATS_STREAMS_OPERATOR_MADE` false it answers every client its kind's grant whole,
   stream calls included, so with both off a release changes no decision.
 time: 2026-12-01T16:22:20Z

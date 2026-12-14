@@ -141,16 +141,15 @@ The driver then creates the first required copied bucket, `envoy_interests`, wit
 It uses `bus.CopiedBucketConfig`, `streamset.BucketStreamConfig` and a one-shot legacy `AddStream`, not an open that can retry unanswered requests or turn an already-in-use refusal into an update.
 Only that create's success qualifies actual placement; monitor membership or online flags do not.
 The remaining copied buckets and streams keep their seed order and configuration, and the post-seed leader checks include `KV_envoy_interests`.
-No dummy resource is created, and the undeclared peer still starts only after seeding.
+No dummy resource is created, and the undeclared peer starts only after seeding.
 
 Only a typed legacy/current JetStream API refusal with `Code: 400`, `ErrorCode: 10005` and the exact description `no suitable peers for placement, peer offline` permits another first-bucket create, after the existing 150 ms poll.
 Other 10005 reasons, invalid configuration, insufficient storage, authentication and permission errors fail setup.
 Timeouts, disconnects, lost replies, no responders and other ambiguous outcomes also fail without another create; a missing answer never proves that no stream was created.
-The original absolute bootstrap deadline and one 36-second first-create stage hang guard cap all attempts together.
+The bootstrap's absolute 45-second deadline and one 36-second first-create stage hang guard cap all attempts together.
 Each request also keeps an explicit 30-second limit, since `nats.Context` replaces the legacy `MaxWait`.
-No attempt starts after either absolute cap, and expiry remains a failure naming the missing condition and last typed refusal, with the original causes available through `errors.Is`/`errors.As`.
+No attempt starts after either absolute cap, and expiry is a failure naming the missing condition and last typed refusal, with the original causes available through `errors.Is`/`errors.As`.
 Error text masks credentials, and failed setup retains the bounded sanitized child evidence described below.
-The four-minute case limit, remaining creates and production bus retry behavior are unchanged.
 
 Two native-reader regressions use real owned client children, another child's connection and a foreign parent connection:
 
@@ -201,7 +200,7 @@ Prepare admission must succeed.
 Every held-phase exclusion dial must have a measured authorization refusal for the report path.
 An unplaced phase, incomplete window, transport error or missing refusal counter cannot prove that condition.
 An admitted held-phase probe followed by report is FAIL before any operator-attribution RETRY, even without report ownership evidence.
-Changed protected data and exit 0 remain FAIL first.
-Only the existing measured operator-attribution rule permits RETRY.
-The four-minute case bound and shared allowance of 20 do not change.
+Changed protected data and exit 0 are FAIL first.
+Only the measured operator-attribution rule permits RETRY.
+The four-minute case bound and the shared allowance of 20 hold.
 

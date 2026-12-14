@@ -39,14 +39,22 @@ type ConsumerShape struct {
 	// Stream is the stream the consumer reads.
 	Stream string
 	// Name is the consumer's durable name. A consumer named Name, or Name~<nuid>, the form
-	// the writer hold's convert gives it, takes this shape. Empty for an ordered watcher (Ordered).
+	// the writer hold's convert gives it, takes this shape. Empty for an ordered watcher (Ordered)
+	// and for a family (Family).
 	Name string
+	// Family is a family of durables a grant names by the start of their names: it answers, for a
+	// consumer's name, the one filter subject a member of that name has, and false for a name
+	// outside the family.
+	Family func(name string) (filter string, member bool)
 	// Ordered is a KV watcher's ordered consumer, which the server names: unnamed of its own, it
 	// acknowledges nothing, delivers to a reply inbox, filters within its bucket's subjects and is
 	// removed by the server once it is inactive.
 	Ordered bool
 	// FilterSubjects are the consumer's filter subjects, in any order.
 	FilterSubjects []string
+	// AnyFilter is a durable whose filter subjects its creator chooses, which the grant that makes
+	// it cannot hold back: the shape takes any, and FilterSubjects is empty.
+	AnyFilter bool
 	// Push is a consumer that delivers to a reply inbox its client's connection made for it
 	// (nats.Conn.NewInbox): nats.go's own, _INBOX.<nuid>, or <prefix>.<nuid> under one of Inboxes;
 	// a consumer with no deliver subject is a pull consumer.
@@ -74,10 +82,15 @@ type ConsumerSet struct {
 // subject the build carries, acknowledged one at a time, delivering under nats.go's _INBOX or, for
 // an edge listener, its machine's inbox prefix (natsgrant.EdgeInboxPrefix); Dispatch's three
 // durables, in the shape its intakes build them on (bus.DispatchDeliveryConsumer,
-// bus.DispatchJobConsumer, bus.DispatchLegionStateConsumer); the topology table's declared
-// consumers, including Dispatch's CI revisions pull durable; set's daemons'; and on each declared
-// bucket, its watchers' ordered consumers, delivering under _INBOX or any listener machine's edge
-// prefix.
+// bus.DispatchJobConsumer, bus.DispatchLegionStateConsumer); the OSS Verify runner's durable
+// (natsgrant.OSSVFindDurable), a pull consumer with explicit acknowledgement under the filters
+// the deployment's Job chooses; each proof-frontier durable (natsgrant.ProofFrontierProject), a
+// pull consumer with explicit acknowledgement and its project's one filter
+// (natsgrant.ProofFrontierFilter); the topology table's declared consumers, including Dispatch's
+// CI revisions pull durable; set's daemons'; and on each declared bucket, its watchers' ordered
+// consumers, delivering under _INBOX or any listener machine's edge prefix. A push consumer under
+// either of the OSS Verify or proof-frontier names takes no shape: a deliver subject is its
+// creator's choosing, so it is removed.
 func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	edges := make([]string, len(set.ListenerMachineIDs))
 	for index, machineID := range set.ListenerMachineIDs {
@@ -102,6 +115,10 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 			Push: true, DeliverGroup: config.DeliverGroup, AckPolicy: config.AckPolicy,
 		})
 	}
+	shapes = append(shapes,
+		ConsumerShape{Stream: bus.Stream, Name: natsgrant.OSSVFindDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
+		ConsumerShape{Stream: bus.Stream, Family: proofFrontierFilter, AckPolicy: nats.AckExplicitPolicy},
+	)
 	for _, store := range topology.Declared() {
 		for _, consumer := range store.Consumers {
 			config := consumer.Config
@@ -112,6 +129,16 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 		}
 	}
 	return append(shapes, set.Daemons...)
+}
+
+// proofFrontierFilter is the proof-frontier family (ConsumerShape.Family): the one filter of the
+// durable named name, and false for a name outside the family.
+func proofFrontierFilter(name string) (string, bool) {
+	project, member := natsgrant.ProofFrontierProject(name)
+	if !member {
+		return "", false
+	}
+	return natsgrant.ProofFrontierFilter(project), true
 }
 
 // CensusInput is what a census reads beside the hub.
@@ -171,8 +198,8 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // the same setting checks, repairs and consumer reconciliation still apply. A declared or retained
 // stream that the server writes with no client
 // (streamset.ServerWrites: a source, a mirror, a republish or a subject transform) it fails naming
-// the setting, and one that the hold's preflight does not read (outside streamset.HoldStreams:
-// ENVOY_MEASURE and the Legion task bucket) it updates back to the build's configuration with
+// the setting, and one that the hold's preflight does not read (each declared stream outside
+// streamset.HoldStreams) it updates back to the build's configuration with
 // STREAM.UPDATE, never deleted. One the preflight reads it updates nowhere: the preflight refuses
 // such a stream before any held command runs (the writer hold's ReadProtectedStreams), naming how
 // to remove the setting before the hold, so under a hold the census never meets one. A declared or
@@ -380,6 +407,13 @@ func shapeMismatch(shapes []ConsumerShape, fresh map[string]bool, stream string,
 			}
 			continue
 		}
+		if shape.Family != nil {
+			filter, member := shape.Family(consumer.Name)
+			if !member {
+				continue
+			}
+			shape.Name, shape.FilterSubjects = consumer.Name, []string{filter}
+		}
 		own, freshForm := consumer.Name == shape.Name, freshFormOf(shape.Name, consumer.Name)
 		if !own && !freshForm {
 			continue
@@ -442,7 +476,7 @@ func nuidLike(s string) bool {
 func configMismatch(shape ConsumerShape, config nats.ConsumerConfig) string {
 	want, got := slices.Sorted(slices.Values(shape.FilterSubjects)), slices.Sorted(slices.Values(filterSubjects(config)))
 	switch {
-	case !slices.Equal(want, got):
+	case !shape.AnyFilter && !slices.Equal(want, got):
 		return fmt.Sprintf("its filter subjects are %v, want %v", got, want)
 	case shape.Push != (config.DeliverSubject != ""):
 		return fmt.Sprintf("its deliver subject is %q", config.DeliverSubject)

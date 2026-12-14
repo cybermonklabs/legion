@@ -1425,7 +1425,7 @@ func operatorPrepare() []string {
 
 // operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
 // snapshot, the info, create and update of each stream of the topology table, which envoy-infra
-// streams update makes and raises once the topology service can make no stream, and the purge of
+// streams update makes and updates once the topology service can make no stream, and the purge of
 // every bucket the barrier key can be in, which hold release and hold abort send to remove it.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),

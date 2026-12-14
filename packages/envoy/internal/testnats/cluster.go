@@ -103,16 +103,17 @@ func newRouteAuth(t testing.TB, user, password string) *routeAuth {
 	return &routeAuth{user: user, password: password}
 }
 
-// FileStoreLimit is a file store limit in bytes, which each member of a cluster started through
-// its methods takes as its JetStream max_file_store. A member started without one (StartCluster)
-// takes 75% of the free disk of its store's directory, which nats-server reads as it starts
-// (dynJetStreamConfig and diskAvailable, nats-server v2.15.1 server/jetstream.go:2820-2825 and
-// server/disk_avail.go:23-37), and the meta leader places no stream on a member whose store lacks
-// room for the stream's byte limit (selectPeerGroup, server/jetstream_cluster.go:10809-10838). So a
-// test whose streams declare byte limits past what a test machine's disk gives, as three copies of
-// a production stream's do, gives its members a limit: nats-server takes an explicit limit as
-// given, with no read of the disk (server/jetstream.go:2820-2822), and a stream reserves its byte
-// limit in the store without writing it.
+// FileStoreLimit is a file store limit in bytes, which a server started through its methods takes
+// as its JetStream max_file_store: a lone server (its StartConfig) or each member of a cluster. A
+// server started without one (the package's StartConfig or StartCluster) takes 75% of the free disk
+// of its store's directory, which nats-server reads as it starts (dynJetStreamConfig and
+// diskAvailable, nats-server v2.15.1 server/jetstream.go:2820-2825 and server/disk_avail.go:23-37),
+// and the meta leader places no stream on a member whose store lacks room for the stream's byte
+// limit (selectPeerGroup, server/jetstream_cluster.go:10809-10838). So a test whose streams declare
+// byte limits past what a test machine's disk gives, as three copies of a production stream's do,
+// gives its servers a limit: nats-server takes an explicit limit as given, with no read of the disk
+// (server/jetstream.go:2820-2822), and a stream reserves its byte limit in the store without
+// writing it.
 type FileStoreLimit int64
 
 // LargeFileStoreLimit is a limit nats-server takes as given, above the revisions stream's
@@ -136,6 +137,13 @@ func (l FileStoreLimit) StartClusterConfig(t testing.TB, n int, config string) *
 	cluster := l.startCluster(t, n, config, nil)
 	cluster.AwaitReady(t)
 	return cluster
+}
+
+// StartConfig is StartConfig with the server taking l as its file store limit.
+func (l FileStoreLimit) StartConfig(t testing.TB, config string, serverArgs []string, anonymous bool) (*Server, string) {
+	t.Helper()
+	l.require(t)
+	return StartConfig(t, l.jetStreamConfig()+"\n"+config, serverArgs, anonymous)
 }
 
 // require fails t unless l is a limit of at least one byte: nats-server reads a max_file_store of 0
@@ -219,7 +227,7 @@ cluster {
 `, memberName(i), limit.jetStreamConfig(), net.JoinHostPort(host, "-1"), routes[i], authorization, strings.Join(urls, ", "))
 }
 
-// jetStreamConfig is the JetStream block of a member's configuration: `jetstream {}` with
+// jetStreamConfig is the JetStream block of a server's configuration: `jetstream {}` with
 // noFileStoreLimit, and `jetstream { max_file_store: <l> }` with a limit.
 func (l FileStoreLimit) jetStreamConfig() string {
 	if l == noFileStoreLimit {

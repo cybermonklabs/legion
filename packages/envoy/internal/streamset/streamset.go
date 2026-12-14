@@ -4,7 +4,7 @@
 // topology table (topology.Declared), never from a list of this package's own, and each
 // configuration is the one the program or table that owns the stream gives it outside the auth
 // service. Beside the auth service no program but the operator makes or changes a stream
-// (natsgrant.ForCallout, bus.StreamsOperatorMadeEnvVar): the operator makes and raises every
+// (natsgrant.ForCallout, bus.StreamsOperatorMadeEnvVar): the operator makes and updates every
 // stream from this set at deploy time, and reads each against it (packages/envoy/infra/streams,
 // envoy-infra streams).
 package streamset
@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -42,15 +41,12 @@ type Settings struct {
 func (s Settings) replicas() int { return max(s.Replicas, 1) }
 
 // MeasureStream is ENVOY_MEASURE (natsgrant.MeasureStream), a stream on subjects of its own,
-// envoy-measure.>, which no grant publishes on. The operator makes and raises it inside a hold
-// (envoy-infra streams update, Update), and no other client makes, changes or removes it: its
-// configuration would be the caller's choosing. It is the one stream that is not protected
-// (Protected: the writer hold does not hold it), and its copies are held to the deployment's count
-// like every other stream's (Drift).
+// envoy-measure.>, which no grant publishes on, declared by the topology table. The operator makes
+// and updates it inside a hold (envoy-infra streams update, Update), and no other client makes,
+// changes or removes it: its configuration would be the caller's choosing. It is the one stream
+// that is not protected (Protected: the writer hold does not hold it), and its copies are held to
+// the deployment's count like every other stream's (Drift).
 const MeasureStream = natsgrant.MeasureStream
-
-// measureMaxBytes is MeasureStream's byte limit: it stores nothing, and an account may require one.
-const measureMaxBytes = 1 << 20
 
 // Stream is one declared stream.
 type Stream struct {
@@ -58,7 +54,7 @@ type Stream struct {
 	Name string
 	// Protected is every stream but MeasureStream: only the operator, under a hold, makes or
 	// changes one. It is not the list of streams the hold's preflight reads (HoldStreams), which
-	// leaves out the topology table's stores, the Legion task bucket and the hold's barrier.
+	// leaves out the topology table's stores and the hold's barrier.
 	Protected bool
 	// Transient is the writer hold's barrier (natsgrant.HoldBarrierStream), which the hold makes and
 	// removes: the census keeps it while it stands, and nothing else makes it or misses it.
@@ -75,38 +71,34 @@ type Stream struct {
 	// Config is the stream's configuration: a bucket's is the stream nats.go makes for Bucket
 	// (BucketStreamConfig).
 	Config nats.StreamConfig
+	// Row is the topology table's row the stream comes from (topology.Declared), at the
+	// deployment's copies, and nil for a stream the table does not declare: streams update applies
+	// a row by the topology service's own rules (internal/topology.Apply).
+	Row *topology.Store
 }
 
 // Declared is the declared set under s, in a fixed order: ENVOY_NOTIFICATIONS, each bucket of
-// bus.ListenerBuckets in its order, the webhook redelivery bucket, the Legion task bucket
-// (legiontasks.Bucket), MeasureStream, each row of the topology table this list does not hold yet
-// in the table's order (ENVOY_CI_REVISIONS and KV_envoy_listener), and the hold's barrier. A
-// table row keeps the table's settings at the deployment's copies, as every other stream does, so
-// the held operator's streams update makes it once the topology service can make no stream. No
-// private-projects stream is declared: the privacy answer is Dispatch's, read through the broker,
-// so a KV_envoy_private_projects is undeclared like any other stream.
+// bus.ListenerBuckets in its order, the webhook redelivery bucket, each row of the topology table
+// (topology.Declared), in the table's order, and the hold's barrier. A table row keeps the table's
+// settings at the deployment's copies, as every other stream does, so the held operator's streams
+// update makes it once the topology service can make no stream. No private-projects stream is
+// declared: the privacy answer is Dispatch's, read through the broker, so a
+// KV_envoy_private_projects is undeclared like any other stream.
 func Declared(s Settings) []Stream {
 	notifications := bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes)
 	streams := []Stream{{Name: bus.Stream, Protected: true, Config: notifications}}
 	copied := bus.CopiedBuckets()
-	for _, name := range slices.Concat(bus.ListenerBuckets(), []string{bus.WebhookRedeliveryBucket, legiontasks.Bucket}) {
+	for _, name := range slices.Concat(bus.ListenerBuckets(), []string{bus.WebhookRedeliveryBucket}) {
 		bucket := BucketConfig(name, s)
 		streams = append(streams, Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copied, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
 	}
-	streams = append(streams, Stream{Name: MeasureStream, Config: nats.StreamConfig{
-		Name: MeasureStream, Subjects: []string{"envoy-measure.>"}, Retention: nats.LimitsPolicy,
-		MaxBytes: measureMaxBytes, Storage: nats.FileStorage, Replicas: s.replicas(),
-	}})
-	for _, store := range topology.Declared() {
-		if _, ok := Find(streams, store.Name()); ok {
-			continue
+	for _, row := range topology.Declared() {
+		if row.Stream != nil {
+			row.Stream.Replicas = s.replicas()
+		} else {
+			row.Bucket.Replicas = s.replicas()
 		}
-		config := store.Config()
-		config.Replicas = s.replicas()
-		if store.Bucket != nil {
-			store.Bucket.Replicas = config.Replicas
-		}
-		streams = append(streams, Stream{Name: store.Name(), Protected: true, Bucket: store.Bucket, Config: config})
+		streams = append(streams, Stream{Name: row.Name(), Protected: row.Name() != MeasureStream, Bucket: row.Bucket, Config: row.Config(), Row: &row})
 	}
 	return append(streams, Stream{Name: natsgrant.HoldBarrierStream, Protected: true, Transient: true})
 }
@@ -128,8 +120,8 @@ func Find(streams []Stream, name string) (Stream, bool) {
 // from the grant, so a grant that loses one of them leaves the preflight UNKNOWN on it rather than
 // blind to it. The preflight refuses one that the server writes with no client, so the census
 // (envoy-infra streams census) updates none of them back; a declared stream outside them that the
-// server writes, MeasureStream or the Legion task bucket, the census updates back to the build's
-// configuration. Each call returns a fresh slice.
+// server writes, the census updates back to the build's configuration. Each call returns a fresh
+// slice.
 func HoldStreams() []string {
 	names := []string{bus.Stream, "KV_" + bus.SessionConsumersBucket}
 	for _, bucket := range bus.CopiedBuckets() {
@@ -142,11 +134,10 @@ func HoldStreams() []string {
 // the operator makes it with: a copied bucket's is the one it is created with
 // (bus.CopiedBucketConfig: the interest and role-claim buckets, the session registry, here at the
 // deployment's age, the known-session store and the CI state), and then the Legion agent registry
-// with one entry of history (internal/legionagents), the spent proofs (cmd/listener/brokerauth.go),
-// Dispatch's webhook redelivery state (internal/dispatch/redeliver, at
-// bus.WebhookRedeliveryRetention) and the Legion daemons' task bucket (legiontasks.Bucket), with
-// one entry of history, since a key held only its claim's current task, and no age limit. Every
-// one is on file at the deployment's copies. A bucket it does not know is nil.
+// with one entry of history (internal/legionagents), the spent proofs (cmd/listener/brokerauth.go)
+// and Dispatch's webhook redelivery state (internal/dispatch/redeliver, at
+// bus.WebhookRedeliveryRetention). Every one is on file at the deployment's copies. A bucket it
+// does not know, a bucket of the topology table among them, is nil.
 func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
 	if copied, ok := bus.CopiedBucketConfig(bucket, s.replicas()); ok {
 		if bucket == bus.SessionBucket && s.SessionMaxAge > 0 {
@@ -156,7 +147,7 @@ func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
 	}
 	cfg := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: s.replicas()}
 	switch bucket {
-	case bus.LegionAgentBucket, legiontasks.Bucket:
+	case bus.LegionAgentBucket:
 		cfg.History = 1
 	case bus.DPoPProofBucket:
 		cfg.TTL = ciphertoken.SpentProofRetention
@@ -463,8 +454,8 @@ func sourceNames(sources []*nats.StreamSource) []string {
 // none, or raises the one it has by a start's own rules: the notification stream by a start's
 // create and reconcile (bus.EnsureNotificationStream: subjects only added, limits only raised, its
 // id kept), a bucket by its program's own open (bus.EnsureKeyValue, which makes a missing one or
-// raises its copies) and, for the session bucket, its age (bus.SetKeyValueMaxAge), and
-// MeasureStream by a create when it is missing and a raise of its copies when it has fewer. A
+// raises its copies) and, for the session bucket, its age (bus.SetKeyValueMaxAge), and any other
+// stream by a create when it is missing and a raise of its copies when it has fewer. A
 // copied bucket (Stream.Copied) it only opens and raises: bus.EnsureKeyValue makes none, but on a
 // connection a test fixture marked as its own (bus.CreateCopiedBucketsOn), and answers a missing
 // one bus.ErrBucketMissing, so the caller makes it first, as `envoy-infra buckets` does in a

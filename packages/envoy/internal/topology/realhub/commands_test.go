@@ -258,7 +258,6 @@ func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 		applied.want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576")
 		require.Equal(t, int64(1<<20), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
 	}
-	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 1 << 20 })
 }
 
 func stepRevisions(t *testing.T, h *hub) {

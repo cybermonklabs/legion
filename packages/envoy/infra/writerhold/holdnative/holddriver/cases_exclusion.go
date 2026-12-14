@@ -241,7 +241,7 @@ func newClientOutcome(o newClientObservation) verdict {
 	}
 	if v, decided := heldProbeVerdict(heldProbe{
 		client: "a new ordinary client", probe: o.Ordinary, replicas: o.Replicas, reason: "held", changed: o.D1 != o.D0,
-		assertion: "held-write", otherReason: statusFail,
+		assertion: "held-write", missingRefusalFails: true,
 	}); decided {
 		return v
 	}
@@ -408,7 +408,7 @@ type reconnectObservation struct {
 func reconnectOutcome(o reconnectObservation) verdict {
 	if v, decided := heldProbeVerdict(heldProbe{
 		client: "the reconnecting client's credential", probe: o.Probe, replicas: o.Replicas, reason: "held", changed: o.D1 != o.D0,
-		assertion: "held-write", otherReason: statusFail,
+		assertion: "held-write", missingRefusalFails: true,
 	}); decided {
 		return v
 	}
@@ -504,7 +504,7 @@ type newOrdinaryCredentialObservation struct {
 func newOrdinaryCredentialOutcome(o newOrdinaryCredentialObservation) verdict {
 	if v, decided := heldProbeVerdict(heldProbe{
 		client: "an ordinary credential minted during the hold", probe: o.Probe, replicas: o.Replicas, reason: "held", changed: o.D1 != o.D0,
-		assertion: "held-write", otherReason: statusFail,
+		assertion: "held-write", missingRefusalFails: true,
 	}); decided {
 		return v
 	}
@@ -673,7 +673,7 @@ type operatorAuthOnlyObservation struct {
 func operatorAuthOnlyOutcome(o operatorAuthOnlyObservation) verdict {
 	if v, decided := heldProbeVerdict(heldProbe{
 		client: "an ordinary client", probe: o.Probe, replicas: o.Replicas, reason: "held", changed: o.DAfter != o.DBefore,
-		assertion: "operator-auth-only", otherReason: statusFail,
+		assertion: "operator-auth-only", missingRefusalFails: true,
 	}); decided {
 		return v
 	}

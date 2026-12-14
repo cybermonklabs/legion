@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestMain(m *testing.M) { testnats.Main(m) }
@@ -63,7 +65,7 @@ func startHub(t *testing.T, n int, grant natsgrant.Permissions) *hub {
 		cluster = testnats.LargeFileStoreLimit.StartClusterConfig(t, n, hubConfig(grant))
 		url = cluster.URL()
 	} else {
-		_, url = testnats.StartConfig(t, fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit))+hubConfig(grant), []string{"-js"}, true)
+		_, url = testnats.LargeFileStoreLimit.StartConfig(t, hubConfig(grant), []string{"-js"}, true)
 	}
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
@@ -308,14 +310,12 @@ func TestStreamsCheckListsNoSubjects(t *testing.T) {
 	require.Positive(t, seen, "no STREAM.INFO request was seen, so the check above read nothing")
 }
 
-// update, as the operator inside a hold, makes and raises ENVOY_MEASURE too, its one maker now
-// that no grant outside a hold holds its create or update: a missing one is made with the build's
-// configuration, and one found at one copy on a hub whose deployment keeps three is raised to
-// three, each with that one write of ENVOY_MEASURE, after which check reports nothing of it. A
-// missing Legion task bucket, a declared bucket no listener copies, it makes in the same run with
-// the bucket's configuration (streamset.BucketConfig): one entry of history, on file, at the
-// deployment's three copies, with no age limit. A second update finds nothing to make or raise and
-// sends nothing.
+// update, as the operator inside a hold, makes the topology table's missing ENVOY_MEASURE and
+// Legion task bucket by the table's rows (internal/topology.Apply), each with its one create, at
+// the deployment's three copies: ENVOY_MEASURE with the table's configuration, the task bucket
+// with one entry of history, on file, with no age limit. ENVOY_MEASURE found at one copy on a hub
+// whose deployment keeps three it raises to three with that one write, after which check reports
+// nothing of it. A second update finds nothing to make or change and sends nothing.
 func TestStreamsUpdateMakesAndRaisesTheMeasureStream(t *testing.T) {
 	h := startHub(t, 3, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	settings := streamset.Settings{Replicas: 3}
@@ -333,7 +333,7 @@ func TestStreamsUpdateMakesAndRaisesTheMeasureStream(t *testing.T) {
 	report, err := streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
-	require.Equal(t, []string{"$JS.API.STREAM.CREATE.KV_" + legiontasks.Bucket, "$JS.API.STREAM.CREATE." + streamset.MeasureStream}, h.writes.Take(t))
+	require.Equal(t, []string{"$JS.API.STREAM.CREATE." + streamset.MeasureStream, "$JS.API.STREAM.CREATE.KV_" + legiontasks.Bucket}, h.writes.Take(t))
 	info := testnats.AwaitStreamCopies(t, h.js, streamset.MeasureStream, 3)
 	require.Empty(t, streamset.Drift(measure, streamset.Info{StreamInfo: *info}), "update made ENVOY_MEASURE unlike the build's configuration")
 	tasks := testnats.AwaitStreamCopies(t, h.js, "KV_"+legiontasks.Bucket, 3)
@@ -356,6 +356,137 @@ func TestStreamsUpdateMakesAndRaisesTheMeasureStream(t *testing.T) {
 	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + streamset.MeasureStream}, h.writes.Take(t))
 	info = testnats.AwaitStreamCopies(t, h.js, streamset.MeasureStream, 3)
 	require.Equal(t, 3, info.Config.Replicas, "update left ENVOY_MEASURE below the deployment's copies")
+
+	report, err = streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
+	require.NoError(t, err)
+	require.Equal(t, []string{"CLEAN"}, report.Lines())
+	require.Empty(t, h.writes.Take(t), "a second update sent a write")
+}
+
+// requireChangeNaming fails unless report holds a change of stream whose finding holds what.
+func requireChangeNaming(t *testing.T, report streams.Report, stream, what string) {
+	t.Helper()
+	for _, change := range report.Changes {
+		if change.Stream == stream && strings.Contains(change.What, what) {
+			return
+		}
+	}
+	t.Fatalf("no change names %s %q: %v", stream, what, report.Lines())
+}
+
+// requireNoRemedyNamed fails if a line of report names a census or a restore, neither of which
+// changes a setting of a topology table stream.
+func requireNoRemedyNamed(t *testing.T, report streams.Report) {
+	t.Helper()
+	for _, line := range report.Lines() {
+		require.NotContains(t, line, "census", "update named a census as a remedy")
+		require.NotContains(t, line, "restore", "update named a restore as a remedy")
+	}
+}
+
+// update applies a topology table stream's byte limit by the topology service's own rules
+// (internal/topology.Apply): ENVOY_MEASURE held at 512 KiB, below the table's 1 MiB, it raises
+// with that one write and Apply's change line, and a second update sends nothing. A limit above
+// the table's, which a lower value would cut, Apply refuses: update then stops with Apply's
+// Refusal, after the one write that sets the duplicate window, which Apply may set, back to the
+// table's, and the limit stays as the hub holds it.
+func TestStreamsUpdateAppliesATableStreamsByteLimit(t *testing.T) {
+	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	settings := streamset.Settings{}
+	h.makeDeclared(t, settings)
+	measure, ok := streamset.Find(streamset.Declared(settings), streamset.MeasureStream)
+	require.True(t, ok)
+	lowered := measure.Config
+	lowered.MaxBytes = 512 << 10
+	_, err := h.js.AddStream(&lowered)
+	require.NoError(t, err)
+	h.writes.Take(t)
+	conn := h.connect(t, operatorInbox, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+
+	report, err := streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
+	require.NoError(t, err)
+	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+	require.Contains(t, report.Lines(), "CHANGED ENVOY_MEASURE: stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576")
+	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + streamset.MeasureStream}, h.writes.Take(t))
+	info, err := h.js.StreamInfo(streamset.MeasureStream)
+	require.NoError(t, err)
+	require.Equal(t, int64(1<<20), info.Config.MaxBytes)
+	window := info.Config.Duplicates
+
+	report, err = streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
+	require.NoError(t, err)
+	require.Equal(t, []string{"CLEAN"}, report.Lines())
+	require.Empty(t, h.writes.Take(t), "a second update sent a write")
+
+	above := info.Config
+	above.MaxBytes = 2 << 20
+	above.Duplicates = time.Minute
+	_, err = h.js.UpdateStream(&above)
+	require.NoError(t, err)
+	h.writes.Take(t)
+	report, err = streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
+	require.NoError(t, err)
+	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + streamset.MeasureStream}, h.writes.Take(t))
+	requireChangeNaming(t, report, streamset.MeasureStream, "set duplicate_window")
+	requireFailureNaming(t, report, streamset.MeasureStream, "max_bytes")
+	var refusal *reconcile.Refusal
+	require.ErrorAs(t, report.Failures[0].Err, &refusal, "the stop holds no refusal of Apply's: %v", report.Lines())
+	requireNoRemedyNamed(t, report)
+	info, err = h.js.StreamInfo(streamset.MeasureStream)
+	require.NoError(t, err)
+	require.Equal(t, int64(2<<20), info.Config.MaxBytes, "update lowered a byte limit")
+	require.Equal(t, window, info.Config.Duplicates, "update left the duplicate window it may set")
+}
+
+// update applies a topology table stream's subjects by the topology service's own rules:
+// ENVOY_CI_REVISIONS held with a subject the table does not declare it sets back to the table's
+// subjects, with that one write and Apply's change line, and a second update sends nothing. It
+// makes no consumer of the table, which the census keeps: Dispatch's dispatch-ci-revisions, which
+// the hub lacks, it sends no consumer request for, leaves missing and names nowhere.
+func TestStreamsUpdateAppliesATableStreamsSubjects(t *testing.T) {
+	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	settings := streamset.Settings{}
+	h.makeDeclared(t, settings)
+	measure, ok := streamset.Find(streamset.Declared(settings), streamset.MeasureStream)
+	require.True(t, ok)
+	_, err := h.js.AddStream(&measure.Config)
+	require.NoError(t, err)
+	revisions, ok := streamset.Find(streamset.Declared(settings), topology.CIRevisionsStream)
+	require.True(t, ok)
+	widened := revisions.Config
+	widened.Subjects = append(slices.Clone(widened.Subjects), "envoy.ci.old.>")
+	_, err = h.js.UpdateStream(&widened)
+	require.NoError(t, err)
+	_, err = h.js.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable)
+	require.ErrorIs(t, err, natsgo.ErrConsumerNotFound, "the fixture made Dispatch's durable")
+	consumerCalls, err := h.admin.SubscribeSync("$JS.API.CONSUMER.>")
+	require.NoError(t, err)
+	require.NoError(t, h.admin.Flush())
+	h.writes.Take(t)
+	conn := h.connect(t, operatorInbox, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+
+	report, err := streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
+	require.NoError(t, err)
+	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+	requireChangeNaming(t, report, topology.CIRevisionsStream, "set subjects")
+	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + topology.CIRevisionsStream}, h.writes.Take(t))
+	info, err := h.js.StreamInfo(topology.CIRevisionsStream)
+	require.NoError(t, err)
+	require.Equal(t, revisions.Config.Subjects, info.Config.Subjects)
+
+	require.NoError(t, h.admin.Flush())
+	call, err := consumerCalls.NextMsg(200 * time.Millisecond)
+	require.ErrorIs(t, err, natsgo.ErrTimeout, "update sent a consumer request: %v", call)
+	_, err = h.js.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable)
+	require.ErrorIs(t, err, natsgo.ErrConsumerNotFound, "update made Dispatch's durable")
+	for _, line := range report.Lines() {
+		require.NotContains(t, line, topology.DispatchCIRevisionsDurable)
+	}
 
 	report, err = streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)

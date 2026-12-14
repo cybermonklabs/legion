@@ -5057,23 +5057,26 @@ sweep fails its open when the redelivery bucket is missing, and the next sweep t
 copied bucket is `envoy-infra buckets create`'s to make, and a listener waits for it.
 
 The declared set is built from the code's own names and the topology table, never written as a
-list: `ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, the Legion
-daemons' task bucket `legion_tasks` (`streamset.BucketConfig`: one entry of history, on file, at the
-deployment's copies, with no age limit), `ENVOY_MEASURE`, each other store of `topology.Declared()`
-(`ENVOY_CI_REVISIONS` and the bucket `envoy_listener`) with the table's settings at the deployment's
-copies, and the writer hold's barrier stream, each with the configuration the program or table that
-owns it gives it.
+list: `ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, each store of
+`topology.Declared()` with the table's settings at the deployment's copies, and the writer hold's
+barrier stream, each with the configuration the program or table that owns it gives it.
 Every stream but `ENVOY_MEASURE` is protected: only the operator, under a hold, makes or changes
-one. `ENVOY_MEASURE` too is the operator's alone, made and raised by `update` inside a hold: no
+one. `ENVOY_MEASURE` too is the operator's alone, made and updated by `update` inside a hold: no
 grant outside a hold, the measurement user's and the operator's `released` one included, holds a
 stream create or update, since either carries a configuration of the caller's choosing, whose
 republish could write any subject. Its copies are held to the deployment's count like every other
 stream's.
 The held operator holds the info, create and update of each stream of the topology table, so once
 `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true` and the topology service can make no stream,
-`streams update` makes and raises them.
+`streams update` makes and updates them by the topology service's own rules (`internal/topology`'s
+`Apply`).
 The census keeps each consumer the table declares, `dispatch-ci-revisions` with the revisions it
-has not acknowledged among them, as it keeps every other declared consumer shape.
+has not acknowledged among them, as it keeps every other declared consumer shape. It keeps the
+OSS Verify runner's `ossv-find-builder` as a pull consumer with explicit acknowledgement, whatever
+filters its Job gave it, and each `proof-frontier-dispatch-<PROJECT>` as a pull consumer with
+explicit acknowledgement and the one filter `notifications.dispatch.issue.<PROJECT>.>`, the
+names and rule `natsgrant` builds their grants from; a consumer of either name in any other
+shape, a push one among them, it removes.
 
 ```text
 envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
@@ -5094,21 +5097,28 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   missing stream is read from the account's stream names, not asked for its info, so it is a fast,
   named result even while a cluster elects its meta leader; a missing copied bucket's line names
   `envoy-infra buckets create`. Its reads ask for no stored subjects.
-- `update` (the writer hold's, inside a `streams-update` hold): it makes each missing protected
-  stream, and `ENVOY_MEASURE`, with the build's configuration and raises each by a start's own
-  rules (subjects only added, limits only raised, copies raised, `envoy_stream_id` kept), and
-  stops, naming the stream and the setting, at any other difference. A copied bucket (the
-  interest, role-claim, session, known-session and CI state buckets, each of which a listener
-  keeps a watcher-fed copy of) it raises but never makes: a missing one is reported, naming
-  `envoy-infra buckets create`, which alone makes one, inside its own held workflows. The Legion
-  task bucket is no copied bucket, so a missing one is made here, and the hold's postcheck, which
-  reads only the hold's own protected streams, does not count it. Every other stream `check`
-  reports missing or below its copies has its repair here.
+- `update` (the writer hold's, inside a `streams-update` hold): it applies each store of the
+  topology table by the topology service's own rules (`internal/topology`'s `Apply`), with no
+  consumer, since the census keeps those: it makes a missing one with the table's configuration,
+  raises a limit or a copy count below the table's, sets the table's subjects, metadata and fixed
+  settings, and removes a source, mirror, republish or subject transform, as the census does on
+  every declared stream that `hold set`'s preflight does not read. A difference `Apply` leaves as
+  the hub holds it, such as a limit above the table's, which a lower value would cut, or another
+  retention, stops `update` with `Apply`'s own line, after the changes `Apply` made. Every other
+  protected stream it makes with the build's configuration and raises by a start's own rules
+  (subjects only added, limits only raised, copies raised, `envoy_stream_id` kept), and it stops,
+  naming the stream and the setting, at any other difference, which `update` does not change. A
+  copied bucket (the interest, role-claim, session, known-session and CI state buckets, each of
+  which a listener keeps a watcher-fed copy of) it raises but never makes: a missing one is
+  reported, naming `envoy-infra buckets create`, which alone makes one, inside its own held
+  workflows. The Legion task bucket is no copied bucket, so a missing one is made here, and the
+  hold's postcheck, which reads only the hold's own protected streams, does not count it. Every
+  other stream `check` reports missing or below its copies has its repair here.
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
   cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
   removes a stream outside the declared set and a consumer that matches no declared shape by its
-  whole configuration, and updates `ENVOY_MEASURE` and the Legion task bucket, every declared stream
-  that `hold set`'s preflight does not read, back to the build's configuration when it has a
+  whole configuration, and updates each declared stream that `hold set`'s preflight does not
+  read back to the build's configuration when it has a
   source, mirror, republish or subject transform. It updates none the preflight reads: such a
   stream is a `FAIL` that changes nothing, and `hold set`'s preflight refuses it already, naming how
   to remove the setting before the hold. A sealed stream, or one that allows per-message TTLs or
@@ -6718,6 +6728,8 @@ on `ENVOY_NOTIFICATIONS`. Before adding the entry, verify that every listed dura
 that stream, uses explicit acknowledgements, and has exactly the filter
 `notifications.dispatch.issue.<PROJECT>.>` with the same uppercase key as its name.
 The broker authorizes by durable name. It does not create consumers or check their filters.
+The writer hold's census keeps each such durable in that shape and removes one of any other
+shape (`envoy-infra streams census`, above).
 
 Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE` from the configured
 non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_frontier`
@@ -6828,8 +6840,8 @@ Once the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, the auth servic
 topology service as every other client but the operator (`natsgrant.ForCallout`): it keeps its
 reads and its consumer info and create, and loses every stream create and update, so
 `envoy-infra topology check` still works and `apply` refuses a stream change, naming the permission
-violation. The held operator's `envoy-infra streams update` then makes and raises the table's
-streams.
+violation. The held operator's `envoy-infra streams update` then makes the table's streams and
+applies each change to them, by the topology service's own rules.
 
 **The operator's clocks.** Every `envoy-infra hold` command signs the row it writes with its own
 machine's clock, and the broker refuses a row signed more than five minutes

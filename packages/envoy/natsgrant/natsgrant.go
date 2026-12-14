@@ -648,6 +648,29 @@ func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
+// NotificationDurable is a durable consumer of the notification stream (bus.Stream) that a grant
+// of this package names: the one named Name, or, with Family, each whose name begins with Name.
+type NotificationDurable struct {
+	Name   string
+	Family bool
+}
+
+// NotificationDurables are the durables of the notification stream that this package's grants
+// name, each grant building its subjects from these names: each listener's, the family of
+// consumernames.ListenerDurablePrefix by machine id (bus.ListenerDurable); Dispatch's
+// (DispatchDurables); the OSS Verify runner's (OSSVFindDurable); and each proof-frontier
+// project's, the family of ProofFrontierDurablePrefix. A grant that reaches the stream's
+// consumers by a wildcard (a session's, a daemon's) names none of them. The writer hold's census
+// deletes every consumer of the stream it does not declare (packages/envoy/infra/streams), so it
+// declares a consumer of each of these, and a durable a grant reads survives a hold.
+func NotificationDurables() []NotificationDurable {
+	durables := []NotificationDurable{{Name: consumernames.ListenerDurablePrefix, Family: true}}
+	for _, durable := range DispatchDurables() {
+		durables = append(durables, NotificationDurable{Name: durable})
+	}
+	return append(durables, NotificationDurable{Name: OSSVFindDurable}, NotificationDurable{Name: ProofFrontierDurablePrefix, Family: true})
+}
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
 // beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
@@ -891,7 +914,7 @@ func Host(machineID string) Permissions {
 // (v2.15.1 stream.go:2479-2514, checkStreamCfgLocked; measured on 2.15.1 and 2.10.29), so its
 // publishes would become chosen self-keyed records and the bucket's sentinel. Of this package's
 // grants, only the held operator's and Topology() create and update ENVOY_MEASURE: the operator
-// makes and raises it under a hold (envoy-infra streams update), and before the operator-made cut
+// makes and updates it under a hold (envoy-infra streams update), and before the operator-made cut
 // the topology service provisions it as its table declares it (internal/topology.Apply). It
 // subscribes only its own inbox prefixes, never _INBOX.>, where the listener's and Dispatch's push
 // consumer deliveries and request replies arrive, so no subscription of its own receives another
@@ -958,6 +981,28 @@ func JSRead() Permissions {
 // ProofFrontierInbox is the workload's reply prefix (nats.CustomInboxPrefix).
 const ProofFrontierInbox = "_INBOX_proof_frontier"
 
+// ProofFrontierDurablePrefix begins the name of each proof-frontier durable of the notification
+// stream, proof-frontier-dispatch-<PROJECT>, one for each project a proof-frontier entry lists.
+const ProofFrontierDurablePrefix = "proof-frontier-dispatch-"
+
+// ProofFrontierFilter is the one filter subject of project's proof-frontier durable: every
+// Dispatch event of an issue of that project. The grant authorizes by the durable's name alone,
+// so this is the shape the deployment makes the durable in, and the one the census keeps.
+func ProofFrontierFilter(project string) string {
+	return contracts.DispatchIssueTopicPrefix + project + ".>"
+}
+
+// ProofFrontierProject is the project of the proof-frontier durable named durable, and false for a
+// name outside the family: one without ProofFrontierDurablePrefix, or whose rest is no project key
+// by the rule ProofFrontier holds its projects to (oauthwire.ValidProjects).
+func ProofFrontierProject(durable string) (string, bool) {
+	project, found := strings.CutPrefix(durable, ProofFrontierDurablePrefix)
+	if !found || oauthwire.ValidProjects([]string{project}) != nil {
+		return "", false
+	}
+	return project, true
+}
+
 // ProofFrontier grants consumer info, pull, and acknowledgement on ENVOY_NOTIFICATIONS
 // for proof-frontier-dispatch-<PROJECT> only. Projects must be nonempty, sorted, unique
 // uppercase keys. The grant subscribes only under ProofFrontierInbox. Use it only on
@@ -970,13 +1015,13 @@ func ProofFrontier(projects []string) (Permissions, error) {
 		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
 	}
 
-	const durablePrefix = bus.Stream + ".proof-frontier-dispatch-"
 	publish := make([]string, 0, 3*len(projects))
 	for _, project := range projects {
+		consumer := bus.Stream + "." + ProofFrontierDurablePrefix + project
 		publish = append(publish,
-			jsAPI+"CONSUMER.INFO."+durablePrefix+project,
-			jsAPI+"CONSUMER.MSG.NEXT."+durablePrefix+project,
-			jsAck+durablePrefix+project+".>",
+			jsAPI+"CONSUMER.INFO."+consumer,
+			jsAPI+"CONSUMER.MSG.NEXT."+consumer,
+			jsAck+consumer+".>",
 		)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}, nil
@@ -1380,7 +1425,7 @@ func operatorPrepare() []string {
 // operatorHeld is prepare's list, then the writes the hold makes while every other client is
 // refused: the barrier stream's create and delete; the stream and consumer lists the writer census
 // reads; the retired consumer names' delete; the info, create and update of each stream of the
-// topology table (topology.Declared), which envoy-infra streams update makes and raises; the
+// topology table (topology.Declared), which envoy-infra streams update makes and updates; the
 // session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
 // create, update, delete, snapshot and restore with its chunks, its barrier key and the read of
 // that key back (STREAM.MSG.GET, which writes nothing and reads no more than its snapshot does);

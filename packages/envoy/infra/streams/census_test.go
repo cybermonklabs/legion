@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
@@ -145,8 +146,9 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	measureConfig.RePublish = &natsgo.RePublish{Source: ">", Destination: "plant.measure.>"}
 	_, err = c.js.AddStream(&measureConfig)
 	require.NoError(t, err)
-	tasks := streamset.BucketConfig(legiontasks.Bucket, streamset.Settings{})
-	_, err = c.js.CreateKeyValue(tasks)
+	tasks, ok := streamset.Find(streamset.Declared(streamset.Settings{}), "KV_"+legiontasks.Bucket)
+	require.True(t, ok)
+	_, err = c.js.CreateKeyValue(tasks.Bucket)
 	require.NoError(t, err)
 	info, err = c.js.StreamInfo("KV_" + legiontasks.Bucket)
 	require.NoError(t, err)
@@ -548,6 +550,136 @@ func TestStreamsCensusKeepsDispatchsLegionStateDurable(t *testing.T) {
 	require.NoError(t, err)
 	requireConsumerFailure(t, report, bus.Stream, bus.DispatchLegionStateDurable, "matches no declared consumer")
 	require.NotContains(t, c.consumers(t, bus.Stream), bus.DispatchLegionStateDurable, "control: a census without the shape kept the durable")
+}
+
+// pullWithAFloor makes name a pull durable of the notification stream with explicit
+// acknowledgement and the one filter, stores three events on subject, which filter admits, and
+// acknowledges the first, so the durable holds an ack floor, and returns its info.
+func (c *census) pullWithAFloor(t *testing.T, name, filter, subject string) *natsgo.ConsumerInfo {
+	t.Helper()
+	_, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: name, FilterSubject: filter, AckPolicy: natsgo.AckExplicitPolicy})
+	require.NoError(t, err)
+	for range 3 {
+		_, err := c.js.Publish(subject, []byte("event"))
+		require.NoError(t, err)
+	}
+	sub, err := c.js.PullSubscribe(filter, name, natsgo.Bind(bus.Stream, name))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sub.Unsubscribe()) })
+	delivered, err := sub.Fetch(1)
+	require.NoError(t, err)
+	require.Len(t, delivered, 1)
+	require.NoError(t, delivered[0].AckSync())
+	info, err := c.js.ConsumerInfo(bus.Stream, name)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), info.AckFloor.Consumer, "%s holds no ack floor", name)
+	require.Equal(t, uint64(2), info.NumPending, "%s", name)
+	return info
+}
+
+// The census keeps the durables of the notification stream that natsgrant's grants read and no
+// Envoy program makes, each with its ack floor, delivery and pending count: the OSS Verify runner's
+// ossv-find-builder, a pull consumer with explicit acknowledgement under the filter its Job chose,
+// and proof-frontier-dispatch-EXAMPLE, a pull consumer with explicit acknowledgement and its
+// project's one filter. Under the proof-frontier prefix it removes, naming why, a durable of any
+// other shape: one filtered to another project's events, one with two filters, a push one, and one
+// whose suffix is no project key. A second census changes nothing.
+func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	frontier := natsgrant.ProofFrontierDurablePrefix + "EXAMPLE"
+	kept := []*natsgo.ConsumerInfo{
+		c.pullWithAFloor(t, natsgrant.OSSVFindDurable, "notifications.github.example.>", "notifications.github.example.push"),
+		c.pullWithAFloor(t, frontier, natsgrant.ProofFrontierFilter("EXAMPLE"), "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.updated"),
+	}
+	removed := map[string]struct {
+		config natsgo.ConsumerConfig
+		why    string
+	}{
+		"OTHER":   {natsgo.ConsumerConfig{FilterSubject: natsgrant.ProofFrontierFilter("EXAMPLE")}, "its filter subjects are"},
+		"TWO":     {natsgo.ConsumerConfig{FilterSubjects: []string{natsgrant.ProofFrontierFilter("TWO"), "notifications.github.>"}}, "its filter subjects are"},
+		"PUSH":    {natsgo.ConsumerConfig{FilterSubject: natsgrant.ProofFrontierFilter("PUSH"), DeliverSubject: natsgo.NewInbox()}, "its deliver subject is"},
+		"example": {natsgo.ConsumerConfig{FilterSubject: "notifications.dispatch.issue.example.>"}, "matches no declared consumer"},
+	}
+	for suffix, planted := range removed {
+		config := planted.config
+		config.Durable, config.AckPolicy = natsgrant.ProofFrontierDurablePrefix+suffix, natsgo.AckExplicitPolicy
+		_, err := c.js.AddConsumer(bus.Stream, &config)
+		require.NoError(t, err)
+	}
+	conn := c.connect(t, operatorInbox, nil)
+
+	report, err := streams.Census(t.Context(), conn, c.input())
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	left := c.consumers(t, bus.Stream)
+	for suffix, planted := range removed {
+		name := natsgrant.ProofFrontierDurablePrefix + suffix
+		requireConsumerFailure(t, report, bus.Stream, name, planted.why)
+		require.NotContains(t, left, name, "the census kept %s", name)
+	}
+	for _, before := range kept {
+		after, err := c.js.ConsumerInfo(bus.Stream, before.Name)
+		require.NoError(t, err, "the census removed %s: %v", before.Name, report.Lines())
+		require.Equal(t, before.Created, after.Created, "the census made %s again", before.Name)
+		require.Equal(t, before.Config, after.Config)
+		require.Equal(t, before.Delivered, after.Delivered)
+		require.Equal(t, before.AckFloor, after.AckFloor)
+		require.Equal(t, before.NumPending, after.NumPending)
+	}
+
+	report, err = streams.Census(t.Context(), conn, c.input())
+	require.NoError(t, err)
+	require.Equal(t, []string{"CLEAN"}, report.Lines())
+}
+
+// A push consumer under the OSS Verify runner's name the census removes, naming its deliver
+// subject: its creator chooses where a push consumer delivers (natsgrant.OSSVFindConsumers), and
+// the runner reads a pull durable.
+func TestStreamsCensusRemovesAPushOSSVFindDurable(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	_, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: natsgrant.OSSVFindDurable, FilterSubject: "notifications.github.>", DeliverSubject: natsgo.NewInbox(), AckPolicy: natsgo.AckExplicitPolicy,
+	})
+	require.NoError(t, err)
+
+	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), c.input())
+	require.NoError(t, err)
+	requireConsumerFailure(t, report, bus.Stream, natsgrant.OSSVFindDurable, "its deliver subject is")
+	require.NotContains(t, c.consumers(t, bus.Stream), natsgrant.OSSVFindDurable)
+}
+
+// Every durable of the notification stream that natsgrant's grants name
+// (natsgrant.NotificationDurables) has a declared consumer shape that takes its name, a family's
+// through a member, so a hold's census keeps the durable a grant reads; natscallout's
+// TestEveryNotificationDurableAGrantNamesIsListed holds every grant to that list.
+func TestTheCensusDeclaresEveryDurableTheGrantsName(t *testing.T) {
+	t.Parallel()
+	members := map[string]string{
+		consumernames.ListenerDurablePrefix:  bus.ListenerDurable("hub"),
+		natsgrant.ProofFrontierDurablePrefix: natsgrant.ProofFrontierDurablePrefix + "EXAMPLE",
+	}
+	shapes := streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub"}})
+	for _, durable := range natsgrant.NotificationDurables() {
+		name := durable.Name
+		if durable.Family {
+			member, ok := members[durable.Name]
+			require.True(t, ok, "no member of the family %q is named here to look for: name one", durable.Name)
+			name = member
+		}
+		require.True(t, slices.ContainsFunc(shapes, func(shape streams.ConsumerShape) bool {
+			if shape.Stream != bus.Stream {
+				return false
+			}
+			if shape.Family != nil {
+				_, taken := shape.Family(name)
+				return taken
+			}
+			return shape.Name == name
+		}), "no declared consumer shape takes the durable %s, so a hold's census deletes it", name)
+	}
 }
 
 // An edge listener's consumers deliver under its machine's own inbox prefix

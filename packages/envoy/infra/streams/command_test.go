@@ -32,16 +32,15 @@ func serviceHub(t *testing.T, token string, grant natsgrant.Permissions) (string
 		}
 		return strings.Join(quoted, ", ")
 	}
-	config := fmt.Sprintf(`jetstream { max_file_store: %d }
-authorization {
+	config := fmt.Sprintf(`authorization {
   users = [
     { user: "admin", password: "admin" },
     { user: %q, password: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }
   ]
 }
 no_auth_user: "admin"
-`, int64(testnats.LargeFileStoreLimit), natscred.ServiceUser, token, quote(grant.Publish), quote(grant.Subscribe))
-	_, url := testnats.StartConfig(t, config, []string{"-js"}, true)
+`, natscred.ServiceUser, token, quote(grant.Publish), quote(grant.Subscribe))
+	_, url := testnats.LargeFileStoreLimit.StartConfig(t, config, []string{"-js"}, true)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream()

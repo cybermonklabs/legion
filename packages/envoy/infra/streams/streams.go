@@ -9,14 +9,15 @@
 //
 //   - Check, run by each deploy, unattended, as the measurement job's user: it reads each declared
 //     stream and reports what drifted, naming the stream, and sends no create and no update.
-//   - Update, as the operator inside a hold: it makes a missing protected stream, or a missing
-//     ENVOY_MEASURE, with the build's configuration and raises one by today's reconcile rules, and
-//     stops on any other difference.
+//   - Update, as the operator inside a hold: it applies each stream of the topology table by the
+//     topology service's own rules (internal/topology.Apply), makes every other missing declared
+//     stream with the build's configuration and raises one by today's reconcile rules, and stops
+//     on any other difference.
 //   - Census, as the operator inside a hold: it lists every stream and consumer and removes what the
 //     declared set does not name, and updates each declared stream the hold's preflight does not
-//     read (ENVOY_MEASURE and the Legion task bucket) back to the build's configuration when the
-//     server writes it with no client; one the preflight reads it updates nowhere, since the
-//     preflight refuses such a stream before any held command runs (Census).
+//     read back to the build's configuration when the server writes it with no client; one the
+//     preflight reads it updates nowhere, since the preflight refuses such a stream before any held
+//     command runs (Census).
 //
 // Each operator command reads the hold's phase first and refuses, naming it, any phase but its own
 // (ErrWrongPhase), so a deploy during a hold changes nothing.
@@ -31,7 +32,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/streamset"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Phase reads the hold row's phase, verified (the operator's hold client, holdrecord.Client.Row):
@@ -206,20 +209,27 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 	return report
 }
 
-// Update makes every protected stream of the declared set, and ENVOY_MEASURE, that is missing on
-// conn, with the build's configuration, and raises each that is there by today's reconcile rules
-// (streamset.Ensure): the notification stream's subjects only added, its limits only raised and
-// its envoy_stream_id kept; a bucket's copies raised and the session bucket's age set;
-// ENVOY_MEASURE's copies raised. A missing copied bucket (streamset.Stream.Copied) it does not
-// make: it reports it missing, naming `envoy-infra buckets create`, and goes on, since only that
-// command makes one, inside its own held workflows. It stops, naming the stream and the setting,
-// at the first stream with any other difference (streamset.Difference.Raise), which only a census
-// or a restore puts right. A missing stream is read from the account's stream names
-// (presentStreams). It runs as the operator inside a hold, whose grant holds those creates and
-// updates, and refuses to run unless phase reads the hold row held (ErrWrongPhase). No grant
-// outside a hold holds a stream create or update, ENVOY_MEASURE's included: a create or an update
-// carries a configuration of the caller's choosing, whose republish could write any subject, so
-// this is ENVOY_MEASURE's one maker. The barrier is not its.
+// Update makes every declared stream that is missing on conn and updates each that is there, but
+// the hold's barrier, which is not its. A stream of the topology table (streamset.Stream.Row) it
+// applies by the topology service's own rules (internal/topology.Apply), its consumers left to
+// the census: it makes a missing one with the row's configuration, raises a limit or a replica
+// count below the row's, sets the row's subjects, metadata and fixed settings, and removes a
+// source, a mirror, a republish and a subject transform, as the census does on every declared
+// stream outside the hold's preflight; a difference Apply leaves as the hub holds it, a limit
+// above the row's or a retention among them, stops it with Apply's refusal, after the changes
+// Apply made. Every other stream it makes with the build's configuration and raises by today's
+// reconcile rules (streamset.Ensure): the notification stream's subjects only added, its limits
+// only raised and its envoy_stream_id kept; a bucket's copies raised and the session bucket's age
+// set. A missing copied bucket (streamset.Stream.Copied) it does not make: it reports it missing,
+// naming `envoy-infra buckets create`, and goes on, since only that command makes one, inside its
+// own held workflows. At the first other stream with any other difference
+// (streamset.Difference.Raise) it stops, naming the stream and the setting, and leaves that stream
+// as it is. A missing stream is read from the account's stream names (presentStreams). It runs as
+// the operator inside a hold, whose grant holds those creates and updates, and refuses to run
+// unless phase reads the hold row held (ErrWrongPhase). No grant outside a hold holds a stream
+// create or update, ENVOY_MEASURE's included: a create or an update carries a configuration of the
+// caller's choosing, whose republish could write any subject, so once the topology service loses
+// its stream calls (natsgrant.ForCallout) this is the one maker of the table's streams.
 func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, phase Phase) (Report, error) {
 	if err := requirePhase(ctx, "streams update", phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
@@ -234,7 +244,13 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 	}
 	var report Report
 	for _, stream := range streamset.Declared(settings) {
-		if stream.Transient || !(stream.Protected || stream.Name == streamset.MeasureStream) {
+		if stream.Transient {
+			continue
+		}
+		if stream.Row != nil {
+			if !applyRow(ctx, conn, *stream.Row, &report) {
+				return report, nil
+			}
 			continue
 		}
 		missing := !present[stream.Name]
@@ -251,7 +267,7 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 			}
 			for _, difference := range streamset.Drift(stream, info) {
 				if !difference.Raise {
-					report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: difference.String() + ": update stops here; a census or a restore puts it right"})
+					report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: difference.String() + ": streams update does not change this setting"})
 					return report, nil
 				}
 				raise = append(raise, difference)
@@ -271,6 +287,29 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 		report.Changes = append(report.Changes, Finding{Stream: stream.Name, What: what})
 	}
 	return report, nil
+}
+
+// applyRow applies row, a store of the topology table, on conn by the topology service's own rules
+// (reconcile.Apply), with no consumer, and adds to report each change Apply made, then a failure
+// with Apply's own text for each difference it refused and for the error that ended it. It
+// reports whether update goes on past the row.
+func applyRow(ctx context.Context, conn *nats.Conn, row topology.Store, report *Report) bool {
+	row.Consumers = nil
+	changes, err := reconcile.Apply(ctx, conn, []topology.Store{row}, reconcile.FixedNames)
+	for _, change := range changes {
+		report.Changes = append(report.Changes, Finding{Stream: change.Stream, What: change.String()})
+	}
+	if err == nil {
+		return true
+	}
+	failures := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		failures = joined.Unwrap()
+	}
+	for _, failure := range failures {
+		report.Failures = append(report.Failures, Finding{Stream: row.Name(), What: failure.Error(), Err: failure})
+	}
+	return false
 }
 
 func differences(drift []streamset.Difference) string {

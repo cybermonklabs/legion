@@ -44,10 +44,10 @@ func (h *heldStack) lastEntry(id string) holdrecord.Operation {
 }
 
 // `streams update` whose own check refuses after its intent writes a stop entry through RunHeld.
-// KV_envoy_roles' history differs from the build's, which update does not raise ("update stops
-// here"), so the update refuses after its intent, with nothing changed: its stop records
-// `unchanged`, and `hold release` then ends the hold. The control is an update killed after its
-// intent, with no stop: release is refused while that intent is pending.
+// KV_envoy_roles' history differs from the build's, which update does not change ("streams update
+// does not change this setting"), so the update refuses after its intent, with nothing changed:
+// its stop records `unchanged`, and `hold release` then ends the hold. The control is an update
+// killed after its intent, with no stop: release is refused while that intent is pending.
 func TestHoldTheStreamsUpdateStopsThroughRunHeld(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -56,7 +56,7 @@ func TestHoldTheStreamsUpdateStopsThroughRunHeld(t *testing.T) {
 
 	code, stdout, _ := h.streamsRun(nil, "update")
 	require.Equal(t, 1, code, "an update that meets a difference it does not raise")
-	require.Contains(t, stdout, "update stops here")
+	require.Contains(t, stdout, "streams update does not change this setting")
 	id := h.row().HoldID
 	last := h.lastEntry(id)
 	require.Equal(t, CommandStreamsUpdate+" "+holdrecord.StateStop, last.Command+" "+last.State)
