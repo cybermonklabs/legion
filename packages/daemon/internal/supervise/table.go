@@ -2972,9 +2972,10 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 //
 // The held relaunch runs here through refreshPlugin, which reads the claim again as the turn's
 // end left it, idle or ready, and relaunches it: the turn-end relaunch of a claim whose turn the
-// lane waited out. It takes its wake as any relaunch does, paced where a rate is set
-// (reserveWake). The claim here is never the controller's: m.staleRelaunch is written by
-// holdStaleRelaunch alone, and that is reached under StateWorking and no controller. The mark is
+// lane waited out. It takes its wake as any relaunch does, paced where a rate is set, the
+// controller's exempt (reserveWake). m.staleRelaunch is written by holdStaleRelaunch alone, under
+// StateWorking, for the project controller's turn as for every other claim's
+// (RelaunchesWithoutATask). The mark is
 // not re-armed: it waits for a turn, and this turn has ended.
 //
 // A stale address held for the turn (holdRepoint) runs here too, before the send, as repoint over
