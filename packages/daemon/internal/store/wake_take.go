@@ -241,12 +241,13 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 }
 
 // resumeStartRow is the shape of an outbox `start` that names no phase and waits for no admission
-// slot, over the outer table `outbox`, unaliased. Five rows have that shape: the row a wake queues
+// slot, over the outer table `outbox`, unaliased. Six rows have that shape: the row a wake queues
 // (workflow's wakeRow), the row a cancelled release queues for each claim it suspended
-// (CancelIssueRelease), a root architect's entry start, a production check's look, and an
-// architect's start queued for news of the approved design alone (record.SuperviseRequest.News),
-// which names no phase for an architect (the daemon's settleNews). StartQueued reads each of them
-// but the look and the start of news alone.
+// (CancelIssueRelease), a root architect's entry start, a production check's look, an architect's
+// start queued for news of the approved design alone (record.SuperviseRequest.News), which names
+// no phase for an architect (the daemon's settleNews), and the start a declared wait queues when
+// its time comes for a claim no release took (workflow's waitDue, record.SuperviseRequest.WaitID).
+// StartQueued reads each of them but the look and the start of news alone.
 const resumeStartRow = `outbox.kind = 'supervise' and outbox.payload->>'op' = 'start'
 	and coalesce(outbox.payload->>'phase', '') = '' and coalesce(outbox.payload->>'needsSlot', '') <> 'true'`
 

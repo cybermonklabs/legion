@@ -54,7 +54,7 @@ func TestAReviewersStartThatCarriesNewsKeepsTheRoundsTwoSentencesLast(t *testing
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}, "")
 	token := r.holder(reconcileChild, claim.RoleReviewer, supervise.StateIdle, "", 1)
 	const own = "Review the change. Issue: LEGION-601. Phase: reviewing."
-	round := reviewround.Sentences(roundNewsHead, 1)
+	round := reviewround.RoundSentence(roundNewsHead)
 
 	started, err := r.runner.newsForStart(r.ctx, reviewed, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
 		Role: claim.RoleReviewer, Phase: phase.Reviewing, Generation: 1, Entry: 1, Task: own + round, RoundNamed: true}, token)
@@ -152,7 +152,7 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 			if pending := machine.Claim().Pending; !pending.NewsOnly || !pending.RoundNamed {
 				t.Fatalf("the reviewer holds %+v, want a task of news alone that says it names its round", pending)
 			}
-			wantRoundLast(t, "the reviewer's news-only task", task, "", reviewround.Sentences(tc.reviewed, 3))
+			wantRoundLast(t, "the reviewer's news-only task", task, "", reviewround.RoundSentence(tc.reviewed))
 		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -62,7 +63,7 @@ func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
 		store := record.NewStore()
-		// PutIssue leaves the start merge of a recorded issue as it stands, so the fixture writes it
+		// PutStanding leaves the start merge of a recorded issue as it stands, so the fixture writes it
 		// as the change's start does (record.Store.PutNextChangeStart).
 		if err := store.PutNextChangeStart(ctx, tx, key, record.Merge{Number: 41, Base: changeBase}); err != nil {
 			t.Fatalf("record the merge %s's next change starts from: %v", key, err)
@@ -93,7 +94,7 @@ func nextChangeMember(t *testing.T, pool *pgxpool.Pool, root, key string, stands
 ) claim.Token {
 	t.Helper()
 	seedTreeAndMember(t, pool, root, key, stands, changeGeneration, false)
-	role := record.TodaysRole(stands)
+	role := recordtest.LineRole(stands)
 	token := putWorkerClaim(t, pool, root, key, role, changeGeneration, state, by)
 	nextChangeRecord(t, pool, key, role, token)
 	if given != 0 {
@@ -110,7 +111,7 @@ func nextChangeParent(t *testing.T, pool *pgxpool.Pool, key string, stands phase
 	spSeedParent(t, pool, key, stands, slotted, func(issue *record.Issue) {
 		issue.Generation, issue.TreeGeneration = changeGeneration, 1
 	})
-	nextChangeRecord(t, pool, key, record.TodaysRole(stands), "")
+	nextChangeRecord(t, pool, key, recordtest.LineRole(stands), "")
 }
 
 // markBranchStarted records the start of key's working copy at its branch as run in generation,
@@ -205,7 +206,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 	// One slot, taken, so the pass promotes none of these issues: each owes a start and would
 	// otherwise take the slot, and its worker's start would leave the outbox.
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
-	role := record.TodaysRole(phase.Implementing)
+	role := recordtest.LineRole(phase.Implementing)
 	for _, row := range rows {
 		token := nextChangeMember(t, pool, row.root, row.key, phase.Implementing, supervise.StateRetired, "", seededEntry-1)
 		if row.marked {
@@ -333,7 +334,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 	pool := migratedPool(t)
 	// The cap is the one slot the send's issue holds, so the pass promotes nothing.
 	admission := quiet(t, 1)
-	role := record.TodaysRole(phase.Implementing)
+	role := recordtest.LineRole(phase.Implementing)
 	for _, row := range rows {
 		state, by := supervise.StateSuspended, supervise.SuspendedByDaemon
 		if row.retried {
@@ -407,7 +408,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T) {
 	t.Parallel()
 	const parent, child = "LEGION-970", "LEGION-971"
-	role := record.TodaysRole(phase.Implementing)
+	role := recordtest.LineRole(phase.Implementing)
 	for _, row := range []struct {
 		name string
 		// wait takes the parent into awaiting_children, after the fixture wrote it and its open

@@ -16,6 +16,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -54,7 +55,7 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 		member := record.IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
 		member.Project = "LEGION"
 		claims := record.NewNewsClaims(member, nil)
-		holder, held, err := record.PhaseHolder(t.Context(), nil, claims, noOpenRuns{}, member, claim.Agent(record.TodaysRole(tc.phase)))
+		holder, held, err := record.PhaseHolder(t.Context(), nil, claims, noOpenRuns{}, member, claim.Agent(recordtest.LineRole(tc.phase)))
 		if err != nil {
 			t.Fatalf("the holder of a member in %s: %v", tc.phase, err)
 		}
@@ -226,13 +227,15 @@ func TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns(t *tes
 // since a caller hands over the facts it read of the tree, whole, or nothing (record.NewNewsClaims). So a
 // member in accepting whose parent's own architect holds its role is held by that architect, never
 // by the root's, whether the walk reads the tree itself, asked first with nothing handed over, or
-// reads the facts its caller handed over.
+// reads the facts its caller handed over. The member is read from the store, which gives its running
+// steps, and the agent asked is the agent of its acceptance step, as OwedNews names the agent of
+// each step's news.
 func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Implementing)
-	accepting := r.member(reconcileGrandchild, reconcileChild, phase.Accepting)
+	r.member(reconcileGrandchild, reconcileChild, phase.Accepting)
 	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
 	own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, "", 0)
 
@@ -248,8 +251,15 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 				}
 				facts = &read
 			}
-			var err error
-			holder, held, err = record.NewNewsClaims(root, facts).HolderOf(r.ctx, tx, r.records, accepting, claim.Agent(claim.RoleArchitect))
+			accepting, err := r.records.Issue(r.ctx, tx, reconcileGrandchild)
+			if err != nil {
+				return err
+			}
+			steps := accepting.RunningAt(phase.Accepting)
+			if len(steps) != 1 {
+				return fmt.Errorf("%s in accepting runs the steps %+v there, want its one acceptance", reconcileGrandchild, steps)
+			}
+			holder, held, err = record.NewNewsClaims(root, facts).HolderOf(r.ctx, tx, r.records, *accepting, steps[0].RunsAsAgent)
 			return err
 		})
 		if !held || holder.Token != own || holder.Issue.Key != reconcileChild || holder.Role != claim.RoleArchitect {

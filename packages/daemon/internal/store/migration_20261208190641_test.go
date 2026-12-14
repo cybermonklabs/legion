@@ -57,7 +57,7 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 			}
 			held[key] = pr
 			// The issue is written in the columns issues has at this version: today's issue writer
-			// (PutIssue) names columns later migrations add, such as children_wait_owner
+			// (PutStanding) names columns later migrations add, such as children_wait_owner
 			// (20261209072212_children_wait_owner).
 			if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, repo, github_repo, default_branch, title, phase, generation,
 				status, rank, last_dispatch_seq) values ($1, $2, $1, 'acme/widgets', 'acme/widgets', 'main', $1, 'merging', 1, 'retro', 'U', 1)`,

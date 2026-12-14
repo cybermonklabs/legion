@@ -175,7 +175,7 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 			prRepo: func(repo string) string { return repo },
 			fact: func(repo string) intake.Fact {
 				return intake.PullRequestReview{Repo: repo, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
-					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: reviewBody("ship it", headOne)}
+					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 			},
 			want: func(t *testing.T, _ string, after recordSnapshot) {
 				t.Helper()
@@ -294,7 +294,7 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 			name: "a review",
 			fact: func(repo string) intake.Fact {
 				return intake.PullRequestReview{Repo: repo, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
-					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: reviewBody("ship it", headOne)}
+					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 			},
 			want: func(t *testing.T, after recordSnapshot) {
 				t.Helper()

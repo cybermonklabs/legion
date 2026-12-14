@@ -78,8 +78,9 @@ func (w *workflowRuntime) readNumberedPullRequest(ctx context.Context, pull pull
 // readRecordedPullRequest reads pr, an open pull request the record holds, from GitHub in its own
 // repository and applies what it shows, as the webhook would have: a merge at GitHub's actual
 // head ends the read; otherwise the open head (followHead, and the pushes that reached it),
-// whether it can merge into its base (applyMergeabilityAnswer), and an unrecorded deciding review
-// (readReviews), in that order.
+// whether it can merge into its base (applyMergeabilityAnswer), in that order. It reads no review:
+// the reviews that decide a round are a person's, delivered by webhook, and the reviewer's own,
+// which the review submission route applies itself (api's submitReview).
 //
 // Every fact it applies goes through intake.ApplyFact under an event id of its own, and the
 // workflow's own fences decide each against the record: a second read of a pull request nothing
@@ -92,8 +93,6 @@ func (w *workflowRuntime) readNumberedPullRequest(ctx context.Context, pull pull
 // (answerIncomplete: `unknown`, or `blocked` missing part of what the round decides it on). The
 // start read queues a ladder of reads for such a pull request unless its issue stands in merging
 // (readIssuesAtStart, ladderAtStart), which a handoff's read does not.
-// A read whose reviews read must stop - ctx ended, or GitHub's rate limit, which the ladder's reads
-// would meet as well - answers false.
 func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record.PullRequest) (bool, error) {
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	github, pull, err := w.readPullRequest(read, pr)
@@ -125,13 +124,6 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	if err != nil && ctx.Err() == nil {
 		w.log.Warn("apply whether a pull request's head can be merged into its base; the issue's next read applies it again",
 			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pull.Head.SHA, "error", err)
-	}
-	// A merge-state apply can wait on the fact lock too. Give the review GET its own bound
-	// only after that apply returns.
-	prCtx, cancelReads := context.WithTimeout(ctx, issueRead)
-	defer cancelReads()
-	if w.readReviews(ctx, prCtx, github, pr) {
-		return false, nil
 	}
 	return pull.State == "open" && (pull.mergeability() == record.MergeabilityUnknown || answerIncomplete(fact)), nil
 }
@@ -178,8 +170,8 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 	slices.SortFunc(pulls, func(a, b githubrest.PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	for _, pull := range pulls {
 		// The opened this read applies carries GitHub's updated_at and nothing of when the head
-		// arrived: a listed review names the head it read in its own Legion footer
-		// (intake.PullRequestReview), so no clock of this read is weighed against a review's.
+		// arrived: the reviewer's review is held to the head the daemon posted it at
+		// (record.SubmittedReview.Head), so no clock of this read is weighed against a review's.
 		w.log.Warn("workflow: GitHub holds an open pull request for an issue the daemon records none for; applying the opened its webhook would",
 			"repo", repo, "pullRequest", pull.Number, "issue", key, "branch", branch, "head", pull.Head.SHA, "updated_at", pull.UpdatedAt)
 		// The base the list answer names goes with it (intake.OpenedOn), so a record found this way
@@ -345,12 +337,13 @@ func (r issueRecords) implementing() (record.StepPlace, bool) {
 // judgedTask is the task of stored, the plan of an issue at its generation, whose pull request the
 // per-issue read judges, and whether it has one, for a plan of any count of tasks, one among them:
 // the task named, which a completion names (handoffCompleted) or the start lists
-// (issuesInWorkflow), none where the plan holds no such task; else the task of the run the issue's
-// implementer runs or ran last (implementerTask), where the plan holds it; else, for an implementer
-// that ran no step at the issue's generation, or one of a task a later version took off the plan,
-// the task that merges (record.StoredPlan.MergingTask), none where no one task merges. So the one
-// task of a plan of one is judged whatever the run names, as the issue's own pull request was. An
-// issue with no plan rows judges its own work, the zero task, on the issue's branch.
+// (issuesInWorkflow), none where the plan holds no such task; else the task of the runs the issue's
+// implementer runs or ran at the issue's generation (implementerTask), where they are of one task
+// and the plan holds it; else, for an implementer that ran no step at the issue's generation, one
+// that ran steps of two tasks, or one of a task a later version took off the plan, the task that
+// merges (record.StoredPlan.MergingTask), none where no one task merges. So the one task of a plan
+// of one is judged whatever the run names, as the issue's own pull request was. An issue with no
+// plan rows judges its own work, the zero task, on the issue's branch.
 func judgedTask(stored *record.StoredPlan, implementer, named string) (record.PlanTask, bool) {
 	switch {
 	case stored == nil:
@@ -365,14 +358,23 @@ func judgedTask(stored *record.StoredPlan, implementer, named string) (record.Pl
 	return stored.TaskOf(merging)
 }
 
-// implementerTask is the task of the run of issue the implementer works now or worked last, among
-// runs, the latest run of each place of the issue (record.Store.Runs, record.RoleLastRun); "" where
-// it ran none at the issue's generation.
+// implementerTask is the task of the runs of issue the implementer works or worked at the issue's
+// generation, among runs, the latest run of each place of the issue (record.Store.Runs), where they
+// are all of one task; "" where it ran none at the issue's generation, and where it ran steps of two
+// tasks, whose implementer neither run names alone.
 func implementerTask(issue record.Issue, runs []record.Run) string {
-	if run, ok := record.RoleLastRun(runs, issue.Generation, claim.RoleImplementer); ok {
-		return run.Ref.Task().String()
+	task := ""
+	for _, run := range runs {
+		if run.Role != claim.RoleImplementer || run.Ref.Generation() != issue.Generation {
+			continue
+		}
+		if of := run.Ref.Task().String(); task == "" {
+			task = of
+		} else if of != task {
+			return ""
+		}
 	}
-	return ""
+	return task
 }
 
 // implementerDecides says whether the implementer's run can change what judgedTask answers for

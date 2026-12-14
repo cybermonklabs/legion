@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // textEngine is stepEngine whose runtime places an issue's working copy at /work/<KEY>
@@ -106,7 +107,7 @@ func daemonsLines(t *testing.T, who, task, text string) string {
 // its last deciding review read, none in these tests, and its entry, the reviewer's run's now.
 func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) string {
 	t.Helper()
-	tail := reviewedPartOf("none") + reviewEntryPartOf(reviewerEntry(t, pool).Entry.Entry)
+	tail := reviewedPartOf("none")
 	cut, ok := strings.CutSuffix(task, tail)
 	if !ok {
 		t.Fatalf("the reviewer's task = %q, want it to end with the review round's sentences %q", task, tail)
@@ -267,10 +268,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	for _, tc := range []struct {
 		name, key string
 		// steps are the words of the one task a of the plan the issue's owner gave (seedStepsPlan),
-		// whose start the opened gate's transition makes (move); none for an issue whose owner gave
-		// none, which starts as admission starts it (firstStep, Engine.StartFirstPhase): its first
-		// step writes the one task default on the project's default steps (defaultRows), and its
-		// start gives that task its branch (startReady, startTaskCopy) before it composes the task.
+		// whose start the opened gate's transition makes (move).
 		steps []string
 		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
 		assigned bool
@@ -282,16 +280,12 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
 		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
-		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner,
-			"Continue root. Issue: LEGION-300. Phase: planning. Task: default. Step 1 of 5: planner."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := textEngine()
 			root := stepRootOf(t, pool, tc.key, phase.Admitted)
-			if tc.steps != nil {
-				seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
-			}
+			seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
 			if tc.assigned {
 				var branch string
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -304,14 +298,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 				}
 			}
 
-			if tc.steps != nil {
-				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			} else {
-				firstStep(t, pool, engine, root.Key)
-				if task := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); task.Branch != claim.IssueBranch(root.Key) {
-					t.Fatalf("the branch task %s took at its start = %q, want %s: the case's own premise, a start on the issue's own branch", task.Task, task.Branch, claim.IssueBranch(root.Key))
-				}
-			}
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			started := lastStart(t, pool, root.Key, tc.role)
 			hasPrefix(t, string(tc.role), started, "Working copy: branch "+claim.IssueBranch(root.Key)+", directory /work/"+root.Key+".\n"+tc.opening)
 			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo)); sent != started {
@@ -643,7 +630,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	// The reviewer's run stands on entry 3 and holds its task (roundEntry), and its row holds the
 	// commit the daemon recorded.
 	reviewer := record.Run{Role: claim.RoleReviewer, Entry: record.RunEntry{Entry: 3, Task: "the entry's task"}}
-	round := reviewedPartOf(daemons) + reviewEntryPartOf(3)
+	round := reviewedPartOf(daemons)
 	for name, composed := range map[string]string{
 		"a start":  task(issue, at, handoff, "the reviewer asked again"),
 		"a resume": resumeText(issue, at),
@@ -713,7 +700,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return namingTheReviewRound(compose(issue, at), record.TodaysRole(p), p, nil,
+		return namingTheReviewRound(compose(issue, at), recordtest.LineRole(p), p, nil,
 			reviewRunRow(record.PhaseRow{ReviewedHead: reviewed}, reviewer), "")
 	}
 	start := func(issue record.Issue, at Standing) string {
@@ -877,7 +864,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				return work
 			},
 		},
-		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none") + reviewEntryPartOf(1)},
+		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none")},
 		{
 			name: "parent back into testing after its pull request merged", role: claim.RoleTester, parent: true,
 			wantAfter: " " + baseMergeRun, named: []string{cwChild, "sjawhar/legion#43"},

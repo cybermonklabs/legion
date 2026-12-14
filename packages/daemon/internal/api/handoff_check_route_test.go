@@ -45,7 +45,7 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{engine, facts}, Dispatch: h.handoffs,
 		Acceptance: engine, StaleEntry: engine, AcceptanceRetryWait: time.Millisecond,
-		Tokens: handoffTokens{}, GitHubAPI: github.url,
+		Tokens: handoffTokens{}, GitHubAPI: github.url, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	return h, engine, facts
 }

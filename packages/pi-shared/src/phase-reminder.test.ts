@@ -491,14 +491,14 @@ test("a record of another role phase sends no reminder", async () => {
 
   expect(await reminder.settle(said("Tested the change."))).toBeUndefined();
   // A turn that ends with its background work running buys a quiet wait, whose timer asks again
-  // and sends nothing; so does the resume reminder, at the boot and when its timer is due.
+  // and sends nothing; so does the resume timer.
   expect(await reminder.settle(inBackground("Started the suite."))).toBeUndefined();
   await fireLast(timers);
   await reminder.armResumeReminder();
   await fireLast(timers);
 
   expect(sent).toEqual([]);
-  expect(asked()).toBe(4);
+  expect(asked()).toBe(3);
   expect(daemon.stateReads()).toBe(0);
 });
 
@@ -536,8 +536,7 @@ test("a read past its bound sends no reminder", async () => {
   await fireLast(timers);
 
   expect(sent).toEqual([]);
-  // The settle, the resume reminder's read at the boot, and its timer's.
-  expect(handed.map((signal) => signal.aborted)).toEqual([true, true, true]);
+  expect(handed.map((signal) => signal.aborted)).toEqual([true, true]);
   // The resume timer is the last one armed: its check armed nothing after it.
   expect(timers).toHaveLength(1);
   expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
@@ -1759,22 +1758,28 @@ test("a turn that ends with background work running waits the reminder's own int
 });
 
 // A resumed worker whose run holds a standing declared wait gets its next check from the daemon
-// at the wait's time, so its resume reminder does not fire, though its process holds no copy of
-// the wait: a declaration whose answer was lost, or whose record the process did not keep. The
-// daemon's owed answer carries the wait, and it alone decides. With no standing wait the resume
-// reminder is armed and fires as it always did.
-test("a resumed worker whose standing wait only the daemon names arms no resume reminder, and one with none gets it", async () => {
+// at the wait's time. Where its process holds no copy of that wait (a declaration whose answer was
+// lost, or whose record the process did not keep), the boot asks the daemon nothing and arms the
+// resume timer, and that timer's own read names the wait: it sends nothing into it, since a quiet
+// check of no reply has no text (`quietReminderText`), and it clears the wake it armed. The control
+// is the same timer with no standing wait, which reminds.
+test("a resumed worker whose standing wait only the daemon names gets nothing from its resume timer, and one with none is reminded", async () => {
   const waiting = rig({ owed: async () => ({ ...OWES, wait: DECLARED_WAIT }) });
   await waiting.reminder.armResumeReminder();
-  expect(waiting.timers).toEqual([]);
-  expect(waiting.reminder.phaseWake()).toEqual({ nextReminderAt: null });
+  expect(waiting.asked()).toBe(0);
+  expect(waiting.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+  await fireLast(waiting.timers);
+  expect(waiting.asked()).toBe(1);
   expect(waiting.sent).toEqual([]);
+  expect(waiting.reminder.phaseWake()).toEqual({ nextReminderAt: null });
+  expect(waiting.wakesChanged()).toBe(1);
 
   const none = rig({});
   await none.reminder.armResumeReminder();
   expect(none.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
   await fireLast(none.timers);
   expect(none.sent).toEqual([reminderText("", WORK)]);
+  expect(none.wakesChanged()).toBe(0);
 });
 
 // The prompt that tells the worker its wait's time came ends that wait, so a refusal of that

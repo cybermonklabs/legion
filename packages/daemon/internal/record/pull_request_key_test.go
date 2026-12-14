@@ -61,7 +61,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 	gadgetsSecond := keyedPullRequest("acme/gadgets", 46, "main")
 	every := []PullRequest{other, own, gadgets, gadgetsSecond}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlan(t, tx, v, []PlanTask{{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1,
@@ -291,7 +291,7 @@ func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
 		return stored
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlan(t, tx, v, []PlanTask{{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1,

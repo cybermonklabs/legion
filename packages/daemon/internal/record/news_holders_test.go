@@ -55,7 +55,7 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	} {
 		member := IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
 		claims := &NewsClaims{project: "legion"}
-		holder, held, err := PhaseHolder(t.Context(), nil, claims, noPhaseRows{}, member, claim.Agent(TodaysRole(tc.phase)))
+		holder, held, err := PhaseHolder(t.Context(), nil, claims, noPhaseRows{}, member, claim.Agent(lineRole(tc.phase)))
 		if err != nil {
 			t.Fatalf("the holder of a member in %s: %v", tc.phase, err)
 		}
@@ -125,7 +125,7 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 // claim for impl-b's step (RunOfStep) and impl-a's claim for impl-a's step, never the role's first run.
 //
 // The fault it catches is PhaseHolder selecting one run per role. Its control is replacing
-// RunOfStep(runs, member.Key, step) with RunOfRole(runs, member.Key, step.Role), so impl-b's
+// RunOfStep(runs, member.Key, step) with the role's first open run among runs, so impl-b's
 // lookup sees a's impl-a run; newsAgent then rejects it and no holder is found for impl-b.
 func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 	t.Parallel()

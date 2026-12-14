@@ -73,10 +73,10 @@ type IssueObservation struct {
 // state route's projection builds each issue's view from it. The phase is the copy the workflow's
 // one writer keeps for Dispatch (Issue.Phase, putStanding). The step role is the computed one
 // (Issue.ObservedStepRole): the one function of it over the issue's step-run rows
-// (pods.StepRoleSQL), which the issue's read computes as it reads the issue, empty where the issue
+// (stepRoleSQL), which the issue's read computes as it reads the issue, empty where the issue
 // stands at no step (observedStepRoleColumn), and which PutStanding writes into
 // issues.observed_step_role in the same write as the copy of the phase (putIssueSQL). A state
-// event's values are not read from it: PutIssue compares the observation it scans from the issues
+// event's values are not read from it: putIssue compares the observation it scans from the issues
 // row before and after the write (scanObservedIssue), which reads the phase, the tree and the wait
 // as this does and the step role from that column, since the role lives in the step-run rows the
 // workflow moves before it writes the issue. So the route and the events name one step role, also
@@ -101,7 +101,7 @@ func observationAt(at phase.Phase, tree string, awaiting *Awaiting, stepRole str
 	return observed
 }
 
-// observedIssueFields is the fields of an issue a state change of PutIssue can name, in the order
+// observedIssueFields is the fields of an issue a state change of PutStanding can name, in the order
 // it names them, which is the order IssueObservation.encoded answers their values in.
 var observedIssueFields = [...]StateField{StateFieldPhase, StateFieldTree, StateFieldWaitingOn, StateFieldStepRole}
 

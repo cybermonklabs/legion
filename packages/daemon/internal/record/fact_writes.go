@@ -21,7 +21,7 @@ type issueWrites struct {
 }
 
 // WithIssueWrites answers ctx in which the store keeps each issue a write touches — its record
-// (PutIssue), its pull request (PutPullRequest) or its hand-over fence (PutHandover,
+// (PutStanding), its pull request (PutPullRequest) or its hand-over fence (PutHandover,
 // DeleteHandover, DeleteHandoverAt), the inputs of the end of a step's run the store writes —
 // which IssuesWritten answers, and whether a write changed any record of the project, which
 // RecordsWritten answers. A ctx that keeps them already is answered as it is, so the writes of

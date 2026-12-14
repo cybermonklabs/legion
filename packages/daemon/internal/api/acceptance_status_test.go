@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -486,8 +487,11 @@ func openStepOf(ctx context.Context, t *testing.T, h *harness, issue string) rec
 	t.Helper()
 	var entry record.StepEntry
 	if err := store.TransactWith(ctx, h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		entry, err = record.NewStore().OpenStep(ctx, tx, issue)
+		recorded, err := record.NewStore().Issue(ctx, tx, issue)
+		if err != nil || recorded == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", issue, err, recorded != nil)
+		}
+		entry, err = record.NewStore().OpenStep(ctx, tx, issue, recorded.Generation, "")
 		return err
 	}); err != nil {
 		t.Fatalf("read the run %s stands in: %v", issue, err)

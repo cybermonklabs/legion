@@ -91,7 +91,7 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	pr := mixedPullRequest(issue.Key)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
 		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
 		putPlan(t, tx, v, tasks, steps)
@@ -170,7 +170,7 @@ func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
 	pr.Run.Settled[0].CheckRuns = append(pr.Run.Settled[0].CheckRuns, skipped(otherHead))
 	pr.Run.Anchor.CheckedHead, pr.Run.Anchor.CheckRuns = "h2", []AttemptRun{skipped("h2")}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -199,7 +199,7 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 	records := NewStore()
 	issue := issueFixture("LEGION-208")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, mixedPullRequest(issue.Key)))
 	})
 	rows, err := st.Pool().Query(ctx, `select h.kind, h.fence::text from pull_request_settled_heads h
@@ -253,7 +253,7 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	pr := fencedPullRequest(issue.Key)
 	pr.Repo = issue.Repo
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
 		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
 		putPlan(t, tx, v, tasks, steps)
@@ -354,7 +354,7 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	pr := fencedPullRequest(issue.Key)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
 	})
 	kept := pr
@@ -405,7 +405,7 @@ func TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads(t *testing.T) {
 	task.SettledHeads = []Settlement{settledEntry("h4", 4), settledEntry("h5", 5)}
 	task.Run = nil
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, own))
 		must(t, records.PutPullRequest(ctx, tx, task))
 	})

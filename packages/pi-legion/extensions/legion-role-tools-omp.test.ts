@@ -113,10 +113,10 @@ const SCRATCH_TURNS: readonly Reply[] = [
     return [call("edit", { input: `${header}\nPUT 1.=1:\n+edited line` })];
   },
   [call("bash", { command: "jj undo --help" })],
-  // The phase-stall follow-up (src/phase-stall.ts) sends a phase worker whose run settles
-  // without a handoff one more turn, unless its last reply starts WAITING: so the settling reply
-  // does, and the run ends on the scripted turns alone.
-  [{ type: "text", text: "WAITING: done." }],
+  // The settling reply. The pane's stand-in daemon serves no owed route (runLegionPane in
+  // pi-shared's test/omp-harness.ts), so the phase reminder (pi-shared's phase-reminder.ts) reads
+  // no answer and reminds no one: the run ends on the scripted turns alone.
+  [{ type: "text", text: "Done." }],
 ];
 
 /** The words any refusal carries. */

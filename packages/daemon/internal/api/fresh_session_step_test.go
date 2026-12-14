@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -131,7 +132,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 				if err != nil {
 					return err
 				}
-				run, found := record.RunOfRole(runs, "LEGION-209", claim.RoleTester)
+				run, found := recordtest.RunOfRole(runs, "LEGION-209", claim.RoleTester)
 				if !found {
 					return fmt.Errorf("the tester of LEGION-209 has no open run to replace")
 				}

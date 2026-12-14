@@ -494,12 +494,19 @@ test("ready_for_update reads the running step's directory and branch from the da
         tasks: [
           {
             agent: "implementer-2",
+            claim: claim.claimToken,
             state: "running",
             wait: "join",
             phase: "implementing",
             branch: "legion/WIDGETS-42.a",
           },
-          { agent: "implementer-2", state: "running", phase: "implementing", branch: row.branch },
+          {
+            agent: "implementer-2",
+            claim: claim.claimToken,
+            state: "running",
+            phase: "implementing",
+            branch: row.branch,
+          },
         ],
       },
     },

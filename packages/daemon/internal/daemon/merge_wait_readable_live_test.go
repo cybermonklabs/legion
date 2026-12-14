@@ -215,7 +215,7 @@ func (r *mergeWaitReadableLive) seed() {
 			}); err != nil {
 				return err
 			}
-			task := fmt.Sprintf("Review pull request #%d at %s.", seeded.number, seeded.head) + reviewround.Sentences("", 1)
+			task := fmt.Sprintf("Review pull request #%d at %s.", seeded.number, seeded.head) + reviewround.RoundSentence("")
 			run, err := recordtest.SeedEntry(ctx, tx, r.records, seeded.key, claim.RoleReviewer,
 				record.RunEntry{Entry: 1, Task: task, Given: task,
 					GivenPull: record.PullRequestSnapshot{Known: true, Repo: liveRepo, Number: seeded.number}}, time.Time{})

@@ -58,7 +58,7 @@ var reviewTestedAt = time.Date(2026, 9, 23, 0, 0, 5, 0, time.UTC)
 func reviewAt(t *testing.T, pool *pgxpool.Pool, id int64, state, head string, at time.Time) intake.PullRequestReview {
 	t.Helper()
 	return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: id, State: state, CommitID: head,
-		Author: testReviewApp, Body: roundReviewBody(t, pool, "ses-reviewer", "the review", head), SubmittedAt: at}
+		Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, head), SubmittedAt: at}
 }
 
 // backToReviewing takes LEGION-208 from implementing through testing into reviewing again, as the
@@ -344,7 +344,7 @@ func handoffPartOf(t *testing.T, issue, word string, version int) string {
 // reviewedPartOf("none"), and then the sentence of entry, and names the commit's label nowhere
 // else: the task of a round whose reviewer's row holds no reviewed commit.
 func endsNamingNoCommit(task string, entry int64) bool {
-	return strings.HasSuffix(task, reviewedPartOf("none")+reviewEntryPartOf(entry)) && strings.Count(task, reviewround.CommitLabel) == 1
+	return strings.HasSuffix(task, reviewedPartOf("none")) && strings.Count(task, reviewround.CommitLabel) == 1
 }
 
 // readsReviewingTask fails the test unless task is LEGION-208's reviewing task (reviewerEntry's) of
@@ -456,7 +456,7 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 		t.Fatalf("round 2's reviewer run is on entry %d, want one above round 1's %d: round 2 started", second.Entry.Entry, first.Entry.Entry)
 	}
 	readsReviewingTask(t, "round 2", second.Entry.Task, 2)
-	if want := reviewedPartOf(headOne) + reviewEntryPartOf(second.Entry.Entry); !strings.HasSuffix(second.Entry.Task, want) {
+	if want := reviewedPartOf(headOne); !strings.HasSuffix(second.Entry.Task, want) {
 		t.Fatalf("round 2's task = %q, want it to end with %q", second.Entry.Task, want)
 	}
 
@@ -588,7 +588,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		outboxRan(t, pool)
 		apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"})
 		task := onlyReviewerStart(t, pool).Task
-		if want := reviewedPartOf(headOne) + reviewEntryPartOf(entry.Entry.Entry); !strings.Contains(task, " Phase: reviewing.") || !strings.HasSuffix(task, want) ||
+		if want := reviewedPartOf(headOne); !strings.Contains(task, " Phase: reviewing.") || !strings.HasSuffix(task, want) ||
 			reviewerEntry(t, pool).Entry.Entry != entry.Entry.Entry {
 			t.Fatalf("the retry's task = %q, want the reviewing task ending with %q without raising the entry", task, want)
 		}
@@ -605,7 +605,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 			intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
 		}
-		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne)+reviewEntryPartOf(entry.Entry.Entry); !strings.HasSuffix(task, want) {
+		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
 			t.Fatalf("the catch-up's task = %q, want it to end with %q", task, want)
 		}
 	})
@@ -613,7 +613,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		pool, engine, _ := reviewRoundTwo(t)
 		entry := reviewerEntry(t, pool)
 		bootResumesTheReviewer(t, pool, engine)
-		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne)+reviewEntryPartOf(entry.Entry.Entry); !strings.HasSuffix(task, want) {
+		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
 			t.Fatalf("the resume's task = %q, want it to end with %q", task, want)
 		}
 	})
@@ -626,7 +626,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 				intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleReviewer, Generation: 1, LastStep: reviewTestedAt, Bound: time.Hour},
 				reviewTestedAt.Add(2*time.Hour))
 		})
-		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne)+reviewEntryPartOf(entry.Entry.Entry); !strings.HasSuffix(task, want) {
+		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
 			t.Fatalf("the silence repair's task = %q, want it to end with %q", task, want)
 		}
 	})
@@ -643,7 +643,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		seedAt(t, pool, *carried, phase.Reviewing)
 		promotesTheReviewer(t, pool, engine, engine.now())
 		after := reviewerEntry(t, pool)
-		if want := reviewedPartOf(headOne) + reviewEntryPartOf(before.Entry.Entry+1); after.Entry.Entry != before.Entry.Entry+1 || !strings.HasSuffix(after.Entry.Task, want) {
+		if want := reviewedPartOf(headOne); after.Entry.Entry != before.Entry.Entry+1 || !strings.HasSuffix(after.Entry.Task, want) {
 			t.Fatalf("the promoted reviewer is on entry %d with the task %q, want entry %d ending with %q", after.Entry.Entry, after.Entry.Task, before.Entry.Entry+1, want)
 		}
 	})
@@ -758,9 +758,9 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 }
 
 // The negative control of the commit a later round is told: the commit round 2 names comes from
-// the record of the first review and from nothing else. With the stored commit taken off the
-// reviewer's row after round 1's review, round 2's task names none; with it left, the same lines
-// name it, so the control can fail.
+// the record of the first review and from nothing else. With the stored commit and the reviewer's
+// history of it (record.PhaseRow.Reviews) taken off the reviewer's row after round 1's review,
+// round 2's task names none; with them left, the same lines name it, so the control can fail.
 func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -775,7 +775,7 @@ func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
 			first := reviewerEntry(t, pool)
 			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			if tc.removed {
-				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '' where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
+				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
 					t.Fatalf("remove the reviewed commit: %v", err)
 				}
 			}

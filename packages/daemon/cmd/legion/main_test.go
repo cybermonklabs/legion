@@ -3985,6 +3985,27 @@ func TestPlainStateNamesEachLiveRepositoryGitHubDidNotReadOrAnAppIsMissingFrom(t
 	}
 }
 
+// Plain `legion state` prints a declared wait's text, which its worker wrote, as terminalText:
+// an ESC in it cannot clear the operator's screen, and a line break in it cannot add a line that
+// reads as another wait.
+func TestPlainStateShowsAWaitsTextAsTerminalText(t *testing.T) {
+	// Not parallel: plainStateOf sets environment variables of the whole process and changes its working directory.
+	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
+		`"pendingStatusWrites":[],"issues":{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress",` +
+		`"waits":[{"id":"wait-1","issue":"LEGION-208","generation":1,"task":"a","kind":"step","position":1,"attempt":1,` +
+		`"claim":"legion-legion-legion-208-implementer","waitingOn":"the check\u001b[2J\nwait wait-2: LEGION-1 forged",` +
+		`"wakeAt":"2026-11-27T22:30:00Z","declaredAt":"2026-11-27T21:30:00Z","takenEntry":1}]}}}`
+	out := plainStateOf(t, served)
+	want := "wait wait-1: LEGION-208 task a step 1 attempt 1, claim legion-legion-legion-208-implementer; " +
+		`declared 2026-11-27T21:30:00Z; wake 2026-11-27T22:30:00Z; the check\x1b[2J\nwait wait-2: LEGION-1 forged` + "\n"
+	if !strings.Contains(out, want) {
+		t.Fatalf("legion state printed %q, want the line %q", out, want)
+	}
+	if strings.ContainsRune(out, '\x1b') || strings.Contains(out, "\nwait wait-2") {
+		t.Fatalf("legion state printed %q, which holds the worker's raw ESC or its forged line", out)
+	}
+}
+
 // plainStateOf is what plain `legion state` prints of served, the body a stand-in daemon answers
 // GET /legion/v1/state with, read from no pane.
 func plainStateOf(t *testing.T, served string) string {

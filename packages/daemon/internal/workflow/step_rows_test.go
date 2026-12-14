@@ -100,7 +100,7 @@ func TestAWriteBeforeARolesFirstStepLandsOnThatStepsRow(t *testing.T) {
 // is raised on its run, above the step's run's, and the step's row keeps its report, which the
 // engine reads where the task stands. A move back out of the retro to the implementer's step raises
 // the entry on that step's run above the retro's, so the row a reader with no walk reads, the row
-// of the step of the run of the role's highest entry (record.RoleRowNow), is the row where the
+// of the step of the run of the role's highest entry (record.RoleRowNowRun), is the row where the
 // task stands.
 func TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep(t *testing.T) {
 	t.Parallel()
@@ -152,7 +152,7 @@ func TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep(t *testing.T) {
 // task stands at its merge, the engine and the completion route read the implementer's row at its
 // place nearest the merge, the retro (record.RoleRowAt), which no entry raised on this line: the
 // zero row of task a at place 0, with no report, on no entry, so neither reads the step's report
-// as the retro's; the row a reader with no walk reads (record.RoleRowNow) is the step's. The
+// as the retro's; the row a reader with no walk reads (record.RoleRowNowRun) is the step's. The
 // merger's return to implementing raises the entry on the step's run, its row with no report,
 // which is then the implementer's one row, the row the engine and the route read where the task
 // stands and its row now.
@@ -309,7 +309,7 @@ func readsTheRaisedRun(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 // its steps, a promotion of the role at its step, moves back out of the retro, the retro and the
 // merge; a restart of a stopped task at its first step; and a return out of awaiting_children.
 // After the retro's move back to the reviewer's step, the implementer's row where the task stands
-// is its step's row, before the reviewer's, while its row now (record.RoleRowNow) is the retro's,
+// is its step's row, before the reviewer's, while its row now (record.RoleRowNowRun) is the retro's,
 // the step of its run of its highest entry: the two rules give one row only while the role works
 // where the task stands. That walk is a run of today's line (walksTodaysLine).
 //

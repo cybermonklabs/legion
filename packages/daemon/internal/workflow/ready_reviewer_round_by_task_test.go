@@ -94,8 +94,14 @@ func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	token := agentClaim(t, roundKey, "reviewer")
 	reviewer := func(task string, entry int64, head string) record.PhaseRow {
-		return record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, StepTask: task, StepPlace: 3, Entry: entry,
-			EntryTask: "Review " + task + ".", ReviewedHead: head}
+		n := 1
+		if task == "b" {
+			n = 2
+		}
+		worker := agentClaim(t, roundKey, roundSteps(task, n)[2].Agent)
+		return record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, Claim: worker, StepTask: task, StepPlace: 3, Entry: entry,
+			EntryTask: "Review " + task + ".", ReviewedHead: head,
+			Reviews: map[claim.Token]record.ReviewRead{worker: {Head: head, Entry: entry}}}
 	}
 	rows := []record.PhaseRow{reviewer("a", 1, "head-a"), reviewer("b", 2, "head-b")}
 	level := record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateReady, GivenEntry: 1}}
@@ -132,7 +138,7 @@ func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 			issue, stored := roundIssue(t, tc.aAt, tc.bAt)
 			issue.Tree = roundKey
 			start := ready(t, issue, stored)
-			round := reviewround.Sentences("head-a", 1)
+			round := reviewround.RoundSentence("head-a")
 			if !start.ResumeTask || !start.RoundNamed || start.PlanTask != "a" || !strings.HasSuffix(start.Task, round) {
 				t.Errorf("the ready of a's reviewer while %s stands in %s queued %+v, want a's resume task ending with %q", roundKey, issue.Phase, start, round)
 			}
@@ -149,7 +155,7 @@ func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 		issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer",
 			Agent: "reviewer", At: 3}})
 		start := ready(t, issue, stored)
-		round := reviewround.Sentences("head-a", 1)
+		round := reviewround.RoundSentence("head-a")
 		if !start.RoundNamed || !strings.HasSuffix(start.Task, round) {
 			t.Errorf("the ready of the reviewer of %s's one task queued %+v, want its resume task ending with %q, as before", roundKey, start, round)
 		}

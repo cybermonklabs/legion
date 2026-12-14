@@ -33,7 +33,7 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 			issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "sjawhar/legion", "sjawhar/legion", "main"
 			issue.Tree, issue.Title, issue.Phase = issue.Key, issue.Key, phase.Reviewing
 			issue.Generation, issue.Status, issue.Rank = 1, "in_progress", "U"
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, writeIssue(ctx, tx, records, issue))
 		}
 		// written is a row of issue and role with a value in every column. The entry columns of a
 		// phase worker's row hold what a release before this one raised there, which no write of this
@@ -63,7 +63,7 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 		}
 		// listed is row as AllPhases reads it: the columns the state route reads, the step's task and
 		// place among them, which with the role's runs and the row's own entry pick a role's row now
-		// (RoleRowNow), and the zero value in every other field.
+		// (RoleRowNowRun, TaskRowNow), and the zero value in every other field.
 		listed := func(row PhaseRow) PhaseRow {
 			return PhaseRow{
 				Issue: row.Issue, Role: row.Role, Claim: row.Claim, HandoffCommit: row.HandoffCommit, Pass: row.Pass,

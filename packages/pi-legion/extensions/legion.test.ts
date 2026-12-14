@@ -1605,16 +1605,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           generation: pane.registration.generation,
         },
       },
-      // The resume reminder's read at the boot: the daemon's answer says whether a standing
-      // declared wait keeps its timer off.
-      {
-        path: "/legion/v1/claims/owed",
-        body: {
-          claimToken: pane.claimToken,
-          sessionId: "ses_worker",
-          secret: pane.registration.secret,
-        },
-      },
     ]);
     // INFRA-1573: the name is taken last, so nothing of this session holds the role until one of
     // its turns has started. The boot is over and no role has been claimed.
@@ -3244,9 +3234,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     // A resumed worker whose run holds a standing declared wait is woken by the daemon at the
-    // wait's time, so its resume reminder is not armed: the daemon's owed answer names the wait,
-    // though the relaunched process holds no copy of it.
-    test("a resumed worker whose standing wait the daemon names arms no resume reminder", async () => {
+    // wait's time. Its relaunched process holds no copy of that wait, so its boot arms the resume
+    // timer, and that timer's read of what the claim owes names the wait: it steers nothing into
+    // the wait. The row after this one is its control: the same timer with no standing wait
+    // reminds.
+    test("a resumed worker whose standing wait only the daemon names is steered nothing by its resume timer", async () => {
       const resumed = await bootStalling({
         branch: branchAt({ state: "active", count: 0, reported: false }),
         owed: () =>
@@ -3261,7 +3253,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           }),
       });
 
-      expect(resumed.timers).toEqual([]);
+      expect(resumed.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      await fires(resumed);
+
+      expect(
+        daemonRequests(resumed.requests).filter(
+          (request) => request.path === "/legion/v1/claims/owed"
+        )
+      ).toHaveLength(1);
       expect(steered(resumed)).toEqual([]);
     });
 
@@ -3311,17 +3310,16 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           daemonRequests(resumed.requests).filter(
             (request) => request.path === "/legion/v1/claims/owed"
           )
-        ).toEqual(
-          // The boot's read, which found no standing wait, and the timer's.
-          [1, 2].map(() => ({
+        ).toEqual([
+          {
             path: "/legion/v1/claims/owed",
             body: {
               claimToken: resumed.claimToken,
               sessionId: "ses_stall",
               secret: resumed.registration.secret,
             },
-          }))
-        );
+          },
+        ]);
 
         await fires(resumed);
         expect(steered(resumed)).toHaveLength(1);
@@ -3397,20 +3395,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         reported: false,
         lastMessage: "I think I already completed.",
       });
-      // The claim asked about itself, authenticated by its own secret: at the boot, for the resume
-      // reminder, and at the settle.
+      // The claim asked about itself, authenticated by its own secret.
       expect(
         daemonRequests(worker.requests).filter((r) => r.path === "/legion/v1/claims/owed")
-      ).toEqual(
-        [1, 2].map(() => ({
+      ).toEqual([
+        {
           path: "/legion/v1/claims/owed",
           body: {
             claimToken: worker.claimToken,
             sessionId: "ses_stall",
             secret: worker.registration.secret,
           },
-        }))
-      );
+        },
+      ]);
     });
 
     test("a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails reports no wake", async () => {
@@ -3482,17 +3479,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       async () => {
         const owed = answersNever();
         const activity = answersNever();
-        // The boot's own read, for the resume reminder, is answered, so the failure this row
-        // measures is the settle's alone: a failed read of one claim is logged once per
-        // `FAILURE_LOG_INTERVAL_MS` (pi-shared's phase-reminder.ts), so a boot read failing first
-        // would take this settle's line.
-        let reads = 0;
-        const worker = await bootStalling({
-          owed: (init) => (reads++ === 0 ? owesWork() : owed.route(init)),
-          activity: activity.route,
-        });
+        const worker = await bootStalling({ owed: owed.route, activity: activity.route });
         await worker.arrives(assignment);
-        const read = owed.signals.length;
 
         const ended: {
           settled?: { readonly value: unknown; readonly warnings: LoggedWarning[] };
@@ -3511,17 +3499,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
               ended.error = error;
             }
           );
-          await turnsUntil("the owed read to reach the daemon", () => owed.signals.length > read);
+          await turnsUntil("the owed read to reach the daemon", () => owed.signals.length > 0);
           jest.advanceTimersByTime(OWED_READ_BOUND_MS - 1);
           await turn();
-          expect(owed.signals[read]?.aborted).toBe(false);
+          expect(owed.signals[0]?.aborted).toBe(false);
           expect(activity.signals).toEqual([]);
           jest.advanceTimersByTime(1);
           await turnsUntil(
             "the activity report to reach the daemon",
             () => activity.signals.length > 0 || isEnded()
           );
-          expect(owed.signals[read]?.aborted).toBe(true);
+          expect(owed.signals[0]?.aborted).toBe(true);
           jest.advanceTimersByTime(ACTIVITY_REPORT_BOUND_MS - 1);
           await turn();
           expect(activity.signals[0]?.aborted).toBe(false);
@@ -3539,10 +3527,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         expect(elapsed).toBeLessThan(7_000);
         // The read failed, so the turn ends with no reminder.
         expect(result).toBeUndefined();
-        // Each bound aborted the request it cut off, rather than only ending the wait for it: the
-        // settle's one read, after the boot's.
-        expect(owed.signals).toHaveLength(read + 1);
-        expect(owed.signals[read]?.aborted).toBe(true);
+        // Each bound aborted the request it cut off, rather than only ending the wait for it.
+        expect(owed.signals).toHaveLength(1);
+        expect(owed.signals[0]?.aborted).toBe(true);
         expect(activity.signals).toHaveLength(1);
         expect(activity.signals[0]?.aborted).toBe(true);
         // Each failure is logged with its bound as its cause.
