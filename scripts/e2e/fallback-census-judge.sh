@@ -16,10 +16,10 @@
 # or after a second refusal. `aborted` names both 25P02, which moves at once, and 40001, which tries
 # its scope once more, so one `aborted` counts as a fallback. R2's own fallbacks are left out: a
 # PullRequestOpened that moved as `unrecorded`; a BasePush, PullRequestSynchronized,
-# PullRequestClosed or PullRequestDequeued that moved as `condition` (its in-transaction read found
-# an open recorded pull request based on its branch, or found its pull request recorded); and, in
-# the pre-r6 mode alone, a PullRequestClosed or PullRequestDequeued that moved as `unrecorded`
-# (Verification v34).
+# PullRequestClosed, PullRequestMerged or PullRequestDequeued that moved as `condition` (its
+# in-transaction read found an open recorded pull request based on its branch, or found its pull
+# request recorded); and, in the pre-r6 mode alone, a PullRequestClosed, PullRequestMerged or
+# PullRequestDequeued that moved as `unrecorded` (Verification v41).
 #
 # The mode is the caller's, never the judge's guess (INFRA-6726's architect,
 # dispatch://INFRA-9065/comment/f1c9c3b7-b65f-4bc2-84be-054a8d1b163c point 4): `pre-r6` for a head
@@ -33,7 +33,7 @@
 # one (CatchUpApplied and ProjectUpdated among them), the moves and adoption of issues between
 # trees, and the two boot repairs (OwnersAcceptanceRepair, CutoverMergerRepair). A PullRequestReview
 # may begin exclusive only with the reason `slot_owed` on its line: an approval that owes its issue's
-# slot, an admission grant (Verification v34). A DispatchIssue may begin exclusive only with the
+# slot, an admission grant (Verification v41). A DispatchIssue may begin exclusive only with the
 # reason `tree_move` (its todo moves a child out of its ended tree) or `admission` (its labelled
 # issue is not recorded, an admission grant) (dispatch://INFRA-9065/comment/aef47872-aae4-482b-ad11-46ea2cb82158).
 # A line that gives a reason to a fact that began shared does not parse.
@@ -84,11 +84,12 @@ output=$(jq -R -n -r --rawfile results "$results" --arg mode "$mode" --arg detec
   # The reasons a type of no list may begin exclusive for: an approval that owes its issue'"'"'s slot,
   # and a Dispatch update that moves its issue out of its tree or whose labelled issue is not recorded.
   def starts: {PullRequestReview: ["slot_owed"], DispatchIssue: ["tree_move", "admission"]};
-  # R2'"'"'s own fallbacks: the reasons each such type moves for. A close or dequeue of an
+  # R2'"'"'s own fallbacks: the reasons each such type moves for. A close, merge or dequeue of an
   # unrecorded pull request moves as unrecorded only at a head that does not run the kept facts.
   def unrecorded_close: if $mode == "pre-r6" then ["unrecorded"] else [] end;
   def exempt: {PullRequestOpened: ["unrecorded"], BasePush: ["condition"], PullRequestSynchronized: ["condition"],
-    PullRequestClosed: (["condition"] + unrecorded_close), PullRequestDequeued: (["condition"] + unrecorded_close)};
+    PullRequestClosed: (["condition"] + unrecorded_close), PullRequestMerged: (["condition"] + unrecorded_close),
+    PullRequestDequeued: (["condition"] + unrecorded_close)};
   # The reasons after which treelock.Next tries the same scope once more.
   def same_scope: ["placement", "deadlock"];
   # The daily count of each stream in C3'"'"'s measurement: wake reports, admission passes, Dispatch
