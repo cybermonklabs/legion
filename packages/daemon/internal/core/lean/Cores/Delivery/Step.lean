@@ -837,7 +837,7 @@ def St.noticeShown (st : St) (ev : NoticeShown) : St :=
     if n.phase == NoticeWaiting || n.attempt.n != ev.attempt || n.attempt.recipient != ev.agent ||
         n.attempt.launch != ev.launch then st else
     let st := st.unneed n
-    let st := st.endOwed (noticeWait n.id) (closing "carried")
+    let st := st.setOwed (removeFirst (noticeWait n.id) st.s.owed)
     let st := st.emit (noticeCarriedEffect ⟨n.id, ev.agent, ev.launch⟩)
     st.removeNotice n.id
 

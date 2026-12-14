@@ -125,6 +125,12 @@
       "module": "Cores.Delivery.C5Triggers",
       "test": "TestLean_delivery_show_carries",
       "says": "a show of the sent attempt by its recipient's launch emits notice_carried (C5)"
+    },
+    {
+      "name": "Delivery.delivery_carried_matches_attempt",
+      "module": "Cores.Delivery.C5Triggers",
+      "test": "TestLean_delivery_carried_matches_attempt",
+      "says": "each carried notice names a held notice and the shown attempt matches its number, recipient, and launch"
     }
   ],
   "faults": [

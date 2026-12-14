@@ -9,6 +9,38 @@ these lemmas say what each keeps of the other elements, for the proofs of `Cores
 
 namespace Delivery
 
+/-- Removing the first match never introduces an element. -/
+theorem mem_removeFirst_subset {α : Type} (p : α → Bool) :
+    ∀ (xs : List α) (x : α), x ∈ removeFirst p xs → x ∈ xs
+  | [], _, h => by simpa [removeFirst] using h
+  | y :: ys, x, h => by
+    simp only [removeFirst] at h
+    split at h
+    · exact List.mem_cons_of_mem _ h
+    · simp only [List.mem_cons] at h ⊢
+      rcases h with h | h
+      · exact Or.inl h
+      · exact Or.inr (mem_removeFirst_subset p ys x h)
+
+/-- An original element either remains, or matches the predicate. -/
+theorem mem_removeFirst_or_match {α : Type} (p : α → Bool) :
+    ∀ (xs : List α) (x : α), x ∈ xs → x ∈ removeFirst p xs ∨ p x = true
+  | [], _, h => by simp at h
+  | y :: ys, x, h => by
+    simp only [List.mem_cons] at h
+    simp only [removeFirst]
+    split
+    · rename_i hy
+      rcases h with h | h
+      · subst x
+        exact Or.inr hy
+      · exact Or.inl h
+    · rcases h with h | h
+      · exact Or.inl (by subst x; exact List.mem_cons_self ..)
+      · rcases mem_removeFirst_or_match p ys x h with h | h
+        · exact Or.inl (List.mem_cons_of_mem _ h)
+        · exact Or.inr h
+
 theorem find?_modifyFirst {α κ : Type} (p q : α → Bool) (f : α → α) (key : α → κ)
     (hq : ∀ x, q (f x) = q x) (hk : ∀ x, key (f x) = key x) :
     ∀ xs : List α, ((modifyFirst p f xs).find? q).map key = (xs.find? q).map key

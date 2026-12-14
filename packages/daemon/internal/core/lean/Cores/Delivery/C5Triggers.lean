@@ -264,6 +264,13 @@ theorem addNotice_quiet (st : St) (id to issue cause : String) (telling : Bool)
     split <;> rfl
   · simp [h]
 
+/-- A report for a different attempt leaves the step under way unchanged: it emits no carriage. -/
+theorem noticeShown_ignores_wrong_attempt (st : St) (ev : NoticeShown) (n : Notice)
+    (h : st.noticeOf ev.notice = some n) (ha : n.attempt.n ≠ ev.attempt) :
+    st.noticeShown ev = st := by
+  unfold St.noticeShown
+  simp [h, ha]
+
 /-- A show of the sent attempt, by its recipient's launch, emits `notice_carried`. -/
 theorem noticeShown_carries (st : St) (ev : NoticeShown) (n : Notice) (h : st.noticeOf ev.notice = some n)
     (hp : n.phase ≠ NoticeWaiting) (ha : n.attempt.n = ev.attempt) (hr : n.attempt.recipient = ev.agent)
@@ -288,6 +295,79 @@ theorem apply_noticeReady (st : St) (e : Event) (hk : e.kind = EventNoticeReady)
 theorem apply_noticeShown (st : St) (e : Event) (hk : e.kind = EventNoticeShown) :
     st.apply e = st.noticeShown e.noticeShown := by
   unfold St.apply; simp +decide [hk]
+
+/-- An extension whose allowed event is the default event cannot append a carried notice. -/
+theorem Ext.carried_was_present {a b : St}
+    (h : Ext (Allowed [] (default : Event)) a b) (x : Effect)
+    (hx : x ∈ b.effects) (hk : x.kind = EffectNoticeCarried) : x ∈ a.effects := by
+  obtain ⟨new, he, hall, -⟩ := h
+  rw [he] at hx
+  rcases List.mem_append.1 hx with hx | hx
+  · exact hx
+  · have hkind := ((hall x hx).2.2.2.1 hk).1
+    simp [EventNoticeShown] at hkind
+
+/-- Any effect newly appended by `noticeShown` comes from the selected, matching attempt. -/
+theorem noticeShown_new_source (st : St) (ev : NoticeShown) (x : Effect)
+    (hx : x ∈ (st.noticeShown ev).effects) (hnew : x ∉ st.effects) :
+    ∃ n, st.noticeOf ev.notice = some n ∧ n.phase ≠ NoticeWaiting ∧
+      n.attempt.n = ev.attempt ∧ n.attempt.recipient = ev.agent ∧ n.attempt.launch = ev.launch := by
+  cases hn : st.noticeOf ev.notice with
+  | none =>
+    have heq : st.noticeShown ev = st := by simp [St.noticeShown, hn]
+    rw [heq] at hx
+    exact (hnew hx).elim
+  | some n =>
+    by_cases hp : n.phase = NoticeWaiting
+    · have heq : st.noticeShown ev = st := by simp [St.noticeShown, hn, hp]
+      rw [heq] at hx
+      exact (hnew hx).elim
+    by_cases ha : n.attempt.n = ev.attempt
+    · by_cases hr : n.attempt.recipient = ev.agent
+      · by_cases hl : n.attempt.launch = ev.launch
+        · exact ⟨n, by simpa [hn], hp, ha, hr, hl⟩
+        · have heq : st.noticeShown ev = st := by simp [St.noticeShown, hn, hl]
+          rw [heq] at hx
+          exact (hnew hx).elim
+      · have heq : st.noticeShown ev = st := by simp [St.noticeShown, hn, hr]
+        rw [heq] at hx
+        exact (hnew hx).elim
+    · have heq : st.noticeShown ev = st := by simp [St.noticeShown, hn, ha]
+      rw [heq] at hx
+      exact (hnew hx).elim
+
+/-- Every public-step carriage comes from a notice held at the start and the exact shown attempt. -/
+theorem delivery_carried_matches_attempt (l : Limits) (s : State) (e : Event) (x : Effect)
+    (hx : x ∈ (step l s e).2) (hk : x.kind = EffectNoticeCarried) :
+    e.kind = EventNoticeShown ∧
+    (∃ n, s.notices.find? (·.id == e.noticeShown.notice) = some n ∧
+      n.phase ≠ NoticeWaiting ∧ n.attempt.n = e.noticeShown.attempt ∧
+      n.attempt.recipient = e.noticeShown.agent ∧ n.attempt.launch = e.noticeShown.launch) ∧
+    x.noticeCarried.notice = e.noticeShown.notice ∧
+    x.noticeCarried.agent = e.noticeShown.agent ∧ x.noticeCarried.launch = e.noticeShown.launch := by
+  have hc := ((step_new l s e).1 x hx).2.2.2.1 hk
+  let initial : St := ⟨l, { s with now := max s.now e.at }, []⟩
+  have hkeep := TrigKeeps.expire initial
+  generalize hi : initial.expire = st1 at hkeep
+  have hpost : Ext (Allowed [] (default : Event)) (st1.apply e)
+      (((st1.apply e).dispatch.tellWork).updateAlarm) :=
+    (St.dispatch_ext _).trans ((St.tellWork_ext _).trans (St.updateAlarm_ext _))
+  have hxrow : x ∈ (st1.apply e).effects := by
+    apply hpost.carried_was_present x _ hk
+    change x ∈ ((initial.expire.apply e).dispatch.tellWork.updateAlarm).effects at hx
+    rw [hi] at hx
+    exact hx
+  have hprior : x ∉ st1.effects := by
+    intro hx1
+    have hexp : Ext (Allowed [] (default : Event)) initial st1 := by
+      rw [← hi]
+      exact St.expire_ext _
+    have := hexp.carried_was_present x hx1 hk
+    simpa [initial] using this
+  rw [apply_noticeShown _ _ hc.1] at hxrow
+  obtain ⟨n, hn, hp, ha, hr, hl⟩ := noticeShown_new_source st1 e.noticeShown x hxrow hprior
+  refine ⟨hc.1, ⟨n, ?_, hp, ha, hr, hl⟩, hc.2⟩
+  simpa [St.noticeOf, hkeep.1, initial] using hn
 
 /-! ## The theorems -/
 
@@ -358,5 +438,7 @@ theorem delivery_show_carries : ShowCarries step := by
 #guard_msgs in #print axioms delivery_opens_at_trigger
 /-- info: 'Delivery.delivery_show_carries' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms delivery_show_carries
+/-- info: 'Delivery.delivery_carried_matches_attempt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms delivery_carried_matches_attempt
 
 end Delivery

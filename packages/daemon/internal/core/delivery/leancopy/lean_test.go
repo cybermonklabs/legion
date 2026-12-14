@@ -113,7 +113,7 @@ func TestLean_close_at_work_point_breaks_delivery_work_point_keeps(t *testing.T)
 
 // The triggering events open their obligation, and a show carries its notice.
 var c5Triggers = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Delivery.C5Triggers", Names: []string{
-	"Delivery.delivery_opens_at_trigger", "Delivery.delivery_show_carries",
+	"Delivery.delivery_opens_at_trigger", "Delivery.delivery_show_carries", "Delivery.delivery_carried_matches_attempt",
 }}
 
 func TestLean_delivery_opens_at_trigger(t *testing.T) {
@@ -122,6 +122,10 @@ func TestLean_delivery_opens_at_trigger(t *testing.T) {
 
 func TestLean_delivery_show_carries(t *testing.T) {
 	c5Triggers.Check(t, "Delivery.delivery_show_carries")
+}
+
+func TestLean_delivery_carried_matches_attempt(t *testing.T) {
+	c5Triggers.Check(t, "Delivery.delivery_carried_matches_attempt")
 }
 
 var (
