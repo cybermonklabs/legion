@@ -141,7 +141,7 @@ func capPromptReachesSecondClaim(t *testing.T) {
 			w := readOnlyWalk(t, pool, engine, root.Key)
 			for range 3 {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return engine.recordRound(t.Context(), tx, root, w, nil, nil)
+					return engine.recordRound(t.Context(), tx, root, w, nil)
 				})
 			}
 			assertCapPrompts(t, pool, root.Key, []record.CapPrompt{

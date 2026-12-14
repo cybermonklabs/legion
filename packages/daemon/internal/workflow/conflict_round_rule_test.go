@@ -67,11 +67,12 @@ func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {
 	}
 }
 
-// The daemon excuses from the pair's count, its hooks and review_round_cap only a move with an
-// open ask of a merge forward (workflow's openMergeForHead).
+// The daemon excuses from the pair's count and its hooks only a move with an open ask of a merge
+// forward (workflow's openMergeForHead), and excuses no round from review_round_cap.
 // The record holds the conflict confirmed from implementing with no ask (marksConflicting), then
 // the tester fails the head and, at it again, the review App requests changes: the fail counts
-// its pair and fires the hook, and the round counts toward the cap, which tells the architect once.
+// its pair and fires the hook, and each of the two is a round, so the cap of 1 tells the architect
+// at both.
 func TestAMoveAtAConflictingHeadWithNoAskCounts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -91,9 +92,9 @@ func TestAMoveAtAConflictingHeadWithNoAskCounts(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
 	}
-	conflicts, told := implementerConflictRounds(t, pool), capNotices(t, pool, "pr-blocked")
-	if pairs != 1 || prompts != 1 || conflicts != 0 || told != 1 {
-		t.Fatalf("testing-implementing = %d, hook prompts %d, excused rounds %d, pr-blocked notices %d; want 1, 1, 0 and 1",
-			pairs, prompts, conflicts, told)
+	rounds, told := implementerRounds(t, pool), capNotices(t, pool, "pr-blocked")
+	if pairs != 1 || prompts != 1 || rounds != 2 || told != 2 {
+		t.Fatalf("testing-implementing = %d, hook prompts %d, rounds %d, pr-blocked notices %d; want 1, 1, 2 and 2",
+			pairs, prompts, rounds, told)
 	}
 }

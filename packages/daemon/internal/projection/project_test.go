@@ -1248,7 +1248,7 @@ func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing}},
 		phases: map[string][]record.PhaseRow{"LEGION-208": {
-			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Rounds: 7, ConflictRounds: 1, BackwardMoves: counts},
+			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Rounds: 7, BackwardMoves: counts},
 			{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester},
 		}},
 	}

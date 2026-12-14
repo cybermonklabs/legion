@@ -14,24 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The heads a conflict round runs between: the head the daemon judged conflicting with its base,
+// The heads of a conflict and its answers: the head the daemon judged conflicting with its base,
 // the head the implementer's forward merge leaves, which answers it, and the head a second
-// forward merge leaves, after the issue has reached the cap. They are the package's own heads,
-// spelled as whole commit SHAs, because a review-App review decides a round only when the head
-// its Legion footer names is one (intake.PullRequestReview.LegionHead).
+// forward merge leaves. They are the package's own heads, spelled as whole commit SHAs, because a
+// review-App review decides a round only when the head its Legion footer names is one
+// (intake.PullRequestReview.LegionHead).
 const (
 	conflictedHead = headOne
 	mergedHead     = headTwo
 	remergedHead   = headThree
 )
-
-// implementerConflictRounds is how many of the implementer's rounds the record holds as conflict
-// rounds, opened while the daemon's merge request of the head stood open (recordRound), which
-// review_round_cap does not count.
-func implementerConflictRounds(t *testing.T, pool *pgxpool.Pool) int {
-	t.Helper()
-	return returnCountsOf(t, pool, "LEGION-208").ConflictRounds
-}
 
 // conflictingHead is the head the record holds as conflicting with its base.
 func conflictingHead(t *testing.T, pool *pgxpool.Pool) string {

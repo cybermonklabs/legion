@@ -177,10 +177,9 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 // the read after it asked the implementer to merge main forward (asksMergeAfterTechnicalReview).
 // It raises no pair (recordPass). The pass still rises because the phase completion key uses it.
 //
-// The review rounds review_round_cap bounds are counted apart from the pairs, and only a review
-// that requested changes opens one (recordRound): of the five moves here the two reviews' are the
-// only rounds, and the one made while the merge request is open is a conflict round, which the cap
-// does not count.
+// The rounds review_round_cap bounds are counted apart from the pairs (recordRound): the tester's
+// fail and each review's request for changes open one, at whatever head, and the architect's own
+// moves open none.
 func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -217,8 +216,8 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 	if pass := implementerPass(t, pool); pass != 4 {
 		t.Fatalf("after the four moves back the implementer's row counts %d passes, want 4: every move back raises the pass, whatever kind it is", pass)
 	}
-	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 1 || conflicts != 0 {
-		t.Fatalf("after the four moves back the implementer's row counts %d review rounds of which %d conflict rounds, want the one review's round and no conflict round: of these moves a review that requested changes alone opens a round (recordRound), and none of these was made at a conflicting head", rounds, conflicts)
+	if rounds := implementerRounds(t, pool); rounds != 2 {
+		t.Fatalf("after the four moves back the implementer's row counts %d rounds, want 2: the tester's fail and the review's request for changes each open one, and the architect's own moves none (recordRound)", rounds)
 	}
 
 	marksConflicting(t, pool, engine, headOne)
@@ -228,8 +227,8 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 	if pass := implementerPass(t, pool); pass != 5 {
 		t.Fatalf("after the request for changes made while the merge request is open the implementer's row counts %d passes, want 5: the pass rises on a move no pair counts, since the completion key is built from it", pass)
 	}
-	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 2 || conflicts != 1 {
-		t.Fatalf("after the request for changes made while the merge request is open the implementer's row counts %d review rounds of which %d conflict rounds, want the two reviews' rounds of which 1: the open merge request excuses the second from the cap (recordRound)", rounds, conflicts)
+	if rounds := implementerRounds(t, pool); rounds != 3 {
+		t.Fatalf("after the request for changes made while the merge request is open the implementer's row counts %d rounds, want 3: an open merge request excuses no round (recordRound)", rounds)
 	}
 	conflicted := backwardMoves(t, pool)
 	if conflicted["reviewing-implementing"] != 1 {
@@ -260,8 +259,7 @@ func reviewerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, to phas
 // backward moves (TriggerBackward, request_backward_move), one to each phase before reviewing in
 // today's line: planning, implementing and testing (backwardRows). Each counts a pass and its own
 // pair (recordPass), and none counts a review round, so none is counted against review_round_cap:
-// with a cap of 1, three such moves leave no round, no conflict round, no cap mark and no pr-blocked
-// notice.
+// with a cap of 1, three such moves leave no round, no cap mark and no pr-blocked notice.
 func TestAReviewersOwnMoveBackCountsItsPairAndNoReviewRound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -278,8 +276,8 @@ func TestAReviewersOwnMoveBackCountsItsPairAndNoReviewRound(t *testing.T) {
 	if pass := implementerPass(t, pool); pass != 3 {
 		t.Fatalf("after the reviewer's three moves back the implementer's row counts %d passes, want 3", pass)
 	}
-	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 0 || conflicts != 0 {
-		t.Fatalf("after the reviewer's three moves back the implementer's row counts %d review rounds of which %d conflict rounds, want none: only a review that requested changes opens a round", rounds, conflicts)
+	if rounds := implementerRounds(t, pool); rounds != 0 {
+		t.Fatalf("after the reviewer's three moves back the implementer's row counts %d rounds, want none: a worker's own move back opens no round", rounds)
 	}
 	if counts := returnCountsOf(t, pool, "LEGION-208"); counts.CapTold != 0 {
 		t.Fatalf("the cap mark after the reviewer's three moves back = %d, want 0: no round reached review_round_cap 1", counts.CapTold)

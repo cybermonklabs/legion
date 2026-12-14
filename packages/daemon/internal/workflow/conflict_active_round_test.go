@@ -267,8 +267,8 @@ func TestRequestChangesAtARecordedConflictCountsAgainstTheCap(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("phase after the request for changes = %s, want implementing", got)
 	}
-	if got := implementerConflictRounds(t, pool); got != 0 {
-		t.Errorf("excused review rounds = %d, want none", got)
+	if got := implementerRounds(t, pool); got != 1 {
+		t.Errorf("rounds = %d, want the one request for changes counted", got)
 	}
 	if got := capNotices(t, pool, "pr-blocked"); got != 1 {
 		t.Errorf("pr-blocked notices = %d, want one at the cap of one", got)

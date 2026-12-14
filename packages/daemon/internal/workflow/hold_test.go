@@ -467,11 +467,11 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 				Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: "U", HandedOver: true, LastDispatchSeq: 4}, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-			// The counts three review rounds that requested changes, one conflict round and two
-			// tester fails leave, the third counted round reaching review_round_cap 3 (recordPass,
-			// recordRound), on the root's one task (seedReturnCounts). Each release must leave every
-			// one of them, the pass among them, where it found it.
-			counted := record.ReturnCounts{Pass: 6, Rounds: 4, ConflictRounds: 1,
+			// The counts three review rounds that requested changes and one tester fail leave, the
+			// third round reaching review_round_cap 3, beside a fourth (recordPass, recordRound), on
+			// the root's one task (seedReturnCounts). Each release must leave every one of them, the
+			// pass among them, where it found it.
+			counted := record.ReturnCounts{Pass: 6, Rounds: 4,
 				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}, CapTold: 3}
 			seedReturnCounts(t, pool, root, counted)
 			todo := func(seq int64, own bool) intake.DispatchIssue {
@@ -613,10 +613,10 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 				Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: "U", HandedOver: true, LastDispatchSeq: 4}, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-			// The counts three review rounds that requested changes, one conflict round and two
-			// tester fails leave, the third counted round reaching review_round_cap 3 (recordPass,
-			// recordRound), on the root's one task (seedReturnCounts).
-			counted := record.ReturnCounts{Pass: 6, Rounds: 4, ConflictRounds: 1,
+			// The counts three review rounds that requested changes and one tester fail leave, the
+			// third round reaching review_round_cap 3, beside a fourth (recordPass, recordRound), on
+			// the root's one task (seedReturnCounts).
+			counted := record.ReturnCounts{Pass: 6, Rounds: 4,
 				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}, CapTold: 3}
 			seedReturnCounts(t, pool, root, counted)
 			if tc.claims {
@@ -690,11 +690,10 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
-	// The counts one conflict round and three review rounds that requested changes leave, the
-	// third counted round reaching review_round_cap 3 (recordPass, recordRound); the settled round
-	// is a fourth counted one, which tells the cap no second time.
-	before := record.ReturnCounts{Pass: 4, Rounds: 4, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 3}, CapTold: 3}
-	raised := record.ReturnCounts{Pass: 5, Rounds: 5, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 4}, CapTold: 3}
+	// The counts four rounds leave, the third reaching review_round_cap 3 (recordPass,
+	// recordRound); the settled round is a fifth, which tells the cap no second time.
+	before := record.ReturnCounts{Pass: 4, Rounds: 4, BackwardMoves: map[string]int{"reviewing-implementing": 3}, CapTold: 3}
+	raised := record.ReturnCounts{Pass: 5, Rounds: 5, BackwardMoves: map[string]int{"reviewing-implementing": 4}, CapTold: 3}
 	changesRequested := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "changes_requested", CommitID: headOne,
 		Author: testReviewApp, Body: reviewBody("Name the rollback path.", headOne)}
 	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
@@ -805,13 +804,13 @@ func storedIssue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	return *got
 }
 
-// phaseCounts is role's phases row of issue with its rounds, conflict rounds, moves back and cap
-// mark alone, the pass left out.
+// phaseCounts is role's phases row of issue with its rounds, moves back and cap mark alone, the
+// pass left out.
 func phaseCounts(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	got := record.PhaseRow{Issue: issue, Role: role}
-	if err := pool.QueryRow(t.Context(), "select rounds, conflict_rounds, backward_moves, cap_told from phases where issue = $1 and role = $2",
-		issue, string(role)).Scan(&got.Rounds, &got.ConflictRounds, &got.BackwardMoves, &got.CapTold); err != nil {
+	if err := pool.QueryRow(t.Context(), "select rounds, backward_moves, cap_told from phases where issue = $1 and role = $2",
+		issue, string(role)).Scan(&got.Rounds, &got.BackwardMoves, &got.CapTold); err != nil {
 		t.Fatalf("read the %s's phases row of %s: %v", role, issue, err)
 	}
 	return got

@@ -33,10 +33,11 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	}
 	testsFail(t, pool, engine, root.Key, 2)
 
-	// The notice of the cap names the task before its counts (taskLabel).
+	// The notice of the cap names the task before its counts (taskLabel). The two failed tests
+	// after the three reviews are rounds 4 and 5, each with a notice of its own.
 	opens := "task a: " + capCounts(3, 3)
-	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || !strings.HasPrefix(blocked[0].Reason, opens) {
-		t.Fatalf("the pr-blocked notices = %+v, want one whose reason opens with %q", blocked, opens)
+	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 3 || !strings.HasPrefix(blocked[0].Reason, opens) {
+		t.Fatalf("the pr-blocked notices = %+v, want three, the first opening with %q", blocked, opens)
 	}
 	prompts := hookPrompts(t, pool)
 	if roles := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), roles) {
@@ -95,7 +96,7 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 ||
 		!strings.HasPrefix(notices[0].Reason, "task a: ") ||
 		!strings.Contains(notices[0].Reason, "review_round_cap=3:") ||
-		!strings.Contains(notices[0].Reason, " 3 rounds counted,") {
+		!strings.Contains(notices[0].Reason, " 3 rounds counted.") {
 		t.Fatalf("the pr-blocked notices of %s = %+v, want one cap=3 notice naming task a and its 3 counted rounds, and no notice for b", root.Key, notices)
 	}
 

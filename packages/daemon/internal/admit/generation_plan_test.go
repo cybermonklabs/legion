@@ -199,7 +199,7 @@ func assertTakesOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, g
 	}
 	task := stored.Tasks[0]
 	if task.Task != "a" || task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) ||
-		task.Counts.Pass != 0 || task.Counts.Rounds != 0 || task.Counts.ConflictRounds != 0 || len(task.Counts.BackwardMoves) != 0 || task.Counts.CapTold != 0 {
+		task.Counts.Pass != 0 || task.Counts.Rounds != 0 || len(task.Counts.BackwardMoves) != 0 || task.Counts.CapTold != 0 {
 		t.Fatalf("task a of %s at generation %d = %+v, want it running at step 1 with every count 0, carried from its start", key, generation, task)
 	}
 	if got := stepRoles(stored, "a"); !reflect.DeepEqual(got, []string{"implementer", "reviewer"}) {
@@ -467,7 +467,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
 		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskRunning,
 			Place:  record.TaskPlace{Kind: record.PlaceStep, Position: 2},
-			Counts: record.ReturnCounts{Pass: 2, Rounds: 1, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}})
+			Counts: record.ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}})
 
 		apply(t, pool, admission, "handover", handover, admission.engine)
 
@@ -518,7 +518,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 				putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Project: testProject, Title: pathsChild, Tree: pathsRoot, Parent: &parent, Phase: phase.Reviewing,
 					Generation: 2, Status: "needs_review", Rank: "B", LastDispatchSeq: 1})
-				counts := record.ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1,
+				counts := record.ReturnCounts{Pass: 3, Rounds: 2,
 					BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 2}
 				if tc.owner {
 					seedOwnersPlan(t, pool, pathsChild, pathsRoot, 2, record.PlanTask{State: record.TaskRunning,
