@@ -169,7 +169,7 @@ func TestACompletionsKeyNamesItsTasksPhase(t *testing.T) {
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
 	written := tester.report("test", 1)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written}))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:testing:a:3:"+written+":pass"; len(got) != 1 || got[0] != want {
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:testing:a:3:0::pass"; len(got) != 1 || got[0] != want {
 		t.Fatalf("the completion keys of %s = %q, want [%q]: the tester's completion is of task a, at testing", key, got, want)
 	}
 	applied := facts.recorded()
@@ -395,10 +395,10 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 		word, verdict string
 		want          string
 	}{
-		{one, claim.RoleTester, "test", "pass", "handoff:" + one + ":1:1:1:tester:implementing:a:2:%s:pass"},
-		{several, claim.RoleTester, "test", "pass", "handoff:" + several + ":1:1:1:tester:implementing:a:3:%s:pass"},
-		{reviewed, claim.RoleReviewer, "review", "", "handoff:" + reviewed + ":1:1:1:reviewer:implementing:a:1:%s:"},
-		{reviewedTwice, claim.RoleReviewer, "review", "", "handoff:" + reviewedTwice + ":1:1:1:reviewer:implementing:a:1:%s:"},
+		{one, claim.RoleTester, "test", "pass", "handoff:" + one + ":1:1:1:tester:implementing:a:2:0::pass"},
+		{several, claim.RoleTester, "test", "pass", "handoff:" + several + ":1:1:1:tester:implementing:a:3:0::pass"},
+		{reviewed, claim.RoleReviewer, "review", "", "handoff:" + reviewed + ":1:1:1:reviewer:implementing:a:1:0::"},
+		{reviewedTwice, claim.RoleReviewer, "review", "", "handoff:" + reviewedTwice + ":1:1:1:reviewer:implementing:a:1:0::"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			worker := newLiveClaim(t, h, tc.key, tc.role)
@@ -414,7 +414,7 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 			written := worker.report(tc.word, 1)
 			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "reported after the task moved", Verdict: tc.verdict,
 				Report: written}))
-			if got, want := completionKeys(t, h, tc.key), fmt.Sprintf(tc.want, written); len(got) != 1 || got[0] != want {
+			if got, want := completionKeys(t, h, tc.key), tc.want; len(got) != 1 || got[0] != want {
 				t.Fatalf("the completion keys of %s = %q, want [%q]: the late completion is of task a, at the phase a stands in", tc.key, got, want)
 			}
 			applied := facts.recorded()
@@ -494,7 +494,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 	written := tester.report("test", 1)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written}
 	completion(t, h.complete(request))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:held:b:2:"+written+":pass"; len(got) != 1 || got[0] != want {
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:held:b:2:0::pass"; len(got) != 1 || got[0] != want {
 		t.Fatalf("the completion keys of %s = %q, want [%q]: the tester's report is of task b, which its stop holds", key, got, want)
 	}
 	applied := facts.recorded()
@@ -602,7 +602,7 @@ func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
 	written := tester.report("test", 1)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written}
 	completion(t, h.complete(request))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:awaiting_children:a:2:"+written+":pass"; len(got) != 1 || got[0] != want {
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:awaiting_children:a:2:0::pass"; len(got) != 1 || got[0] != want {
 		t.Fatalf("the completion keys of %s = %q, want [%q]: a plan of one task is keyed by its issue's phase", key, got, want)
 	}
 	applied := facts.recorded()
