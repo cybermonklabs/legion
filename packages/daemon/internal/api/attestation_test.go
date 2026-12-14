@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -153,5 +155,74 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 	refused(t, h.complete(req), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	if tokens.mints.Load() != before || len(facts.recorded()) != 1 {
 		t.Fatal("a replay minted a token or reapplied the completion")
+	}
+}
+
+// A reviewer can still be in its turn after its own move back sends its task to the implementer's
+// step, and in a project that requires approval that step's start waits for the approval seed's
+// read (record.StepWaitApproval). The reviewer's completion of the review it finished is of a phase
+// its task has left, so it attests nothing at the step the task stands at now: it reaches the
+// workflow, which records it on the reviewer's row (workflow's leftItsPhase). The implementer's
+// completion at the waiting step is current, and is still refused ATTESTATION_WAITING.
+func TestALeftReviewersCompletionIsRecordedWhileTheImplementersStartWaitsForApproval(t *testing.T) {
+	const key = "LEGION-208"
+	h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3})
+	records := record.NewStore()
+	ctx := context.Background()
+	// The plan's rows first, so the issue is seeded standing over them (recordtest.SeedAt), with
+	// the implementer's run of step 1 ended and the reviewer's run of step 2 open on the entry its
+	// start raised, whose task is what makes it a started step the workflow records a report of.
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: time.Now()}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: plan.TypeImplementation, Agent: claim.Agent(claim.RoleImplementer)},
+			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: plan.TypeReview, Agent: claim.Agent(claim.RoleReviewer)},
+		}
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return records.MarkRunStarted(ctx, tx, key, 1, key, time.Now(), true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedIssueAt(t, h, key, phase.Reviewing)
+	seedPullRequest(t, h, key, headSHA)
+	seedEntry(t, h, key, claim.RoleReviewer, 1)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+	reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
+
+	movesBack(t, h, reviewer, phase.Implementing)
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
+		if task, _ := stored.TaskOf("a"); task.Place.Position != 1 || task.StepWait != record.StepWaitApproval {
+			t.Fatalf("task a after the reviewer's move back stands at step %d waiting %q, want step 1 waiting for approval: the case's own premise", task.Place.Position, task.StepWait)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	before := len(facts.recorded())
+	completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
+	if got := facts.recorded()[before:]; len(got) != 1 {
+		t.Fatalf("facts after the reviewer's completion = %#v, want its one completion", got)
+	} else if done, ok := got[0].(intake.HandoffComplete); !ok || done.Role != claim.RoleReviewer {
+		t.Fatalf("the fact after the reviewer's completion = %#v, want the reviewer's completion", got[0])
+	}
+	if row := phaseRowOf(t, h, key, claim.RoleReviewer); row == nil || !row.Completed() {
+		t.Fatalf("the reviewer's row after its completion = %+v, want its completion recorded", row)
+	}
+
+	before = len(facts.recorded())
+	if message := refused(t, h.complete(completionOf(t, implementer, "implement", headSHA, 2)), http.StatusConflict, "ATTESTATION_WAITING"); !strings.Contains(message, "waits (approval)") {
+		t.Fatalf("the implementer's completion at its waiting step is refused %q, want the route's refusal naming the approval wait", message)
+	}
+	if got := facts.recorded()[before:]; len(got) != 0 {
+		t.Fatalf("facts after the implementer's completion at its waiting step = %#v, want none", got)
 	}
 }

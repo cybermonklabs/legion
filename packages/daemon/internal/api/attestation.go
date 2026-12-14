@@ -32,6 +32,12 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	if !ok || !record.AttestingStep(step) && step.Type != plan.TypeImplementation {
 		return nil, true
 	}
+	// The workflow attests only a current completion (workflow's completionAttestations): one of
+	// the phase the task stands at, from the role of the step there. Any other is of a step the task
+	// has left, so this step's wait and inputs are not its own, and the workflow records or refuses it.
+	if p.ran && p.completion != p.phase || step.Role != string(role) {
+		return nil, true
+	}
 	task, _ := p.plan.TaskOf(p.task)
 	row := p.roleRow(role)
 	if intake.LateAttestationReport(p.plan, p.task, p.at.Position, row, p.roleEntry(role), head) {
