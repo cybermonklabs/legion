@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -342,16 +343,15 @@ func TestARebuildADeletionAndAPruneClearTheRecordsOfTheRowsTheyRemove(t *testing
 	}
 }
 
-// A guarded landing that leaves an item with no leading paragraph is repaired in the landing's
-// commit, which the room stores with the repair's record and relays to its pages once stored. A
-// page puts a paragraph at the item's start, deletes the item's two paragraphs after it, and then
-// deletes its own paragraph, and sends that last deletion first: it waits, guarded, for the
-// paragraph, and once the room holds the paragraph and the item's other deletions it lands on its
-// own, leaving the item its sublist alone.
-func TestAGuardedLandingThatLeavesAnItemWithNoLeadingParagraphIsRepaired(t *testing.T) {
-	t.Parallel()
-	r := openRepairRoom(t, repairSeed("[x] "))
-	writer := copyPageDocument(t, r.base, 925)
+// landingFrames are the frames of a page, made on a copy of base as client 925, whose second frame
+// lets a guarded part of its first land: the page put a paragraph at the first item's start,
+// deleted the item's two paragraphs after it, and then deleted its own paragraph. own, that last
+// deletion, is sent first and waits, guarded, for the paragraph; held, the paragraph and the other
+// deletions, is sent next, and once the room holds it own lands on its own, leaving the item its
+// sublist alone.
+func landingFrames(t *testing.T, base []byte) (own, held []byte) {
+	t.Helper()
+	writer := copyPageDocument(t, base, 925)
 	item := listItemOf(t, writer.GetXmlFragment(fragmentName), 0)
 	insert := docspeer.Transact(writer, func(tx *crdt.Transaction) {
 		paragraph := crdt.NewYXmlElement("paragraph")
@@ -359,21 +359,77 @@ func TestAGuardedLandingThatLeavesAnItemWithNoLeadingParagraphIsRepaired(t *test
 		item.InsertElement(tx, 0, paragraph)
 	})
 	others := docspeer.Transact(writer, func(tx *crdt.Transaction) { item.Delete(tx, 1, 2) })
-	own := docspeer.Transact(writer, func(tx *crdt.Transaction) { item.Delete(tx, 0, 1) })
+	own = docspeer.Transact(writer, func(tx *crdt.Transaction) { item.Delete(tx, 0, 1) })
 	held, err := mergeUpdates([][]byte{insert, others})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return own, held
+}
+
+// watchRepairedLandings counts the guarded landings of live that its apply repair wrote to.
+func watchRepairedLandings(t *testing.T, live *crdt.Doc) *atomic.Int32 {
+	t.Helper()
+	var landings atomic.Int32
+	unsubscribe := live.OnGuardedCommit(func(_ []byte, origin any) {
+		if landing, ok := origin.(*crdt.GuardedLanding); ok && landing.Rewritten {
+			landings.Add(1)
+		}
+	})
+	t.Cleanup(unsubscribe)
+	return &landings
+}
+
+// A guarded landing that leaves an item with no leading paragraph is repaired in the landing's
+// commit, which the room stores with the repair's record and relays to its pages once stored.
+func TestAGuardedLandingThatLeavesAnItemWithNoLeadingParagraphIsRepaired(t *testing.T) {
+	t.Parallel()
+	r := openRepairRoom(t, repairSeed("[x] "))
+	landings := watchRepairedLandings(t, r.s.srv.GetDoc(r.room))
+	own, held := landingFrames(t, r.base)
 	answered := len(r.a.statuses)
 	r.a.sendSync(ygsync.EncodeUpdate(own))
 	r.a.sendSync(ygsync.EncodeUpdate(held))
 	r.a.readUntil("the room's answers to both frames", func() bool { return len(r.a.statuses) >= answered+2 })
 	waitForLandedAppends(t, r.s, r.room)
+	if got := landings.Load(); got != 1 {
+		t.Fatalf("the room's guarded commits held %d landings its repair wrote to, want 1: the repair was not the landing's", got)
+	}
 	requireRepairedItem(t, "the room", roomCopy(t, r.s, r.room), true, 1)
 	requireRepairedItem(t, "the stored document", storedCopy(t, r.s, r.room), true, 1)
 	readUntilRepaired(t, r.b, "a page", true, 1)
 	if records := storedRepairRecords(t, r.s.store, r.room); len(records) != 1 {
 		t.Fatalf("the store records %d repairs, want the landing's", len(records))
+	}
+}
+
+// A guarded landing whose repair the room cannot store reaches no page: its commit, which the
+// repair wrote to, is relayed only once stored, and the failed append fails the room. The page
+// holds the frame it sent, which the room relayed at once since no repair wrote to it, and
+// nothing of the landing's repair; the store records no repair.
+func TestAGuardedLandingWhoseRepairCannotBeStoredReachesNoPage(t *testing.T) {
+	t.Parallel()
+	r := openFailingRepairRoom(t)
+	landings := watchRepairedLandings(t, r.s.srv.GetDoc(r.room))
+	own, held := landingFrames(t, r.base)
+	answered := len(r.page.statuses)
+	r.page.sendSync(ygsync.EncodeUpdate(own))
+	r.page.readUntil("the answer to the parked deletion", func() bool { return len(r.page.statuses) > answered })
+	waitForLandedAppends(t, r.s, r.room)
+	r.appends.fail.Store(true)
+	r.page.sendSync(ygsync.EncodeUpdate(held))
+	r.page.readToTheEnd("the close of the room whose landing could not be stored")
+	if got := landings.Load(); got != 1 {
+		t.Fatalf("the room's guarded commits held %d landings its repair wrote to, want 1", got)
+	}
+	added := crdt.ExcludeIDSet(liveIDs(t, crdt.EncodeStateAsUpdateV1(r.page.doc, nil)), liveIDs(t, r.base))
+	for _, client := range added.Clients() {
+		if client != 925 {
+			t.Fatalf("the page holds %s, structs no page wrote: the room relayed a landing's repair it could not store", idSetText(added))
+		}
+	}
+	if records := storedRepairRecords(t, r.database, r.room); len(records) != 0 {
+		t.Fatalf("the store records repairs %v it does not hold", records)
 	}
 }
 
