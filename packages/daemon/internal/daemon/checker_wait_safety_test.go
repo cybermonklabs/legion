@@ -6,13 +6,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod keeps a waiting checker's pod for
-// another role's turn and for unpushed work, in each standing. In a done issue and a lingering
-// tree only the open check makes the pod the release's.
+// another role's turn and for unpushed work, in each standing; once the work is pushed, the
+// release takes the pod and the other role with it.
 func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) {
 	t.Parallel()
 	names := []string{"verifying", "done", "lingering"}
@@ -43,18 +42,13 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 				t.Fatal("the checker's wait freed another active role's pod")
 			}
 			// The checker's disk holds unpushed work before the other role's turn ends, so no
-			// release between that end and the role's stop finds the pod idle.
+			// release between that end and the decline finds the pod idle. The other role's read of
+			// the workspace every role of the pod shares finds that work too.
 			rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, Unpushed: true, ExitsAsReleasedInProduction: true})
-			rig.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{TakeTurn: true})
+			rig.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{TakeTurn: true, Unpushed: true})
 			idleRigEventually(t, "the independent architect turn to finish", func() bool {
 				return rig.api.claim(rig.token(architect)).State == string(supervise.StateIdle)
 			})
-			// Stop the independent role so the next protection must be the checker's disk, not
-			// another role's workspace response. A tree's root claim refuses the operator's stop,
-			// so the daemon's own suspend of it ends its process, as a linger's does.
-			enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, issue.key,
-				record.SuperviseRequest{Op: "suspend", Tree: issue.key, Role: claim.RoleArchitect, Generation: 1}, time.Now()))
-			checkerWaitState(t, rig, architect, supervise.StateSuspended)
 			checkerWaitHeld(t, rig, issue, "unpushed_work")
 			if !rig.kube.pod(issue.pod) || rig.kube.sandbox(issue.pod) == nil {
 				t.Fatal("an unpushed workspace lost its pod or Sandbox")
@@ -62,6 +56,7 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			snapshot := readCheckOpenedAt(t, rig.pool, rig.records, check)
 			stored := *readIssue(t, rig.pool, issue.key)
 			rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true})
+			rig.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{TakeTurn: true})
 			before := len(rig.agents.role(issue.key, string(issue.role)).Turns)
 			rig.deliver(issue, "The workspace is pushed. Finish this turn so the workspace is checked again.")
 			idleRigEventually(t, "the turn clearing the workspace decline", func() bool {
@@ -69,8 +64,8 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			})
 			rig.awaitReleased(issue)
 			checkerWaitUnchanged(t, rig, snapshot, stored)
-			if got := rig.api.claim(rig.token(architect)); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByDaemon) {
-				t.Fatalf("after the release the independent architect is %s by %q, want it left suspended by the daemon", got.State, got.SuspendedBy)
+			if got := rig.api.claim(rig.token(architect)); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByReleased) {
+				t.Fatalf("after the release the independent architect is %s by %q, want it released with the pod", got.State, got.SuspendedBy)
 			}
 		})
 	}

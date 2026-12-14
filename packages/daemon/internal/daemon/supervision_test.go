@@ -994,8 +994,8 @@ func (r *reconcileHold) release() { r.released.Store(true) }
 // know the claim admitted since boot.
 //
 // The runtime holds every boot attempt back until this test releases it, and one attempt after
-// that, so the attempt that succeeds is the first one whose claims are read after the stop
-// committed: a retry that answered from the boot's snapshot would still miss the claim.
+// that, so the attempt that succeeds is the first one whose claims are read after the claim was
+// admitted: a retry that answered from the boot's snapshot would still miss the claim.
 func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1014,14 +1014,8 @@ func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) 
 
 	worker := architect()
 	worker.Issue, worker.Role = "LEGION-2", claim.RoleImplementer
-	stopped := d.spawn(worker)
-	readyClaim(t, d, rt.Runtime, stopped)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(stopped)+"/stop", nil, true); status != http.StatusOK {
-		t.Fatalf("stop = %d; body %s", status, body)
-	}
-	if c := d.claim(stopped); c.State != string(supervise.StateRetired) || c.Locator != nil {
-		t.Fatalf("the claim launched after boot is %s with locator %+v, want retired with none", c.State, c.Locator)
-	}
+	admitted := d.spawn(worker)
+	readyClaim(t, d, rt.Runtime, admitted)
 	rt.release()
 
 	testwait.Eventually(t, "the unfinished launch to be released by a successful retry", func() bool { return len(rt.CallsOf("Spawn")) == 2 })
@@ -1043,11 +1037,11 @@ func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) 
 		t.Fatal("no boot reconciliation ran before the unfinished launch was released")
 	}
 	for _, entry := range retry.Known {
-		if entry.Claim == stopped {
+		if entry.Claim == admitted {
 			return
 		}
 	}
-	t.Fatalf("the boot reconciliation that released the unfinished launch knows %v, without %s, the claim spawned after boot", retry.Known, stopped)
+	t.Fatalf("the boot reconciliation that released the unfinished launch knows %v, without %s, the claim spawned after boot", retry.Known, admitted)
 }
 
 // A pane's secret files live exactly as long as its process: boot removes every file no live
