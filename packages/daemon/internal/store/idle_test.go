@@ -975,14 +975,14 @@ func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) 
 // publishKeptToRole), and it holds the issue's pod for that wait, and cancels a release at its
 // boundary, only while the claim it is for is one this pod answers: one that runs or is starting,
 // or one an idle release suspended, which the row's own first attempt wakes. With no open run of
-// its role, that claim is the role's own for a hook prompt and a phase-ended message, and
-// for the review round cap's prompt the claim the row carries, the planner's, which works the
-// implementer's step here (keptRoleMessageRows). A claim that is missing, or that failed, was
-// retired or was suspended for another cause, comes back only by a start or a resume, the
-// operator's or the controller's, and either brings a pod of its own, so such a row holds no pod
-// and cancels no release (idleWaitingRow). The rows are each other's control: a term that let
-// every such row go would fail the rows that hold, and the predicate before the term, which held
-// the pod for every such row, fails the rest. The cap's prompt's rows are the control of the claim
+// its role, that claim is the role's own for a hook prompt, and for the review round cap's prompt
+// the claim the row carries, the planner's, which works the implementer's step here
+// (keptRoleMessageRows). A claim that is missing, or that failed, was retired or was suspended for
+// another cause, comes back only by a start or a resume, the operator's or the controller's, and
+// either brings a pod of its own, so such a row holds no pod and cancels no release
+// (idleWaitingRow). The rows are each other's control: a term that let every such row go would
+// fail the rows that hold, and the predicate before the term, which held the pod for every such
+// row, fails the rest. The cap's prompt's rows are the control of the claim
 // it carries: a predicate that read that row's claim from its role, as it reads a hook prompt's,
 // finds no claim under the implementer's own token (`legion-legion-legion-208-implementer`), holds
 // the pod in none of them, and fails the two that hold.
@@ -1433,15 +1433,15 @@ func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 }
 
 // The idle rule's two exemptions meet on one role: a tester owed a start of its phase that waits for
-// its issue's admission slot (slotWaitingStart), and a phase-ended message to that tester waiting
-// for a session to hold its role (heldMessageForNoClaimThisPodAnswers). Each term decides its own
-// row. The start holds no pod while no slot stands, whatever the claim, and the phase-ended row
-// holds the pod while the tester's claim is one this pod answers. So with the claim an idle release
-// suspended, the pod is held, by the phase-ended row alone; with the claim the daemon suspended,
+// its issue's admission slot (slotWaitingStart), and a hook prompt to that tester waiting for a
+// session to hold its role (heldMessageForNoClaimThisPodAnswers). Each term decides its own row.
+// The start holds no pod while no slot stands, whatever the claim, and the hook prompt's row holds
+// the pod while the tester's claim is one this pod answers. So with the claim an idle release
+// suspended, the pod is held, by the hook prompt's row alone; with the claim the daemon suspended,
 // nothing holds it. Once the slot comes, the start holds the pod too. Each row is the other's
-// control: a predicate that let the slot term exempt the phase-ended row would fail the first, and
-// one that let the claim term hold the start would fail the second.
-func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRule(t *testing.T) {
+// control: a predicate that let the slot term exempt the hook prompt's row would fail the first,
+// and one that let the claim term hold the start would fail the second.
+func TestAHookPromptToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRule(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -1466,12 +1466,13 @@ func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRu
 				t.Fatal(err)
 			}
 			if view := idleViewOf(t, st, rootIssue); view.Waiting {
-				t.Fatal("UNKNOWN: the start that waits for its slot alone holds the pod, so the phase-ended row tests nothing")
+				t.Fatal("UNKNOWN: the start that waits for its slot alone holds the pod, so the hook prompt's row tests nothing")
 			}
-			queueWaitingKeptRow(t, st, keptRoleMessageRows[1].payload)
+			queueWaitingKeptRow(t, st, record.HookPrompt{Hook: "back-to-testing", Role: claim.RoleTester, From: "reviewing", To: "testing",
+				Count: 1, Counts: map[string]int{"reviewing-testing": 1}, Prompt: "Test the reviewed change again."})
 
 			if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
-				t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s, a start waiting for its slot and a phase-ended message, want %t", view.Waiting, tc.name, tc.holds)
+				t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s, a start waiting for its slot and a hook prompt to the tester, want %t", view.Waiting, tc.name, tc.holds)
 			}
 			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, rootIssue); err != nil {
 				t.Fatal(err)

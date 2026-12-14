@@ -25,16 +25,21 @@ func refusedBy(err error, code, constraint string) bool {
 }
 
 // laneKindsThroughOutboxKinds is the lane scan used at the historical task-copy boundary,
-// excluding kinds introduced after that schema. It is not the current daemon's kind catalog.
+// excluding kinds introduced after that schema. It is not the current daemon's kind catalog. A
+// kind the daemon no longer writes is scanned under its name at that schema: linger_close, which
+// 20261214080226 renames close_tree, and phase_ended, whose queued rows 20261214095008 deletes.
 func laneKindsThroughOutboxKinds() []record.OutboxKind {
 	later := []record.OutboxKind{record.OutboxKindCapPrompt, record.OutboxKindTaskPullRequestsClose,
 		record.OutboxKindTaskCopyRemove, record.OutboxKindWaitDue,
 		record.OutboxKindPullRequestLinkRead, record.OutboxKindPullRequestBranchRead,
 		record.OutboxKindForwardMergeRead}
-	var kinds []record.OutboxKind
+	kinds := []record.OutboxKind{"phase_ended"}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
-			if !slices.Contains(later, kind) {
+			switch {
+			case kind == record.OutboxKindCloseTree:
+				kinds = append(kinds, "linger_close")
+			case !slices.Contains(later, kind):
 				kinds = append(kinds, kind)
 			}
 		}
