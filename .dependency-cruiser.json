@@ -407,6 +407,22 @@
       }
     },
     {
+      "name": "editor-stack-in-widget",
+      "comment": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them. An import counts by its written name, whatever it resolves to, and by a resolved path into one of them, a declaration-only package included.",
+      "severity": "error",
+      "from": {
+        "path": "^packages/dispatch/web/src/",
+        "pathNot": "^packages/dispatch/web/src/features/doc/editor\\.ts$"
+      },
+      "to": {
+        "path": [
+          "^(prosemirror-[^/]*|yjs|y-prosemirror|y-protocols|@milkdown/[^/]*|@hocuspocus/[^/]*)(/|$)",
+          "(^|/)node_modules/(prosemirror-[^/]*|yjs|y-prosemirror|y-protocols|@milkdown/[^/]*|@hocuspocus/[^/]*)/",
+          "(^|/)node_modules/@types/(prosemirror-[^/]*|yjs|y-prosemirror|y-protocols|milkdown__[^/]*|hocuspocus__[^/]*)/"
+        ]
+      }
+    },
+    {
       "name": "no-circular",
       "severity": "error",
       "comment": "A cycle: each module of it loads the others first. The quality report counts each cycle once.",

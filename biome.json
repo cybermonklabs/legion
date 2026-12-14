@@ -186,23 +186,6 @@
                     ],
                     "importNamePattern": "AGENT_LIVE_PATH",
                     "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
-                  },
-                  {
-                    "group": [
-                      "prosemirror-*",
-                      "prosemirror-*/**",
-                      "yjs",
-                      "yjs/**",
-                      "y-prosemirror",
-                      "y-prosemirror/**",
-                      "y-protocols",
-                      "y-protocols/**",
-                      "@milkdown/*",
-                      "@milkdown/**",
-                      "@hocuspocus/*",
-                      "@hocuspocus/**"
-                    ],
-                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
                   }
                 ]
               }
@@ -248,26 +231,7 @@
                     "importNames": ["fireEvent"],
                     "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   }
-                },
-                "patterns": [
-                  {
-                    "group": [
-                      "prosemirror-*",
-                      "prosemirror-*/**",
-                      "yjs",
-                      "yjs/**",
-                      "y-prosemirror",
-                      "y-prosemirror/**",
-                      "y-protocols",
-                      "y-protocols/**",
-                      "@milkdown/*",
-                      "@milkdown/**",
-                      "@hocuspocus/*",
-                      "@hocuspocus/**"
-                    ],
-                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
-                  }
-                ]
+                }
               }
             }
           }
