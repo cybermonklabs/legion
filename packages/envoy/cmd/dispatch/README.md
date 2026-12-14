@@ -8101,7 +8101,7 @@ Shutdown stops and waits for those children before dropping databases the harnes
 Set `SWITCH_HARNESS_PROCESS_PROOF=1` to use dependencies that the driver owns.
 In that mode the harness starts no broker, NATS or issuer subprocess.
 The outbox publishes through the supplied NATS connection while local event fanout remains active.
-Bucket reconciliation and automatic closing completion use those real dependencies; the harness also runs its startup repository-rename pass.
+Bucket reconciliation and automatic closing completion use those real dependencies.
 The external issuer, databases, real listener and all required credentials belong to the run.
 Starting the server or passing a unit test is not a process-proof result.
 

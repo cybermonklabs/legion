@@ -18,7 +18,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -47,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -589,10 +587,6 @@ func newSwitchHarnessRig(t *testing.T, ports switchHarnessPorts) *switchHarnessR
 		bucketBus, bucketControls = privatebucket.NewClient(wrapped), controls
 	}
 	privateBucket := access.NewBucket(func(context.Context) (access.BusClient, error) { return bucketBus, nil }, 1, rig.Database.Pool)
-	renamePairs, err := store.ReadRepoRenames(ctx, rig.Database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var conversation agentstream.Source
 	if options.ProcessProof {
 		conversation = agentstream.NewNATS(rig.bus.Connection())
@@ -600,8 +594,8 @@ func newSwitchHarnessRig(t *testing.T, ports switchHarnessPorts) *switchHarnessR
 	handler, _, deps, served := buildTestServer(t, testServerOptions{
 		store: rig.Database, system: rig.Database, lifetime: ctx, oidc: verifier, accessAccounts: accounts, closingConfirmers: confirmers,
 		agentSecretsURL: rig.BrokerURL, agentSecretsTokenFile: accountTokenFile,
-		servedOrigins: []string{rig.DispatchURL}, renames: refs.NewRenames(renamePairs),
-		envoyURL: options.ListenerURL, envoyAccountTokenFile: options.ListenerTokenFile,
+		servedOrigins: []string{rig.DispatchURL},
+		envoyURL:      options.ListenerURL, envoyAccountTokenFile: options.ListenerTokenFile,
 		outboxPublishes: options.ProcessProof, agentStream: conversation,
 		privateBucket: func(*store.Store) *access.Bucket { return privateBucket }, agentPublisher: rig.bus,
 		brokerTokens: func(database *store.Store) *ciphertoken.Verifier {
@@ -693,27 +687,8 @@ func openSwitchHarnessDatabase(t *testing.T, ctx context.Context, dsn string) *s
 	return database
 }
 
-func (rig *switchHarnessRig) renameRepositories() store.RepoRenamePass {
-	renameCtx, endRename := context.WithTimeout(store.WithSystemWork(rig.ctx), 30*time.Second)
-	defer endRename()
-	renamePairs, readErr := store.ReadRepoRenames(renameCtx, rig.Database.Pool)
-	pass := store.RewriteRenamedRepositories(renameCtx, rig.Database.Pool, renamePairs)
-	if readErr != nil {
-		pass.Failures++
-		pass.Left = store.RepoRenamesLeft{}
-	}
-	const summary = "switchharness: rewrote renamed repositories' old names"
-	if err := pass.Err(); err != nil {
-		slog.Error(summary, append(pass.LogArgs(), "error", err)...)
-	} else {
-		slog.Info(summary, pass.LogArgs()...)
-	}
-	return pass
-}
-
 func (rig *switchHarnessRig) startBackground(deps Deps, privateBucket *access.Bucket) {
 	rig.t.Helper()
-	rig.renameRepositories()
 	outboxPool, err := rig.Database.Pool.Outbox()
 	if err != nil {
 		rig.t.Fatal(err)
