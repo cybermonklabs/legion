@@ -1027,15 +1027,20 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 			r4PreparedObserveSources(t, producerObs, stack)
 			stack.Process.Terminate(t)
 			stack.Process.WaitExit(t, "stop producer "+producer.Name)
+			// Each replaying process serves this producer's keys alone, so every line it writes is
+			// of its replays.
+			lines := r4PreparedBroadcastLines()
 			reader := r4PreparedStart(t, h, baseSeed, r4PreparedStackOptions{Peer: stack, Label: "history-bc-b-on-" + producer.Name})
 			replay(bObs, reader)
-			r4PreparedObserveSources(t, bObs, reader)
-			r4PreparedObserveSources(t, r2Base, reader)
 			reader.Process.Terminate(t)
 			reader.Process.WaitExit(t, "stop the B reader on "+producer.Name+"'s keys")
+			r4PreparedObserveLines(t, bObs, reader, 0, lines)
+			r4PreparedObserveSources(t, bObs, reader)
+			r4PreparedObserveSources(t, r2Base, reader)
 			head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: stack, Label: "history-bc-h-on-" + producer.Name})
 			defer head.stop(t)
 			replay(hObs, head)
+			r4PreparedObserveLines(t, hObs, head, 0, lines)
 			r4PreparedObserveSources(t, hObs, head)
 			r4PreparedObserveSources(t, r2Head, head)
 			for name, answer := range r2Head.Answers {
@@ -1251,6 +1256,8 @@ type r4PreparedHistoryRead struct {
 func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistoryFixture, s *r4PreparedStack, obs *r4Observation, asOf string) r4PreparedHistoryRead {
 	t.Helper()
 	r4PreparedHistoryRememberWrites(t, obs, fixture)
+	// The reader serves every historical case, so its lines of this case are those after here.
+	since := len(s.Process.Output.String())
 	read := r4PreparedHistoryRead{seqs: map[string]map[string]string{}, etags: map[string]string{}}
 	get := func(answerName, path string) httpAnswer {
 		win := identifierTimeWindow{Start: time.Now()}
@@ -1368,9 +1375,44 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 			read.seqs[prefix] = r4PreparedHistoryAuditSources(t, obs, prefix, s, variant, results)
 		}
 	}
+	r4PreparedObserveWrittenLines(obs, s, since, r4PreparedHistoryReadLines())
 	r4PreparedObserveSources(t, obs, s)
 	r4PreparedHistoryRememberTokens(obs, fixture)
 	return read
+}
+
+// r4PreparedHistoryReadLines are the lines a reader logs on the routes the historical reads take:
+// a keyed replay's and a handler fault's (r4PreparedRouteLines), and a comment read's whose anchor
+// finds no block (api/anchors.go).
+func r4PreparedHistoryReadLines() map[string]string {
+	lines := maps.Clone(r4PreparedRouteLines)
+	lines["anchor-position"] = "dispatch: answer a comment or ask read without its anchor's block position"
+	return lines
+}
+
+// r4PreparedHistoryOutboxLines are the lines a reader's outbox logs about one event it publishes
+// (outbox/batch.go, outbox/publisher.go). The batch line is left out: which events one batch takes
+// follows the timing of the reader's own writes beside B's stored events.
+var r4PreparedHistoryOutboxLines = map[string]string{
+	"outbox-stand-in":         "dispatch outbox: a stand-in went out with the payload left out",
+	"outbox-stand-in-refused": "dispatch outbox: the stand-in was refused too",
+	"outbox-refused":          "dispatch outbox: destination refused",
+	"outbox-released":         "dispatch outbox: event released",
+	"outbox-role-wait":        "dispatch outbox: event waits for its role's holder",
+	"outbox-dead-letter":      "dispatch outbox: event reached dead-letter threshold",
+}
+
+// r4PreparedHistorySweepLines are the lines a reader's delivery sweep logs as it resumes and
+// settles the attempts B left owed (api/delivery_sweep.go, api/comment_delivery.go).
+var r4PreparedHistorySweepLines = map[string]string{
+	"sweep-resume":           "dispatch: resume deliveries a process left owed",
+	"sweep-resume-failed":    "dispatch: resume an owed delivery",
+	"sweep-unsendable":       "dispatch: settle an owed delivery nothing can send",
+	"sweep-unsendable-count": "dispatch: settled owed deliveries nothing can send",
+	"sweep-superseded":       "dispatch: settle a comment mention attempt a later attempt superseded",
+	"sweep-superseded-count": "dispatch: settled comment mention attempts a later attempt superseded",
+	"mention-order-unread":   "dispatch: read whether a comment mention's recipient must take an earlier event first; the send waits",
+	"mention-superseded":     "dispatch: settle the attempts a comment mention's send superseded",
 }
 
 // r4PreparedCommentListBasis is what api's readCommentListBasis (api/comment_queries.go:169) reads
@@ -1857,6 +1899,7 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		ownerLast: map[string]int64{}, published: map[string]time.Time{}}
 	head := fixture.reader
 	refresh := identifierTimeWindow{Start: time.Now()}
+	since := len(head.Process.Output.String())
 	if name == "anchor-refresh" {
 		if edited := r4PreparedEditDocument(t, head, fixture.artifactID, map[string]any{
 			"op": "replace", "find": "brown", "with": "red",
@@ -2088,6 +2131,18 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 				sequences.published[id] = *published
 			}
 		}
+	}
+	// The reader publishes B's stored events and resumes B's owed attempts as it starts, so those
+	// lines are read from its start; the refresh's from the case's edit on.
+	switch name {
+	case "publication":
+		r4PreparedObserveWrittenLines(obs, head, 0, r4PreparedHistoryOutboxLines)
+	case "resumed-copy":
+		r4PreparedObserveWrittenLines(obs, head, 0, r4PreparedHistorySweepLines)
+	case "anchor-refresh":
+		lines := maps.Clone(r4PreparedHistoryOutboxLines)
+		lines["handler-fault"] = r4PreparedRouteLines["handler-fault"]
+		r4PreparedObserveWrittenLines(obs, head, since, lines)
 	}
 	r4PreparedObserveSources(t, obs, head)
 	r4PreparedHistoryRememberWrites(t, obs, fixture)

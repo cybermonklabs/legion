@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -147,175 +148,84 @@ func r4PreparedObserveListenerTitle(t *testing.T, obs *r4Observation, table stri
 	r4PreparedObserveRow(obs, table, "session", map[string]any{"title": native.Title})
 }
 
-// r4PreparedBroadcastFacts is what one program's own database stored for one broadcast: the create
-// time of the broadcast and of each of its messages, and each delivery attempt's envelope id.
-type r4PreparedBroadcastFacts struct {
-	created  map[string]time.Time
-	envelope map[string]string
-}
-
-func r4PreparedReadBroadcastFacts(t *testing.T, s *r4PreparedStack, broadcastID string) r4PreparedBroadcastFacts {
+// r4PreparedRememberBroadcastWrites records that operation, over window, wrote the created_at of
+// broadcastID's row, of each of its messages and of their attempts, under the names the binder's
+// catalog gives those rows, so a later answer that returns one of them binds it to the write that
+// made it (r4PreparedWrittenBefore).
+func r4PreparedRememberBroadcastWrites(t *testing.T, obs *r4Observation, s *r4PreparedStack, operation, broadcastID string, window identifierTimeWindow) {
 	t.Helper()
-	ctx := context.Background()
-	facts := r4PreparedBroadcastFacts{created: map[string]time.Time{}, envelope: map[string]string{}}
-	var created time.Time
-	if err := s.Pool.QueryRow(ctx, `select created_at from broadcasts where id = $1`, broadcastID).Scan(&created); err != nil {
-		t.Fatalf("%s read broadcast create time: %v", s.Role, err)
-	}
-	facts.created[broadcastID] = created
-	messages, err := s.Pool.Query(ctx, `select id::text, created_at from messages where broadcast_id = $1`, broadcastID)
-	if err != nil {
-		t.Fatalf("%s read broadcast messages: %v", s.Role, err)
-	}
-	for messages.Next() {
-		var id string
-		var at time.Time
-		if err := messages.Scan(&id, &at); err != nil {
-			t.Fatalf("%s scan broadcast message: %v", s.Role, err)
+	catalog := r4PreparedArchCatalog(t, s, "broadcasts", "messages", "message_deliveries")
+	remember := func(table string, row map[string]any) {
+		source := catalog.identity(table, row)
+		value, stamped := row["created_at"].(string)
+		if source == "" || !stamped {
+			t.Errorf("%s %s: a %s row it wrote has no source identity or create time", s.Role, operation, table)
+			return
 		}
-		facts.created[id] = at
+		r4PreparedRememberWrite(t, obs, source+".created_at", r4PreparedWrite{Operation: operation, Window: window, Value: value})
 	}
-	messages.Close()
-	deliveries, err := s.Pool.Query(ctx, `
-		select d.message_id::text, d.attempt, d.envelope_id from message_deliveries d
-		join messages m on m.id = d.message_id where m.broadcast_id = $1 and d.envelope_id is not null`, broadcastID)
-	if err != nil {
-		t.Fatalf("%s read broadcast deliveries: %v", s.Role, err)
-	}
-	for deliveries.Next() {
-		var messageID, envelope string
-		var attempt int
-		if err := deliveries.Scan(&messageID, &attempt, &envelope); err != nil {
-			t.Fatalf("%s scan broadcast delivery: %v", s.Role, err)
+	remember("broadcasts", catalog.find("broadcasts", map[string]any{"id": broadcastID}))
+	for _, message := range catalog["messages"] {
+		if message["broadcast_id"] != broadcastID {
+			continue
 		}
-		facts.envelope[fmt.Sprintf("%s/%d", messageID, attempt)] = envelope
+		remember("messages", message)
+		for _, delivery := range catalog["message_deliveries"] {
+			if delivery["message_id"] == message["id"] {
+				remember("message_deliveries", delivery)
+			}
+		}
 	}
-	deliveries.Close()
-	return facts
 }
 
-// r4PreparedDeclareBroadcastFacts declares, at every broadcast or message object that the two
-// observations' answers and stored responses share, its created_at as each program's own stored
-// create time, and each delivery's envelope_id as the pair of envelope ids the two databases
-// stored for that attempt. factsOf answers the facts of the broadcast an answer or table names.
-// An id or attempt a database stored nothing for is an error, so a wrong value fails.
-func r4PreparedDeclareBroadcastFacts(cfg *r4ComparisonConfig, left, right *r4Observation, leftFacts, rightFacts func(name string) (r4PreparedBroadcastFacts, bool)) error {
-	if cfg.IDBinder == nil {
-		cfg.IDBinder = newIdentifierIDBinder()
+// r4PreparedRouteLines are the lines Dispatch logs on a keyed write route's path, each a stream of
+// its own: the keyed-write layer's (api/request_keys.go) as it renews a lease, stores an answer and
+// its recipients and releases a key, and a handler fault's (api/handler_errors.go).
+var r4PreparedRouteLines = map[string]string{
+	"keyed-lease-renew": "dispatch: renew a keyed request's lease",
+	"keyed-recipients":  "dispatch: store a keyed request's recipients",
+	"keyed-answer":      "dispatch: store a keyed request's answer",
+	"keyed-release":     "dispatch: release a keyed request's key",
+	"handler-fault":     "dispatch: API handler failed",
+}
+
+// r4PreparedBroadcastLines are the lines Dispatch logs on a broadcast's path: the keyed route's
+// (r4PreparedRouteLines) and a recipient's failed delivery (api/broadcasts.go).
+func r4PreparedBroadcastLines() map[string]string {
+	lines := maps.Clone(r4PreparedRouteLines)
+	lines["broadcast-delivery"] = "dispatch: broadcast delivery"
+	return lines
+}
+
+// r4PreparedObserveLines stops s's Dispatch process, so every line it was to write is written,
+// and observes its lines as r4PreparedObserveWrittenLines does.
+func r4PreparedObserveLines(t *testing.T, obs *r4Observation, s *r4PreparedStack, since int, lines map[string]string) {
+	t.Helper()
+	select {
+	case <-s.Process.Exited:
+	default:
+		s.Process.Terminate(t)
+		s.Process.WaitExit(t, "stop "+s.Role+" before reading its log")
 	}
-	if cfg.AnswerConfigs == nil {
-		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	r4PreparedObserveWrittenLines(obs, s, since, lines)
+}
+
+// r4PreparedObserveWrittenLines adds to obs as each stream of lines every line s's Dispatch
+// process has written after the first since bytes of its output whose msg is that stream's. A
+// stream no line holds is observed empty, so a line on one side alone is a difference. It is for
+// a process that runs on past the case, whose lines on the case's path are written by the time
+// the case's own reads of them have returned.
+func r4PreparedObserveWrittenLines(obs *r4Observation, s *r4PreparedStack, since int, lines map[string]string) {
+	output := s.Process.Output.String()[since:]
+	for stream, msg := range lines {
+		var held []string
+		for line := range strings.Lines(output) {
+			if strings.Contains(line, `msg="`+msg+`"`) {
+				held = append(held, strings.TrimRight(line, "\n"))
+			}
+		}
+		r4PreparedObserveLog(obs, stream, held)
 	}
-	if cfg.TableIDPaths == nil {
-		cfg.TableIDPaths = map[string]string{}
-	}
-	if cfg.TableTimestamps == nil {
-		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
-	}
-	var walk func(path string, l, r any, lf, rf r4PreparedBroadcastFacts, ids map[string]string, times map[string]identifierTimestampBinding) error
-	walk = func(path string, l, r any, lf, rf r4PreparedBroadcastFacts, ids map[string]string, times map[string]identifierTimestampBinding) error {
-		switch lv := l.(type) {
-		case map[string]any:
-			rv, ok := r.(map[string]any)
-			if !ok {
-				return nil
-			}
-			lid, _ := lv["id"].(string)
-			rid, _ := rv["id"].(string)
-			if lid == "" || rid == "" {
-				break
-			}
-			if _, has := lv["created_at"]; has {
-				lt, lok := lf.created[lid]
-				rt, rok := rf.created[rid]
-				if !lok || !rok {
-					return fmt.Errorf("%s names an id whose create time its database did not store (left=%t right=%t)", path, lok, rok)
-				}
-				times[path+".created_at"] = identifierTimestampBinding{SourceColumn: "stored created_at", LeftExpected: lt, RightExpected: rt}
-			}
-			ld, _ := lv["deliveries"].([]any)
-			rd, _ := rv["deliveries"].([]any)
-			for index := range min(len(ld), len(rd)) {
-				lo, _ := ld[index].(map[string]any)
-				ro, _ := rd[index].(map[string]any)
-				if lo == nil || ro == nil || lo["envelope_id"] == nil || ro["envelope_id"] == nil {
-					continue
-				}
-				la, _ := lo["attempt"].(json.Number)
-				ra, _ := ro["attempt"].(json.Number)
-				le, lok := lf.envelope[lid+"/"+la.String()]
-				re, rok := rf.envelope[rid+"/"+ra.String()]
-				if !lok || !rok {
-					return fmt.Errorf("%s.deliveries[%d] answers an envelope id its database did not store for that attempt (left=%t right=%t)", path, index, lok, rok)
-				}
-				ids[fmt.Sprintf("%s.deliveries[%d].envelope_id", path, index)] = "message_deliveries.envelope_id"
-				if err := cfg.IDBinder.BindPair(le, re, "message_deliveries.envelope_id"); err != nil {
-					return err
-				}
-			}
-		case []any:
-			rv, ok := r.([]any)
-			if !ok {
-				return nil
-			}
-			for index := range min(len(lv), len(rv)) {
-				if err := walk(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index], lf, rf, ids, times); err != nil {
-					return err
-				}
-			}
-			return nil
-		default:
-			return nil
-		}
-		lv, rv := l.(map[string]any), r.(map[string]any)
-		for key, member := range lv {
-			if other, ok := rv[key]; ok {
-				if err := walk(path+"."+key, member, other, lf, rf, ids, times); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	for name, leftAnswer := range left.Answers {
-		rightAnswer, ok := right.Answers[name]
-		lf, lok := leftFacts(name)
-		rf, rok := rightFacts(name)
-		if !ok || !lok || !rok {
-			continue
-		}
-		lb, lerr := decodeStrictJSON(leftAnswer.Body)
-		rb, rerr := decodeStrictJSON(rightAnswer.Body)
-		if lerr != nil || rerr != nil {
-			continue
-		}
-		answerCfg := cfg.AnswerConfigs[name]
-		if answerCfg.IDPaths == nil {
-			answerCfg.IDPaths = map[string]string{}
-		}
-		if answerCfg.TimestampPaths == nil {
-			answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
-		}
-		if err := walk("$", lb, rb, lf, rf, answerCfg.IDPaths, answerCfg.TimestampPaths); err != nil {
-			return fmt.Errorf("answer %s: %w", name, err)
-		}
-		cfg.AnswerConfigs[name] = answerCfg
-	}
-	for table, leftRows := range left.Tables {
-		lf, lok := leftFacts(table)
-		rf, rok := rightFacts(table)
-		if !strings.HasSuffix(table, "request_keys") || !lok || !rok {
-			continue
-		}
-		rightRows := right.Tables[table]
-		for index := range min(len(leftRows), len(rightRows)) {
-			root := fmt.Sprintf("table:%s[%s].response", table, leftRows[index].Key)
-			if err := walk(root, leftRows[index].Columns["response"], rightRows[index].Columns["response"], lf, rf, cfg.TableIDPaths, cfg.TableTimestamps); err != nil {
-				return fmt.Errorf("table %s: %w", table, err)
-			}
-		}
-	}
-	return nil
 }
 
 var r4PreparedLeaseRewindAt = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -363,10 +273,8 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 	}
 	refusal := name == "empty-refusal" || name == "session-id-fallback-guard"
 
-	facts := map[*r4Observation]map[string]r4PreparedBroadcastFacts{}
 	run := func(role r4PreparedRole) *r4Observation {
 		obs := r4PreparedNewObservation(role.Name)
-		facts[obs] = map[string]r4PreparedBroadcastFacts{}
 		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{Listener: true, Label: "broadcast-" + name})
 		defer s.stop(t)
 		for index, variant := range variants {
@@ -390,7 +298,9 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				ids = []string{okID, variant.sessionID}
 			}
 			key := fmt.Sprintf("r4p-bc-%s-%d", name, index)
-			body := r4PreparedJSON(t, map[string]any{"body": "R4 broadcast fixture", "delivery": "aside", "session_ids": ids})
+			// The binder's catalog names a broadcast and its messages by their body, so each
+			// variant sends a body of its own.
+			body := r4PreparedJSON(t, map[string]any{"body": fmt.Sprintf("R4 broadcast fixture %d", index), "delivery": "aside", "session_ids": ids})
 			s.quiesce(t, role.Name+" before broadcast "+prefix)
 			before := captureR4Probes(t, s.Probes)
 			var lastEvent int64
@@ -398,6 +308,9 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				t.Fatal(err)
 			}
 			answer := r4PreparedSendBroadcast(t, obs, prefix+"create", s, version, body, key, "")
+			if broadcastID, _ := r4PreparedDecodeMember(answer.body, "id").(string); broadcastID != "" {
+				r4PreparedRememberBroadcastWrites(t, obs, s, "the create under "+key, broadcastID, obs.Answers[prefix+"create"].Window)
+			}
 			wantStatus, wantCode := http.StatusCreated, ""
 			if refusal {
 				wantStatus, wantCode = http.StatusBadRequest, "BROADCAST_EMPTY"
@@ -456,7 +369,6 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 						from message_deliveries d join messages m on m.id = d.message_id
 						where m.broadcast_id = $1 order by m.broadcast_position, d.attempt
 					) r`, broadcastID)
-				facts[obs][prefix] = r4PreparedReadBroadcastFacts(t, s, broadcastID)
 			}
 			r4PreparedObserveListenerTitle(t, obs, prefix+"listener", s, variant.sessionID)
 			r4PreparedEvidence(t, []string{"D20", "D38"}, fmt.Sprintf("role=%s case=%s variant=%d status=%d", role.Name, name, index, answer.status),
@@ -483,6 +395,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				t.Errorf("invalid session_ids claimed %d request-key rows", count)
 			}
 		}
+		r4PreparedObserveLines(t, obs, s, 0, r4PreparedBroadcastLines())
 		r4PreparedObserveSources(t, obs, s)
 		return obs
 	}
@@ -532,32 +445,14 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 	}
 	// Compatibility list v1 maps neither fresh broadcast answers nor broadcast recovery replays,
 	// so W-to-B applies no rule and any write_recipients difference stays an unexplained failure.
-	factsOf := func(obs *r4Observation) func(name string) (r4PreparedBroadcastFacts, bool) {
-		return func(name string) (r4PreparedBroadcastFacts, bool) {
-			prefix, _, found := strings.Cut(name, "|")
-			if !found {
-				return r4PreparedBroadcastFacts{}, false
-			}
-			got, ok := facts[obs][prefix+"|"]
-			return got, ok
-		}
-	}
-	declare := func(cfg *r4ComparisonConfig, left, right *r4Observation) {
-		if left == nil || right == nil {
-			return
-		}
-		if err := r4PreparedDeclareBroadcastFacts(cfg, left, right, factsOf(left), factsOf(right)); err != nil {
-			t.Errorf("broadcast-title/%s/%s: %s-to-%s stored facts: %v", version, name, left.Role, right.Role, err)
-		}
-		if name == "new-recovery" {
+	wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted}
+	if name == "new-recovery" {
+		for _, cfg := range []*r4ComparisonConfig{&wToB, &bToH} {
 			for index := range variants {
 				r4PreparedLeaseRewound(cfg, fmt.Sprintf("v%d|request_keys", index), "idempotency_key="+fmt.Sprintf("r4p-bc-%s-%d", name, index))
 			}
 		}
 	}
-	wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted}
-	declare(&wToB, wObs, bObs)
-	declare(&bToH, bObs, hObs)
 	r4PreparedCompare(t, "broadcast-title/"+version+"/"+name, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
@@ -579,9 +474,12 @@ func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, v
 			keys := map[*r4Observation]string{bObs: "r4p-broadcast-" + name + "-b", hObs: "r4p-broadcast-" + name + "-h"}
 			recoveries := map[*r4Observation]string{}
 			broadcastIDs := map[*r4Observation]string{}
+			requests, settled := map[*r4Observation]identifierTimeWindow{}, map[*r4Observation]identifierTimeWindow{}
 			for _, obs := range []*r4Observation{bObs, hObs} {
 				key := keys[obs]
+				request := identifierTimeWindow{Start: time.Now()}
 				first := base.call(t, credPersonalPerson, http.MethodPost, "/api/"+version+"/broadcasts", body, http.Header{"Idempotency-Key": {key}})
+				request.End = time.Now()
 				if first.status != http.StatusCreated {
 					t.Fatalf("historical producer broadcast status=%d code=%s", first.status, first.code())
 				}
@@ -590,6 +488,7 @@ func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, v
 				}
 				broadcastID, _ := r4PreparedDecodeMember(first.body, "id").(string)
 				r4PreparedAwaitBroadcastSettled(t, base, "historical broadcast", broadcastID)
+				requests[obs], settled[obs] = request, identifierTimeWindow{Start: request.Start, End: time.Now()}
 				if name == "historical-recovery" {
 					if _, err := base.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=$2 where idempotency_key=$1`, key, r4PreparedLeaseRewindAt); err != nil {
 						t.Fatal(err)
@@ -604,7 +503,9 @@ func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, v
 				}
 				recoveries[obs], broadcastIDs[obs] = recovery, broadcastID
 			}
-			replay := func(obs *r4Observation, stack *r4PreparedStack) {
+			// replay answers the offset of stack's output its replays' lines follow.
+			replay := func(obs *r4Observation, stack *r4PreparedStack) int {
+				since := len(stack.Process.Output.String())
 				key := keys[obs]
 				before := r4PreparedKeySnapshot(t, stack, key)
 				stateBefore := r4PreparedBroadcastStorage(t, stack, broadcastIDs[obs])
@@ -635,27 +536,27 @@ func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, v
 					t.Errorf("%s historical replay changed broadcast/message/attempt storage", obs.Role)
 				}
 				r4PreparedObserveListenerTitle(t, obs, "listener", stack, "r4p-bc-no")
-				r4PreparedObserveSources(t, obs, stack)
+				return since
 			}
-			replay(bObs, base)
+			lines := r4PreparedBroadcastLines()
+			since := replay(bObs, base)
 			base.Process.Terminate(t)
 			base.Process.WaitExit(t, "stop historical broadcast producer before upgrade")
+			r4PreparedObserveLines(t, bObs, base, since, lines)
+			r4PreparedObserveSources(t, bObs, base)
 			head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: base, Label: name + "-head"})
 			defer head.stop(t)
-			replay(hObs, head)
+			r4PreparedObserveLines(t, hObs, head, replay(hObs, head), lines)
+			r4PreparedObserveSources(t, hObs, head)
 			bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
 			if err := bToH.IDBinder.BindPair(keys[bObs], keys[hObs], "idempotency key"); err != nil {
 				t.Fatal(err)
 			}
-			storedFacts := map[*r4Observation]r4PreparedBroadcastFacts{}
-			for obs, id := range broadcastIDs {
-				storedFacts[obs] = r4PreparedReadBroadcastFacts(t, base, id)
-			}
-			factsOf := func(obs *r4Observation) func(string) (r4PreparedBroadcastFacts, bool) {
-				return func(string) (r4PreparedBroadcastFacts, bool) { return storedFacts[obs], true }
-			}
-			if err := r4PreparedDeclareBroadcastFacts(&bToH, bObs, hObs, factsOf(bObs), factsOf(hObs)); err != nil {
-				t.Errorf("broadcast-title/%s/%s: stored facts: %v", version, name, err)
+			// The B and H keys wrote two broadcasts of one body into one database, so each side's
+			// rows are named by the send that wrote them (r4PreparedHistoryBroadcastSources).
+			send := "broadcast-title/" + version + "/" + name + " send"
+			for obs, stack := range map[*r4Observation]*r4PreparedStack{bObs: base, hObs: head} {
+				r4PreparedHistoryBroadcastSources(t, obs, stack, send, "", keys[obs], broadcastIDs[obs], requests[obs], settled[obs])
 			}
 			if name == "historical-recovery" {
 				r4PreparedLeaseRewound(&bToH, "request_keys", "historical")

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -586,6 +587,283 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 			})
 		}
 	})
+	t.Run("producer-log-lines", func(t *testing.T) {
+		// Each side's broadcast delivery line names its own message, which each side's catalog
+		// names by the broadcast's body; every other attribute compares exactly.
+		type side struct{ message, other string }
+		bSide := side{"d1111111-1111-4111-8111-111111111111", "d1111111-1111-4111-8111-11111111111f"}
+		hSide := side{"d2222222-2222-4222-8222-222222222222", "d2222222-2222-4222-8222-22222222222f"}
+		const refused = "deliver message: the listener refused the send"
+		at := leftTime.Add(time.Second)
+		line := func(at time.Time, message, target, errorText string) string {
+			return fmt.Sprintf(`time=%s level=ERROR msg="dispatch: broadcast delivery" message=%s target=%s error=%q`,
+				at.Format(time.RFC3339Nano), message, target, errorText)
+		}
+		observe := func(role string, s side, lines ...string) *r4Observation {
+			obs := r4PreparedNewObservation(role)
+			obs.Window = identifierTimeWindow{Start: leftTime, End: leftTime.Add(time.Minute)}
+			r4PreparedObserveLog(obs, "broadcast-delivery", lines)
+			r4PreparedSourceCatalog{"messages": {
+				{"id": s.message, "body": "R4 broadcast fixture 0", "target": "session:r4p-bc-ok-0"},
+				{"id": s.other, "body": "R4 broadcast fixture 1", "target": "session:r4p-bc-ok-1"},
+			}}.observeLogs(obs)
+			t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+			return obs
+		}
+		result := compare(observe("B lines", bSide, line(at, bSide.message, "session:r4p-bc-ok-0", refused)),
+			observe("H lines", hSide, line(at.Add(time.Second), hSide.message, "session:r4p-bc-ok-0", refused)))
+		if !result.Equal || !slices.ContainsFunc(result.Bindings, func(record identifierBindingRecord) bool {
+			return record.Path == "log:broadcast-delivery[0].message" && record.Kind == "id-bijection"
+		}) {
+			t.Fatalf("each side's line naming its own message did not compare through its source: equal=%t differences=%v", result.Equal, result.Differences)
+		}
+		for _, control := range []struct {
+			name  string
+			lines []string
+		}{
+			{"error-differs-by-a-byte", []string{line(at, hSide.message, "session:r4p-bc-ok-0", refused+".")}},
+			{"target-differs", []string{line(at, hSide.message, "session:r4p-bc-ok-1", refused)}},
+			{"line-missing", nil},
+			{"line-repeated", []string{line(at, hSide.message, "session:r4p-bc-ok-0", refused), line(at, hSide.message, "session:r4p-bc-ok-0", refused)}},
+			{"names-another-message-of-its-side", []string{line(at, hSide.other, "session:r4p-bc-ok-0", refused)}},
+			{"names-the-other-sides-message", []string{line(at, bSide.message, "session:r4p-bc-ok-0", refused)}},
+			{"time-outside-the-case", []string{line(leftTime.Add(-time.Second), hSide.message, "session:r4p-bc-ok-0", refused)}},
+		} {
+			t.Run(control.name, func(t *testing.T) {
+				left := observe("B lines "+control.name, bSide, line(at, bSide.message, "session:r4p-bc-ok-0", refused))
+				if compare(left, observe("H lines "+control.name, hSide, control.lines...)).Equal {
+					t.Fatal("a producer line other than its counterpart's compared equal")
+				}
+			})
+		}
+	})
+	t.Run("act-token-named-by-its-mint", func(t *testing.T) {
+		// Each stack mints a person and a read credential under one owner, and a later stack on
+		// the same database mints another person credential; an answer's act.token_id names the
+		// credential its request was made with.
+		type tokens struct {
+			person, read, later string
+			at                  time.Time
+		}
+		bTokens := tokens{"a1111111-1111-4111-8111-111111111111", "a1111111-1111-4111-8111-11111111111e", "a1111111-1111-4111-8111-11111111111f", leftTime}
+		hTokens := tokens{"a2222222-2222-4222-8222-222222222222", "a2222222-2222-4222-8222-22222222222e", "a2222222-2222-4222-8222-22222222222f", rightTime}
+		observe := func(role string, s tokens, token string, tied bool) *r4Observation {
+			stamp := func(seconds int) string {
+				return s.at.Add(time.Duration(seconds) * time.Second).Format(time.RFC3339Nano)
+			}
+			later := stamp(10)
+			if tied {
+				later = stamp(0)
+			}
+			catalog := r4PreparedSourceCatalog{"agent_tokens": {
+				{"id": s.person, "owner": idRefPersonEmail, "name": "idref-person", "created_at": stamp(0)},
+				{"id": s.read, "owner": idRefPersonEmail, "name": "idref-read", "created_at": stamp(1)},
+				{"id": s.later, "owner": idRefPersonEmail, "name": "idref-person", "created_at": later},
+			}}
+			obs := r4PreparedNewObservation(role)
+			body, err := json.Marshal(map[string]any{"author": map[string]any{"kind": "user", "id": idRefPersonEmail,
+				"act": map[string]any{"token_id": token, "token_name": "idref-person", "scopes": []any{"person"}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			obs.Answers["create"] = identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
+			decoded, err := decodeStrictJSON(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			catalog.observe(obs, "answer:create:$", "", decoded, r4PreparedResource{})
+			t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+			return obs
+		}
+		if result := compare(observe("B token", bTokens, bTokens.person, false), observe("H token", hTokens, hTokens.person, false)); !result.Equal {
+			t.Fatalf("each side's own person credential did not bind: %v", result.Differences)
+		}
+		for _, control := range []struct {
+			name  string
+			token string
+			tied  bool
+		}{
+			{"read-credential", hTokens.read, false},
+			{"later-stacks-credential", hTokens.later, false},
+			{"minted-at-one-instant", hTokens.person, true},
+			{"the-other-sides-credential", bTokens.person, false},
+		} {
+			t.Run(control.name, func(t *testing.T) {
+				if compare(observe("B token "+control.name, bTokens, bTokens.person, false), observe("H token "+control.name, hTokens, control.token, control.tied)).Equal {
+					t.Fatal("a token id naming another credential than its counterpart's compared equal")
+				}
+			})
+		}
+	})
+	t.Run("boolean-singleton-key", func(t *testing.T) {
+		// route_roster's one row is keyed by the boolean true, which no program generates, so it
+		// compares exactly, and the row's sent_at still binds to its column.
+		const path = "table:first|route_roster[id=true]"
+		observe := func(role string, id any, sent, stored time.Time) *r4Observation {
+			obs := r4PreparedNewObservation(role)
+			obs.Window = identifierTimeWindow{Start: leftTime, End: leftTime.Add(time.Minute)}
+			row := map[string]any{"id": id, "answered": true, "sent_at": sent.Format(time.RFC3339Nano)}
+			r4PreparedObserveRow(obs, "first|route_roster", "id=true", row)
+			catalog := r4PreparedSourceCatalog{"route_roster": {{"id": true, "answered": true, "sent_at": stored.Format(time.RFC3339Nano)}}}
+			catalog.observe(obs, path, "", row, r4PreparedResource{"route_roster", catalog["route_roster"][0]})
+			t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+			return obs
+		}
+		inside := leftTime.Add(time.Second)
+		left, right := observe("B roster", true, inside, inside), observe("H roster", true, inside.Add(time.Second), inside.Add(time.Second))
+		var cfg r4ComparisonConfig
+		if err := r4PreparedBindObservations(&cfg, left, right); err != nil {
+			t.Fatalf("the boolean key failed the binding: %v", err)
+		}
+		if binding, bound := cfg.TableTimestamps[path+".sent_at"]; !bound || binding.SourceColumn != "route_roster[singleton].sent_at" {
+			t.Fatalf("sent_at did not bind to its column: %+v", binding)
+		}
+		if result := compareR4BToH(*left, *right, cfg); !result.Equal {
+			t.Fatalf("the roster row did not compare: %v", result.Differences)
+		}
+		for _, control := range []struct {
+			name         string
+			id           any
+			sent, stored time.Time
+		}{
+			{"key-differs", false, inside.Add(time.Second), inside.Add(time.Second)},
+			{"sent-at-not-its-column", true, inside.Add(2 * time.Second), inside.Add(time.Second)},
+		} {
+			t.Run(control.name, func(t *testing.T) {
+				if compare(observe("B roster "+control.name, true, inside, inside), observe("H roster "+control.name, control.id, control.sent, control.stored)).Equal {
+					t.Fatal("a roster row other than its counterpart's compared equal")
+				}
+			})
+		}
+	})
+	t.Run("one-failed-path-leaves-the-others-bound", func(t *testing.T) {
+		left, right := makePair()
+		r4PreparedRememberSource(left, "answer:created:$.error", r4PreparedSource{Value: "diagnostic literal 2025-01-01T01:02:03Z", Source: "left alone"})
+		var cfg r4ComparisonConfig
+		if err := r4PreparedBindObservations(&cfg, left, right); err == nil {
+			t.Fatal("a value with one side's source alone bound")
+		}
+		answer := cfg.AnswerConfigs["created"]
+		if _, id := answer.IDPaths["$.id"]; !id {
+			t.Fatalf("a failed path left the id unbound: %+v", answer.IDPaths)
+		}
+		if _, stamp := answer.TimestampPaths["$.created_at"]; !stamp {
+			t.Fatalf("a failed path left the time unbound: %+v", answer.TimestampPaths)
+		}
+	})
+	t.Run("rows-keyed-by-a-generated-id", func(t *testing.T) {
+		// A message's attempt row is keyed by the message's id, which each side generates, so the
+		// two sides' rows pair through that id's source.
+		type side struct{ message, other string }
+		bSide := side{"d1111111-1111-4111-8111-111111111111", "d1111111-1111-4111-8111-11111111111f"}
+		hSide := side{"d2222222-2222-4222-8222-222222222222", "d2222222-2222-4222-8222-22222222222f"}
+		observe := func(role string, s side, keyed string) *r4Observation {
+			obs := r4PreparedNewObservation(role)
+			catalog := r4PreparedSourceCatalog{
+				"messages": {{"id": s.message, "body": "R4 broadcast fixture 0"}, {"id": s.other, "body": "R4 broadcast fixture 1"}},
+				"message_deliveries": {
+					{"message_id": s.message, "attempt": json.Number("1"), "state": "delivered"},
+					{"message_id": s.other, "attempt": json.Number("1"), "state": "delivered"},
+				},
+			}
+			row := map[string]any{"message_id": keyed, "attempt": json.Number("1"), "state": "delivered"}
+			key := "message_id=" + keyed + ",attempt=1"
+			r4PreparedObserveRow(obs, "v0|message_deliveries", key, row)
+			catalog.observe(obs, "table:v0|message_deliveries["+key+"]", "", row,
+				r4PreparedResource{"message_deliveries", catalog.find("message_deliveries", map[string]any{"message_id": keyed, "attempt": json.Number("1")})})
+			t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+			return obs
+		}
+		if result := compare(observe("B attempts", bSide, bSide.message), observe("H attempts", hSide, hSide.message)); !result.Equal {
+			t.Fatalf("each side's attempt row of its own message did not pair: %v", result.Differences)
+		}
+		if compare(observe("B attempts of another", bSide, bSide.message), observe("H attempts of another", hSide, hSide.other)).Equal {
+			t.Fatal("the attempt row of another message paired with its counterpart")
+		}
+	})
+	t.Run("run-read-named-by-its-run", func(t *testing.T) {
+		// An answer spells a run read's run_id as text, while its row stores the bigint.
+		observe := func(role string, runID string, served, stored time.Time) *r4Observation {
+			obs := r4PreparedNewObservation(role)
+			obs.Window = identifierTimeWindow{Start: leftTime.Add(-time.Hour), End: leftTime.Add(time.Hour)}
+			body, err := json.Marshal(map[string]any{"run_reads": []any{map[string]any{
+				"repository": "acme/r4", "run_id": runID, "attempt": 1, "read_at": served.Format(time.RFC3339Nano),
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			obs.Answers["results"] = identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body,
+				Window: identifierTimeWindow{Start: leftTime, End: leftTime.Add(time.Second)}}
+			decoded, err := decodeStrictJSON(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r4PreparedSourceCatalog{"spec_check_run_reads": {{
+				"repository": "acme/r4", "run_id": json.Number("4242"), "attempt": json.Number("1"), "read_at": stored.Format(time.RFC3339Nano),
+			}}}.observe(obs, "answer:results:$", "", decoded, r4PreparedResource{})
+			t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+			return obs
+		}
+		bRead, hRead := leftTime.Add(-20*time.Minute), leftTime.Add(-10*time.Minute)
+		if result := compare(observe("B run read", "4242", bRead, bRead), observe("H run read", "4242", hRead, hRead)); !result.Equal {
+			t.Fatalf("each side's read_at did not bind to its run read: %v", result.Differences)
+		}
+		for _, control := range []struct {
+			name         string
+			runID        string
+			served, read time.Time
+		}{
+			{"another-run", "4243", hRead, hRead},
+			{"read-at-not-its-column", "4242", hRead.Add(time.Second), hRead},
+		} {
+			t.Run(control.name, func(t *testing.T) {
+				if compare(observe("B run read "+control.name, "4242", bRead, bRead), observe("H run read "+control.name, control.runID, control.served, control.read)).Equal {
+					t.Fatal("a read_at not of its own run read compared equal")
+				}
+			})
+		}
+	})
+	t.Run("projected-answer-carries-its-writes", func(t *testing.T) {
+		// W answers a bare array where B answers it under value. B's stored created_at in that
+		// member binds through the write B's case watched, and no table of either side is
+		// projected, so a table source of one side alone fails nothing here.
+		const column = "architecture_sources[fixture].created_at"
+		observe := func(t *testing.T, role string, body any, path string, written time.Time, watched bool) *r4Observation {
+			obs := r4PreparedNewObservation(role)
+			obs.Window = identifierTimeWindow{Start: leftTime.Add(-time.Hour), End: leftTime.Add(time.Minute)}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			obs.Answers["sync"] = identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: raw,
+				Window: identifierTimeWindow{Start: leftTime, End: leftTime.Add(time.Second)}}
+			stamp := written.Format(time.RFC3339Nano)
+			r4PreparedRememberSource(obs, "answer:sync:"+path, r4PreparedSource{Value: stamp, Source: column, Clock: true})
+			r4PreparedObserveRow(obs, "architecture_sources", "repo=acme/arch-a", map[string]any{"last_sync_at": stamp})
+			if role[0] == 'W' {
+				r4PreparedRememberSource(obs, "table:architecture_sources[repo=acme/arch-a].last_sync_at", r4PreparedSource{Value: stamp, Source: "architecture_sources[fixture].last_sync_at", Clock: true})
+			}
+			if watched {
+				r4PreparedRememberWrite(t, obs, column, r4PreparedWrite{Operation: "fixture seed", Window: identifierTimeWindow{Start: written.Add(-time.Millisecond), End: written.Add(time.Millisecond)}, Value: stamp})
+			}
+			t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+			return obs
+		}
+		wWritten, bWritten := leftTime.Add(-20*time.Minute), leftTime.Add(-10*time.Minute)
+		for _, watched := range []bool{true, false} {
+			t.Run(fmt.Sprintf("watched=%t", watched), func(t *testing.T) {
+				w := observe(t, fmt.Sprintf("W projected %t", watched), []any{map[string]any{"created_at": wWritten.Format(time.RFC3339Nano)}}, "$[0].created_at", wWritten, true)
+				b := observe(t, fmt.Sprintf("B projected %t", watched), map[string]any{"value": []any{map[string]any{"created_at": bWritten.Format(time.RFC3339Nano)}}}, "$.value[0].created_at", bWritten, watched)
+				var cfg r4ComparisonConfig
+				if err := r4PreparedBindProjectedAnswer(&cfg, w, b, "sync", "$.value", r4PreparedDecodeMember(b.Answers["sync"].Body, "value")); err != nil {
+					t.Fatalf("the projection failed: %v", err)
+				}
+				if binding := cfg.AnswerConfigs["sync"].TimestampPaths["$[0].created_at"]; binding.Preexisting != watched || binding.SourceColumn != column {
+					t.Fatalf("the projected created_at bound %+v, want preexisting=%t through %s", binding, watched, column)
+				}
+			})
+		}
+	})
 }
 
 type r4PreparedSource struct {
@@ -631,7 +909,7 @@ var r4PreparedSourceTables = []string{
 	"issues", "artifacts", "artifact_versions", "comments", "messages", "message_deliveries",
 	"comment_deliveries", "broadcasts", "architecture_sources", "architecture_snapshots",
 	"component_facts", "events", "request_keys", "delivery_settings", "github_read_attempts",
-	"spec_check_run_reads", "route_roster", "document_blocks",
+	"spec_check_run_reads", "route_roster", "document_blocks", "agent_tokens",
 }
 
 func (catalog r4PreparedSourceCatalog) find(table string, selectors map[string]any) map[string]any {
@@ -728,6 +1006,28 @@ func (catalog r4PreparedSourceCatalog) identity(table string, row map[string]any
 		return table + "[singleton]"
 	case "native_sessions":
 		keys = []string{"session_id"}
+	case "agent_tokens":
+		// Each stack mints its own credentials under one owner and name, so a token is named by
+		// how many tokens of its owner and name its database minted before it.
+		minted, err := time.Parse(time.RFC3339Nano, fmt.Sprint(row["created_at"]))
+		if err != nil {
+			return ""
+		}
+		before := 0
+		for _, other := range catalog[table] {
+			if reflect.DeepEqual(other["id"], row["id"]) || !reflect.DeepEqual(other["owner"], row["owner"]) || !reflect.DeepEqual(other["name"], row["name"]) {
+				continue
+			}
+			at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(other["created_at"]))
+			if err != nil || at.Equal(minted) {
+				return ""
+			}
+			if at.Before(minted) {
+				before++
+			}
+		}
+		raw, _ := json.Marshal(map[string]any{"owner": row["owner"], "name": row["name"], "before": before})
+		return "agent_tokens[minted-sha256=" + sha256HexString(string(raw)) + "]"
 	default:
 		return ""
 	}
@@ -821,7 +1121,8 @@ func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4
 	case object["session_id"] != nil && object["last_seen"] != nil:
 		table, selectors = "native_sessions", map[string]any{"session_id": object["session_id"]}
 	case object["repository"] != nil && object["run_id"] != nil && object["attempt"] != nil:
-		table, selectors = "spec_check_run_reads", map[string]any{"repository": object["repository"], "run_id": object["run_id"], "attempt": object["attempt"]}
+		// An answer spells run_id as the decimal text of the bigint the row stores.
+		table, selectors = "spec_check_run_reads", map[string]any{"repository": object["repository"], "run_id": json.Number(fmt.Sprint(object["run_id"])), "attempt": object["attempt"]}
 	case object["comment_id"] != nil && object["target"] != nil && object["attempt"] != nil:
 		table, selectors = "comment_deliveries", map[string]any{"comment_id": object["comment_id"], "target": object["target"], "attempt": object["attempt"]}
 	case object["message_id"] != nil && object["attempt"] != nil:
@@ -863,6 +1164,8 @@ func r4PreparedSameTime(left, right any) bool {
 func (catalog r4PreparedSourceCatalog) scalar(key string, value any, resource r4PreparedResource) (r4PreparedSource, bool) {
 	table, column, row := resource.Table, key, resource.Row
 	switch key {
+	case "token_id":
+		table, column, row = "agent_tokens", "id", catalog.find("agent_tokens", map[string]any{"id": value})
 	case "event_ids", "event_id":
 		table, column, row = "events", "id", catalog.find("events", map[string]any{"id": value})
 	case "primary_artifact_id", "artifact_id", "verification_artifact_id", "plan_artifact_id", "check_artifact_id":
@@ -914,7 +1217,9 @@ func (catalog r4PreparedSourceCatalog) scalar(key string, value any, resource r4
 	if r4PreparedSameTime(actual, value) {
 		return r4PreparedSource{Value: actual, Source: source + "." + column, Clock: true}, true
 	}
-	if (column == "id" || key == "block_id") && reflect.DeepEqual(actual, value) {
+	// A key that is not text or a number, as route_roster's boolean singleton id, is no generated
+	// value, so it compares exactly.
+	if _, identity := jsonScalarString(value); identity && (column == "id" || key == "block_id" || key == "envelope_id") && reflect.DeepEqual(actual, value) {
 		return r4PreparedSource{Value: actual, Source: source + "." + column}, true
 	}
 	return r4PreparedSource{}, false
@@ -1036,18 +1341,36 @@ func r4PreparedObserveSources(t *testing.T, obs *r4Observation, stack *r4Prepare
 			catalog.observe(obs, fmt.Sprintf("table:%s[%s]", table, row.Key), "", row.Columns, resource)
 		}
 	}
+	catalog.observeLogs(obs)
+	key := r4PreparedSourceKey{obs.Role, obs.Window.Start}
+	t.Cleanup(func() { r4PreparedSourceFacts.Delete(key) })
+}
+
+// r4PreparedLogKeys names the member a log attribute reads as where a producer logs a generated id
+// under a name of its own: the broadcast delivery and delivery sweep lines (api/broadcasts.go,
+// api/delivery_sweep.go) name a message's and a comment's id message and comment, and the anchor
+// line (api/anchors.go) names its document's id artifact.
+var r4PreparedLogKeys = map[string]string{"message": "message_id", "comment": "comment_id", "artifact": "artifact_id"}
+
+// observeLogs gives each attribute of obs's log lines that names a row of catalog that row's
+// source, as a member of an answer takes it.
+func (catalog r4PreparedSourceCatalog) observeLogs(obs *r4Observation) {
 	for stream, entries := range obs.Logs {
 		for index, entry := range entries {
 			for attr, value := range entry.Attrs {
 				path := fmt.Sprintf("log:%s[%d].%s", stream, index, attr)
-				if source, ok := catalog.diagnostic(value, r4PreparedResource{}); ok {
+				key := attr
+				if member, renamed := r4PreparedLogKeys[attr]; renamed {
+					key = member
+				}
+				if source, ok := catalog.scalar(key, value, r4PreparedResource{}); ok {
+					r4PreparedRememberSource(obs, path, source)
+				} else if source, ok := catalog.diagnostic(value, r4PreparedResource{}); ok {
 					r4PreparedRememberSource(obs, path, source)
 				}
 			}
 		}
 	}
-	key := r4PreparedSourceKey{obs.Role, obs.Window.Start}
-	t.Cleanup(func() { r4PreparedSourceFacts.Delete(key) })
 }
 
 func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) error {
@@ -1152,34 +1475,34 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 		ids[path] = ls.Source
 		return cfg.IDBinder.BindPair(lid, rid, ls.Source)
 	}
-	var walk func(string, string, any, any, map[string]string, map[string]identifierTimestampBinding, time.Time, time.Time, time.Time, time.Time) error
-	walk = func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding, lStart, rStart, lOp, rOp time.Time) error {
+	// Every path is bound whatever another path's binding found, so which paths bind does not
+	// depend on the order a map is walked in; each failure is reported.
+	var failures []error
+	var walk func(string, string, any, any, map[string]string, map[string]identifierTimestampBinding, time.Time, time.Time, time.Time, time.Time)
+	walk = func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding, lStart, rStart, lOp, rOp time.Time) {
 		switch node := lv.(type) {
 		case map[string]any:
 			other, ok := rv.(map[string]any)
 			if !ok {
-				return nil
+				return
 			}
 			for key, value := range node {
-				if err := walk(path+"."+key, rightPath+"."+key, value, other[key], ids, times, lStart, rStart, lOp, rOp); err != nil {
-					return err
-				}
+				walk(path+"."+key, rightPath+"."+key, value, other[key], ids, times, lStart, rStart, lOp, rOp)
 			}
 		case []any:
 			other, ok := rv.([]any)
 			if !ok || len(node) != len(other) {
-				return nil
+				return
 			}
 			for index := range node {
 				suffix := "[" + strconv.Itoa(index) + "]"
-				if err := walk(path+suffix, rightPath+suffix, node[index], other[index], ids, times, lStart, rStart, lOp, rOp); err != nil {
-					return err
-				}
+				walk(path+suffix, rightPath+suffix, node[index], other[index], ids, times, lStart, rStart, lOp, rOp)
 			}
 		default:
-			return bind(path, rightPath, lv, rv, ids, times, lStart, rStart, lOp, rOp)
+			if err := bind(path, rightPath, lv, rv, ids, times, lStart, rStart, lOp, rOp); err != nil {
+				failures = append(failures, err)
+			}
 		}
-		return nil
 	}
 	for name, answer := range left.Answers {
 		other, ok := right.Answers[name]
@@ -1206,9 +1529,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 			!answer.Window.Start.IsZero() && !other.Window.Start.IsZero() {
 			lStart, rStart = answer.Window.Start, other.Window.Start
 		}
-		if err := walk(prefix+"$", prefix+"$", lv, rv, ids, times, lStart, rStart, answer.Window.Start, other.Window.Start); err != nil {
-			return err
-		}
+		walk(prefix+"$", prefix+"$", lv, rv, ids, times, lStart, rStart, answer.Window.Start, other.Window.Start)
 		for path, source := range ids {
 			answerCfg.IDPaths[strings.TrimPrefix(path, prefix)] = source
 		}
@@ -1217,8 +1538,29 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 		}
 		cfg.AnswerConfigs[name] = answerCfg
 	}
+	// keyPairs reports whether candidate is the right side's row of the left row: each column of
+	// the row's key names one source on both sides or holds one value, and one names a source.
+	keyPairs := func(root, candidateRoot string, row, candidate r4TableRow) bool {
+		sourced := false
+		for _, part := range strings.Split(row.Key, ",") {
+			column, _, ok := strings.Cut(part, "=")
+			if !ok {
+				return false
+			}
+			ls, lok := r4PreparedSourceAt(left, root+"."+column)
+			rs, rok := r4PreparedSourceAt(right, candidateRoot+"."+column)
+			switch {
+			case lok && rok && !ls.Clock && ls.Source == rs.Source && reflect.DeepEqual(ls.Value, row.Columns[column]) && reflect.DeepEqual(rs.Value, candidate.Columns[column]):
+				sourced = true
+			case lok || rok || !reflect.DeepEqual(row.Columns[column], candidate.Columns[column]):
+				return false
+			}
+		}
+		return sourced
+	}
 	for table, rows := range left.Tables {
 		others := right.Tables[table]
+	rows:
 		for _, row := range rows {
 			root := fmt.Sprintf("table:%s[%s]", table, row.Key)
 			var other *r4TableRow
@@ -1231,17 +1573,18 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 			if other == nil {
 				for index := range others {
 					candidate := &others[index]
-					matches := false
+					candidateRoot := fmt.Sprintf("table:%s[%s]", table, candidate.Key)
+					matches := keyPairs(root, candidateRoot, row, *candidate)
 					for key, value := range row.Columns {
 						ls, lok := r4PreparedSourceAt(left, root+"."+key)
-						rs, rok := r4PreparedSourceAt(right, fmt.Sprintf("table:%s[%s].%s", table, candidate.Key, key))
+						rs, rok := r4PreparedSourceAt(right, candidateRoot+"."+key)
 						if key == "id" && lok && rok && ls.Source == rs.Source && reflect.DeepEqual(ls.Value, value) {
 							matches = true
 						}
 						if key == "event" {
 							if event, ok := value.(map[string]any); ok {
 								ls, lok := r4PreparedSourceAt(left, root+".event.id")
-								rs, rok := r4PreparedSourceAt(right, fmt.Sprintf("table:%s[%s].event.id", table, candidate.Key))
+								rs, rok := r4PreparedSourceAt(right, candidateRoot+".event.id")
 								if lok && rok && ls.Source == rs.Source && reflect.DeepEqual(ls.Value, event["id"]) {
 									matches = true
 								}
@@ -1250,7 +1593,8 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 					}
 					if matches {
 						if other != nil {
-							return fmt.Errorf("%s has ambiguous source rows", root)
+							failures = append(failures, fmt.Errorf("%s has ambiguous source rows", root))
+							continue rows
 						}
 						other = candidate
 					}
@@ -1260,9 +1604,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 				continue
 			}
 			rightRoot := fmt.Sprintf("table:%s[%s]", table, other.Key)
-			if err := walk(root, rightRoot, row.Columns, other.Columns, cfg.TableIDPaths, cfg.TableTimestamps, left.Window.Start, right.Window.Start, left.Window.Start, right.Window.Start); err != nil {
-				return err
-			}
+			walk(root, rightRoot, row.Columns, other.Columns, cfg.TableIDPaths, cfg.TableTimestamps, left.Window.Start, right.Window.Start, left.Window.Start, right.Window.Start)
 		}
 	}
 	if cfg.LogIDAttrs == nil {
@@ -1289,7 +1631,8 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 				path := fmt.Sprintf("log:%s[%d].%s", stream, index, attr)
 				ids := map[string]string{}
 				if err := bind(path, path, value, others[index].Attrs[attr], ids, map[string]identifierTimestampBinding{}, left.Window.Start, right.Window.Start, left.Window.Start, right.Window.Start); err != nil {
-					return err
+					failures = append(failures, err)
+					continue
 				}
 				if source, ok := ids[path]; ok {
 					cfg.LogIDAttrs[stream+"."+attr] = source
@@ -1299,11 +1642,11 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 		}
 		for attr, count := range bound {
 			if count != min(len(entries), len(others)) {
-				return fmt.Errorf("log:%s.%s mixes source-bound and unbound lines", stream, attr)
+				failures = append(failures, fmt.Errorf("log:%s.%s mixes source-bound and unbound lines", stream, attr))
 			}
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func (catalog r4PreparedSourceCatalog) diagnostic(value any, resource r4PreparedResource) (r4PreparedSource, bool) {
@@ -1338,29 +1681,66 @@ func (catalog r4PreparedSourceCatalog) diagnostic(value any, resource r4Prepared
 	return r4PreparedSource{Value: value, Source: "generated-value-binding/" + strings.Join(sources, "+"), Parts: parts}, true
 }
 
+// r4PreparedBindProjectedAnswer binds the generated values of left's answer answerName against
+// value, the member at memberPath of right's answer, under right's sources of that member and
+// right's watched writes. The projections hold that answer alone: the two observations' own
+// comparison binds their tables and log lines.
 func r4PreparedBindProjectedAnswer(cfg *r4ComparisonConfig, left, right *r4Observation, answerName, memberPath string, value any) error {
-	projection := *right
-	projection.Role = right.Role + "|projection:" + memberPath
-	defer r4PreparedSourceFacts.Delete(r4PreparedSourceKey{projection.Role, projection.Window.Start})
-	projection.Answers = map[string]identifierObservedAnswer{}
-	answer := right.Answers[answerName]
 	body, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
+	answer := right.Answers[answerName]
 	answer.Body = body
-	projection.Answers[answerName] = answer
+	only := func(role string, window identifierTimeWindow, answer identifierObservedAnswer) *r4Observation {
+		return &r4Observation{Role: role, Window: window, Answers: map[string]identifierObservedAnswer{answerName: answer},
+			Tables: map[string][]r4TableRow{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}}
+	}
+	projection := only(right.Role+"|projection:"+memberPath, right.Window, answer)
 	prefix := "answer:" + answerName + ":" + memberPath
-	r4PreparedSourcesOf(right).Range(func(key, value any) bool {
-		path := key.(string)
-		if suffix, ok := strings.CutPrefix(path, prefix); ok {
-			r4PreparedRememberSource(&projection, "answer:"+answerName+":$"+suffix, value.(r4PreparedSource))
+	forget := r4PreparedShareFacts(right, projection, func(path string) (string, bool) {
+		suffix, ok := strings.CutPrefix(path, prefix)
+		return "answer:" + answerName + ":$" + suffix, ok && (suffix == "" || suffix[0] == '.' || suffix[0] == '[')
+	})
+	defer forget()
+	return r4PreparedBindSources(cfg, only(left.Role, left.Window, left.Answers[answerName]), projection)
+}
+
+// r4PreparedShareFacts gives to, an observation made from from's bytes under a role or window
+// start of its own, from's watched writes and, at each path of from that mapPath names a path of
+// to for, that path's source; a path mapPath answers false for takes no source in to. It answers
+// the function that forgets what it gave.
+func r4PreparedShareFacts(from, to *r4Observation, mapPath func(string) (string, bool)) func() {
+	r4PreparedSourcesOf(from).Range(func(key, value any) bool {
+		if path, ok := mapPath(key.(string)); ok {
+			r4PreparedRememberSource(to, path, value.(r4PreparedSource))
 		}
 		return true
 	})
-	leftProjection := *left
-	leftProjection.Answers = map[string]identifierObservedAnswer{answerName: left.Answers[answerName]}
-	return r4PreparedBindSources(cfg, &leftProjection, &projection)
+	toKey := r4PreparedSourceKey{to.Role, to.Window.Start}
+	if facts, ok := r4PreparedWriteFacts.Load(r4PreparedSourceKey{from.Role, from.Window.Start}); ok {
+		target, _ := r4PreparedWriteFacts.LoadOrStore(toKey, &sync.Map{})
+		facts.(*sync.Map).Range(func(source, writes any) bool {
+			prior, _ := target.(*sync.Map).Load(source)
+			held, _ := prior.([]r4PreparedWrite)
+			target.(*sync.Map).Store(source, append(append([]r4PreparedWrite(nil), held...), writes.([]r4PreparedWrite)...))
+			return true
+		})
+	}
+	return func() {
+		r4PreparedSourceFacts.Delete(toKey)
+		r4PreparedWriteFacts.Delete(toKey)
+	}
+}
+
+// r4PreparedCopyFacts is r4PreparedShareFacts for an observation a case derives from another and
+// compares: what it gives is forgotten when the test ends.
+func r4PreparedCopyFacts(t *testing.T, from, to *r4Observation, mapPath func(string) (string, bool)) {
+	t.Helper()
+	if (r4PreparedSourceKey{from.Role, from.Window.Start}) == (r4PreparedSourceKey{to.Role, to.Window.Start}) {
+		t.Fatalf("%s: a derived observation under its source's role and window start would hold its source's facts", to.Role)
+	}
+	t.Cleanup(r4PreparedShareFacts(from, to, mapPath))
 }
 
 // r4PreparedWrite is a stored timestamp a case watched one of its own operations write: the
