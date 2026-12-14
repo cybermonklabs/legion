@@ -348,6 +348,80 @@ func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 	}
 }
 
+// A caller counting deletes sent asks RefusesDelete before counting, so it must answer exactly
+// the refusal a real Delete answers before sending: the same ErrRefused classes and text, and nil
+// wherever the delete reaches the bucket. A delete's own bound (putOverhead) is wider than a
+// write's (watchOverhead): keys just inside and at the delete's bound, and one past the write's
+// bound but inside the delete's, must still delete. A key just past the delete's bound is refused.
+func TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers(t *testing.T) {
+	t.Parallel()
+	client, err := Connect([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream()
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	const bucket = "kv_refuses_delete"
+	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create bucket: %v", err)
+	}
+	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	bound := maxSubjectBytes - putOverhead(bucket)
+	writeBound := maxSubjectBytes - watchOverhead(bucket)
+	if writeBound+1 >= bound {
+		t.Fatalf("a write takes keys of up to %d bytes and a delete %d; want a key past the write's bound and inside the delete's", writeBound, bound)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		key     string
+		refused bool
+	}{
+		{"an ordinary key", "fits-d", false},
+		{"a key one byte inside the delete's bound", strings.Repeat("d", bound-1), false},
+		{"a key at the delete's bound", strings.Repeat("e", bound), false},
+		{"a key one byte past the delete's bound", strings.Repeat("f", bound+1), true},
+		{"a key past the write's bound and inside the delete's", strings.Repeat("w", writeBound+1), false},
+		{"a key past the server's protocol line", strings.Repeat("k", 5000), true},
+		{"a key holding an empty token", "sess..x", true},
+		{"a key holding a space", "ses bad", true},
+		{"a key outside nats.go's key alphabet", "ses:bad", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answered := kv.RefusesDelete(tc.key)
+			err := kv.Delete(tc.key)
+			refused := errors.Is(err, ErrRefused)
+			if err != nil && !refused {
+				t.Fatalf("delete of the %d-byte key = %v; want it deleted or refused", len(tc.key), err)
+			}
+			if refused != tc.refused {
+				t.Fatalf("delete of the %d-byte key = %v; want refused %v", len(tc.key), err, tc.refused)
+			}
+			if refused != (answered != nil) {
+				t.Fatalf("RefusesDelete = %v, delete = %v; want RefusesDelete to refuse exactly when the delete does", answered, err)
+			}
+			if !refused {
+				return
+			}
+			for _, class := range []error{ErrRefused, ErrTooLarge, ErrInvalidSubject, ErrInvalidKey, nats.ErrInvalidKey} {
+				if errors.Is(answered, class) != errors.Is(err, class) {
+					t.Fatalf("RefusesDelete = %v and delete = %v disagree on %v", answered, err, class)
+				}
+			}
+			if answered.Error() != err.Error() {
+				t.Fatalf("RefusesDelete says %q, the delete says %q; want the same refusal", answered, err)
+			}
+		})
+	}
+	if !client.Conn.IsConnected() {
+		t.Fatalf("the refusals left the connection %v, want it connected", client.Conn.Status())
+	}
+}
+
 // A key already in a bucket stays usable whatever this build would now refuse to write: a listener
 // built before the key check stored keys up to the length its own direct get could read. A write
 // of such a key is refused, since a key written now must stay readable and watchable; a read is

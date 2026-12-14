@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  A thread row of `GET /api/v1/me/replies` and `GET /api/v2/me/threads` whose thread starts from
+  an ask carries `ask_type`, the type the Inbox draws that ask as: `decision` for an ask written
+  as a document's ask block, `approval` for an approval request, else `question`. Two routes
+  narrow the Inbox's list writes by that type: `POST /api/v1/me/inbox/read-by-type`, Mark all
+  read, and `POST /api/v1/me/inbox/dismiss-by-type`, the dismissal and the restore by the list's
+  narrowing. Each takes the required `type` (`question`, `decision`, `approval`, `comment`,
+  `message`, `agent`) in place of `kind`, so a list narrowed to Comment and Message marks and
+  dismisses no ask's thread. `POST /api/v1/me/inbox/read`, `POST /api/v1/me/inbox/dismiss` and
+  `PATCH /api/v2/me/marks` keep their bodies. The Inbox draws a thread row as the type of the item
+  its thread starts from - Question, Decision, Approval, Comment, Message or Agent message - in its
+  icon, the Type filter and its counts and the Type bands, and has no Reply type: `/replies` and an
+  address naming `type=reply` open the list narrowed to Comment and Message.
+time: 2026-12-09T18:30:03Z
+custom:
+    Issue: inbox-thread-ask-type

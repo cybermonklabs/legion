@@ -59,9 +59,8 @@
 # a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
 # where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
 # job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a pull
-# request is edited, the event ci.yaml does not run on
-# (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says why it runs on no
-# other); its tests are in check-private-names.test.sh, those of the term list in
+# request is edited, the event ci.yaml does not run on; its tests are in
+# check-private-names.test.sh, those of the term list in
 # check-private-names-terms.test.sh, and those of the issue-key rule in
 # check-private-names-keys.test.sh.
 # check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
@@ -480,7 +479,7 @@ fi
 # THE ISSUE-KEY RULE (check-private-names.sh's rule 6: an issue key of the deployment's own
 # projects), over new text only. Its cutoff is derived, never typed: the commit that added
 # .github/issue-key-cutoff to the base branch is the one that told every worker to keep keys out
-# of this repository's text (skills/legion-worker/references/pr-body.md), and the cutoff is the
+# of this repository's text, and the cutoff is the
 # publish time of the earliest legion-v* release whose commit
 # contains it, found at a cost that does not grow with the releases (below). No such commit, or no
 # such release yet, and the rule is inactive; a history or a release GitHub does not answer is

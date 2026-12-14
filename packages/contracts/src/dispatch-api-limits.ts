@@ -4,13 +4,13 @@
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
- * access log markers, live socket settings, timing routes and `DISPATCH_ASKS_HEADER` here. Most
- * other constants the dashboard reads are in `dispatch-api-constants.ts`. This module builds no
- * schema either: it
- * imports only types, the ones it derives from that module's constants. The dashboard takes a
- * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
- * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
- * modules' schemas with the value.
+ * access log markers, live socket settings, timing routes, `DOCUMENT_DELETED_CLOSE_CODE` and
+ * `DISPATCH_ASKS_HEADER` here. Most other constants the dashboard reads are in
+ * `dispatch-api-constants.ts`. This module builds no schema either: it imports only types, the
+ * ones it derives from that module's constants. The dashboard takes a value of this module through
+ * its own subpath, `@legion/contracts/dispatch-api-limits`, never through
+ * `@legion/contracts/dispatch-api` or the package index: either would bring the area modules'
+ * schemas with the value.
  */
 import type {
   ASK_TURNS,
@@ -49,6 +49,16 @@ export type AskTurn = (typeof ASK_TURNS)[number];
 export type DeliveryCapability = (typeof DELIVERY_CAPABILITIES)[number];
 
 export type MessageDeliveryMode = DeliveryCapability;
+
+/**
+ * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
+ * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
+ * in one request: the entries within one screen of the view on its first load, and the next ones
+ * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
+ * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
+ * one number.
+ */
+export const HANDOFF_BODIES_MAX_IDS = 20;
 
 /**
  * The most bytes the entries of one `GET /api/v1/issues/{key}/handoffs/bodies` answer come to.
@@ -91,6 +101,24 @@ export const IDEMPOTENCY_KEY_INVALID = "KEY_INVALID";
  * header, so it is served the kept form.
  */
 export const DISPATCH_ASKS_HEADER = "Dispatch-Asks";
+
+/**
+ * The response header on Dispatch's read of one document whose retirement record holds it at the
+ * read's cut: `GET /api/v1/artifacts/{id}`, `GET /api/v1/issues/{key}/artifacts/{slug}` and
+ * `GET /api/v1/projects/{key}/artifacts/{slug}`. Its value is `DISPATCH_DOCUMENT_RETIRED_VALUE`,
+ * a structured-field boolean, as `IDEMPOTENCY_REPLAYED_HEADER`'s is. A retired document is in no
+ * list of its owner's documents and takes no new text, and each version it saved stays readable.
+ * The header, not a member of the answer's body, carries the fact, so a client of a release before
+ * it, which reads that body strictly, reads the same answer. An answer of a document that is not
+ * retired, an answer of a Dispatch older than the header, and every refusal carry none, so a
+ * reader says a document is retired only where the header says so. Generated into Go as
+ * `contracts.DispatchDocumentRetiredHeader`.
+ */
+export const DISPATCH_DOCUMENT_RETIRED_HEADER = "Dispatch-Document-Retired";
+
+/** The value `DISPATCH_DOCUMENT_RETIRED_HEADER` carries: a structured-field `true`. Generated into
+ *  Go as `contracts.DispatchDocumentRetiredValue`. */
+export const DISPATCH_DOCUMENT_RETIRED_VALUE = "?1";
 
 /**
  * The code of the `403` for a write by an access token the secrets broker issued that names a
@@ -138,6 +166,15 @@ export const SPEC_CHECK_OBSERVED_END =
  * dispatch-commands/job-result.ts). Generated into Go as `contracts.SpecCheckResultBound`.
  */
 export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
+
+/**
+ * The most writes a write's `WriteAdvice.session_writes_since_human` counts. Dispatch's read of
+ * the count stops at this number and sends it for any count at or above it, so this number means
+ * this many writes or more, and the `dispatch` command's cadence line says "or more" at it
+ * (packages/envoy-client's dispatch-commands/advice.ts). Generated into Go as
+ * `contracts.SessionWritesSinceHumanMax`.
+ */
+export const SESSION_WRITES_SINCE_HUMAN_MAX = 100;
 
 /** The codes of a repeat Dispatch gives no copy of its first answer for: `409 KEY_COMMITTED`, a
  *  write that landed, or a replayed 2xx reading `ANSWER_NOT_KEPT`. A client treats a write's as
@@ -289,6 +326,33 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
  *  that document answer (`409 DOC_SCHEMA`). Generated into Go as
  *  `contracts.DocumentSchemaCloseReason`. */
 export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
+
+/**
+ * The close code the document websocket (`/ws/doc/{room}`) closes a connection with when the
+ * connection is not of the document its page read: the count of deletes it carries is lower than
+ * the document's own (`artifact_deletions.delete_count`), so the document was deleted after the page read
+ * it, or the room it joined holds another document than the one that read answered, because the
+ * room was loaded before a delete the document has had since or has dropped an update. What the
+ * page holds of the document, and what it typed since, is not the document's to store. The page
+ * reads the count from the answer to its read of the document's text
+ * (`ArtifactText.delete_count`) and puts it on the socket's URL as `delete_count`; a page that
+ * carries none is admitted as before. The server closes with this code in place of any sync when
+ * a socket's admission finds the count lower, and, once the socket has joined a room, when the
+ * socket authenticates and the room is not the room the page's count names. The dashboard reads it
+ * as "this document was deleted since you opened it": it stops the provider, drops its copy of the
+ * document, and reads the document again, so the connection that follows carries the count of
+ * that read and sweeps the edits its browser kept at a lower count. The pinned
+ * `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
+ * (`HocuspocusProviderWebsocket.ts` `onClose`), so it would reconnect on this code with the same
+ * stale count; the page stops it. It is in the private 4000-4999 range beside
+ * `DOCUMENT_SCHEMA_CLOSE_CODE`, and 410 is HTTP's "Gone", which a read of a deleted document
+ * answers (`410 ARTIFACT_DELETED`). Generated into Go as `contracts.DocumentDeletedCloseCode`.
+ */
+export const DOCUMENT_DELETED_CLOSE_CODE = 4410;
+
+/** The reason the document websocket closes with `DOCUMENT_DELETED_CLOSE_CODE`. Generated into Go
+ *  as `contracts.DocumentDeletedCloseReason`. */
+export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
 
 /**
  * The close code the document websocket (`/ws/doc/{room}`) is to refuse one browser's update with

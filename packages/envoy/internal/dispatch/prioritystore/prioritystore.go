@@ -6,11 +6,10 @@
 // of its own tuples, and one transaction moves both
 // (store/migrations/20261112024320_priority_nodes.up.sql).
 //
-// The vocabulary is the node and tuple store's, which legion/INFRA-1149 is to add and this tree
-// does not hold yet, so these rows copy into that store's tables column for column the day it
-// lands: a state is StateLive or StateGone, a visibility is VisibilityProject, an attribute is a
-// tuple whose ToKind is KindValue and whose ToID is the value itself, and a write no event
-// recorded carries NoEvent.
+// This package uses graphstore's vocabulary. Its table columns match the corresponding columns
+// in graph_nodes and graph_tuples. A state is StateLive or StateGone. The visibility is VisibilityProject.
+// An attribute tuple uses KindValue for ToKind and the value itself for ToID.
+// A write with no recorded event uses NoEvent.
 //
 // A caller that wants a priority as it stands asks Read or List, one that wants how a fact got
 // here asks History, which serves an attribute and a relation alike, or Timeline, which is one

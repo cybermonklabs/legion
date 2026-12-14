@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -33,10 +34,10 @@ type inboxDocument struct {
 // fetch per ask. `answers` is empty on an Inbox row, which is an open ask; the issue ask list
 // fills it for the answered asks on the page.
 type askThread struct {
-	Replies   []shapedComment           `json:"replies"`
-	Edits     []askEditRead             `json:"edits"`
-	Answers   []model.AskAnswerWithTree `json:"answers"`
-	Followers []model.AskFollower       `json:"followers"`
+	Replies   []shapedComment                  `json:"replies"`
+	Edits     []askEditRead                    `json:"edits"`
+	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
+	Followers []model.AskFollower              `json:"followers"`
 	askReach
 }
 
@@ -103,7 +104,8 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 // empty. listInbox reads it twice, as its own filter and as the filter of `subjects`, the issues
 // its priority walk climbs from, so the walk climbs from the issue of every ask the read can list:
 // a change of which asks the Inbox lists moves the walk with it, and no listed ask reads a
-// resolved priority of null for want of a climb.
+// resolved priority of null for want of a climb. The count reads take it as the filter of their one
+// statement (inboxCountRowsStatement, api/inbox_counts.go), so they count the asks this read lists.
 var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`

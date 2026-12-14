@@ -60,7 +60,8 @@
 // a reply. Both are read off the SDK's stream of raw provider chunks, which the run asks for on
 // those two protocols and no other. The HTTP transport keeps no response body of its own: it is
 // the token, the endpoint's query parameters, the Final schema's place and order (see "The
-// structured reply") and the retry, and nothing else.
+// structured reply"), the retry, and the error status of each call's final attempt, which a run
+// that ended on that status reports in Result.Status.
 //
 // # Cache marks
 //

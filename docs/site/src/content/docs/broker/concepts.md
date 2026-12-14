@@ -62,10 +62,9 @@ neither (`<service account>==`): such a token acts as the account itself, names 
 service, and Dispatch records its writes under that account. An entry of that setting that names a
 project names its person. An entry of that setting whose fixed session is
 `legion-daemon:<its own project>` is a Legion daemon's own, and its token holds the OAuth scope
-`legion-status` too. Dispatch reads that scope (`DISPATCH_LEGION_STATUS_SCOPE`): where that setting
-is on, a write of a Legion issue's status needs it or the `person` scope, but for a status write of
-the architect of an issue above, which writes with its own broker token. No other token the exchange
-mints holds `legion-status`, whatever session it carries. A job entry, of
+`legion-status` too. Dispatch reads that scope as the proof of the daemon's own token for its step
+records, its plans and its role-holder publications. No other token the exchange mints holds
+`legion-status`, whatever session it carries. A job entry, of
 `BROKER_EXCHANGE_JOB_ACCOUNTS`, gives the pod's token its projects and no person: the token names
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
 Dispatch's project check runs. For an entry that names one project, that check judges the token as
@@ -74,10 +73,10 @@ reaches every public project and the private projects the entry lists. That list
 grant: at this release Dispatch does not read a `public` token's list, so such a token writes
 wherever a token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
 the pod's token a service and a fixed session instead, and no person and no project: the token holds
-the OAuth scope `read` alone. Dispatch serves such a token on the GET routes it classes as reads,
-and refuses it on every other route with `403 READ_ONLY_TOKEN`. The Envoy listener refuses it with
-`401`, and the
-NATS auth service refuses a connection that presents it as `not_a_session`
+the OAuth scope `read` alone.
+Dispatch serves the token on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
+Other routes refuse it with `403 READ_ONLY_TOKEN`.
+The Envoy listener refuses it with `401`, and the NATS auth service refuses a connection that presents it as `not_a_session`
 ([Operate](/legion/broker/operate/#what-to-run)). That token reads every read of Dispatch that
 needs no OAuth scope, for every project: each issue, closed and iceboxed ones included, with its
 documents, comments and asks. That includes a project's architecture at
@@ -92,13 +91,14 @@ for `read` is refused `invalid_request`: a job's token is minted whole, with no 
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It
 holds `read`, and `person` beside it when it acts for a person, never `approve` and never
-`legion-status`, so a Legion daemon's read token writes no status either. The trade may
+`legion-status`, so a Legion daemon's read token writes none of the daemon's records either. The trade may
 also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no later than the
-trade. Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers
-`as_of`, and `GET /api/v1/whoami` and `GET /api/v2/me` name the cut. Every other read, each other
-`/api/v2` read among them, refuses the token with `403 AS_OF_TOKEN_NOT_SERVED`: no `/api/v2` route
-answers `as_of`. A trade that asks for no scope gets the token it always got
-(`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
+trade.
+Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers `as_of`.
+`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
+Every other read and `GET /ws/live` refuse the token with `403 AS_OF_TOKEN_NOT_SERVED`.
+No `/api/v2` route answers `as_of`.
+A trade that asks for no scope gets the token it always got (`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
 
 A read trade makes, moves and extends no launcher credential, and its answer names none. A
 person's read trade still proves the sign-in with the box key. Its token names the launcher
@@ -627,7 +627,9 @@ marked with tags or annotations:
   `github-installations` for GitHub installation tokens a minter outside the broker stores
   ([Requests and grants](#requests-and-grants)),
   `google-login` for a Google authorized-user login, `azure-login` for the Entra tenant and client
-  ids of the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, released with the
+  ids of an Azure identity, released with a one-hour token of the secret's own Kubernetes
+  ServiceAccount (`system:serviceaccount:cipher-azure:<secret name>`, while `BROKER_AZURE_ISSUER`
+  is set), or, for the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, with the
   broker's own projected Azure token at human tier alone, `google-service-account` for one Google
   service account the broker mints a token as, or `anthropic-federation` for an Anthropic token
   the broker gets by federation as one Google service account. For each of the last two, the
@@ -854,7 +856,19 @@ makes and any caller may send right after writing a secret, and a request naming
 broker does not serve yet, which makes it reread that one name before refusing it (up to ten such
 rereads at once per session in each broker process, refilled one every ten seconds:
 `DefaultMissRereads` in `packages/envoy/internal/cipher/requests/machine_state.go`), so a secret
-created a moment ago is served on its first request.
+created a moment ago is served on its first request. On a 1Password store, which keeps to a daily
+budget of requests, that request's reread answers the broker's last good read of the vault.
+It makes no call even if reloads fail and that read is older than six minutes. A secret made
+since without `agent-secrets secret`, as in the 1Password app, is served from the next successful
+reload ([Operate](/legion/broker/operate/#what-to-run)).
+
+The 1Password request budget is a hard ceiling shared by all broker replicas, including Describe
+requests made under an earlier or another replica's larger allowance. Metadata holds earlier
+to reserve requests for value reads. At the ceiling, a reload fails before calling 1Password
+and keeps the policy's last good result; an uncached value read also returns a budget error.
+A value the cache can still serve makes no request and
+keeps its existing freshness rule: the budget never extends the six-minute lifetime of a kept
+value. Calls resume once the moving request window has room.
 
 The reread route tells a caller what the broker now serves only when an enrolled session signs
 the call. A call with no proof is answered `202` with `"accepted":true` and one fixed `reason` at
@@ -1159,12 +1173,12 @@ when the request that asked first is hidden by another of its projects before th
 so a reason of 80 projects costs a list five rounds of questions: half a second while Dispatch
 takes 100 ms an answer, inside the 5 seconds Dispatch waits for the list. The broker keeps at most
 4,096 answers at once and keeps no new one past that, so many people reading many such requests
-can leave their answers unkept, and each of their lists then asks again. While Dispatch cannot
-answer, a request it must ask about is left out of the pending list, and a grant it must ask
-about out of the grant list of everyone but that grant's approver and its session's operator,
-who still list it and may end it whatever project it touches, each with a line in the broker's
-log naming its record; its page answers 503 and shows only its record id, and an approval of it
-decides nothing. A list gives the requests it must ask Dispatch about at most 3 seconds from the
+can leave their answers unkept, and each of their lists then asks again.
+While Dispatch cannot answer, a request it must ask about is left out of the pending list.
+A grant it must ask about is left out of the grant list of each member who would list it through its approver group, while the grant's named approver and its session's operator still list it and may end it whatever project it touches.
+Each row left out has a line in the broker's log naming its record.
+Such a request's page answers 503 and shows only its record id, and an approval of it decides nothing.
+A list gives the requests it must ask Dispatch about at most 3 seconds from the
 moment it reads them, inside the 5 seconds Dispatch waits for it, and reads up to 64 of the
 requests waiting on its reader, and of its grants, at once, asking Dispatch at most 16 questions
 at once: a request whose answers have not come by then is left out of that list and logged the
@@ -1244,21 +1258,19 @@ got at once because it was the person stops releasing and is not reused, a grant
 still releases, and a grant of a secret whose `requesters` names the person ends for good. It also
 names no list of its own from then on, only its account's `BROKER_EXCHANGE_ACCOUNTS` project while
 that entry names the issuer the pod enrolled under, as any pod of no person does, so a grant of a
-private project's secret that its list named ends for good at its next release. The enrollment's own
-record keeps the person it was made for, so the grant log names them, and their **Live grants**
-still lists each grant of the pod they may see, naming no operator on it: the pod no longer acts for
-them, so they end a grant only if they approved it or its approver is `anyone`, and their revoke
-withholds nothing from the pod. A grant the policy gave the pod without asking names no approver
-either, so it is listed, as a service's pod's is, to every signed-in person who may see it, and its
-row reads **Ends with its machine login**: revoking the pod's login ends it. A grant of a private
-project they are not on, which the pod may now get through its exchange entry, is hidden from them
-as from anyone outside the project, and is on the pages of that project's people. The person it was
-made for still decides whether it gets anything at all: a broker with `BROKER_PROJECT_ACCESS_URL`
-asks Dispatch about that person at each request, approval, release and airlock connection of the
-pod, so the pod of a person Dispatch calls a restricted member is denied every secret
-`restricted-member` after the change as before it, and the pod's requests and releases are refused
-`503 MEMBER_KIND_UNCHECKABLE` while Dispatch cannot say what kind of member that person is and the
-broker last kept them as no full member.
+private project's secret that its list named ends for good at its next release.
+The enrollment's own record keeps the person it was made for, so the grant log names them.
+Their **Live grants** lists a grant of the pod only where its recorded approver is that person or a group the broker lists them in, and names no operator on it, since the pod no longer acts for them.
+They end a grant of the pod only as its approver, as a member of its approver group, or, where its approver is `anyone`, as any full member who may see it may, and their revoke withholds nothing from the pod.
+A grant the policy gave the pod without asking names no approver, and the pod acts for no person, so that grant is on no person's list, as a service's pod's grant is: revoking the pod's login ends it.
+A grant of a private project they are not on, which the pod may now get through its exchange entry, is hidden from them as from anyone outside the project, unless it names them as its approver.
+The person it was made for still decides
+whether it gets anything at all: a broker with `BROKER_PROJECT_ACCESS_URL` asks Dispatch about that
+person at each request, approval, release and airlock connection of the pod, so the pod of a person
+Dispatch calls a restricted member is denied every secret `restricted-member` after the change as
+before it, and the pod's requests and releases are refused `503 MEMBER_KIND_UNCHECKABLE` while
+Dispatch cannot say what kind of member that person is and the broker last kept them as no full
+member.
 [Operate](/legion/broker/operate/#what-to-run) says what else a removal or a move does.
 
 ### A group's secret
@@ -1566,11 +1578,41 @@ The broker evaluates every name
   To end a grant, revoke it. A type secret the broker stops serving, such as one whose
   `github-owners` is removed or malformed, stops releasing until the secret is served again.
 - A secret with `max-grant` needs a lifetime no longer than that duration. A request whose `--ttl`
-  (or, with none, the default of 15 minutes for a human-tier secret and 12 hours otherwise, or session length under `default-grant=session`) is longer is refused `GRANT_REQUIRES_LIFETIME` before the broker writes a request. A
-  `max-grant` set or lowered later holds what came before it to the new bound: a release that finds
-  a live grant lasting longer ends it for good (`GRANT_NOT_LIVE`), and a pending request that asked
-  for longer is no one's to approve (`NOT_APPROVER`), so its session cancels it and asks again
-  within the bound.
+  (or, with none, the default of 15 minutes for a human-tier secret and 12 hours otherwise, or
+  session length under `default-grant=session`) is longer is refused `GRANT_REQUIRES_LIFETIME`
+  before the broker writes a request. The create refusal also carries `max_lifetime_seconds`:
+  the limit in whole seconds, or the smallest limit when several bounded secrets are requested.
+  A refusal at the model judge's lifetime check carries the same field. The existing `code`
+  and `error` fields and the command's refusal text do not change.
+  A Go consumer can read the number with `cipherclient.LifetimeBound`. A broker that omits the
+  field supplies no bound; a consumer must stay refused, not parse its prose or guess a duration.
+  The command still requires the caller to choose `--ttl`; it does not retry automatically.
+  A granted lifetime is not a promise of an end time: read `expires_at` from the grant release.
+  A `max-grant` set or lowered later holds what came before it to the new bound: a release that
+  finds a live grant lasting longer ends it for good (`GRANT_NOT_LIVE`), and a pending request
+  that asked for longer is no one's to approve (`NOT_APPROVER`), so its session cancels it and
+  asks again within the bound. Neither of these non-create refusals carries the new field.
+- A service that needs an overlapping successor sends `replaces: "<grant id>"` beside its signed
+  request in `POST /v1/requests`, with the same names, target and lifetime as that grant.
+  A different lifetime is refused `400 REQUEST_INVALID`, whether shorter or longer, before
+  either a judge-bound or max-grant lifetime refusal is returned.
+  Cipher decides the new request under current policy; `replaces` grants no extra authority.
+  Reuse takes only a matching live grant whose actual end is later than the replaced grant's,
+  under all the ordinary approval-chain, policy, profile and proxy-kind checks. Concurrent
+  replacements share one successor. A retry may get a later live successor, not necessarily
+  the first one. Cipher records ordinary request and grant rows, with no predecessor link.
+  Unknown, foreign, revoked and expired grant IDs all get the same `404 NOT_FOUND` answer.
+  A grant of your own that lasts until its session ends (`default-grant=session`) needs no
+  successor, and no grant can end later than it: replacing one is refused `400 GRANT_NEVER_ENDS`
+  before anything is reused or written, and `cipherclient.GrantNeverEnds` reads that refusal.
+  Keep using that grant. An ordinary request for its names still gets it back.
+  A finite grant whose successor would end no later is refused `409 SUCCESSOR_NOT_LATER`.
+  Its `replaced_expires_at` gives the replaced grant's end; `cipherclient.SuccessorNotLater`
+  reads that refusal. No request, grant or audit row is written. Keep the replaced grant and
+  retry before that end. Both refusals come before the request's policy decision.
+  Acquiring a successor does not revoke the old grant: keep it for in-flight calls, then revoke
+  it when those calls finish. An ordinary request without `replaces` keeps ordinary reuse.
+  Deploy and pin a broker release that supports both fields before a service uses this protocol.
 - When every name is automatic, the request is granted at once.
 - Otherwise it is **pending**: the request carries a reason, and the broker writes a
   credential-request record for the approver to
@@ -1615,6 +1657,10 @@ lifetime and bounds it. The approver sees the lifetime the request asked for bef
 While a grant lives, a new request from the same session for exactly the same names and the same
 lifetime gets the same grant back, without asking anyone again, as long as the current policy still
 allows it.
+`GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
+lease-outage rule as a release. One statement judges both, and checks each grant's expiry
+against the clock after the statement's snapshot, so an expired grant is not listed beside
+a successor committed after its end.
 
 A grant binds to a session name under one principal.
 The box is still there: the grant hangs off one enrollment at a time, and a session reads it only by
@@ -2120,10 +2166,9 @@ allowed request on the pod, and again on that pod after the broker's policy vers
 the token it holds into every later allowed request while the grant lives; it never releases the
 token. The broker logs each such token's SHA-256 and the thumbprint of the key it is bound to
 (`broker: minted a grant's token`), one line per token it mints, never the token.
-Dispatch holds that token to its approve
-routes, on `/api/v1` and on `/api/v2`, and to the answer of an approval request among the asks, and
-answers every other route `403 APPROVE_ONLY_TOKEN` before it runs, the mint and the change of a
-personal token among them.
+Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `GET /api/v2/openapi`.
+Among asks it may answer only approval requests.
+Every other route refuses it with `403 APPROVE_ONLY_TOKEN` before it runs, including the mint and change of a personal token.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST
 /api/v1/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
 that is no approve route, a document's comment or an ask's decline among them, reaches Dispatch,
@@ -2671,10 +2716,11 @@ keeps the ordinary lifetime rules.
 
 An approval is the judge's own. The decision event's actor is `judge:<model id>` and its login is
 null, so no owner tag makes a judge's approval read as a person's. The request's `decided_by`
-holds that same string, which `agent-secrets status <request>` prints. The grant records the
-record's own approver — the secret's owner, or `anyone` for a shared secret — so the person who
-approves that secret lists the grant and can end it, and a judged grant of a shared secret is on
-every signed-in person's page.
+holds that same string, which `agent-secrets status <request>` prints.
+The grant records the record's own approver — the secret's owner, or `anyone` for a shared secret — and not the judge.
+So the person who approves that secret, or each member of the group that owns it, lists the grant and can end it.
+A judged grant of a shared secret is listed only to the person whose session holds it now, since `anyone` names no person.
+Any full member who may see it can still end it by its id ([revoke a session or a grant](/legion/broker/guides/revoke-a-session/#revoke-a-grant-in-dispatch)).
 
 A judged grant is held to the keys' `judge` tags in force rather than to a person's standing, and
 to the `admin` tag over both. Each release re-checks that the secret's `judge` tag still gives the
@@ -2829,8 +2875,10 @@ Three things the log does not say, which a reviewer has to be told:
 - A grant that reaches its own `expires_at` writes no row at all. What says when it ended is its
   `request.granted` row and that row's `lifetime_seconds`.
 - A minted token — `github-app`, `google-login` and `google-service-account` alike — lives its own
-  hour from the moment it was minted, an `azure-login` token until the broker's projected token it
-  carries ends, an `anthropic-federation` token as long as Anthropic's answer gave it, and a
+  hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
+  hour after its mint, or the end of the broker's projected token for the one secret
+  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` token as long as Anthropic's
+  answer gave it, and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.
   Revoking the grant stops the next release; it does not revoke a token the broker

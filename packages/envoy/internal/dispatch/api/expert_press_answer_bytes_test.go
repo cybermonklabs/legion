@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The pre-change trace's response_body values, including their final newlines.
-// Only the generated UUID and timestamp strings are marked for substitution.
+// Each case's response_body as the server at the case's head answered it, including its final
+// newline. Only the generated UUID and timestamp strings are marked for substitution.
 //
 //go:embed testdata/expert_press_baseline.json
 var expertPressBaselineJSON []byte
@@ -35,8 +35,8 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	rig := newExpertPressRig(t, database, agentSessions)
 	issueKey, askID := seedSmallExpertPress(t, rig, expertPressBaselineComment)
 	reads, writes := smallExpertPressCases(issueKey, askID)
-	if len(baseline.Cases) != len(reads)+len(writes)+1 {
-		t.Fatalf("baseline has %d cases, want %d", len(baseline.Cases), len(reads)+len(writes)+1)
+	if want := len(reads) + len(writes) + 1 + len(expertPressPreparedWrites); len(baseline.Cases) != want || len(baseline.Heads) != want {
+		t.Fatalf("baseline has %d cases and %d heads, want %d of each", len(baseline.Cases), len(baseline.Heads), want)
 	}
 
 	var askCreated, followedAt time.Time
@@ -79,21 +79,10 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 				baseline.require(t, tc.name, got, expertPressCommentFields(t, database, issueKey, expertPressNewComment, "")...)
 				return
 			}
-			var at string
-			if err := database.Pool.QueryRow(t.Context(), `
-				select payload #>> '{answer,at}' from events
-				where type = 'ask.answered' and issue_key = $1 and payload->>'id' = $2
-			`, issueKey, askID).Scan(&at); err != nil {
-				t.Fatalf("read the committed answer's time: %v", err)
-			}
-			answeredAt, err := time.Parse(time.RFC3339Nano, at)
-			if err != nil {
-				t.Fatalf("parse the committed answer's time: %v", err)
-			}
 			baseline.require(t, tc.name, got,
 				expertPressUUID(t, "id", askID),
 				expertPressTime(t, "created_at", askCreated),
-				expertPressTime(t, "answer.at", answeredAt),
+				expertPressTime(t, "answer.at", expertPressAnsweredAt(t, database, issueKey, askID)),
 			)
 		})
 	}
@@ -119,6 +108,42 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 			expertPressTime(t, "deliveries.0.created_at", attemptCreated),
 		)
 	})
+	rig.runPreparedWrites(t, issueKey, func(t *testing.T, name string, got []byte, target expertPressTarget) {
+		if name == expertPressAskReply {
+			reply := expertPressCommentFields(t, database, target.issueKey, expertPressReplyBody, "")
+			baseline.require(t, name, got, reply[0], expertPressUUID(t, "ask_id", target.askID), reply[1])
+			return
+		}
+		var created time.Time
+		if err := database.Pool.QueryRow(t.Context(), `select created_at from asks where id = $1`, target.askID).Scan(&created); err != nil {
+			t.Fatalf("read the ask block's ask: %v", err)
+		}
+		baseline.require(t, name, got,
+			expertPressUUID(t, "id", target.askID),
+			expertPressUUID(t, "block_artifact.id", target.artifactID),
+			expertPressTime(t, "created_at", created),
+			expertPressTime(t, "answer.at", expertPressAnsweredAt(t, database, target.issueKey, target.askID)),
+		)
+	})
+}
+
+// expertPressAnsweredAt is the time of the ask's newest answer, as the committed ask.answered event
+// that recorded it holds it.
+func expertPressAnsweredAt(t *testing.T, database *store.Store, issueKey, askID string) time.Time {
+	t.Helper()
+	var at string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select payload #>> '{answer,at}' from events
+		where type = 'ask.answered' and issue_key = $1 and payload->>'id' = $2
+		order by id desc limit 1
+	`, issueKey, askID).Scan(&at); err != nil {
+		t.Fatalf("read the committed answer's time: %v", err)
+	}
+	answeredAt, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		t.Fatalf("parse the committed answer's time: %v", err)
+	}
+	return answeredAt
 }
 
 func expertPressCommentFields(t *testing.T, database *store.Store, issueKey, body, prefix string) []expertPressGenerated {
@@ -155,8 +180,10 @@ func expertPressTime(t *testing.T, field string, value time.Time) expertPressGen
 	return expertPressGenerated{field, value.UTC().Format(time.RFC3339Nano)}
 }
 
+// expertPressWireBaseline is each case's captured response and, under the same name, the head of
+// the server that answered it.
 type expertPressWireBaseline struct {
-	Head  string            `json:"head"`
+	Heads map[string]string `json:"heads"`
 	Cases map[string]string `json:"cases"`
 }
 
@@ -165,6 +192,10 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 	want, found := baseline.Cases[name]
 	if !found {
 		t.Fatalf("pre-change baseline has no case %q", name)
+	}
+	head, found := baseline.Heads[name]
+	if !found {
+		t.Fatalf("pre-change baseline names no head for case %q", name)
 	}
 	// Replace only the captured fixture's named string values. The live body is never
 	// decoded or rewritten for the comparison, so aliases, order and escaping all matter.
@@ -194,6 +225,6 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 		}
 		start := max(0, at-40)
 		t.Errorf("response differs from pre-change %s at byte %d (got %d bytes, want %d)\n got: %.160q\nwant: %.160q",
-			baseline.Head, at, len(got), len(want), got[start:], want[start:])
+			head, at, len(got), len(want), got[start:], want[start:])
 	}
 }

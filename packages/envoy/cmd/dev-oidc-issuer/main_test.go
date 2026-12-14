@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +20,6 @@ import (
 	cipheridentity "github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -331,98 +329,6 @@ func idTokenClaims(t *testing.T, raw string) map[string]any {
 	return claims
 }
 
-// TestTheCodeFlowSignsInTheDefaultPersonUntilAnotherIsQueued drives the command through its flags:
-// discovery names the authorization and token endpoints; an authorization with none queued signs
-// in --sign-in-as's person, whose ID token, issued for the client's secret, carries the claims
-// Dispatch's domain rule and its sign-in pool group rule read; a person queued at
-// /_dev/sign-in-as is the next authorization's, once; and a code exchanged with another secret is
-// refused. The last sign-in goes through Dispatch's own client and both its rules, which name the
-// default person. Every ID token is verified on the row's fake, the issuer's clock.
-func TestTheCodeFlowSignsInTheDefaultPersonUntilAnotherIsQueued(t *testing.T) {
-	ctx := context.Background()
-	fake := clocktest.New(testStart)
-	// The trailing newline is the file's, not the secret's.
-	issuerURL := startRun(t, fake, "--code-flow", testClientID+"="+secretFile(t, testClientSecret+"\n")+"="+testCallback, "--sign-in-as", "Alice@D.example", "--sign-in-group", "dispatch-members")
-
-	authorizeEndpoint, tokenEndpoint := discoveryEndpoints(t, issuerURL)
-	verifier, err := oidc.NewOn(ctx, issuerURL, testClientID, fake)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signIn := func(nonce string) map[string]any {
-		t.Helper()
-		code := authorize(t, authorizeURL(authorizeEndpoint, testClientID, "state-"+nonce, nonce), "state-"+nonce)
-		status, body := exchangeCode(t, tokenEndpoint, testClientID, code, testClientSecret)
-		var tokens struct {
-			IDToken string `json:"id_token"`
-		}
-		if err := json.Unmarshal(body, &tokens); status != http.StatusOK || err != nil {
-			t.Fatalf("token exchange: status %d, body %s, want 200 with an ID token", status, body)
-		}
-		verified, err := verifier.Verify(ctx, tokens.IDToken)
-		if err != nil || verified.Nonce != nonce {
-			t.Fatalf("the ID token verifies %v with nonce %q, want verified with nonce %q", err, verified.Nonce, nonce)
-		}
-		return idTokenClaims(t, tokens.IDToken)
-	}
-	alice := map[string]any{"sub": "alice@d.example", "email": "alice@d.example", "email_verified": true, "hd": testDomain}
-	bob := map[string]any{"sub": "bob-account", "email": "bob@d.example", "email_verified": true, "hd": testDomain}
-	wantPerson := func(got, want map[string]any) {
-		t.Helper()
-		for claim, value := range want {
-			if got[claim] != value {
-				t.Errorf("the ID token's %s is %#v, want %#v (claims %v)", claim, got[claim], value, got)
-			}
-		}
-	}
-
-	wantPerson(signIn("nonce-1"), alice)
-
-	queue := func(body string) int {
-		t.Helper()
-		response, err := http.Post(issuerURL+"/_dev/sign-in-as", "application/json", strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		response.Body.Close()
-		return response.StatusCode
-	}
-	if status := queue(`["not", "claims"]`); status != http.StatusBadRequest {
-		t.Fatalf("POST /_dev/sign-in-as with a JSON array: status %d, want 400", status)
-	}
-	queued, _ := json.Marshal(bob)
-	if status := queue(string(queued)); status != http.StatusNoContent {
-		t.Fatalf("POST /_dev/sign-in-as: status %d, want 204", status)
-	}
-	wantPerson(signIn("nonce-2"), bob)
-
-	code := authorize(t, authorizeURL(authorizeEndpoint, testClientID, "state-wrong", "nonce-wrong"), "state-wrong")
-	if status, body := exchangeCode(t, tokenEndpoint, testClientID, code, "not-the-secret"); status != http.StatusUnauthorized || !strings.Contains(string(body), "invalid_client") {
-		t.Fatalf("token exchange with another secret: status %d, body %s, want 401 invalid_client", status, body)
-	}
-
-	flow := oidc.NewCodeFlow(issuerURL, testClientID, testClientSecret, testDomain)
-	flow.VerifyTokensOn(fake)
-	authURL, err := flow.AuthURL(ctx, testRedirect, "state-3", "nonce-3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	session, err := flow.Exchange(ctx, testRedirect, authorize(t, authURL, "state-3"), "nonce-3")
-	if err != nil {
-		t.Fatalf("Dispatch's code flow: %v", err)
-	}
-	email, err := identity.DomainRule{Domain: testDomain}.Person(session.Claims)
-	if err != nil || email != "alice@d.example" || session.Claims.Subject != "alice@d.example" {
-		t.Fatalf("Dispatch's domain rule names %q (%v) for subject %q, want alice@d.example, the default once bob's turn is spent", email, err, session.Claims.Subject)
-	}
-	if email, err := (identity.GroupRule{Group: "dispatch-members"}).Person(session.Claims); err != nil || email != "alice@d.example" {
-		t.Fatalf("Dispatch's group rule names %q (%v), want alice@d.example, a member of dispatch-members", email, err)
-	}
-	if _, err := (identity.GroupRule{Group: "other-group"}).Person(session.Claims); !errors.Is(err, identity.ErrNotMember) {
-		t.Fatalf("Dispatch's group rule for another group: %v, want ErrNotMember", err)
-	}
-}
-
 // TestTheSignInControlRefusesACallerOffLoopback sends /_dev/sign-in-as a request from an address
 // that is not loopback: it is refused 403 and queues nobody, so the issuer, which has no default
 // person, still refuses the next authorization.
@@ -477,7 +383,7 @@ func TestTheCodeFlowRedirectsOnlyToTheRegisteredCallback(t *testing.T) {
 // issued to one client is not the other's to exchange, and neither authenticates with the
 // other's secret.
 func TestOneIssuerServesTwoClients(t *testing.T) {
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
 	issuerURL := startRun(t, fake,
 		"--code-flow", testClientID+"="+secretFile(t, testClientSecret)+"="+testCallback,
@@ -495,10 +401,11 @@ func TestOneIssuerServesTwoClients(t *testing.T) {
 		if err := json.Unmarshal(body, &tokens); status != http.StatusOK || err != nil {
 			t.Fatalf("%s's token exchange: status %d, body %s, want 200 with an ID token", clientID, status, body)
 		}
-		verifier, err := oidc.NewOn(ctx, issuerURL, clientID, fake)
+		keys, err := oidc.NewKeys(ctx, issuerURL, oidc.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
 			t.Fatal(err)
 		}
+		verifier := oidc.NewWithKeysOn(issuerURL, clientID, keys, fake)
 		verified, err := verifier.Verify(ctx, tokens.IDToken)
 		if err != nil || verified.Nonce != nonce {
 			t.Fatalf("%s's ID token verifies %v with nonce %q, want verified with nonce %q", clientID, err, verified.Nonce, nonce)
@@ -639,16 +546,17 @@ func approveDeviceCode(t *testing.T, issuerURL, userCode string) (int, string) {
 // refused, and a grant polled once its advertised life has passed on the issuer's clock, the
 // row's fake, is expired_token.
 func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
 	// The trailing newline is the file's, not the secret's.
 	issuerURL := startRun(t, fake, "--device-flow", deviceClientID+"="+secretFile(t, deviceClientSecret+"\n"), "--sign-in-as", "Alice@D.example")
 	_, tokenEndpoint := discoveryEndpoints(t, issuerURL)
 	endpoint := deviceEndpoint(t, issuerURL)
-	verifier, err := oidc.NewOn(ctx, issuerURL, deviceClientID, fake)
+	keys, err := oidc.NewKeys(ctx, issuerURL, oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifier := oidc.NewWithKeysOn(issuerURL, deviceClientID, keys, fake)
 
 	ask := func() deviceAuthorization {
 		t.Helper()
@@ -834,7 +742,7 @@ func askActions(t *testing.T, requestURL, audience, bearer string) (int, string,
 // bearer, or none, the answer is GitHub's 401 shape, with this issuer as its source, and holds no
 // token.
 func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
 	file := filepath.Join(t.TempDir(), "actions-request-token")
 	issuerURL, stderr := startRunLogging(t, fake, "--actions-token", testRepository+"="+testWorkflow+"="+testRef+"="+file)
@@ -875,10 +783,11 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 		if len(answer) != 1 || !isString || value == "" {
 			t.Fatalf("the token request for %q answered %s, want the key value alone, holding a token", audience, body)
 		}
-		verifier, err := oidc.NewOn(ctx, issuerURL, verifiedFor, fake)
+		keys, err := oidc.NewKeys(ctx, issuerURL, oidc.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
 			t.Fatal(err)
 		}
+		verifier := oidc.NewWithKeysOn(issuerURL, verifiedFor, keys, fake)
 		if _, err := verifier.Verify(ctx, value); err != nil {
 			t.Fatalf("the token asked for %q does not verify against the issuer for %s: %v", audience, verifiedFor, err)
 		}

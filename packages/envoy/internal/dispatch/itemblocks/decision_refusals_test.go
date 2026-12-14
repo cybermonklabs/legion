@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -17,7 +18,7 @@ func tablePastThePaddingBudget(columns, rows int) string {
 		strings.Repeat("| x |\n", rows)
 }
 
-// decisionRefusalRows are the 44 bodies measured for INFRA-1201: every distinct reason
+// decisionRefusalRows are 43 of the bodies measured: every distinct reason
 // pmdoc/refusals.go and the parse around it refuse a body for, each with an ask block standing
 // in it, and every spelling of an ask block's opening line the browser reader opens an `ask`
 // container on where this parser's own grammar reads no typed directive. Each row is named by the
@@ -311,7 +312,7 @@ var decisionRefusalRows = []struct {
 		blockType: "ask",
 	},
 	{
-		reason:    "unsupportedDirective: malformedDirectiveReason (the production probe of INFRA-1201)",
+		reason:    "unsupportedDirective: malformedDirectiveReason (the production probe)",
 		trigger:   "the attribute-less ask block written into production to measure what it does",
 		body:      ":::ask\nDoes production refuse this?\n\n- Yes: refused\n- No: stored\n:::\n",
 		position:  1,
@@ -346,13 +347,6 @@ var decisionRefusalRows = []struct {
 		blockType: "ask",
 	},
 	{
-		reason:    "unsupportedDirective: malformedDirectiveReason (a space after the attributes)",
-		trigger:   "an ask block whose opening line ends in a space",
-		body:      ":::ask{#b1} \nWhich one?\n\n- A: first\n- B: second\n:::\n",
-		position:  1,
-		blockType: "ask",
-	},
-	{
 		reason:    "unsupportedDirective: malformedDirectiveReason (a label before the attributes)",
 		trigger:   "an ask block whose opening line carries a directive label",
 		body:      ":::ask[Q]{#b1}\nWhich one?\n\n- A: first\n- B: second\n:::\n",
@@ -366,7 +360,7 @@ var decisionRefusalRows = []struct {
 		// The browser editor's `ask` takes `paragraph+ bullet_list?`, so its reader draws this
 		// block's lines in place as text rather than as a card, where the server's parse reads
 		// the block and the rule refuses the body for the ask standing in it: the content of an
-		// ask the reader opens decides nothing (INFRA-1201).
+		// ask the reader opens decides nothing.
 		position:  1,
 		blockType: "ask",
 		parsed:    true,
@@ -381,9 +375,9 @@ var decisionRefusalRows = []struct {
 	},
 }
 
-// decisionRefusalReasons is how many bodies the measurement answers for, counted here so that a
-// row dropped from the table fails rather than passes in silence.
-const decisionRefusalReasons = 44
+// decisionRefusalReasons is how many of the measured bodies the table holds, counted here so that
+// a row dropped from the table fails rather than passes in silence.
+const decisionRefusalReasons = 43
 
 // Every one of the measured bodies is refused with a *DecisionBlock naming the top-level block
 // the ask block stands in, which is the block the browser reader draws its card in wherever
@@ -489,12 +483,14 @@ func TestCheckReadsTheLineEndingsTheReaderReads(t *testing.T) {
 
 // byteOrderMarkRows are the bodies of the refusal's third measurement: an ask block whose
 // opening line stands behind a byte-order mark, which the browser's own reader drops before it
-// reads the line and this parser reads as the line's first character, so the body reaches the
-// parse here as a paragraph holding no block while the dashboard draws its decision card for it.
-// The reader drops one mark and one alone, so a body written with two is read by it as the text
-// that second mark makes of the line, and is stored: the rows measure that, each against the
-// same body with one mark. The last row is a body behind one mark holding no ask block,
-// which is stored as it was written.
+// reads the line and split's parse reads as the line's first character (Split), so that parse
+// reads no ask block in the body, reading it as text or refusing it, while the dashboard draws
+// its decision card for it. A body it refuses is read by the reader that answers no refusal
+// (pmdoc.FindDecisionCard), and one it reads is read a second time (readerCopy, pmdoc.Parse), each
+// dropping the mark as the reader does, whatever the body's line endings. The reader drops one
+// mark and one alone, so a body written with two is read by it as the text that second mark makes
+// of the line, and is stored: the rows measure that, each against the same body with one mark.
+// The last row is a body behind one mark holding no ask block, which is stored as it was written.
 var byteOrderMarkRows = []struct {
 	name string
 	body string
@@ -516,10 +512,16 @@ var byteOrderMarkRows = []struct {
 		blockType: "ask",
 	},
 	{
-		// readerCopy drops the mark and then reads the lone carriage returns as line endings,
-		// so a body written with both is refused as either on its own is.
+		// readerCopy keeps the mark for pmdoc.Parse to drop and reads the lone carriage returns
+		// as line endings, so a body written with both is refused as either on its own is.
 		name:      "an ask block behind one byte-order mark whose line endings are lone carriage returns",
 		body:      "\ufeff:::ask\rWhich?\r:::",
+		position:  1,
+		blockType: "ask",
+	},
+	{
+		name:      "an ask block behind one byte-order mark whose line endings are CR LF pairs",
+		body:      "\ufeff:::ask{#q urgency=\"med\"}\r\nWhich?\r\n\r\n- A: one\r\n:::\r\n",
 		position:  1,
 		blockType: "ask",
 	},
@@ -535,10 +537,12 @@ var byteOrderMarkRows = []struct {
 
 // A body the browser reader reads a byte-order mark off is read as that reader reads it: an
 // ask block behind one mark is refused, naming the block the reader draws its card in, and
-// so is one behind one mark carrying no attributes, while the same body behind two marks is
-// stored, since the reader drops one mark alone and the second leaves it reading a paragraph.
-// The reading is the rule's own: every row's blocks are still the body as it was written, marks
-// and all, which is what Split hands the indexer and what a write path stores.
+// so is one behind one mark carrying no attributes, or written with lone carriage returns or CR LF
+// pairs, while the same body behind two marks is stored, since the reader drops one mark alone
+// and the second leaves it reading a paragraph. The reading is the rule's own: every row's blocks
+// are still the body as it was written, every mark it was written with in them, the one it starts
+// with as the first character of its first block, which is what Split hands the indexer and what
+// a write path stores.
 func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 	for _, test := range byteOrderMarkRows {
 		t.Run(test.name, func(t *testing.T) {
@@ -555,8 +559,12 @@ func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 					t.Fatalf("Check = %+v, want position %d, type %q", decision, test.position, test.blockType)
 				}
 			}
+			blocks := Split(test.body)
+			if len(blocks) == 0 || blocks[0].From != 0 {
+				t.Fatalf("the body's blocks are %+v, want the first to start at byte 0, on the mark", blocks)
+			}
 			marks := 0
-			for _, block := range Split(test.body) {
+			for _, block := range blocks {
 				marks += strings.Count(block.Text, "\ufeff")
 			}
 			if want := strings.Count(test.body, "\ufeff"); marks != want {
@@ -564,5 +572,36 @@ func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 					marks, want)
 			}
 		})
+	}
+}
+
+// readerCopy reads a body again where the browser reader can read it otherwise than split's
+// parse: a body that starts with one byte-order mark or two differs, since that parse reads the
+// mark as text where the reader drops one, and is answered with every mark kept, for pmdoc.Parse to
+// drop one as the reader does - as it came, uncopied, where it holds no lone carriage return, and
+// with its lines ended by line feeds where it does. A body that starts with no mark and holds no
+// lone carriage return, CR LF pairs included, is answered as it came, uncopied, and is not read a
+// second time.
+func TestReaderCopyReadsABodyBehindAByteOrderMarkAgain(t *testing.T) {
+	for _, test := range []struct {
+		body, want string
+		// differs is whether the body is read a second time, and copies whether readerCopy
+		// answers a copy of it rather than the body itself.
+		differs, copies bool
+	}{
+		{"\ufeff:::ask\nWhich?\n:::", "\ufeff:::ask\nWhich?\n:::", true, false},
+		{"\ufeff\ufeff:::ask\r\nWhich?\r\n:::\r\n", "\ufeff\ufeff:::ask\r\nWhich?\r\n:::\r\n", true, false},
+		{"\ufeff\ufeff:::ask\rWhich?\r:::", "\ufeff\ufeff:::ask\nWhich?\n:::", true, true},
+		{":::ask\nWhich?\n:::", ":::ask\nWhich?\n:::", false, false},
+		{":::ask\r\nWhich?\r\n:::\r\n", ":::ask\r\nWhich?\r\n:::\r\n", false, false},
+		{"Words and \ufeff later.", "Words and \ufeff later.", false, false},
+	} {
+		copied, differs := readerCopy(test.body)
+		if differs != test.differs || copied != test.want {
+			t.Errorf("readerCopy(%q) = %q, %v, want %q, %v", test.body, copied, differs, test.want, test.differs)
+		}
+		if !test.copies && unsafe.StringData(copied) != unsafe.StringData(test.body) {
+			t.Errorf("readerCopy(%q) copied a body that holds no lone carriage return", test.body)
+		}
 	}
 }

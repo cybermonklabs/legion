@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Dispatch reads the issue-create scope and admits it in personal-token storage without changing
+  existing tokens or the column default. DISPATCH_ISSUE_CREATE_SCOPE is off by default; on, both
+  issue-create APIs and external imports require person or issue-create on the authenticated
+  credential and otherwise answer 403 ISSUE_CREATE_SCOPE_REQUIRED before writing an issue,
+  parent link, graph node or event. Existing access, P0 and parent rules still apply. The GCP
+  Dispatch component exposes the default-off issueCreateScope input. Sign-in and personal-token
+  mint and edit APIs do not grant the new scope in this reader release.
+time: 2026-12-11T03:54:06Z
+custom:
+    Issue: pr8907

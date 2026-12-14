@@ -43,6 +43,9 @@
         }
       ]
     },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    },
     "written": {
       "type": "string"
     }

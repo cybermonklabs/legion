@@ -6,7 +6,6 @@ import {
   cardPaths,
   fromEntry,
   type StatementWords,
-  textBelowHeading,
   withStatementTexts,
 } from "../decision-card/adapters";
 import {
@@ -16,6 +15,7 @@ import {
 } from "../decision-card/DecisionCard";
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
+import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
@@ -28,10 +28,17 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so neither a heading of the text nor the plain block that names
  *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage is a
- *  record of the document the decision is written in (`source`). The card hands its renderer a
- *  new text object on each of its renders - a placement the margin moved, a hover, the card
- *  selected - so the body is made again only when the words, their reading or the name change:
- *  a body made from a reading holds a new copy of it (`tree`), which paints the passage again. */
+ *  record of the document the decision is written in (`source`), read with the extent the text
+ *  below the heading has (`DecisionText.wholeText`): below a reading, its references are read from
+ *  the decision's whole markdown with the decision's own extent; with none, from its blocks
+ *  joined, read as a piece and spelled as one for the parse that draws it (`pieceMarkdown`),
+ *  since `blocksBelowHeading` drops a whole text's one leading byte order mark before it splits
+ *  and every block is a piece of the text.
+ *  The card hands its renderer a new text object on each of its renders - a placement the margin
+ *  moved, a hover, the card selected - so the body is made again only when the words, their
+ *  reading, their extent or the name change: a body made from a reading holds a new copy of it
+ *  (`tree`), which paints the passage again and takes a reader's selection of its words off the
+ *  page. */
 function MarginDecisionText({
   name,
   source,
@@ -41,14 +48,14 @@ function MarginDecisionText({
   readonly source: TextSource | undefined;
   readonly text: DecisionText;
 }): ReactNode {
-  const { markdown, tree } = text;
-  const body = useMemo(() => textBelowHeading({ markdown, tree }, name), [markdown, tree, name]);
+  const body = useTextBelowHeading(text, name);
   return (
     <MarkdownBody
       markdown={body.markdown}
       source={source}
       surface="margin-decision-passage"
       tree={body.tree}
+      wholeText={body.wholeText}
     />
   );
 }
@@ -82,9 +89,14 @@ export function DecisionCard({
   statementExcerpt: (reference: string) => StatementWords;
 }): ReactNode {
   const { decision } = item;
+  // Two memos, as `fromEntry` copies a decision block's reading on each call (`ownTree`): the
+  // reading is made again only when the decision changes, so a new lookup of the statements'
+  // names keeps it, and with it the nodes the passage was painted into (`MarginDecisionText`).
+  // `withStatementTexts` keeps the card's text and its reading.
+  const cardDecision = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
-    () => withStatementTexts(fromEntry(decision), statementExcerpt),
-    [decision, statementExcerpt]
+    () => withStatementTexts(cardDecision, statementExcerpt),
+    [cardDecision, statementExcerpt]
   );
   const route = parseDispatchReference(decision.ref);
   // A decision names the record it was made in; one naming no page of this dashboard - a
@@ -104,6 +116,8 @@ export function DecisionCard({
     authorLine: false,
     decision: shown,
     heading: {
+      // An ask's question is a whole stored text; a decision's name is cut from its words, a
+      // piece of its document.
       node: (
         <MarkdownBody
           markdown={decisionHeading(decision)}
@@ -111,6 +125,7 @@ export function DecisionCard({
           surface="margin-decision-passage"
           tree={headingTree}
           variant="inline"
+          wholeText={decision.question !== null}
         />
       ),
       words: heading,
@@ -169,6 +184,9 @@ export function DecisionCard({
 /** A decision card's key in its region's stack (`useCardStack`). */
 const decisionKey = (item: DecisionMarginItem): string => item.id;
 
+/** A decision's block, or null where it is not drawn. Its card is placed by that block, or,
+ *  where folds hide it, by the block's outermost ancestor-or-self that a fold hides (`foldAnchor`,
+ *  in `useCardStack`), so that no box read lays out what a fold hides. */
 function decisionElementFor(item: DecisionMarginItem): HTMLElement | null {
   return document.querySelector<HTMLElement>(
     `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(item.blockId)}"]`
@@ -207,8 +225,8 @@ export function DecisionList({
 }): ReactNode {
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
-  // A card wants its block's height in the document; one whose block has no placement yet
-  // stacks below the card before it.
+  // A card wants its block's height in the document; one whose block a fold hides wants its
+  // fold's place, and one whose block has no placement yet stacks below the card before it.
   const placementOf = (item: DecisionMarginItem) => blockPlacements.get(item.blockId);
   const { cardRef, height, region, topOf } = useCardStack(
     decisions,

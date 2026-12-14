@@ -1,9 +1,7 @@
 /**
  * How a test reads the list items CommonMark finds in Markdown, from the tree
- * `mdast-util-from-markdown` builds: `e2e/rich-list-tab.e2e.ts` reads a stored description with
- * it, `features/conversation/textarea-list-tab.test.ts` a writing box's text, and
- * `features/conversation/list-item-writers.test.ts` the textarea's text and the Markdown the Proof
- * engine writes, so each names an item by the same words.
+ * `mdast-util-from-markdown` builds, so that every test that reads them names an item by the
+ * same words.
  */
 
 /** A node of the tree `fromMarkdown` builds, as far as a list reader looks into it. */

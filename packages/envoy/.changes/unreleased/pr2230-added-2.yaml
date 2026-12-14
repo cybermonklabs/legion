@@ -1,0 +1,57 @@
+kind: Added
+body: |-
+  Dispatch records a stopped Legion agent as a delivery's recipient. A targeted
+  message (on an issue or on the agent's conversation page) or a mention whose session the
+  listener holds no record of, or whose role has no live holder, goes out only where the
+  listener's own lookup of its target says on its 404 that a Legion daemon takes the send:
+  `handoff: true` on the session lookup (`GET /v1/registry/{id}?include=unresponsive,stopped`),
+  `answering: true` on the role lookup (`GET /v1/roles/{role}`). Dispatch reads no Legion agent
+  registry and chooses no stopped session itself. A session whose lookup says `handoff` is the
+  attempt's session whatever the delivery mode (the capability check is skipped), the send goes
+  to it through the listener, which hands it to the agent's daemon, so the attempt is `sent`,
+  and the reply the daemon posts as that session on that attempt is accepted. That send carries
+  no role mark, a role's route included; like every send Dispatch makes, it carries the source
+  `dispatch` and is made on Dispatch's own identity at the listener, as the publish for a role
+  (below) is. A send that checks the attempt's pinned session
+  again first - a mention's, and a targeted message's after a listener take-over or when a sweep
+  resumes it - finds the listener's known-session record of that stopped session and is marked
+  with the role.
+  The listener's send route then hands a send marked with a role whose claim does not name its
+  target to the daemon of that role's newest session, while no session holds the role live and
+  on the conditions a role publish's hand-off has (its project answering, the session gone,
+  whether its issue has left the workflow or not), and answers it 200 with that
+  session as recipient, rather than keep it on the role's kept lane. A role that another session
+  holds live, such as one a person's resumed or forked session took over, is kept on that lane
+  for that holder, with nothing handed to the stopped session's daemon.
+  A target whose lookup carries neither field - its project's daemon runs without `answers` or
+  never said it does, an edge listener, which hands nothing off, or a listener of an earlier
+  release, which leaves both out - keeps the listener's own answer and is sent nothing: a
+  mention fails `no live session <id>`, a role message gets the listener's no-holder text
+  naming no session and nothing is published, and a targeted message to a session is queued by
+  Dispatch on the session's own subject. A send the listener then refuses because no daemon
+  answers for that agent, or answers `state: stopped` because it only stored the message for
+  the stopped session, records the listener's own answer and session, as for a lookup that
+  carries no `handoff`: a mention fails, and a targeted message to the session is queued by
+  Dispatch, whose copy the listener hands to the agent's daemon after its one agent wait, in
+  place of the wake, when that daemon answers by then. The Dispatch Envoy client's `Send`
+  reports the listener's 404 as an error matching `ErrNotFound`, carrying the listener's own
+  text.
+
+  A role whose lookup says `answering` is published for: Dispatch publishes the message on the
+  role's topic, on its own identity, with `keep` and naming the comment or message it delivers
+  (`dispatch_post`), and the attempt records what the listener answers. A 200 naming the
+  role's stopped session the listener handed the message to (`recipient`), or a live session
+  that took the role meanwhile (`holder`), is `sent` to that session, the message's receipt
+  naming it by the title Dispatch's own session-title read gives it, or none. A 202 - the
+  listener kept the message on the role's kept lane for the role's first holder, though it names
+  no source session, and woke the role - is `queued` with no session. When that
+  copy's hour ends with no session taking it, or the role's live holder does not take its
+  delivery mode, the listener tells Dispatch, which records the attempt `failed`. The Dispatch
+  Envoy client reports the session lookup's `handoff` on its `ErrNotFound` (`HandsOff`) and the
+  role lookup's `answering` on its `ErrNoRoleHolder` (`RoleAnswers`), and `PublishToRole`
+  returns the session the publish answer names as `recipient` or `holder`. A role whose lookup
+  leaves `answering` out, every role that is no Legion workflow role among them, keeps the
+  listener's own no-holder answer, recorded against no session, and nothing is published.
+time: 2026-11-08T10:01:00.000000000Z
+custom:
+    Issue: pr2230

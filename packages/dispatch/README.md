@@ -13,6 +13,18 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+The issue outline keeps held content when a source refresh fails.
+A source read that fails before its first answer shows its own Retry.
+
+The Inbox keeps a row under the reader's focus or pointer when another read removes it from the list.
+This includes a priority change that puts the row outside the current filter.
+The row stays in its previous group until the reader moves away.
+A hand-on is made with Hand this question to, in the card's More actions menu.
+A successful Assign to me or hand-on removes the row only if it leaves the reader's list.
+A change the reader makes to the list's own filters, section, agent or view removes the row at once only if the new list excludes it, as typing in the search box does.
+These rules do not depend on whether another row shares the group.
+While a reading view hides the list, a pointer left over the old list row does not keep that row or view open.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -30,8 +42,21 @@ Anchored comment and decision cards keep their wanted positions beside the docum
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
 After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
 
+While a decision card stays mounted, Dashboard's Waiting list keeps the nodes of its heading and text when the decisions read answers that decision unchanged, even when the names read changes.
+A table's sideways scroll, a selection and a link's focus in that text survive such a redraw while the card's nodes stay in place in the page, with no removal and reinsertion; the page does not promise to keep them through a redraw that moves those nodes.
+A decision whose text changed is drawn with its new text.
+
 A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
 Its accessible name does not wait for the remaining document blocks to finish building.
+
+An agent conversation's empty message box keeps a one-row height at every width.
+Its ordinary hint starts with the delivery mode, including while a phone's keyboard hides the footer.
+A pending session switch keeps its waiting hint instead.
+The session name and optional shell/command hints may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
+A nonempty draft still grows to fit multiple lines.
+A redraw of the box while a keystroke is still being stored, such as a width change, keeps the reader's text and caret where they put them, also inside an open composition.
+With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
+This uses an additional controls row instead of cutting off the delivery mode.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
@@ -39,6 +64,160 @@ That is the whole window the dashboard guards: a change made before the file was
 Every attempt of one press sends that one token, because the idempotency key covers the whole request body.
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
+
+## Document editing
+
+Move a paragraph, heading or list item with Cmd+Shift+Up/Down on macOS.
+Use Alt+Shift+Up/Down on other systems.
+Ctrl+Shift+Up/Down still selects text.
+A text selection moves every block or item it touches, with each item's descendants.
+A heading moves with its whole section, whether folded or unfolded.
+You can also drag the left-gutter handle to the destination line.
+Each move is one undo step.
+Mod+Z undoes your own document edits without undoing another reader's changes.
+Mod+Shift+Z redoes them.
+Undo and Redo also work while the document's remaining blocks load.
+Moving the caret adds no Undo step and preserves Redo, including when the editor updates list numbering.
+In an issue-page row editor, a move or a drop that would change anything outside the row's block does nothing, and Undo stays inside that block.
+Undo and Redo there follow that editor's own history alone, and do nothing once it has nothing left to undo or redo.
+So an Undo of a move in a row editor can lose words another reader typed in the moved item after the move.
+
+Formatting shortcuts such as Mod+B use the text selected by Shift+Home or Shift+Arrow, even when pressed immediately after the selection key.
+
+One 24 px-wide control sits inside the page column's left margin without moving or narrowing text.
+Click its arrow to fold or unfold a block.
+Drag the same control to move it.
+Blocks that cannot fold show a Move block handle instead.
+A mouse or trackpad shows the control for the block under it, also on a device with a touch screen.
+Touch input shows the control only for the caret's block.
+On a device with a coarse pointer the control is 44 px tall.
+Its center aligns with the block's first rendered line, even when the text wraps.
+An empty text block shows no control.
+Read-only documents allow local folding, but the control cannot be dragged.
+
+A move cuts and pastes the moved unit in the shared document.
+Passed blocks retain their identity and peer edits.
+Later peer edits in the moved unit survive Undo and Redo.
+An edit made inside the moved unit before that peer receives the move can be lost.
+The mover's earlier Undo steps inside that unit need not reach past the move.
+
+Use the gutter arrow or Mod+Alt+F to fold or unfold a heading or list item.
+`Mod` means Cmd on macOS and Ctrl elsewhere.
+A heading folds its section up to, but not including, the next heading of equal or higher level.
+Your own move keeps your folds, and a folded heading you move stays folded over the same section.
+A fold hides only the blocks its section held when you folded it, so a block you add, move or drop there later stays visible.
+While a long document is still loading, the blocks that arrive inside a folded section are hidden with it, and the fold stays closed.
+Another reader's change that takes away a folded heading, or adds or takes away a block anywhere inside a folded section or list item, opens that fold whole.
+Their move, deletion or Enter there opens it, even inside a nested list, but their typing inside a hidden block keeps it closed.
+A drop lands where its line shows, never among a fold's hidden blocks.
+Moving a block up past a fold's hidden blocks puts it before the visible block above them.
+A heading moved up instead crosses the preceding section of its own level.
+Moving a block down past a fold's hidden blocks puts it after the next visible block and its section.
+With no visible block below them, the block stays where it is.
+A list item folds the blocks after its first paragraph.
+Folds affect only your view, not the shared document or undo history.
+Browser Find can reveal folded text.
+Margin placements for blocks and marks inside a fold use the position of their outermost hidden block.
+Define's answer to a selection that starts or ends inside a fold stands beside the fold, not beside the folded text.
+Selecting a margin card whose text a fold hides opens that fold.
+Folding it again keeps it folded: the scroll corrections that follow as late content draws do not reopen it.
+The block-placement pass reads each hidden block's box once, without laying out its hidden descendants.
+A selection that starts outside a fold can end inside it without opening it.
+Keyboard scrolling places a hidden selection end at its fold.
+Formatting Markdown inside a fold does not move the page.
+Place-keeping resumes when the fold opens.
+
+Open the insert menu on an empty editor line with one of these controls:
+
+- The `+` beside the line.
+
+- `/` typed at the start of the line.
+
+- Ctrl+/ (Cmd+/ on a Mac).
+
+In a table, Ctrl+/ opens the table menu instead.
+
+The insert menu offers these items where the line permits them:
+
+- Table
+
+- Image
+
+- Bullet list
+
+- Numbered list
+
+- Task list
+
+- Heading 1, Heading 2 and Heading 3
+
+- Quote
+
+- Code block
+
+- Divider
+
+- Link
+
+Select an item with the pointer.
+Or type the start of its name to filter the list.
+Press Enter to select the filtered item.
+A letter typed into a menu opened with `+` or Ctrl+/ starts that query after `/`.
+Escape closes the menu.
+A `/` typed as text stays text.
+
+Each of these blocks replaces the empty line as typing its Markdown marker there would:
+
+- Bullet list: `- `
+
+- Numbered list: `1. `
+
+- Task list: `- [ ] `
+
+- Heading 1, Heading 2 and Heading 3: `# ` through `### `
+
+- Quote: `> `
+
+- Code block: three backticks and a space
+
+- Divider: `---`
+
+The stored Markdown is the same as typed content.
+Other readers see the block.
+Undo restores the document in one step.
+The caret is in the new block's text.
+
+Link opens the address box on the empty line.
+Press Enter to write a link whose text is the address.
+Press Escape to close the box.
+
+Select editable text and press Mod+K to enter a link address.
+The address box shows the existing link's address.
+Apply writes the link, and Escape or Cancel returns to the selected text without a change.
+With no editable selection, Mod+K still opens Dispatch search.
+
+A peer's edit keeps the address box open unless it removes or rewrites the selected text or the menu's empty line.
+This applies to Mod+K and the insert menu's Link action.
+The typed address stays in the open box.
+The link's place moves with the document text.
+
+Pasting a URL over selected text links those words instead of replacing them.
+
+Type `[ ] ` at the start of an existing list item to make a task.
+The same conversion happens when plain Enter follows `[ ]` there.
+Press Mod+Enter in a task's text to toggle its checkbox.
+Read-only and comment-only access permit local folds but no content changes through these actions.
+
+The editor marks each person's typed words with their authorship (`proofAuthored`).
+The document's Yjs state stores those marks.
+The editor draws them as `<span data-proof="authored" data-by="human:<login>">`.
+The server's Markdown writes no such span.
+
+Typing a Markdown marker on an empty line turns the line into that block.
+Examples are `## `, three backticks and a space, and `> `.
+Block conversion adds no author mark.
+The text around it keeps its authorship.
+Text typed into the new block carries the typist's mark.
 
 ## Code in Markdown
 
@@ -133,17 +312,20 @@ Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it
 `postgres://` URL whose host (its `host` query parameter when it has one, as for libpq) is
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
 every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
-starts or reuses the `dispatch-pg` container, and creates database `dispatch_local` in it once.
-That script runs the container from its pinned image, pgvector on PostgreSQL 18, the version
-Dispatch's tests and dev databases run; Dispatch's migrations need its `vector` extension. They
-also need `btree_gin`, a contrib extension that PostgreSQL includes, and a migration creates each
-of the two extensions. The script refuses a `dispatch-pg` on any other image or major and prints the
-commands that dump its databases and restore them into a new container on the pinned image,
-quoted so they paste as they read. The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
-`PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
-unset, the OS chooses each, so two instances never collide; set, the port is used as given, and
-an occupied one fails with `address already in use`. psql runs without `PGHOSTADDR`
-(`e2e/psql.ts`), and a Ctrl-C ends a psql in flight too.
+starts or reuses the `dispatch-pg` container, or refuses one whose image or server settings are
+not its own (`packages/envoy/cmd/dispatch/README.md`, "Local Postgres"); the command then creates
+database `dispatch_local` in it once.
+That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
+PostgreSQL 18 is the version Dispatch's tests and dev databases run.
+Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
+A migration creates each of the three extensions.
+A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump its databases and restore them into a new container on the pinned image, quoted so they paste as they read.
+The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
+unset, the OS chooses each, so two instances never collide.
+Set, the port is used as given, and an occupied one fails with `address already in use`.
+psql runs without `PGHOSTADDR` (`e2e/psql.ts`), and a Ctrl-C ends a psql in flight too.
 
 `DISPATCH_E2E_SPEC_ROOTS` names the roots of The Spec for the server, which `e2e/run-server.sh`
 passes on as `DISPATCH_SPEC_ROOTS`.
@@ -245,7 +427,9 @@ The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each 
 its licence), the faces CI resolves for them: the root's
 `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
 in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
-`JetBrains Mono` in DejaVu Sans Mono. A reading fails if any of them does not load. The rows run
+`JetBrains Mono` in DejaVu Sans Mono. A reading fails if a face its page draws does not load, if
+the sheet that declares them never reached the page, or if the root's `Inter` text is not drawn
+in DejaVu Sans; it loads no face its page does not draw. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
 case, and holds the instrument to reporting the one and not the other.
@@ -289,6 +473,7 @@ metadata read access. Set `DISPATCH_TOKEN_FILE` to the pod's Dispatch agent bear
 Set `DISPATCH_HTTPS_ORIGIN` to the deployment's HTTPS origin.
 The reader refuses a pod's plain-HTTP service address.
 Set `LOGGING_PROJECT`, `LOGGING_LOCATION`, `LOGGING_BUCKET` and `LOGGING_VIEW` to its request log view.
+Cloud Logging's own bucket and view names, such as `_Default`, are accepted.
 These values also have corresponding CLI flags.
 Use `--logging-namespace` if the namespace is not `dispatch`.
 
@@ -314,7 +499,7 @@ A capped query lists the inclusive cutoff and counts only rows kept for projecti
 The reader refuses the report if the upper bound cannot move earlier or a group needs more than 128 reads.
 
 For the post-roll delivery report, the reader joins a unique successful Send and a committed first-attempt accept by message ID and target session.
-The Send must match the selected browser asset.
+The Send must match one of the selected browser assets.
 The accept's logged `message_id` marks a commit. A successful response without that field does not prove a new accept.
 The reader uses the Send's `envoy_envelope_id` to look up listener records at project scope, outside the request log view.
 It reads only accepted `listener send` entries from `envoy-listener` in the selected namespace (`dispatch` by default).
@@ -397,25 +582,106 @@ It logs one startup warning with the affected setting names, not their values.
 If all four settings and the test override are empty, Dispatch disables RUM without a warning.
 If the page has no RUM configuration, correct the settings and restart the Dispatch pods before measuring.
 
-Count the first full UTC day from the start of the first Dispatch pod that serves the RUM configuration.
-Confirm the deployed release contains the merge and serves the exact browser asset.
+A post-roll read covers one or more deployments of production's Dispatch, which a deployment file gives.
+Each deployment names its server build, its exact browser asset and when it served.
+`since` is the start of its first serving process and `until` the last process's deregistration (`dispatch: deregistered this server process`), both read from production's metadata.
+The process drains requests before deregistering, so its `dispatch: shutting down` time is not the end of its span.
+The time `dispatch deploys` recorded is not that span; give it as `recordedAt` where it is known, and the record prints it beside the span, or says it is unknown.
+Deployments may overlap during a rollout, but every moment of the selected window must fall inside one of them.
+The reader refuses a gap, naming the time it leaves uncovered.
+An earlier build whose serving span ends at the window's start can still name pods that finish draining requests inside the window.
+It checks with `git merge-base --is-ancestor` that each server build contains `--merge`, so the runner needs every commit locally, and it names a build that does not.
 Set `DISPATCH_RUM_SITE`, `DISPATCH_RUM_APPLICATION_ID` and `DISPATCH_RUM_ENV` to the deployment settings.
-The runner needs both commit objects locally to check merge ancestry.
-Supply a release link that shows the asset and the server commit.
-Use `--fleet-until` if another server build or asset replaced the one under test.
-Run after at least one full UTC day:
+
+This deployment file reads UTC day 2026-12-12, during which a rollout replaced one build with another.
+Production recorded the deploy of `6cece6d2` at 01:58:02Z, but the processes of both builds served from 02:00:59Z until the last `abc7d87c` process deregistered at 02:06:36.092Z.
+Replace each placeholder with the pod names, proof links and evidence links of the deployment you read:
+
+```json
+{
+  "deployments": [
+    {
+      "server": "abc7d87cc9895afeb52951022a883f3075caaa26",
+      "browser": "/assets/index-Z-Xiwe_1.js",
+      "since": "2026-12-11T11:32:40.565Z",
+      "until": "2026-12-12T02:06:36.092Z",
+      "recordedAt": "2026-12-11T11:31:30Z",
+      "proof": "https://dispatch.internal.example/<release and serving proof of abc7d87c>",
+      "rumEvidence": "https://dispatch.internal.example/<RUM settings evidence for abc7d87c>"
+    },
+    {
+      "server": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+      "browser": "/assets/index-DokxzH2V.js",
+      "since": "2026-12-12T02:00:59.058Z",
+      "recordedAt": "2026-12-12T01:58:02Z",
+      "proof": "https://dispatch.internal.example/<release and serving proof of 6cece6d2>",
+      "rumEvidence": "https://dispatch.internal.example/<RUM settings evidence for 6cece6d2>"
+    }
+  ],
+  "podBuilds": {
+    "dispatch-<replicaset>-<pod>": "abc7d87cc9895afeb52951022a883f3075caaa26",
+    "dispatch-<other replicaset>-<pod>": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+  }
+}
+```
+
+A deployment that still serves gives no `until`, and only the latest-starting deployment may omit it.
+`podBuilds` maps each serving Dispatch pod's name, `resource.labels.pod_name` in Cloud Logging, to the commit its NATS identity line names (`msg="envoy nats connected"` with `name="dispatch legion@<commit>"`).
+Each deployment must give `rumEvidence`, an HTTPS link to the evidence of whether its serving intervals had RUM's settings, from the merge's first serving process through the first day read; it names each setting's presence and never its value.
+The file may also give `listenerImages`, a list of objects with `image`, `commit` and `proof`.
+Each `image` is a registry reference pinned by `@sha256:<64 hex digits>`, such as `ghcr.io/example/envoy@sha256:<digest>`, `commit` is its 40-digit commit, and `proof` an HTTPS link.
+The record names these listener images as provenance only: listener lines contribute times, never a listener build's attribution.
+Without listener image provenance, the record states that it cannot answer the production-day check.
+Run after the last day of the window ends:
 
 ```bash
 agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE" \
   DATADOG_DISPATCH_RUM_READ -- bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
   --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
-  --rum --browser-build "$BROWSER_ASSET" --server-build "$DEPLOYED_SHA" --merge "$MERGE_SHA" \
-  --fleet-since "$RUM_ENABLED_POD_STARTED_AT" --release-proof "$RELEASE_PROOF" \
+  --rum --merge "$MERGE_SHA" --deployments "$DEPLOYMENTS_FILE" --to 2026-12-13T00:00:00Z \
   --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --tq >"$RECORD"
 ```
 
-The reader widens each cohort's reading by whole UTC days, up to seven. A row with fewer
-than 20 events gives its count only.
+One deployment can still be given with `--browser-build`, `--server-build`, `--fleet-since`, `--release-proof` and, when another build replaced it, `--fleet-until`.
+These flags give no pod map, no RUM-settings evidence and no per-build split.
+The record says it cannot answer the production-day check.
+
+The window starts at the first completed UTC day the deployments cover.
+Each step's window grows one completed UTC day at a time, up to seven, until the step's whole step holds 20 events of each cohort.
+Every row of that step, in both cohorts and for each build, reads the step's window.
+A row with fewer than 20 events gives its count only.
+
+Each row counts for the build that wrote it, never by time alone.
+A RUM event counts for the deployment of its browser asset.
+A request line counts for the Dispatch build of the pod that wrote it, as `podBuilds` gives it.
+A line from a given build's pod counts for it even outside its serving span: spans prove coverage only, and pod identity proves attribution.
+A request line naming no pod, such as a plain slog line, and a RUM event whose asset two deployments name count in the whole row and as unattributed.
+A request inside the window from a pod that `podBuilds` does not name refuses the record, naming the pod and the time and asking for its build from production's metadata.
+A request from a pod mapped to a build the file does not give also refuses the record inside the window, naming the pod, the build and the time.
+Outside the window, in the extra seconds the reader reads to join a press or an accept, such a request supplies no server or delivery sample.
+A named press can still use such a request to validate its RUM timings when its timing ID matches an actually read line set aside solely because its pod is absent from `podBuilds` outside the selected window in the join margin.
+The line must still pass the unique-ID, route, method, login, browser asset, issue and timing checks.
+That run contributes no server timing, including no unattributed server timing; its browser timings still count for its asset.
+A missing or mismatched line, or an ID duplicated across admitted and set-aside lines, still excludes the press.
+All five delivery-log parts and the Send estimate's whole and server parts count for the Dispatch pod that served the Send, even when the accept runs on another given build or an old browser asset sent it.
+The accept's build is still checked independently.
+The "Database creation to attempt 1 accept" and "Accept to transcript user turn" parts count as unattributed because their journal and transcript rows name no pod.
+The browser-only press-to-request part counts for its browser asset.
+The display step also counts for its browser asset: its RUM mark names no Dispatch pod.
+Listener lines contribute times alone: they are never refused or attributed by their listener build.
+
+With two or more deployments, each row is followed by one row for each server build (`Server <commit>, asset <asset>`) and one `Unattributed server build` row.
+They split that row's events in its window, so their counts add up to its count.
+A build's row gives figures only from 20 events of its cohort in that build.
+Per-build rows need no reviewed cause of their own.
+Only a whole row whose p90 is over its target needs a cause; a build-only over-target row shows its figures without one.
+
+Every count is of real use.
+In a post-roll record, a RUM event counts only from the selected RUM application, environment and assets, and names the login it signed in with; a historical record reads no RUM and states the request and delivery rules alone.
+A request line counts only with `caller_kind=user`, or `session` for an accept.
+A delivery counts only from a Send that a person made as themself (actor kind `user`, acting for no one) to one session directly, and from that session's first-attempt accept as its user turn.
+No field marks a probe account or a synthetic session, so the figures depend on there being none, as a person decided.
+The record names no login other than the configured one.
 
 `dispatch.first-screen` measures the Inbox, issue page and agent live view.
 On the Inbox it times the first visible paint of the list or the open row's owner line.
@@ -464,7 +730,7 @@ The mark's request fields depend on how the run ends:
 2. An Inbox open whose read fails and whose retry answers and draws the result names the
    answering attempt's `request_id`, `request_route` and `request_ms`, and `request_attempts`, the
    number of attempts the read took. Its whole step runs from the original press; its browser
-   request and server part are those of the attempt that answered.
+   request and any server part are those of the attempt that answered.
 3. An Inbox open whose result still waits at the bound for its thread's own read, while that read
    is out, sends its mark at the bound with `request_pending: true` and that read's
    `request_route`. Its own read is the ask, the comment list, the message list or the session's
@@ -552,7 +818,7 @@ A p90 over the bound is above every target, so it needs a reviewed cause,
 with that run's RUM action, and its request log line when it joined one, as the ranked sample.
 A press over the bound whose request answered joins its request log line by the rules above,
 with the 15 s standing in for the draw.
-It then adds its server and browser request samples, and a failed join excludes it.
+It adds its browser request sample and, only for an admitted request line, its server sample; a failed join excludes it.
 A press over the bound answered by a replay with no timing ID needs no log line: it adds the
 answering attempt's `request_ms` as its browser request sample, and no server sample.
 A press whose request had not answered adds a browser request sample over the bound,
@@ -569,7 +835,8 @@ excluded marks; each mark is in exactly one of these four counts.
 For each step and cohort, the note also counts three kinds of run among the marks not excluded:
 runs that name a retry (`request_attempts` above 1), runs answered by a replay, and runs with no
 server part. A run with no server part is a requestless Inbox open, a request still out at the
-bound, or a replay with no timing ID. One run can be in more than one of these three counts.
+bound, a replay with no timing ID, or a press validated only by an otherwise valid request line set aside for an unmapped pod in the join margin.
+One run can be in more than one of these three counts.
 
 The distinct `dispatch.send` action times the press to the Send request, not the saved turn
 becoming visible. It keeps the live route of the press even when the browser has moved.
@@ -583,7 +850,7 @@ The request log parts do not need a transcript match. They reconstruct each requ
 A keyed replay returns the original message and contributes no delivery timing: nothing runs
 again, and the delivery belongs to the original Send. This rule covers the delivery parts only.
 The replayed press's own named mark still counts its whole step and browser request in the named
-press rows, as rule 7 says. Only a replay with no timing ID adds no server sample; one that names
+press rows, as rule 7 says. A replay with no timing ID adds no server sample; one that names
 a valid timing ID joins its log line by the rules above, as any request does.
 
 - Send request entry to accept request entry: the difference between the two reconstructed entries.
@@ -602,7 +869,7 @@ The report counts missing and malformed accept timings, inconsistent order, and 
 An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
 Current reports require all five delivery parts and every named press's server parts for
 both cohorts, even when the count is zero.
-Current reports use `Timing report format: 4.` in the same Markdown table.
+Current reports use `Timing report format: 5.` in the same Markdown table.
 
 Display uses the live frame's `publishedAt` stamp from the session and `relayedAt` stamp from Dispatch.
 Both are epoch milliseconds. Subtract `publishedAt` from `relayedAt`.
@@ -680,7 +947,14 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
 ```
 
-`--check-record` validates timing report format 4 for both historical and post-roll reports.
+`--check-record` validates timing report format 5 for both historical and post-roll reports, and each format a published record holds.
+Format 4 records hold no per-build rows.
+Format 3 has one answer row and one comment row for both issues, `Issue answer ask` and `Issue post comment`.
+A record with no format line is the first record: it has no press server parts and no delivery split, and times `Inbox Filter`, `Issue A Details`, `Issue B Details` and `Agent live Help`.
+Each record must hold every row its own format requires.
+In format 5, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must have per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
+The checker matches these shares by step, part and cohort, not by physical row order.
+The per-build rows need no reviewed cause: a cause is owed only where their whole row's p90 is over its target.
 It reads an `over 15 s` figure, an `at least <n> ms` median and the count of runs over the bound,
 and a row without that count counts none, so a record written before the bound marks still validates.
 It refuses a figure whose kind disagrees with that count, with the runs over the bound ranked on top:

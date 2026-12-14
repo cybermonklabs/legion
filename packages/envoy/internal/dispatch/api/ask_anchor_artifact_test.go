@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -69,8 +70,8 @@ func TestAskRoutesAnswerOverAnAnchorArtifactIDThatNamesNoDocument(t *testing.T) 
 }
 
 // askHits are a search response's ask hits, by ask id.
-func askHits(response model.SearchResponse) map[string]model.SearchResult {
-	hits := map[string]model.SearchResult{}
+func askHits(response displaymodel.SearchResponse) map[string]displaymodel.SearchResult {
+	hits := map[string]displaymodel.SearchResult{}
 	for _, result := range response.Results {
 		if result.Kind == "ask" {
 			hits[result.ID] = result

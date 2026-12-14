@@ -729,12 +729,10 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	if b := tasks["b"].Counts; b.Pass != 1 {
 		t.Fatalf("task b counts %d passes, want 1: its own one return", b.Pass)
 	}
-	// The cap prompts the agents of task a and says so before the end of its notice (capPrompted).
-	capped := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
-		" Legion prompted the implementer and the reviewer of task a to agree on one list of every finding still open," +
-		" which the implementer records on the issue and closes with one final patch."
-	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != capped {
-		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of review_round_cap naming task a: %q", root.Key, notices, capped)
+	// The cap's one notice names task a before its counts (taskLabel).
+	opens := "task a: " + capCounts(3, 3, 0)
+	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || !strings.HasPrefix(notices[0].Reason, opens) {
+		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of review_round_cap, opening with %q", root.Key, notices, opens)
 	}
 
 	for range 2 {
@@ -751,6 +749,43 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	}
 	if want := map[claim.Role]int{claim.RoleImplementer: 1, claim.RoleReviewer: 1}; !reflect.DeepEqual(prompted, want) {
 		t.Fatalf("the hook prompted %v at a's fifth return, want a's implementer and a's reviewer once each: %v", prompted, want)
+	}
+}
+
+// A work-back hook on a plan of several tasks prompts a role the deployment defines where the task
+// whose return fired it has a step of that role: of tasks a, `implementer checker`, at the
+// checker's step, and b, `implementer tester`, at its test, with c needing both, the checker's fail
+// of a fires a hook on every move back that names the implementer, the checker and the tester. The
+// hook prompts a's implementer and a's checker, each prompt naming task a, and no tester: a has no
+// tester step.
+//
+// The fault it catches is a hook that reads the role of a step on the phase the step runs as, which
+// for a role the deployment defines is step and names no role, so the checker is never prompted
+// (its control: taskWorks reading phase.RoleFor over the line, under which the implementer alone is
+// prompted).
+func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := withDeployment(stepEngine(nil))
+	engine.cfg.Hooks = []Hook{{Name: "nudge", On: HookEventWorkBack, Every: 1,
+		Roles: []claim.Role{claim.RoleImplementer, "checker", claim.RoleTester}, Prompt: "Look again."}}
+	root := stepRoot(t, pool, phase.Step)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"implementer", "checker"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+
+	taskMoves(t, pool, engine, root.Key, "a", TriggerStepFailed, "")
+
+	prompts := hookPrompts(t, pool)
+	for _, prompt := range prompts {
+		if !strings.HasPrefix(prompt.Prompt, "task a: ") {
+			t.Fatalf("the hook prompt %+v names no task a: want each prompt of a's return to name task a", prompt)
+		}
+	}
+	if want := []string{"implementer", "checker"}; !sameStrings(promptRoles(prompts), want) {
+		t.Fatalf("the hook prompted %v at the fail of a's checker, want %v: a's implementer and a's checker, in the hook's order, and no tester",
+			promptRoles(prompts), want)
 	}
 }
 

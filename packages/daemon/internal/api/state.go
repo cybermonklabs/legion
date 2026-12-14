@@ -833,7 +833,8 @@ type Issue struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
-	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment, which no
+	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
+	// the issue's plan, which no
 	// phase names, so the phase alone does not say who works the issue. Absent at every other
 	// phase, whose role the phase names (phase.RoleFor).
 	StepRole string `json:"stepRole,omitempty"`
@@ -1095,9 +1096,10 @@ type Issue struct {
 	Assignments []AssignmentView `json:"assignments,omitempty"`
 	// PodHold is the standing hold of the issue's pod: why the idle rule keeps that pod running
 	// past the idle period, from when, until which pass, and what holds it (PodHoldView). It is
-	// the streak of store's pod_holds that no pass has ended, read in this state's own snapshot
-	// (store.StandingPodHoldsTx). Absent for an issue whose pod no hold stands on: a pod the rule
-	// has not held, one it released, and one whose streak a later pass ended. Absent from every
+	// the streak of store's pod_holds that no pass has ended, read in the response's snapshot
+	// (store.StandingPodHoldsTx for state, store.StandingPodHoldTx for a record). Absent for an
+	// issue whose pod no hold stands on: a pod the rule has not held, one it released, and one
+	// whose streak a later pass ended. Absent from every
 	// issue of the body the route serves a caller below podHoldContract (shapeIssue,
 	// withoutPodHold).
 	PodHold *PodHoldView `json:"podHold,omitempty"`
@@ -1120,6 +1122,24 @@ type Issue struct {
 	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
+	// CompletionPhase is the phase a completion by the claim the caller of the issue record names
+	// (`GET /legion/v1/issues/{key}/record?claim=<token>`) is of: the completion route's rule
+	// (selectCompletion) for the role that claim is stored with, where its task stands
+	// (completionStanding), read in the record's own snapshot (recordState). It describes the
+	// completion and grants no right to complete it. Only that route writes it, and only for a
+	// stored claim of the issue in this daemon's project on an issue's role, so it is absent from
+	// every issue of the state and from a record whose caller names no such claim. Absent from every
+	// issue of the body the route serves a caller below completionPhaseContract (shapeIssue,
+	// withoutCompletionMetadata).
+	CompletionPhase phase.Phase `json:"completionPhase,omitempty"`
+	// CompletionRetroReport says whether the named stored claim serves a no-phase retro
+	// (selectCompletion, servedRetroRun). A retained marker can remain true after its report.
+	// The retained-entry fallback, without a marker, becomes false when the retro closes.
+	// False explicitly describes a valid claim serving none. Absence is not a proven false:
+	// there is no matching recorded issue/claim, or the reader predates completionPhaseContract.
+	// No run number or report authority is exposed. The claim and retro share CompletionPhase's
+	// snapshot. Global and unclaimed records omit it (shapeIssue, withoutCompletionMetadata).
+	CompletionRetroReport *bool `json:"completionRetroReport,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
 	// the slot of the start's claim or before the deployment defined the role of its step, or, for a
 	// start on a task's own branch, by a daemon whose shim cannot adopt that branch; the start gives
@@ -1137,6 +1157,14 @@ type Issue struct {
 	// off. The list stays, so the band of startWaitTokenContract, which rewrites it in the shape of the
 	// contracts between, finds the same list and writes its own line whichever of the two runs first.
 	startWaitsHidden bool
+	// PodReleaseRecords is the record of each pod of the issue that no path could read
+	// (PodReleaseRecordsView): each observation of such a pod with the record of its two notices,
+	// and each confirmation a person gave that the pod's workspace may go, newest first, read in this
+	// state's own snapshot (store.WorkspaceReleaseRecordsOfProjectTx). The records outlive the
+	// decline and the pod. Absent for an issue that holds none, and from every issue of the body the
+	// route serves a caller below workspaceReleaseConfirmationContract (shapeIssue,
+	// withoutPodReleaseRecords).
+	PodReleaseRecords *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
 }
 
 // BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
@@ -1472,6 +1500,14 @@ type ClaimView struct {
 	// cause word the launch chooses, and this key says which check refused it, from the first
 	// refused try on.
 	LeakCheckCause string `json:"leakCheckCause,omitempty"`
+	// LaunchProfile is the role profile the claim's latest launch ran, `legacy` or `rebuilt`, as
+	// the claim_launches row of the highest generation that holds one names it
+	// (supervise.Claim.LaunchProfile), and absent where that row names none, a launch of the
+	// release before the profile, or the claim has no launch recorded. It is the launch's, written
+	// when the launch was recorded, never inferred at the read, so a reader places a
+	// session on the role catalog it was started on, the root architect's and the controller's
+	// among them, whose runs no step record covers.
+	LaunchProfile string `json:"launchProfile,omitempty"`
 }
 
 // ClaimFailureView is the failure record a claim carries as a claim view shows it: Cause is the
@@ -1567,6 +1603,7 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		UpdateHead:        c.UpdateHead,
 		UpdateReasons:     c.UpdateReasons,
 		ProviderErrorRun:  c.ProviderErrorRun,
+		LaunchProfile:     c.LaunchProfile,
 		PendingTask:       PendingTaskViewOf(c.Pending),
 		// What the daemon last saw this claim's agent do, which the stall backstop and an
 		// operator read alike; nil for a claim whose agent has not stepped (StepViewOf).
@@ -1713,8 +1750,9 @@ func (v *StartWaitView) UnmarshalJSON(data []byte) error {
 // PhaseView is one phase worker's claim, the handoff of its current phase — the commit its
 // completion reported, the Dispatch handoff record it named — and the three counts the phase
 // carries: the passes it has made through its stretch of the workflow, which every backward move
-// counts one of, the review rounds, which only a review that requested changes counts, and the
-// counts of the moves back, by kind, that made those passes.
+// counts one of, the review rounds, which a review that requested changes counts, and so does
+// the fail of a step of the type review whose agent is not the owner, and the counts of the moves
+// back, by kind, that made those passes.
 type PhaseView struct {
 	Claim         ClaimView          `json:"claim"`
 	HandoffCommit string             `json:"handoffCommit,omitempty"`
@@ -2644,7 +2682,20 @@ func ClaimWakes(wakes []WakeWaiting) map[claim.Token]WakeView {
 // what it reads and what it leaves empty). The route serves the observed view of that State
 // (shaping.go's observedFor). It answers the project's claims beside it for the same reason as
 // State, so the view is cut to the caller's contract from the claims of the snapshot it serves.
+//
+// Record answers, through the same kind of transaction, the state one issue's record route serves
+// key's entry out of (issueRecordRoute), built from only the claims that entry needs, so the entry
+// equals key's entry in State. The claims it answers beside it are the ones that place caller, the
+// pod of a caller that states no contract (its pod's issue's claims, or the controller's claim),
+// read in the same transaction; caller nil answers none.
+//
+// Claim answers, through the record's transaction, the stored claim of token in this daemon's
+// project in any state, and false where the project holds none: the claim a record request names
+// (`?claim=<token>`), whose completion metadata the record route reads in the same snapshot as the
+// record (issueRecordRoute). It places no caller.
 type StateSource interface {
 	State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
 	ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
+	Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (State, []supervise.Claim, error)
+	Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error)
 }

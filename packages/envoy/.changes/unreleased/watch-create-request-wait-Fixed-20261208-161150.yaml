@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  A KV watch (`bus.KeyValue.WatchKeys` and `WatchFilteredKeys`) on a connection whose `bus.Client`
+  set `bus.WithRequestWait` now ends its consumer create at that wait, on the client's clock
+  (`bus.WithClock`). Before, the create ended at nats.go's own five seconds on the wall clock,
+  which no option reaches, so a test client held to its give-up could still see a watch fail on a
+  loaded machine. The wait bounds the create alone: the watcher the create built lives until its
+  caller's context ends. A create the wait ends fails with an error that wraps
+  `context.DeadlineExceeded`. A client without `bus.WithRequestWait`, as every deployed client is,
+  keeps nats.go's five seconds.
+  Delete-history reconciliation uses the registry's timer clock, with the production duration unchanged.
+  History reads honor caller cancellation even when a discarded watcher's updates never close.
+  A completed history read returns its revisions when the caller cancels, even if the watcher's consumer deletion remains blocked.
+  Discarded watchers use the existing one-second drain bound after their stop returns.
+  Key and write scans without a `kvwatch.ScanStops` owner return without waiting for consumer deletion, including on caller cancellation.
+  The interest marker collector and role claim reaper wait for their scan's Stop before a pass returns (`kvwatch.ScanStops`).
+  The webhook redelivery sweep's record listing and continuous index scan also wait for their scan's Stop before returning.
+  These callers do not wait for discarded updates to finish draining.
+  Retirement drains while deletion runs and cancels the watch context after the stop.
+  After the stop returns, a scan's retirement now drains for at most the same one-second bound, on the scan's idle clock.
+  Before, a scan's drain ended only when nats.go closed the watcher's updates.
+  Store test fixtures avoid oversized scan seeds and unused registry, bucket or watcher construction.
+  Redelivery tests generate immutable signing material once per binary, while each harness keeps
+  its own HTTP fake, App client, database and NATS account.
+time: 2026-12-08T16:11:50Z
+custom:
+    Issue: watch-create-request-wait

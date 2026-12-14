@@ -17,7 +17,7 @@ import (
 // Pool.separate opens and the connections Listener and Dedicated hand out; a pool or a connection
 // opened from Pool.Config or from a pooled connection's own configuration, as the server process
 // registry's pool, the migration runner's lock watch and the tests' own pools are; and the
-// connections of Census and CheckVersions. The database is given jit = on as its own default
+// connections of CheckVersions. The database is given jit = on as its own default
 // first, so a session that does not send the setting reads on whatever the server's default is,
 // and the control, a plain connection to the same database, must read on: a row that reads off
 // then reads what Dispatch sent.
@@ -138,7 +138,7 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	// session whose jit is not off. CheckVersions finds the table by information_schema.columns,
 	// which lists a view's columns too, and reads it in its read-only transaction, so the read
 	// answers only on a session that runs with jit = off. The control: the plain connection's read
-	// of the same view is refused. The table is put back before the census below reads it.
+	// of the same view is refused. The table is put back after the check.
 	swap := []string{
 		`create function session_settings_test_jit_off() returns boolean language plpgsql volatile as $$
 		begin
@@ -171,16 +171,6 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		if _, err := store.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("put %s back: %v", versionTable, err)
 		}
-	}
-
-	// The census reads its own session's setting: a census counting the settings that are not off
-	// refuses its migration unless the census's connection runs with jit = off.
-	report, err := census(ctx, url, withCheck("select count(*) from pg_settings where name = 'jit' and setting <> 'off'"), pgmigrate.CensusOptions{})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	if got := refusals(report); len(got) != 0 {
-		t.Errorf("the census's own connection does not run with jit = off: refusals %v", got)
 	}
 
 	// The setting replaces what the connection string asks for the same name.

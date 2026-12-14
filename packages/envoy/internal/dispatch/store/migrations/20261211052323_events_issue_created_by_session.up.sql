@@ -1,0 +1,33 @@
+-- pgmigrate:non-transactional
+-- 20261211052323_events_issue_created_by_session.up.sql
+--
+-- Serves metrics.Population.readFiledIssues (legion/metrics/population.go):
+-- reads the `issue.created` event a session wrote of each filed issue of a Legion facts pass by
+-- issue_key, one index entry for each filing it answers, without reading every other event of each
+-- issue.
+--
+-- The predicate is readFiledIssues' own conditions, `type = 'issue.created'` and
+-- `actor->>'kind' = 'session'`, which the statement writes as literals: the planner uses a partial
+-- index only when it can prove the read's condition implies the predicate, and literals prove it
+-- under the generic plan as under the plan for the read's values. A change to either condition of
+-- the read owes a migration that builds the index again with it.
+--
+-- No key or predicate may use a column that changes after insert: type, actor and issue_key of
+-- an event are written at insert, and no production path updates them
+-- (20261204124951_events_issue_sessions says the same of issue_key and actor), so the index makes
+-- no HOT update non-HOT.
+--
+-- Cost on production: the predicate matches 20,155 events, so the index is
+-- small beside the table. Each insert of a matching event adds one index entry, an insert of any
+-- other event writes nothing to it, and the outbox's publish update writes a second entry for a
+-- matching event's new row version until vacuum removes the dead version. Dispatch builds it at
+-- boot, before it serves, and its startup probe allows the migrations 30 minutes
+-- (infra/gcp/dispatch_kube.go); the build reads the heap of events twice.
+--
+-- Built concurrently outside the runner's transaction to avoid holding off ordinary writes:
+-- the build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary
+-- read or write of events. A failed build leaves an INVALID index of this name, which the runner
+-- drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.
+create index concurrently if not exists events_issue_created_by_session
+    on events (issue_key)
+    where type = 'issue.created' and actor ->> 'kind' = 'session';

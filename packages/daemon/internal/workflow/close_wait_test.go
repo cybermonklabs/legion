@@ -266,15 +266,22 @@ func answerOf(issue string, children []dispatch.IssueChild, checks ...dispatch.C
 }
 
 // enteredVerifying fails the test unless issue's merge stood it in verifying as an entry does: the
-// status testing written once, the merge snapshot on its row, the stored wait with the moment of
-// the entry, one row for close-wait.md, one read of its checks, one close-waits notice, no done and
-// no Dispatch message.
+// status testing written once, and the rest of the entry (entryStands).
 func (r *waitRig) enteredVerifying(issue string, number int, merge, head string) {
 	r.t.Helper()
-	r.stands(issue, phase.Verifying, "testing")
 	if got := r.statusWrites(issue, "testing"); got != 1 {
 		r.t.Fatalf("%s's testing status writes = %d, want one", issue, got)
 	}
+	r.entryStands(issue, number, merge, head)
+}
+
+// entryStands fails the test unless issue stands in verifying as an entry into it leaves it,
+// whatever testing writes it queued: the status testing on the record, no done written, the merge
+// snapshot on its row, the stored wait with the moment of the entry, one row for close-wait.md, one
+// read of its checks, one close-waits notice and no Dispatch message.
+func (r *waitRig) entryStands(issue string, number int, merge, head string) {
+	r.t.Helper()
+	r.stands(issue, phase.Verifying, "testing")
 	if got := r.statusWrites(issue, "done"); got != 0 {
 		r.t.Fatalf("%s's done status writes = %d, want none: the merge closes nothing", issue, got)
 	}
@@ -524,6 +531,31 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "icebox"}}, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
+}
+
+// A fresh close read carries no sequence for its child list. A member whose record still says
+// done must hold the parent's close when that read shows it open again; the missing sequence
+// cannot establish that the reopen is older than the committed close.
+func TestAFreshUnsequencedChildReopenHoldsTheParentsClose(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"todo", "testing", "future_status"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			rig.seedChild(waitChild, phase.Done, "done")
+			rig.mergeRoot()
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: status}}, passing("c-after", waitRootMerge)))
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			stored := rig.stored(waitRoot)
+			if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != waitChild || rig.statusWrites(waitRoot, "done") != 0 {
+				t.Fatalf("after a fresh %s child read: wait %+v, done writes %d; want the close held on %s",
+					status, stored, rig.statusWrites(waitRoot, "done"), waitChild)
+			}
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
+			closedOnChecks(t, rig, waitRoot)
+		})
+	}
 }
 
 // A Dispatch child that is a tree of its own is no member of the merged issue's tree, so the issues

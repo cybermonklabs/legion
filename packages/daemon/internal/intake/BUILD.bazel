@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ackprogress.go",
         "consume.go",
+        "copies.go",
         "decode.go",
         "defects.go",
         "event_log.go",
@@ -18,15 +19,16 @@ go_library(
         "reads.go",
         "replay.go",
         "settle.go",
-        "stage_timing.go",
         "status_change.go",
         "statuses.go",
+        "watched_workflows.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/intake",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
@@ -53,17 +55,25 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "ackprogress_test.go",
+        "approval_readers_test.go",
         "ask_events_decode_test.go",
         "auth_service_grant_test.go",
         "backlog_test.go",
+        "checks_concluded_test.go",
         "checks_skipped_test.go",
         "checks_statuses_test.go",
         "commit_outcome_test.go",
+        "consumer_lag_judge_test.go",
         "consumer_lag_test.go",
         "cutcontext_test.go",
+        "daemon_handlers_test.go",
         "decode_merged_test.go",
         "decode_result_test.go",
         "dedupe_test.go",
+        "dispatch_readback_failure_test.go",
+        "dispatch_readback_inventory_test.go",
+        "dispatch_readback_rig_test.go",
+        "dispatch_readback_test.go",
         "drain_test.go",
         "dropped_settlement_test.go",
         "duplicate_log_test.go",
@@ -91,12 +101,15 @@ go_test(
         "no_transaction_test.go",
         "nul_consume_test.go",
         "opened_read_test.go",
+        "outdated_issue_fact_test.go",
+        "outdated_redelivery_test.go",
         "parallel_rule_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",
         "position_test.go",
         "previous_consumers_test.go",
         "priority_decode_test.go",
+        "rank_readback_test.go",
         "rank_test.go",
         "reads_test.go",
         "recorded_rename_test.go",
@@ -105,13 +118,15 @@ go_test(
         "replay_external_test.go",
         "replay_test.go",
         "resolved_decode_test.go",
-        "stage_timing_test.go",
+        "review_kind_test.go",
         "status_change_test.go",
+        "status_changed_test.go",
         "unexpected_message_test.go",
         "version_refusal_test.go",
         "wake_project_test.go",
         "wake_retry_test.go",
         "wake_test.go",
+        "watched_workflows_test.go",
         "withdrawn_decode_test.go",
         "write_id_test.go",
     ],
@@ -119,23 +134,28 @@ go_test(
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+        "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
+        "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
+        "//packages/envoy:fixturebuckets_go_srcs",  # keep
+        "//scripts:e2e/consumer-lag-judge.sh",  # keep
     ],
     embed = [":intake"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
@@ -164,6 +184,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_google_api//option",
         "@org_golang_x_sync//errgroup",
     ],
 )
@@ -195,6 +216,17 @@ exports_files(
 # keep
 exports_files(
     [
+        "testdata/dispatch-events/scratch-status-walk.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
         "testdata/dispatch/server-started.json",
     ],
     visibility = [
@@ -212,10 +244,25 @@ filegroup(
     ],
 )
 
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_dispatch_readback_any",
+    srcs = glob(["testdata/dispatch-readback/*"]),
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/dispatch:__pkg__",
+    ],
+)
+
 # The files the Bun tests of //packages/contracts read by relative path, named in their data.
 # keep
 filegroup(
     name = "reads_contracts",
-    srcs = ["testdata/dispatch/server-started.json"],
+    srcs = [
+        "testdata/dispatch/artifact-approved.json",
+        "testdata/dispatch/artifact-changes-requested.json",
+        "testdata/dispatch/server-started.json",
+    ],
     visibility = ["//packages/contracts:__pkg__"],
 )

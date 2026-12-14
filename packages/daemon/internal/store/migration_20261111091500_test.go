@@ -51,7 +51,7 @@ func TestTheClaimsPodEndArrivesWith20261111091500(t *testing.T) {
 
 	// A claim of a daemon that ran before the migration holds the empty string, not null, so
 	// every read of it is one branch.
-	claims, err := store.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims after the migration: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestTheClaimsPodEndArrivesWith20261111091500(t *testing.T) {
 	if err := store.PutClaim(ctx, *migrated); err != nil {
 		t.Fatalf("write the claim with its pod end: %v", err)
 	}
-	again, err := store.Claims(ctx)
+	again, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims back: %v", err)
 	}

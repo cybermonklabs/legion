@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/ompsessions",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/envoy/fileerr",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -50,12 +51,14 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

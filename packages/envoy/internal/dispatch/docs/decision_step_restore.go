@@ -32,8 +32,10 @@ type DecisionIssueFailure struct {
 
 // DecisionIssueLeft is an issue the third phase left for a later pass with nothing of it written:
 // a document of it owes its block index (Reason, errBlockIndexOwed), and the pass after the
-// block-index reconciliation has indexed that document takes it. It is no failure, and no
-// section count: DecisionIssue.Left counts the sections a pass that converted an issue left.
+// block-index reconciliation has indexed that document takes it. The decisions document a pass
+// takes out of its retirement leaves no issue so: that pass brings its block index current itself
+// (restoreIssueDecisions). It is no failure, and no section count: DecisionIssue.Left counts the
+// sections a pass that converted an issue left.
 //
 // kept for one release: decisions-step
 type DecisionIssueLeft struct {
@@ -163,7 +165,8 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 		for _, superseded := range result.Superseded {
 			s.log().Info("dispatch: decisions step superseded an approval",
 				"issue", issue, "document", superseded.Document, "review", superseded.Approval.ReviewID,
-				"approved_version", superseded.Approval.ApprovedVersion, "asks", superseded.Asks, "nodes", superseded.Nodes)
+				"approved_version", superseded.Approval.ApprovedVersion, "carries_version", superseded.CarriesVersionText(),
+				"asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
 		for _, rebuilt := range result.Rebuilt {
 			s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",

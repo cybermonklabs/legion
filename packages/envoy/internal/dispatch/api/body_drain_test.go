@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -56,7 +57,7 @@ func sendPartOfBody(t *testing.T, address, target string, header http.Header, si
 	if err != nil {
 		t.Fatalf("dial %s: %v", address, err)
 	}
-	t.Cleanup(func() { connection.Close() })
+	testcleanup.Add(t, func() { connection.Close() })
 	bound, _ := testwait.Context(t).Deadline()
 	if err := connection.SetDeadline(bound); err != nil {
 		t.Fatal(err)
@@ -343,7 +344,7 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 	release, releaseOnce := heldUntilReleased(t)
 	held.release = release
 	served := httptest.NewServer(handler)
-	t.Cleanup(served.Close)
+	testcleanup.Add(t, served.Close)
 	running := createArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
 
@@ -353,7 +354,7 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 	first := make(chan sentUpload, 1)
 	go func() { first <- sendUpload(t, handler, running.Key, "running-upload", file) }()
 	testwait.Receive(t, "the first upload to reach the file store", held.reached)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		releaseOnce()
 		testwait.Receive(t, "the first upload to answer once released", first)
 	})
@@ -631,14 +632,14 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 	found := make(chan struct{}, 1)
 	rig.server.repeatFoundInFlight = func() { found <- struct{}{} }
 	server := httptest.NewServer(rig.handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	const path = "/test/a/writes"
 
 	for _, judged := range cases {
 		t.Run(judged.name, func(t *testing.T) {
 			first := firsts[judged.key]
 			release := sync.OnceFunc(func() { close(first.release) })
-			t.Cleanup(release)
+			testcleanup.Add(t, release)
 			firstAnswer := make(chan keyedAnswered, 1)
 			// The first request carries the shared wait's bound itself, not a timeout taken from it:
 			// a goroutine that starts past the bound would take a negative timeout, which is none
@@ -718,8 +719,8 @@ func TestAKeyedPostBegunPastItsBoundEndsAtOnce(t *testing.T) {
 		case <-testEnded:
 		}
 	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(testEnded) })
+	testcleanup.Add(t, server.Close)
+	testcleanup.Add(t, func() { close(testEnded) })
 	past, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
 	defer cancel()
 	ended := make(chan error, 1)
@@ -767,7 +768,7 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	listener := &deadlineListener{Listener: server.Listener}
 	server.Listener = listener
 	server.Start()
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	open := createArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
 	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
@@ -854,7 +855,7 @@ func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	open := createArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
 	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"

@@ -14,8 +14,10 @@ go_test(
     name = "wakepace_test",
     srcs = [
         "estimate_test.go",
+        "kept_test.go",
         "pacer_test.go",
         "wakepace_test.go",
     ],
     embed = [":wakepace"],
+    tags = ["x86_64"],
 )

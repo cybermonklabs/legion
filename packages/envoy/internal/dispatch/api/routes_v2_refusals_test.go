@@ -128,16 +128,17 @@ func TestV2Refusals(t *testing.T) {
 
 // namesAStoredObject reports whether the wildcard of route's path names a row Dispatch stores,
 // whose absence the route answers with that object's 404 (decision 11): every wildcard but a
-// {session_id} (ruling A), the {owner}/{repo} of the app-installation read (ruling A) and of a PUT
-// that creates the repository row, the {id} of a plan's PUT, which creates the plan whatever id it
-// names (a plan write names its whole identity, so no plan is missing to it), and a mark's {kind}.
+// {session_id} (ruling A), the {owner}/{repo} of the app-installation and forward-merge reads
+// (ruling A) and of a PUT that creates the repository row, the {id} of a plan's PUT, which creates
+// the plan whatever id it names (a plan write names its whole identity, so no plan is missing to
+// it), and a mark's {kind}.
 // The {id} of a deploy run names a run Dispatch mirrors from the deployment's deploy repository,
 // which answers DEPLOY_RUN_NOT_FOUND where Dispatch holds none (R7).
 func namesAStoredObject(route apiRoute, wildcard string) bool {
 	switch {
 	case wildcard == "session_id":
 		return false
-	case (wildcard == "owner" || wildcard == "repo") && (strings.HasSuffix(route.Pattern, "/app-installation") || route.Method == http.MethodPut):
+	case (wildcard == "owner" || wildcard == "repo") && (strings.HasSuffix(route.Pattern, "/app-installation") || strings.HasSuffix(route.Pattern, "/forward-merge") || route.Method == http.MethodPut):
 		return false
 	case wildcard == "id" && route.Method == http.MethodPut && strings.HasSuffix(route.Pattern, "/plans/{id}"):
 		return false

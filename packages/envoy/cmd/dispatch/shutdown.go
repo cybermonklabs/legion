@@ -58,7 +58,7 @@ func closeNATSOnExit(client string, closeClient func()) {
 // its drain budget waiting for durable appends and running settlements, sized so a burst of writes
 // still landing when shutdown begins has room to finish, not only the ones already queued - and
 // keeps a 5 s reserve past it. That reserve is not just time to read back which settlements
-// committed: docs.Service.Shutdown's own wait for its per-room workers (service.go's waitGroup)
+// committed: docs.Service.Shutdown's own wait for its per-room workers (its WaitContext)
 // runs under this whole timeout, not the drain budget alone, because a settlement the budget cut
 // short may still be mid-render or mid-commit, which no context interrupts once the database has
 // taken the query. service_test.go's own measured example - a 1 MiB document's settlement took
@@ -101,9 +101,11 @@ const drainPollInterval = 250 * time.Millisecond
 // wall clock, since a test whose database stops answering waits silentProbes probes out before the
 // process exits. A probeTimeout can only shorten a probe: HealthyOn derives the store's deadline
 // from the context it is handed, so a probe under a shorter context ends sooner, and none waits
-// past the store's own bound. One test sets another clock: closePool's row hands closePool
-// production's probe and pause on a clocktest.Fake and moves the fake through them
-// (TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering).
+// past the store's own bound. Two tests set another clock, each handing production's probe and
+// pause on a clocktest.Fake and moving the fake through them: closePool's row hands them to
+// closePool (TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering), and the stop
+// with the database unanswering hands them to shutdown, on the fake its other waits run on
+// (TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget).
 type silenceBounds struct {
 	clock               clock.Clock
 	probeTimeout, pause time.Duration
@@ -224,7 +226,8 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // the outbox run on c, the wall clock in production (serveUntilStopped), so a test moves a fake
 // clock through them (TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline); the health
 // probes and the pauses between them (waitUntilIdle, closePool) run on probes.clock, which every
-// caller of shutdown sets to the wall clock (shutdownProbes).
+// process sets to the wall clock (shutdownProbes), and which the stop's row sets to the same fake as
+// c (TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget).
 func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	drained := make(chan struct{})
 	go func() {

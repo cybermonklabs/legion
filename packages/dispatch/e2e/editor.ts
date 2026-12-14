@@ -13,11 +13,43 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
-import { settledState } from "./settled";
+import { clickWithRendererDiagnosis, settledState } from "./settled";
 import { asUser } from "./users";
 
 export function documentEditor(page: Page): Locator {
   return page.getByRole("textbox", { name: "Document editor" });
+}
+
+/** Reads document text without non-editable chrome, such as a collaborator's cursor label. */
+export function documentTexts(nodes: Locator): Promise<string[]> {
+  return nodes.evaluateAll((elements) =>
+    elements.map((element) => {
+      const copy = element.cloneNode(true) as Element;
+      for (const chrome of copy.querySelectorAll('[contenteditable="false"]')) chrome.remove();
+      return copy.textContent ?? "";
+    })
+  );
+}
+
+/** The block's text a caret can enter, in runs, each with the person its authorship mark names
+ *  (`data-by`), or null where no authorship mark covers it. The editor draws an authorship mark as
+ *  `<span data-proof="authored" data-by="…">`, and the server's canonical Markdown holds none
+ *  (e2e/authored-input-rules.e2e.ts), so a row reads authorship from the editor. */
+export function authorship(block: Locator): Promise<[string, string | null][]> {
+  return block.evaluate((root) => {
+    const runs: [string, string | null][] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const text = node.textContent ?? "";
+      if (node.parentElement?.isContentEditable !== true || text === "") continue;
+      const by =
+        node.parentElement.closest('[data-proof="authored"]')?.getAttribute("data-by") ?? null;
+      const last = runs.at(-1);
+      if (last !== undefined && last[1] === by) last[0] += text;
+      else runs.push([text, by]);
+    }
+    return runs;
+  });
 }
 
 /** The document's connection dot once it is connected. Its accessible name is its `title`
@@ -61,7 +93,10 @@ export async function openSpecAndAwaitHeadingIds(
  *  answers the list, which its text box narrows: its options are the document's versions and
  *  its current text. */
 export async function openVersions(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: /^Version(?: |$)/ }).click();
+  await clickWithRendererDiagnosis(
+    "the document's Version control",
+    page.getByRole("button", { name: /^Version(?: |$)/ })
+  );
   return page.getByRole("listbox", { name: "Version options" });
 }
 
@@ -301,7 +336,10 @@ export async function setSheet(page: Page, project: string, open: boolean): Prom
   ]);
   if (shown !== (open ? "open" : "shut")) {
     if (open) {
-      await page.getByRole("button", { name: /Open review panel/ }).click();
+      await clickWithRendererDiagnosis(
+        "the margin's review panel control",
+        page.getByRole("button", { name: /Open review panel/ })
+      );
     } else {
       await page.mouse.click(1, 1);
     }

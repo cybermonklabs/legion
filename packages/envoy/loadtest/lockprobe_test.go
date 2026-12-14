@@ -1,12 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"log"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestHoldSegmentation(t *testing.T) {
@@ -38,7 +39,7 @@ func TestHoldSegmentation(t *testing.T) {
 // TestLockProbeCountsAFailedConnect: a lock probe that never connects has no sample and one failed
 // read, and its table row shows "-" with the mark "(1 failed read)".
 func TestLockProbeCountsAFailedConnect(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	now := time.Now()

@@ -36,6 +36,9 @@
 -- could attribute. Both writers guard on that record themselves — their inserts select from issues
 -- — so a key the daemon holds no record for writes nothing rather than raising, exactly as the
 -- memory draw's own `where key = $1` did.
+--
+-- It carries no way back: a release before it names the table experiment_assignments in no
+-- statement, so that release boots with the table and its rows in place.
 create table experiment_assignments (
     issue_key  text not null references issues(key) on delete cascade,
     experiment text not null,

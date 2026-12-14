@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // storeStepWait bounds how long a run waits for the write under test to queue behind a hold, and
@@ -126,11 +127,16 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 
 // --- the steps ----------------------------------------------------------------------------
 
-// orderStep is the step of the written order a lock step takes.
+// orderStep is the step of the written order a lock step takes. roomStep is a document's room
+// lock (docs.LockDocumentRoom, docs/persistence.go), which a writer of the document's room takes
+// after the owner's lock and before it writes the document or its asks; the store's written order
+// (api/inbox_read.go's markInboxReadThreads) names no room, and requireTheWrittenOrderAdmits
+// judges no rule of it.
 type orderStep int
 
 const (
 	ownerStep orderStep = iota
+	roomStep
 	fenceStep
 	nodeStep
 	projectionStep
@@ -1726,7 +1732,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The issue's spec and the project document settle an hour on, never inside the test: a
 	// settlement locks its owner's row and writes its blocks' nodes, and one that ran under a hold
 	// would stand in front of the write under test.
@@ -1744,7 +1750,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	call := http.NewServeMux()
 	// Registered after the one-connection store, so this server's wait runs before that store
 	// closes.
-	t.Cleanup(Register(call, t.Context(), callDeps).Wait)
+	testcleanup.Add(t, Register(call, t.Context(), callDeps).Wait)
 	rig.call = call
 	rig.direct = directServer(callDeps)
 
@@ -1798,7 +1804,7 @@ func (r *storeWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx,
 		released = true
 		_ = holder.Rollback(context.Background())
 	}
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return holder, release
 }
 

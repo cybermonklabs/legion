@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -128,6 +129,7 @@ func listener(properties map[string]any) map[string]any {
 func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
+	bustest.ProvisionURL(t, natsURL, 1)
 	port := holdListenerPort(t)
 	name := containerName(t)
 
@@ -175,6 +177,7 @@ func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
+	bustest.ProvisionURL(t, natsURL, 1)
 	port := holdListenerPort(t)
 	name := containerName(t)
 	healthURL := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
@@ -203,6 +206,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 					fmt.Sprintf("PORT=%d", port),
 					"ENVOY_MACHINE_ID=live-test",
 					"NATS_URLS=" + natsURL,
+					"ENVOY_LISTENER_ROLE=host",
 				},
 				"healthcheck": map[string]any{
 					"tests":       []string{"CMD", "curl", "-f", healthURL},
@@ -219,7 +223,9 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	}})
 	s.Up()
 
-	// Program B: the same provider and values, as a listener that adopts both resources.
+	// Program B: the same provider and values, as a listener that adopts both resources. Program
+	// A's container renders the host role, so B is a host user's listener (hostUser), and the
+	// input reaches the container's environment through the plugin's schema.
 	s.SetProgram(map[string]any{"resources": map[string]any{
 		"docker": dockerProvider,
 		"live": listener(map[string]any{
@@ -228,6 +234,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 			"image":         image,
 			"port":          port,
 			"containerName": name,
+			"hostUser":      true,
 			"adopt":         map[string]any{"container": "listener-live", "image": "envoy-image-live"},
 		}),
 	}})
@@ -264,6 +271,10 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	seed, public := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
+	// No listener creates a bucket it copies, so the server holds them before the seeded listener
+	// starts, which waits for them and answers 503 meanwhile. The server admits only the seed's
+	// user, so the provisioning connection presents the seed too.
+	bustest.ProvisionURL(t, natsURL, 1, testnats.SeedOption(t, seed))
 	ports := []int{holdListenerPort(t), holdListenerPort(t)}
 	seeded, unseeded := containerName(t), containerName(t)
 

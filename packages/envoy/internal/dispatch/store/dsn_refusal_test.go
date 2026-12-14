@@ -5,14 +5,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// Open, the census and the version check refuse a DATABASE_URL whose password leaves part of
-// itself past its user part, by the setting alone and before anything connects, and name every
-// other failure to parse or reach the database without the password. Dispatch logs what Open
-// returns and its subcommands print what the other two return, and each printed pgx's text: a
+// Open and the version check refuse a DATABASE_URL whose password leaves part of itself past its
+// user part, by the setting alone and before anything connects, and name every other failure to
+// parse or reach the database without the password. Dispatch logs what Open returns and its
+// subcommands print what the version check returns, and each printed pgx's text: a
 // password `madeuphead@zqtail0123` as a lookup of `zqtail0123@db.invalid`, one
 // `48213579/zqtail0123` inside pgx's quote of the URL, and a keyword DSN pgx cannot parse in that
 // same quote. Each DSN is built from parts, so no source line holds a URL with userinfo.
@@ -42,10 +41,6 @@ func TestTheStorePrintsNoPartOfTheDatabasePassword(t *testing.T) {
 			if err == nil {
 				st.Pool.Close()
 			}
-			return err
-		},
-		"census": func(ctx context.Context, dsn string) error {
-			_, err := census(ctx, dsn, migrationFiles, pgmigrate.CensusOptions{})
 			return err
 		},
 		"CheckVersions": func(ctx context.Context, dsn string) error {

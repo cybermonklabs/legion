@@ -262,7 +262,7 @@ var linksOutQuery = sync.OnceValue(func() string {
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id from block_refs r
 				where r.artifact_id = o.id and ` + blockRefLinked("r") + `
-				  and ` + VisibleKind(BlockNodeKind, `r.from_node`, closureSeen) + `
+				  and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + `
 				offset 0
 			) r
 			where o.visible`}
@@ -270,7 +270,7 @@ var linksOutQuery = sync.OnceValue(func() string {
 		tables, _ := item.tables()
 		own := `own_` + tables.items
 		ownItems = append(ownItems, own+` as (
-			select x.id, `+VisibleKind(string(item), `x.id::text`, closureSeen)+` as visible from `+tables.items+` x where x.issue_key = $1
+			select x.id, `+unhiddenKind(string(item), `x.id::text`, closureSeen)+` as visible from `+tables.items+` x where x.issue_key = $1
 		)`)
 		sources = append(sources, `select '`+string(item)+`', o.id::text from `+own+` o where o.visible`)
 		if item.refsHoldBlockLinks() {
@@ -282,14 +282,14 @@ var linksOutQuery = sync.OnceValue(func() string {
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id from `+itemBlockLinks(item)+`
 				where r.`+tables.item+` = o.id and `+itemBlockCurrent+`
-				  and `+VisibleKind(item.BlockKind(), `r.from_node`, closureSeen)+`
+				  and `+unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)+`
 				offset 0
 			) r
 			where o.visible`)
 	}
 	return `
 		with own_documents as (
-			select a.id, a.ref_key, ` + VisibleKind("artifact", `a.ref_key`, closureSeen) + ` as visible
+			select a.id, a.ref_key, ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + ` as visible
 			from artifacts a where a.issue_key = $1
 		),
 		` + strings.Join(ownItems, `,
@@ -324,8 +324,8 @@ var linksOutQuery = sync.OnceValue(func() string {
 			` + itemBlockHeld + `
 			where (` + documentTarget + ` or r.to_kind not in ('artifact', 'block'))
 			  and (r.to_kind not in ` + itemBlockKinds + ` or item_block.id is not null)
-			  and (r.to_kind <> 'block' or ` + VisibleKind(BlockNodeKind, `block_target.node_id`, closureSeen) +
-		` and ` + VisibleKind(string(ItemAsk), `block_target.ask_id`, closureSeen) + `)
+			  and (r.to_kind <> 'block' or ` + unhiddenKind(BlockNodeKind, `block_target.node_id`, closureSeen) +
+		` and ` + unhiddenKind(string(ItemAsk), `block_target.ask_id`, closureSeen) + `)
 			  and (r.to_kind not in ` + itemBlockKinds + ` or ` + VisibleEnd(itemBlockTargets, `r.to_kind`, `r.to_id`, true, closureSeen) + `)
 		)` + oneRowPerNode(`own`, movedDocument)
 })
@@ -361,22 +361,22 @@ var linksOutQuery = sync.OnceValue(func() string {
 // they may see it by resolveNodes, which binds that node kind's predicate. The statement is
 // rendered at its first use, as linksOutQuery is.
 var linksInQuery = sync.OnceValue(func() string {
-	visibleDocument := VisibleKind("artifact", `o.ref_key`, closureSeen)
+	visibleDocument := unhiddenKind("artifact", `o.ref_key`, closureSeen)
 	targets := []string{
-		`select 'issue', $1::text where ` + VisibleKind("issue", `$1::text`, closureSeen),
+		`select 'issue', $1::text where ` + unhiddenKind("issue", `$1::text`, closureSeen),
 		`select 'artifact', o.ref_key from own_documents o where ` + visibleDocument,
 		`select 'block', d.node_id from own_documents o join document_blocks d on d.artifact_id = o.id
-			where ` + visibleDocument + ` and ` + VisibleKind(BlockNodeKind, `d.node_id`, closureSeen),
+			where ` + visibleDocument + ` and ` + unhiddenKind(BlockNodeKind, `d.node_id`, closureSeen),
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		visibleItem := VisibleKind(string(item), `x.id::text`, closureSeen)
+		visibleItem := unhiddenKind(string(item), `x.id::text`, closureSeen)
 		targets = append(targets,
 			`select '`+string(item)+`', x.id::text from `+tables.items+` x where x.issue_key = $1 and `+visibleItem,
 			`select '`+item.BlockKind()+`', b.node_id
 			from `+tables.items+` x join `+tables.blocks+` b on b.`+tables.item+` = x.id
 			where x.issue_key = $1 and `+itemBlockCurrent+` and `+visibleItem+`
-			  and `+VisibleKind(item.BlockKind(), `b.node_id`, closureSeen))
+			  and `+unhiddenKind(item.BlockKind(), `b.node_id`, closureSeen))
 	}
 	// byTarget reads the links of from, its link table aliased r, that end at a target of each
 	// kind of keys and meet condition, as rows of their source node (columns), their kind and
@@ -401,12 +401,12 @@ var linksInQuery = sync.OnceValue(func() string {
 		byTarget(`'artifact', src.ref_key, r.kind, r.to_kind, r.to_id`,
 			`block_refs r
 				cross join lateral (select a.ref_key from artifacts a where a.id = r.artifact_id limit 1) src`,
-			blockRefLinked("r")+` and `+VisibleKind(BlockNodeKind, `r.from_node`, closureSeen)),
+			blockRefLinked("r")+` and `+unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen)),
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		links = append(links, byTarget(`'`+string(item)+`', r.`+tables.item+`::text, r.kind, r.to_kind, r.to_id`,
-			itemBlockLinks(item), itemBlockCurrent+` and `+VisibleKind(item.BlockKind(), `r.from_node`, closureSeen)))
+			itemBlockLinks(item), itemBlockCurrent+` and `+unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)))
 	}
 	return `
 		with own_documents as (
@@ -471,24 +471,27 @@ type linkRow struct {
 // link to a block reaches the block's document while a current version of the document holds
 // that block, and a link to a block that moved reaches the document of the block its moved_to
 // tuples reach (graphstore.MovedTo), or, where a move ends at an ask, the document the ask's row
-// names, the document it was decided in. A retired document's address names its issue
-// (loadArtifactNodes), which each list holds in its place, once however many of its rows name it
-// (related), so it is no member. Each member is of kind artifact at the document's own address,
-// but for a link to a document's own address that moved to a lens - the pre-mortem conversion
-// retires a document into one and moves its address there (api.ConvertPremortem): that member is
-// the lens, of kind lens at the lens's address, with the document's ref_key, where who may see
-// both the document and the lens, which resolveNodes reads with the rest. A document whose lens
-// who may not see stays the document, as it reads to a reader who sees no move, so the read says
-// nothing of that lens. Every statement it sends, through q, starts with ClosureTag. A link is a
-// mention, or a typed block's pointer of a kind the installed schema declares while the graph read
-// lists it (blockRefLinked): a decision's decided_by and from_ask, which block_refs holds beside
-// them, are neither and are no link. origins are the server's, whose dashboard URLs are
-// references, which a node's name is cut around (resolvedNode.name).
+// names, the document it was decided in. A retired document's address names its issue while the
+// document is not deleted (loadArtifactNodes), which each list holds in its place, once however
+// many of its rows name it (related), so it is no member. Each member is of kind artifact at the
+// document's own address, but for a link to a document's own address that moved to a lens - the
+// pre-mortem conversion retires a document into one and moves its address there
+// (api.ConvertPremortem): that member is the lens, of kind lens at the lens's address, with the
+// document's ref_key, where who may see both the document and the lens, which resolveNodes reads
+// with the rest. A document whose lens who may not see stays the document, as it reads to a
+// reader who sees no move, so the read says nothing of that lens. Every statement it sends,
+// through q, starts with ClosureTag. A link is a mention, or a typed block's pointer of a kind the
+// installed schema declares while the graph read lists it (blockRefLinked): a decision's
+// decided_by and from_ask, which block_refs holds beside them, are neither and are no link.
+// origins are the server's, whose dashboard URLs are references, which a node's name is cut
+// around (resolvedNode.name).
 //
 // It answers for who: a link whose source, or the block it is read at, who may not see is no
 // link of the read, and a node who may not see is neither listed nor named as a via, so a node
 // reserved for another author never shows in either list or among the members (VisibleKind,
-// VisibleEnd, resolveNodes).
+// VisibleEnd, resolveNodes). Both statements bind unhiddenKind for every single-kind visibility
+// test: the issue's own content, link target blocks and their asks, and source blocks from other
+// issues. It reads the store's rows of the nodes a predicate may refuse.
 func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
@@ -560,8 +563,9 @@ func readLinkRows(ctx context.Context, q store.Queryer, statement string, args [
 
 // related is one link for each node of rows that nodes names, in the order of the node's kind,
 // then its id, each named as resolvedNode.name names it under origins. Two rows can name one
-// node: a retired document's address names its issue (loadArtifactNodes), so content that links
-// both the issue and that document, or two retired documents of one issue, reads as a row for each
+// node: a retired document's address names its issue while it is not deleted
+// (loadArtifactNodes), so content that links both the issue and that document, or two retired
+// documents of one issue, reads as a row for each
 // address, which the statement grouped by (oneRowPerNode). Such rows are one link, holding the
 // kinds of both, each once and in order, and the lower of their vias, by kind and then id. It is
 // never nil.

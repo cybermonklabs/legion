@@ -1,11 +1,15 @@
 package cireconcile
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+)
 
 // What the pass remembers of a head it reads again on purpose, and when it reads it again beside
 // each of the two listeners it may run beside.
 //
-// A pass leaves a head to read again, and remembers it here, for two reasons:
+// A pass leaves a head to read again for these reasons:
 //
 //   - its read failed for a reason a later read may mend (a 502, a token GitHub would not mint, a
 //     record write that did not land). The head is read again after verifyRetryAfter, the verify
@@ -17,9 +21,13 @@ import "time"
 //     request, so the listener makes it no record, never holds it, and never asks for a read of
 //     it; a head whose every delivery was lost; and a head whose record a listener that does not
 //     mark records wrote last, until a webhook of the head marks it.
+//   - a current named-pull read permitted a verify-stop clear, but the record no longer matched
+//     the revision or stop read before the whole read, or the bucket's stream changed. If the
+//     record still carries nothing, the pass forgets any wait for that head (headRetryNextPass).
+//     The next pass reads its carriage again with no unrecorded retry wait.
 //
-// When the pass reads such a head again depends on the listener it runs beside, which it tells by
-// what that listener writes into the bucket (besideMarks, MarkWindow), with no setting:
+// When the pass reads a failed or unrecorded head again depends on the listener it runs beside,
+// which it tells by what that listener writes into the bucket (besideMarks, MarkWindow), with no setting:
 //
 //   - Beside a listener that marks records, which marks the record at every webhook write and asks
 //     Dispatch to read a head it holds on a run whose end may be lost (cistore's read requests),
@@ -65,7 +73,9 @@ import "time"
 // so the round's order outlives a round of more than an hour.
 const (
 	// UnrecordedRetry is how long the pass waits, beside a listener that marks records, before it
-	// reads again, the first time, a head whose read left no record that carries it.
+	// reads again, the first time, a head whose read left no record that carries it
+	// (unrecordedBackoff). It bounds how long such a head, one whose every delivery was lost among
+	// them, stays unread after its first read, at the cost of one more read of each head that waits.
 	UnrecordedRetry = 10 * time.Minute
 	// UnrecordedRetryMax is the longest the pass waits, beside a listener that marks records,
 	// between two reads of such a head. Each head that waits, every open fork head among them,
@@ -86,6 +96,11 @@ const (
 	// the bound the server keeps a held head on the marking listener's wait after such a rollback.
 	MarkWindow = time.Hour
 )
+
+// unrecordedBackoff is the schedule of the pass's reads again of a head whose reads left no
+// record that carries it, read by the reads in a row (Ceiling): UnrecordedRetry doubling up to
+// UnrecordedRetryMax.
+var unrecordedBackoff = retry.Backoff{Base: UnrecordedRetry, Cap: UnrecordedRetryMax}
 
 // headKey is one head as the pass remembers it: the row's repository and number, and the commit.
 // A new commit of the pull request is another head, which waits on nothing.
@@ -129,13 +144,9 @@ func (w headWait) dueAt(marks bool) time.Time {
 
 // unrecordedRetryAfter is how long the pass waits after the reads-th read in a row of a head that
 // left no record that carries it: UnrecordedRetry, doubled at each read after the first, up to
-// UnrecordedRetryMax.
+// UnrecordedRetryMax (unrecordedBackoff).
 func unrecordedRetryAfter(reads int) time.Duration {
-	wait := UnrecordedRetry
-	for i := 1; i < reads && wait < UnrecordedRetryMax; i++ {
-		wait *= 2
-	}
-	return min(wait, UnrecordedRetryMax)
+	return unrecordedBackoff.Ceiling(reads)
 }
 
 // besideMarks reports whether the pass runs at now beside a listener that marks records rather
@@ -233,6 +244,12 @@ func (r *Reconciler) headFailed(head unreadHead, now time.Time) time.Duration {
 	wait.readAt, wait.retryAt = now, now.Add(retry)
 	remember(&r.headWaits, head.key(), wait)
 	return retry
+}
+
+// headRetryNextPass forgets any wait for head after a refused verify-stop clear, so the next pass
+// reads its carriage again without the unrecorded heads' wait.
+func (r *Reconciler) headRetryNextPass(head unreadHead) {
+	delete(r.headWaits, head.key())
 }
 
 // headUnrecorded remembers that a read of head at now left no record that carries it, which leaves

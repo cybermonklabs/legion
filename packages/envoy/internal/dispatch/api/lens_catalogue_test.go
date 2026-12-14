@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -154,7 +155,7 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		}
 		found = true
 		want := lensKindSourceRead{ID: source, Ref: "dispatch://constraint/" + source, Standard: added.Source, Reference: added.Reference}
-		if kind.Words != added.Words || len(kind.Sources) != 1 || kind.Sources[0] != want {
+		if kind.Words != added.Words || len(kind.Sources) != 1 || !reflect.DeepEqual(kind.Sources[0], want) {
 			t.Errorf("the added kind reads %+v, want its words %q and its one source %+v", kind, added.Words, want)
 		}
 	}

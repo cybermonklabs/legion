@@ -73,9 +73,10 @@ const (
 	serverChangeHeartbeat = 30 * time.Second
 
 	// serverChangeAttemptTimeout and serverChangeRetryDelay are envoy-client's publish attempt and
-	// the wait before its one retry (contracts.ListenerCallTimeout and
+	// the longest wait before its one retry (contracts.ListenerCallTimeout and
 	// contracts.ListenerCallRetryDelay, generated from LISTENER_CALL_TIMEOUT_MS and
-	// LISTENER_CALL_RETRY_DELAY_MS in packages/contracts).
+	// LISTENER_CALL_RETRY_DELAY_MS in packages/contracts). envoy-client draws that wait uniformly
+	// from half of it to all of it; this stand-in always waits all of it (publish).
 	serverChangeAttemptTimeout = contracts.ListenerCallTimeout
 	serverChangeRetryDelay     = contracts.ListenerCallRetryDelay
 
@@ -542,8 +543,9 @@ func (s *serverChangeSoak) sendEvery(kind int, stop <-chan struct{}) {
 
 // publish sends message through the senders' listener's POST /v1/messages/publish (via) as
 // envoy-client's publish does: a UUID idempotency key, a 5 s timeout per attempt, and one retry
-// after 250 ms with the same key on a 5xx or a transport error. Any other answer than 200 from the
-// last attempt is the sender's error.
+// with the same key on a 5xx or a transport error. envoy-client draws its wait before that retry
+// uniformly from 125 to 250 ms; this stand-in always waits the longest, serverChangeRetryDelay.
+// Any other answer than 200 from the last attempt is the sender's error.
 func (s *serverChangeSoak) publish(message *soakMessage) {
 	defer close(message.done)
 	kind := serverChangeKinds[message.kind]

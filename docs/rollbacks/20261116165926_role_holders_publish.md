@@ -1,5 +1,3 @@
-20261116165926_role_holders_publish adds `role_holders_publish` to `outbox_kind_check` and touches none of the six, so the block holds over it, and a rollback to a release before it needs no statement for it ([Rolling back the release that publishes each issue's role sessions to Dispatch](#rolling-back-the-release-that-publishes-each-issues-role-sessions-to-dispatch)).
-
 # Rolling back the release that publishes each issue's role sessions to Dispatch
 
 This release adds one outbox kind, `role_holders_publish`, and its migration `20261116165926_role_holders_publish` adds the name to the outbox's kind check (`outbox_kind_check`).
@@ -45,11 +43,12 @@ The daemon's next observation of the claim finds the process gone and recovers t
 A failure, an exit and every other end write the claim first, so a refusal of their write stops nothing.
 The claim's writes wait one probe interval after that read.
 Where that row holds a pending task confirmed with no recorded result of its prompt, the task waits for its own result, and goes out again if none comes by the end of that wait or `worker_rpc_timeout_seconds` after the turn's end as the daemon sees it (the read itself, for a claim whose turn had ended before it), whichever is later (`supervise: the task's confirmation rests on no result of its prompt; it waits for that result, and the task goes out again if none comes` at the read, and `supervise: no result came for a task whose confirmation was in doubt; it is taken back and goes out again` when it goes out again, both at Info, with `event=refused claim write`).
-The daemon tells the issue's architect and the project's controller of the refusal once, in a `claim-write-refused` notice.
+The daemon tells the refusal once, as an alert ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts)) and, for every claim but a tree root architect's own, in a `claim-write-refused` notice to the architect over that claim.
+A refusal of the controller's own claim is told to nobody: its log lines are the whole record (`applySessionFact`, `packages/daemon/internal/daemon/workflow.go`).
 
 **Who can write the set.**
-The route takes a write that names the actor `legion-daemon:<project>`, and with Dispatch's `DISPATCH_LEGION_STATUS_SCOPE` on only one from the daemon's own broker token.
-With that setting off, Dispatch takes the actor from a credential that acts for no person, which names it in the body: the deployment's shared token, or a pod's service-account token.
+The route takes a write that names the actor `legion-daemon:<project>`.
+Dispatch takes the actor from a credential that acts for no person, which names it in the body: the deployment's shared token, or a pod's service-account token.
 It also takes it from the daemon's own broker token, which holds `legion-status` and proves that session.
 It refuses a credential that acts for a person, whatever session it names: a sign-in, a person's own agent token whatever its scopes, or a broker token that holds `person` (`403 ROLE_HOLDER_FORBIDDEN`), and a broker token that proves the daemon's session and holds no `legion-status`.
 So every pane that holds the shared token can still name that actor.
@@ -60,15 +59,12 @@ An earlier release puts the kind in no outbox lane, so it never runs such a row.
 Observed on the release before this one: its daemon booted with such a row in the outbox and worked as before, and 60 s later the row was still there with 0 attempts, and no log line named it.
 At the roll forward, this release runs the row, and it sends the set that it reads then, so the row does no harm.
 The boot of this release queues each issue with a claim that holds its role, a released claim among them, or a claim that changed in the last seven days, so a claim that the earlier release ended more than seven days before the roll forward stays listed until the next change of a claim on its issue.
-To leave no row behind, you can run this with the daemon stopped, before the earlier image is pinned:
-
-```sql
--- The publication of an issue's role sessions to Dispatch.
-delete from outbox where kind = 'role_holders_publish';
-```
+To leave no row behind, use the optional manual cleanup in the header prose of `20261116165926_role_holders_publish.up.sql`.
+That cleanup is an explicit operator choice, not a required way back returned by the printer.
+Run it with the daemon stopped, before the earlier image is pinned.
+Otherwise leave the harmless rows in place.
 
 While no Dispatch release reads `issue_role_holders` to record a result, the rollback costs nothing.
 After such a release is live, an earlier daemon publishes nothing, and each new or relaunched session records its results with no role.
 So roll Dispatch back first, to the release before that one, and then roll back the daemon.
-With `DISPATCH_LEGION_STATUS_SCOPE` on, Dispatch also reads the set to let an architect's status write through (R26), and an earlier daemon leaves each stored set as it stands, so turn that setting off before such a rollback.
 The kind check keeps the name after the rollback, and the rollback needs no statement for it: an earlier release never writes the kind, so the check refuses nothing that release writes.

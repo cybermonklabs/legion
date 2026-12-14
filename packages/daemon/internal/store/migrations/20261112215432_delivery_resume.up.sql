@@ -50,8 +50,7 @@
 -- carries a null seq, the empty artifact and a null version. A decision it keeps over a row this
 -- release kept (its upsert on issue and ref) is written beside that row's seq, artifact and
 -- version, the earlier review's, so a rollback clears the three columns before that release is
--- pinned (docs/kubernetes.md, the update of parked_decisions under daemon API contract entry
--- 20261125181104).
+-- pinned, by the way back that closes this header (migrations.WayBack).
 --
 -- issues.awaiting_answered_version, issues.awaiting_answered_artifact and
 -- issues.awaiting_answered_step are the document the act that answered a root's wait was of, a
@@ -82,6 +81,19 @@
 -- of, as before.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- A daemon of a release before this one refuses by its strict decode a controller notice that
+-- carries review or artifact, and its write of a kept decision over a row this release kept leaves
+-- parked_decisions.seq, artifact and version standing beside the earlier review. So the way back,
+-- the last paragraph of this header (migrations.WayBack), runs with this release's daemon stopped
+-- and before the earlier image is pinned: the first statement takes both keys off every relay to
+-- the controller, and the second clears the three columns on every row that holds any of them.
+-- Each prints UPDATE <n>, and a rerun prints UPDATE 0 and changes nothing.
+--
+-- -- Once the four reads of this release's rollback return no row.
+-- update outbox set payload = payload - 'review' - 'artifact'
+--  where kind = 'controller_notice' and (payload ? 'review' or payload ? 'artifact');
+-- update parked_decisions set seq = null, artifact = '', version = null where seq is not null or artifact <> '' or version is not null;
 alter table pending_task_deliveries add column resume jsonb;
 alter table parked_decisions add column seq bigint,
   add column artifact text not null default '',

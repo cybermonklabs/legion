@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -45,7 +46,11 @@ type slotsStateSource struct {
 }
 
 func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	claims, err := s.store.ClaimsTx(ctx, tx)
+	project, err := legionclaim.ProjectToken(slotsProject)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, project)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -59,10 +64,25 @@ func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []su
 	return state, claims, nil
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s slotsStateSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
+}
+
 // ObservedState answers the empty state for the observed view: `legion state` reads the whole
 // state.
 func (slotsStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
 	return api.State{}, nil, nil
+}
+
+// Claim is the project's stored claim of token, read through tx from the store State reads the
+// project's claims from.
+func (s slotsStateSource) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Token) (supervise.Claim, bool, error) {
+	project, err := legionclaim.ProjectToken(slotsProject)
+	if err != nil {
+		return supervise.Claim{}, false, err
+	}
+	return s.store.ClaimOfProjectTx(ctx, tx, project, token)
 }
 
 // slotsLinePattern is the slots line as the spec writes it, with a group for every number

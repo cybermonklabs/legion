@@ -163,6 +163,15 @@
     "last_seq": {
       "type": "integer"
     },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "number": {
       "type": "integer"
     },
@@ -212,7 +221,10 @@
       "type": "string"
     },
     "referenced_by_count": {
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "repo": {
       "type": [
@@ -290,6 +302,7 @@
     "labels",
     "parent",
     "blocked_by",
+    "needs",
     "advances",
     "advances_revision",
     "assignee",

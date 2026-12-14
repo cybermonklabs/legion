@@ -1,0 +1,11 @@
+{
+  "source": "captured",
+  "command": "go test -count=1 -run '^TestCaptureConsumerListFixtures/empty$' ./internal/bus/ -args -capture-consumer-list-dir testdata/consumer-list",
+  "server_version": "2.15.1",
+  "topology": "One nats-server in this test process (the package's shared server, on a JetStream account of the test's own), holding the stream ENVOY_NOTIFICATIONS at one copy as its owner makes it (ConnectOwningStream), with a session consumer SessionConsumers.Ensure made and a plain listener durable, 2 consumers in all; the list was asked at offset 5, 3 past its end.",
+  "request": {
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+    "data": "{\"offset\":5}"
+  },
+  "answer": "{\"type\":\"io.nats.jetstream.api.v1.consumer_list_response\",\"total\":2,\"offset\":2,\"limit\":256,\"consumers\":[]}"
+}

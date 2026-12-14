@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,7 +40,7 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Moving approval", "A spec")
@@ -168,7 +170,7 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
-				t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "Hand-back turn", "A spec")
@@ -334,7 +336,7 @@ func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
-				t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "Rewordless hand-back", "A spec")
@@ -528,7 +530,7 @@ func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
-				t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "Header review", "A spec")
@@ -603,6 +605,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		documentService *docs.Service
 		clock           *clocktest.Fake
 		broker          *events.Broker
+		project         string
 		issueKey        string
 		artifactID      string
 		askID           string
@@ -612,16 +615,16 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	}
 	open := func(t *testing.T) *document {
 		t.Helper()
-		doc := &document{clock: newFixedStartFake(), broker: events.NewBroker()}
+		doc := &document{clock: newFixedStartFake(), broker: events.NewBroker(), project: "TEST"}
 		doc.handler, doc.database = newInteractionHandler(t, func(database *store.Store) docs.API {
 			doc.documentService = docs.New(docs.Deps{
 				Store: database, Events: doc.broker, Clock: doc.clock,
 				Identity: headerIdentity(database),
 			})
-			t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), doc.documentService) })
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), doc.documentService) })
 			return doc.documentService
 		})
-		issue := createInteractionIssue(t, doc.handler, "TEST", "Moving approval", "A spec")
+		issue := createInteractionIssue(t, doc.handler, doc.project, "Moving approval", "A spec")
 		doc.issueKey, doc.artifactID = issue.Key, issue.PrimaryArtifactID
 		requested := sessionRequest(t, doc.handler, http.MethodPost, "/api/v1/artifacts/"+doc.artifactID+"/approval-requests", map[string]any{
 			"actor": sessionActor(), "summary": "Caps retries at three attempts.",
@@ -636,7 +639,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		}](t, requested).Ask.ID
 		doc.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 		server := httptest.NewServer(doc.sockets.serve(doc.documentService.ServeHTTP))
-		t.Cleanup(server.Close)
+		testcleanup.Add(t, server.Close)
 		doc.wsURL = "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + doc.artifactID
 		return doc
 	}
@@ -644,7 +647,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		t.Helper()
 		peer := &syncedPeer{wsURL: doc.wsURL, sockets: doc.sockets, headers: headers, artifactID: doc.artifactID, doc: crdt.New()}
 		peer.connect(t)
-		t.Cleanup(peer.close)
+		testcleanup.Add(t, peer.close)
 		doc.peers = append(doc.peers, peer)
 		return peer
 	}
@@ -920,8 +923,11 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 
 	// A further version of a request an earlier version already moved changes only the version it
 	// names, so it is recorded as a human's unnamed version is: on the issue's own topic with notify
-	// off, and on no follower's. Only the first move since the request was opened or handed back
-	// wakes anyone, so once the agent hands it back the next version's move wakes again.
+	// off, and on no follower's. The issue's own topic has two subjects, the key-only one and the
+	// project-keyed one, and each move reaches each exactly once. Only the first move since the
+	// request was opened or handed back wakes anyone, so once the agent hands it back the next
+	// version's move wakes again: those two moves, and no other, also reach the asking session's
+	// own topic, once each.
 	t.Run("a human typing settled versions one after another", func(t *testing.T) {
 		doc := open(t)
 		typist := connect(t, doc, humanPeer)
@@ -944,25 +950,32 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		if len(deliveries) != 4 {
 			t.Fatalf("ask.edited events = %#v, want one move to each of versions 2 to 5", deliveries)
 		}
-		var wakes, routed []int
+		issueTopics := map[string]int{
+			contracts.LegacyDispatchIssueSubject(doc.issueKey, "ask.edited"):        1,
+			contracts.DispatchIssueSubject(doc.project, doc.issueKey, "ask.edited"): 1,
+		}
+		askerTopic := contracts.LegacyAgentSubject(asker.ID)
+		wakingMoves := []int{0, 3}
+		var wakes []int
 		for move, delivery := range deliveries {
 			if delivery.Notify {
 				wakes = append(wakes, move)
 			}
-			issueTopics := 0
-			for _, topic := range delivery.Destinations {
-				if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-					routed = append(routed, move)
-				} else {
-					issueTopics++
-				}
+			want := maps.Clone(issueTopics)
+			if slices.Contains(wakingMoves, move) {
+				want[askerTopic] = 1
 			}
-			if issueTopics != 1 {
-				t.Fatalf("move %d reached %v, want the issue's own topic once", move, delivery.Destinations)
+			reached := map[string]int{}
+			for _, topic := range delivery.Destinations {
+				reached[topic]++
+			}
+			if !maps.Equal(reached, want) {
+				t.Fatalf("move %d reached %v, want %v and nothing else: the issue's own topic once in each of its two subjects, "+
+					"and the asking session's own topic once on moves %v only", move, delivery.Destinations, want, wakingMoves)
 			}
 		}
-		if want := []int{0, 3}; !slices.Equal(wakes, want) || !slices.Equal(routed, want) {
-			t.Fatalf("moves that woke anyone = %v and reached a session's topic = %v, want %v for both: the first move and the first after the hand-back", wakes, routed, want)
+		if !slices.Equal(wakes, wakingMoves) {
+			t.Fatalf("moves that woke anyone = %v, want %v: the first move and the first after the hand-back", wakes, wakingMoves)
 		}
 	})
 }

@@ -17,21 +17,28 @@ const clientName = "legion-session-client"
 
 // logRecord is what the log rule reads of one line of PostgreSQL 16's and 18's jsonlog: the backend's pid;
 // the application_name in effect when the line was written, a key the server leaves out where the
-// name is empty; the severity and the message; the database the backend is connected to (dbname),
-// which a reader of a log that several databases share matches beside the pid; the text of the
-// statement the line was written in,
-// which an ERROR line carries under log_min_error_statement = error (write_jsonlog in
-// src/backend/utils/error/jsonlog.c at PostgreSQL's tags REL_16_16 and REL_18_6, and
+// name is empty; the severity, the SQLSTATE and the message; the database the backend is connected
+// to (dbname), which a reader of a log that several databases share matches beside the pid; the
+// text of the statement the line was written in, which an ERROR line carries under
+// log_min_error_statement = error; and the backend's state as ps shows it, such as "idle in
+// transaction (aborted)" (write_jsonlog in src/backend/utils/error/jsonlog.c at PostgreSQL's tags
+// REL_16_16 and REL_18_6, and
 // https://www.postgresql.org/docs/16/runtime-config-logging.html#RUNTIME-CONFIG-LOGGING-JSONLOG
 // and https://www.postgresql.org/docs/18/runtime-config-logging.html#RUNTIME-CONFIG-LOGGING-JSONLOG).
 type logRecord struct {
 	PID             *uint32 `json:"pid"`
 	ApplicationName *string `json:"application_name"`
 	Severity        string  `json:"error_severity"`
+	Code            string  `json:"state_code"`
 	Message         string  `json:"message"`
 	Database        string  `json:"dbname"`
 	Statement       *string `json:"statement"`
+	State           string  `json:"ps"`
 }
+
+// idleInTransactionEnd is the SQLSTATE of the FATAL line a backend writes when its
+// idle_in_transaction_session_timeout ends it (ERRCODE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT).
+const idleInTransactionEnd = "25P03"
 
 // statementMessage is the message of the line log_min_duration_statement = 0 has the server write
 // when a statement ends: "duration: <ms> ms  statement: <text>" for a query of the simple protocol,
@@ -141,6 +148,9 @@ func excerpt(line []byte) string {
 //     server writes what it writes for the ROLLBACK the client sends next, such as that statement's
 //     parse tree, under the session's own name, and the rule leaves it out as it leaves out the
 //     ROLLBACK line; a statement or an ERROR line there still counts, and must show clientName;
+//   - a FATAL line of idleInTransactionEnd after an ERROR line of the window ends the window: the
+//     abort set the opening's idle_in_transaction_session_timeout back too, so a left one ended the
+//     backend before the client's ROLLBACK came (endedAborted), and the line records no statement;
 //   - a line of any other shape (logStatement) is a problem, a duration with no text among them.
 //
 // A line outside every window is left out: PgBouncer's own statements on a server connection, such
@@ -186,6 +196,8 @@ func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int
 		named := record.ApplicationName != nil && *record.ApplicationName == clientName
 		where := fmt.Sprintf("line %d (pid %d)", number, pid)
 		switch {
+		case !ok && aborted[pid] && record.Severity == "FATAL" && record.Code == idleInTransactionEnd:
+			inWindow[pid] = false
 		case !ok && serverNote(record):
 			if !named && !aborted[pid] {
 				problems = append(problems, fmt.Sprintf("%s: the server's %s line %s shows %s, want %q", where, record.Severity,

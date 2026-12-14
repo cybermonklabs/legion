@@ -1,12 +1,38 @@
 package main
 
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+)
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 20,
 	Settings: []setting{
 		{Name: "DISPATCH_AGENT_TOKEN", Required: "no",
-			Description: "Shared bearer token an agent may authenticate with: one value, or several separated by whitespace while it rotates, the first the current one, all accepted. Unset or empty, Dispatch accepts no shared agent token, and every caller presents a credential of its own. Personal tokens minted in Settings are the usual agent credential."},
+			Description: "Shared bearer token an agent may authenticate with: one value, or several separated by whitespace while it rotates, the first the current one, all accepted. " +
+				"Unset, empty or whitespace-only, no shared token is configured. A request presenting a former value " +
+				"gets 401 as any unknown bearer does, and every caller supplies its own credential. " +
+				"Personal tokens minted in Settings are the usual agent credential." +
+				" To rotate the token, put the new value first and keep the old value second. Move each consumer to " +
+				"the new value. Then remove the old value. The API compares the bearer with every configured value " +
+				"using constant-time comparison. The document WebSocket does not accept bearer tokens. Dispatch " +
+				"ignores whitespace at the ends of the value. At startup it rejects adjacent separators, including " +
+				"CRLF, and repeated values. It gives the entry position, not the value. A match on an older value " +
+				"logs `dispatch: request authenticated with a previous shared agent token` at WARN. The line gives " +
+				"`entry` (the 1-based position of the configured value the bearer matched), `address`, `user_agent` " +
+				"and `path`, not the token. `DISPATCH_TRUSTED_PROXY_RANGES` controls how Dispatch finds the caller address. " +
+				fmt.Sprintf("Dispatch logs at most once per address and User-Agent every %g minutes. ", auth.PreviousTokenLogWindow.Minutes()) +
+				fmt.Sprintf("It keeps at most the first %d bytes of the address, User-Agent and path. ", auth.PreviousTokenCallerBytes) +
+				"A shared address and User-Agent cannot identify an individual caller. " +
+				fmt.Sprintf("Dispatch remembers up to %d callers. ", auth.PreviousTokenCallers) +
+				"When the caller table is full, Dispatch logs each request from an untracked caller."},
 		{Name: "DISPATCH_IDENTITY", Default: "`cookie`", Required: "no",
-			Description: "How a browser request names its person: `cookie` (a signed session cookie, issued by Google sign-in through a Cognito sign-in pool or with Google directly where the `DISPATCH_SIGNIN_*` settings configure one, and issued by nothing where they are unset, so no person signs in and the server serves its agent-token API alone), `iap` (behind Google Cloud's Identity-Aware Proxy: the assertion IAP signs for each request in `X-Goog-IAP-JWT-Assertion`, verified against IAP's published keys for `DISPATCH_IAP_AUDIENCE`, names the person by its `email`, and only an account of `DISPATCH_SIGNIN_DOMAIN` is admitted; IAP's unsigned identity headers are never read) or `header:X-Dispatch-User` (tests and local harnesses only: the `X-Dispatch-User` header names the person by email; any other header name is refused, so header identity never reads a credential header such as `Authorization` or `Cookie`)."},
+			Description: "How a browser request names its person: `cookie` (a signed session cookie, issued by Google sign-in through a Cognito sign-in pool or with Google directly where the `DISPATCH_SIGNIN_*` settings configure one, and issued by nothing where they are unset, so no person signs in and the server serves its agent-token API alone), `iap` (behind Google Cloud's Identity-Aware Proxy: the assertion IAP signs for each request in `X-Goog-IAP-JWT-Assertion`, verified against IAP's published keys for `DISPATCH_IAP_AUDIENCE`, names the person by its `email`, and only an account of `DISPATCH_SIGNIN_DOMAIN` is admitted; IAP's unsigned identity headers are never read) or `header:X-Dispatch-User` (tests and local harnesses only: the `X-Dispatch-User` header names the person by email; any other header name is refused, so header identity never reads a credential header such as `Authorization` or `Cookie`)." +
+				" When cookie identity has no sign-in configured and dev sign-in is off, it also rejects cookies from " +
+				"an earlier configuration. A request requiring a person returns `401 NO_IDENTITY`. " +
+				fmt.Sprintf("A cookie could otherwise verify for its %g-day lifetime if `DISPATCH_SIGNING_KEY` still holds its key. No membership check would run. ", auth.SessionMaxAgeSeconds/(24.0*60*60)) +
+				"The production Compose deployment defaults to `cookie` identity. GKE supports `iap` identity."},
 		{Name: "DISPATCH_IAP_AUDIENCE", Required: "when `DISPATCH_IDENTITY` is `iap`, and refused otherwise",
 			Description: "The audience Identity-Aware Proxy signs its assertions for, which each assertion's `aud` must name: `/projects/<project number>/global/backendServices/<backend service id>` behind a load balancer, or another form Google documents, each beginning `/projects/<project number>/`. Dispatch verifies each assertion's ES256 signature against IAP's key set (`https://www.gstatic.com/iap/verify/public_key-jwk`, read on the first request and cached), its issuer `https://cloud.google.com/iap`, and its `exp` and `iat` with 30 seconds of clock skew; a request whose assertion fails any of these, or carries none, is `401 NO_IDENTITY`, and one that finds the key set unreadable is `503 SIGNIN_UNAVAILABLE`."},
 		{Name: "DISPATCH_SIGNIN_ISSUER", Required: "when another `DISPATCH_SIGNIN_*` setting is set, except under `iap` identity, which refuses it; with none of them set the server boots and runs no browser sign-in",

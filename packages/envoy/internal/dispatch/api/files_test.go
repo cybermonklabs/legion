@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,7 +50,7 @@ func fileIssue(t *testing.T, handler http.Handler) string {
 func registerAnotherProcess(t *testing.T, mux *http.ServeMux, deps Deps) {
 	t.Helper()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 }
 
 type uploaded struct {
@@ -577,7 +578,7 @@ func TestAnUploadHoldsNoIssueLockWhileTheStoreWrites(t *testing.T) {
 	}()
 	// Registered after the server's own cleanups, so it runs before them: a failure below must
 	// not leave the upload parked in Put while the server's shutdown waits for it.
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		release()
 		testwait.Receive(t, "the upload's handler to return once released", finished)
 	})

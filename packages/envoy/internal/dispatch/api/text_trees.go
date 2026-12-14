@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,8 +19,12 @@ import (
 // storeDisplayTrees stores the display tree of every text a committed write stored, so a read of
 // that text copies the stored bytes instead of reading the markdown again (texttrees). Every call
 // stands right after the write's own commit, in the request that made it and before its response:
-// never inside the transaction, because a tree that cannot be stored must never fail the write,
-// and the read makes it then exactly as it does for a text whose row is not written yet.
+// never inside the transaction, because a tree that cannot be stored must never fail the write.
+// The store itself is no part of the request's work: it is handed to the server's background
+// work (storeTreesDetached), as a read's store of the trees it read is, so the write answers
+// without waiting for an INSERT whose only effect is to save a later reader a markdown read. A
+// read that comes before the store lands reads the markdown, exactly as it does for a text whose
+// row is not written yet, and answers the same bytes.
 //
 // A failure is logged under subject - the issue, or the id of the row the texts were written for -
 // and changes no answer. Nothing else is reported: the answer a reader is given is the same either
@@ -32,8 +38,8 @@ import (
 // version is read in the version mode, which no write produces, so its tree is stored by the first
 // read of it (getArtifactVersion) and by nothing else.
 //
-// The store itself is texttrees.StoreFor, the one policy every path that writes a stored text
-// keeps, which is also why a caller still holding a pooled connection stores nothing.
+// The trees are read from the texts on the store's own goroutine (texttrees.Table.Store), so the
+// request does not parse them either; texts is handed over, and the caller writes to it no more.
 func (s *server) storeDisplayTrees(ctx context.Context, subject string, texts ...string) {
 	s.storeDisplayTreesIn(ctx, pmdoc.DisplayLatest, subject, texts...)
 }
@@ -48,9 +54,43 @@ func (s *server) storeBodyDisplayTrees(ctx context.Context, subject string, bodi
 // storeDisplayTreesIn is the store both of those make, of texts read in mode. The mode is logged
 // beside the subject, since one write can store two modes' rows and only one of them fail.
 func (s *server) storeDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode, subject string, texts ...string) {
-	if err := texttrees.StoreFor(ctx, s.deps.Store, mode, texts...); err != nil {
-		slog.Warn("dispatch: store display trees failed", "subject", subject, "mode", int(mode), "error", err)
+	if len(texts) == 0 {
+		return
 	}
+	s.storeTreesDetached(ctx, func(ctx context.Context, table texttrees.Table) error {
+		return table.Store(ctx, mode, texts...)
+	}, "subject", subject, "mode", int(mode))
+}
+
+// textVisit is what a walk over the stored texts of one answer calls for each text the answer
+// holds: the tree field beside the text, and the text. Each answer a node-model write makes has
+// one such walk, its texts method, and it is the one list of that answer's texts, as
+// texttrees.VisitAskTexts is an ask's: the answer's shape walks it with its reader's text
+// (displayTreeReader.text), and the write stores the tree of every text it visits (walkedTexts),
+// so a text whose tree the answer carries is a text whose tree the write stores. A walk never
+// visits an empty text, which has no tree and no row (pmdoc.DisplayJSON).
+type textVisit func(tree *displaymodel.DisplayTree, text string)
+
+// visitTreeText visits text beside tree, where it holds something.
+func visitTreeText(visit textVisit, tree *displaymodel.DisplayTree, text string) {
+	if text != "" {
+		visit(tree, text)
+	}
+}
+
+// visitTreeTextOf is visitTreeText for a text a row may not hold at all.
+func visitTreeTextOf(visit textVisit, tree *displaymodel.DisplayTree, text *string) {
+	if text != nil {
+		visitTreeText(visit, tree, *text)
+	}
+}
+
+// walkedTexts is every text walk visits, in the order it visits them: the texts a write stores
+// the trees of, taken from the walk its answer's shape registers them by (textVisit).
+func walkedTexts(walk func(textVisit)) []string {
+	var texts []string
+	walk(func(_ *displaymodel.DisplayTree, text string) { texts = append(texts, text) })
+	return texts
 }
 
 // displayTreeReader is one request's reading of the display trees its answer carries: every
@@ -92,7 +132,7 @@ func (s *server) storeDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode
 type displayTreeReader struct {
 	// server is the server whose table the trees are read from and stored to, and nil for a
 	// reader that reads every text for display itself: a write's own response, which answers the
-	// text it has just stored the tree of, a live frame, which has no request behind it, and the
+	// text whose tree the write stores, a live frame, which has no request behind it, and the
 	// cuts and pieces of a stored text a read answers (builtDisplayTrees).
 	server *server
 	ctx    context.Context
@@ -114,7 +154,7 @@ type readDisplayText struct {
 	text   string
 	key    texttrees.Key
 	tree   json.RawMessage
-	fields []*model.DisplayTree
+	fields []*displaymodel.DisplayTree
 	into   []func(json.RawMessage)
 	// exact are the fields told whether Parse takes text whole (textExact), and verdict is that
 	// answer once resolve has it.
@@ -150,12 +190,12 @@ func (s *server) readDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode,
 }
 
 // builtDisplayTrees is the reader of an answer whose texts are read where they stand: a write's
-// own response, which carries the text the request has just written and stored the tree of, a
+// own response, which carries the text the request has just written and stores the tree of, a
 // live frame, which is no request, and the cuts and pieces of a stored text a read answers (an
 // edge's excerpt, an Inbox row's subject, a candidate's first line, a handoff's fields), which no
 // writer stores. It reads no row and stores none - for a write, the write beside it does both -
 // and is the same reader otherwise, so one shaping serves a read and a write alike: a write of a
-// body answers the body mode's tree the write stored, a write of any other text the latest mode's.
+// body answers the body mode's tree the write stores, a write of any other text the latest mode's.
 func builtDisplayTrees(trees bool) *displayTreeReader {
 	if !trees {
 		return nil
@@ -170,7 +210,7 @@ func builtDisplayTrees(trees bool) *displayTreeReader {
 // field must stand where it will still stand when resolve runs - a row of a slice the shaping no
 // longer appends to, or a value on the heap - because what is filled is the field this points
 // at and not a copy of it.
-func (r *displayTreeReader) text(field *model.DisplayTree, markdown string) {
+func (r *displayTreeReader) text(field *displaymodel.DisplayTree, markdown string) {
 	if r == nil {
 		return
 	}
@@ -182,14 +222,14 @@ func (r *displayTreeReader) text(field *model.DisplayTree, markdown string) {
 // footer an agent appends among them - draw as nothing in a body, as the browser draws them when
 // it parses one itself. Every writer of a body stores that mode's tree (storeBodyDisplayTrees),
 // so this is the row a read of it finds.
-func (r *displayTreeReader) body(field *model.DisplayTree, markdown string) {
+func (r *displayTreeReader) body(field *displaymodel.DisplayTree, markdown string) {
 	r.textIn(pmdoc.DisplayBody, field, markdown)
 }
 
 // textIn is text in mode rather than the reader's own, for a text read in the mode of the row it
 // was cut from (texttrees.ModeOfKind): one list can hold the head of a comment's body beside the
 // head of an ask's question.
-func (r *displayTreeReader) textIn(mode pmdoc.DisplayMode, field *model.DisplayTree, markdown string) {
+func (r *displayTreeReader) textIn(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string) {
 	if r == nil || markdown == "" {
 		return
 	}
@@ -197,8 +237,25 @@ func (r *displayTreeReader) textIn(mode pmdoc.DisplayMode, field *model.DisplayT
 	slot.fields = append(slot.fields, field)
 }
 
+// firstLineIn is textIn for line, read by the rule it was cut by: a first line refs.FirstLine
+// cut, or a document block's line cut as a piece (refs.Candidate.FirstLinePiece, made by
+// refs.firstLineOfPiece). Where piece says the line is a piece of its text
+// (refs.Candidate.FirstLinePiece, displaymodel.MyReplyRow.SubjectPiece, personNode.TitlePiece),
+// it is written as one (pmdoc.PieceMarkdown), so a U+FEFF it starts with is read as the character
+// it is in that text, and otherwise it is read as the whole text it starts, whose leading U+FEFF
+// is a byte order mark.
+func (r *displayTreeReader) firstLineIn(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, line string, piece bool) {
+	if r == nil {
+		return
+	}
+	if piece {
+		line = pmdoc.PieceMarkdown(line)
+	}
+	r.textIn(mode, field, line)
+}
+
 // textOf is text for a text a row may not hold at all.
-func (r *displayTreeReader) textOf(field *model.DisplayTree, markdown *string) {
+func (r *displayTreeReader) textOf(field *displaymodel.DisplayTree, markdown *string) {
 	if markdown == nil {
 		return
 	}
@@ -212,7 +269,7 @@ func (r *displayTreeReader) textOf(field *model.DisplayTree, markdown *string) {
 // read-only: a tree Parse did not take whole, written back, writes its reading over the text.
 // It says nothing more of the tree, which resets the attributes the server owns either way.
 // exact must stand where field does, for the reason text gives.
-func (r *displayTreeReader) textExact(field *model.DisplayTree, exact **bool, markdown string) {
+func (r *displayTreeReader) textExact(field *displaymodel.DisplayTree, exact **bool, markdown string) {
 	if r == nil || markdown == "" {
 		return
 	}
@@ -353,7 +410,7 @@ func (r *displayTreeReader) resolve() {
 			continue
 		}
 		for _, field := range slot.fields {
-			*field = model.DisplayTree(slot.tree)
+			*field = displaymodel.DisplayTree(slot.tree)
 		}
 		for _, assign := range slot.into {
 			assign(slot.tree)
@@ -383,35 +440,13 @@ func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]
 
 // storeOf is the store of the trees the request read for itself, each in the mode it was read in
 // and all of them in one statement (texttrees.Table.StoreModeTrees), and nothing at all for a
-// reader that reads no table, that missed on nothing, or that holds a pooled connection of its
-// own. The trees are stored as they were read: the texts are neither hashed nor read a second
-// time.
-//
-// The store is never the request's own work: it is a goroutine of the server's background work
-// (backgroundWork.goDetached), which runs beside the rest of the request and which shutdown
-// waits for as it waits for a broadcast's delivery. Run on the request's own goroutine it would
-// be an INSERT a cold reader with misses waits out, after its answer is built and before it has
-// every byte of it.
-//
-// It runs on the request's context detached from its cancellation and its line (detachedFrom), since
-// a reader who goes away must not leave the saving to the next one, and bounded by
-// storeTreesTimeout, which is what bounds it once cancellation no longer does. The hold mark is
-// the goroutine's own (store.ForConcurrentWorker), as the fill's connections are marked and as
-// every other detached run of this server is: the request's mark is still in use when the
-// handler returns - keyedWrites settles the Idempotency-Key on it - and the pool refuses a
-// second connection under a mark that already holds one (store.ErrNestedAcquire).
-//
-// A caller still holding a pooled connection stores nothing, which is decided here, while that
-// connection is still held: a document load and a compaction shape their answers inside
-// read-only transactions (docs/persistence.go, docs/compaction.go), and the fresh mark the
-// goroutine takes cannot see the connection those hold. A read at a cut stores nothing either:
-// the store refuses each write under a cut (asof.Bind), and the present read stores the same
-// trees, which are keyed by their text alone.
+// reader that reads no table, that missed on nothing, or that may store nothing (treesStorable).
+// The trees are stored as they were read: the texts are neither hashed nor read a second time.
+// The store is never the request's own work (storeTreesDetached): run on the request's own
+// goroutine it would be an INSERT a cold reader with misses waits out, after its answer is built
+// and before it has every byte of it.
 func (r *displayTreeReader) storeOf(missing []int) {
-	if r.server == nil || len(missing) == 0 || store.HoldsPooledConnection(r.ctx) {
-		return
-	}
-	if _, atCut := asof.CutFrom(r.ctx); atCut {
+	if r.server == nil || len(missing) == 0 || !treesStorable(r.ctx) {
 		return
 	}
 	built := make([]texttrees.ModeTree, 0, len(missing))
@@ -425,24 +460,69 @@ func (r *displayTreeReader) storeOf(missing []int) {
 	if len(built) == 0 {
 		return
 	}
-	storing := store.ForConcurrentWorker(detachedFrom(r.ctx))
-	r.server.detached.goDetached(func() {
+	// Nothing the request carried is named in the log. The subject a route had at hand was the
+	// caller's own address on one of them (listMyAnswers), and a person's address is not
+	// something a server log should hold; the count of texts and the error say which store
+	// failed and why.
+	r.server.storeTreesDetached(r.ctx, func(ctx context.Context, table texttrees.Table) error {
+		return table.StoreModeTrees(ctx, built)
+	}, "texts", len(built))
+}
+
+// treesStorable says whether a store of display trees made under ctx may run at all. A caller
+// still holding a pooled connection stores nothing, which is decided while that connection is
+// still held: a document load and a compaction shape their answers inside read-only transactions
+// (docs/persistence.go, docs/compaction.go), a writer can publish while its transaction is still
+// open, and the fresh mark a detached store takes cannot see the connection those hold. A caller
+// at a cut stores nothing either: the store refuses each write under a cut (asof.Bind), and the
+// present read stores the same trees, which are keyed by their text alone.
+func treesStorable(ctx context.Context) bool {
+	if store.HoldsPooledConnection(ctx) {
+		return false
+	}
+	_, atCut := asof.CutFrom(ctx)
+	return !atCut
+}
+
+// storeTreesDetached hands write, one store of display trees, to the server's background work
+// (detached.Go), which runs beside the rest of the request and which shutdown waits for as it
+// waits for a broadcast's delivery: a read's store of the trees it read for itself (storeOf) and
+// a committed write's store of the texts it stored (storeDisplayTreesIn, storeEventDisplayTrees)
+// are no part of the request's own work, whose answer is the same whether the tree is stored or
+// not. A caller that may store nothing (treesStorable) starts nothing.
+//
+// It runs on ctx detached from its cancellation and its line (detachedFrom), since a caller who
+// goes away must not leave the saving to the next reader, and bounded by storeTreesTimeout, which
+// is what bounds it once cancellation no longer does. The hold mark is the goroutine's own
+// (store.ForConcurrentWorker), as the fill's connections are marked and as every other detached
+// run of this server is: the request's mark is still in use when the handler returns -
+// keyedWrites settles the Idempotency-Key on it - and the pool refuses a second connection under
+// a mark that already holds one (store.ErrNestedAcquire). A store that fails or runs out of time
+// is logged under attrs and dropped, and costs the next reader of those texts a reading of the
+// markdown, which stores the trees itself.
+func (s *server) storeTreesDetached(ctx context.Context, write func(context.Context, texttrees.Table) error, attrs ...any) {
+	if !treesStorable(ctx) {
+		return
+	}
+	storing := store.ForConcurrentWorker(detachedFrom(ctx))
+	table, hold := texttrees.For(s.deps.Store), s.beforeTreeStore
+	s.detached.Go(func() {
+		if hold != nil {
+			hold()
+		}
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()
-		if err := texttrees.For(r.server.deps.Store).StoreModeTrees(ctx, built); err != nil {
-			// Nothing the request carried is named here. The subject a route had at hand was
-			// the caller's own address on one of them (listMyAnswers), and a person's address
-			// is not something a server log should hold; the count of texts and the error say
-			// which store failed and why.
-			slog.Warn("dispatch: store display trees failed", "texts", len(built), "error", err)
+		if err := write(ctx, table); err != nil {
+			slog.Warn("dispatch: store display trees failed", append(slices.Clip(attrs), "error", err)...)
 		}
 	})
 }
 
-// storeTreesTimeout bounds the store of a read's own trees, which runs detached from the request
-// that read them and so from every cancellation that would otherwise end it. It is generous
-// because the work is one INSERT of a page's trees and the only cost of losing it is the next
-// reader's reading, and it is bounded at all because shutdown waits for this goroutine.
+// storeTreesTimeout bounds each store of display trees, a read's or a write's, which runs
+// detached from the request that read or wrote them and so from every cancellation that would
+// otherwise end it (storeTreesDetached). It is generous because the work is one INSERT of a page's
+// trees and the only cost of losing it is the next reader's reading, and it is bounded at all
+// because shutdown waits for this goroutine.
 const storeTreesTimeout = 30 * time.Second
 
 // storeEventDisplayTrees stores the display trees of every stored text the published events carry
@@ -457,7 +537,9 @@ const storeTreesTimeout = 30 * time.Second
 // exactly what a read of those events answers, field for field and mode for mode.
 //
 // It runs after the broker has the events: a live socket's frame is a reader waiting, and it is
-// not held for a write whose only effect is to save that reader's next read a markdown parse.
+// not held for a write whose only effect is to save that reader's next read a markdown parse. The
+// store itself is detached from the request (storeTreesDetached), and reads the trees from the
+// texts on its own goroutine.
 func (s *server) storeEventDisplayTrees(ctx context.Context, events []model.Event) {
 	var texts []texttrees.ModeText
 	var subject string
@@ -467,9 +549,12 @@ func (s *server) storeEventDisplayTrees(ctx context.Context, events []model.Even
 			subject = event.Type + " " + strconv.FormatInt(event.ID, 10)
 		}
 	}
-	if err := texttrees.StoreModesFor(ctx, s.deps.Store, texts); err != nil {
-		slog.Warn("dispatch: store display trees failed", "subject", subject, "error", err)
+	if len(texts) == 0 {
+		return
 	}
+	s.storeTreesDetached(ctx, func(ctx context.Context, table texttrees.Table) error {
+		return table.StoreModes(ctx, texts)
+	}, "subject", subject)
 }
 
 // eventDisplayTexts appends every stored text the events carry a tree for, found by the reader

@@ -231,8 +231,7 @@ func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 			if err := os.WriteFile(outside, []byte(kept), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			copies := filepath.Join(base, "leak-check-*")
-			err := beforeTheFirstWrite(t, copies, func(dir string) (string, error) {
+			err := beforeTheFirstWrite(t, base, "leak-check-*", func(dir string) (string, error) {
 				path := filepath.Join(dir, ManifestFiles[0])
 				return path, tc.plant(outside, path)
 			}, "the private copy beside "+tc.name, func() error {
@@ -245,7 +244,13 @@ func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 			if got, err := os.ReadFile(outside); err != nil || string(got) != kept {
 				t.Errorf("%s holds %q (%v) after the refused copy, want %q", outside, got, err, kept)
 			}
-			if left, _ := filepath.Glob(copies); left != nil {
+			var left []string
+			for _, name := range entriesOf(t, base) {
+				if matched, _ := filepath.Match("leak-check-*", name); matched {
+					left = append(left, name)
+				}
+			}
+			if left != nil {
 				t.Errorf("the refused copy left %v", left)
 			}
 		})
@@ -791,7 +796,7 @@ func TestAReadASignalEndedKeepsWhatItPrinted(t *testing.T) {
 		{"the curl read", "curl", toStderr, []string{"GH_TOKEN=" + theToken}, func(g *Guard) error { _, err := g.curlVisibility(bound(t), slug); return err }},
 		{"the read with no credential", "git", toStderr, nil, func(g *Guard) error { _, err := g.lsRemote(bound(t), githubOrigin, slug); return err }},
 		{"a git read of a push's records", "git", "echo '+the pushed line'\n" + toStderr, nil, func(g *Guard) error { _, err := g.git(bound(t), t.TempDir(), "rev-list", "HEAD"); return err }},
-		{"the token read", "gh", "echo 'password=" + theToken + "'\n" + toStderr, nil, func(g *Guard) error { _, err := g.ghToken(bound(t), slug); return err }},
+		{"the token read", "gh", "echo 'password=" + theToken + "'\n" + toStderr, nil, func(g *Guard) error { _, err := g.ghToken(bound(t), slug, TokenOf(g.base())); return err }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			err := row.read(killsItself(t, row.program, row.script, row.env...))
@@ -892,7 +897,7 @@ func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
 			stdout:  "printf 'protocol=https\\nhost=github.com\\nusername=x-access-token\\npassword=%s\\n' " + shQuote(theToken) + "\n",
 			stderr:  diagnostics,
 			read: func(g *Guard) (string, error) {
-				return g.ghToken(bound(t), slug)
+				return g.ghToken(bound(t), slug, TokenOf(g.base()))
 			},
 		},
 		{

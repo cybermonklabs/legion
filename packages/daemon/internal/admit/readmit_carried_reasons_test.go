@@ -34,13 +34,14 @@ const (
 )
 
 // rcApply applies fact under id through the workflow's handler and admission's, as the daemon
-// does, and answers its result.
+// does, settles the pass it owes (settleOwedPasses), and answers its result.
 func rcApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) intake.Result {
 	t.Helper()
 	result, err := intake.ApplyFact(context.Background(), pool, "test", id, fact, admission.engine, admission)
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
+	settleOwedPasses(t, pool, admission)
 	return result
 }
 

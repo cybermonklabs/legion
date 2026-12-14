@@ -1,10 +1,10 @@
-// hidden_grant_test.go holds RevokeByApprover's person rule: a grant of a private project, by a
-// project tag of a name it releases, by a project a credential its request has had names, or by
-// an issue key its reason names, is ended by someone it does not name only where Dispatch says
-// that person may see the project, the people GrantsForApprover lists it to. Anyone else is
-// answered pgx.ErrNoRows, the answer a grant id no grant has, and nothing is revoked; while
-// Dispatch cannot answer, nothing is revoked either. The grant's approver and its enrollment's
-// operator end it whatever Dispatch answers.
+// hidden_grant_test.go holds revocation's project-visibility rule: a grant of a private project,
+// through a tag, an enrollment or an issue key its reason names, can be ended by someone it does
+// not name only where Dispatch says they may see that project. This is separate from listing:
+// an anyone-approved grant can be revoked by id without appearing on the person's grant list.
+// An outsider is answered pgx.ErrNoRows, as for an unknown id, and an unanswered project read
+// revokes nothing. The grant's approver and its current session operator end it whatever
+// Dispatch answers.
 package requests
 
 import (

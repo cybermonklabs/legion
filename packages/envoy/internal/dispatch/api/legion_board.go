@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -92,7 +93,8 @@ func legionNotConfigured(version apiVersion) string {
 // /api/v2/projects/{key}/legion/board, one row served in both versions (OfINFRA979): the
 // project the board shows, its header, its columns, the stored facts of its issues, the settings
 // its daemon reports, and when it was computed.
-// Mirrors packages/contracts/src/dispatch-api.ts's LegionBoardResponse exactly.
+// The contracts package generates LegionBoardResponse from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 type legionBoardResponse struct {
 	Project string              `json:"project"`
 	Header  legionBoardHeader   `json:"header"`
@@ -404,6 +406,7 @@ type legionBoardCard struct {
 	WaitingPlace *int             `json:"waiting_place"`
 	Roles        []string         `json:"roles"`
 	BlockedBy    []string         `json:"blocked_by"`
+	Needs        []string         `json:"needs"`
 	WaitingOn    *legionBoardWait `json:"waiting_on"`
 	// SlotUse is what the slot this issue holds of its own is used for (legion.SlotUse); null for
 	// an issue holding no slot of its own.
@@ -434,6 +437,7 @@ type legionBoardWaiting struct {
 	Reason    string     `json:"reason"`
 	Since     *time.Time `json:"since"`
 	BlockedBy []string   `json:"blocked_by"`
+	Needs     []string   `json:"needs"`
 }
 
 // getLegionBoard answers GET /api/v1/projects/{key}/legion/board and GET
@@ -1171,9 +1175,7 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
 		card.WaitingOn = (*legionBoardWait)(wait)
 	}
-	if card.BlockedBy == nil {
-		card.BlockedBy = []string{}
-	}
+	model.NormalizeIssueDependencies(&card.BlockedBy, &card.Needs)
 	if !issue.state.PhaseSince.IsZero() {
 		since := issue.state.PhaseSince.UTC()
 		card.PhaseSince = &since
@@ -1186,10 +1188,17 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 // to hand (legion.CardWaiting); this is its one wire mapping. The wait it reads is the one the
 // card was made from, never a second read of the issue.
 func cardWaiting(card *legionBoardCard, column string) *legionBoardWaiting {
-	return (*legionBoardWaiting)(legion.CardWaiting(legion.WaitingInput{
+	waiting := legion.CardWaiting(legion.WaitingInput{
 		Phase: card.Phase, Column: column, WaitingPlace: card.WaitingPlace,
 		BlockedBy: card.BlockedBy, PhaseSince: card.PhaseSince, WaitingOn: (*legion.Wait)(card.WaitingOn),
-	}))
+	})
+	if waiting == nil {
+		return nil
+	}
+	return &legionBoardWaiting{
+		Reason: waiting.Reason, Since: waiting.Since,
+		BlockedBy: waiting.BlockedBy, Needs: waiting.BlockedBy,
+	}
 }
 
 // sortedKeys is every issue the daemon reported, in Dispatch's rank order, with the issues

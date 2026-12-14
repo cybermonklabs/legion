@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,7 +33,7 @@ import (
 // decision of any of its documents (decisionEntries). open_questions are the open asks its spec
 // still holds. document and decisions are the members the release before answers, and they
 // answer from the store (R11, ruling F4): decisions is each decision node and each answered ask
-// in model.Decision's shape, in the order of entries, and document is the address of the issue's
+// in displaymodel.Decision's shape, in the order of entries, and document is the address of the issue's
 // decisions document while it stands (decisions_documents()), null where none stands. A retired
 // document stands only with a version written after its latest retirement or, on a present read,
 // with stored changes above its retirement mark. A link of an entry's shaped and of a
@@ -49,7 +50,7 @@ type issueDecisions struct {
 	Document      *string       `json:"document"`
 	OpenQuestions []issueAskRow `json:"open_questions"`
 	// kept for one release: compat-objects
-	Decisions []model.Decision `json:"decisions"`
+	Decisions []displaymodel.Decision `json:"decisions"`
 }
 
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
@@ -90,23 +91,29 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 
 // standingDecisionsDocument is the dispatch:// address of issue key's decisions document while it
 // stands (decisions_documents()). Its retired documents need a newer version or, on present
-// reads, stored changes above the retirement mark. It returns nil where none stands and reads
-// no document text. It serves the Decisions read's old `document` member.
+// reads, stored changes above the retirement mark. It returns nil where none stands or the
+// document is deleted, and reads no document text. It serves the Decisions read's old `document`
+// member.
 //
 // kept for one release: compat-objects
 func (s *server) standingDecisionsDocument(ctx context.Context, key string) (*string, error) {
 	var issueKey, session *string
 	var project, slug, kind string
 	var primary bool
+	var deletedAt *time.Time
 	_, atCut := asof.CutFrom(ctx)
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary
-		`+refs.DecisionsDocumentOf("$1", atCut), key).Scan(&issueKey, &project, &session, &slug, &kind, &primary)
+		select a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary,
+		       (select d.deleted_at from artifact_deletions d where d.artifact_id = a.id)
+		`+refs.DecisionsDocumentOf("$1", atCut), key).Scan(&issueKey, &project, &session, &slug, &kind, &primary, &deletedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the decisions document of %s: %w", key, err)
+	}
+	if deletedAt != nil {
+		return nil, nil
 	}
 	reference := refs.ArtifactRef(issueKey, project, session, slug, kind, primary)
 	return &reference, nil
@@ -118,7 +125,7 @@ func (s *server) standingDecisionsDocument(ctx context.Context, key string) (*st
 func (s *server) issueSpecDocument(ctx context.Context, key string) (model.Artifact, bool, error) {
 	artifact, err := s.loadArtifactRow(ctx, s.deps.Store.Pool, s.deps.Store.Pool.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where issue_key = $1 and is_primary and kind = 'doc'
+		from artifacts`+docs.ArtifactDeletionJoin+` where issue_key = $1 and is_primary and kind = 'doc'
 	`, key))
 	if err != nil {
 		if artifactMissing(err) {
@@ -238,7 +245,7 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
-	document, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -274,8 +281,9 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 // appended on the document's issue and published once the write commits. Both versions' keeps
 // write it, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep and PUT
 // /api/v2/issues/{key}/decisions/{block_id}/state.
+// Both writers re-read the document's deleted mark under its owner's lock before any Keep write.
 func (s *server) writeDecisionKeep(
-	ctx context.Context, actor model.Actor, document model.Artifact, decision model.Decision, onNode bool,
+	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, onNode bool,
 ) (model.DecisionKeep, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -312,9 +320,13 @@ func (s *server) writeDecisionKeep(
 // too; one whose section's text changed while it waited is 409
 // DECISION_CHANGED, as keepDecision answers one posted over text that changed before.
 // kept for one release: heading-keep
-func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision model.Decision) (model.DecisionKeep, model.Event, error) {
+func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
 	own := issueOwner(*document.IssueKey)
 	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
+		return model.DecisionKeep{}, model.Event{}, err
+	}
+	document, err := loadLiveArtifactRowByID(ctx, tx, document.ID)
+	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
 	heading, found, err := s.deps.Docs.DecisionHeading(ctx, tx, document.ID, decision.BlockID)
@@ -371,9 +383,13 @@ func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model
 // is read again under the lock, as keepDecisionHeading reads its section: one the store no longer
 // holds, or holds replaced, is 404 TARGET_NOT_FOUND, and one whose text sum is no longer the one
 // it was read at is 409 DECISION_CHANGED, each with nothing written.
-func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision model.Decision) (model.DecisionKeep, model.Event, error) {
+func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
 	own := issueOwner(*document.IssueKey)
 	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
+		return model.DecisionKeep{}, model.Event{}, err
+	}
+	document, err := loadLiveArtifactRowByID(ctx, tx, document.ID)
+	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
 	current, found, err := s.readDecisionNode(ctx, tx, actor, document, decision.BlockID)
@@ -453,30 +469,30 @@ func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 // among them, and a heading of a retired decisions document are no decision Keep acts on: each,
 // and any other block, is the block the path names that holds no decision, 404 BLOCK_NOT_FOUND
 // under /api/v2, which /api/v1 names TARGET_NOT_FOUND (dispatch://INFRA-4071/spec R7).
-func (s *server) keptDecision(ctx context.Context, who model.Actor, document model.Artifact, blockID string) (model.Decision, bool, error) {
+func (s *server) keptDecision(ctx context.Context, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, bool, error) {
 	notFound := errorf(apicode.BlockNotFound, "no decision %q in %s", blockID, document.Name)
 	if document.IssueKey == nil {
-		return model.Decision{}, false, notFound
+		return displaymodel.Decision{}, false, notFound
 	}
 	node, found, err := s.readDecisionNode(ctx, s.deps.Store.Pool, who, document, blockID)
 	if err != nil {
-		return model.Decision{}, false, err
+		return displaymodel.Decision{}, false, err
 	}
 	if found {
 		if node.Replaced {
-			return model.Decision{}, false, notFound
+			return displaymodel.Decision{}, false, notFound
 		}
 		return node, true, nil
 	}
 	// kept for one release: heading-keep
 	heading, found, err := s.deps.Docs.DecisionHeading(ctx, s.deps.Store.Pool, document.ID, blockID)
 	if err != nil {
-		return model.Decision{}, false, err
+		return displaymodel.Decision{}, false, err
 	}
 	if !found {
-		return model.Decision{}, false, notFound
+		return displaymodel.Decision{}, false, notFound
 	}
-	return model.Decision{
+	return displaymodel.Decision{
 		BlockID: blockID, Text: heading.Text, TextSHA256: heading.TextSHA256,
 		ChangedVersion: heading.ChangedVersion, Kind: "agent",
 	}, false, nil
@@ -489,48 +505,59 @@ func (s *server) keptDecision(ctx context.Context, who model.Actor, document mod
 // compares a posted sum with the sum the Decisions read served, and writes the version its words
 // last changed in: its words are its own (refs.DecisionWords), and no reading it closes with
 // moves its text, its sum or that version.
-func (s *server) readDecisionNode(ctx context.Context, q queryer, who model.Actor, document model.Artifact, blockID string) (model.Decision, bool, error) {
+func (s *server) readDecisionNode(ctx context.Context, q queryer, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, bool, error) {
 	if document.IssueKey == nil || document.Kind != "doc" {
-		return model.Decision{}, false, nil
+		return displaymodel.Decision{}, false, nil
 	}
 	decisions, err := decisionread.Decisions(ctx, q, who,
 		[]decisionread.Node{{Kind: refs.BlockNodeKind, ID: refs.BlockAddress(document.RefKey, blockID)}})
 	if err != nil || len(decisions) == 0 || decisions[0].Kind != "agent" {
-		return model.Decision{}, false, err
+		return displaymodel.Decision{}, false, err
 	}
 	return decisions[0], true, nil
 }
 
 // issueDecisionOf is the decision a keep under /api/v2 acts on at blockID of issue key, the
 // document that holds it, and whether it is a node's (keptDecision). The path names the issue and
-// the block and no document, so it is the first of the issue's documents, oldest first
-// (loadDocumentReferences), at whose block blockID keptDecision finds a decision; where none does
-// it is 404 BLOCK_NOT_FOUND. Kept is the keep the decision holds, its node's, and for a section
-// heading of the issue's decisions document the decision_keeps row of that heading
-// (headingKeep), which keptDecision does not read, so the /api/v2 keep's no-op rule reads a keep
-// on either.
-func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, model.Decision, bool, error) {
+// the block and no document, so it is the first of the issue's documents that is not deleted,
+// oldest first (loadDocumentReferences), at whose block blockID keptDecision finds a decision.
+// Only where no such document holds one is it the first deleted document that does, which the
+// caller refuses 410 ARTIFACT_DELETED; where no document holds one it is 404 BLOCK_NOT_FOUND. Kept
+// is the keep the decision holds, its node's, and for a section heading of the issue's decisions
+// document the decision_keeps row of that heading (headingKeep), which keptDecision does not
+// read, so the /api/v2 keep's no-op rule reads a keep on either.
+func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, bool, error) {
 	documents, err := s.loadDocumentReferences(ctx, s.deps.Store.Pool, artifactTarget{IssueKey: &key})
 	if err != nil {
-		return model.Artifact{}, model.Decision{}, false, err
+		return model.Artifact{}, displaymodel.Decision{}, false, err
 	}
-	for _, document := range documents {
+	var deleted *model.Artifact
+	for index, document := range documents {
 		decision, onNode, err := s.keptDecision(ctx, who, document, blockID)
 		if refused, ok := errors.AsType[*apiError](err); ok && refused.code == apicode.BlockNotFound {
 			continue
 		}
 		if err != nil {
-			return model.Artifact{}, model.Decision{}, false, err
+			return model.Artifact{}, displaymodel.Decision{}, false, err
+		}
+		if artifactDeletedError(document) != nil {
+			if deleted == nil {
+				deleted = &documents[index]
+			}
+			continue
 		}
 		if !onNode {
 			// kept for one release: heading-keep
 			if decision.Kept, err = headingKeep(ctx, s.deps.Store.Pool, document.ID, blockID); err != nil {
-				return model.Artifact{}, model.Decision{}, false, err
+				return model.Artifact{}, displaymodel.Decision{}, false, err
 			}
 		}
 		return document, decision, onNode, nil
 	}
-	return model.Artifact{}, model.Decision{}, false, errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
+	if deleted != nil {
+		return *deleted, displaymodel.Decision{}, false, nil
+	}
+	return model.Artifact{}, displaymodel.Decision{}, false, errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
 }
 
 // headingKeep is the decision_keeps row of blockID, a section heading of the decisions document
@@ -558,7 +585,7 @@ func (s *server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	document, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -601,7 +628,7 @@ func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidState, fmt.Sprintf("version must be a whole number from 0 to %d", maxIntegerColumn))
 		return
 	}
-	document, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

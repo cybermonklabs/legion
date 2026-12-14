@@ -1,12 +1,48 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
+	a, err := readAPI(repoRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := writeRefusals(&out, a); err != nil {
+		t.Fatalf("write refusals: %v", err)
+	}
+	var printed struct {
+		Routes map[string][]string `json:"routes"`
+		Bodies map[string][]string `json:"bodies"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &printed); err != nil {
+		t.Fatalf("decode refusals: %v\n%s", err, out.Bytes())
+	}
+	if len(printed.Routes) != len(a.routes) {
+		t.Errorf("printed %d routes, want %d", len(printed.Routes), len(a.routes))
+	}
+	for _, r := range a.routes {
+		route := r.Method + " " + r.Pattern
+		if printed.Routes[route] == nil {
+			t.Errorf("no refusal list for %s", route)
+		}
+	}
+	const approve = "POST /v1/credential-requests/{record}/approve"
+	if !slices.Contains(printed.Routes[approve], "403 DECIDE_ON_BROKER_PAGE") {
+		t.Errorf("%s refusals = %q, want 403 DECIDE_ON_BROKER_PAGE", approve, printed.Routes[approve])
+	}
+	if fields := printed.Bodies["DECIDE_ON_BROKER_PAGE"]; !slices.Contains(fields, "approve_url") {
+		t.Errorf("DECIDE_ON_BROKER_PAGE fields = %q, want approve_url", fields)
+	}
+}
 
 // TestTheApprovalPagesRoutesAreReadInTheirOwnPackage reads the broker's own source, as the docs
 // build does. A route whose handler is a method of *approval.Page is read in the approval package,
@@ -63,6 +99,43 @@ func TestTheApprovalPagesRoutesAreReadInTheirOwnPackage(t *testing.T) {
 	}
 	if !slices.ContainsFunc(fields, func(f jsonField) bool { return f.Name == "approve_url" }) {
 		t.Errorf("the refusal's body %s = %+v, want an approve_url field", refusal.RespType, fields)
+	}
+}
+
+func TestLifetimeRefusalDocumentsItsStructuredBound(t *testing.T) {
+	t.Parallel()
+	a, err := readAPI(repoRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(a.routes, func(r route) bool { return r.Method == http.MethodPost && r.Pattern == "/v1/requests" })
+	if index < 0 {
+		t.Fatal("POST /v1/requests is missing")
+	}
+	found := false
+	for _, out := range refusals(a.outcomes[index]) {
+		if out.Code != "GRANT_REQUIRES_LIFETIME" || out.RespType == "" {
+			continue
+		}
+		ref, err := a.g.localStruct(out.RespType)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields, err := a.g.fields(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found = slices.ContainsFunc(fields, func(f jsonField) bool { return f.Name == "max_lifetime_seconds" })
+	}
+	if !found {
+		t.Fatal("the lifetime refusal does not document max_lifetime_seconds")
+	}
+	page, err := apiPage(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page, "replaces") {
+		t.Fatal("the API page does not document replaces")
 	}
 }
 
