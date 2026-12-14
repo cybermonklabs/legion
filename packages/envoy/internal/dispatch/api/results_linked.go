@@ -475,7 +475,8 @@ func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey st
 }
 
 // linkedBranchBases chooses the branches of one linked repository, each naming its repository
-// and the merge a result there must hold. The memo is per issue, when and repository.
+// and the merge a result there must hold. The memo is per issue, when and lowercased repository,
+// and its bases spell the repository as the first call did (onNamedBranch names a result's own).
 // With a known merge, only this repository's discovery can leave its requirements unread
 // (branchesIn). With none, a failed discovery in any repository marks mergeUnread, as the outer
 // comparison does (branchBases), because a check scoped to this repository uses this comparison

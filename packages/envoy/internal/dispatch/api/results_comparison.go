@@ -711,6 +711,15 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 // unknown if none places it; branches with known absent merges are not asked about at all.
 // Stored branch and containment answers remain usable when the App cannot read the repository.
 // Unknown names repository_unreadable where the App lacks access, and read_failed otherwise.
+//
+// A linked result's answer names the repository as the result's own row does
+// (commitRepository.linked), as a read of that row alone names it: the repository an `unknown`
+// or `other_commit` answer names, and the branch it stands at where the check does not name that
+// branch's repository among its bases (comparison.served) and only this walk asks about it. The
+// bases this walk reads are kept under the repository's lowercased name and spelled as the first
+// result walked spelled it (linkedBranchBases), so that branch takes the row's spelling here. A
+// branch the check names keeps the name the check gives it, the spelling of the link it comes
+// from (branchBases), which a read of that row alone gives it too.
 func (c *comparisonReader) onNamedBranch(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
@@ -718,8 +727,13 @@ func (c *comparisonReader) onNamedBranch(
 	if !answered || repo == nil {
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
 	}
-	walked, named := *repo, ""
+	walked, named, rowNamed := *repo, "", false
 	if owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo); owner.linked != "" {
+		namesRepository := func(basis model.CheckBasis) bool {
+			return strings.EqualFold(basis.Repo, owner.linked)
+		}
+		rowNamed = !slices.ContainsFunc(compared.bases, namesRepository) &&
+			!slices.ContainsFunc(compared.linked, namesRepository)
 		compared = c.linkedBranchBases(ctx, check, owner.linked)
 		if len(compared.bases) == 0 {
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: owner.linked}
@@ -755,6 +769,9 @@ func (c *comparisonReader) onNamedBranch(
 				}
 			}
 			carried := basis
+			if rowNamed {
+				carried.Repo = named
+			}
 			return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: &carried}
 		}
 		unknown = unknown || answer == delivery.BranchUnknown
