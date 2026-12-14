@@ -191,9 +191,9 @@ func withdrawals() []sequence {
 	refusedLate := func(code string) LateRefusal {
 		return LateRefusal{Agent: agentA, Launch: 1, Obs: obs(1, 6), Task: taskA, Send: 1, Code: code}
 	}
-	withdrawAccepted := step{NewTaskWithdrawn(3000, taskA, phaseMoved), withdrawnAccepted, []Effect{
+	withdrawAccepted := step{NewTaskWithdrawn(3000, agentA, taskA, phaseMoved), withdrawnAccepted, []Effect{
 		mootDeliver(6, taskA, 1, core.TaskWithdrawn), work(7, agentA, Work{Busy: true})}}
-	withdrawRunning := step{NewTaskWithdrawn(3500, taskA, phaseMoved), withdrawnRunning, nil}
+	withdrawRunning := step{NewTaskWithdrawn(3500, agentA, taskA, phaseMoved), withdrawnRunning, nil}
 
 	// twoCarried is taskB queued behind busyA's turn carrying two deliver records.
 	twoCarried := with(busyA(), func(s *State) {
@@ -203,13 +203,43 @@ func withdrawals() []sequence {
 		s.Owed = []Owed{owedDeliver("news:1", 1, taskB), owedDeliver(taskA, 2, taskB)}
 	})
 
+	// The shared-id case: agentA and agentB, each in a turn of its own, hold a queued task of one id.
+	ownB := deliverSubject(agentB, taskA)
+	sharedQueued := with(queuedBehindTurn(), func(s *State) {
+		s.LastEffect, s.LastSeq, s.LastEpisode = 4, 2, 2
+		b := idle(agentB, "tester", 1)
+		b.Activity, b.Turn, b.TurnAt, b.LastStep = ActivityTurn, 1, 500, 500
+		b.Entries, b.Told = []RoleEntry{{Role: "tester", Given: 1}}, Work{Busy: true, Owes: true, Queued: true}
+		s.Sessions = append(s.Sessions, b)
+		s.Tasks = append(s.Tasks, Task{ID: taskA, Agent: agentB, Seq: 2, Run: runA, Role: "tester", Entry: 1,
+			Assignment: assignment(), Phase: TaskQueued})
+		s.Owed = append(s.Owed, Owed{Kind: KindDeliver, Subject: ownB, Episode: 2, Carrier: ownB})
+	})
+	withdrawnOfB := with(sharedQueued, func(s *State) {
+		s.Now, s.LastEffect = 2200, 6
+		s.Sessions[1].Told = Work{Busy: true, Owes: true}
+		s.Tasks, s.Owed = s.Tasks[:1], s.Owed[:1]
+	})
+
 	return []sequence{
+		{
+			name: "a withdrawal names its task's agent: one naming no agent changes nothing, and one naming agentB " +
+				"leaves agentA's task of the same id owed",
+			control: "task_withdrawn finds its task by id alone, so it withdraws agentA's task, the first of that id",
+			start:   sharedQueued,
+			steps: []step{
+				{NewTaskWithdrawn(2100, "", taskA, phaseMoved), with(sharedQueued, func(s *State) { s.Now = 2100 }), nil},
+				{NewTaskWithdrawn(2200, agentB, taskA, phaseMoved), withdrawnOfB, []Effect{
+					{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: KindDeliver, Subject: ownB, Episode: 2, By: core.TaskWithdrawn}},
+					work(6, agentB, Work{Busy: true, Owes: true})}},
+			},
+		},
 		{
 			name:    "a withdrawal moots every deliver record its task carries",
 			control: "a withdrawal moots only the first record its task carries",
 			start:   twoCarried,
 			steps: []step{
-				{NewTaskWithdrawn(2100, taskB, phaseMoved), with(twoCarried, func(s *State) {
+				{NewTaskWithdrawn(2100, agentA, taskB, phaseMoved), with(twoCarried, func(s *State) {
 					s.Now, s.LastEffect = 2100, 6
 					s.Sessions[0].Told = Work{Busy: true, Owes: true}
 					s.Tasks, s.Owed = nil, nil
@@ -223,7 +253,7 @@ func withdrawals() []sequence {
 			start:   busyA(),
 			steps: []step{
 				{NewTaskReady(2000, readyA()), queuedBehindTurn(), queuedBehindTurnEffects()},
-				{NewTaskWithdrawn(2100, taskA, phaseMoved), withdrawnQueued, []Effect{mootDeliver(3, taskA, 1, core.TaskWithdrawn),
+				{NewTaskWithdrawn(2100, agentA, taskA, phaseMoved), withdrawnQueued, []Effect{mootDeliver(3, taskA, 1, core.TaskWithdrawn),
 					work(4, agentA, Work{Busy: true, Owes: true})}},
 			},
 		},
@@ -232,7 +262,7 @@ func withdrawals() []sequence {
 			control: "a cancel before begin leaves the task rendering until the answer",
 			start:   renderingA(),
 			steps: []step{
-				{NewTaskWithdrawn(2100, taskA, phaseMoved), withdrawnRendering, []Effect{mootDeliver(4, taskA, 1, core.TaskWithdrawn),
+				{NewTaskWithdrawn(2100, agentA, taskA, phaseMoved), withdrawnRendering, []Effect{mootDeliver(4, taskA, 1, core.TaskWithdrawn),
 					work(5, agentA, Work{Quiet: true})}},
 				{NewRendered(2200, Rendered{Effect: 2, Digest: "d1"}), with(withdrawnRendering, func(s *State) { s.Now = 2200 }), nil},
 			},
@@ -243,7 +273,7 @@ func withdrawals() []sequence {
 			start:   renderingA(),
 			steps: []step{
 				{NewBegin(2050, 2), begun, nil},
-				{NewTaskWithdrawn(2100, taskA, phaseMoved), withdrawnBegun, []Effect{mootDeliver(4, taskA, 1, core.TaskWithdrawn),
+				{NewTaskWithdrawn(2100, agentA, taskA, phaseMoved), withdrawnBegun, []Effect{mootDeliver(4, taskA, 1, core.TaskWithdrawn),
 					work(5, agentA, Work{Busy: true})}},
 				{NewRendered(2200, Rendered{Effect: 2, Digest: "d1"}), beganRendered, []Effect{work(6, agentA, Work{Quiet: true})}},
 			},
@@ -253,7 +283,7 @@ func withdrawals() []sequence {
 			control: "a withdrawn accepted task is removed at once, so its result is dropped and the record never told",
 			start:   acceptedA(),
 			steps: []step{
-				{NewTaskWithdrawn(3000, taskA, phaseMoved), withdrawnAccepted, []Effect{mootDeliver(6, taskA, 1, core.TaskWithdrawn),
+				{NewTaskWithdrawn(3000, agentA, taskA, phaseMoved), withdrawnAccepted, []Effect{mootDeliver(6, taskA, 1, core.TaskWithdrawn),
 					work(7, agentA, Work{Busy: true})}},
 				{NewPromptResult(3100, ran(1, obs(1, 6))), withdrawnRan, []Effect{started(8, agentA, taskA, 1),
 					ended(9, agentA, taskA, 1, true, assignment()), work(10, agentA, Work{Quiet: true}), alarm(11, 0)}},
@@ -264,7 +294,7 @@ func withdrawals() []sequence {
 			control: "a withdrawn task back in the queue is sent again; or its missed turn is charged as a prompt failure",
 			start:   acceptedA(),
 			steps: []step{
-				{NewTaskWithdrawn(3000, taskA, phaseMoved), withdrawnAccepted, []Effect{mootDeliver(6, taskA, 1, core.TaskWithdrawn),
+				{NewTaskWithdrawn(3000, agentA, taskA, phaseMoved), withdrawnAccepted, []Effect{mootDeliver(6, taskA, 1, core.TaskWithdrawn),
 					work(7, agentA, Work{Busy: true})}},
 				{NewTick(2300 + 2*minute), withdrawnNoTurn, []Effect{work(8, agentA, Work{Quiet: true}), alarm(9, 0)}},
 			},
@@ -274,7 +304,7 @@ func withdrawals() []sequence {
 			control: "the withdrawn mark is the producer's reason, so an empty reason marks nothing and the task is sent again",
 			start:   acceptedA(),
 			steps: []step{
-				{NewTaskWithdrawn(3000, taskA, ""), withdrawnAccepted, []Effect{mootDeliver(6, taskA, 1, core.TaskWithdrawn),
+				{NewTaskWithdrawn(3000, agentA, taskA, ""), withdrawnAccepted, []Effect{mootDeliver(6, taskA, 1, core.TaskWithdrawn),
 					work(7, agentA, Work{Busy: true})}},
 				{NewTick(2300 + 2*minute), withdrawnNoTurn, []Effect{work(8, agentA, Work{Quiet: true}), alarm(9, 0)}},
 			},
@@ -293,7 +323,7 @@ func withdrawals() []sequence {
 			control: "a down requeues a withdrawn task and opens a new episode for it",
 			start:   runningA(),
 			steps: []step{
-				{NewTaskWithdrawn(3500, taskA, phaseMoved), withdrawnRunning, nil},
+				{NewTaskWithdrawn(3500, agentA, taskA, phaseMoved), withdrawnRunning, nil},
 				{NewDown(4000, Down{Agent: agentA, Launch: 1, Cut: true}), withdrawnCut, []Effect{invalidate(8, agentA, taskA, 1),
 					work(9, agentA, Work{Busy: true}), alarm(10, 0)}},
 			},
@@ -325,7 +355,7 @@ func withdrawals() []sequence {
 			start:   preparingA(),
 			steps: []step{
 				{NewBegin(2250, 4), prepareBegun, nil},
-				{NewTaskWithdrawn(2260, taskA, phaseMoved), prepareWithdrawn, []Effect{mootDeliver(5, taskA, 1, core.TaskWithdrawn),
+				{NewTaskWithdrawn(2260, agentA, taskA, phaseMoved), prepareWithdrawn, []Effect{mootDeliver(5, taskA, 1, core.TaskWithdrawn),
 					work(6, agentA, Work{Busy: true})}},
 				{NewPrepared(2300, Prepared{Effect: 4, Obs: obs(1, 2), Outcome: PrepareOK}), preparedRemoved,
 					[]Effect{work(7, agentA, Work{Quiet: true})}},
@@ -337,7 +367,7 @@ func withdrawals() []sequence {
 			start:   promptingA(),
 			steps: []step{
 				{NewBegin(2250, 4), promptBegun, nil},
-				{NewTaskWithdrawn(2260, taskA, phaseMoved), promptWithdrawn, []Effect{mootDeliver(5, taskA, 1, core.TaskWithdrawn),
+				{NewTaskWithdrawn(2260, agentA, taskA, phaseMoved), promptWithdrawn, []Effect{mootDeliver(5, taskA, 1, core.TaskWithdrawn),
 					work(6, agentA, Work{Busy: true})}},
 				{NewPromptAnswer(2300, PromptAnswer{Effect: 4, Obs: obs(1, 5), Outcome: AnswerRefused}), refusedRemoved,
 					[]Effect{work(7, agentA, Work{Quiet: true})}},
@@ -349,7 +379,7 @@ func withdrawals() []sequence {
 			start:   promptingA(),
 			steps: []step{
 				{NewBegin(2250, 4), promptBegun, nil},
-				{NewTaskWithdrawn(2260, taskA, phaseMoved), promptWithdrawn, []Effect{mootDeliver(5, taskA, 1, core.TaskWithdrawn),
+				{NewTaskWithdrawn(2260, agentA, taskA, phaseMoved), promptWithdrawn, []Effect{mootDeliver(5, taskA, 1, core.TaskWithdrawn),
 					work(6, agentA, Work{Busy: true})}},
 				{NewPromptAnswer(2300, PromptAnswer{Effect: 4, Obs: obs(1, 5), Outcome: AnswerBusy}), busyRemoved,
 					[]Effect{work(7, agentA, Work{Busy: true, Owes: true}), alarm(8, hour)}},

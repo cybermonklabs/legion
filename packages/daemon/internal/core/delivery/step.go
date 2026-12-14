@@ -446,15 +446,6 @@ func (st *stepping) ensureSession(agent string) int {
 	return i
 }
 
-func (st *stepping) taskIndex(id string) (int, bool) {
-	for i, u := range st.s.Tasks {
-		if u.ID == id {
-			return i, true
-		}
-	}
-	return 0, false
-}
-
 func (st *stepping) taskOfID(agent, id string) (int, bool) {
 	for i, u := range st.s.Tasks {
 		if u.Agent == agent && u.ID == id {

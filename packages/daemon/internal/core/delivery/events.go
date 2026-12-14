@@ -75,10 +75,12 @@ type TaskReady struct {
 }
 
 // Withdrawn names the task (task_withdrawn) or the notice (notice_withdrawn) its producer withdrew,
-// and why.
+// and why. Agent is the withdrawn task's agent: a task id is unique per agent only. A
+// notice_withdrawn leaves it "".
 type Withdrawn struct {
-	ID  string
-	Why string
+	ID    string
+	Why   string
+	Agent string
 }
 
 type NoticeReady struct {
@@ -238,8 +240,8 @@ func NewTaskReady(at core.Time, t TaskReady) Event {
 	return Event{Kind: EventTaskReady, At: at, TaskReady: t}
 }
 
-func NewTaskWithdrawn(at core.Time, task, why string) Event {
-	return Event{Kind: EventTaskWithdrawn, At: at, Withdrawn: Withdrawn{ID: task, Why: why}}
+func NewTaskWithdrawn(at core.Time, agent, task, why string) Event {
+	return Event{Kind: EventTaskWithdrawn, At: at, Withdrawn: Withdrawn{ID: task, Why: why, Agent: agent}}
 }
 
 func NewNoticeReady(at core.Time, n NoticeReady) Event {

@@ -83,7 +83,7 @@ func (st *stepping) entry(si int, role string) *RoleEntry {
 }
 
 func (st *stepping) taskWithdrawn(ev Withdrawn) {
-	ti, ok := st.taskIndex(ev.ID)
+	ti, ok := st.taskOfID(ev.Agent, ev.ID)
 	if !ok {
 		return
 	}

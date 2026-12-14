@@ -108,8 +108,8 @@
 //     to say end every record the task carries, in Owed order.
 //   - A task is one agent's: two agents' tasks may share an id (a producer's id may be another
 //     agent's relaunch record id), so a deliver record's Subject and Carrier name the agent with the
-//     id, and task_ready, results, late refusals, replayed starts and turn ends find their task by
-//     agent and id. task_withdrawn names no agent and withdraws the first task of its id.
+//     id, and task_ready, task_withdrawn, results, late refusals, replayed starts and turn ends find
+//     their task by agent and id. A task_withdrawn that names no agent finds no task.
 //   - A withdrawn task is removed, and charged nothing, at every rule that puts it back in the queue;
 //     no record is opened for it again. A withdrawn notice is removed in every phase, a begun publish
 //     of it cancelled first, so that publish's result only leaves Pending.
