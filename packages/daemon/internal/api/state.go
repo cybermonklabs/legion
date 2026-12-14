@@ -834,9 +834,10 @@ type Issue struct {
 	Phase      phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
 	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
-	// the issue's plan, which no
-	// phase names, so the phase alone does not say who works the issue. Absent at every other
-	// phase, whose role is Legion's own step's there (PhaseEntryRole names it).
+	// the issue's plan, which no phase names, so the phase alone does not say who works the issue.
+	// Absent at every other phase, whose role is Legion's own step's there: each running task's
+	// TaskView.PhaseEntryRole names it on an issue whose plan serves its Tasks, and PhaseEntryRole
+	// on an issue with no plan rows.
 	StepRole string `json:"stepRole,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
