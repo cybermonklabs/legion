@@ -428,3 +428,46 @@ func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
 		})
 	}
 }
+
+// A re-admission after a next change gives no name a generation before that change gave: GitHub
+// keeps those branches at the heads the change's merge left behind, as it does through the change
+// itself. The re-admission clears the open change (Issue.NextChange), and the issue keeps which
+// generation its newest next change opened. So b, which took legion/LEGION-208.b at generation 1
+// and legion/LEGION-208.b.2 at generation 2, the next change, takes legion/LEGION-208.b.2 again at
+// generation 3, the re-admission, as a re-admission gives a task the name it held before; a, the
+// first task to start, takes the issue's own branch.
+//
+// The fault it catches is the re-admission's b handed legion/LEGION-208.b, which stands at
+// generation 1's head from before the merge (its control: AssignTaskBranch counting the earlier
+// generations' names only while issues.next_change names the generation, which the re-admission
+// cleared).
+func TestAReadmissionAfterANextChangeTakesNoNameTheGenerationsBeforeTheChangeGave(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	inTx(t, st, func(tx pgx.Tx) {
+		issue := issueFixture(planIssue)
+		issue.Generation = 1
+		must(t, writeIssue(ctx, tx, NewStore(), issue))
+		putTasks(t, tx, planIssue, 1, 1, "a", "b")
+		assign(t, tx, planIssue, 1, "a")
+		if b := assign(t, tx, planIssue, 1, "b"); b != "legion/LEGION-208.b" {
+			t.Fatalf("premise: task b of generation 1 took %q, want legion/LEGION-208.b", b)
+		}
+		issue.Generation, issue.NextChange = 2, 2
+		must(t, writeIssue(ctx, tx, NewStore(), issue))
+		putTasks(t, tx, planIssue, 2, 1, "a", "b")
+		assign(t, tx, planIssue, 2, "a")
+		if b := assign(t, tx, planIssue, 2, "b"); b != "legion/LEGION-208.b.2" {
+			t.Fatalf("premise: task b of generation 2, the next change, took %q, want legion/LEGION-208.b.2", b)
+		}
+		issue.Generation, issue.NextChange = 3, 0
+		must(t, writeIssue(ctx, tx, NewStore(), issue))
+		putTasks(t, tx, planIssue, 3, 1, "a", "b")
+		if a := assign(t, tx, planIssue, 3, "a"); a != "legion/LEGION-208" {
+			t.Fatalf("task a, the first task of generation 3 to start, took %q, want the issue's branch", a)
+		}
+		if b := assign(t, tx, planIssue, 3, "b"); b != "legion/LEGION-208.b.2" {
+			t.Fatalf("task b of generation 3, the re-admission after the next change, took %q, want legion/LEGION-208.b.2", b)
+		}
+	})
+}
