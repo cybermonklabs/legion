@@ -389,8 +389,9 @@ func indexVersionTwo(t *testing.T, tx pgx.Tx, artifact, markdown string, blocks 
 // than version 1 recorded it, and each block markers names with its marker at its start. It
 // checks that each block takesVersionTwo names takes changed version 2 and its time, with its
 // text recorded at version 2, and every other block keeps changed version 1 and its time with no
-// text recorded at version 2, each with the sum of its text now. markers and takesVersionTwo name
-// blocks by their index in version 1's blocks.
+// text recorded at version 2, each with the sum of its text now, and that no block's reading is
+// unknown or ambiguous. markers and takesVersionTwo name blocks by their index in version 1's
+// blocks.
 func checkKeptAcrossRenderers(t *testing.T, slug, document string, cuts []struct{ nodeType, text string }, markers map[int]string, takesVersionTwo ...int) {
 	t.Helper()
 	tx := windowFixture(t)
@@ -425,7 +426,10 @@ func checkKeptAcrossRenderers(t *testing.T, slug, document string, cuts []struct
 			t.Fatalf("this build writes %s %s as %q; the test needs it written with %q", block.Type, block.ID, body, marker)
 		}
 	}
-	versionTwoAt, _ := indexVersionTwo(t, tx, artifact, markdown, blocks)
+	versionTwoAt := versionOneAt.Add(time.Hour)
+	if counts, _ := indexVersionWithTargets(t, tx, artifact, 2, pmdoc.RendererVersion, versionTwoAt, markdown, blocks); counts.Unknown != 0 || counts.Ambiguous != 0 {
+		t.Errorf("version 2 counts the readings %+v, want no unknown or ambiguous", counts)
+	}
 
 	for _, block := range blocks {
 		body := markdown[block.From:block.To]
