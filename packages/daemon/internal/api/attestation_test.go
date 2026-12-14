@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,7 +33,14 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 	if role == claim.RoleReviewer {
 		at, stepType, word, verdict = phase.Reviewing, plan.TypeReview, "review", ""
 	}
-	h, facts := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, adjust)
+	// The workflow core decides the completion (Options.Completions), its failed inputs among it;
+	// facts records every fact the route applies.
+	h, facts := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, func(o *Options) {
+		o.Completions = coreRunner(o.Pool, o.Record, handoffEngine())
+		if adjust != nil {
+			adjust(o)
+		}
+	})
 	const key = "LEGION-211"
 	seedIssueAt(t, h, key, at)
 	records := record.NewStore()
@@ -69,20 +77,37 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 		t.Fatal(err)
 	}
 	tester := newLiveClaim(t, h, key, role)
-	// The live claim must serve C's stored run, not the default run the issue seed opened.
+	// The live claim must serve C's stored run, not the default run the issue seed opened, which
+	// ends first: the issue's work is its plan's. A and B passed in runs of their own implementers,
+	// as every passed task did, which the workflow reads for the attestation of each.
 	var run record.Run
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		task := storedTaskID(t, tx, records, key, 1, "c")
+		seeded, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, open := range seeded {
+			if _, _, err := records.EndRun(ctx, tx, open.Ref, ""); err != nil {
+				return err
+			}
+		}
 		started := time.Now()
-		var err error
-		run, err = records.StartRun(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{
-			Claim: tester.token, StartedAt: started, Entry: record.RunEntry{Entry: 1, Task: "Attest the work of A and B."},
-			Record: func(ref record.StepRef) record.StepRecord {
-				return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
-					Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(role),
-					Agent: string(tester.token), Generation: ref.Generation(), StartedAt: &started}
-			},
-		})
+		start := func(id string, role claim.Role, token claim.Token, entry string) (record.Run, error) {
+			return records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, id), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{
+				Claim: token, StartedAt: started, Entry: record.RunEntry{Entry: 1, Task: entry},
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
+						Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(role),
+						Agent: string(token), Generation: ref.Generation(), StartedAt: &started}
+				},
+			})
+		}
+		for _, id := range []string{"a", "b"} {
+			if _, err := start(id, claim.RoleImplementer, claim.Token("legion-legion-legion-211-implementer-"+id), "Implement "+id+"."); err != nil {
+				return err
+			}
+		}
+		run, err = start("c", role, tester.token, "Attest the work of A and B.")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -93,25 +118,27 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 	return h, facts, tester, req
 }
 
+// An attester's failure naming its failed inputs wrongly is the workflow core's to refuse,
+// FAILED_TASKS_REQUIRED or FAILED_TASK_INVALID, with its key unspent; the corrected report takes
+// its own key and applies.
 func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 	const key = "LEGION-211"
 	h, facts, tester, req := attestationHandoffFixture(t, role, nil)
-	before := len(facts.recorded())
 	for _, bad := range [][]string{nil, {"c"}, {"a", "a"}} {
 		req.FailedTasks, req.GrantID = bad, tester.grant(t)
 		answer := h.complete(req)
 		if answer.Code != http.StatusConflict || !(strings.Contains(answer.Body.String(), "FAILED_TASKS_REQUIRED") || strings.Contains(answer.Body.String(), "FAILED_TASK_INVALID")) {
 			t.Fatalf("failed inputs %v = %d %s", bad, answer.Code, answer.Body)
 		}
-		if len(facts.recorded()) != before || len(completionKeys(t, h, key)) != 0 {
-			t.Fatal("a refused report spent a fact or completion identity")
+		if keys := completionKeys(t, h, key); len(keys) != 0 {
+			t.Fatalf("a refused report spent the completion identities %v", keys)
 		}
 	}
 	req.FailedTasks, req.GrantID = []string{"a"}, tester.grant(t)
 	completion(t, h.complete(req))
 	keys := completionKeys(t, h, key)
-	if len(facts.recorded()) != before+1 || len(keys) != 1 || !strings.HasSuffix(keys[0], `:failedTasks:["a"]`) {
-		t.Fatalf("the corrected report did not get its own completion identity: %v, %v", keys, facts.recorded())
+	if last := lastCompletion(t, facts); len(keys) != 1 || !strings.HasSuffix(keys[0], `:failedTasks:["a"]`) || !slices.Equal(last.FailedTasks, []string{"a"}) {
+		t.Fatalf("the corrected report did not get its own completion identity: %v, %+v", keys, last)
 	}
 }
 
@@ -138,13 +165,10 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 	req.GrantID = tester.grant(t)
 	completion(t, h.complete(req))
 	before := tokens.mints.Load()
-	// The same recorded completion must not be rejudged against a wait or an unavailable
-	// comparison. The first accepted identity, not today's input state, answers its replay.
+	// The same recorded completion must not be rejudged against an unavailable comparison. The
+	// first accepted identity, not today's input state, answers its replay. The completion passed
+	// task c, so no wait of its step can stand; its joined head moves.
 	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		since := time.Now()
-		if err := record.NewStore().SetStepWait(ctx, tx, tester.issue, 1, "c", record.StepWaitAttestation, &since); err != nil {
-			return err
-		}
 		return record.NewStore().SetJoinedHeads(ctx, tx, tester.issue, 1, "c", "another-joined-head", nil)
 	}); err != nil {
 		t.Fatal(err)
