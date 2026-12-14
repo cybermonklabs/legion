@@ -378,10 +378,14 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 		if name == "session-id-fallback-guard" && role.Name != "B" && role.Name != "W" {
 			key := "r4p-bc-invalid-id"
 			body := r4PreparedJSON(t, map[string]any{"body": "R4 bad id", "delivery": "aside", "session_ids": []string{"R4BCIDA\rR4BCIDB"}})
-			ans := s.call(t, credPersonalPerson, http.MethodPost, "/api/"+version+"/broadcasts", body, http.Header{"Idempotency-Key": {key}})
+			path := "/api/" + version + "/broadcasts"
+			ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, path, body, http.Header{"Idempotency-Key": {key}})
 			if ans.status != http.StatusBadRequest || ans.code() != "BROADCAST_INPUT" {
 				t.Errorf("invalid session_ids must be refused before claim: status=%d code=%s", ans.status, ans.code())
 			}
+			// A newly refused lone-CR form stores nothing, request_keys and its recovery rows among it.
+			r4RequireOwnWrites(t, "broadcast-title/invalid-session-id", s.identifierRoleStack,
+				identifierBuiltRequest{Method: http.MethodPost, Path: path, Body: body, IdempotencyKey: key, Credential: credPersonalPerson}, ans, effects, false)
 			r4NativeAssertNoLeakOnH(t, "broadcast-title/invalid-session-id", ans.body, ans.header,
 				strings.Split(s.Process.Output.String(), "\n"),
 				[]identifierSideTokenPair{{FieldID: "session_ids[]", Left: "R4BCIDA", Right: "R4BCIDB"}}, nil)

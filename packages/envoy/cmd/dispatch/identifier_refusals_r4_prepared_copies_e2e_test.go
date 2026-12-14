@@ -13,7 +13,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -1534,25 +1533,9 @@ func r4PreparedCommentListDerivationOf(t *testing.T, commit string) r4PreparedCo
 	if known, ok := r4PreparedCommentListDerivations.Load(commit); ok {
 		return known.(r4PreparedCommentListDerivation)
 	}
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("read the test's directory: %v", err)
+	source := func(path string) string {
+		return identifierBuildGit(t, commit, "show", commit+":packages/envoy/internal/dispatch/"+path)
 	}
-	home := t.TempDir()
-	git := func(args ...string) string {
-		cmd := exec.Command("git", append([]string{"-C", here}, args...)...)
-		cmd.Dir = home
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "LC_ALL=C",
-			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
-		var stderr strings.Builder
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("read build %s's source: git %s: %v: %s", commit, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-		}
-		return string(out)
-	}
-	source := func(path string) string { return git("show", commit+":packages/envoy/internal/dispatch/"+path) }
 	match := r4PreparedDisplayTreeVersionRe.FindStringSubmatch(source("pmdoc/display_tree_version.go"))
 	if match == nil {
 		t.Fatalf("build %s's pmdoc/display_tree_version.go declares no DisplayTreeVersion constant", commit)

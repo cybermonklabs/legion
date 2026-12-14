@@ -874,6 +874,7 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 		"delivery": delivery,
 		"mentions": []map[string]any{{"target": target}},
 	})
+	commentWindow := beginR4Window(t, s.Pool, s.Role+" "+tag+" comment")
 	cAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 		Method:     http.MethodPost,
 		Path:       "/api/v1/issues/" + issueKey + "/comments",
@@ -900,12 +901,14 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 		t.Fatalf("%s %s comment_deliveries.resolve_error is empty", s.Role, tag)
 	}
 	resolveErr = *resPtr
+	commentEffects := commentWindow.end(t)
 
 	msgBody, _ := json.Marshal(map[string]any{
 		"body":     "message " + tag,
 		"target":   target,
 		"delivery": delivery,
 	})
+	messageWindow := beginR4Window(t, s.Pool, s.Role+" "+tag+" message")
 	mAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 		Method:     http.MethodPost,
 		Path:       "/api/v1/issues/" + issueKey + "/messages",
@@ -939,7 +942,9 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 		return err == nil && rPtr != nil && *rPtr != ""
 	})
 	receiptErr = *rPtr
+	messageEffects := messageWindow.end(t)
 
+	readWindow := beginR4Window(t, s.Pool, s.Role+" "+tag+" message read")
 	readAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 		Method:     http.MethodGet,
 		Path:       "/api/v1/messages/" + mOut.ID,
@@ -960,7 +965,11 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 		t.Fatalf("%s %s GET message missing delivery error copy", s.Role, tag)
 	}
 	readCopyErr = *msgRead.Message.Deliveries[0].Error
+	readEffects := readWindow.end(t)
 	attempts = r4NativeCaptureAttemptSet(t, s, cOut.ID, mOut.ID, start, sendsBefore)
+	r4ObserveWindow(&attempts.obs, "comment", commentEffects)
+	r4ObserveWindow(&attempts.obs, "message", messageEffects)
+	r4ObserveWindow(&attempts.obs, "message_read", readEffects)
 	return resolveErr, msgErr, receiptErr, readCopyErr, attempts
 }
 
@@ -1890,6 +1899,7 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 				"target":   "session:" + sid,
 				"delivery": "steer",
 			})
+			window := beginR4Window(t, eph.Stack.Pool, role+" cap-drop message")
 			mAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method:     http.MethodPost,
 				Path:       "/api/v1/issues/" + issueKey + "/messages",
@@ -1916,8 +1926,9 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 					mOut.ID).Scan(&rPtr)
 				return err == nil && rPtr != nil && *rPtr != ""
 			})
-			return *mPtr, *rPtr, r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore),
-				mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid))
+			attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
+			r4ObserveWindow(&attempts.obs, "message", window.end(t))
+			return *mPtr, *rPtr, attempts, mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid))
 		}
 
 		var wAttempts *r4NativeAttemptSet
@@ -2256,6 +2267,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 
 			mark := r4NativeLogMarkOf(eph.Stack)
 			msgBody, _ := json.Marshal(map[string]any{"body": "unheldRoleTarget queued", "target": "role:" + dispRole, "delivery": "aside"})
+			queuedWindow := beginR4Window(t, eph.Stack.Pool, role+" unheld role queued message")
 			m1, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-pub-q-" + role),
@@ -2271,11 +2283,13 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT state FROM message_deliveries WHERE message_id = $1 ORDER BY attempt ASC LIMIT 1`, m1Out.ID).Scan(&keptState) == nil && keptState != ""
 			})
+			queuedEffects := queuedWindow.end(t)
 
 			returnNative404.Store(true)
 			start := time.Now().UTC()
 			sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
 			msgBody2, _ := json.Marshal(map[string]any{"body": "unheldRoleTarget refused", "target": "role:" + dispRole, "delivery": "aside"})
+			refusedWindow := beginR4Window(t, eph.Stack.Pool, role+" unheld role refused message")
 			m2, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody2),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-pub-r-" + role),
@@ -2296,8 +2310,10 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT payload->>'error' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id ASC LIMIT 1`, m2Out.ID).Scan(&recPtr) == nil && recPtr != nil && *recPtr != ""
 			})
-			return keptState, *errPtr, *recPtr, int(publishCalls.Load()), r4NativeCaptureAttemptSet(t, eph.Stack, "", m2Out.ID, start, sendsBefore),
-				mark.collect(t, nil, r4NativeLogRoleLines(dispRole)...)
+			attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", m2Out.ID, start, sendsBefore)
+			r4ObserveWindow(&attempts.obs, "queued", queuedEffects)
+			r4ObserveWindow(&attempts.obs, "refused", refusedWindow.end(t))
+			return keptState, *errPtr, *recPtr, int(publishCalls.Load()), attempts, mark.collect(t, nil, r4NativeLogRoleLines(dispRole)...)
 		}
 
 		var wAttempts *r4NativeAttemptSet
@@ -2514,6 +2530,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			defer eph.ListenerProxy.SetIntercept(nil)
 
 			msgBody, _ := json.Marshal(map[string]any{"body": "slot D dispatch direct send", "target": "role:" + dispRole, "delivery": "aside"})
+			createWindow := beginR4Window(t, eph.Stack.Pool, role+" role-marked send create")
 			mAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-dispsend-" + role),
@@ -2531,6 +2548,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT state, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, mOut.ID).Scan(&st, &claimedNil) == nil && st == "pending" && claimedNil
 			})
+			createEffects := createWindow.end(t)
 			// The sweep is held off (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) because the aging below makes the attempt owed, and a sweep send claiming it first would move the compared Retry onto a second attempt.
 			// Age created_at past roleHolderWait = roleholder.KeptRoleWindow (message_delivery.go:1126, by Postgres's clock, no test hook) identically on B and H before the compared retry.
 			var agedCreatedAt time.Time
@@ -2562,10 +2580,12 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT payload->>'error' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id ASC LIMIT 1`, mOut.ID).Scan(&rPtr) == nil && rPtr != nil && *rPtr != ""
 			})
+			readWindow := beginR4Window(t, eph.Stack.Pool, role+" role-marked send read")
 			readAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodGet, Path: "/api/v1/messages/" + mOut.ID,
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-dispsend-rd-" + role),
 			})
+			readEffects := readWindow.end(t)
 			var msgRead struct {
 				Message struct {
 					Deliveries []struct {
@@ -2576,6 +2596,9 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			if json.Unmarshal(readAns.body, &msgRead) != nil || len(msgRead.Message.Deliveries) == 0 || msgRead.Message.Deliveries[0].Error == nil {
 				t.Fatalf("%s GET message missing delivery error", role)
 			}
+			attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
+			r4ObserveWindow(&attempts.obs, "create", createEffects)
+			r4ObserveWindow(&attempts.obs, "read", readEffects)
 			return dispSendObs{
 				msgID:    mOut.ID,
 				agedAt:   agedCreatedAt,
@@ -2594,7 +2617,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				},
 				window:        identifierTimeWindow{Start: retryStart, End: time.Now().UTC()},
 				nativeRefusal: nativeRefusal,
-				attempts:      r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore),
+				attempts:      attempts,
 				recipients:    r4NativeRetryWriteRecipients(t, eph.Stack, mOut.ID, dispRole, eventsBefore),
 				logs:          mark.collect(t, nil, r4NativeLogRoleLines(dispRole)...),
 				claimRev:      r4NativeRoleClaimRevision(t, eph.Stack.Probes.NATSJetStream, dispRole),
@@ -2751,6 +2774,7 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 
 		r4NativeCutListenerNATS(t, proxy, eph.Stack.Listener.Output.String)
 		defer proxy.Restore()
+		defer r4HoldEffects(eph.Stack.Pool, r4HeldDeliveries)()
 
 		start := time.Now().UTC()
 		client := &http.Client{Timeout: 15 * time.Second}
@@ -3056,6 +3080,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				start := time.Now().UTC()
 				sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
 				msgBody, _ := json.Marshal(map[string]any{"body": "D06 dispatch moved role", "target": "role:" + roleName, "delivery": "aside"})
+				window := beginR4Window(t, eph.Stack.Pool, role+" D06 dispatch message")
 				mAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 					Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
 					Credential: credPersonCookie, UserAgent: h.nextUserAgent(fmt.Sprintf("d06-disp-%s-%d", role, attempt)),
@@ -3094,9 +3119,11 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 									`SELECT payload->>'error' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id ASC LIMIT 1`,
 									mOut.ID).Scan(&recPtr) == nil && recPtr != nil && *recPtr != ""
 							})
+							attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
+							r4ObserveWindow(&attempts.obs, "message", window.end(t))
 							return d06DispObs{
 								msgErr:   *mPtr,
-								attempts: r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore),
+								attempts: attempts,
 								logs:     mark.collect(t, nil, r4NativeLogRoleLines(roleName)...),
 							}
 						}
@@ -3169,6 +3196,7 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 
 		r4NativeCutListenerNATS(t, lstProxy, eph.Stack.Listener.Output.String)
 		defer lstProxy.Restore()
+		defer r4HoldEffects(eph.Stack.Pool, r4HeldDeliveries)()
 
 		escID := url.PathEscape(badID)
 		routes := []struct {
@@ -3349,11 +3377,13 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 		// Withhold the session bucket's STREAM.INFO open past Buckets.within's 2-second bound while other publishes still complete.
 		held := dispNATSProxy.Withhold("$JS.API.STREAM.INFO.KV_envoy_sessions", "")
 		defer held.Release()
+		defer r4HoldEffects(eph.Stack.Pool, r4HeldPublication)()
 
 		mark := r4NativeLogMarkOf(eph.Stack)
 		start := time.Now().UTC()
 		beforeLen := len(eph.Stack.Process.Output.String())
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D09 role route comment"})
+		window := beginR4Window(t, eph.Stack.Pool, role+" D09 comment")
 		cmtAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method:     http.MethodPost,
 			Path:       "/api/v1/issues/" + issueKey + "/comments",
@@ -3387,6 +3417,7 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 			}
 			return false
 		})
+		effects := window.end(t)
 		if attemptCount < 1 || !stillUnpublished || !hasNextAttempt {
 			t.Errorf("%s target-read/holder-bucket-open: backed-off event retry state invalid (attempt_count=%d unpublished=%v next_attempt=%v)",
 				role, attemptCount, stillUnpublished, hasNextAttempt)
@@ -3453,8 +3484,9 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 			outboxHasLog: hasWords,
 			logs:         logs,
 			obs: r4Observation{
-				Role:   role,
-				Tables: map[string][]r4TableRow{"events": rows},
+				Role:    role,
+				Tables:  map[string][]r4TableRow{"events": rows},
+				Answers: map[string]identifierObservedAnswer{"window:comment": {Window: effects.Window, RequestEffects: effects}},
 				Probes: map[string]int64{
 					"published_dest_count": int64(len(publishedDests)),
 					"backed_off":           1,

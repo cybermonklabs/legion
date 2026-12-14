@@ -835,7 +835,7 @@ func runR4APIHostPass(
 		keyAfterCounts: map[string]int{},
 	}
 
-	beforeSnap := captureEffectSnapshot(t, context.Background(), pool, nil, nil)
+	window := beginR4Window(t, pool, host.label+" "+suiteName+" nil-503 pass")
 
 	seededKeys := make([]string, len(seeded))
 	for i, s := range seeded {
@@ -934,8 +934,12 @@ func runR4APIHostPass(
 	}
 	res.obs.Window = identifierTimeWindow{Start: passStart, End: time.Now().UTC().Add(100 * time.Millisecond)}
 
-	afterSnap := captureEffectSnapshot(t, context.Background(), pool, nil, nil)
-	assertEffectSnapshotEqual(t, host.label+" "+suiteName+" nil-503 pass", beforeSnap, afterSnap)
+	// A nil-503 pass changes no row of any table; its window, empty, is also compared.
+	effects := window.end(t)
+	for _, table := range slices.Sorted(maps.Keys(effects.Tables)) {
+		t.Errorf("%s %s nil-503 pass: changed %d rows of table %s", host.label, suiteName, len(effects.Tables[table]), table)
+	}
+	r4ObserveWindow(&res.obs, "pass", effects)
 	assertR4APIHostSeededClaimsPreserved(t, host.label+" after "+suiteName, pool, seeded)
 
 	res.obs.Tables["issues"] = captureR4TableRows(t, pool, "issues",

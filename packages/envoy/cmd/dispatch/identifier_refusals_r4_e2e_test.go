@@ -136,19 +136,16 @@ func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
 }
 
 // r4MainControlMayChange is the set of tables a main-control form's request may change on B
-// (identifierOwnWriteProblems). An accepted request and a compat form may change the tables the
-// core declares for it (identifierDeclaredTables), which a compat form's own assertion
-// (assertCompatEffectSnapshot) narrows to its inventory effects. Any other refused request changes
-// nothing but the keyed layer's record of its own Idempotency-Key, which stores a 4xx answer as it
-// stores a 2xx (api/request_keys.go:76).
-func r4MainControlMayChange(req identifierBuiltRequest, spec identifierFormSpec, ans httpAnswer) []string {
-	switch {
-	case spec.Class == formClassCompat, ans.status >= 200 && ans.status <= 299:
-		return identifierDeclaredTables(req)
-	case req.IdempotencyKey != "":
-		return []string{"request_keys", "request_key_steps", "message_send_request_keys"}
+// (identifierMayChange). B refuses no form for a lone CR, so a form B refuses was refused before
+// this release, and its 4xx is stored where the existing rule stores it: a compat form's
+// keyStoresAnswer, and for any other form a keyed route (inventory keyed; the keyed layer stores a
+// 4xx as it stores a 2xx, api/request_keys.go:76).
+func r4MainControlMayChange(req identifierBuiltRequest, entry identifierInventoryEntry, spec identifierFormSpec, ans httpAnswer) []string {
+	storesRefusal := entry.Keyed
+	if spec.Class == formClassCompat {
+		storesRefusal = spec.Compat.KeyStoresAnswer
 	}
-	return nil
+	return identifierMayChange(req, ans, storesRefusal)
 }
 
 // r4CredentialIdentities is each identity a credential carries into what the server writes: the
@@ -224,14 +221,11 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 					if spec.Class == formClassCompat {
 						before = captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
 					}
-					defaults, err := readColumnDefaults(context.Background(), stack.Pool)
-					if err != nil {
-						t.Fatal(err)
-					}
+					defaulted := identifierDefaulted(t, stack.Pool, stack.Input.DispatchCommit)
 					window := beginR4Window(t, stack.Pool, "B main-control "+id+"/"+form)
 					ans, _, logLines := stack.sendBuilt(t, req)
 					delta := window.end(t)
-					for _, problem := range identifierOwnWriteProblems(req, r4CredentialIdentities(req.Credential), ans, delta, r4MainControlMayChange(req, spec, ans), defaults) {
+					for _, problem := range identifierOwnWriteProblems(req, r4CredentialIdentities(req.Credential), ans, delta, r4MainControlMayChange(req, entry, spec, ans), defaulted) {
 						t.Errorf("B main-control %s/%s: %s", id, form, problem)
 					}
 					logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
@@ -611,12 +605,16 @@ func (e *r4NativeEphemeralStack) stop(t *testing.T) {
 
 // r4NativeFaultProxy sits between Dispatch and a native listener so a subcase can
 // inject deterministic outage statuses, opaque reasons, or gate/hold specific reads.
+// While an intercept is set, the stack's delivery attempts are held as the case shapes them
+// (r4HoldEffects).
 type r4NativeFaultProxy struct {
 	server    *httptest.Server
 	target    *url.URL
 	mu        sync.Mutex
 	intercept func(w http.ResponseWriter, r *http.Request) (handled bool)
 	calls     []listenerProxyCall
+	pool      *pgxpool.Pool
+	release   func()
 }
 
 func r4NativeNewFaultProxy(t *testing.T, targetURL string) *r4NativeFaultProxy {
@@ -664,8 +662,15 @@ func (fp *r4NativeFaultProxy) Close()      { fp.server.Close() }
 
 func (fp *r4NativeFaultProxy) SetIntercept(fn func(w http.ResponseWriter, r *http.Request) bool) {
 	fp.mu.Lock()
+	defer fp.mu.Unlock()
 	fp.intercept = fn
-	fp.mu.Unlock()
+	switch {
+	case fn != nil && fp.release == nil && fp.pool != nil:
+		fp.release = r4HoldEffects(fp.pool, r4HeldDeliveries)
+	case fn == nil && fp.release != nil:
+		fp.release()
+		fp.release = nil
+	}
 }
 
 func (fp *r4NativeFaultProxy) Calls() []listenerProxyCall {
@@ -802,6 +807,12 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 	}
 	t.Cleanup(pool.Close)
 	stack.Pool = pool
+	if faultProxy != nil {
+		faultProxy.pool = pool
+	} else {
+		// No listener of the stack's own answers its delivery attempts.
+		t.Cleanup(r4HoldEffects(pool, r4HeldDeliveries))
+	}
 	directClient := &http.Client{
 		Transport:     &http.Transport{DisableCompression: true},
 		Timeout:       30 * time.Second,

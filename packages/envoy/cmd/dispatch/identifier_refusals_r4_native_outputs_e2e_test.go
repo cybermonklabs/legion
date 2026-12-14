@@ -738,7 +738,10 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 						IdempotencyKey: sk.key,
 						UserAgent:      h.nextUserAgent("d26-h-rep-" + sk.key + "-" + repPref.label),
 					}
+					window := beginR4Window(t, hUp.Stack.Pool, "H replay")
 					ans, win, logs := hUp.Stack.sendBuilt(t, req)
+					// A replay of a stored refusal stores nothing.
+					r4RequireOwnWrites(t, "H replay "+sk.label+"/"+repPref.label, hUp.Stack, req, ans, window.end(t), false)
 					// No other build replays this stored key: H's line binds to its own request.
 					r4OutputsRequireRequestLog(t, "H replay "+sk.label+"/"+repPref.label, r4OutputsRequestLogOf(t, "H", req, ans, win, logs))
 					if ans.status != http.StatusConflict {
@@ -894,7 +897,9 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 							Method: http.MethodDelete, Path: rt.hPath, Headers: hdr, Credential: credPersonalPerson,
 							IdempotencyKey: idem, UserAgent: h.nextUserAgent("d26-fr-rep-" + tc.name + "-" + rt.name + "-" + pref.label),
 						}
+						window := beginR4Window(t, head.Pool, "H fresh replay")
 						repAns, repWin, repLogs := head.sendBuilt(t, repReq)
+						r4RequireOwnWrites(t, "H fresh replay "+tc.name+"/"+rt.name+"/"+pref.label, head, repReq, repAns, window.end(t), false)
 						r4OutputsRequireRequestLog(t, "H fresh replay "+tc.name+"/"+rt.name+"/"+pref.label, r4OutputsRequestLogOf(t, "H", repReq, repAns, repWin, repLogs))
 						if repAns.status != http.StatusConflict || repAns.header.Get("Idempotency-Replayed") != "?1" {
 							t.Errorf("H fresh replay %s/%s/%s status=%d replayed=%q", tc.name, rt.name, pref.label, repAns.status, repAns.header.Get("Idempotency-Replayed"))
@@ -956,7 +961,9 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 			Credential: credPersonalPerson,
 			UserAgent:  h.nextUserAgent("d26-v1key"),
 		}
+		window := beginR4Window(t, head.Pool, "H v1-encoded-cr-key")
 		ans, win, logs := head.sendBuilt(t, req)
+		r4RequireOwnWrites(t, "H v1-encoded-cr-key", head, req, ans, window.end(t), false)
 		// The v1 route takes no key and this case runs it on H alone: its line binds to its own request.
 		r4OutputsRequireRequestLog(t, "H v1-encoded-cr-key", r4OutputsRequestLogOf(t, "H", req, ans, win, logs))
 		var afterKeys int
@@ -1047,8 +1054,13 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 			Headers: hdr, Credential: credSharedAgent, IdempotencyKey: idem,
 			UserAgent: h.nextUserAgent("d25-contend-" + eph.Stack.Role + "-" + idem),
 		}
+		// The window opens and closes on the test's goroutine: the seeds the race moves the holder
+		// with land inside it, as they do on every side.
+		window := beginR4Window(t, eph.Stack.Pool, eph.Stack.Role+" contended claim")
 		go func() {
-			ans, obs, logs := r4NativeSendObserved(t, eph.Stack, req)
+			ans, te, win, logs, clocks := eph.Stack.sendBuiltWitnessed(t, req)
+			obs := r4NativeObservedFromAnswer(req.Method, ans, te, win, eph.Stack.Health.Commit)
+			obs.Clocks = clocks
 			done <- result{ans: ans, obs: obs, logs: logs}
 		}()
 
@@ -1072,6 +1084,7 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 		close(g2Out)
 
 		res := <-done
+		res.obs.RequestEffects = window.end(t)
 		raceObserved = res.obs
 		raceLog = r4OutputsRequestLogOf(t, eph.Stack.Role, req, res.ans, res.obs.Window, res.logs)
 		if res.ans.status != http.StatusConflict {
@@ -1220,7 +1233,10 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 				Credential: credSharedAgent, IdempotencyKey: rt.idem,
 				UserAgent: h.nextUserAgent("d25-unreach-" + rt.name),
 			}
+			window := beginR4Window(t, hNoEnvoy.Stack.Pool, "H unreachable claim")
 			ans, win, logs := hNoEnvoy.Stack.sendBuilt(t, req)
+			// The unreachable listener's 503 is refused on every build, so a keyed route may keep it.
+			r4RequireOwnWrites(t, "H refusal/claim-holder-id/unreachable/"+rt.name, hNoEnvoy.Stack, req, ans, window.end(t), true)
 			// Only H runs with an unreachable listener here: its line binds to its own request.
 			r4OutputsRequireRequestLog(t, "H refusal/claim-holder-id/unreachable/"+rt.name, r4OutputsRequestLogOf(t, "H", req, ans, win, logs))
 			if ans.status != http.StatusServiceUnavailable {
@@ -1317,7 +1333,10 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 					Headers: hdr, Credential: credSharedAgent, IdempotencyKey: sc.key,
 					UserAgent: h.nextUserAgent("d25-h-rep-" + sc.key + "-" + pref.label),
 				}
+				window := beginR4Window(t, hUp.Stack.Pool, "H claim replay")
 				ans, win, logs := hUp.Stack.sendBuilt(t, req)
+				// A replay of a stored refusal stores nothing.
+				r4RequireOwnWrites(t, "H replay "+sc.name+"/"+pref.label, hUp.Stack, req, ans, window.end(t), false)
 				// No other build replays this stored key: H's line binds to its own request.
 				r4OutputsRequireRequestLog(t, "H replay "+sc.name+"/"+pref.label, r4OutputsRequestLogOf(t, "H", req, ans, win, logs))
 				if ans.status != http.StatusConflict || ans.header.Get("Idempotency-Key") != sc.key || ans.header.Get("Idempotency-Replayed") != "?1" {
@@ -1597,9 +1616,11 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					{"unmatched", "/api/v1/no-such-route/" + url.PathEscape(form.value)},
 				} {
 					ua := "r4-d13-" + route.label + "-" + form.name
+					window := beginR4Window(t, s.Pool, role+" access log read")
 					ans, win, logs := s.sendBuilt(t, identifierBuiltRequest{
 						Method: http.MethodGet, Path: route.path, Credential: credPersonalPerson, UserAgent: ua,
 					})
+					r4ObserveWindow(&out.obs, route.label, window.end(t))
 					al := r4NativeFindAccessLine(t, logs, ua)
 					fields := parseSlogTextLine(al.Raw)
 					attrs := map[string]any{}
@@ -2054,7 +2075,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		}
 		reusedBefore := r4NativeRequestKeyDigest(t, s, reusedK)
 		start := time.Now().UTC()
-		reusedAns, _, _, reusedLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+		reusedAns, reusedObs, _, reusedLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v2/asks/" + out.ask + "/followers/clean-d11-other",
 			Credential: credPersonalPerson, IdempotencyKey: reusedK, UserAgent: "r4-d11-control-reused-" + name,
 		})
@@ -2068,7 +2089,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		}
 		commitBefore := r4NativeRequestKeyDigest(t, s, commitK)
 		edit.UserAgent = "r4-d11-control-commit-repeat-" + name
-		commitAns, _, _, commitLog := r4OutputsSendLogged(t, s, edit)
+		commitAns, commitObs, _, commitLog := r4OutputsSendLogged(t, s, edit)
 		if r4NativeRequestKeyDigest(t, s, commitK) != commitBefore {
 			t.Errorf("%s D11 %s KEY_COMMITTED mutated stored request_keys row", role, name)
 		}
@@ -2088,6 +2109,8 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			Tables: map[string][]r4TableRow{"key_refusals": {refusalRow("key_reused", reusedAns), refusalRow("key_committed", commitAns)}},
 			Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
 		}
+		r4ObserveWindow(&out.obs, "key_reused", reusedObs.RequestEffects)
+		r4ObserveWindow(&out.obs, "key_committed", commitObs.RequestEffects)
 		out.logs = map[string]r4OutputsRequestLog{"key_reused": reusedLog, "key_committed": commitLog}
 		r4OutputsObserveRequestLogs(&out.obs, out.logs)
 		return out
@@ -2162,7 +2185,10 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 		Credential: credPersonalPerson, IdempotencyKey: freshKey,
 		UserAgent: h.nextUserAgent("d12-h-fresh-bad"),
 	}
+	freshWindow := beginR4Window(t, head.Pool, "H keyed fresh refusal")
 	freshRef, freshWin, freshLogs := head.sendBuilt(t, freshReq)
+	// A newly refused lone-CR form stores nothing, request_keys among it.
+	r4RequireOwnWrites(t, "r4/outputs/keyed-fresh-bad", head, freshReq, freshRef, freshWindow.end(t), false)
 	r4OutputsRequireRequestLog(t, "H outputs/keyed-fresh-bad", r4OutputsRequestLogOf(t, "H", freshReq, freshRef, freshWin, freshLogs))
 	freshAfter := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"issues", "request_keys"})
 	if freshRef.status != http.StatusBadRequest {
@@ -2180,7 +2206,9 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 		Credential: credPersonalPerson, IdempotencyKey: freshKey,
 		UserAgent: h.nextUserAgent("d12-h-fresh-clean"),
 	}
+	cleanWindow := beginR4Window(t, head.Pool, "H keyed fresh clean")
 	cleanAns, cleanWin, cleanLogs := head.sendBuilt(t, cleanReq)
+	r4RequireOwnWrites(t, "r4/outputs/keyed-fresh-clean", head, cleanReq, cleanAns, cleanWindow.end(t), false)
 	r4OutputsRequireRequestLog(t, "H outputs/keyed-fresh-clean", r4OutputsRequestLogOf(t, "H", cleanReq, cleanAns, cleanWin, cleanLogs))
 	if cleanAns.status != http.StatusCreated {
 		t.Errorf("H D12 clean retry under unheld key status=%d, want 201 (not 422 KEY_REUSED)", cleanAns.status)
@@ -2222,7 +2250,9 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 		Credential: credPersonalPerson, IdempotencyKey: wKey,
 		UserAgent: h.nextUserAgent("d12-h-retry"),
 	}
+	retryWindow := beginR4Window(t, hUp.Stack.Pool, "H keyed lost answer")
 	retryAns, retryWin, retryLogs := hUp.Stack.sendBuilt(t, retryReq)
+	r4RequireOwnWrites(t, "r4/outputs/keyed-lost-answer", hUp.Stack, retryReq, retryAns, retryWindow.end(t), false)
 	r4OutputsRequireRequestLog(t, "H outputs/keyed-lost-answer", r4OutputsRequestLogOf(t, "H", retryReq, retryAns, retryWin, retryLogs))
 	after := captureEffectSnapshot(t, context.Background(), hUp.Stack.Pool, hUp.Stack.Probes, []string{"issues", "request_keys"})
 	if retryAns.status != http.StatusBadRequest {
@@ -3325,7 +3355,9 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			t.Fatalf("%s caller read of the claimed issue status=%d", role, readAns.status)
 		}
 		change.UserAgent = "r4-d38-status-change-replay-" + role
+		replayWindow := beginR4Window(t, s.Pool, role+" status change replay")
 		replay, replayWin, replayLogs := s.sendBuilt(t, change)
+		replayEffects := replayWindow.end(t)
 		replayLog := r4OutputsRequestLogOf(t, role, change, replay, replayWin, replayLogs)
 		if _, err := s.Pool.Exec(context.Background(), `
 			UPDATE request_keys SET status = NULL, headers = NULL, response = NULL, leased_at = now()
@@ -3333,7 +3365,9 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			t.Fatalf("%s hold the status change key in flight: %v", role, err)
 		}
 		change.UserAgent = "r4-d38-status-change-in-flight-" + role
+		inFlightWindow := beginR4Window(t, s.Pool, role+" status change in flight")
 		inFlight, inFlightWin, inFlightLogs := s.sendBuilt(t, change)
+		inFlightEffects := inFlightWindow.end(t)
 		out := changedOut{
 			answers: map[string]httpAnswer{"replay": replay, "in_flight": inFlight},
 			logs:    append(replayLogs, inFlightLogs...),
@@ -3341,6 +3375,8 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			reqLogs: map[string]r4OutputsRequestLog{"replay": replayLog, "in_flight": r4OutputsRequestLogOf(t, role, change, inFlight, inFlightWin, inFlightLogs)},
 			obs:     r4Observation{Role: role, Tables: map[string][]r4TableRow{}},
 		}
+		r4ObserveWindow(&out.obs, "replay", replayEffects)
+		r4ObserveWindow(&out.obs, "in_flight", inFlightEffects)
 		r4OutputsObserveRequestLogs(&out.obs, out.reqLogs)
 		for _, label := range []string{"replay", "in_flight"} {
 			ans := out.answers[label]

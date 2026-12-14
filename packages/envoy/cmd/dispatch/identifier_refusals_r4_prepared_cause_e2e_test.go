@@ -948,6 +948,7 @@ func r4PreparedSeedRedeliveryCursor(t *testing.T, obs *r4Observation, stack *r4P
 	}
 	observe("seed|")
 	stack.noNATS = false
+	stack.releaseNoNATS()
 	window := beginR4Window(t, stack.Pool, stack.Role+" redelivery sweep")
 	stack.restart(t, nil)
 	return observe, window

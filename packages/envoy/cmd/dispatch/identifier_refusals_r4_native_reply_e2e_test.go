@@ -483,9 +483,12 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 		rr.setAnswering(true)
 		kept := true
 		var states []string
+		posts := map[string]*identifierRequestEffectDelta{}
 		for _, kind := range r4NativePostKinds {
+			window := beginR4Window(t, s.Pool, side+" role post")
 			id, _ := rr.post(t, h, kind, "kept for the role's next holder")
 			state, session, _ := rr.settled(t, kind, id)
+			posts[kind.name] = window.end(t)
 			out.ids[kind.name] = id
 			states = append(states, fmt.Sprintf("%s=%s", kind.name, state))
 			kept = kept && state == "queued" && session == ""
@@ -541,6 +544,9 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 		}
 		s.Probes.ListenerNATS.Restore()
 		out.attempts = r4NativeCaptureAttemptSet(t, s, out.ids["comment"], out.ids["message"], start, sendsBefore)
+		for kind, effects := range posts {
+			r4ObserveWindow(&out.attempts.obs, "post_"+kind, effects)
+		}
 		out.window = identifierTimeWindow{Start: start, End: time.Now().UTC()}
 		if !kept {
 			out.absent = true
@@ -756,6 +762,7 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 				}
 				start := time.Now().UTC()
 				sendsBefore := s.Probes.ListenerProxy.sendRequests.Load()
+				window := beginR4Window(t, s.Pool, side+" role publish post")
 				id, lines := rr.post(t, h, kind, fmt.Sprintf("role publish attempt %d", try))
 				state, _, failed := rr.settled(t, kind, id)
 				_, publishes, cut := rr.counts()
@@ -782,7 +789,9 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 				out.errors[kind.name] = failed
 				out.receipts[kind.name] = rr.receiptError(t, kind, id)
 				out.lines[kind.name] = lines
-				out.attempts[kind.name] = r4NativeCaptureAttemptSet(t, s, commentID, messageID, start, sendsBefore)
+				attempts := r4NativeCaptureAttemptSet(t, s, commentID, messageID, start, sendsBefore)
+				r4ObserveWindow(&attempts.obs, "post", window.end(t))
+				out.attempts[kind.name] = attempts
 				out.logs[kind.name] = mark.collect(t, nil, r4NativeLogRoleLines(role)...)
 				break
 			}
