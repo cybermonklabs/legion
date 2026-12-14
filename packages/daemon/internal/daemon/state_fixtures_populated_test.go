@@ -664,15 +664,13 @@ func populatedClaims(s *seeding, rows populatedRows) {
 				Generation: 2, Entry: 1, SendFailures: 2, LastSendError: "post the prompt: dial tcp 10.42.0.17:13371: connect: connection refused"}},
 		// LEGION-220's own architect failed and nothing has launched it since; the daemon starts it
 		// again at the child's next phase start, so the rule names it nowhere (workflow.Stranded's
-		// default case). Its implementer works on in the child's own pod, in a turn that began
-		// before this boot on a plugin below the daemon's floor, so the stale-plugin lane relaunches
-		// it at that turn's end and counts it among the claims it has left (claimsToRefresh).
+		// default case). Its implementer works on in the child's own pod.
 		{Token: token("LEGION-220", claim.RoleArchitect), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-220", Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateFailed, Session: "ses_architect_220",
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 41, 17),
 			Budgets: supervise.Budgets{LaunchFailures: 4, Deaths: 1}},
 		{Token: token("LEGION-220", claim.RoleImplementer), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-220", Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_220", GivenEntry: 1, LastTurnStart: at(22, 9, 10, 0),
+			Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_220", GivenEntry: 1,
 			Locator: populatedPodLocator(token("LEGION-220", claim.RoleImplementer), "LEGION-220", 1), PluginContract: api.ServingFloor},
 		// A tester of its tree retired while the issue stood in its phase; its root waits on a
 		// person, whose answer resumes the tree, so the rule names it nowhere.
@@ -706,6 +704,15 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Generation: 1, State: supervise.StateFailed, Session: "ses_checker_241", GivenEntry: 1,
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 12, 40),
 			Budgets: supervise.Budgets{LaunchFailures: 4, Deaths: 1}},
+		// The daemon's controller is ready in its own pod, on the session that registered on
+		// api.ServingFloor (populatedDeployment), below this daemon's plugin floor: the stale-plugin
+		// lane relaunches it out of a turn without waiting for a task, so the state counts it among
+		// the claims that lane has left (claimsToRefresh). Its claim is on no issue, so no claim view
+		// shows it.
+		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1,
+			State: supervise.StateReady, Session: "ses_controller", PluginContract: api.ServingFloor,
+			Locator: controllerClaimPodLocator(claim.ControllerToken("legion"), "legion-legion-controller",
+				"5c8e2d71-3f9a-4b06-9e1d-7a2c4f8b0d63", runtime.ControllerPodContainer)},
 	} {
 		s.claimAt(stopped[c.Token], c)
 	}

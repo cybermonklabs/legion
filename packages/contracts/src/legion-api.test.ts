@@ -4705,9 +4705,9 @@ test("the state golden names the wakes the pacing holds, and the key may be abse
 });
 
 // The count of claims the stale-plugin lane has left (contract 73): the golden counts the stale
-// claims the lane still relaunches without a task — the state golden LEGION-220's implementer, in a
-// turn that began before the daemon did, and the controller golden its controller — and a state
-// whose lane has nothing left carries 0 rather than no key. The key is not required for
+// claims the lane still relaunches without a task — in the state golden and the controller golden
+// alike, the daemon's controller, registered below the daemon's plugin floor — and a state whose
+// lane has nothing left carries 0 rather than no key. The key is not required for
 // the same reason `wakesWaiting` is not: a daemon at this contract leaves it off the state it
 // serves a caller whose pod's plugin is older than 73, and off no other body it serves
 // (`api.stateFor`, `withoutClaimsToRefresh`). So a body without the key parses and a reader of
