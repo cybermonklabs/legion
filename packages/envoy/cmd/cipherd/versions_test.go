@@ -49,7 +49,7 @@ func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing
 		t.Fatalf("migrate: %v", err)
 	}
 	out = runBrokerCommand(t, binary, migrated, "http://127.0.0.1:9", 0, versionsCommand)
-	if !strings.HasSuffix(strings.TrimSpace(out), "versions: ok") {
+	if !strings.HasSuffix(strings.TrimSpace(commandAnswer(out)), "versions: ok") {
 		t.Errorf("control, a database this image migrated, does not read ok:\n%s", out)
 	}
 
@@ -72,4 +72,16 @@ func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing
 	if !strings.Contains(out, "usage: broker versions, with no argument") {
 		t.Errorf("an argument is not refused with the usage line:\n%s", out)
 	}
+}
+
+// commandAnswer is out without the log records the broker writes to stderr (logRecord), which
+// runBrokerCommand puts after stdout: the parsing pgmigrate.Load the check runs logs one.
+func commandAnswer(out string) string {
+	var answer strings.Builder
+	for line := range strings.Lines(out) {
+		if _, isRecord := logRecord(line); !isRecord {
+			answer.WriteString(line)
+		}
+	}
+	return answer.String()
 }

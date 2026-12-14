@@ -56,6 +56,7 @@ go_test(
         "migrate_compatibility_test.go",
         "migrate_guard_test.go",
         "migrate_maintenance_test.go",
+        "migrate_parse_log_test.go",
         "migrate_runner_relay_test.go",
         "migrate_runner_test.go",
         "nontransactional_runner_test.go",

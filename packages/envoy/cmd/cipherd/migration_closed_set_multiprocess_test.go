@@ -255,7 +255,8 @@ func closedSetComplete(t *testing.T, db *pgx.Conn, indexes []closedIndex) bool {
 // runClosedSetBootLock holds each closed table with a writer, as the explicit-runner proofs hold
 // 0061, so each head-boot build has a progress row while samples read its backend. The boot's
 // statement record names its first closed-set statement and last version record. A second boot on
-// the then fully recorded database runs with its own statement record.
+// the then fully recorded database runs with its own statement record. Each boot's own log says
+// which loader it ran (readBootLoader).
 func runClosedSetBootLock(t *testing.T, module, binary string, e *auditEvidence, selected map[string]bool) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -307,22 +308,28 @@ func runClosedSetBootLock(t *testing.T, module, binary string, e *auditEvidence,
 	secondHealth := closedHealth(t, second)
 	stopClosedBoot(t, second)
 	secondStatements := closedStatements(secondCapture, indexes)
+	pendingLoader, recordedLoader := readBootLoader(boot.Log()), readBootLoader(second.Log())
 	o := closedBootObservation{FirstStatement: first, LastRecord: last, Health: health, Samples: samples, RecordedBootAttempts: closedMixedAttempts(secondStatements),
 		RecordedBootVersionStatements: closedVersionTableStatements(secondStatements), RecordedBootServed: complete && !secondHealth.IsZero()}
 	observed := map[string]any{"held_builders": builders, "statements": statements, "first_closed_statement_at": first, "last_closed_record_at": last,
 		"health_200_at": health, "max_gap_ms": closedMaxGap(samples, first, o.postHealth()), "samples": samples, "closed_set_complete_timestamp_pending": complete,
 		"fully_recorded_boot_8330002_attempts": o.RecordedBootAttempts, "fully_recorded_boot_version_table_statements": o.RecordedBootVersionStatements,
-		"fully_recorded_boot_statements": secondStatements, "fully_recorded_boot_health_200_at": secondHealth}
+		"fully_recorded_boot_statements": secondStatements, "fully_recorded_boot_health_200_at": secondHealth,
+		"held_head_boot_loader": pendingLoader, "fully_recorded_boot_loader": recordedLoader}
 	if selected["closed-set-boot-lock"] {
 		failed, unknown := o.lockCauses()
 		if health.IsZero() || !complete {
 			unknown = append(unknown, "the boot did not reach health 200 with 0061/0062 recorded and the timestamped file pending")
 		}
-		judgeObservation(e, "closed-set-boot-lock", "held-head-boot", "from the boot's first 0061/0062 build or cleanup statement through the first sample after its health 200, samples at most 100 ms apart, at least one during a held build with its progress row, each sample during such a statement showing the boot's granted 8330002 and no granted 8330001", failed, unknown, observed)
+		loaderFailed, loaderAbsent := pendingLoader.switchedCauses(indexes)
+		failed = append(failed, loaderFailed...)
+		judgeObservation(e, "closed-set-boot-lock", "held-head-boot", "from the boot's first 0061/0062 build or cleanup statement through the first sample after its health 200, samples at most 100 ms apart, at least one during a held build with its progress row, each sample during such a statement showing the boot's granted 8330002 and no granted 8330001; the boot's log up to its listening line holds the parsing Load's line and the switch line naming a pending 0061/0062", failed, withAbsent(failed, unknown, loaderAbsent), observed)
 	}
 	if selected["closed-set-boot-release"] {
 		failed, unknown, absent := o.releaseCauses()
-		judgeObservation(e, "closed-set-boot-release", "held-head-boot-and-recorded-boot", "each sample at least 100 ms after the boot's last 0061/0062 version record, and the first sample after its health 200, shows no head-boot backend holding granted 8330002; the next boot on the fully recorded database, whose record holds its version-table statements, sends no advisory-lock statement on 8330002 in any form", failed, withAbsent(failed, unknown, absent), observed)
+		loaderFailed, loaderAbsent := recordedLoaderCauses(pendingLoader, recordedLoader, indexes)
+		failed, absent = append(failed, loaderFailed...), append(absent, loaderAbsent...)
+		judgeObservation(e, "closed-set-boot-release", "held-head-boot-and-recorded-boot", "each sample at least 100 ms after the boot's last 0061/0062 version record, and the first sample after its health 200, shows no head-boot backend holding granted 8330002; the next boot on the fully recorded database, whose record holds its version-table statements, sends no advisory-lock statement on 8330002 in any form, and its log up to its listening line holds neither the parsing Load's line nor a switch line, which shows LoadBuilt only beside the held boot's two lines", failed, withAbsent(failed, unknown, absent), observed)
 	}
 }
 

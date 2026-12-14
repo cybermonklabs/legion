@@ -56,7 +56,7 @@ func (s *Store) migrateServing(ctx context.Context, fsys fs.FS, migrations []pgm
 		releaseMigrationConn(ctx, conn)
 	}()
 	run := s.locking.ForRun()
-	check := validatePending(fsys, func(m pgmigrate.Migration) bool { return shared[m.Version] })
+	check := servingPending(fsys, shared)
 	for {
 		pending, err := s.migrateTransactionalOn(ctx, run, conn.Conn(), migrations, check)
 		if err != nil || pending == nil || !shared[pending.Version] {
@@ -97,7 +97,7 @@ func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Lockin
 			return nil, err
 		}
 		var fixes []pgmigrate.Fix
-		var pending *pgmigrate.Migration
+		var pending, due *pgmigrate.Migration
 		err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 			if err := lockAndPin(ctx, run, tx); err != nil {
 				return err
@@ -118,7 +118,7 @@ func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Lockin
 			for _, row := range recorded {
 				applied[row.Version] = true
 			}
-			if check.due(migrations, applied) {
+			if due = check.due(migrations, applied); due != nil {
 				return errParseFirst
 			}
 			for i := range migrations {
@@ -140,7 +140,7 @@ func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Lockin
 			return nil
 		})
 		if errors.Is(err, errParseFirst) {
-			if err := check.parse(); err != nil {
+			if err := check.parse(*due); err != nil {
 				return nil, fmt.Errorf("migrations refused, none applied: %w", err)
 			}
 			continue
@@ -392,6 +392,8 @@ type pendingCheck struct {
 	builds func(pgmigrate.Migration) bool
 	load   func() error
 	parsed bool
+	// logged says the run logs each parse once Load has returned: the serving boot's (servingPending).
+	logged bool
 }
 
 func validatePending(fsys fs.FS, builds func(pgmigrate.Migration) bool) *pendingCheck {
@@ -401,17 +403,40 @@ func validatePending(fsys fs.FS, builds func(pgmigrate.Migration) bool) *pending
 	}}
 }
 
-// due reports whether applied leaves pending a migration that builds selects, in a set not parsed yet.
-func (c *pendingCheck) due(migrations []pgmigrate.Migration, applied map[int]bool) bool {
-	return !c.parsed && slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
-		return m.NonTransactional && !applied[m.Version] && c.builds(m)
-	})
+// servingPending is the serving boot's check: it parses only for a pending file of shared, the
+// closed numbered set, and then logs a line naming that file, which tells this switch apart from a
+// boot that read its whole set with Load (pgmigrate.Load logs a line of its own either way).
+// Explicit migrate parses for any pending concurrent file, which that line's words would misstate.
+func servingPending(fsys fs.FS, shared map[int]bool) *pendingCheck {
+	check := validatePending(fsys, func(m pgmigrate.Migration) bool { return shared[m.Version] })
+	check.logged = true
+	return check
 }
 
-func (c *pendingCheck) parse() error {
+// due answers the first migration applied leaves pending that builds selects, in a set not parsed
+// yet, and nil when the parse is not due.
+func (c *pendingCheck) due(migrations []pgmigrate.Migration, applied map[int]bool) *pgmigrate.Migration {
+	if c.parsed {
+		return nil
+	}
+	i := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool {
+		return m.NonTransactional && !applied[m.Version] && c.builds(m)
+	})
+	if i < 0 {
+		return nil
+	}
+	return &migrations[i]
+}
+
+// pending is the migration that made the parse due, which the serving boot's line names.
+func (c *pendingCheck) parse(pending pgmigrate.Migration) error {
 	if err := c.load(); err != nil {
 		return err
 	}
 	c.parsed = true
+	if c.logged {
+		slog.Info("broker: the serving boot parsed the migration set, since a file of the closed numbered set is pending",
+			"migration", pending.Name)
+	}
 	return nil
 }

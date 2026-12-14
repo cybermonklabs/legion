@@ -45,6 +45,15 @@ During each build or cleanup the backend must hold granted `8330002` and no gran
 and the first post-health sample without that grace, then captures every statement of another
 boot on the fully recorded database; that record must hold no advisory-lock statement on
 `8330002` in any form, and without a failure a record with no version-table statement is UNKNOWN.
+Each boot's log up to its listening line says which loader it ran: every parsing `pgmigrate.Load`
+logs `pgmigrate: parsed each non-transactional migration of the set` with its `dir` and
+`non_transactional` files, and the serving boot logs `broker: the serving boot parsed the migration
+set, since a file of the closed numbered set is pending`, naming that file in `migration`.
+`closed-set-boot-lock` fails unless the held boot's log holds both lines, the second naming `0061`
+or `0062`; `closed-set-boot-release` fails if the fully recorded boot's log holds either line, and
+a log holding neither shows `LoadBuilt` only beside the held boot's two lines, else it is UNKNOWN.
+`serving-boot-skips-concurrent` fails if its boot's log holds either line.
+A boot log with no listening line makes the loader clause UNKNOWN.
 The separate `closed-set-recheck` run starts a head boot after explicit migrate's held `0061`
 build has a progress row.
 The boot's statement record must show a refused try during the hold, no `0061` build, cleanup or
@@ -69,8 +78,10 @@ granted or waiting `8330002` on any session of B's application while B retries t
 migration-runner class.
 Runner A's held build is the timestamped fixture, not a closed-set file.
 Separate controls remove each builder's mixed-key hold, bypass recheck, retain the boot's key,
-block on the mixed key, retain it during the long unrelated build, or take it before the runner
-class; only the corresponding sampled or statement-recorded cause catches each control.
+block on the mixed key, retain it during the long unrelated build, take it before the runner
+class, read the whole set with the parsing `Load` at boot, or never switch to it for a pending
+closed-set file; only the corresponding sampled, statement-recorded or logged cause catches each
+control.
 During the long timestamped build, the predecessor's boot serves within its 300-second bound while
 explicit `migrate` holds `8330002` only around the closed-set files
 (`old-boot-progress-unrelated-build`).
