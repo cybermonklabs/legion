@@ -133,20 +133,30 @@ func startMetadataBackend(t *testing.T, statuses ...string) *metadataBackend {
 	}
 	go func() {
 		defer listener.Close()
-		for i, status := range statuses {
+		for i := 0; i < len(statuses); {
 			socket, err := listener.Accept()
 			if err != nil {
 				server.done <- err
 				return
 			}
+			backend := pgproto3.NewBackend(socket, socket)
+			startup, err := backend.ReceiveStartupMessage()
+			// pgx sends the CancelRequest of a connection it closes mid-query (asyncClose) through
+			// the config's DialFunc, which a test may route here. PostgreSQL reads a CancelRequest on a
+			// connection of its own and closes it, so it takes none of the startups this serves.
+			if _, cancel := startup.(*pgproto3.CancelRequest); cancel {
+				_ = socket.Close()
+				continue
+			}
+			status, n := statuses[i], i
+			i++
 			go func() {
 				var result error
 				defer func() {
 					_ = socket.Close()
 					server.done <- result
 				}()
-				backend := pgproto3.NewBackend(socket, socket)
-				if _, err := backend.ReceiveStartupMessage(); err != nil {
+				if err != nil {
 					result = err
 					return
 				}
@@ -174,7 +184,7 @@ func startMetadataBackend(t *testing.T, statuses ...string) *metadataBackend {
 						return
 					case *pgproto3.Query:
 						server.queries.Add(1)
-						server.queryCounts[i].Add(1)
+						server.queryCounts[n].Add(1)
 						backend.Send(&pgproto3.ErrorResponse{Severity: "ERROR", Code: "XX000", Message: "no Query is allowed"})
 						backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
 						if err := backend.Flush(); err != nil {
