@@ -35,6 +35,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
   [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
   [IDENTIFIER_REFUSALS_SHARD=<proof shard>] \
+  [RECOVERY_IMAGE=<repository>@sha256:<64 hex>] [RECOVERY_INDEX_DIGEST=sha256:<64 hex>] \
+  [EXPECTED_TESTED_MAIN=<40-hex>] \
   [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
   [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
   [IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=<absolute empty dir>] \
@@ -100,7 +102,7 @@ bash "$REMOTE" --ref <P> --namespace builds-linux --project linux --one-shot --d
   --out "$TMPDIR/process/production.log"
 ```
 
-Adding `IDENTIFIER_REFUSALS_SHARD=<shard>` and `IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence`, with `--artifacts /work/evidence`, runs the production check as shards, and its union runs at `--ref <P>`.
+Adding `IDENTIFIER_REFUSALS_SHARD=<shard>`, `IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence`, `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, with `--artifacts /work/evidence`, runs the production check as shards, and its union runs at `--ref <P>`; production mode has no tested main, so it takes no `EXPECTED_TESTED_MAIN`.
 
 Collect-all `W`-to-`B` difference inventory (non-proof evidence for the compatibility-list amendment, dispatch://LINUX-3242/comment/37988f2b-9598-4e54-a18a-3949a93d0fcc): the complete before-merge case set with no development selector, `B` built from `H`'s exact incorporated main, and `--artifacts` storing the evidence directory, which holds the copied records.
 Adding `IDENTIFIER_REFUSALS_SHARD=<shard>` collects it one shard at a time:
@@ -157,26 +159,27 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
 
 - `main-control`: the family `main-control`, the R4 group `historical`, and every unit no rule above names, such as an entry whose ID has no `rNN-` prefix.
 
-The proof command for one shard (complete mode with no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard and stores its evidence directory; run it once for each shard at the same pushed head:
+Before the first shard starts, choose the tested main every shard will use, `main`'s tip at that moment (`git ls-remote https://github.com/cybermonklabs/legion refs/heads/main`), and the recovery image `R` that the recovery exercise runs (`--recovery-image` and `--recovery-index-digest` of `dispatch-identifier-refusals-recovery.sh`).
+The proof command for one shard (complete mode with no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard, the chosen main and `R`, and stores its evidence directory; run it once for each shard at the same pushed head:
 
 ```sh
 bash "$REMOTE" --ref <pushed-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
   --namespace builds-linux --project linux --pr-base main --one-shot --deadline 36000 \
   --artifacts /work/evidence \
-  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_SHARD=<shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_SHARD=<shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence EXPECTED_TESTED_MAIN=<chosen main> RECOVERY_IMAGE=<repository>@sha256:<platform digest> RECOVERY_INDEX_DIGEST=sha256:<index digest> bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/shard-<shard>.log"
 ```
 
-`--pr-base main` merges the head into `main`'s tip when each Job starts, so start every shard while `main` stays where it is: the union refuses shards at different tested mains.
-A shard needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, so its record outlives the run.
+`--pr-base main` merges the head into `main`'s tip when each Job starts, and the wrapper fails before any build when that tip, the merge's first parent, is not `EXPECTED_TESTED_MAIN`: a shard started after `main` moved builds and runs nothing, and the proof then needs every shard again, at a main chosen anew.
+A shard needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, so its record outlives the run, and `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, which the wrapper checks for form and records in the manifest; in complete mode it needs `EXPECTED_TESTED_MAIN` too.
 
 Each run, with a shard or without, writes `identifier-refusals-shard-record.json` to its evidence directory:
 
 - `shard`, `mode`, `head_commit` (the pushed head: the second parent of a `--pr-base` merge whose first parent is the tested main, otherwise `HEAD`), `tested_main` (`B`'s commit) and `warning_commit`.
 
-- `inputs`: the manifest values the run's inputs fix, which every shard of one proof shares: `checkout_tree`, the compatibility-list version, the commits, archive sources, CLI digests and API-host harness sources of `W`, `B` and `H`, and the seeding builds' commits, archive sources and sources.
+- `inventory_sha256`: the SHA-256 of `packages/envoy/internal/dispatch/api/testdata/identifier-inventory.json` as the run read it; `required_sha256`: the SHA-256 of the sorted `required` list.
 
-- `builds` and `manifest_sha256`: the digests of what the Job built itself (each executable, the issuer, the merge commit) and of the manifest, recorded and not compared, since each Job builds in a work directory of its own and stamps `H` with the merge commit its own checkout made.
+- `manifest`: every field of the run's `manifest.json`, one value per dotted path; `manifest_sha256`: the digest of the manifest file.
 
 - `required`: every unit `inventory/every-entry-ran` requires in the mode, from the code that check runs; `static_failures`: that check's findings no run changes; `routes`: each entry's method, pattern, field and branch.
 
@@ -213,13 +216,18 @@ The union check fails unless:
 
 - each shard of the list has exactly one record, and no other record is there, neither a run with no shard nor a name not in the list;
 
-- every record names the same mode, head, tested main, `W` commit and `inputs`, and that head is the commit the union runs at;
+- every record names the same mode, head, tested main, `W` commit, `inventory_sha256` and `required_sha256`, and that head is the commit the union runs at;
 
-- every record passed, with `test_passed` and `wrapper_verdict=pass`;
+- every record names a recovery image `R` (`recovery.image` and `recovery.index_digest`), and in complete mode its tested main is its manifest's `expected_tested_main`;
 
-- every record requires the same units, and no record holds a static finding of `inventory/every-entry-ran`;
+- every manifest field has one value in every shard, once each value has `<work_dir>` and `<checkout_head>` in place of its own Job's work directory and merge commit (the stamps a build path, `H`'s commit, archive source and harness label, and a `go version -m` line carry);
+  only the stamps themselves may differ: `checkout_head`, `work_dir`, each executable digest (`dispatch_sha256`, `listener_sha256`, `executable_sha256`, `issuer_sha256`), the shard's own `shard`, its `build_seconds`, and the record's `manifest_sha256`;
+
+- every record passed, with `test_passed` and `wrapper_verdict=pass`, and no record holds a static finding of `inventory/every-entry-ran`;
 
 - each required unit ran in exactly one shard, and no shard ran a unit no record requires.
+
+The union prints every compared field with its one value (`same in every shard: <field> = <value>`), and every stamped field with each shard's value (`stamped by each Job (<why>): <field>: <shard>=<value> ...`).
 
 A failure names each missing or duplicated entry unit by its phase, ID, form, method, pattern, field and branch, each family by name and each R4 case by name and P row.
 For the removed-builder control, run every shard and the union: each record holds the finding `<n> inventory entries lack a registered builder (first 20): <id> (<method> <pattern> field=<field> branch=<branch>)`, and the union fails naming it and the shards that report it.
@@ -254,7 +262,13 @@ For the removed-builder control, run every shard and the union: each record hold
   Defaults by mode: `2h` (`warning-only`), `9h` (`complete`), `4h` (`production`); runs with `IDENTIFIER_REFUSALS_GO_TEST_RUN` follow the same per-mode defaults unless explicitly overridden.
 
 - `IDENTIFIER_REFUSALS_SHARD` — one name of the fixed shard list, a proof run of that shard alone ([Shards and the union](#shards-and-the-union)).
-  It needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, and refuses `IDENTIFIER_REFUSALS_GO_TEST_RUN`.
+  It needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, and in complete mode `EXPECTED_TESTED_MAIN`; it refuses `IDENTIFIER_REFUSALS_GO_TEST_RUN`.
+
+- `RECOVERY_IMAGE`, `RECOVERY_INDEX_DIGEST` — the recovery image `R` of the proof, as `<repository>@sha256:<64 hex>` and `sha256:<64 hex>` (the recovery exercise's `--recovery-image` and `--recovery-index-digest`).
+  Optional outside a shard; the wrapper refuses any other form and records both in `manifest.json` as `recovery.image` and `recovery.index_digest`.
+
+- `EXPECTED_TESTED_MAIN` — complete mode only: the 40-hex tested main the proof chose before its first shard.
+  The wrapper fails before any build unless the tested main (`BASE_COMMIT`, or the first parent of a `--pr-base` merge) is that commit, and records it in `manifest.json` as `expected_tested_main`.
 
 - `IDENTIFIER_REFUSALS_UNION` — a directory holding every shard's evidence directory, record or `artifacts.tar.gz`; the wrapper then builds nothing, needs no `LEGION_TEST_PG_DSN`, and runs the union check (default `go test -timeout 30m`).
 
@@ -279,13 +293,13 @@ Each run writes `manifest.json` holding:
 
 - `mode`, `non_proof_dev_selector`, `base_equals_head_dev_mode`, `w_to_b_compatibility_list`
 
-- `checkout_head`, `head_commit`, `checkout_tree`, `incorporated_main`, `shard`, `build_seconds`, `go_test_timeout`, `issuer_sha256`
+- `checkout_head`, `head_commit`, `checkout_tree`, `incorporated_main`, `expected_tested_main`, `shard`, `work_dir`, `build_seconds`, `go_test_timeout`, `issuer_sha256`, and `recovery` (`image`, `index_digest`)
 
-- `roles.W`, `roles.B`, `roles.H_or_P`: each with `commit`, `archive_source`, `dispatch_sha256`, `listener_sha256`, `cli_sha256`, and `apihost_harness` (`label`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, `go_version_m_revision`)
+- `roles.W`, `roles.B`, `roles.H_or_P`: each with `commit`, `archive_source`, `source_tree` (the git tree of `commit`), `dispatch_sha256`, `listener_sha256`, `cli_sha256`, and `apihost_harness` (`label`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, `go_version_m_revision`)
 
-- `seeding_builds.pre_first_stage_dispatch` (and `seeding_builds.warning_apihost_seeder` in production mode): separately identified fixture seeders with `label`, `commit`, `archive_source`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, and `go_version_m_revision`
+- `seeding_builds.pre_first_stage_dispatch` (and `seeding_builds.warning_apihost_seeder` in production mode): separately identified fixture seeders with `label`, `commit`, `archive_source`, `source_tree`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, and `go_version_m_revision`
 
-- `seeding_builds.historical_base_dispatch`, `seeding_builds.historical_warning_dispatch`: separate native fixture writers with source/archive, package, executable and `go version -m` identities, plus their native listener and CLI identities.
+- `seeding_builds.historical_base_dispatch`, `seeding_builds.historical_warning_dispatch`: separate native fixture writers with source/archive/tree, package, executable and `go version -m` identities, plus their native listener and CLI identities.
 
 Each leak finding summary prints only `[case=<id> field=<field> surface=<surface> loc=<path> layer=<layer> side=<left|right> sha256=<digest>]`.
 

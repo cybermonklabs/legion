@@ -121,6 +121,14 @@ var idRefFullCommitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func loadIdentifierInventory(t *testing.T) identifierInventoryFile {
 	t.Helper()
+	inv, _ := readIdentifierInventory(t)
+	return inv
+}
+
+// readIdentifierInventory is loadIdentifierInventory with the SHA-256 of the bytes it decoded,
+// which a run's shard record carries so the union can require one inventory of every shard.
+func readIdentifierInventory(t *testing.T) (identifierInventoryFile, string) {
+	t.Helper()
 	path := filepath.Join("..", "..", "internal", "dispatch", "api", "testdata", "identifier-inventory.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -133,7 +141,8 @@ func loadIdentifierInventory(t *testing.T) identifierInventoryFile {
 	if len(inv.Entries) == 0 {
 		t.Fatalf("identifier inventory %s holds no entries", path)
 	}
-	return inv
+	sum := sha256.Sum256(data)
+	return inv, hex.EncodeToString(sum[:])
 }
 
 // Entry builders and subtest families are registered from the other
@@ -3306,12 +3315,12 @@ func (h *identifierRefusalsHarness) readPool(t *testing.T, s *identifierRoleStac
 
 func TestIdentifierRefusalsLive(t *testing.T) {
 	inputs := loadIdentifierRefusalsInputs(t)
-	inv := loadIdentifierInventory(t)
+	inv, inventorySHA256 := readIdentifierInventory(t)
 	coverage := newIdentifierCoverageTracker()
 	var rule *identifierEntryRule
 	// Registered before every cleanup that can fail, so it runs after them and the record holds
 	// the whole verdict.
-	t.Cleanup(func() { writeIdentifierShardRecord(t, inputs, rule, coverage) })
+	t.Cleanup(func() { writeIdentifierShardRecord(t, inputs, inventorySHA256, rule, coverage) })
 	identifierInventoryStart(t, map[string]string{
 		"mode":                   inputs.Mode,
 		"warning_commit":         inputs.Warning.DispatchCommit,

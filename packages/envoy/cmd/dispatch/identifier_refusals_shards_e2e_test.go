@@ -160,124 +160,119 @@ func (in *identifierRefusalsInputs) holdsFamily(name string) bool {
 	})
 }
 
-// identifierShardRecord is what one run of TestIdentifierRefusalsLive ran, and with what. Inputs
-// holds the manifest's values that the run's inputs fix, which every shard of one proof shares.
-// Builds holds the digests of what the Job built itself, which differ between Jobs: each builds in
-// a work directory of its own, and stamps H with the merge commit its own checkout made.
+// identifierShardRecord is what one run of TestIdentifierRefusalsLive ran, and with what. Manifest
+// holds every field of the wrapper's manifest.json; every shard of one proof shares each of them
+// but the ones identifierManifestStamp names, once identifierManifestNormal has taken the Job's own
+// stamps out of it. ManifestSHA256 is the digest of the manifest file, which holds those stamps.
 type identifierShardRecord struct {
-	Schema         string                          `json:"schema"`
-	Shard          string                          `json:"shard"`
-	Mode           string                          `json:"mode"`
-	HeadCommit     string                          `json:"head_commit"`
-	TestedMain     string                          `json:"tested_main"`
-	WarningCommit  string                          `json:"warning_commit"`
-	Inputs         map[string]string               `json:"inputs"`
-	Builds         map[string]string               `json:"builds"`
-	ManifestSHA256 string                          `json:"manifest_sha256"`
-	StaticFailures []string                        `json:"static_failures"`
-	Routes         map[string]identifierShardRoute `json:"routes"`
-	Required       []identifierShardUnit           `json:"required"`
-	Ran            []identifierShardUnit           `json:"ran"`
-	TestPassed     bool                            `json:"test_passed"`
+	Schema          string                          `json:"schema"`
+	Shard           string                          `json:"shard"`
+	Mode            string                          `json:"mode"`
+	HeadCommit      string                          `json:"head_commit"`
+	TestedMain      string                          `json:"tested_main"`
+	WarningCommit   string                          `json:"warning_commit"`
+	InventorySHA256 string                          `json:"inventory_sha256"`
+	RequiredSHA256  string                          `json:"required_sha256"`
+	Manifest        map[string]string               `json:"manifest"`
+	ManifestSHA256  string                          `json:"manifest_sha256"`
+	StaticFailures  []string                        `json:"static_failures"`
+	Routes          map[string]identifierShardRoute `json:"routes"`
+	Required        []identifierShardUnit           `json:"required"`
+	Ran             []identifierShardUnit           `json:"ran"`
+	TestPassed      bool                            `json:"test_passed"`
 	// WrapperVerdict is "pass" only where the wrapper's own checks of the run passed: the wrapper
 	// writes it after the test, and a record without it is a failed shard.
 	WrapperVerdict string `json:"wrapper_verdict,omitempty"`
 }
 
-var identifierShardComparedInputs = []string{
-	"checkout_tree",
-	"w_to_b_compatibility_list",
-	"apihost_harness_bytes_sha256",
-	"roles.W.commit",
-	"roles.W.archive_source",
-	"roles.W.cli_sha256",
-	"roles.W.apihost_harness.source_sha256",
-	"roles.B.commit",
-	"roles.B.archive_source",
-	"roles.B.cli_sha256",
-	"roles.B.apihost_harness.source_sha256",
-	"roles.H_or_P.cli_sha256",
-	"roles.H_or_P.apihost_harness.source_sha256",
-	"seeding_builds.pre_first_stage_dispatch.commit",
-	"seeding_builds.pre_first_stage_dispatch.archive_source",
-	"seeding_builds.pre_first_stage_dispatch.source_sha256",
-	"seeding_builds.warning_apihost_seeder.commit",
-	"seeding_builds.warning_apihost_seeder.archive_source",
-	"seeding_builds.warning_apihost_seeder.source_sha256",
-	"seeding_builds.historical_base_dispatch.commit",
-	"seeding_builds.historical_base_dispatch.archive_source",
-	"seeding_builds.historical_base_dispatch.source_sha256",
-	"seeding_builds.historical_base_dispatch.native_listener.source_sha256",
-	"seeding_builds.historical_base_dispatch.cli.sha256",
-	"seeding_builds.historical_warning_dispatch.commit",
-	"seeding_builds.historical_warning_dispatch.archive_source",
-	"seeding_builds.historical_warning_dispatch.source_sha256",
-	"seeding_builds.historical_warning_dispatch.native_listener.source_sha256",
-	"seeding_builds.historical_warning_dispatch.cli.sha256",
-}
-
-var identifierShardRecordedBuilds = []string{
-	"checkout_head",
-	"issuer_sha256",
-	"roles.W.dispatch_sha256",
-	"roles.W.listener_sha256",
-	"roles.W.apihost_harness.executable_sha256",
-	"roles.B.dispatch_sha256",
-	"roles.B.listener_sha256",
-	"roles.B.apihost_harness.executable_sha256",
-	"roles.H_or_P.commit",
-	"roles.H_or_P.archive_source",
-	"roles.H_or_P.dispatch_sha256",
-	"roles.H_or_P.listener_sha256",
-	"roles.H_or_P.apihost_harness.executable_sha256",
-	"seeding_builds.pre_first_stage_dispatch.executable_sha256",
-	"seeding_builds.warning_apihost_seeder.executable_sha256",
-	"seeding_builds.historical_base_dispatch.executable_sha256",
-	"seeding_builds.historical_base_dispatch.native_listener.executable_sha256",
-	"seeding_builds.historical_warning_dispatch.executable_sha256",
-	"seeding_builds.historical_warning_dispatch.native_listener.executable_sha256",
-}
-
-// identifierManifestValue reads one dotted path of the wrapper's manifest.json, "" where the path
-// is absent or null.
-func identifierManifestValue(doc map[string]any, path string) string {
-	var v any = doc
-	for key := range strings.SplitSeq(path, ".") {
-		m, ok := v.(map[string]any)
-		if !ok {
-			return ""
+// identifierManifestFields flattens the wrapper's manifest.json into one value per dotted path. A
+// null keeps its path, as "null", so a role or seeder that one shard lacks still compares.
+func identifierManifestFields(doc map[string]any) map[string]string {
+	out := map[string]string{}
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		if m, ok := v.(map[string]any); ok {
+			for key, child := range m {
+				if path != "" {
+					key = path + "." + key
+				}
+				walk(key, child)
+			}
+			return
 		}
-		v = m[key]
+		switch v := v.(type) {
+		case nil:
+			out[path] = "null"
+		case string:
+			out[path] = v
+		default:
+			out[path] = fmt.Sprint(v)
+		}
 	}
-	switch v := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return v
-	default:
-		return fmt.Sprint(v)
+	walk("", doc)
+	return out
+}
+
+// identifierManifestStamp names why a manifest field may differ between the Jobs of one proof, and
+// is "" for a field that every shard must share once identifierManifestNormal has taken the Job's
+// own work directory and merge commit out of it.
+func identifierManifestStamp(path string) string {
+	switch path {
+	case "checkout_head":
+		return "the merge commit the Job's own checkout made"
+	case "work_dir":
+		return "the Job's own work directory"
+	case "issuer_sha256":
+		return "an executable the Job built"
+	case "build_seconds":
+		return "the Job's own build time"
+	case "shard":
+		return "the shard's own name"
 	}
+	switch path[strings.LastIndexByte(path, '.')+1:] {
+	case "dispatch_sha256", "listener_sha256", "executable_sha256":
+		return "an executable the Job built"
+	}
+	return ""
+}
+
+// identifierManifestNormal is value with the Job's own work directory and merge commit replaced:
+// the stamps that a build path, H's commit, archive source and harness label, and a go version -m
+// line carry.
+func identifierManifestNormal(fields map[string]string, value string) string {
+	if dir := fields["work_dir"]; dir != "" {
+		value = strings.ReplaceAll(value, dir, "<work_dir>")
+	}
+	if head := fields["checkout_head"]; head != "" {
+		value = strings.ReplaceAll(value, head, "<checkout_head>")
+	}
+	return value
+}
+
+func identifierShardUnitsSHA256(units []identifierShardUnit) string {
+	sum := sha256.Sum256([]byte(strings.Join(identifierShardUnitKeys(units), "\n")))
+	return hex.EncodeToString(sum[:])
 }
 
 // writeIdentifierShardRecord writes the run's record into its evidence directory. It is a cleanup
 // of TestIdentifierRefusalsLive registered before every cleanup that can fail, so it runs after
 // them and the record holds the test's whole verdict.
-func writeIdentifierShardRecord(t *testing.T, in identifierRefusalsInputs, rule *identifierEntryRule, coverage *identifierCoverageTracker) {
+func writeIdentifierShardRecord(t *testing.T, in identifierRefusalsInputs, inventorySHA256 string, rule *identifierEntryRule, coverage *identifierCoverageTracker) {
 	warningCommit := in.Warning.DispatchCommit
 	if warningCommit == "" {
 		warningCommit = in.WarningSeedAPIHost.Commit
 	}
 	rec := identifierShardRecord{
-		Schema:        identifierShardRecordSchema,
-		Shard:         in.Shard,
-		Mode:          in.Mode,
-		TestedMain:    in.Base.DispatchCommit,
-		WarningCommit: warningCommit,
-		Inputs:        map[string]string{},
-		Builds:        map[string]string{},
-		Routes:        map[string]identifierShardRoute{},
-		Ran:           coverage.units(),
-		TestPassed:    !t.Failed(),
+		Schema:          identifierShardRecordSchema,
+		Shard:           in.Shard,
+		Mode:            in.Mode,
+		TestedMain:      in.Base.DispatchCommit,
+		WarningCommit:   warningCommit,
+		InventorySHA256: inventorySHA256,
+		Manifest:        map[string]string{},
+		Routes:          map[string]identifierShardRoute{},
+		Ran:             coverage.units(),
+		TestPassed:      !t.Failed(),
 	}
 	if in.Manifest != "" {
 		raw, err := os.ReadFile(in.Manifest)
@@ -292,19 +287,15 @@ func writeIdentifierShardRecord(t *testing.T, in identifierRefusalsInputs, rule 
 		}
 		sum := sha256.Sum256(raw)
 		rec.ManifestSHA256 = hex.EncodeToString(sum[:])
-		rec.HeadCommit = identifierManifestValue(doc, "head_commit")
-		for _, p := range identifierShardComparedInputs {
-			rec.Inputs[p] = identifierManifestValue(doc, p)
-		}
-		for _, p := range identifierShardRecordedBuilds {
-			rec.Builds[p] = identifierManifestValue(doc, p)
-		}
+		rec.Manifest = identifierManifestFields(doc)
+		rec.HeadCommit = rec.Manifest["head_commit"]
 	}
 	if rule != nil {
 		rec.StaticFailures = rule.staticFailures()
 		rec.Required = rule.required
 		rec.Routes = rule.routes
 	}
+	rec.RequiredSHA256 = identifierShardUnitsSHA256(rec.Required)
 	pRows := map[string]string{}
 	for _, c := range r4RegisteredCases() {
 		pRows[c.Name] = c.PRow
@@ -363,15 +354,16 @@ func loadIdentifierShardRecords(dirs []string) ([]identifierShardRecordFile, []s
 	return records, problems
 }
 
-// identifierShardUnion is the union check: exactly one passed record per shard and no other, all
-// at one head, tested main, warning commit and input set, no static finding of
-// inventory/every-entry-ran, and every unit that rule requires run in exactly one shard. Each
-// problem names its unit by route and field, family or case.
-func identifierShardUnion(records []identifierShardRecordFile, head string) []string {
+// identifierShardUnion is the union check: exactly one passed record per shard and no other; one
+// head, tested main (the one the proof pinned), warning commit, inventory, required-unit list,
+// recovery image R and value of every manifest field but each Job's own stamps; no static finding
+// of inventory/every-entry-ran; and every unit that rule requires run in exactly one shard. Each
+// problem names its unit by route and field, family or case. The report shows every compared field
+// with its one value, and every stamped field with each shard's value.
+func identifierShardUnion(records []identifierShardRecordFile, head string) (report, problems []string) {
 	if len(records) == 0 {
-		return []string{"no shard record found"}
+		return nil, []string{"no shard record found"}
 	}
-	var problems []string
 	byShard := map[string][]identifierShardRecordFile{}
 	for _, f := range records {
 		r := f.record
@@ -393,6 +385,17 @@ func identifierShardUnion(records []identifierShardRecordFile, head string) []st
 		if r.HeadCommit == "" || r.ManifestSHA256 == "" {
 			problems = append(problems, fmt.Sprintf("shard %s (%s) names no head commit or manifest: it did not run through the wrapper", r.Shard, f.path))
 		}
+		if got := identifierShardUnitsSHA256(r.Required); r.RequiredSHA256 != got {
+			problems = append(problems, fmt.Sprintf("shard %s (%s): required_sha256 %s is not %s, the digest of its required units", r.Shard, f.path, r.RequiredSHA256, got))
+		}
+		for _, p := range []string{"recovery.image", "recovery.index_digest"} {
+			if v := r.Manifest[p]; v == "" || v == "null" {
+				problems = append(problems, fmt.Sprintf("shard %s (%s) names no %s: every shard records the recovery image R of its proof", r.Shard, f.path, p))
+			}
+		}
+		if r.Mode == idRefModeComplete && r.Manifest["expected_tested_main"] != r.TestedMain {
+			problems = append(problems, fmt.Sprintf("shard %s (%s) tested main %q, and its pinned EXPECTED_TESTED_MAIN is %q", r.Shard, f.path, r.TestedMain, r.Manifest["expected_tested_main"]))
+		}
 	}
 	var kept []identifierShardRecordFile
 	for _, s := range identifierShards {
@@ -410,47 +413,73 @@ func identifierShardUnion(records []identifierShardRecordFile, head string) []st
 		}
 	}
 	if len(kept) == 0 {
-		return problems
+		return report, problems
 	}
 
 	identity := func(r identifierShardRecord) map[string]string {
-		m := map[string]string{"mode": r.Mode, "head_commit": r.HeadCommit, "tested_main": r.TestedMain, "warning_commit": r.WarningCommit}
-		for k, v := range r.Inputs {
-			m["inputs."+k] = v
+		m := map[string]string{
+			"mode":             r.Mode,
+			"head_commit":      r.HeadCommit,
+			"tested_main":      r.TestedMain,
+			"warning_commit":   r.WarningCommit,
+			"inventory_sha256": r.InventorySHA256,
+			"required_sha256":  r.RequiredSHA256,
+		}
+		for path, v := range r.Manifest {
+			if identifierManifestStamp(path) == "" {
+				m["manifest."+path] = identifierManifestNormal(r.Manifest, v)
+			}
 		}
 		return m
 	}
 	fields := map[string]bool{}
+	stamped := map[string]bool{}
 	for _, f := range kept {
 		for k := range identity(f.record) {
 			fields[k] = true
 		}
+		for path := range f.record.Manifest {
+			if identifierManifestStamp(path) != "" {
+				stamped[path] = true
+			}
+		}
 	}
+	report = append(report, fmt.Sprintf("%d shards; a manifest value shows <work_dir> and <checkout_head> where it held its Job's own work directory and merge commit", len(kept)))
 	for _, field := range slices.Sorted(maps.Keys(fields)) {
 		shardsByValue := map[string][]string{}
 		for _, f := range kept {
 			v := identity(f.record)[field]
 			shardsByValue[v] = append(shardsByValue[v], f.record.Shard)
 		}
-		if len(shardsByValue) > 1 {
-			var groups []string
-			for _, v := range slices.Sorted(maps.Keys(shardsByValue)) {
-				groups = append(groups, fmt.Sprintf("%q (%s)", v, strings.Join(shardsByValue[v], ", ")))
+		if len(shardsByValue) == 1 {
+			for v := range shardsByValue {
+				report = append(report, fmt.Sprintf("same in every shard: %s = %q", field, v))
 			}
-			problems = append(problems, fmt.Sprintf("the shards disagree on %s: %s", field, strings.Join(groups, "; ")))
+			continue
 		}
+		var groups []string
+		for _, v := range slices.Sorted(maps.Keys(shardsByValue)) {
+			groups = append(groups, fmt.Sprintf("%q (%s)", v, strings.Join(shardsByValue[v], ", ")))
+		}
+		problems = append(problems, fmt.Sprintf("the shards disagree on %s: %s", field, strings.Join(groups, "; ")))
 	}
+	stampedValues := func(value func(identifierShardRecord) string) string {
+		values := make([]string, 0, len(kept))
+		for _, f := range kept {
+			values = append(values, fmt.Sprintf("%s=%q", f.record.Shard, value(f.record)))
+		}
+		return strings.Join(values, " ")
+	}
+	for _, path := range slices.Sorted(maps.Keys(stamped)) {
+		report = append(report, fmt.Sprintf("stamped by each Job (%s): manifest.%s: %s", identifierManifestStamp(path), path,
+			stampedValues(func(r identifierShardRecord) string { return r.Manifest[path] })))
+	}
+	report = append(report, fmt.Sprintf("stamped by each Job (the manifest file, which holds those stamps): manifest_sha256: %s",
+		stampedValues(func(r identifierShardRecord) string { return r.ManifestSHA256 })))
 	if got := kept[0].record.HeadCommit; got != head {
 		problems = append(problems, fmt.Sprintf("shard %s ran at head %q, and the union runs at %q", kept[0].record.Shard, got, head))
 	}
-
 	ref := kept[0].record
-	refKeys := identifierShardUnitKeys(ref.Required)
-	for _, f := range kept[1:] {
-		if !slices.Equal(identifierShardUnitKeys(f.record.Required), refKeys) {
-			problems = append(problems, fmt.Sprintf("shard %s requires a different unit set (%d units) from shard %s (%d units)", f.record.Shard, len(f.record.Required), ref.Shard, len(ref.Required)))
-		}
-	}
 
 	reportedBy := map[string][]string{}
 	for _, f := range kept {
@@ -501,7 +530,7 @@ func identifierShardUnion(records []identifierShardRecordFile, head string) []st
 	for _, u := range unexpected {
 		problems = append(problems, fmt.Sprintf("%s ran in shard %s, and inventory/every-entry-ran requires no such unit", u.describe(routes), strings.Join(ran[u.key()].shards, ", ")))
 	}
-	return problems
+	return report, problems
 }
 
 func identifierShardUnitKeys(units []identifierShardUnit) []string {
@@ -525,7 +554,11 @@ func TestIdentifierRefusalsShardUnion(t *testing.T) {
 		t.Fatalf("%s=%q must be the full commit the union runs at", idRefUnionHeadEnv, head)
 	}
 	records, problems := loadIdentifierShardRecords(dirs)
-	problems = append(problems, identifierShardUnion(records, head)...)
+	report, unionProblems := identifierShardUnion(records, head)
+	for _, line := range report {
+		t.Log(line)
+	}
+	problems = append(problems, unionProblems...)
 	for _, p := range problems {
 		t.Error(p)
 	}
@@ -650,9 +683,14 @@ func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 }
 
 // TestIdentifierRefusalsShardUnionNamesEachFault drives identifierShardUnion over records it
-// writes itself: a whole passing set, then the set with one fault each. It runs no stack.
+// writes itself: a whole passing set, whose shards differ in what each Job stamps, then the set
+// with one fault each. It runs no stack.
 func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
-	const head = "1111111111111111111111111111111111111111"
+	const (
+		head       = "1111111111111111111111111111111111111111"
+		testedMain = "2222222222222222222222222222222222222222"
+		otherMain  = "8888888888888888888888888888888888888888"
+	)
 	inv := identifierInventoryFile{Entries: []identifierInventoryEntry{
 		{ID: "r01-post-api-v1-things-title", Method: "POST", Pattern: "/api/v1/things", Field: "title", Ordinary: identifierInventoryOrdinary{Status: 201}},
 		{ID: "r02-get-api-v1-things-q-session", Method: "GET", Pattern: "/api/v1/things", Field: "?session", WarningBuild: "absent", Ordinary: identifierInventoryOrdinary{Status: 200}},
@@ -687,12 +725,24 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 
 	records := func(mutate func(map[string]*identifierShardRecord)) []identifierShardRecordFile {
 		recs := map[string]*identifierShardRecord{}
-		for _, s := range identifierShards {
+		for i, s := range identifierShards {
+			work := fmt.Sprintf("/work/tmp/dispatch-identifier-refusals.%08d", i)
+			merge := fmt.Sprintf("c0ffee%034d", i)
 			recs[s] = &identifierShardRecord{
 				Schema: identifierShardRecordSchema, Shard: s, Mode: idRefModeComplete, HeadCommit: head,
-				TestedMain: "2222222222222222222222222222222222222222", WarningCommit: "3333333333333333333333333333333333333333",
-				Inputs:         map[string]string{"checkout_tree": "4444", "roles.B.cli_sha256": "5555"},
-				ManifestSHA256: "6666", StaticFailures: rule.staticFailures(), Routes: rule.routes, Required: rule.required,
+				TestedMain: testedMain, WarningCommit: "3333333333333333333333333333333333333333",
+				InventorySHA256: strings.Repeat("4", 64), RequiredSHA256: identifierShardUnitsSHA256(rule.required),
+				Manifest: map[string]string{
+					"mode": idRefModeComplete, "head_commit": head, "incorporated_main": testedMain, "expected_tested_main": testedMain,
+					"checkout_head": merge, "checkout_tree": strings.Repeat("5", 40), "work_dir": work, "shard": s, "build_seconds": fmt.Sprint(600 + i),
+					"recovery.image": "registry.example.test/dispatch@sha256:" + strings.Repeat("a", 64), "recovery.index_digest": "sha256:" + strings.Repeat("b", 64),
+					"roles.B.source_tree": strings.Repeat("6", 40), "roles.B.cli_sha256": strings.Repeat("7", 64),
+					"roles.H_or_P.commit": merge, "roles.H_or_P.archive_source": "checkout:" + merge,
+					"roles.H_or_P.dispatch_bin": work + "/bin/envoy-dispatch-head", "roles.H_or_P.dispatch_sha256": fmt.Sprintf("e%063d", i),
+					"roles.H_or_P.apihost_harness.label": "api-host harness against revision " + merge + " (not cmd/dispatch, not serving image)",
+					"issuer_sha256":                      fmt.Sprintf("f%063d", i),
+				},
+				ManifestSHA256: fmt.Sprintf("d%063d", i), StaticFailures: rule.staticFailures(), Routes: rule.routes, Required: rule.required,
 				TestPassed: true, WrapperVerdict: "pass",
 			}
 		}
@@ -716,14 +766,33 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		}
 		return out
 	}
-	if problems := identifierShardUnion(records(nil), head); len(problems) != 0 {
+	report, problems := identifierShardUnion(records(nil), head)
+	if len(problems) != 0 {
 		t.Fatalf("a whole passing set fails the union: %v", problems)
+	}
+	for _, want := range []string{
+		`same in every shard: manifest.recovery.index_digest = "sha256:` + strings.Repeat("b", 64) + `"`,
+		`same in every shard: manifest.roles.H_or_P.dispatch_bin = "<work_dir>/bin/envoy-dispatch-head"`,
+		`same in every shard: inventory_sha256 = "` + strings.Repeat("4", 64) + `"`,
+		"stamped by each Job (an executable the Job built): manifest.roles.H_or_P.dispatch_sha256: r01-post=",
+		"stamped by each Job (the manifest file, which holds those stamps): manifest_sha256: r01-post=",
+	} {
+		if !slices.ContainsFunc(report, func(line string) bool { return strings.HasPrefix(line, want) }) {
+			t.Errorf("no report line starts %q; report: %v", want, report)
+		}
 	}
 
 	refusal := identifierShardUnit{Kind: identifierUnitEntry, Phase: identifierPhaseRefusal, Name: "r01-post-api-v1-things-title", Form: "lf"}
 	missingBuilder := inv
 	missingBuilder.Entries = append(slices.Clone(inv.Entries), identifierInventoryEntry{ID: "r02-patch-api-v1-things-key-label", Method: "PATCH", Pattern: "/api/v1/things/{key}", Field: "labels[]"})
 	brokenRule := identifierEveryEntryRanRule(idRefModeComplete, missingBuilder, builders, formSpecs, order, families, cases)
+	manifestField := func(shard, path, value string) func(map[string]*identifierShardRecord) {
+		return func(r map[string]*identifierShardRecord) {
+			m := maps.Clone(r[shard].Manifest)
+			m[path] = value
+			r[shard].Manifest = m
+		}
+	}
 	for _, c := range []struct {
 		name   string
 		mutate func(map[string]*identifierShardRecord)
@@ -739,11 +808,18 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 			r["r03-on"].HeadCommit = "7777777777777777777777777777777777777777"
 		}, want: "the shards disagree on head_commit"},
 		{name: "another tested main", mutate: func(r map[string]*identifierShardRecord) {
-			r["r03-on"].TestedMain = "8888888888888888888888888888888888888888"
+			r["r03-on"].TestedMain = otherMain
+			manifestField("r03-on", "incorporated_main", otherMain)(r)
+			manifestField("r03-on", "expected_tested_main", otherMain)(r)
 		}, want: "the shards disagree on tested_main"},
-		{name: "another input", mutate: func(r map[string]*identifierShardRecord) {
-			r["r03-on"].Inputs = map[string]string{"checkout_tree": "4444", "roles.B.cli_sha256": "9999"}
-		}, want: "the shards disagree on inputs.roles.B.cli_sha256"},
+		{name: "tested main not the pinned one", mutate: manifestField("r03-on", "expected_tested_main", otherMain), want: "and its pinned EXPECTED_TESTED_MAIN is"},
+		{name: "another input", mutate: manifestField("r03-on", "roles.B.cli_sha256", strings.Repeat("9", 64)), want: "the shards disagree on manifest.roles.B.cli_sha256"},
+		{name: "another source tree", mutate: manifestField("r03-on", "roles.B.source_tree", strings.Repeat("9", 40)), want: "the shards disagree on manifest.roles.B.source_tree"},
+		{name: "a build path beyond the work directory", mutate: manifestField("r03-on", "roles.H_or_P.dispatch_bin", "/elsewhere/bin/envoy-dispatch-head"), want: "the shards disagree on manifest.roles.H_or_P.dispatch_bin"},
+		{name: "another R image", mutate: manifestField("r02-head", "recovery.image", "registry.example.test/dispatch@sha256:"+strings.Repeat("c", 64)), want: "the shards disagree on manifest.recovery.image"},
+		{name: "another R index digest", mutate: manifestField("r02-head", "recovery.index_digest", "sha256:"+strings.Repeat("c", 64)), want: "the shards disagree on manifest.recovery.index_digest"},
+		{name: "no R", mutate: manifestField("r02-head", "recovery.index_digest", "null"), want: "shard r02-head (r02-head/" + identifierShardRecordName + ") names no recovery.index_digest"},
+		{name: "another inventory", mutate: func(r map[string]*identifierShardRecord) { r["r4-native"].InventorySHA256 = strings.Repeat("9", 64) }, want: "the shards disagree on inventory_sha256"},
 		{name: "union at another head", head: "7777777777777777777777777777777777777777", want: "and the union runs at"},
 		{name: "missing unit", mutate: func(r map[string]*identifierShardRecord) {
 			s := r[identifierShardOf(refusal)]
@@ -762,14 +838,18 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 				s.StaticFailures = brokenRule.staticFailures()
 			}
 		}, want: "lack a registered builder (first 20): r02-patch-api-v1-things-key-label (PATCH /api/v1/things/{key} field=labels[] branch=)"},
-		{name: "another required set", mutate: func(r map[string]*identifierShardRecord) { r["r02-post"].Required = r["r02-post"].Required[1:] }, want: "shard r02-post requires a different unit set"},
+		{name: "another required set", mutate: func(r map[string]*identifierShardRecord) {
+			r["r02-post"].Required = r["r02-post"].Required[1:]
+			r["r02-post"].RequiredSHA256 = identifierShardUnitsSHA256(r["r02-post"].Required)
+		}, want: "the shards disagree on required_sha256"},
+		{name: "required digest not its units", mutate: func(r map[string]*identifierShardRecord) { r["r02-post"].Required = r["r02-post"].Required[1:] }, want: "the digest of its required units"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			at := head
 			if c.head != "" {
 				at = c.head
 			}
-			problems := identifierShardUnion(records(c.mutate), at)
+			_, problems := identifierShardUnion(records(c.mutate), at)
 			if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, c.want) }) {
 				t.Errorf("no problem names %q; problems: %v", c.want, problems)
 			}
