@@ -143,6 +143,9 @@ func TestAReconnectTheRoomCannotCatchUpForKeepsTheItemAndBothDeletions(t *testin
 			t.Parallel()
 			logs, logger := testLogger(slog.LevelInfo)
 			pair := newSeededProcessPairTo(t, repairSeed(""), logger)
+			// Each process's listener makes it a member, so A's flush asks B, whose held append
+			// leaves the flush unanswered.
+			pair.runRoomSync(t)
 			room := pair.artifactID
 			pageA := dialWritableStatusFramePage(t, pair.serverA.URL, room)
 			pageA.handshake()
