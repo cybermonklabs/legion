@@ -34,6 +34,7 @@ import type {
   PairedPressSetup,
   ParityRecord,
   ParitySnapshot,
+  RegistryDeliveryRead,
   RegistrySideDelivery,
   ReversePinStage,
   Surface,
@@ -46,7 +47,6 @@ import {
   conversationNameSelector,
   conversationStageDifferences,
   conversationTreeText,
-  createRegistryDeliveryGate,
   cropPaintPNG,
   FROZEN_THREAD_BASE,
   isThreadRegistryRead,
@@ -2210,72 +2210,217 @@ export async function preparePaintWitness(
   );
 }
 
+interface RegistryHoldWindow extends Window {
+  __registryHold?: {
+    arm: (title: string) => number | null;
+    ready: () => boolean;
+    release: () => number;
+    stop: () => { reads: RegistryDeliveryRead[]; pollIntervalAfterMs: number | null };
+  };
+}
+
+/** Installs, before the page's first navigation and before `observePairPage` (so the observer's
+ *  fetch callback is the page's receipt of a held answer), the registry hold `registryResponsePair`
+ *  arms. Inside the page's own `fetch`, an armed hold lets each read of `session`'s registry row
+ *  (`isThreadRegistryRead`) go to the network as usual and holds the first answers naming the
+ *  expected title until the release; every other call goes to the browser untouched. A
+ *  `page.route` would pause every request of the page in Playwright instead. The page cannot
+ *  import the compare script, so the read and title tests are written here again. */
+export async function installRegistryHold(page: Page, session: string): Promise<void> {
+  await page.addInitScript((session) => {
+    let expected: string | null = null;
+    let released = false;
+    let reads: RegistryDeliveryRead[] = [];
+    let held: { record: RegistryDeliveryRead; deliver: () => void }[] = [];
+    const pollIntervalMs = () => {
+      const value: unknown = Reflect.get(window, "__dispatchAgentRegistryPollMs");
+      return typeof value === "number" ? value : null;
+    };
+    const isRegistryRead = (url: URL) =>
+      url.pathname === "/api/v1/agents" ||
+      (url.pathname === "/api/v1/agents/states" && url.searchParams.getAll("id").includes(session));
+    const hasTitle = (body: unknown, title: string) => {
+      const rows = body !== null && typeof body === "object" && "items" in body ? body.items : body;
+      return (
+        Array.isArray(rows) &&
+        rows.some(
+          (row: unknown) =>
+            row !== null &&
+            typeof row === "object" &&
+            "session_id" in row &&
+            row.session_id === session &&
+            "title" in row &&
+            row.title === title
+        )
+      );
+    };
+    window.fetch = new Proxy(window.fetch, {
+      apply(target, receiver, args: Parameters<typeof fetch>) {
+        const [input, init] = args;
+        const request = input instanceof Request ? input : null;
+        const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
+        const url = new URL(request?.url ?? String(input), location.href);
+        const title = expected;
+        if (title === null || method !== "GET" || !isRegistryRead(url))
+          return Reflect.apply(target, receiver, args);
+        const requestedAt = Date.now();
+        const path = `${url.pathname}${url.search}`;
+        const signal = init?.signal ?? request?.signal ?? null;
+        return (Reflect.apply(target, receiver, args) as Promise<globalThis.Response>).then(
+          async (response) => {
+            const titled = await response
+              .clone()
+              .json()
+              .then(
+                (body: unknown) => hasTitle(body, title),
+                () => false
+              );
+            const arrivedAt = Date.now();
+            if (titled && !released && title !== "") {
+              const record = {
+                path,
+                requestedAt,
+                arrivedAt,
+                hasTitle: true,
+                held: true,
+                forwardedAt: 0,
+              };
+              reads.push(record);
+              return new Promise<globalThis.Response>((resolve, reject) => {
+                if (signal?.aborted) return reject(signal.reason);
+                const entry = { record, deliver: () => resolve(response) };
+                held.push(entry);
+                // An answer the app gave up on is never handed over, so it leaves the hold.
+                signal?.addEventListener(
+                  "abort",
+                  () => {
+                    const index = held.indexOf(entry);
+                    if (index !== -1) held.splice(index, 1);
+                    reject(signal.reason);
+                  },
+                  { once: true }
+                );
+              });
+            }
+            reads.push({
+              path,
+              requestedAt,
+              arrivedAt,
+              hasTitle: titled,
+              held: false,
+              forwardedAt: Date.now(),
+            });
+            return response;
+          }
+        );
+      },
+    });
+    const hold: NonNullable<RegistryHoldWindow["__registryHold"]> = {
+      arm: (title) => {
+        expected = title;
+        released = false;
+        reads = [];
+        held = [];
+        return pollIntervalMs();
+      },
+      ready: () => held.length > 0,
+      release: () => {
+        released = true;
+        const pending = held.splice(0);
+        for (const { record, deliver } of pending) {
+          deliver();
+          record.forwardedAt = Date.now();
+        }
+        return pending.length;
+      },
+      stop: () => {
+        expected = null;
+        return { reads: structuredClone(reads), pollIntervalAfterMs: pollIntervalMs() };
+      },
+    };
+    Object.defineProperty(window, "__registryHold", { value: hold });
+  }, session);
+}
+
+type RegistryHold = NonNullable<RegistryHoldWindow["__registryHold"]>;
+
+function onRegistryHold<A extends keyof RegistryHold>(
+  page: Page,
+  action: A,
+  title = ""
+): Promise<ReturnType<RegistryHold[A]>> {
+  return page.evaluate(
+    ([action, title]) => {
+      const hold = (window as RegistryHoldWindow).__registryHold;
+      if (hold === undefined) throw new Error("the registry hold is not installed on this page");
+      const name: keyof RegistryHold = action;
+      return name === "arm" ? hold.arm(title) : hold[name]();
+    },
+    [action, title] as const
+  ) as Promise<ReturnType<RegistryHold[A]>>;
+}
+
+/** Arms both pages' registry holds (`installRegistryHold`) for `title`: each page's first
+ *  answers naming it are held in the page until `release` hands them to both apps together. */
 export async function registryResponsePair(
   pages: readonly [Page, Page],
   title: string
 ): Promise<{
-  ready: () => boolean;
+  ready: () => Promise<boolean>;
   release: (releasedAt?: number) => Promise<number>;
   sides: () => { selected: RegistrySideDelivery; control: RegistrySideDelivery };
   stop: () => Promise<void>;
 }> {
-  const gate = createRegistryDeliveryGate(title, ["selected", "control"]);
-  const before = await Promise.all(
-    pages.map((page) =>
-      page.evaluate(() => {
-        const value: unknown = Reflect.get(window, "__dispatchAgentRegistryPollMs");
-        return typeof value === "number" ? value : null;
-      })
-    )
-  );
-  const sides = ["selected", "control"] as const;
-  const handlers = pages.map((page, index) => {
-    const matches = (url: URL) => isThreadRegistryRead(url, THREAD_SESSION.session_id);
-    const handler = async (route: Route) => {
-      const requestedAt = Date.now();
-      const response = await route.fetch();
-      const value: unknown = await response.json();
-      await gate.receive({
-        side: sides[index],
-        path: new URL(route.request().url()).pathname + new URL(route.request().url()).search,
-        requestedAt,
-        hasTitle: threadRegistryHasTitle(value, THREAD_SESSION.session_id, title),
-        deliver: async () => {
-          await route.fulfill({ response });
-        },
-      });
-    };
-    return { page, matches, handler };
-  });
-  await Promise.all(handlers.map(({ page, matches, handler }) => page.route(matches, handler)));
-  const after = [...before];
+  const before = await Promise.all(pages.map((page) => onRegistryHold(page, "arm", title)));
+  let stopped: [RegistrySideDelivery, RegistrySideDelivery] | null = null;
   return {
-    ready: gate.ready,
-    release: (releasedAt) => gate.releaseTogether(releasedAt),
-    sides: () => ({
-      selected: {
-        pollIntervalBeforeMs: before[0],
-        pollIntervalAfterMs: after[0],
-        reads: gate.readsOf("selected"),
-      },
-      control: {
-        pollIntervalBeforeMs: before[1],
-        pollIntervalAfterMs: after[1],
-        reads: gate.readsOf("control"),
-      },
-    }),
+    ready: async () =>
+      (await Promise.all(pages.map((page) => onRegistryHold(page, "ready")))).every(Boolean),
+    release: async (commonReleaseAt) => {
+      const releasedAt = commonReleaseAt ?? Date.now();
+      const released = await Promise.all(pages.map((page) => onRegistryHold(page, "release")));
+      if (released.some((count) => count === 0))
+        throw new Error("a registry side held no response at the release");
+      return releasedAt;
+    },
+    sides: () => {
+      if (stopped === null) throw new Error("the registry hold's reads are read when it stops");
+      return { selected: stopped[0], control: stopped[1] };
+    },
     stop: async () => {
-      await Promise.all(
-        handlers.map(async ({ page, matches, handler }, index) => {
-          await page.unroute(matches, handler);
-          after[index] = await page.evaluate(() => {
-            const value: unknown = Reflect.get(window, "__dispatchAgentRegistryPollMs");
-            return typeof value === "number" ? value : null;
-          });
-        })
-      );
+      const results = await Promise.all(pages.map((page) => onRegistryHold(page, "stop")));
+      stopped = [
+        { pollIntervalBeforeMs: before[0], ...results[0] },
+        { pollIntervalBeforeMs: before[1], ...results[1] },
+      ];
     },
   };
+}
+
+/** The routes Playwright holds for `page`, read from its client's own lists (`_routes` and
+ *  `_webSocketRoutes` of the page and its context, playwright-core 1.64.1): while either request
+ *  list is nonempty, Playwright pauses every request of the page until its handler decides. A
+ *  WebSocket route mocks the socket inside the page and pauses no request. */
+export function routeCensus(page: Page): { page: number; context: number; webSockets: number } {
+  const count = (owner: Page | BrowserContext, list: "_routes" | "_webSocketRoutes") => {
+    const routes: unknown = Reflect.get(owner, list);
+    if (!Array.isArray(routes)) throw new Error(`Playwright's ${list} list cannot be read`);
+    return routes.length;
+  };
+  return {
+    page: count(page, "_routes"),
+    context: count(page.context(), "_routes"),
+    webSockets: count(page, "_webSocketRoutes") + count(page.context(), "_webSocketRoutes"),
+  };
+}
+
+/** Records each paired page's `routeCensus` under `key`. */
+export function observeRoutes(
+  stages: PaintStages,
+  key: string,
+  pages: readonly [Page, Page]
+): void {
+  stages.observe(key, [routeCensus(pages[0]), routeCensus(pages[1])]);
 }
 
 async function savePaintCrop(

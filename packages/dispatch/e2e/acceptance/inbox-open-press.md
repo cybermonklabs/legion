@@ -39,6 +39,7 @@ The modes:
 - `profile` adds a CPU profile and a Chromium trace of each press, an Element Timing probe of the
   result, which tags its elements and so decides no gate, a timeline of what the result showed at
   each frame, and each JSON body's read and parse.
+  Its percentiles hold the profiler's and the trace's own work, so the report prints them as not gating; its other gates decide as in a gate run.
 
 - `production` runs the expert-path reader with `--inbox-repair "$INBOX_REPAIR"` and the arguments
   after `--`, as `packages/dispatch/README.md` ("Expert-path timing report") runs it and describes
@@ -57,7 +58,7 @@ every press made a mark that reached the receiver;
 each measured mark is the paint of an element of the result (`render_source` `element`), at which the result was visible and held each turn of its thread;
 each run past the bound is explained by its evidence as late content or a missing paint observation;
 a comment read that holds the selected thread holds nothing else, before the press too;
-each press landed on its row; and the 90th percentile is at most 200 ms, decided only over the production seed and at least 20 presses.
+each press landed on its row; and the 90th percentile is at most 200 ms, decided only over a gate run of the production seed and at least 20 presses.
 The script exits 0 when each holds, 1 when one fails or the spec failed, 2 when the build failed, and 3 when nothing failed but a percentile was not decided, which is never a pass.
 An answered ask, comment thread, issue-message conversation or Agent conversation with deferred turns is judged against the page's complete thread read and the reader's Inbox row before the press.
 Supported reads are `/api/v1/asks/{id}`, `/api/v1/comments/{id}`, `/api/v1/issues/{key}/messages/{id}` and `/api/v1/agents/{session}/messages`, including its `?root=` form.
@@ -186,7 +187,10 @@ Each pair's paint frame count starts at that common release; recording a receipt
 Frame commands wait for both native completions; records retain each command time, completion time, renderer `Performance.Timestamp` sample taken after completion, PNG hash and witness pixel.
 Slow capture/completion is therefore visible in the evidence; the tick count is not a wall-clock deadline.
 The retention row holds each page's first agent read mark with a `page.route` until both are checked, then removes both routes before the draft, so refresh and withdrawal run with no route on either page.
-The rename update installs the registry hold's route on both pages (`registryResponsePair`) and removes it after its measurement, so the rename's requests on both sides pass through Playwright's interception.
+The rename update holds the registry answer inside each page's own `fetch` (`installRegistryHold`, installed before navigation and before the pair observer on both pages, armed by `registryResponsePair`): a read of the session's registry row goes to the network as usual, the first answer naming the new title waits in the page, and one `page.evaluate` per page, started together, hands both to their apps at the common release; no other request is touched and no `page.route` is installed.
+The calibration's rename uses the same hold.
+For every measured update, `native-paint-stages.json` records each page's Playwright routes as `<update>/routes-at-release` and `<update>/routes-after-measure`: `page` and `context` count request routes, read from Playwright's own route lists, and `webSockets` counts socket routes, which pause no request.
+A nonzero `page` or `context` count means every request of that page went through Playwright's interception during that update.
 The same MutationObserver code on both pages changes a red witness to green in the microtask that first sees the complete expected state and a visible changed element.
 Every measured update attaches before/paint PNG crops of that element and requires changed pixels in the witness frame.
 Unsupported control or missing PNGs fails with `comparative proof unavailable`; there is no DOM/rAF fallback.
@@ -221,10 +225,10 @@ The candidate/base rows release on their own schedule with no such wait, so a re
 Every measured update records `readSetup`: its `readStart` (`quiescent` or `scheduled`) and both sides' request paths, timing phases, answering process and in-flight count at release.
 `observations.selected` and `observations.control` retain the actual row pointer/keyboard/click timestamps, API fetch-call history, event receipts and timer registration/firing times.
 A websocket application's `receipt` names the observed event IDs and their last in-page receipt; a registry application's receipt names the in-page fetch-promise callback for the matching title-bearing answer.
-Missing receipts are null and fail the check; release or Node forwarding timestamps cannot fill them.
+Missing receipts are null and fail the check; release or hold forwarding timestamps cannot fill them.
 `fetchFulfilledAt` is the JavaScript fetch-promise callback, not the browser's `responseStartAt`.
 Request-to-responseStart intervals include transport and response-path work, not isolated server execution time.
-Registry `forwardedAt` records the Node route's forwarding completion, not browser receipt.
+Registry `requestedAt`, `arrivedAt` and `forwardedAt` are page-clock times in the page's registry hold: the app's call, the answer's parsed arrival, and the hand-over of the answer to the app's fetch promise; the page's receipt is the observer's callback on that promise.
 
 The protocol contract is in Playwright's `playwright-core/types/protocol.d.ts`, `HeadlessExperimental.beginFrame` and `Target.createTarget`: beginFrame returns after completion and captures the resulting frame; target control requires headless shell.
 See also <https://chromedevtools.github.io/devtools-protocol/tot/HeadlessExperimental/#method-beginFrame>.

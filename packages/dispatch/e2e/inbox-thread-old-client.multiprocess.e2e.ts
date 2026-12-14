@@ -67,9 +67,11 @@ import {
   holdComputedConversationRead,
   holdConversationEvents,
   installElementTimingCensus,
+  installRegistryHold,
   launchPaintBrowsers,
   measureNativePaint,
   normalizedJson,
+  observeRoutes,
   openPairedParityThreads,
   openParityThread,
   PAINT_BROWSER_FLAGS,
@@ -943,6 +945,9 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     const controlEvents = await paint.stages.run("retention/control-event-hook", () =>
       holdConversationEvents(control.page)
     );
+    await Promise.all(
+      [page, control.page].map((tab) => installRegistryHold(tab, THREAD_SESSION.session_id))
+    );
     await Promise.all([page, control.page].map((tab) => observePairPage(tab)));
     const selectedMark = await paint.stages.run("retention/selected-read-mark-hook", () =>
       holdAgentReadMark(page)
@@ -1064,7 +1069,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       if (kind === "registry-rename") {
         const renamedTitle = "Release bot after independent registry update";
         title = renamedTitle;
-        rename = await paint.stages.run("retention/registry-hold-install", () =>
+        rename = await paint.stages.run("retention/registry-hold-arm", () =>
           registryResponsePair([page, control.page], renamedTitle)
         );
         mutatedAt = Date.now();
@@ -1173,7 +1178,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       );
       if (rename !== undefined) {
         const held = rename;
-        await paint.stages.run("retention/registry-unroute", () => held.stop());
+        await paint.stages.run("retention/registry-hold-stop", () => held.stop());
         update.registryDelivery = rename.sides();
       }
       updates.push(update);
@@ -1531,21 +1536,24 @@ async function measureConversationUpdate(
         )
       );
   }
-  const measuring = paint.stages.run(
-    `${key}/measure`,
-    () =>
-      measureNativePaint(paint, release, info, key, readStart, async (releasedAt) => {
-        const receipts = await Promise.all(
-          paint.pages.map((page, side) =>
-            title === undefined
-              ? readEventReceipt(page, receiptIds[side], releasedAt)
-              : readRegistryReceipt(page, THREAD_SESSION.session_id, title, releasedAt)
-          )
-        );
-        return [receipts[0], receipts[1]];
-      }),
-    30_000
-  );
+  observeRoutes(paint.stages, `${key}/routes-at-release`, paint.pages);
+  const measuring = paint.stages
+    .run(
+      `${key}/measure`,
+      () =>
+        measureNativePaint(paint, release, info, key, readStart, async (releasedAt) => {
+          const receipts = await Promise.all(
+            paint.pages.map((page, side) =>
+              title === undefined
+                ? readEventReceipt(page, receiptIds[side], releasedAt)
+                : readRegistryReceipt(page, THREAD_SESSION.session_id, title, releasedAt)
+            )
+          );
+          return [receipts[0], receipts[1]];
+        }),
+      30_000
+    )
+    .finally(() => observeRoutes(paint.stages, `${key}/routes-after-measure`, paint.pages));
   if (censuses.length > 0)
     await attachJson(info, `${key.replaceAll("/", "-")}-element-timing-census`, {
       releasedAt: await measuring.then(
@@ -1679,6 +1687,9 @@ async function runNativeCalibration(
         const pages = paint.pages;
         const holds = await diagnostic.run(`calibration/${fixture}/event-hooks`, () =>
           Promise.all(pages.map((page) => holdConversationEvents(page)))
+        );
+        await Promise.all(
+          pages.map((page) => installRegistryHold(page, THREAD_SESSION.session_id))
         );
         await Promise.all(pages.map((page) => observePairPage(page)));
         await Promise.all(
@@ -1855,7 +1866,7 @@ async function runNativeCalibration(
                 .catch(() => undefined);
               await diagnostic
                 .run(
-                  `calibration/${fixture}/${kind}/unroute-on-error`,
+                  `calibration/${fixture}/${kind}/registry-hold-stop-on-error`,
                   () => held.stop(),
                   5_000,
                   true
