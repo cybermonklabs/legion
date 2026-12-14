@@ -258,7 +258,7 @@ func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(
 	}
 	change(&config)
 	err = testnats.AwaitReply(t, fmt.Sprintf("make consumer %s on %s again", consumer, stream), func(wait time.Duration) error {
-		_, err := h.admin.AddConsumer(stream, &config, nats.MaxWait(wait))
+		_, err := h.admin.AddConsumer(stream, &config)
 		return err
 	})
 	if err != nil {
