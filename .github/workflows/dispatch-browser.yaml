@@ -187,7 +187,7 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:06d9a460628aa0c9d86f42a2cfc3e12c8198a11d7ad68862e932d0ab0b630073
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
-    timeout-minutes: 22 # 480 + 433 + 28 + 32 + 296 = 1,269 s; ceiling 1,320 s.
+    timeout-minutes: 22 # 480 + 433 + 32 + 32 + 296 = 1,273 s; ceiling 1,320 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
       CONFIGURED_GROUP: dispatch-browser/alone
@@ -270,7 +270,7 @@ jobs:
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#multiprocess-budget
-    timeout-minutes: 33 # 2 + 3 + 4 + 10 min plus 279 + 120 + 28 + 32 + 296 s = 31 min 35 s.
+    timeout-minutes: 33 # 2 + 3 + 4 + 10 min plus 279 + 120 + 32 + 32 + 296 s = 31 min 39 s.
     env:
       CONFIGURED_GROUP: dispatch-browser/multiprocess
     steps:
@@ -395,7 +395,7 @@ jobs:
   embedder:
     if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null
     runs-on: ubuntu-24.04
-    timeout-minutes: 19 # 4 + 3 min plus 135 + 120 + 28 + 32 + 296 s = 17 min 11 s.
+    timeout-minutes: 19 # 4 + 3 min plus 135 + 120 + 32 + 32 + 296 s = 17 min 15 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
       CONFIGURED_GROUP: dispatch-browser/embedder
@@ -530,7 +530,7 @@ jobs:
   visual:
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null)
     runs-on: ubuntu-24.04
-    timeout-minutes: 17 # 240 + 270 + 120 + 2 + 28 + 32 + 296 = 988 s; ceiling 1,020 s.
+    timeout-minutes: 17 # 240 + 270 + 120 + 2 + 32 + 32 + 296 = 992 s; ceiling 1,020 s.
     env:
       CONFIGURED_GROUP: dispatch-browser/visual
     steps:

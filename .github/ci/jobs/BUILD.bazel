@@ -611,7 +611,7 @@ job_steps_test(
         "//.github/scripts:fetch-main-history.sh",
         # The merge job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
-        # The shard job's step "Publish the declared Bun checkout install".
+        # The modelled jobs' step "Publish the declared Bun checkout install".
         "//bazel/tools:all_files",
         "//packages/contracts:api_documents",
         # The multiprocess job's step "Find the retention pair the roll rows need".
@@ -648,7 +648,7 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-verdict.sh",
         # The merge job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
-        # The shard job's step "Publish the declared Bun checkout install".
+        # The modelled jobs' step "Publish the declared Bun checkout install".
         "//bazel/tools:all_files",
         "//packages/contracts:api_documents",
         "//packages/envoy:go.mod",
@@ -696,6 +696,8 @@ job_steps_test(
         "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
         "//.github/scripts:fetch-main-history.sh",
         "//.github/scripts:require-go-test-pass.sh",
+        # The share job's step "Publish the declared Bun checkout install".
+        "//bazel/tools:all_files",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
     ],
@@ -1496,7 +1498,8 @@ job_steps_test(
 # dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", which
 # dispatch_two_builds_go gates: its test target is //packages/envoy/cmd/dispatch:dispatch_test
 # (under --config=twobuild), and this target holds the files the step reads beside it:
-# the two builds' script, the service checks, the install the twobuild CLI rows run bun from, and
+# the two builds' script, the service checks, the install the twobuild CLI rows run bun from (its
+# inputs and the publisher of the share job's step "Publish the declared Bun checkout install"), and
 # the contracts this tree's dispatch command imports there, so a change to the contracts alone
 # runs the rows that pair the previous build's server with this tree's CLI.
 job_steps_test(
@@ -1506,6 +1509,7 @@ job_steps_test(
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:bun_install_inputs",
+        "//bazel/tools:all_files",
         "//packages/contracts:head_build_inputs",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
