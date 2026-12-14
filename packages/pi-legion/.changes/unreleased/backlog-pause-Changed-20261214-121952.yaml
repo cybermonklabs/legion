@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `legion` tool's description says an architect restarts a child with icebox, then
+  rerun_child, and writes no backlog, since only a person or the project controller pauses work.
+  It tells the controller that backlog pauses an issue with its work saved and a later todo brings
+  it back where it stands, and that a root's restart is icebox, then todo.
+time: 2026-12-14T12:19:52Z
+custom:
+    Issue: INFRA-3570
