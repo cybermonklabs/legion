@@ -1013,10 +1013,15 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 //     carried.
 //   - A review the review App submitted, listed or by webhook, decides only when the head its
 //     Legion footer names (intake.PullRequestReview.LegionHead) is pr's current head, compared
-//     exactly, so its refusal stands at the head the record holds now and no further. The footer
-//     is the review's own word for the code it read, written in the body it was submitted with; no
-//     clock answers for a force push that puts an earlier head back, and GitHub's commit_id for
-//     the review moves with the pull request.
+//     exactly, so its refusal stands at the head the record holds now and no further - save an
+//     approval of a head the record moved on from (classify.LeftHead), which is taken at the head
+//     it names: whether it approves the current head is the read of the commits since that head
+//     (readApprovalBehind, classify.ApprovalStands), so an approval GitHub took before a merge of
+//     the base and the daemon applies after the merge's head arrived waits on that read, as it
+//     would had it come first. The footer is the review's
+//     own word for the code it read, written in the body it was submitted with; no clock answers
+//     for a force push that puts an earlier head back, and GitHub's commit_id for the review moves
+//     with the pull request.
 //   - Every other review - a person's, delivered by its webhook - decides as it did before, save
 //     that its approval ends the round only once the reviewer has completed it (reviewRound).
 func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest) RoundRefusal {
@@ -1029,7 +1034,7 @@ func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullReq
 	switch head := review.LegionHead(); {
 	case head == "":
 		return RoundRefusal{Reason: "footer names no head", Lasts: RefusedAtThisHead}
-	case head != pr.HeadSHA:
+	case head != pr.HeadSHA && !(strings.EqualFold(review.State, "approved") && classify.LeftHead(pr, head)):
 		return RoundRefusal{Reason: fmt.Sprintf("footer names %s, not the head %s", head, pr.HeadSHA), Lasts: RefusedAtThisHead}
 	}
 	return RoundRefusal{}
@@ -1224,8 +1229,30 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			return intake.Result{}, err
 		}
 	}
+	if err := e.readApprovalBehind(ctx, tx, s, pulls, *pr, decision); err != nil {
+		return intake.Result{}, err
+	}
 	_, err = e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
 	return intake.Result{}, err
+}
+
+// readApprovalBehind queues, for decision, an approval of a head the record moved on from
+// (classify.LeftHead), the read of the commits since that head (readForwardMerge) on the round's
+// copy of pr in pulls, so the round judges the copy that holds the read. A head's arrival queues
+// that read only for an approval already recorded, and GitHub can take an approval before a merge
+// of the base whose head the daemon applies first: until the read answers, the approval waits
+// (classify.ApprovalSetAside) rather than being set aside.
+func (e *Engine) readApprovalBehind(ctx context.Context, tx pgx.Tx, s TaskScope, pulls roundPulls, pr record.PullRequest, decision record.ReviewDecision) error {
+	if decision.State != "approved" || decision.Head == pr.HeadSHA || !classify.LeftHead(pr, decision.Head) {
+		return nil
+	}
+	if pulls.own != nil && e.samePullRequest(*pulls.own, pr) {
+		return e.readForwardMerge(ctx, tx, s, pulls.own)
+	}
+	if at := slices.IndexFunc(pulls.others, func(other record.PullRequest) bool { return e.samePullRequest(other, pr) }); at >= 0 {
+		return e.readForwardMerge(ctx, tx, s, &pulls.others[at])
+	}
+	return nil
 }
 
 // decideEach writes decision, a deciding review of pr, as the decision of each pull request of

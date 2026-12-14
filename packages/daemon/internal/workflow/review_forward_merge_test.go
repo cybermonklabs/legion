@@ -156,6 +156,50 @@ func TestAnApprovalStandsAcrossAMergeOfTheBaseAndItsRoundWaitsForTheNewHeadsChec
 			}
 		})
 	}
+
+	// GitHub took the reviewer's approval of H before the merge of main, and the daemon applies the
+	// merge's head first, so the head's arrival finds no approval behind it and reads nothing. The
+	// approval, delivered after, names H in its footer while GitHub's commit_id has moved to M: it
+	// is taken at H, its arrival queues the read of the commits since H, and the round waits on it
+	// and ends as it does when the approval comes first.
+	t.Run("the reviewer's approval delivered after the merge's head waits on the read and carries", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedMergeStateRound(t, pool, record.MergeStateBlocked)
+		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		step := func(name string, fact intake.Fact) {
+			t.Helper()
+			if result := apply(name, fact); result.Refusal != nil {
+				t.Fatalf("%s was refused: %+v", name, result.Refusal)
+			}
+		}
+		step("merge main", mergesMain(headOne, headTwo))
+		if read := recordedPR(t, pool, "LEGION-208").ForwardRead; read != nil {
+			t.Fatalf("the merge's head, with no approval behind it, left the forward read %+v, want none", read)
+		}
+		step("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo,
+			HeadSHA: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
+		step("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+			Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
+		waitsQuietly(t, pool, "an approval of the head the merge left, its read on its way")
+		step("answer", intake.ForwardMergeComputed{Issue: "LEGION-208", Read: pendingRead(t, pool, headTwo), Answer: answer(true, true, true, "", headTwo)})
+		step("settled", settles(headTwo))
+		step("clean", readOf(headTwo, record.MergeStateClean, record.HeadChecksConcluded))
+		if got := issuePhase(t, pool); got != phase.Accepting {
+			t.Fatalf("after GitHub answered the merge's head clean the issue is in %s, want accepting", got)
+		}
+	})
+
+	t.Run("a person's approval delivered after the merge's head queues the read", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedMergeStateRound(t, pool, record.MergeStateBlocked)
+		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		apply("merge main", mergesMain(headOne, headTwo))
+		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+			HeadSHA: headTwo, Author: "a-writer", AuthorCanWrite: true})
+		pendingRead(t, pool, headTwo)
+	})
 }
 
 // An answer that carries an approval to the head leaves the round waiting on GitHub's answer for
