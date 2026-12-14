@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    The worker image's GNU tar is built from Ubuntu's tar 1.35+dfsg-4ubuntu0.5, which fixes
+    CVE-2026-18477 (a race in the directory renames an incremental archive records) and
+    CVE-2026-18508 (a hard link whose target escaped `--one-top-level`). The image's tar gate now
+    also extracts a hard link under `--one-top-level` where openat2 answers ENOSYS, and fails
+    unless its target stays inside the folder the option names.
+time: 2026-12-13T10:30:00Z
+custom:
+    Issue: tar-ubuntu0-5

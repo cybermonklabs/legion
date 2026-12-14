@@ -4,6 +4,7 @@ import {
   type MessageState,
   type ReasoningMessagePartComponent,
   type TextMessagePartComponent,
+  type ThreadComposerRuntime,
   ThreadPrimitive,
   type ToolCallMessagePartComponent,
   type Unstable_DirectiveFormatter,
@@ -18,7 +19,9 @@ import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts"
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
+  type ChangeEvent,
   type ComponentPropsWithoutRef,
+  type CompositionEvent,
   createContext,
   type ReactNode,
   type RefObject,
@@ -858,6 +861,8 @@ function historyRowsKey(
 // over it would merge the two arms into one the input refuses.
 type LiveMessageBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input> & {
   box: RefObject<HTMLTextAreaElement | null>;
+  /** The thread composer the input's change handler writes, before the store publishes it. */
+  composer: ThreadComposerRuntime;
 };
 
 /**
@@ -871,13 +876,37 @@ type LiveMessageBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Inp
  * it that way (`use-keyboard-overlay.ts`), so a draft that wrapped in the narrower box would keep
  * the taller height and take the thread's room. A width change renders this box again, and only
  * it, which measures it.
+ *
+ * The input draws the composer text the store last published, and the store publishes a
+ * keystroke's text only when the render that the keystroke started commits. A render of this box
+ * that joins that pass, such as the width change or a parent's render, would draw the text from
+ * before the keystroke and move the caret to the end. So the box draws the reader's own edit
+ * until the store publishes something else, or until the composer holds a text of its own.
  */
-function LiveMessageBox({ box, ...input }: LiveMessageBoxProps): ReactNode {
+function LiveMessageBox({
+  box,
+  composer,
+  onChange,
+  onCompositionEnd,
+  ...input
+}: LiveMessageBoxProps): ReactNode {
   const aui = useAui();
-  const text = useAuiState((state) => state.composer.text);
+  const live = useSyncExternalStore(composer.subscribe, () => composer.getState().text);
+  const published = useAuiState((state) => state.composer.text);
+  const editing = useAuiState((state) => state.composer.isEditing);
+  const [edit, setEdit] = useState<{ text: string; replaced: string } | null>(null);
+  const pending = edit !== null && editing && published === edit.replaced && live === edit.text;
+  if (edit !== null && !pending) setEdit(null);
+  const remember = (
+    event: ChangeEvent<HTMLTextAreaElement> | CompositionEvent<HTMLTextAreaElement>
+  ) => {
+    if (!event.defaultPrevented && aui.composer.getState().isEditing) {
+      setEdit({ text: event.currentTarget.value, replaced: published });
+    }
+  };
   const attachHistory = useTextareaHistory({
     hostRef: box,
-    value: text,
+    value: pending ? edit.text : published,
     write: (next) => aui.composer.setText(next),
   });
   // assistant-ui empties the box as it sends; that write replaces the whole draft.
@@ -892,7 +921,21 @@ function LiveMessageBox({ box, ...input }: LiveMessageBoxProps): ReactNode {
     observer.observe(node);
     return () => observer.disconnect();
   }, [box]);
-  return <ComposerPrimitive.Input {...input} ref={attachHistory} />;
+  return (
+    <ComposerPrimitive.Input
+      {...input}
+      {...(pending ? { value: edit.text } : {})}
+      onChange={(event) => {
+        onChange?.(event);
+        remember(event);
+      }}
+      onCompositionEnd={(event) => {
+        onCompositionEnd?.(event);
+        remember(event);
+      }}
+      ref={attachHistory}
+    />
+  );
 }
 
 export interface StopPresentation {
@@ -917,6 +960,7 @@ export interface StopPresentation {
  */
 export function AgentThread({
   commands,
+  composer,
   contentIds,
   earlierIds,
   earlierTurns,
@@ -945,6 +989,8 @@ export function AgentThread({
   /** The slash commands the composer completes, beside the delivery modes it always offers;
    *  no command is offered while this is undefined or empty. */
   commands: readonly AgentStreamCommand[] | undefined;
+  /** The runtime's thread composer, from which the message box reads its live text. */
+  composer: ThreadComposerRuntime;
   /** Every turn of the transcript, in the order it is rendered, by the key each one carries in
    *  `data-message-id`: what the follow hook counts as new and finds the reader's place in. */
   contentIds: readonly string[];
@@ -1263,6 +1309,7 @@ export function AgentThread({
                 aria-label={placeholder}
                 box={inputRef}
                 className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+                composer={composer}
                 // The stable browser-row handle stays independent of the session's current hint.
                 data-agent-message=""
                 // Native textarea placeholders do not reliably draw an ellipsis, so the native
