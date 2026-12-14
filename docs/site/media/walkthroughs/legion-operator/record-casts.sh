@@ -15,7 +15,14 @@
 # names, and recorded with asciinema. Everything the run starts is its own and goes on any exit:
 # its scratch directory, its tmux servers and both containers. The daemon, listener and model logs
 # go to an evidence directory outside it, a fresh /tmp directory the run keeps and names on exit.
+# The NATS container publishes its port on a loopback address of this run's own, which
+# packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off Linux).
 set -euo pipefail
+# The run's shell is a child subreaper, so every process the run starts stays below it, and the
+# sweep at its exit judges an environment it cannot read by its line of parents
+# (scripts/e2e/lib/subreaper.sh).
+# shellcheck source-path=SCRIPTDIR source=../../../../../scripts/e2e/lib/subreaper.sh
+. "$(dirname "$0")/../../../../../scripts/e2e/lib/subreaper.sh"
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE NATS_DAEMON_NKEY_SEED NATS_DAEMON_NKEY_SEED_FILE
 
 check=setup
@@ -65,8 +72,10 @@ mkdir -p "$evidence/logs" "$work/bin" "$work/xdg" "$work/tmux"
 # Every program the run execs from here on carries its mark, and the sweep in cleanup ends what
 # carries it and nothing else (marked_processes, scripts/e2e/lib/process-tree.sh); a fork of this
 # shell that execs nothing carries none and is stopped by its pid (run_marks' comment there). The
-# operator's shells and the daemon start under `env -i` (shell_env) and name the mark themselves; a
-# daemon pane carries the XDG_CONFIG_HOME the daemon moves under its state directory, $work/state.
+# operator's shells and the daemon start under `env -i` (shell_env and daemon_env) and name the mark
+# themselves; a daemon pane inherits no LEGION_* name of the daemon's, so legion.yaml's
+# runtime.tmux.pane_env names it for every pane, with the pane's XDG directories under the state
+# directory, so an agent's configuration, cache, data and state are the run's own.
 export LEGION_E2E_RUN=$work
 timeout_hook=
 pg_container=legion-docs-casts-pg-$$
@@ -82,9 +91,12 @@ model_port=
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=../../../../../scripts/e2e/lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../../../packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 
 # Unconditional: every run removes what it made, whatever it ended on, and keeps its evidence.
 cleanup() {
+  local status=$? swept=0
   set +e
   TMUX_TMPDIR=$work/tmux tmux -L cast kill-server >/dev/null 2>&1
   stop_pid "$daemon_pid"
@@ -92,10 +104,17 @@ cleanup() {
   stop_pid "$listener_pid"
   stop_pid "$model_pid"
   stop_pid "$daemon_keeper_pid"
-  stop_marked_processes "$work"
+  # The sweep's 2 (a walk that could not read the machine, or a process of the run it could not
+  # check, left running) is no clean teardown: the run exits non-zero at the end of this trap.
+  stop_marked_processes "$work" || {
+    swept=$?
+    echo "FAIL process-sweep: stop_marked_processes exited $swept, so a process of the run may still be running" >&2
+  }
   docker rm -f "$pg_container" "$nats_container" >/dev/null 2>&1
+  release_nats_host
   rm -rf "$work"
   echo "evidence: $evidence (logs/daemon.log, logs/listener.log, logs/model.log)"
+  [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
   return 0
 }
 trap cleanup EXIT
@@ -103,7 +122,6 @@ trap 'echo "FAIL $check: line $LINENO exited $?: $BASH_COMMAND" >&2' ERR
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# ---- the rig ---------------------------------------------------------------------------------------
 check=build
 omp_home=$work/home
 make_omp_home "$omp_home"
@@ -117,7 +135,8 @@ mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
 printf '#!/bin/sh\nexec %q "$@"\n' "$(mise where "$pin")/bin/omp" >"$work/bin/omp"
 chmod +x "$work/bin/omp"
 (cd "$root/packages/daemon" && nice -n 19 go build -o "$work/bin/legion" ./cmd/legion)
-(cd "$root/packages/envoy" && nice -n 19 go build -o "$work/envoy-listener" ./cmd/listener)
+(cd "$root/packages/envoy" && nice -n 19 go build -o "$work/envoy-listener" ./cmd/listener &&
+  nice -n 19 go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
 # Every port is one the kernel chose, held from that choice until its process serves on it
 # (lib/rig.sh): the daemon's by a keeper, so legion.yaml and controller.yaml can name it before the
 # daemon starts; the listener's by the helper that becomes the listener; and the model stub binds
@@ -131,9 +150,13 @@ pg_port=$(docker port "$pg_container" 5432/tcp | head -1 | sed 's/.*://')
 until_true 60 "Postgres" docker exec "$pg_container" pg_isready -h 127.0.0.1 -U legion -d legion
 # shellcheck source-path=SCRIPTDIR source=../../../../../scripts/e2e/lib/nats-image.sh
 . "$root/scripts/e2e/lib/nats-image.sh"
-docker run -d --name "$nats_container" --cpus 0.5 --memory 512m -p 127.0.0.1::4222 "$nats_image" -js >/dev/null
+claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
+docker run -d --name "$nats_container" --cpus 0.5 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
 until_true 90 "NATS" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
-nats_url="nats://127.0.0.1:$(docker port "$nats_container" 4222/tcp | head -1 | sed 's/.*://')"
+nats_url="nats://$nats_host:$(docker port "$nats_container" 4222/tcp | head -1 | sed 's/.*://')"
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listener starts.
+provision_fixture_buckets "$work/fixturebuckets" "$nats_url"
 (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$operator/envoy-token")
 (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$operator/operator-token")
 ENVOY_API_TOKEN="$(cat "$operator/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=example-host-legion NATS_URLS=$nats_url \
@@ -144,7 +167,6 @@ envoy_up() {
     curl -fsS -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
 }
 until_true 60 "the Envoy listener" envoy_up
-# The agents' model: accepts every request and never answers.
 start_process model bun -e \
   "const s = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, fetch: () => new Promise(() => {}) }); console.log('model listening port=' + s.port)"
 await_start model "$model_pid" 30 "the example model listener to report its port" report_port "$evidence/logs/model.log" 'model listening port='
@@ -197,6 +219,14 @@ nats_urls:
   - $nats_url
 envoy_token_file: ./envoy-token
 probe_interval_seconds: 5
+runtime:
+  tmux:
+    pane_env:
+      LEGION_E2E_RUN: "$work"
+      XDG_CONFIG_HOME: "$work/state/home/.config"
+      XDG_CACHE_HOME: "$work/state/home/.cache"
+      XDG_DATA_HOME: "$work/state/home/.local/share"
+      XDG_STATE_HOME: "$work/state/home/.local/state"
 EOF
 cat >"$operator/controller.yaml" <<EOF
 project: SHOP
@@ -208,13 +238,17 @@ nats_urls: [$nats_url]
 state_dir: ./controller-state
 EOF
 
-# The operator's shell: this checkout's `legion` first on PATH, the run's HOME and profile, the real
-# gh `legion controller start` runs (real_gh), and none of the running session's own Oh My Pi or
-# Envoy variables.
-shell_env=(env -i "PATH=$work/bin:$PATH" "HOME=$omp_home" "OMP_PROFILE=$profile" "TERM=xterm-256color"
+# What the operator's shells and the daemon start with under `env -i`: run_env, behind each one's
+# own PATH. The shells keep the run's tools first ($work/bin); the daemon's PATH leads with its
+# launcher directory, <state_dir>/bin, which its boot refuses to start without (legion_path,
+# scripts/e2e/lib/rig.sh), and the run's tools stand right behind it, so every pane, which
+# inherits that PATH, finds them too.
+run_env=("HOME=$omp_home" "OMP_PROFILE=$profile" "TERM=xterm-256color"
   "LANG=C.UTF-8" "XDG_STATE_HOME=$work/xdg" "TMUX_TMPDIR=$work/tmux" "XDG_CONFIG_HOME=$XDG_CONFIG_HOME"
   "MISE_DATA_DIR=$MISE_DATA_DIR" "JJ_CONFIG=$JJ_CONFIG" "LEGION_OMP_PATH=$work/bin/omp"
   "LEGION_GH_PATH=$legion_gh_path" "LEGION_E2E_RUN=$work")
+shell_env=(env -i "PATH=$work/bin:$PATH" "${run_env[@]}")
+daemon_env=(env -i "PATH=$(legion_path "$work/state" "$work/bin:$PATH")" "${run_env[@]}")
 legion() { (cd "$operator" && "${shell_env[@]}" "$work/bin/legion" "$@"); }
 
 check=daemon
@@ -223,7 +257,7 @@ check=daemon
 # variable the helper sets, so the daemon's environment names its own: the helper hands the socket
 # over as descriptor 3.
 start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
-  env -C "$operator" "${shell_env[@]}" LEGION_LISTEN_FD=3 "$work/bin/legion" start --config legion.yaml
+  env -C "$operator" "${daemon_env[@]}" LEGION_LISTEN_FD=3 "$work/bin/legion" start --config legion.yaml
 # until_true silences its command, so a daemon that exited says why on the script's own stderr.
 exec 3>&2
 daemon_up() {
@@ -238,9 +272,7 @@ legion claims spawn --config legion.yaml --operator-token-file operator-token \
 until_true 240 "the SHOP-2 architect to be ready" sh -c \
   "cd '$operator' && '$work/bin/legion' claims list --json --config legion.yaml --operator-token-file operator-token | jq -e '.claims[] | select(.issue == \"SHOP-2\" and .state == \"ready\")'"
 
-# ---- recording -------------------------------------------------------------------------------------
 cast_tmux() { tmux -L cast -f /dev/null "$@"; }
-# type_keys PANE TEXT types TEXT into PANE a key at a time, at a steady typing pace, then Enter.
 type_keys() {
   local pane=$1 text=$2 i
   for ((i = 0; i < ${#text}; i++)); do
@@ -250,7 +282,6 @@ type_keys() {
   sleep 0.3
   cast_tmux send-keys -t "$pane" Enter
 }
-# settle PANE waits, bounded, until PANE shows its prompt again with nothing new for half a second.
 settle() {
   local pane=$1 before after
   for _ in $(seq 1 120); do

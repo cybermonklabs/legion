@@ -3,14 +3,15 @@ package delivery
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // A take-over's start, row by row, with no server: each row is a durable as ConsumerInfo reports
@@ -203,7 +204,7 @@ func TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage
 	}
 	last := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", afterCreate, openedForKey(afterCreate, key, "6202620262026202620262026202620262026202"))
 
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	taken := awaitPushBound(t, natsClient, old.Config.DeliverSubject, "the intake never took the generation-1 durable over")
 	if taken.Config.OptStartSeq != last+1 {
 		t.Fatalf("the take-over created the durable at %d, want %d, the sequence after the stream's last", taken.Config.OptStartSeq, last+1)
@@ -227,28 +228,31 @@ func TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage
 // nats-server v2.15.1's reconcile, leaves the durable at its floor of 20, past the stream's end. Two
 // pull requests are opened after the cut, at 1 and 2. A second intake takes the durable over at 1,
 // so both get their head rows; created at its floor plus one, 21, it would deliver nothing until the
-// stream passed 20.
+// stream passed 20. The publisher, the client the row reads the stream through once the server is
+// back, redials at once after the cut (bus.WithPromptReconnect), where a bus client otherwise waits
+// a second (ReconnectWait).
 func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessage(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 63)
 	srv, uri := testnats.Start(t)
-	connect := func() *bus.Client {
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	connect := func(options ...bus.ConnectOption) *bus.Client {
+		client, err := bus.Connect([]string{uri}, options...)
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}
 		t.Cleanup(client.Close)
 		return client
 	}
-	publisher := connect()
+	publisher := connect(bus.WithPromptReconnect())
 
 	const before = 20
 	for i := range before {
 		publishGitHubEnvelope(t, publisher, fmt.Sprintf("notifications.github.acme.widgets.pr.%d.comment", 6300+i), `{"kind":"comment"}`)
 	}
-	stopFirst := runIntake(t, newIntake(tuningFor(t), connect(), pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	stopFirst := runIntake(t, newIntake(tuningFor(t), connect(), pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	first := awaitPushBound(t, publisher, "", "the first intake never bound its durable")
 	if first.Config.OptStartSeq != before+1 {
 		t.Fatalf("the first intake created the durable at %d, want %d", first.Config.OptStartSeq, before+1)
@@ -258,7 +262,7 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	srv.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
 	testwait.Eventually(t, "the publisher to reconnect", publisher.Connected)
 	var stored uint64
-	testwait.UntilPolling(t, 100*time.Millisecond, "the stream to answer a state read after the cut and the restart", func() (string, bool) {
+	testwait.Until(t, "the stream to answer a state read after the cut and the restart", func() (string, bool) {
 		stream, err := publisher.JS().StreamInfo(bus.Stream)
 		if err == nil {
 			stored = stream.State.LastSeq
@@ -279,11 +283,11 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 		t.Fatalf("control: after the cut the server reports the durable's ack floor as %d, want it above the stream's last sequence 2: the durable this case is for is the one nats-server v2.15.1 leaves at its floor of %d", cut.AckFloor.Stream, before)
 	}
 
-	startIntake(t, newIntake(tuningFor(t), connect(), pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	startIntake(t, newIntake(tuningFor(t), connect(), pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	taken := awaitPushBound(t, publisher, first.Config.DeliverSubject, "the second intake never took the durable over")
 	for _, number := range []int{firstAfter, secondAfter} {
-		waitFor(t, 20*time.Second, func() bool { return headRows(t, ctx, pool, number) == 1 }, func() string {
-			return fmt.Sprintf("%s#%d, opened after the cut, has %d head rows 20s after the take-over created the durable at %d, want 1",
+		waitFor(t, func() bool { return headRows(t, ctx, pool, number) == 1 }, func() string {
+			return fmt.Sprintf("%s#%d, opened after the cut, has %d head rows after the take-over created the durable at %d, want 1",
 				deliveryRepo, number, headRows(t, ctx, pool, number), taken.Config.OptStartSeq)
 		})
 	}

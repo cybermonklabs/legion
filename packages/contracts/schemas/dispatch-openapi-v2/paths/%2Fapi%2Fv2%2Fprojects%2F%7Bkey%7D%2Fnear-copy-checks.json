@@ -1,0 +1,136 @@
+{
+  "get": {
+    "description": "List a project's near-copy gate answers, one row for a create the gate answered (an external create runs no gate and has none, and a written create whose row could not be written has none), recorded when the create was refused or once it was written, oldest first: those within from and to on created_at, RFC3339, from inclusive and to exclusive (400 INVALID_QUERY when from is not before to). A row written in its create's transaction holds that transaction's start as created_at and is seen only once it commits, so a window should end some time before now. A row is {id, created_at, project, actor_kind, actor_id, outcome, reason, force, title, spec_sha256, parent, issue, candidates, refuse_score, nudge_score, build_commit, read_ms, read_stage}, with no spec: GET /api/v2/near-copy-checks/{id} reads one row with it. outcome is refused (nothing was written; an issue create the gate refused has this row, written before the answer), forced, nudged, passed or not_made, and reason bound, failed or unrecorded for not_made and null otherwise; candidates are the issues the gate read at or above nudge_score, at most 5, best first; read_ms is how long the create waited on the gate's read, in milliseconds, and read_stage the step that read ended in (connect, terms, keys or score), both null on a row written before they were recorded. limit 1 to 1000 (default 1000) and offset. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+    "operationId": "getApiV2ProjectsByKeyNearCopyChecks",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "default": 1000,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "from",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "to",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PageOfNearCopyCheck"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-list": {
+      "default_limit": 1000,
+      "max_limit": 1000,
+      "min_limit": 1
+    },
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_LIMIT": 400,
+      "INVALID_OFFSET": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_NOT_FOUND": 404,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-time-fields": [
+      "created_at"
+    ]
+  }
+}

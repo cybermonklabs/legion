@@ -82,39 +82,48 @@ test("[focus-inbox] Tab walks the Inbox controls and j/k move the selected row",
   await expect(questionBody(page)).toBeVisible();
   const nav = page.getByRole("complementary", { name: "Navigation" });
   const main = page.getByRole("main");
+  const section = main.getByRole("group", { name: "Inbox section" });
+  const list = inboxList(page);
+  const band = button(list, "Waiting on you (2)");
+  await expect(button(section, /^Blocked on you:/u)).toBeVisible();
+  await expect(band).toBeVisible();
   const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
   await tabThrough(page, skip, nav.getByRole("link", { exact: true, name: "Dispatch" }));
   await pressTo(page, "Shift+Tab", skip);
   await pressTo(page, "Enter", main);
+  const view = button(main, "View");
+  const newMessage = button(main, "New message");
   await tabThrough(
     page,
-    main.getByRole("link", { exact: true, name: "Answered by you" }),
     main.getByRole("searchbox", { name: "Search asks" }),
+    main.getByRole("link", { exact: true, name: "Answered by you" }),
+    button(section, "All"),
+    button(section, /^Blocked on you:/u),
     button(main, "Filter"),
-    button(main, /^Blocked on you:/u),
-    button(main, "View")
+    view,
+    newMessage
   );
 
-  const list = inboxList(page);
   const firstRow = inboxRow(page, first.id).and(list.getByRole("listitem"));
   const secondRow = inboxRow(page, second.id).and(list.getByRole("listitem"));
+  const selectsFirst = firstRow.getByRole("checkbox", {
+    name: `Select ${start.key}: ${QUESTION}`,
+  });
   const opensFirst = firstRow.getByRole("link", { name: `${start.key} ${start.title}` });
-  const opensSecond = secondRow.getByRole("link", { name: `${next.key} ${next.title}` });
-  await tabThrough(
-    page,
-    button(list, "Waiting on you (2)"),
-    firstRow.getByRole("checkbox", { name: `Select ${start.key}: ${QUESTION}` }),
-    opensFirst
-  );
-  await pressTo(page, "j", opensFirst);
+  await tabThrough(page, band, selectsFirst, opensFirst);
+  await page.keyboard.press("j");
+  await expect(secondRow).toBeFocused();
   await expect(secondRow).toHaveAttribute("aria-current", "true");
-  await pressTo(page, "k", opensFirst);
+  await page.keyboard.press("k");
+  await expect(firstRow).toBeFocused();
   await expect(firstRow).toHaveAttribute("aria-current", "true");
   const pane = main.getByRole("region", { name: "Selected question" });
   await tabThrough(
     page,
+    selectsFirst,
+    opensFirst,
     secondRow.getByRole("checkbox", { name: `Select ${next.key}: ${FOLLOW_UP}` }),
-    opensSecond,
+    secondRow.getByRole("link", { name: `${next.key} ${next.title}` }),
     page.getByRole("separator", { name: "Resize reading pane" }),
     pane.getByRole("link", { name: `${start.key} ${start.title}` }),
     pane.getByRole("link", { name: "Open page" }),
@@ -124,13 +133,18 @@ test("[focus-inbox] Tab walks the Inbox controls and j/k move the selected row",
     questionBody(page)
   );
   await seedCommentThread(start.key, "Lease time", "One hour.");
-  const markAll = button(main, "Mark all read");
-  await expect(markAll).toBeVisible();
-  await button(main, "Filter").focus();
-  await tabThrough(page, markAll, button(main, /^Blocked on you:/u), button(main, "View"));
+  const more = button(main, "More");
+  await expect(more).toBeVisible();
+  await view.focus();
+  await tabThrough(page, more, newMessage);
+  await pressTo(page, "Shift+Tab", more);
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("menu", { name: "More" }).getByRole("menuitem", { name: "Mark all read" })
+  ).toBeFocused();
 });
 
-// SLOW(>=2s): Wait for the real ask, its session name and recipients before walking the card.
+// SLOW(>=2s): Wait for the real ask and its session name, then walk the card before and after a pick.
 test("[focus-ask-card] Tab walks the ask card in reading order", async ({ page }) => {
   await setLiveSessions([THREAD_SESSION]);
   const target = await issue("Ledger release");
@@ -142,25 +156,39 @@ test("[focus-ask-card] Tab walks the ask card in reading order", async ({ page }
   await page.goto("/");
   const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
   const author = button(card, THREAD_SESSION.title);
-  const handOn = listTrigger(card, "Hand this question to");
-  const recipients = card.getByRole("region", { name: "Recipients" });
+  const ship = card.getByRole("radio", { name: "Ship", exact: true });
+  const askBack = button(card, "Ask back");
+  const actions = button(card, "More actions");
   await expect(author).toBeVisible();
-  await expect(handOn).toBeEnabled();
-  await expect(recipients).toBeVisible();
+  await expect(askBack).toBeVisible();
   await pressTo(page, "l", questionBody(page));
   await tabThrough(
     page,
     author,
     card.getByRole("link", { name: `Open live conversation with ${THREAD_SESSION.title}` }),
-    button(card, /^Copy /u),
-    handOn,
-    card.getByRole("radio", { name: "Ship", exact: true }),
+    button(card, /^Copy reference /u),
+    ship,
+    card.getByRole("textbox", { name: "Ask a question back" }),
+    askBack,
+    actions
+  );
+  await ship.focus();
+  await page.keyboard.press("Space");
+  await expect(ship).toBeChecked();
+  await tabThrough(
+    page,
     card.getByRole("textbox", { name: "Your answer" }),
     button(card, "Answer"),
-    button(card, "Ask back"),
-    button(card, "Decline to answer"),
-    button(recipients, /^(Recipients|Reaches \d+)/u)
+    actions
   );
+  const menu = page.getByRole("menu", { name: "More actions" });
+  await page.keyboard.press("Enter");
+  await expect(menu.getByRole("menuitem", { name: "Rewrite" })).toBeFocused();
+  await expect(menu.getByRole("menuitem", { name: "Ask back" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: /^Hand this question to/u })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Decline to answer" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(actions).toBeFocused();
 });
 
 // SLOW(>=2s): Save a decision block, sync the real editor, and switch tabs twice with arrows.

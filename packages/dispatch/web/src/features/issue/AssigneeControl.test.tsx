@@ -47,6 +47,7 @@ const issue: Issue = {
   number: 1,
   parent: null,
   blocked_by: [],
+  needs: [],
   plan_artifact_id: "",
   decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
@@ -98,6 +99,7 @@ const summary: IssueSummary = {
   progress: { tasks: null, children: null },
   parent: null,
   blocked_by: [],
+  needs: [],
   primary_artifact_id: "artifact-1",
   priority: null,
   priority_from: null,
@@ -315,8 +317,8 @@ test("AssigneeControl sends null for Unassigned", async () => {
   }
 });
 
-// A question on an issue nobody holds reaches the project's default assignee, so the unassign's
-// optimistic write must leave the issue's rows that nobody handed on waiting on that person: a
+// A question without an explicit recipient on an unassigned issue reaches the project's default,
+// so the unassign's optimistic write must leave that row waiting on that person: a
 // row that named nobody would drop out of the default person's own (`assignee=me`) list until
 // the PATCH settled. Where the client holds no defaults read, the row keeps the person it waited
 // on rather than naming nobody.
@@ -324,7 +326,7 @@ test.each([
   ["names the project's default where the defaults read holds it", true, "carol"],
   ["keeps the person it waited on where the client has no defaults read", false, "alice"],
 ])(
-  "AssigneeControl's unassign leaves an inbox row nobody handed on waiting on a person: it %s",
+  "AssigneeControl's unassign leaves an inbox row without an explicit recipient waiting on a person: it %s",
   async (_name, defaultsRead, person) => {
     const save = Promise.withResolvers<Issue>();
     const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);

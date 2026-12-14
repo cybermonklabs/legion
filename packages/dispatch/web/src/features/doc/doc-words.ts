@@ -23,8 +23,8 @@ export function readOnlyEditsText(n: number): string {
   return `${savedEdits(n)} saved in this browser can't be sent: this document is read-only.`;
 }
 
-export function unsentEditsText(n: number): string {
-  return `${savedEdits(n)} saved in this browser, not sent yet.`;
+export function unconfirmedEditsText(n: number): string {
+  return `${savedEdits(n)} saved in this browser, not confirmed by Dispatch yet.`;
 }
 
 export function connectionNoticeText(label: string, reason: string): string {
@@ -45,14 +45,19 @@ export const DOC_REBUILD_AGAIN = "Rebuilding again sends a new rebuild.";
 export const CHANGED_TEXT_SENTENCE =
   "Text changed. The selected range no longer exists in this document.";
 export const REQUEST_CHANGES_FAILED = "Could not request changes. Try again.";
-const REVIEW_SUBJECT = "your review";
-const REVIEW_RESULT = "made";
-export const REVIEW_OFFLINE = offlineSurfaceText(REVIEW_SUBJECT);
-export const REVIEW_LATE = stillSendingText("review", REVIEW_RESULT);
+/** What a stopped or kept review says (`stoppedWriteNote`, `keptNote`). */
+export const REVIEW_WORDS = Object.freeze({
+  failed: "Could not record your review.",
+  made: "made",
+  request_changes_anew: "Request changes sends a new review.",
+  what: "your review",
+} as const);
+export const REVIEW_OFFLINE = offlineSurfaceText(REVIEW_WORDS.what);
+export const REVIEW_LATE = stillSendingText("review", REVIEW_WORDS.made);
 export const REQUEST_CHANGES_STOPPED = stoppedAnewText(
-  REVIEW_SUBJECT,
-  REVIEW_RESULT,
-  "Request changes sends a new review."
+  REVIEW_WORDS.what,
+  REVIEW_WORDS.made,
+  REVIEW_WORDS.request_changes_anew
 );
 export const NAME_VERSION_FAILED = "Could not name this version. Try again.";
 export const NAME_VERSION_STOPPED = stoppedAnewText(

@@ -5,11 +5,14 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
+import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
 import type {
   Comment,
+  DecisionEntry,
   HandoffSummary,
   IssueAskRow,
   IssueCoverage,
@@ -18,7 +21,8 @@ import type {
   LegionIssueResponse,
   MyRepliesResponse,
 } from "../../api/types";
-import { anchorQuote, decisionsDocumentId } from "../decision-card/change-anchor";
+import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
+import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -90,7 +94,7 @@ function questions(count: number): Store {
     id: `q-${index}`,
     last_reply: null,
   })) as IssueAskRow[];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   store.replies = { ...store.replies, rows: [] };
   store.issue = {
     ...store.issue,
@@ -156,7 +160,7 @@ function Harness({ store }: { store: Store }): ReactNode {
     settled: false,
     texts: items.flatMap((item) =>
       item.kind === "decision"
-        ? [item.decision.heading, item.decision.text]
+        ? [decisionHeading(item.decision), item.decision.text]
         : item.kind === "question" || item.kind === "approval"
           ? [item.ask.question]
           : []
@@ -172,7 +176,6 @@ function Harness({ store }: { store: Store }): ReactNode {
     <PublishedReferenceNames published={names.published}>
       <HeaderCount />
       <WaitingList
-        decisionsDocument={decisionsDocumentId(store.issue.artifacts, store.decisions)}
         drawn={drawn}
         issue={store.issue}
         items={items}
@@ -241,7 +244,7 @@ test("K1: a question leaves the list and the count once its answer lands and the
 test("K2 and K3: a question stays while its answer is out, and stays with the refusal's words", async () => {
   const store = questions(1);
   const answer = Promise.withResolvers<never>();
-  spies.push(spyOn(api, "answerAsk").mockImplementation(() => answer.promise));
+  const answerAsk = answerAskAnswers().mockImplementation(() => answer.promise);
   const { view } = draw(store);
   try {
     await expectCount(1);
@@ -251,7 +254,7 @@ test("K2 and K3: a question stays while its answer is out, and stays with the re
     if (field === null) throw new Error("the question draws no answer box");
     await user.type(field, "Newest first.");
     await user.click(within(item).getByRole("button", { name: "Answer" }));
-    await waitFor(() => expect(api.answerAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await expectCount(1);
     expect(screen.getByTestId("dashboard-item-question-q-0")).toBeTruthy();
     await act(async () => {
@@ -275,14 +278,23 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
     await expectCount(before.length);
     const decision = before.flatMap((one) => (one.kind === "decision" ? [one.decision] : []))[0];
     if (decision === undefined) throw new Error("the decisions fixture holds none to review");
-    const kept = { block_id: decision.block_id, kept_at: "2026-11-25T12:00:00Z", kept_by: READER };
+    const blockId = decisionBlockId(decision) ?? decision.node.id;
+    const kept = {
+      artifact_id: store.issue.primary_artifact_id,
+      block_id: blockId,
+      changed_version: decision.changed_version,
+      kept_at: "2026-11-25T12:00:00Z",
+      kept_by: READER,
+    };
     spies.push(
       spyOn(api, "keepDecision").mockImplementation(async () => {
         // The server keeps it: every read after the Keep answers it kept.
         store.decisions = {
           ...store.decisions,
-          decisions: (store.decisions.decisions ?? []).map((one) =>
-            one.block_id === decision.block_id ? { ...one, kept, waiting_review: false } : one
+          entries: (store.decisions.entries ?? []).map((one) =>
+            one.ref === decision.ref
+              ? { ...one, kept, kept_by: READER, waiting_review: false }
+              : one
           ),
         } as IssueDecisions;
         return kept as never;
@@ -297,13 +309,13 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
         .mockImplementation(async () => store.decisions)
     );
     void client.invalidateQueries({ queryKey: ["decisions", KEY] });
-    const item = screen.getByTestId(`dashboard-item-decision-${decision.block_id}`);
+    const item = screen.getByTestId(`dashboard-item-decision-${blockId}`);
     await userEvent.setup().click(within(item).getByRole("button", { name: "Keep" }));
     await act(async () => {
       read.resolve(stillWaiting);
     });
     await expectCount(before.length - 1);
-    expect(screen.queryByTestId(`dashboard-item-decision-${decision.block_id}`)).toBeNull();
+    expect(screen.queryByTestId(`dashboard-item-decision-${blockId}`)).toBeNull();
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();
@@ -313,7 +325,7 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
 test("K5: a thread leaves once the reply lands and the event refreshes the replies read", async () => {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   const { client, view } = draw(store);
   try {
     const rows = (store.replies.rows ?? []).filter(
@@ -338,13 +350,13 @@ test("K5: a thread leaves once the reply lands and the event refreshes the repli
 test("K6: a stale approval leaves once the issue read says approved, and holds until then", async () => {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   store.replies = { ...store.replies, rows: [] };
   const stale = (store.issue.artifacts ?? []).find(
     (artifact) => artifact.approval?.state === "stale"
   );
   if (stale === undefined) throw new Error("the issue fixture holds no stale approval");
-  spies.push(spyOn(api, "createArtifactReview").mockImplementation(async () => ({}) as never));
+  spies.push(answerArtifactReviews().mockImplementation(async () => ({}) as never));
   const { client, view } = draw(store);
   try {
     await expectCount(1);
@@ -459,12 +471,16 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
     const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
     return <PhaseTrack handoffs={[]} issueKey={KEY} legion={legion} />;
   }
+  // Under the router every page is drawn in, which the issue page's watch of its following
+  // reads (`AppProviders`).
   const view = render(
-    <AppProviders client={client}>
-      <NoTooltips>
-        <Track />
-      </NoTooltips>
-    </AppProviders>
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <Track />
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
   );
   try {
     expect(document.querySelector('[aria-current="step"]')?.textContent).toBe("Planning");
@@ -562,6 +578,141 @@ test("H1: the header's count is the list's length on every render through the ev
       await refresh(client, ["asks", KEY]);
     }
     await expectCount(0);
+    expect(mismatches).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** What `written` gives a decision: its block, `like`'s own where none is given, its heading and
+ *  its words, and the time and the document version in which they last changed. */
+interface Written {
+  readonly at: string;
+  readonly block?: string;
+  readonly heading: string;
+  readonly version: number;
+  readonly words: string;
+}
+
+/** The decision of the spec that `change` describes, as the decisions read answers it, made as
+ *  `like` is, an agent's decision of the decisions fixture: its links, its decider and its wait
+ *  for review are `like`'s, and its reading is the one the server sends of its text
+ *  (`displayTree`). `warmMarkdownRenderer` must have resolved. */
+function written(like: DecisionEntry, change: Written): DecisionEntry {
+  const block = change.block ?? decisionBlockId(like);
+  const spec = like.document;
+  if (block === undefined || spec === null) throw new Error("the decision names no block");
+  const text = `:::decision{#${block}}\n## ${change.heading}\n\n${change.words}\n:::\n`;
+  const tree = displayTree(text);
+  if (tree === undefined) throw new Error(`the engine read no tree of ${block}'s text`);
+  return {
+    ...like,
+    changed_at: change.at,
+    changed_version: change.version,
+    document: { ...spec, block: `${KEY}/spec#${block}`, block_id: block },
+    node: { id: `${KEY}/spec#${block}`, kind: "block" },
+    ref: `dispatch://${KEY}/spec#b-${block}`,
+    text,
+    text_sha256: `${block}@${change.version}`,
+    text_tree: tree,
+  };
+}
+
+// The decisions read can answer its entries in another order than the answer before it, as when
+// an agent's edit of one decision moves that decision after the others. A decision the next answer
+// holds unchanged is drawn from the entry the page held, wherever the answer places it, so its
+// card, its heading and its body keep the nodes they painted. A table's sideways scroll, a
+// selection or a link's focus in them survives while the card's nodes stay in place in the page,
+// with no removal and reinsertion; the page does not promise to keep them through a redraw that
+// moves those nodes. The new answer below moves the card, so the test checks only that it keeps
+// its nodes. A decision whose words changed draws its new words, one the answer no longer holds
+// leaves, and one it holds for the first time is drawn. Each answer is a copy of its own, as a
+// server's is.
+test("a decision the next decisions read answers unchanged at another place keeps its card's, heading's and body's nodes, while another draws its new words, one leaves and one comes", async () => {
+  const store = fixtures();
+  store.asks = [];
+  store.changes = [];
+  store.replies = { ...store.replies, rows: [] };
+  store.issue = {
+    ...store.issue,
+    artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
+      ...artifact,
+      approval: undefined,
+    })),
+  };
+  const entries = store.decisions.entries ?? [];
+  // The fixture's two decisions that wait for review, the older first, and its three that do
+  // not: a kept one, a person's and a replaced one, in the read's order.
+  const [drawFive, countWaits] = entries.filter((entry) => entry.waiting_review);
+  const others = entries.filter((entry) => !entry.waiting_review);
+  if (drawFive === undefined || countWaits === undefined) {
+    throw new Error("the decisions fixture holds no two decisions to review");
+  }
+  const gone = written(countWaits, {
+    at: "2026-11-25T23:00:00Z",
+    block: "d-gone",
+    heading: "Count each thread once",
+    version: 3,
+    words: "Chosen so a thread with two unread replies is one item.",
+  });
+  store.decisions = structuredClone({ ...store.decisions, entries: [...entries, gone] });
+  const testId = (entry: DecisionEntry) => `dashboard-item-decision-${decisionBlockId(entry)}`;
+  const oldWords = "Chosen so the first screen holds the newest five.";
+  const newWords = "Chosen so the first screen holds the five newest items.";
+  const unchangedWords = "Chosen so the count and the list agree.";
+  const { client, view } = draw(store);
+  try {
+    await expectCount(3);
+    expect(drawnIds()).toEqual([testId(gone), testId(countWaits), testId(drawFive)]);
+    const olderCard = screen.getByTestId(testId(drawFive));
+    expect(await within(olderCard).findByText(oldWords, { exact: false })).toBeDefined();
+    const card = screen.getByTestId(testId(countWaits));
+    const heading = await within(card).findByText("Count what waits by its items");
+    const body = await within(card).findByText(unchangedWords, { exact: false });
+
+    // The agent edits the spec: it gives the older decision new words, which the read now
+    // answers after the others, takes one decision out and writes a new one. The decision the
+    // card above draws is answered as it was, at another place in the read.
+    const edited = written(drawFive, {
+      at: "2026-11-26T10:00:00Z",
+      heading: "Draw five items at a time",
+      version: 4,
+      words: `${newWords} Shapes dispatch://ACME-1/spec#b-r1 and dispatch://ACME-1/spec#b-r3.`,
+    });
+    const added = written(countWaits, {
+      at: "2026-11-26T09:00:00Z",
+      block: "d-added",
+      heading: "Count a stale approval once",
+      version: 4,
+      words: "Chosen so a stale approval and the request that covers it are one item.",
+    });
+    store.decisions = structuredClone({
+      ...store.decisions,
+      entries: [...others, countWaits, edited, added],
+    });
+    await refresh(client, ["decisions", KEY]);
+    await waitFor(() =>
+      expect(drawnIds()).toEqual([testId(edited), testId(added), testId(countWaits)])
+    );
+    // The edited decision's new words are painted in the commit that draws the new answer, the
+    // commit in which a new paint of the unchanged decision's heading or body would have
+    // replaced their nodes.
+    const editedCard = screen.getByTestId(testId(edited));
+    expect(await within(editedCard).findByText(newWords, { exact: false })).toBeDefined();
+    expect(within(editedCard).queryByText(oldWords, { exact: false })).toBeNull();
+    expect(
+      screen.getByTestId(testId(countWaits)),
+      "the new answer replaced the card of a decision it answered unchanged"
+    ).toBe(card);
+    expect(
+      within(card).getByText("Count what waits by its items"),
+      "the new answer replaced the nodes of an unchanged decision's heading"
+    ).toBe(heading);
+    expect(
+      within(card).getByText(unchangedWords, { exact: false }),
+      "the new answer replaced the nodes of an unchanged decision's body"
+    ).toBe(body);
+    await expectCount(3);
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();

@@ -1,3 +1,4 @@
+import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -27,17 +28,13 @@ import {
 } from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
 import {
+  endedStopped,
   refusedNote,
   stoppedNote,
   useKeyedWrite,
   useRefusalOfSubject,
 } from "../writes/useKeyedWrite";
-import {
-  ownerRepoPattern,
-  settingsFieldLabel,
-  settingsMonoInput,
-  settingsSubmitButton,
-} from "./classes";
+import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "./classes";
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 
 /** A source's address: a project and one of its repositories. */
@@ -287,7 +284,7 @@ export function ArchitectureSourcesSection(): ReactNode {
                 className={settingsMonoInput}
                 id="architecture-source-repository"
                 onChange={(event) => setRepository(event.target.value)}
-                pattern={ownerRepoPattern}
+                pattern={GITHUB_REPOSITORY_NAME_PATTERN}
                 placeholder="owner/repo"
                 required
                 title={repository === "" ? undefined : repository}
@@ -327,9 +324,12 @@ export function ArchitectureSourcesSection(): ReactNode {
               />
             </div>
           ) : null}
+          {/* Pending changes lists a removal or a refresh refused, and its row speaks Dispatch's
+              refusal, so each line is an alert only for a stop, which that row says as text. */}
           {deleteRefused === undefined ? null : (
             <div className="mt-4">
               <QueryError
+                alert={endedStopped(deleteSource)}
                 message={
                   stoppedNote(
                     deleteSource,
@@ -345,6 +345,7 @@ export function ArchitectureSourcesSection(): ReactNode {
           {refreshRefused === undefined ? null : (
             <div className="mt-4">
               <QueryError
+                alert={endedStopped(refreshSource)}
                 message={
                   stoppedNote(
                     refreshSource,

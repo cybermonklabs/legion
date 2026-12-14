@@ -16,7 +16,9 @@ import {
   COMPOSER_WORDS,
   composerRefusedText,
   DISCARD_DRAFT_WORDS,
+  EDIT_READ_FAILED,
   GONE_REPLY_WORDS,
+  KEPT_EDIT_WORDS,
   KEPT_MESSAGE_WORDS,
   KEPT_REPLY_STOPPED,
   KEPT_REPLY_WORDS,
@@ -60,11 +62,11 @@ import {
   createAgentMessage,
   createComment,
   createIssue,
-  createIssueArtifact,
   createMessage,
   createProject,
   deleteComment,
   deleteMessage,
+  editArtifact,
   editComment,
 } from "./api";
 import {
@@ -77,6 +79,7 @@ import {
   openSpec,
   selectEditorText,
 } from "./editor";
+import { asSession } from "./inbox-threads";
 import { gotoIssue, openDetails } from "./issue-page";
 import { blockNode, focusRow } from "./issue-page-g";
 import {
@@ -89,7 +92,7 @@ import {
 } from "./issue-page-l";
 import { focusedNodeFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import { pendingWrites, runClockUntil } from "./keyed-writes";
+import { pendingWrites, runClockUntil, tabEntries } from "./keyed-writes";
 import { openFresh } from "./ref-picker";
 import { holdPosts, pastePicture, refusePosts, WRITE_REFUSED } from "./sends";
 import {
@@ -106,7 +109,10 @@ const PROJECT = "SRMARGIN";
 const SPEC = "The quick brown fox.";
 const TITLE = "Store notices in a table";
 const REASON = suppliedMessage(WRITE_REFUSED.error);
-const REGION_SELECTOR = '[role="status"], [role="alert"], [aria-live], output';
+// MountedLiveViews is outside spec v6 R1's source boundary, though its DndContext's generated
+// accessibility node is a direct child of main.
+const REGION_SELECTOR =
+  ':is([role="status"], [role="alert"], [aria-live], output):not(#main-content > [id^="DndLiveRegion-"][role="status"][aria-live="assertive"])';
 const knownRegions = documentedRegions();
 const button = (scope: Page | Locator, name: string) =>
   scope.getByRole("button", { exact: true, name });
@@ -327,6 +333,72 @@ test("A margin thread copies its reference and keeps an edit [sr-spec-margin-cop
   await says(page, "margin-copy-reference", "status", copyFailedText(reference));
 });
 
+// SLOW(>=2s): Refuses a margin edit's read of its comment, then fails the check of an edit an
+// earlier version of the page kept, across a reload.
+test("A margin edit says when it cannot read its comment [sr-spec-composer-edit-read-refused] [sr-spec-composer-kept-edit-check-refused]", async ({
+  page,
+}) => {
+  const { issue, root } = await seedThread("Edit a comment whose read fails");
+  page.on("dialog", (dialog) => void dialog.accept());
+  const bodyPath = `**/api/v2/comments/${root.id}/body`;
+  const refuseRead = (route: Route) =>
+    route.request().method() === "GET" ? refusal(route) : route.fallback();
+  await openSpec(page, issue.key, SPEC);
+  const card = await openThread(page, root.id);
+  await page.route(bodyPath, refuseRead);
+  await button(card, "Edit").click();
+  const field = card.getByRole("textbox", { name: "Edit comment" });
+  await field.fill("Read the note twice.");
+  await button(card, "Save").click();
+  await queryError(card, "composer-edit-read-refused", `${EDIT_READ_FAILED} ${REASON}`);
+  await page.unroute(bodyPath, refuseRead);
+
+  // The save goes out and is never answered, so the tab keeps it for a reload.
+  const neverAnswered = Promise.withResolvers<void>();
+  const holdSave = async (route: Route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    await neverAnswered.promise;
+  };
+  await page.route(bodyPath, holdSave);
+  const readRefusal = await live(card, "composer-edit-read-refused", "alert");
+  await button(readRefusal, RETRY_TEXT).click();
+  await expect(region(card, "sr-spec-composer-edit-read-refused")).toHaveCount(0);
+  const saved = page.waitForRequest(
+    (request) => request.method() === "PUT" && request.url().endsWith(bodyPath.slice(2))
+  );
+  await button(card, "Save").click();
+  await saved;
+  let kept = "";
+  await expect
+    .poll(async () => {
+      const entries = await tabEntries(page, "dispatch.write:");
+      kept =
+        Object.entries(entries).find(([, json]) => json.includes('"comment-body-save"'))?.[0] ?? "";
+      return kept;
+    })
+    .not.toBe("");
+  // An earlier version of the page kept its edit under the composer's own name, with no save
+  // beside it, which this page never sends again and checks by reading the comment instead.
+  await page.addInitScript((name) => {
+    const json = window.sessionStorage.getItem(name);
+    if (json === null) return;
+    const record = JSON.parse(json);
+    if (record.detail?.mutationKey?.[0] !== "comment-body-save") return;
+    record.detail.mutationKey = record.detail.mutationKey.slice(1);
+    delete record.detail.request.editSave;
+    delete record.request?.ifMatch;
+    window.sessionStorage.setItem(name, JSON.stringify(record));
+  }, kept);
+  await page.route(bodyPath, refuseRead);
+  await page.reload();
+  neverAnswered.resolve();
+  const reopened = await openThread(page, root.id);
+  const check = await live(reopened, "composer-kept-edit-check-refused", "alert");
+  await expect(check.locator("p")).toHaveText(`${KEPT_EDIT_WORDS.readFailed} ${REASON}`);
+  await expect(button(check, KEPT_EDIT_WORDS.checkAgain)).toBeVisible();
+  await sweepLiveRegions(page);
+});
+
 // SLOW(>=2s): Opens an anchored thread, closes a draft, then refuses and stops Resolve.
 test("The thread keeps its reply and reports Resolve [sr-spec-margin-kept-reply] [sr-spec-margin-action-saving] [sr-spec-margin-action-refused]", async ({
   page,
@@ -414,16 +486,29 @@ test("Decision Keep and Change report refused writes and searches [sr-spec-decis
   page,
 }) => {
   const issue = await seed("Review a margin decision");
-  const shaped = await blockId(issue.primary_artifact_id, SPEC);
-  const { artifact } = await createIssueArtifact(issue.key, {
-    name: "decisions.md",
-    content: `## ${TITLE}\n\nA simpler store. Shapes dispatch://${issue.key}/spec#b-${shaped}.\n`,
-  });
+  const spec = issue.primary_artifact_id;
+  const shaped = await blockId(spec, SPEC);
+  // A decision is a `decision` block in the spec's `## Decisions` part. The agent writes it, so it
+  // waits for the reader's review.
+  await editArtifact(
+    spec,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: `## Decisions\n\n:::decision{#d1 shaped="dispatch://${issue.key}/spec#b-${shaped}"}\n### ${TITLE}\n\nA simpler store.\n:::\n`,
+          op: "insert",
+        },
+      ],
+      summary: "decided",
+    },
+    asSession()
+  );
   await page.clock.install();
   await openSpec(page, issue.key, SPEC);
   const decision = page.getByRole("article", { name: `Decision: ${TITLE}` });
   const keep = button(decision, "Keep");
-  const keepPath = new RegExp(`/api/v1/artifacts/${artifact.id}/blocks/[^/]+/keep$`);
+  const keepPath = new RegExp(`/api/v1/artifacts/${spec}/blocks/[^/]+/keep$`);
   await page.route(keepPath, refusal);
   await keep.click();
   await says(page, "decision-keep-refused", "alert", REASON);
@@ -659,11 +744,12 @@ test("The outline reports refused and unconfirmed sends [sr-spec-composer-outlin
   await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
   page.on("dialog", (dialog) => void dialog.accept());
   await page.reload();
-  const interrupted = OUTLINE.stopped.interrupted;
+  // The lost post's request went out, so after the reload Dispatch has not confirmed it.
+  const unconfirmed = OUTLINE.stopped.unconfirmed.comment;
   await queryError(
     box,
     "composer-outline-refused",
-    `${interrupted.before}${KEY_HOURS}${interrupted.after}`
+    `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`
   );
 });
 
@@ -718,7 +804,7 @@ test("The outline reports an unconfirmed reply and its address [sr-spec-composer
   await queryError(
     box,
     "composer-outline-refused",
-    `${moved.before}${ADDRESS_WORDS.reply}${moved.after}`
+    `${moved.message.before}${ADDRESS_WORDS.reply}${moved.message.after}`
   );
   await focusRow(page, message.id);
   await page.keyboard.press("r");

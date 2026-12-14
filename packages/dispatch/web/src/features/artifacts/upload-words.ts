@@ -14,7 +14,17 @@ export const STOPPED_UPLOAD_WORDS = { made: "stored", what: "the upload" } as co
 
 export const FILE_UPLOADING_TEXT = "Uploading file…";
 export const ARTIFACT_UPLOADING_TEXT = "Uploading artifact…";
-export const UPLOAD_REFERENCE_NOT_ADDED = "Its reference was not added to your message.";
+/** The draft a draft's upload adds its reference to where the host names no other, and the
+ *  document a picture pasted into its editor goes into. */
+export const UPLOAD_DRAFT_INTO = "your message";
+export const UPLOAD_DOCUMENT_INTO = "the document";
+
+/** What a draft's upload that landed without its answer says of the draft `into`, whose
+ *  reference it could not add. */
+export function uploadReferenceNotAddedText(into: string): string {
+  return `Its reference was not added to ${into}.`;
+}
+
 export const UPLOAD_STOPPED_ANEW =
   "Uploading the file again is a new upload, which Dispatch may store a second time.";
 

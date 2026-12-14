@@ -20,20 +20,12 @@ export function askResolutionReason(resolution: AskResolution): string | undefin
   return resolution.reason;
 }
 
-/** The badge naming how an ask was resolved, which is also the verb of its resolution line. */
+/** The badge naming how an ask was resolved, which is also the verb of its resolution line: its
+ *  kind's word (`ASK_RESOLUTION_WORDS`). The route table carries the kind as a plain string; a
+ *  kind this build does not know is shown as the server wrote it rather than as an empty badge. */
 export function askResolutionBadge(resolution: AskResolution): string {
-  switch (resolution.kind) {
-    case "withdrawn":
-      return ASK_RESOLUTION_WORDS.withdrawn;
-    case "retracted":
-      return ASK_RESOLUTION_WORDS.retracted;
-    case "declined":
-      return ASK_RESOLUTION_WORDS.declined;
-    case "resolved":
-      return ASK_RESOLUTION_WORDS.resolved;
-    // The route table carries the kind as a plain string; a word this build does not know is
-    // shown as the server wrote it rather than as an empty badge.
-    default:
-      return resolution.kind;
-  }
+  const { kind } = resolution;
+  return Object.hasOwn(ASK_RESOLUTION_WORDS, kind)
+    ? ASK_RESOLUTION_WORDS[kind as keyof typeof ASK_RESOLUTION_WORDS]
+    : kind;
 }

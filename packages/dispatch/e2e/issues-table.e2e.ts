@@ -1,5 +1,10 @@
+/** @stack real every row writes and then reads its own write: parents, ranks, epics and merges
+ *  patched through the API and read back through `getIssue`, plus a refused write retried from the
+ *  store and an interrupted action finished after a reload */
 import type { Issue } from "../web/src/api/types";
+import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { notConfirmedRowText, sameKeyRetryNote } from "../web/src/features/writes/write-words";
 import {
   type FakeSession,
   listedSession,
@@ -21,6 +26,7 @@ import {
 } from "./api";
 import {
   chooseDisplay,
+  control,
   controlRow,
   displayChoice,
   filterPicker,
@@ -63,6 +69,7 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -270,9 +277,12 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
       "data-moved",
       "true"
     );
-    // The shared label parameter remains readable by the Board strip.
+    // The shared label parameter remains readable by the Board strip. The chip is read in the
+    // Board's bar: its Filters panel, open by itself while a narrowing is on, lists it again (R8).
     await page.getByRole("button", { name: "Board", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Remove Label: frontend filter" })).toBeVisible();
+    await expect(
+      controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" })
+    ).toBeVisible();
     await page.getByRole("button", { name: "List", exact: true }).click();
     await expect(filterPicker(page, "Labels")).toHaveAttribute(
       "aria-label",
@@ -1361,9 +1371,9 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
       .getByRole("checkbox", { name: "Updated", exact: true })
       .check();
     await page.keyboard.press("Escape");
-    // Below `sm` the row wraps, so the search box takes a line of its own: at 390 px it is as
-    // wide as the row itself, which is the box a reader had before the controls moved into one
-    // row. The three controls beside it sit on the line under it.
+    // The List's bar is one line at every width (R8): at 390 px the search box, Filters, the
+    // columns menu and the display menu stand side by side in the bar, the box first, and the bar
+    // is as tall as its tallest control.
     await expect(page.getByRole("searchbox", { name: "Search issues" })).toBeVisible();
     // The search box was waited for on the line above, and a drawn element has a box.
     const search = await page.getByRole("searchbox", { name: "Search issues" }).boundingBox();
@@ -1372,10 +1382,13 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     // `ControlRow` draws the trigger in the one commit that draws the search box waited for.
     const trigger = await page.getByRole("button", { name: /^Filters/ }).boundingBox();
     if (!search || !row || !trigger) throw new Error("The control row could not be measured");
-    expect(search.width).toBeGreaterThan(300);
     expect(search.x).toBeCloseTo(row.x, 0);
-    expect(search.width).toBeGreaterThan(row.width - 1);
-    expect(trigger.y).toBeGreaterThanOrEqual(search.y + search.height);
+    expect(trigger.x).toBeGreaterThanOrEqual(search.x + search.width);
+    expect(trigger.x + trigger.width).toBeLessThanOrEqual(row.x + row.width + 1);
+    expect(
+      Math.abs(trigger.y + trigger.height / 2 - (search.y + search.height / 2))
+    ).toBeLessThanOrEqual(1);
+    expect(row.height).toBeLessThanOrEqual(Math.max(search.height, trigger.height) + 1);
     const keyHeader = page
       .getByRole("columnheader")
       .filter({ has: page.getByRole("button", { name: "Key", exact: true }) });
@@ -1915,10 +1928,17 @@ test("a refused merge move leaves the source open without a close reason", async
       .getByRole("dialog", { name: "Merge this epic?" })
       .getByRole("button", { name: "Merge", exact: true })
       .click();
-    // Pending changes speaks the refused move too, in an alert of its own.
-    await expect(page.getByRole("alert").filter({ hasText: "The source epic" })).toContainText(
-      bad.key
-    );
+    // The refusal is spoken once, by its Pending changes row. The table says the merge stopped,
+    // naming the refused move, as a status, and the row waits for both lines before it counts,
+    // since either can show first.
+    const notice = page.getByRole("status").filter({ hasText: "The source epic" });
+    await expect(notice).toContainText(bad.key);
+    const pendingRow = page
+      .getByTestId("pending-writes")
+      .getByText(`Not saved: Update ${bad.key} from the issues table — Move refused`);
+    await expect(pendingRow).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(1);
+    await expect(pendingRow).toHaveAttribute("role", "alert");
     await expect.poll(() => getIssue(good.key).then((issue) => issue.parent)).toBe(target.key);
     expect((await getIssue(source.key)).status).not.toBe("done");
     expect(await listIssueMessages(source.key)).toHaveLength(0);
@@ -1954,9 +1974,7 @@ test("a stopped committed epic retries one key and reload finishes only its rema
     const pending = page.getByRole("region", { name: "Pending changes" });
     await pending.getByRole("button", { name: "Stop trying", exact: true }).click();
     const stoppedEpic = pending.getByText(
-      "Not saved: Create epic “Recover one created epic” — Dispatch has not confirmed it. " +
-        "Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it " +
-        "only once. After 24 hours, a Retry is a new write, and it can be saved twice.",
+      `${notConfirmedRowText("Create epic “Recover one created epic”", "saved")} ${sameKeyRetryNote("saved")}`,
       { exact: true }
     );
     await expect(stoppedEpic).toBeVisible();
@@ -2472,6 +2490,40 @@ test("picker keeps a pick on screen: the assignee in the table of an item of the
     expect(await getIssue(issue.key)).toMatchObject({ assignee: "alice" });
     await expect.poll(() => shownInTable.values.at(-1)).toBe("alice");
     await expect(page.locator(`tr[data-issue-row="${issue.key}"]`)).toContainText("alice");
+  } finally {
+    await context.close();
+  }
+});
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): seeding eighteen issues, loading the project List and walking every Tab stop on it.
+test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await Promise.all(
+    Array.from({ length: 18 }, (_unused, index) =>
+      createIssue({ project: "CORE", title: `Table scroll issue ${index + 1}` })
+    )
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto("/projects/CORE/issues");
+    const box = control(page, CONTROL.dataTable).and(page.getByTestId("issues-table-scroll"));
+    await expect(box, "the issues table box is not drawn").toBeVisible();
+    await expect(box.locator("tbody tr[data-issue-row]").first()).toBeVisible();
+    await expect(
+      box.locator("thead button").first(),
+      "the issues table box holds no header control"
+    ).toBeVisible();
+    await expect(
+      box.getByRole("checkbox").first(),
+      "the issues table box holds no row checkbox"
+    ).toBeVisible();
+    await expectRunsPast(box, "the issues table box", { axis: "either" });
+
+    const stops = await walkTabStops(page, { bound: 500 });
+    expectNoUnnamedScrollStop({ "project issues table at 1280": stops });
   } finally {
     await context.close();
   }

@@ -1,5 +1,10 @@
 import type { AskUrgency } from "../../api/types";
-import { offlineSurfaceText, stillSendingText, stoppedAnewText } from "../writes/write-words";
+import {
+  notSentText,
+  offlineSurfaceText,
+  stillSendingText,
+  stoppedAnewText,
+} from "../writes/write-words";
 
 export const INBOX_HELD_LEFT = "This item left your Inbox.";
 export const INBOX_HELD_ANSWERED_ELSEWHERE = "This ask was answered elsewhere.";
@@ -32,11 +37,6 @@ const APPROVE_SUBJECT = "your approval";
 const APPROVE_RESULT = "recorded";
 export const APPROVE_OFFLINE = offlineSurfaceText(APPROVE_SUBJECT);
 export const APPROVE_LATE = stillSendingText("approval", APPROVE_RESULT);
-export const APPROVE_STOPPED_TEXT = stoppedAnewText(
-  APPROVE_SUBJECT,
-  APPROVE_RESULT,
-  "Pressing Approve again sends a new approval."
-);
 
 export function openingText(label: string): string {
   return `Opening ${label}`;
@@ -58,6 +58,35 @@ export function recipientsReadUnsettled(reason: string): string {
   return `Could not load the recipients. ${reason}.`;
 }
 
+/** What a send's line says where the Inbox's read after it did not settle, with why. */
+export function inboxNotRefreshedText(reason: string): string {
+  return `The Inbox has not refreshed. ${reason}.`;
+}
+
+/** What the list says where the reader's thread read was refused (`InboxThreadRows.refused`). */
+export const THREADS_REFUSED_TEXT = "Could not load your replies.";
+
+/** What a screen reader hears of the Inbox's selection, a range's included. */
+export function selectionCountText(n: number): string {
+  return `${n} ${n === 1 ? "row" : "rows"} selected`;
+}
+
+/** An ask's rewrite badge while a rewrite runs. */
+export const REWRITING_TEXT = "Rewriting…";
+
+/** Define's popover while the record's meaning of `words` is out. */
+export function definingText(words: string): string {
+  return `Defining “${words}”…`;
+}
+
+/** Define's popover while the agent's answer is out. */
+export const DEFINE_ASKING_AGENT = "Asking the agent";
+
+/** Compose's outcomes where the send's own read after its answer failed, with why. */
+export function composeOutcomesUnreadText(reason: string): string {
+  return `Could not read where it went since: ${reason}. These are the outcomes Dispatch answered the send with.`;
+}
+
 export const SNOOZE_OFFLINE = offlineSurfaceText("the snooze");
 export const UNSNOOZE_OFFLINE = offlineSurfaceText("the un-snooze");
 export function bulkSnoozeOffline(n: number): string {
@@ -76,6 +105,23 @@ function restoreOf(n: number): string {
   return `the move of ${threadsOf(n)} back to the Inbox`;
 }
 
+const RESTORE_ALL = "the move of every selected thread back to the Inbox";
+
+/** What a Dismiss or a Move to Inbox is called: the `count` threads it names, or, for the paged
+ *  Dismissed view's Select all, which names none (`count` undefined), every selected thread. */
+export function dismissalSubject(count: number | undefined, restore: boolean): string {
+  if (count === undefined) return RESTORE_ALL;
+  return restore ? restoreOf(count) : dismissalOf(count);
+}
+
+/** What pressing Dismiss or Move to Inbox again does after a press Dispatch has not confirmed. */
+export function dismissAgainText(count: number | undefined, restore: boolean): string {
+  const them = count === 1 ? "it" : "them";
+  return restore
+    ? `Moving ${them} back again sends a new write.`
+    : `Dismissing ${them} again sends a new write.`;
+}
+
 export function dismissOffline(n: number): string {
   return offlineSurfaceText(dismissalOf(n));
 }
@@ -84,9 +130,7 @@ export function restoreOffline(n: number): string {
   return offlineSurfaceText(restoreOf(n));
 }
 
-export const RESTORE_ALL_OFFLINE = offlineSurfaceText(
-  "the move of every selected thread back to the Inbox"
-);
+export const RESTORE_ALL_OFFLINE = offlineSurfaceText(RESTORE_ALL);
 
 export function dismissRefused(n: number, reason: string): string {
   return `Could not dismiss ${threadsOf(n)}: ${reason}.`;
@@ -97,19 +141,27 @@ export function restoreRefused(n: number, reason: string): string {
 }
 
 export function dismissStopped(n: number): string {
-  return stoppedAnewText(
-    dismissalOf(n),
-    "made",
-    `Dismissing ${n === 1 ? "it" : "them"} again sends a new write.`
-  );
+  return stoppedAnewText(dismissalSubject(n, false), "made", dismissAgainText(n, false));
 }
 
 export function restoreStopped(n: number): string {
-  return stoppedAnewText(
-    restoreOf(n),
-    "made",
-    `Moving ${n === 1 ? "it" : "them"} back again sends a new write.`
-  );
+  return stoppedAnewText(dismissalSubject(n, true), "made", dismissAgainText(n, true));
+}
+
+/** The Dismissed view's Select all and Move to Inbox, stopped: it names every selected thread,
+ *  not a count (`dismissalSubject`). */
+export const RESTORE_ALL_STOPPED = stoppedAnewText(
+  dismissalSubject(undefined, true),
+  "made",
+  dismissAgainText(undefined, true)
+);
+
+export function dismissNotSent(n: number): string {
+  return `${notSentText(dismissalSubject(n, false))} ${dismissAgainText(n, false)}`;
+}
+
+export function restoreNotSent(n: number): string {
+  return `${notSentText(dismissalSubject(n, true))} ${dismissAgainText(n, true)}`;
 }
 
 export function bulkSnoozeRefused(n: number, count: number, reason: string): string {
@@ -148,6 +200,8 @@ export const APPROVAL_REQUEST_WORDS = Object.freeze({
   edited:
     "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
   failed: "Could not send your approval.",
+  made: APPROVE_RESULT,
+  what: APPROVE_SUBJECT,
 } as const);
 
 /** Why Ask back and Reply refuse an empty box: each sends what the box holds. */

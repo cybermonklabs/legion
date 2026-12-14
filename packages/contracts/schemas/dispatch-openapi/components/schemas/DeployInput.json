@@ -1,0 +1,47 @@
+{
+  "properties": {
+    "commit": {
+      "type": "string"
+    },
+    "config_fingerprint": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "deployed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "generation": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "image_digest": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "program": {
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "program",
+    "commit"
+  ],
+  "type": "object"
+}

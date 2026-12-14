@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `dispatch comment --help` says that `turn` applies only on an open ask, and that a reply under an
+  answered or resolved ask reaches the Inbox of each person who asked, answered or replied in its
+  thread, whatever `turn` says. Such a reply holds only an answer to what a person asked there, a
+  question, a disagreement, a correction, a fact a person needs or a record line a skill fixes for a
+  program to read, never an acknowledgement or a status update nobody asked for. A message to
+  another agent goes by Envoy, and a record line keeps any mention its form names. Its example body
+  is review feedback, where it was the acknowledgement `Looks good.`.
+time: 2026-12-09T17:35:56Z
+custom:
+    Issue: answered-ask-noise

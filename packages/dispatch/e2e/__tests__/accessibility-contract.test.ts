@@ -30,6 +30,8 @@ const areas = {
     "components/LoadingSkeleton.tsx",
     "components/CopyButton.tsx",
     "components/MultiSelect.tsx",
+    "components/PeoplePicker.tsx",
+    "features/writes/LateStatus.tsx",
   ],
   "Spec tab": [
     "features/issue/SpecToolbar.tsx",
@@ -39,6 +41,8 @@ const areas = {
     "features/artifacts/ArtifactUpload.tsx",
     "features/margin",
     "features/conversation/MentionComposer.tsx",
+    "features/conversation/ComposerSendState.tsx",
+    "features/conversation/ComposerLateStatus.tsx",
     "features/conversation/KeptDraftOffers.tsx",
     "features/decision-card/DecisionCard.tsx",
   ],
@@ -49,6 +53,8 @@ const primitives: Readonly<Record<string, string>> = {
   LoadingSkeleton: "components/LoadingSkeleton.tsx",
   CopyButton: "components/CopyButton.tsx",
   MultiSelect: "components/MultiSelect.tsx",
+  PeoplePicker: "components/PeoplePicker.tsx",
+  LateStatus: "features/writes/LateStatus.tsx",
   DrawnBar: "components/SelectionBar.tsx",
   SelectionBar: "components/SelectionBar.tsx",
   RowWriteNote: "features/inbox/Inbox.tsx",
@@ -90,6 +96,8 @@ const sampleValues = {
   label: "INFRA-1 set to done",
   others: 2,
   going: "Snoozing",
+  noun: "message",
+  into: "your message",
 } as const;
 
 const contractLines = document.split(/\r?\n/).flatMap((text, index) => {

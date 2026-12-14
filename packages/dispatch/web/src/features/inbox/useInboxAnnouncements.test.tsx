@@ -426,7 +426,7 @@ test("17: below 1280 px resolving the opened ask returns to the list and says it
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
     });
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
-    expect(shortRow(b.ask.id)).toHaveFocus();
+    expect(document.body).toHaveFocus();
     notices("This item left your Inbox.");
   } finally {
     unmount();

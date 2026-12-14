@@ -11,6 +11,7 @@ import (
 )
 
 func TestMergeTopics(t *testing.T) {
+	t.Parallel()
 	item := Interest{Topics: []string{"notifications.github.>", "notifications.slack.*.*.mention"}}
 	next := Merge(item, []string{"notifications.slack.*.*.mention", "notifications.agent.s1"})
 	if len(next.Topics) != 3 {
@@ -19,6 +20,7 @@ func TestMergeTopics(t *testing.T) {
 }
 
 func TestRemoveTopics(t *testing.T) {
+	t.Parallel()
 	item := Interest{Topics: []string{"a", "b", "c"}}
 	next := Remove(item, []string{"b"})
 	if len(next.Topics) != 2 {
@@ -37,6 +39,7 @@ func TestRemoveTopics(t *testing.T) {
 // two types name the same JSON keys, and the answer carries every field of the record it was
 // decoded from but the keys only a newer build names, which the record still writes back.
 func TestAnInterestAnswersEveryKeyTheWireDeclares(t *testing.T) {
+	t.Parallel()
 	stored, wire := JSONKeys(reflect.TypeFor[Interest]()), JSONKeys(reflect.TypeFor[listenerwire.Interest]())
 	if !slices.Equal(stored, wire) {
 		t.Fatalf("store.Interest names the keys %v and listenerwire.Interest %v: an answer would drop or invent a field", stored, wire)

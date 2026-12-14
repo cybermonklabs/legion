@@ -1,3 +1,4 @@
+/** @stack real document transport, IndexedDB recovery and read-only admissions */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { DOC_OFFLINE_EMPTY } from "../web/src/features/doc/doc-words";
 import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
@@ -6,21 +7,20 @@ import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const INITIAL = "# Offline edits\n\nOriginal paragraph.\n";
+const NOT_CONFIRMED = /edit(?:s)? saved in this browser, not confirmed by Dispatch yet\./u;
 
 /** Every fact this file polls for lands in milliseconds: Playwright's default 100/250/500/1000
  *  ladder would first see it a quarter-second late. */
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
-
-const unsentNotice = /\d+ edits? saved in this browser, not sent yet\./u;
 
 function connectionNotice(page: Page) {
   return page.locator('[data-sr="sr-spec-connection-dot"]').and(page.getByRole("status"));
 }
 
 /** Spends the document socket's reconnect draw - a uniform [0, RECONNECT_SPREAD_MS) set at the
- *  previous open (`web/src/features/doc/connection.ts`) - on the page's own clock. The close that
- *  arms the draw may not have reached the page when the first jump lands, so the jump repeats
- *  until the page is connected again. */
+ *  previous open (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`) - on the
+ *  page's own clock. The close that arms the draw may not have reached the page when the first
+ *  jump lands, so the jump repeats until the page is connected again. */
 async function reconnectNow(page: Parameters<typeof documentTransport>[0]): Promise<void> {
   await expect
     .poll(async () => {
@@ -130,7 +130,7 @@ test("unsent edits are named, then cleared after acknowledgement and a connected
     await transport.sever();
     await expect(connectionNotice(page)).toContainText(DOC_OFFLINE_EMPTY);
     await typeAtEnd(page, paragraph);
-    await expect(page.getByRole("status", { name: unsentNotice })).toBeVisible();
+    await expect(page.getByRole("status", { name: NOT_CONFIRMED })).toBeVisible();
     await expect
       .poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE)
       .toBeGreaterThan(0);
@@ -279,14 +279,14 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
     await transport.sever();
     await expect(connectedDot(page)).toHaveCount(0);
     await expect(connectionNotice(page)).toContainText(DOC_OFFLINE_EMPTY);
-    await expect(page.getByRole("status", { name: unsentNotice })).toHaveCount(0);
+    await expect(page.getByRole("status", { name: NOT_CONFIRMED })).toHaveCount(0);
     expect(await pendingEditCount(page, issue.primary_artifact_id)).toBe(0);
 
     // The typing waits in this browser while the reconnect is held.
     await typeAtEnd(page, paragraph);
     await waitForPersistedTyping(page, issue.primary_artifact_id, paragraph);
     await page.reload();
-    await expect(page.getByRole("status", { name: unsentNotice })).toBeVisible();
+    await expect(page.getByRole("status", { name: NOT_CONFIRMED })).toBeVisible();
     await transport.release();
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown, PROBE)

@@ -3,15 +3,18 @@
  * sends, what it takes off the page before the server answers, and what the page says when the
  * server refuses it.
  *
- * A thread stays in the Inbox, read or not, until it is dismissed, as an email stays until it is
- * archived: reading it, and **Mark all read**, leave it where it is. **Dismiss** is the one thing
- * that takes it out, and in the Dismissed view the same write with `restore` puts it back.
+ * Reading a thread, including **Mark all read**, and replying in it leave it where it is.
+ * **Dismiss** takes it out explicitly; an own answer, review or decline of an ask takes the ask's
+ * thread out as part of that write. In the Dismissed view the same **Dismiss** write with
+ * `restore` puts it back.
  *
  * One press is one `POST /api/v1/me/inbox/dismiss` (`inboxDismissRequest`), naming either the row
  * ids it changes with what the page drew in each of them - which is every press made over a
  * list the reader has whole, a **Select all** of the unpaged Inbox read included - or, where the
  * list pages at the server and the ids are not all loaded, the narrowing it is under with
- * `dismiss_through`, that list read's own `as_of`, where the server draws the rows itself. The
+ * `dismiss_through`, that list read's own `as_of`, where the server draws the rows itself. Under a
+ * Type filter that narrows the threads, that narrowing goes to `POST
+ * /api/v1/me/inbox/dismiss-by-type` instead (`inboxDismissByTypeRequest`, `inboxWriteScope`). The
  * press is applied here first, because the reader pressed it: the rows leave the view
  * they were in and the unread count every badge shares drops by the unread ones among them. A
  * refused press puts each row back where it stood and the page says so (`dismissRefusalText`),
@@ -28,7 +31,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { isBrowserOnline, useBrowserOnline } from "../../api/browser-online";
-import { inboxDismissRequest } from "../../api/client";
+import { inboxDismissByTypeRequest, inboxDismissRequest } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -45,20 +48,22 @@ import type {
 } from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
-import { SendStoppedError } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import type { InboxShow } from "../refs/routes";
+import type { KeptNote } from "../writes/KeptWriteNotice";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { type KeptSurfaceWrite, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import {
+  dismissAgainText,
+  dismissalSubject,
   dismissOffline,
   dismissRefused,
-  dismissStopped,
   RESTORE_ALL_OFFLINE,
   restoreOffline,
   restoreRefused,
-  restoreStopped,
 } from "./inbox-words";
 import { type InboxListRow, rowId } from "./list-row";
-import { inboxWriteScope, inWriteScope } from "./write-scope";
+import { type InboxWriteScope, inboxWriteScope, inWriteScope } from "./write-scope";
 
 /** One row a press names, and what the page drew in it. The server writes a row's mark only
  *  while the row still holds what the page drew, so a press buries no write this page never
@@ -108,11 +113,19 @@ export type InboxDismissInput =
   | { readonly restore?: boolean; readonly rows: readonly InboxDismissRow[] }
   | { readonly filters: InboxFilters; readonly restore?: boolean; readonly through: string };
 
+/** The body one press sends: the rows it names, by id, on the dismiss route, or the list's
+ *  narrowing (`InboxWriteScope`) with the mark it was read at, on the route that narrowing names. */
+export type InboxDismissBody =
+  | (Pick<InboxDismissRequest, "restore" | "seen_replies" | "threads"> & {
+      readonly type?: undefined;
+    })
+  | (InboxWriteScope & { readonly dismiss_through: string; readonly restore?: boolean });
+
 /** The body one press sends. A dismissal that names its rows carries one entry per row with
  *  them; the two forms that carry none are the ones the route refuses it on - a restore, which
  *  draws the rows back rather than burying anything, and the narrowing, where the server draws
  *  the rows itself. */
-export function inboxDismissBody(input: InboxDismissInput): InboxDismissRequest {
+export function inboxDismissBody(input: InboxDismissInput): InboxDismissBody {
   if (!("rows" in input)) {
     const restore = input.restore === true ? { restore: true } : {};
     return { ...inboxWriteScope(input.filters), dismiss_through: input.through, ...restore };
@@ -130,18 +143,15 @@ export function inboxDismissBody(input: InboxDismissInput): InboxDismissRequest 
  * server's own rule, which is every thread the list answers under it whose newest reply, or whose
  * dismissal, is at or before the mark (`inWriteScope`).
  */
-export function dismissesThread(thread: MyReplyRow, body: InboxDismissRequest): boolean {
-  const threads = body.threads;
-  if (threads !== undefined && threads !== null) {
-    return threads.includes(rowId({ kind: "thread", thread }));
+export function dismissesThread(thread: MyReplyRow, body: InboxDismissBody): boolean {
+  if (!("dismiss_through" in body)) {
+    return (body.threads ?? []).includes(rowId({ kind: "thread", thread }));
   }
-  const through = body.dismiss_through;
-  if (through === undefined || through === null) return false;
   const at =
     body.restore === true
       ? (thread.dismissed_at ?? thread.reply.created_at)
       : thread.reply.created_at;
-  if (compareTimestamps(at, through) > 0) return false;
+  if (compareTimestamps(at, body.dismiss_through) > 0) return false;
   return inWriteScope(thread, body);
 }
 
@@ -152,11 +162,45 @@ export function dismissRefusalText(count: number, restore: boolean, reason: stri
   return restore ? restoreRefused(count, reason) : dismissRefused(count, reason);
 }
 
+/** What a press does once it lands, in the reader's words (`WriteSpec.made`). */
+const DISMISS_MADE = "made";
+
 /** What the page says about a press the reader stopped (`SendStoppedError`): the rows are back,
  *  as after a refusal, but Dispatch may have made it, and the next press is one of its own, under
- *  a key of its own. The error's own words are a composer's, of a message and its Retry. */
-export function dismissStoppedText(count: number, restore: boolean): string {
-  return restore ? restoreStopped(count) : dismissStopped(count);
+ *  a key of its own. The error's own words are a composer's, of a message and its Retry. `count`
+ *  is how many threads the press names, undefined for one under the narrowing
+ *  (`dismissalSubject`). */
+export function dismissStoppedText(
+  count: number | undefined,
+  restore: boolean,
+  stopped: SendStoppedError
+): string {
+  return stoppedWriteNote(dismissalSubject(count, restore), DISMISS_MADE, {
+    anew: dismissAgainText(count, restore),
+    stopped,
+  });
+}
+
+/** What the page says about a press a reload ended without Dispatch's verdict, read back from
+ *  the body of the request it was kept as (`body`, `undefined` where it names none), as
+ *  `keptNote` says it: that it was not sent, or that Dispatch has not confirmed it and it may
+ *  have been made, and what its Retry does, by its `method` and `refusal`; or, where Dispatch
+ *  refused the list's own Retry of it (`refused`), Dispatch's words of why. */
+export function dismissKeptText(
+  body: Partial<InboxDismissRequest> | undefined,
+  kept: Pick<KeptSurfaceWrite, "method" | "refusal" | "refused">
+): string {
+  return keptNote(
+    kept,
+    dismissalSubject(body?.threads?.length, body?.restore === true),
+    DISMISS_MADE
+  );
+}
+
+/** The subject a press of the view `show` is of (`WriteSpec.subject`): a dismissal the Inbox's,
+ *  a move back the Dismissed view's, which the list drawn for that view takes a kept one up by. */
+function dismissSubject(show: InboxShow): string {
+  return `dismiss:${show}`;
 }
 
 /** One row a press took out of a cached read, and where it stood in it, so a refusal puts it back
@@ -169,7 +213,7 @@ interface DroppedRow {
 /** `answer` without the rows the press takes, and what it took. */
 function withoutRows(
   answer: MyRepliesResponse,
-  body: InboxDismissRequest
+  body: InboxDismissBody
 ): { answer: MyRepliesResponse; dropped: readonly DroppedRow[] } {
   const dropped: DroppedRow[] = [];
   const rows = (answer.rows ?? []).filter((row, at) => {
@@ -236,7 +280,15 @@ export interface InboxDismiss {
   readonly pending: ReadonlySet<string>;
   /** What the reader is told about the last refused press, until the next one starts. */
   readonly refusal: string | undefined;
-  /** Dismisses, or restores, the rows one press names. */
+  /** A press of this list's view a reload ended without Dispatch's verdict, which the list shows
+   *  while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`): what it says - not
+   *  sent, not confirmed, or Dispatch's refusal of the list's own Retry of it - and its Retry and
+   *  Discard; `undefined` while none is kept. */
+  readonly kept: KeptNote | undefined;
+  /** Dismisses, or restores, the rows one press names, which are `pending` from the press until
+   *  Dispatch has decided it. No press is dropped: one made while another of the list's presses,
+   *  or a kept one a Retry or a reload made again, is out waits behind it in the one line every
+   *  dismissal goes out in (`target`), and goes out once that one ends. */
   readonly submit: (input: InboxDismissInput) => void;
 }
 
@@ -249,11 +301,19 @@ export interface InboxDismiss {
  * `onSettled` is told the rows one press named once Dispatch has decided it, and whether it
  * refused them: a row the rollback put back is an ordinary row again at once, and a row Dispatch
  * took is still leaving until the page no longer draws it.
+ *
+ * Each press is the view's it was made in (`dismiss:inbox` for a dismissal, `dismiss:dismissed`
+ * for a move back): a list drawn for that view (`show`) takes up a press of it a reload ended
+ * without Dispatch's verdict, says it was not sent, or that Dispatch has not confirmed it, and
+ * offers Retry and Discard (`kept`). A list drawn for no view takes none.
  */
 export function useInboxDismiss({
   onSettled,
+  show,
 }: {
   readonly onSettled?: (ids: readonly string[], refused: boolean) => void;
+  /** The view the list this write is drawn for shows (`InboxShow`). */
+  readonly show?: InboxShow;
 } = {}): InboxDismiss {
   const queryClient = useQueryClient();
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
@@ -276,21 +336,29 @@ export function useInboxDismiss({
   };
 
   const write = useKeyedWrite<InboxDismissResponse, InboxDismissInput, DismissRollback>({
+    drawnFor: show === undefined ? undefined : dismissSubject(show),
     // A read of either view or the count asked while the press is out waits until Dispatch has
     // taken it (its answer or its thread-state event): Dispatch can answer it before, with the
     // rows it took out still in.
     holds: () => ({ endsOn: inboxThreadsWritten, keys: [inboxKey, dismissedKey, countKey] }),
     inline: true,
     label: (input) => (input.restore === true ? "Threads moved to the Inbox" : "Threads dismissed"),
+    made: DISMISS_MADE,
     onError: (error, input, rollback) => {
       // What the press did not do, which is what the reader is told. A press under the
       // narrowing names no row, and a restore's rows come out of the Dismissed read rather than
-      // the Inbox's, so the count is every row the optimistic apply took out, either side.
-      const taken = "rows" in input ? input.rows.length : droppedRows(rollback).length;
+      // the Inbox's, so the count a refusal names is every row the optimistic apply took out,
+      // either side. One the reader stopped may have been made, and by the server's own count,
+      // which the page cannot know: it names every selected thread instead (`dismissalSubject`).
+      const named = "rows" in input ? input.rows.length : undefined;
       setRefusal(
         error instanceof SendStoppedError
-          ? dismissStoppedText(taken, input.restore === true)
-          : dismissRefusalText(taken, input.restore === true, error.message)
+          ? dismissStoppedText(named, input.restore === true, error)
+          : dismissRefusalText(
+              named ?? droppedRows(rollback).length,
+              input.restore === true,
+              error.message
+            )
       );
       if (rollback === undefined) return;
       queryClient.setQueryData<MyRepliesResponse>(inboxKey, (current) =>
@@ -378,9 +446,14 @@ export function useInboxDismiss({
         refused
       );
     },
-    request: (input) => inboxDismissRequest(inboxDismissBody(input)),
+    request: (input) => {
+      const body = inboxDismissBody(input);
+      return body.type === undefined ? inboxDismissRequest(body) : inboxDismissByTypeRequest(body);
+    },
+    subject: (input) => dismissSubject(input.restore === true ? "dismissed" : "inbox"),
     target: () => "inbox:dismiss",
   });
+  const { kept } = write;
 
   const offlinePress = online ? undefined : offlinePresses.at(-1);
   const offline =
@@ -392,6 +465,17 @@ export function useInboxDismiss({
           ? restoreOffline(offlinePress.rows.length)
           : dismissOffline(offlinePress.rows.length);
   return {
+    // A kept press is read back as the request it was kept as, which says how many threads it
+    // names and which way it moves them.
+    kept:
+      kept === undefined
+        ? undefined
+        : {
+            alert: kept.alert,
+            discard: kept.discard,
+            note: dismissKeptText(kept.body as Partial<InboxDismissRequest> | undefined, kept),
+            retry: kept.retry,
+          },
     offline,
     pending,
     refusal,

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -50,7 +51,7 @@ func TestAReasonAndADescriptionCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 
 // The architecture tree and the priorities listing each answer a caller that asked for no trees
 // the bytes the route answered before their texts gained trees, keys in the order it wrote
-// them: the priorities listing the bytes of model.Priorities, and the architecture tree those of
+// them: the priorities listing the bytes of displaymodel.Priorities, and the architecture tree those of
 // the shape that already carried its components' prose trees, which writes the components last
 // (architectureTreeBefore). A shadow written in another order would move its key in every answer.
 func TestTheShapedListingsAnswerTheirModelsBytesWithoutTheHeader(t *testing.T) {
@@ -67,7 +68,7 @@ func TestTheShapedListingsAnswerTheirModelsBytesWithoutTheHeader(t *testing.T) {
 		requireModelBytes[architectureTreeBefore](t, handler, "/api/v1/projects/CORE/architecture")
 	})
 	t.Run("the priorities listing", func(t *testing.T) {
-		requireModelBytes[model.Priorities](t, handler, "/api/v1/priorities")
+		requireModelBytes[displaymodel.Priorities](t, handler, "/api/v1/priorities")
 	})
 }
 

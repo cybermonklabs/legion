@@ -32,12 +32,13 @@ func fencedPullRequest(key string) PullRequest {
 			Settled: []Settlement{settledEntry("h1", 1), settledEntry("h2", 2)}}}
 }
 
-// settledHeadRows is each row pull_request_settled_heads holds for issue, as its kind, position,
-// head and fence text, by kind and position.
+// settledHeadRows is each row pull_request_settled_heads holds for issue's pull requests, as its
+// kind, position, head and fence text, by kind and position.
 func settledHeadRows(t *testing.T, tx pgx.Tx, issue string) []string {
 	t.Helper()
-	rows, err := tx.Query(context.Background(), `select kind || ' ' || position || ' ' || head || ' ' || fence::text
-		from pull_request_settled_heads where issue = $1 order by kind, position`, issue)
+	rows, err := tx.Query(context.Background(), `select h.kind || ' ' || h.position || ' ' || h.head || ' ' || h.fence::text
+		from pull_request_settled_heads h join pull_requests pr on pr.repo = h.repo and pr.number = h.number
+		where pr.issue = $1 order by h.kind, h.position`, issue)
 	must(t, err)
 	defer rows.Close()
 	var held []string
@@ -110,7 +111,13 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 			}},
 			{"PullRequestOnBranch", func() (*PullRequest, error) { return records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch) }},
 			{"PullRequestByNumber", func() (*PullRequest, error) { return records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number) }},
-			{"PullRequestByBranch", func() (*PullRequest, error) { return records.PullRequestByBranch(ctx, tx, pr.Repo, pr.Branch) }},
+			{"OpenPullRequestsOnBranch", func() (*PullRequest, error) {
+				prs, err := records.OpenPullRequestsOnBranch(ctx, tx, pr.Repo, pr.Branch)
+				if len(prs) != 1 {
+					return nil, err
+				}
+				return &prs[0], err
+			}},
 		} {
 			got, err := read.read()
 			must(t, err)
@@ -121,6 +128,44 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 			if got.Run == nil || !reflect.DeepEqual(got.Run.Settled, pr.Run.Settled) {
 				t.Errorf("%s reads the head run %+v, want it remembering %+v", read.name, got.Run, pr.Run.Settled)
 			}
+		}
+	})
+}
+
+// The verdict a skipped run of the fence keeps (AttemptRun.Verdict: the newest run of its name
+// that was not skipped, its id and conclusion) reads back wherever the fence is kept: the pull
+// request's own check runs, the fences it remembers of its settled heads, and its open head run's
+// anchor and remembered fences.
+func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	skipped := func(head string) AttemptRun {
+		return AttemptRun{Name: "verify", ID: 300, Head: head, Conclusion: RunSkipped, GitHubConclusion: "skipped",
+			Verdict: RunVerdict{ID: 200, Conclusion: RunFailed, GitHubConclusion: "failure"}}
+	}
+	pr := mixedPullRequest(issue.Key)
+	pr.CheckedHead, pr.CheckRuns, pr.Failing = "h3", []AttemptRun{skipped("h3")}, []string{"verify"}
+	pr.SettledHeads[1].CheckRuns = append(pr.SettledHeads[1].CheckRuns, skipped(rowHead))
+	pr.Run.Settled[0].CheckRuns = append(pr.Run.Settled[0].CheckRuns, skipped(otherHead))
+	pr.Run.Anchor.CheckedHead, pr.Run.Anchor.CheckRuns = "h2", []AttemptRun{skipped("h2")}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutPullRequest(ctx, tx, pr))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := records.PullRequest(ctx, tx, issue.Key)
+		must(t, err)
+		switch {
+		case got == nil:
+			t.Fatal("the pull request is not read back")
+		case !reflect.DeepEqual(got.CheckRuns, pr.CheckRuns):
+			t.Errorf("its check runs read back %+v, want %+v", got.CheckRuns, pr.CheckRuns)
+		case !reflect.DeepEqual(got.SettledHeads, pr.SettledHeads):
+			t.Errorf("its settled heads read back %+v, want %+v", got.SettledHeads, pr.SettledHeads)
+		case got.Run == nil || !reflect.DeepEqual(got.Run.Settled, pr.Run.Settled) || !reflect.DeepEqual(got.Run.Anchor.CheckRuns, pr.Run.Anchor.CheckRuns):
+			t.Errorf("its head run reads back %+v, want %+v", got.Run, pr.Run)
 		}
 	})
 }
@@ -138,7 +183,8 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		must(t, records.PutPullRequest(ctx, tx, mixedPullRequest(issue.Key)))
 	})
-	rows, err := st.Pool().Query(ctx, `select kind, fence::text from pull_request_settled_heads where issue = $1 and head = $2 order by kind`,
+	rows, err := st.Pool().Query(ctx, `select h.kind, h.fence::text from pull_request_settled_heads h
+		join pull_requests pr on pr.repo = h.repo and pr.number = h.number where pr.issue = $1 and h.head = $2 order by h.kind`,
 		issue.Key, rowHead)
 	must(t, err)
 	defer rows.Close()
@@ -219,9 +265,11 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 			row, err := records.PullRequestRowByNumber(ctx, tx, strings.ToUpper(pr.Repo), pr.Number)
 			return rowOf(row), err
 		}},
-		{"PullRequestRowByBranch", func(tx pgx.Tx) ([]PullRequest, error) {
-			row, err := records.PullRequestRowByBranch(ctx, tx, strings.ToUpper(pr.Repo), pr.Branch)
-			return rowOf(row), err
+		{"OpenPullRequestRowsOnBranch", func(tx pgx.Tx) ([]PullRequest, error) {
+			return records.OpenPullRequestRowsOnBranch(ctx, tx, strings.ToUpper(pr.Repo), pr.Branch)
+		}},
+		{"PullRequestRowsOnBranch", func(tx pgx.Tx) ([]PullRequest, error) {
+			return records.PullRequestRowsOnBranch(ctx, tx, strings.ToUpper(pr.Repo), pr.Branch)
 		}},
 	} {
 		inTx(t, st, func(tx pgx.Tx) {
@@ -292,8 +340,9 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 	})
 	versions := func() string {
 		var xmins string
-		must(t, st.Pool().QueryRow(ctx, `select string_agg(head || ':' || xmin::text, ' ' order by kind, position)
-			from pull_request_settled_heads where issue = $1`, issue.Key).Scan(&xmins))
+		must(t, st.Pool().QueryRow(ctx, `select string_agg(h.head || ':' || h.xmin::text, ' ' order by h.kind, h.position)
+			from pull_request_settled_heads h join pull_requests pr on pr.repo = h.repo and pr.number = h.number
+			where pr.issue = $1`, issue.Key).Scan(&xmins))
 		return xmins
 	}
 	written := versions()
@@ -325,7 +374,7 @@ func TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads(t *testing.T) {
 	remembers := func(what string, want PullRequest) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			got, err := records.PullRequestByBranch(ctx, tx, want.Repo, want.Branch)
+			got, err := records.PullRequestByNumber(ctx, tx, want.Repo, want.Number)
 			must(t, err)
 			if got == nil || !reflect.DeepEqual(got.SettledHeads, want.SettledHeads) {
 				t.Errorf("%s: the pull request on %s reads %+v, want it remembering %+v", what, want.Branch, got, want.SettledHeads)

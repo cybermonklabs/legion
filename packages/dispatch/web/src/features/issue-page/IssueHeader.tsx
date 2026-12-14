@@ -13,7 +13,7 @@ import {
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { chipOfLostAction } from "./approval-chip-box";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import type { IssueAction } from "./IssueActionsMenu";
@@ -170,7 +170,7 @@ export function IssueHeader({
       <div
         className={`z-20 flex min-w-0 flex-col px-3.5 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-7 min-[761px]:pt-[7px] min-[761px]:pb-px ${pagePaperBg} ${pageInkText} ${
           condensed
-            ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]"
+            ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled
               ? "shadow-[0_1px_0_var(--color-page-line)]"
               : ""
@@ -222,8 +222,11 @@ export function IssueHeader({
         {/* A write the reader stopped is said as stopped, as today's header says it
             (`stoppedNote`, `stoppedWriteNote`): it may have been saved. The pin's Retry makes the
             same press again; the issue's line's Retry is a press of its own, of what the field
-            holds now (`drafts.retry`). Any other refusal keeps its plain line. */}
+            holds now (`drafts.retry`). Any other refusal keeps its plain line. Pending changes'
+            row speaks Dispatch's refusal of the pin, so the pin's line is an alert only for a
+            stop, which that row says as plain text. */}
         <RefusalLine
+          alert={endedStopped(writes.pin)}
           failed={writes.pin.isError}
           message={
             stoppedNote(writes.pin, "the pin status", "saved") ?? "Could not save pin status."
@@ -237,6 +240,7 @@ export function IssueHeader({
           </p>
         ) : null}
         <RefusalLine
+          alert
           failed={issueRefused && writes.titleRefusal === null}
           message={
             updateIssue.error instanceof SendStoppedError
@@ -269,16 +273,19 @@ export function IssueHeader({
  * line says "Saving…" (`ANSWER_LINES.saving_field`) in place of its message, and says the
  * message again once the write is refused once more: the alert's words change, so a second
  * refusal is shown and announced as the first was, where the same words kept from one refusal to
- * the next would change nothing a reader sees or a screen reader hears. When the write lands the
- * line goes, and the header's keeper then moves the focus. The header draws it at all times, so
- * it remembers across renders that it was drawn when the write started again.
+ * the next would change nothing a reader sees or a screen reader hears. It is that `alert` only
+ * where `alert` says: a refusal Pending changes speaks too is plain text here. When the write
+ * lands the line goes, and the header's keeper then moves the focus. The header draws it at all
+ * times, so it remembers across renders that it was drawn when the write started again.
  */
 function RefusalLine({
+  alert,
   failed,
   message,
   onRetry,
   pending,
 }: {
+  alert: boolean;
   failed: boolean;
   message: string;
   onRetry: () => void;
@@ -290,6 +297,10 @@ function RefusalLine({
   const draw = failed || (drawn && pending);
   if (draw !== drawn) setDrawn(draw);
   return draw ? (
-    <QueryError message={failed ? message : ANSWER_LINES.saving_field} onRetry={onRetry} />
+    <QueryError
+      alert={alert}
+      message={failed ? message : ANSWER_LINES.saving_field}
+      onRetry={onRetry}
+    />
   ) : null;
 }

@@ -15,17 +15,19 @@ import {
 } from "../web/src/components/component-words";
 import {
   ARTIFACT_UPLOADING_TEXT,
+  FILE_UPLOADING_TEXT,
   STOPPED_UPLOAD_WORDS,
   UPLOAD_BASE_REFUSAL,
   UPLOAD_BASE_REQUIRED_REFUSAL,
   UPLOAD_BASE_UNREADABLE_REFUSAL,
   UPLOAD_CANCEL_LABEL,
+  UPLOAD_DRAFT_INTO,
   UPLOAD_FAILED_TEXT,
   UPLOAD_LABEL,
-  UPLOAD_REFERENCE_NOT_ADDED,
   UPLOAD_STOPPED_ANEW,
   UPLOAD_SUMMARY_LABEL,
   uploadBaseUnreadableText,
+  uploadReferenceNotAddedText,
   uploadWithoutAnswerSubject,
 } from "../web/src/features/artifacts/upload-words";
 import {
@@ -43,6 +45,7 @@ import {
   REF_SEARCH_UNREACHABLE,
   REQUEST_CHANGES_FAILED,
   REQUEST_CHANGES_STOPPED,
+  REVIEW_WORDS,
   rebuildStoppedSubject,
   versionNameSubject,
   versionRenderFailed,
@@ -73,6 +76,7 @@ import {
   putDocumentRead,
   requestApproval,
 } from "./api";
+import { holdUploads, pasteFiles } from "./document-files";
 import {
   actionBar,
   documentEditor,
@@ -114,15 +118,18 @@ const button = (scope: Page | Locator, name: string | RegExp) =>
   scope.getByRole("button", { exact: true, name });
 
 async function sweepLiveRegions(page: Page): Promise<void> {
-  const regions = await page
-    .locator('[role="status"], [role="alert"], [aria-live], output')
-    .evaluateAll((elements) =>
-      elements.map((element) => ({
-        id: element.getAttribute("data-sr"),
-        element: element.tagName,
-        text: element.textContent?.trim().slice(0, 100),
-      }))
-    );
+  // Agent pages are outside spec v6 R1's boundary; only their shared composer and reference
+  // picker are covered here. MountedLiveViews' generated DndContext region is outside it too.
+  const selector = new URL(page.url()).pathname.startsWith("/agents/")
+    ? ':is([data-testid="agent-composer"], [role="listbox"][aria-label="References"]) :is([role="status"], [role="alert"], [aria-live], output)'
+    : ':is([role="status"], [role="alert"], [aria-live], output):not(#main-content > [id^="DndLiveRegion-"][role="status"][aria-live="assertive"])';
+  const regions = await page.locator(selector).evaluateAll((elements) =>
+    elements.map((element) => ({
+      id: element.getAttribute("data-sr"),
+      element: element.tagName,
+      text: element.textContent?.trim().slice(0, 100),
+    }))
+  );
   expect(regions, "live regions mounted on the page").not.toHaveLength(0);
   expect(
     regions.filter(({ id }) => id === null || !knownRegions.has(id)),
@@ -286,6 +293,37 @@ test("Spec review search and refused writes [sr-spec-review-reference-search] [s
   };
   await refusedPost(page, pattern, () => button(page, "Approve").click(), form);
   await says(page, "sr-spec-review-form-refused", "alert", suppliedMessage(form.error));
+});
+
+// SLOW(>=2s): Stops an Approve, reloads the page that kept it, and refuses its Retry.
+test("Spec Approve stopped, then its kept Retry refused [sr-spec-approval-stopped] [sr-spec-approval-kept-refused]", async ({
+  page,
+}) => {
+  const issue = await seedSpec("Stop a Spec approval");
+  const id = issue.primary_artifact_id;
+  await requestApproval(id, {}, actor);
+  page.on("dialog", (dialog) => void dialog.accept());
+  await page.clock.install();
+  await openSpec(page, issue.key, SPEC);
+  const pattern = `**/api/v1/artifacts/${id}/reviews`;
+  const restore = await abortPosts(page, pattern, () => button(page, "Approve").click());
+  await stopWrite(page);
+  const { made, what } = REVIEW_WORDS;
+  const unconfirmed = `${notConfirmedText(what, made)} ${sameKeyRetryNote(made)}`;
+  const stopped = await expectRegion(page, "sr-spec-approval-stopped", "alert");
+  await expect(stopped.locator("p")).toHaveText(unconfirmed);
+  await expect(button(stopped, RETRY_TEXT)).toBeEnabled();
+  await sweepLiveRegions(page);
+  await restore();
+
+  await page.reload();
+  await expect(documentEditor(page)).toContainText(SPEC);
+  const keptRetry = page
+    .getByText(unconfirmed, { exact: true })
+    .locator("xpath=following-sibling::button");
+  await expect(keptRetry).toHaveText(RETRY_TEXT);
+  await refusedPost(page, pattern, () => keptRetry.click());
+  await says(page, "sr-spec-approval-kept-refused", "alert", reason);
 });
 
 // SLOW(>=2s): Opens the name dialog, refuses and expires a save, then loses the answer to a saved name.
@@ -574,7 +612,7 @@ test("Shared reference failures and draft upload lost answer [sr-spec-reference-
     page,
     "sr-spec-landed-without-answer",
     "status",
-    `${landedWithoutAnswerText(uploadWithoutAnswerSubject(picture.name))} ${UPLOAD_REFERENCE_NOT_ADDED}`
+    `${landedWithoutAnswerText(uploadWithoutAnswerSubject(picture.name))} ${uploadReferenceNotAddedText(UPLOAD_DRAFT_INTO)}`
   );
 });
 
@@ -658,6 +696,23 @@ test("Spec draft attachment refusals [sr-spec-draft-upload-refused]", async ({ p
   await page.clock.fastForward(IDEMPOTENCY_KEY_TTL_MS + 1_000);
   await runClockUntil(page, check(`${notConfirmedText(what, made)} ${expiredRetryNote(made)}`));
   await unroute();
+});
+
+// SLOW(>=2s): Pastes a picture into a live Spec and holds its upload.
+test("A picture pasted into the Spec says it is uploading [sr-spec-document-file-uploading]", async ({
+  page,
+}) => {
+  const issue = await seedSpec("Paste a picture into the Spec");
+  await openSpec(page, issue.key, SPEC);
+  const uploads = await holdUploads(page, `/api/v1/issues/${issue.key}/artifacts`);
+  await placeCaret(page, "after", SPEC);
+  await pasteFiles(documentEditor(page), [
+    { base64: ONE_PIXEL_PNG, mimeType: picture.mimeType, name: picture.name },
+  ]);
+  await expect.poll(uploads.posts).toBe(1);
+  await says(page, "sr-spec-document-file-uploading", "status", FILE_UPLOADING_TEXT);
+  uploads.release(1);
+  await expect(region(page, "sr-spec-document-file-uploading")).toHaveCount(0);
 });
 
 // SLOW(>=2s): Uses the immediate project upload control and the staged issue upload controls.

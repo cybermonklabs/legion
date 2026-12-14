@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -241,7 +242,7 @@ func TestIssueBlockedByConcurrentWritesDoNotDeadlock(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
+				testcleanup.Add(t, func() { _ = gate.Rollback(context.Background()) })
 				if err := store.LockOwner(context.Background(), gate, store.IssueOwner(gateKey)); err != nil {
 					t.Fatal(err)
 				}

@@ -7,6 +7,7 @@ import {
   ASK_ANSWER_LATE,
   ASK_ANSWER_OFFLINE,
   ASK_CLARIFICATION_OFFLINE,
+  ASK_FORM_WORDS,
   ASK_HAND_ON_WORDS,
   ASK_RECORD_WORDS,
   HAND_ON_OFFLINE,
@@ -18,7 +19,7 @@ import {
   DOC_OFFLINE_EMPTY,
   REVIEW_LATE,
   REVIEW_OFFLINE,
-  unsentEditsText,
+  unconfirmedEditsText,
 } from "../web/src/features/doc/doc-words";
 import {
   APPROVE_LATE,
@@ -35,23 +36,28 @@ import {
   RECONNECTING_TEXT,
 } from "../web/src/features/shell/shell-words";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import {
-  NO_KEY_RETRY_TEXT,
+  notConfirmedRowText,
   notConfirmedText,
-  PENDING_REFUSAL_REASONS,
+  notSentSendNote,
+  notSentText,
   pendingOfflineText,
   pendingRefusedText,
+  SEND_KIND_WORDS,
   STOP_TRYING_LABEL,
+  STOPPED_SEND_WORDS,
   sameKeyRetryNote,
+  UNKEYED_RETRY_NOTE,
 } from "../web/src/features/writes/write-words";
-import { agentRow, setLiveSessions } from "./agents";
+import { agentRow, getSentMessages, setLiveSessions } from "./agents";
 import {
   answerAsk,
   createAsk,
   createIssue,
-  createIssueArtifact,
   createProject,
   disconnectLiveSockets,
+  editArtifact,
   getArtifact,
   getArtifactText,
   getAsk,
@@ -64,8 +70,9 @@ import {
   userHeaders,
   withOpenedAsk,
 } from "./api";
-import { blockId, connectedDot, documentEditor } from "./editor";
-import { listOf, listTrigger, pickFromList } from "./filters";
+import { pressMenuItem, sendAskBack } from "./ask-card";
+import { blockId, connectedDot, documentEditor, documentTransport } from "./editor";
+import { listTrigger, pickFromList } from "./filters";
 import { askCard, askControls, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   agentRowId,
@@ -77,7 +84,14 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { chooseView } from "./inbox-view";
-import { pendingWrites, replayed, runClockUntil, watchWrites } from "./keyed-writes";
+import {
+  distinctKeys,
+  keptAges,
+  pendingWrites,
+  replayed,
+  runClockUntil,
+  watchWrites,
+} from "./keyed-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { holdPosts, navigateInApp, refusePosts, WRITE_REFUSED } from "./sends";
 import { expandedState } from "./settled";
@@ -207,17 +221,14 @@ test("[off-answer] [sr-shell-connection] [sr-shell-pending-writes] [sr-shell-pen
   await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
   await button(pending, STOP_TRYING_LABEL).click();
   const stopped = pending.getByText(
-    pendingRefusedText(
-      `${reviewed.key} pinned`,
-      `${PENDING_REFUSAL_REASONS.unconfirmed} ${NO_KEY_RETRY_TEXT}`
-    ),
+    `${notConfirmedRowText(`${reviewed.key} pinned`, "saved")} ${UNKEYED_RETRY_NOTE}`,
     { exact: true }
   );
   await expect(stopped).toBeVisible();
   const stoppedRow = stopped.locator("..");
   await expect(stoppedRow.getByRole("alert")).toHaveCount(0);
   await expect(region(stoppedRow, "sr-shell-pending-refused")).toHaveCount(0);
-  const stoppedNote = `${notConfirmedText("the pin status", "saved")} ${NO_KEY_RETRY_TEXT}`;
+  const stoppedNote = `${notConfirmedText("the pin status", "saved")} ${UNKEYED_RETRY_NOTE}`;
   await expect(page.getByRole("alert").filter({ hasText: stoppedNote })).toHaveCount(1);
   await expect(button(stoppedRow, RETRY_TEXT)).toBeVisible();
   await expect(button(stoppedRow, "Discard")).toBeVisible();
@@ -297,6 +308,72 @@ test("[off-answer] [sr-ask-late] [sr-ask-offline] [sr-ask-answer-refused] a lost
   await expect(
     page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${ask.id}`)
   ).toContainText(ASK_RECORD_WORDS.answered_by);
+  expect((await getAsk(ask.id)).ask).toMatchObject({
+    state: "answered",
+    answer: { selected: ["Ship"] },
+  });
+  expect(await eventCount(asked.key, "ask.answered")).toBe(1);
+});
+
+// SLOW(>=2s): The answer reaches Dispatch and its answer is lost; the page's clock passes the
+// resume window, then the reload and the Retry.
+test("[off-answer] an answer whose request reached Dispatch before a reload says it may have been saved, and its Retry under the first key leaves one answer", async ({
+  page,
+}) => {
+  const asked = await issue("Answer through a reload");
+  const ask = await createAsk(asked.key, NEEDS_YOU_ASK, asSession());
+  const path = `/api/v1/asks/${ask.id}/answer`;
+  const writes = watchWrites(page, "POST", path);
+  // The first attempt reaches Dispatch and its answer is lost on the way back. Every later one
+  // fails before it reaches Dispatch until the Retry, so Dispatch records only the first.
+  const reached = Promise.withResolvers<number>();
+  let attempts = 0;
+  let retrying = false;
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== "POST" || retrying) return route.fallback();
+    if (attempts++ > 0) return route.abort("internetdisconnected");
+    reached.resolve((await route.fetch()).status());
+    return route.abort("failed");
+  });
+  page.on("dialog", (dialog) => void dialog.accept());
+  await page.clock.install();
+  await page.goto(`/issues/${asked.key}/conversation`);
+  const card = page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${ask.id}`);
+  await card.getByRole("radio", { name: "Ship" }).check();
+  await button(card, "Answer").click();
+  expect(await reached.promise).toBe(200);
+  // Pressed longer ago than this, the answer is not made again by the page a reload loads.
+  await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+  await expect.poll(() => attempts).toBeGreaterThan(1);
+  const kept = await keptAges(page);
+  expect(kept).toEqual([{ age: expect.any(Number), status: "late" }]);
+  expect(kept[0]?.age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
+
+  await page.reload();
+  // Dispatch recorded the answer, so the card shows its record, and its turn says of the answer
+  // the tab kept that it may have been saved.
+  const turn = page
+    .getByRole("list", { name: "Conversation turns" })
+    .locator(":scope > li")
+    .filter({ has: page.getByTestId(`ask-${ask.id}`) });
+  const stopped = `${notConfirmedText("your answer", "saved")} ${ASK_FORM_WORDS.stopped.closed}`;
+  await expect(card).toContainText(ASK_RECORD_WORDS.answered_by);
+  await expect(turn.getByText(stopped, { exact: true })).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(notSentText("your answer"));
+  const indicator = pendingWrites(page);
+  await expect(indicator).toContainText(
+    `${notConfirmedRowText(`Answer to “${NEEDS_YOU_ASK.question}”`, "saved")} ${sameKeyRetryNote("saved")}`
+  );
+  const sentBeforeRetry = writes.length;
+  const landed = replayed(page, "POST", path);
+  retrying = true;
+  await button(indicator, RETRY_TEXT).click();
+  expect((await landed).status()).toBe(200);
+  await expect(indicator).toHaveCount(0);
+  await expect(turn.getByText(stopped, { exact: true })).toHaveCount(0);
+  // The reloaded page made no attempt of its own, and the Retry went under the first key.
+  expect(writes).toHaveLength(sentBeforeRetry + 1);
+  expect(distinctKeys(writes)).toHaveLength(1);
   expect((await getAsk(ask.id)).ask).toMatchObject({
     state: "answered",
     answer: { selected: ["Ship"] },
@@ -391,6 +468,77 @@ test("[off-approval] [sr-spec-approval-offline] [sr-spec-approval-late] [sr-inbo
   }
 });
 
+// SLOW(>=2s): Dispatch records the first approval and its answer is lost; Stop trying and the
+// Retry follow on the page's clock.
+test("[off-approval] [sr-inbox-approval-late] [sr-inbox-approval-refused] the Inbox's stopped Approve says it may have been recorded, and Retry under its first key records one approval", async ({
+  page,
+}) => {
+  const target = await issue("Stop an Inbox approval");
+  const requested = withOpenedAsk(
+    await requestApproval(target.primary_artifact_id, {}, asSession())
+  );
+  const askId = requested.ask.id;
+  await page.clock.install();
+  await page.goto("/");
+  const approve = button(await askControls(page, askId), "Approve");
+  await expect(approve).toBeEnabled();
+
+  const path = `/api/v1/asks/${askId}/answer`;
+  const writes = watchWrites(page, "POST", path);
+  // Reads wait until the Retry is out: the event for the first attempt would otherwise take the
+  // request out of the Inbox, and its Retry with it.
+  const askRoute = `**/api/v1/asks/${askId}`;
+  const inboxRoute = /\/api\/v1\/inbox(?:\?|$)/u;
+  const releaseReads = Promise.withResolvers<void>();
+  const holdRead = async (route: Route) => {
+    await releaseReads.promise;
+    await route.fallback();
+  };
+  await page.route(askRoute, holdRead);
+  await page.route(inboxRoute, holdRead);
+  const answerRoute = `**${path}`;
+  const first = Promise.withResolvers<number>();
+  const later: Route[] = [];
+  let attempts = 0;
+  await page.route(answerRoute, async (route) => {
+    if (attempts++ !== 0) {
+      later.push(route);
+      return;
+    }
+    const response = await route.fetch();
+    await route.abort("failed");
+    first.resolve(response.status());
+  });
+
+  await approve.click();
+  expect(await first.promise).toBe(200);
+  await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
+  const pane = inboxPane(page);
+  await expectLate(pane, "sr-inbox-approval-late", APPROVE_LATE);
+  await button(region(pane, "sr-inbox-approval-late").locator(".."), STOP_TRYING_LABEL).click();
+  await page.unroute(answerRoute);
+  await Promise.all(later.map((route) => route.abort("failed")));
+  const stopped = region(pane, "sr-inbox-approval-refused");
+  await expect(stopped).toHaveAttribute("role", "alert");
+  await expect(stopped).toContainText(
+    `${notConfirmedText("your approval", "recorded")} ${sameKeyRetryNote("recorded")}`
+  );
+  const response = replayed(page, "POST", path);
+  await button(stopped, RETRY_TEXT).click();
+  expect((await runClockUntil(page, response)).status()).toBe(200);
+  releaseReads.resolve();
+  await page.unroute(askRoute, holdRead);
+  await page.unroute(inboxRoute, holdRead);
+  expect(distinctKeys(writes)).toHaveLength(1);
+  await runClockUntil(page, expect(inboxRow(page, askId)).toHaveCount(0));
+  const [artifact, approvals] = await Promise.all([
+    getArtifact(target.primary_artifact_id),
+    eventCount(target.key, "artifact.approved"),
+  ]);
+  expect(artifact.approval).toMatchObject({ state: "approved" });
+  expect(approvals).toBe(1);
+});
+
 // SLOW(>=2s): Load an Inbox thread, an ask thread and a decision, then read their four comments.
 test("[off-comment] [sr-composer-offline] [sr-ask-reply-offline] [sr-ask-offline] [sr-spec-decision-change-offline] [sr-shell-pending-writes] comment, reply, Ask back and Change wait offline without posting", async ({
   page,
@@ -403,11 +551,24 @@ test("[off-comment] [sr-composer-offline] [sr-ask-reply-offline] [sr-ask-offline
   const root = await seedCommentThread(target.key, "Keep this comment", "The last reply.");
   const quote = "Choose the simpler store.";
   const title = "Where to store notices";
-  const shaped = await blockId(target.primary_artifact_id, SPEC.trim());
-  const { artifact: decisions } = await createIssueArtifact(target.key, {
-    content: `## ${title}\n\n${quote} Shapes dispatch://${target.key}/spec#b-${shaped}.\n`,
-    name: "decisions.md",
-  });
+  const spec = target.primary_artifact_id;
+  const shaped = await blockId(spec, SPEC.trim());
+  // A decision is a `decision` block in the spec's `## Decisions` part. The agent writes it, so it
+  // waits for the reader's review.
+  await editArtifact(
+    spec,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: `## Decisions\n\n:::decision{#d1 shaped="dispatch://${target.key}/spec#b-${shaped}"}\n### ${title}\n\n${quote}\n:::\n`,
+          op: "insert",
+        },
+      ],
+      summary: "decided",
+    },
+    asSession()
+  );
   const asksPage = await context.newPage();
   const decisionPage = await context.newPage();
   await holdReadMarks(page);
@@ -447,7 +608,7 @@ test("[off-comment] [sr-composer-offline] [sr-ask-reply-offline] [sr-ask-offline
   await notice(thread, "sr-composer-offline", COMPOSER_OFFLINE.comment);
   await button(answeredTurn, "Reply").click();
   await notice(answeredTurn, "sr-ask-reply-offline", ASK_REPLY_OFFLINE);
-  await button(openCard, "Ask back").click();
+  await sendAskBack(openCard);
   await notice(openCard, "sr-ask-offline", ASK_CLARIFICATION_OFFLINE);
   await button(change, "Send change").click();
   await notice(change, "sr-spec-decision-change-offline", DECISION_CHANGE_OFFLINE);
@@ -467,7 +628,7 @@ test("[off-comment] [sr-composer-offline] [sr-ask-reply-offline] [sr-ask-offline
     )
     .toEqual([...bodies].sort());
   expect(writes.at(-1)?.input).toEqual({
-    anchor: { artifact: decisions.id, quote: anchorQuote },
+    anchor: { artifact: spec, quote: anchorQuote },
     body: proposal,
   });
 });
@@ -492,12 +653,54 @@ test("[off-document-edit] [sr-spec-connection-dot] the document keeps an edit in
   await editor.press("ControlOrMeta+End");
   await page.keyboard.insertText(` ${edit}`);
   await expect(editor).toContainText(edit);
-  await expect(dot).toContainText(unsentEditsText(1));
+  await expect(dot).toContainText(unconfirmedEditsText(1));
   expect((await getArtifactText(artifact)).markdown).not.toContain(edit);
 
   await context.setOffline(false);
   await expect.poll(async () => (await getArtifactText(artifact)).markdown).toContain(edit);
   await expect(dot).toHaveAccessibleName(DOC_CONNECTION_LABELS.connected);
+});
+
+// SLOW(>=2s): Open the document room, hold its acknowledgements past the send deadline on the
+// page's clock, then type offline with them held again.
+test("[off-document-edit] [sr-spec-connection-dot] connected, the dot names an unacknowledged edit only past the send deadline, and offline at once", async ({
+  page,
+  context,
+}) => {
+  const target = await issue("Unacknowledged document edit");
+  const artifact = target.primary_artifact_id;
+  const transport = await documentTransport(page);
+  await page.clock.install();
+  await page.goto(`/issues/${target.key}/spec`);
+  const editor = documentEditor(page);
+  const dot = region(page, "sr-spec-connection-dot");
+  await expect(connectedDot(page)).toHaveText(DOC_CONNECTION_LABELS.connected);
+  await expect(editor).toContainText(SPEC.trim());
+
+  // The room applies the edit and its acknowledgement is held, so the edit stays this browser's.
+  transport.holdServerFrames();
+  const held = "Held edit.";
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText(` ${held}`);
+  await expect(editor).toContainText(held);
+  await page.clock.fastForward(SEND_DEADLINE_MS - 5_000);
+  await expect(dot).toHaveText(DOC_CONNECTION_LABELS.connected);
+  await page.clock.fastForward(6_000);
+  await expect(dot).toContainText(unconfirmedEditsText(1));
+  await expect.poll(async () => (await getArtifactText(artifact)).markdown).toContain(held);
+  await transport.releaseServerFrames();
+  await expect(dot).toHaveText(DOC_CONNECTION_LABELS.connected);
+
+  transport.holdServerFrames();
+  await context.setOffline(true);
+  const offline = "Offline edit.";
+  await page.keyboard.insertText(` ${offline}`);
+  // Waiting less than the send deadline, so only the offline rule can name the edit here.
+  await expect(dot).toContainText(unconfirmedEditsText(1), { timeout: SEND_DEADLINE_MS / 2 });
+  await context.setOffline(false);
+  await transport.releaseServerFrames();
+  await expect.poll(async () => (await getArtifactText(artifact)).markdown).toContain(offline);
+  await expect(dot).toHaveText(DOC_CONNECTION_LABELS.connected);
 });
 
 // SLOW(>=2s): Read the existing agent thread, then check the pending and the stored reply.
@@ -544,6 +747,84 @@ test("[off-message] [sr-composer-offline] [sr-inbox-pending-send] a message is a
   await expect.poll(matchingReplies).toHaveLength(1);
 });
 
+// SLOW(>=2s): Two composers send to one session while its sends are held, the page's clock
+// passes the resume window, then the reload and both Retries.
+test("[off-message] [sr-spec-composer-send-refused] a message a reload ended while it waited behind another to its session says it was not sent, the one ahead says it may have been delivered, and each Retry delivers once", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  const root = await seedAgentThread({ body: "What is the rollout status?", replies: ["Green."] });
+  const ahead = "Hold the mirror for an hour.";
+  const behind = "Then open it to everyone.";
+  // Every send to the session, with the message it carries and its key. Until `holding` ends
+  // each is held unanswered, so nothing reaches the session before the reload.
+  const wire: { body: unknown; key: string | undefined }[] = [];
+  const held: Route[] = [];
+  let holding = true;
+  await page.route(`**/api/v1/agents/${THREAD_SESSION.session_id}/messages`, async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    wire.push({ body: request.postDataJSON().body, key: request.headers()["idempotency-key"] });
+    if (holding) held.push(route);
+    else await route.fallback();
+  });
+  page.on("dialog", (dialog) => void dialog.accept());
+  await holdReadMarks(page);
+  await page.clock.install();
+  const agents = agentRow(page, THREAD_SESSION.session_id);
+  const toggle = button(agents, THREAD_SESSION.title);
+  const rowField = agents.getByRole("textbox", { name: "Comment" });
+  await page.goto("/agents");
+  await toggle.click();
+  await expect(rowField).toBeVisible();
+  await navigateInApp(page, "/");
+  await selectRow(page, agentRowId(root));
+  const thread = inboxPane(page);
+  await expect(thread.getByText("Green.", { exact: true })).toBeVisible();
+  await thread.getByRole("textbox", { name: "Comment" }).fill(ahead);
+  await button(thread, "Send").click();
+  await expect.poll(() => held.length).toBe(1);
+  // The session takes its messages in press order, so this one waits behind the one held.
+  await navigateInApp(page, "/agents");
+  if ((await expandedState("the agent row", toggle)) === "shut") await toggle.click();
+  await rowField.fill(behind);
+  await button(agents, "Send").click();
+  await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+  const kept = await keptAges(page);
+  expect(kept.map(({ status }) => status).sort()).toEqual(["late", "queued"]);
+  for (const { age } of kept) expect(age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
+  expect(wire.map(({ body }) => body)).toEqual(wire.map(() => ahead));
+
+  await page.reload();
+  if ((await expandedState("the agent row", toggle)) === "shut") await toggle.click();
+  const aheadTurn = agents.getByTestId("agent-send-held").filter({ hasText: ahead });
+  await expect(aheadTurn.getByTestId("agent-send-error")).toHaveText(
+    `${STOPPED_SEND_WORDS.unconfirmed} ${sameKeyRetryNote(STOPPED_SEND_WORDS.made)}`
+  );
+  const behindNote = region(agents, "sr-spec-composer-send-refused");
+  await expect(behindNote).toHaveAttribute("role", "alert");
+  await expect(behindNote).toContainText(notSentSendNote(SEND_KIND_WORDS.message));
+  await expect(rowField).toHaveValue(behind);
+
+  holding = false;
+  await Promise.all(held.map((route) => route.abort("failed").catch(() => {})));
+  const sentBeforeRetries = wire.length;
+  await button(aheadTurn, RETRY_TEXT).click();
+  await button(behindNote, RETRY_TEXT).click();
+  await expect(aheadTurn).toHaveCount(0);
+  await expect(behindNote).toHaveCount(0);
+  const retries = wire.slice(sentBeforeRetries);
+  expect(retries.map(({ body }) => body).sort()).toEqual([ahead, behind].sort());
+  // The one ahead is asked again under the key its first attempt carried.
+  expect(retries.find(({ body }) => body === ahead)?.key).toBe(wire[0]?.key);
+  await expect
+    .poll(async () => {
+      const sent = await getSentMessages();
+      return [ahead, behind].map((body) => sent.filter(({ message }) => message === body).length);
+    })
+    .toEqual([1, 1]);
+});
+
 // SLOW(>=2s): Open a warm and a cold picker, then read the hand-on and the cold list on reconnect.
 test("[off-hand-on] [sr-ask-hand-on-offline] a loaded picker can hand on an ask while a cold picker cannot load people", async ({
   page,
@@ -557,27 +838,36 @@ test("[off-hand-on] [sr-ask-hand-on-offline] a loaded picker can hand on an ask 
   await Promise.all([page.goto("/"), coldPage.goto("/")]);
   const warmCard = await askCard(page, warm.id);
   const coldCard = await askCard(coldPage, cold.id);
-  const warmPicker = listTrigger(warmCard, ASK_HAND_ON_WORDS.hand_to);
-  const coldPicker = listTrigger(coldCard, ASK_HAND_ON_WORDS.hand_to);
-  const bob = (picker: Locator) => listOf(picker).getByRole("option", { exact: true, name: "bob" });
-  await warmPicker.click();
-  await expect(bob(warmPicker)).toBeVisible();
-  await expect(coldPicker).toBeVisible();
+  const picker = (tab: Page) => tab.getByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
+  const bob = (tab: Page) => picker(tab).locator('[data-ask-hand-on-person="bob"]');
+  // The picker reads the people only once it opens, so this tab reads them before going offline.
+  await pressMenuItem(warmCard, "hand-on");
+  await expect(bob(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(picker(page)).toHaveCount(0);
   await context.setOffline(true);
-  await bob(warmPicker).click();
+  await pressMenuItem(warmCard, "hand-on");
+  await bob(page).click();
   await notice(warmCard, "sr-ask-hand-on-offline", HAND_ON_OFFLINE);
+  // With another question open, the warm question's row draws its hand-on control and status.
+  await selectRow(page, cold.id);
+  const warmRow = inboxRow(page, warm.id);
+  await notice(warmRow, "sr-ask-hand-on-offline", HAND_ON_OFFLINE);
   await expect(
-    warmCard.getByText(`${ASK_HAND_ON_WORDS.asked_of} bob`, { exact: true })
+    warmRow.getByText(`${ASK_HAND_ON_WORDS.asked_of} bob`, { exact: true })
   ).toBeVisible();
   expect((await getAsk(warm.id)).ask.asked_of).not.toBe("bob");
 
-  await coldPicker.click();
-  await expect(listOf(coldPicker)).toBeVisible();
-  await expect(bob(coldPicker)).toHaveCount(0);
-  await expect(region(coldCard, "sr-ask-hand-on-offline")).toHaveCount(0);
+  await pressMenuItem(coldCard, "hand-on");
+  await expect(picker(coldPage)).toBeVisible();
+  await expect(bob(coldPage)).toHaveCount(0);
+  await expect(region(coldPage, "sr-ask-hand-on-offline")).toHaveCount(0);
+  await selectRow(page, warm.id);
+  await notice(warmCard, "sr-ask-hand-on-offline", HAND_ON_OFFLINE);
   await context.setOffline(false);
-  await expect(bob(coldPicker)).toBeVisible();
+  await expect(bob(coldPage)).toBeVisible();
   await expect.poll(() => getAsk(warm.id)).toMatchObject({ ask: { asked_of: "bob" } });
+  await expect(region(page, "sr-ask-hand-on-offline")).toHaveCount(0);
 });
 
 // SLOW(>=2s): Read both Inbox views, snooze three asks, and check both thread moves on reconnect.

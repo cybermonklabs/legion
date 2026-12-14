@@ -10,7 +10,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { advancesIssuesParams, advancesIssuesQuery, projectIssuesQuery } from "../../api/queries";
+import { everyAdvancesIssue, issueListingQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { IssueSummary, UpdateIssueInput } from "../../api/types";
@@ -30,6 +30,7 @@ import {
   optionInput,
 } from "../issue/parent-status/useParentStatusMove";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { refusalSpokenByIndicator } from "../writes/shown-writes";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { IN_WORK_STATUSES, statusText } from "./board-model";
 import type { TableAction } from "./issues-table-action-storage";
@@ -53,6 +54,10 @@ type Keys = Readonly<Record<string, string>>;
 interface Notice {
   kind: "success" | "error";
   text: string;
+  /** Whether Pending changes lists a write this error names as Dispatch refused it, that row
+   *  speaking the refusal as its `alert` (`refusalSpokenByIndicator`): the table then says the
+   *  error with no `alert` role, so the refusal is spoken once. */
+  spoken?: boolean;
 }
 interface DuplicateEpic {
   keys: readonly string[];
@@ -196,10 +201,7 @@ export function useIssueTableActions({
   // Why the read of this table's listing after an action has not settled, once its hold ran out,
   // which the next action takes away as its hold begins: one hold for every table of the listing
   // (`useReadBound`).
-  const [unsettled, holdThrough] = useReadBound(
-    ("project" in listing ? projectIssuesQuery(listing.project, []) : advancesIssuesQuery(listing))
-      .queryKey
-  );
+  const [unsettled, holdThrough] = useReadBound(issueListingQuery(listing).queryKey);
   const [moved, setMoved] = useState<ReadonlySet<string>>(new Set());
   // The issues the action in hand is taking out of the view, which `leaving` names: each issue its
   // writes are for, from the reader's press that began it (`perform`, and `askTarget` while its dry
@@ -229,6 +231,9 @@ export function useIssueTableActions({
   // begins counts that press's bound from there (`actionWriteBegins`), so the press stays live
   // while its action writes, however many writes it makes.
   const actionPress = useRef<WritePress>(null);
+  // The key of each write the action in hand made (`perform`), else null: its failure is spoken
+  // by Pending changes where one of them is listed there refused.
+  const actionKeys = useRef<Set<string> | null>(null);
   // The project a write of this table may name, which a scoped table has none of: the epic
   // actions are withheld rather than sent against a listing that belongs to no project.
   const project = "project" in listing ? listing.project : undefined;
@@ -236,16 +241,23 @@ export function useIssueTableActions({
   // priority's work table resumes its own action and not the table of the priority beside it.
   const recoveryKey = listingName(listing);
   const recovery = useTableRecovery(recoveryKey, (text) =>
-    setNotice({ kind: text.startsWith("Changes not saved") ? "error" : "success", text })
+    setNotice({
+      kind: text.startsWith("Changes not saved") ? "error" : "success",
+      // A refused write a retry left is listed in Pending changes, whose row speaks it.
+      spoken: text.startsWith("Changes not saved"),
+      text,
+    })
   );
-  /** Every issue of this table's listing, read afresh: what an action checks itself against. */
+  /** Every issue of this table's listing, read afresh in one whole read, as a table read in pages
+   *  swaps to once its whole read answers: what an action checks itself against. */
   const listAll = () =>
     "project" in listing
       ? api.listIssues({ project: listing.project })
-      : api.listIssues(advancesIssuesParams(listing));
+      : everyAdvancesIssue(listing);
 
   const request = <T>(value: WriteRequest<T>, label: string, issue: string, key: string) => {
     actionWriteBegins(actionPress.current);
+    actionKeys.current?.add(key);
     const answer = writes.run({
       kind: plainWrite,
       detail: null,
@@ -367,6 +379,8 @@ export function useIssueTableActions({
     // never a later press of the reader's.
     const endHold = holdHandOff(press);
     actionPress.current = press;
+    const keys = new Set<string>();
+    actionKeys.current = keys;
     setBusy(true);
     setNotice(undefined);
     setMoved(new Set());
@@ -396,10 +410,15 @@ export function useIssueTableActions({
       if (error instanceof ApiError && error.code === "POSSIBLE_DUPLICATE" && duplicate)
         duplicate(error);
       else
-        setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
+        setNotice({
+          kind: "error",
+          spoken: writes.rows().some((row) => keys.has(row.key) && refusalSpokenByIndicator(row)),
+          text: error instanceof Error ? error.message : String(error),
+        });
     } finally {
       unwatch();
       if (actionPress.current === press) actionPress.current = null;
+      if (actionKeys.current === keys) actionKeys.current = null;
       // An action that may have changed the list keeps its controls held (`busy`) through the read
       // of the list that draws what it changed - a row's Start next gone once its issue starts
       // next. The hold above lasts until then, so that going is still the press's doing
@@ -814,6 +833,7 @@ export function useIssueTableActions({
       open,
       async () => {
         actionWriteBegins(actionPress.current);
+        actionKeys.current?.add(key);
         const creation = writes.run({
           kind: tableEpicWrite,
           detail: recoveryKey,
@@ -1206,17 +1226,18 @@ export function useIssueTableActions({
     }).finally(unwatch);
   };
   const interrupted = busy ? undefined : recovery.action;
+  // A list read that has not settled is said after what the action did, in the words the List
+  // says for a list read that failed: a failure of its own, which nothing else speaks.
+  const shownNotice: Notice | undefined =
+    unsettled === undefined
+      ? notice
+      : {
+          kind: "error",
+          text: `${notice === undefined ? "" : `${notice.text} `}${ISSUES_NOT_LOADED} ${unsettled}.`,
+        };
   return {
     busy,
-    // A list read that has not settled is said after what the action did, in the words the List
-    // says for a list read that failed.
-    notice:
-      unsettled === undefined
-        ? notice
-        : {
-            kind: "error" as const,
-            text: `${notice === undefined ? "" : `${notice.text} `}${ISSUES_NOT_LOADED} ${unsettled}.`,
-          },
+    notice: shownNotice,
     moved,
     // Whether the press of this action is taking row `key` out of the view: an issue the action's
     // writes are for (`taking`), from the reader's press, not from its write's answer, so a row is

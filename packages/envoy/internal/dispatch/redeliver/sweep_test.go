@@ -2,7 +2,11 @@ package redeliver_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -71,6 +75,7 @@ func (b *lockedBuffer) count(msg string, attrs ...string) int {
 type harness struct {
 	t        *testing.T
 	webhook  *githubapptest.Webhook
+	pemText  string
 	client   *githubapp.Client
 	state    bus.KeyValue
 	database *store.Store
@@ -81,20 +86,52 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	database := storetest.Open(t)
-	state := openState(t)
-	key, pemText := githubapptest.Key(t)
-	webhook := githubapptest.NewWebhook(t, &key.PublicKey, clientID, nil)
-	fake := clocktest.New(time.Now().UTC().Truncate(time.Second))
-	webhook.SetClock(fake.Now)
-	limits := ratelimit.New(database.Pool)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: pemText}, webhook.URL(),
-		githubapp.WithLimits(limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), fake.Now)))
+	h := newHarnessWithoutClient(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
+		githubapp.WithLimits(h.limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
 	if err != nil {
 		t.Fatalf("App client: %v", err)
 	}
-	return &harness{t: t, webhook: webhook, client: client, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
+	h.client = client
+	return h
 }
+
+// newHarnessWithoutClient leaves client construction to its caller.
+func newHarnessWithoutClient(t *testing.T) *harness {
+	t.Helper()
+	database := storetest.Open(t)
+	state := openState(t)
+	key, err := appKey()
+	if err != nil {
+		t.Fatalf("generate App key: %v", err)
+	}
+	webhook := githubapptest.NewWebhook(t, key.public, clientID, nil)
+	fake := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	webhook.SetClock(fake.Now)
+	limits := ratelimit.New(database.Pool)
+	return &harness{t: t, webhook: webhook, pemText: key.pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
+}
+
+// appKeyMaterial is what a harness takes of the App key: the public key its fake GitHub checks
+// each App JWT against, and the PEM its client signs those JWTs with.
+type appKeyMaterial struct {
+	public  *rsa.PublicKey
+	pemText string
+}
+
+// appKey supplies immutable signing material once per test binary, before the tests run
+// (TestMain), instead of generating it for every harness.
+// Each fake still verifies its client's JWTs against the public key. Each client parses the PEM
+// into its own private key, and every harness keeps its own mutable server, caches, database,
+// bucket and clock. A cached generation error fails each harness through its own test handle.
+var appKey = sync.OnceValues(func() (appKeyMaterial, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return appKeyMaterial{}, err
+	}
+	encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return appKeyMaterial{public: &key.PublicKey, pemText: string(encoded)}, nil
+})
 
 // openState opens the sweep's state bucket on the package's shared NATS server, in a JetStream
 // account no other test holds (testnats.URL): the bucket's name is the production one for every
@@ -172,7 +209,7 @@ func (h *harness) keys() []string {
 	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
 		held = append(held, entry.Key)
 		return nil
-	}, jetstream.MetaOnly(), jetstream.IgnoreDeletes()); err != nil {
+	}, kvwatch.ScanMetaOnly()); err != nil {
 		h.t.Fatalf("read the state bucket: %v", err)
 	}
 	return held
@@ -1509,7 +1546,7 @@ func TestDryRunReportsWithoutActing(t *testing.T) {
 	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.New(slog.DiscardHandler), func(entry kvwatch.Entry) error {
 		written = append(written, entry.Key)
 		return nil
-	}, jetstream.MetaOnly(), jetstream.IgnoreDeletes()); err != nil || len(written) != 0 {
+	}, kvwatch.ScanMetaOnly()); err != nil || len(written) != 0 {
 		t.Fatalf("a dry run wrote state %v (listing: %v)", written, err)
 	}
 	if h.logs.count("webhook delivery expired undelivered") != 0 {

@@ -1,3 +1,5 @@
+/** @stack real writes a priority and a pin, then reloads; the server's refusal; asserts what was
+ *  written */
 import { createAsk, createIssue, createProject, getIssue } from "./api";
 import { barAction, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";

@@ -13,9 +13,14 @@ export function suppliedMessage(reason: string): string {
   return reason;
 }
 
-/** The card and the issue page use the same name for each way an ask closed. */
+/** The word for each way an ask is closed: the badge the card draws and the verb of its
+ *  resolution line (`askResolutionBadge`), which the new issue page's words read too
+ *  (`NODE_STATE_WORDS.ask`). `document_deleted` is an ask the delete of its document withdrew,
+ *  which the document's restore opens again, apart from one the close of its issue withdrew
+ *  (`withdrawn`), which the issue's reopen opens. */
 export const ASK_RESOLUTION_WORDS = {
   declined: "Declined",
+  document_deleted: "Withdrawn: its document was deleted",
   resolved: "Resolved",
   retracted: "Retracted",
   withdrawn: "Withdrawn",

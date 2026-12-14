@@ -1,8 +1,4 @@
-import { schemaCtx } from "@milkdown/core";
-import type { Root } from "@milkdown/kit/transformer";
-import { $remark } from "@milkdown/kit/utils";
 import type { Schema } from "@milkdown/prose/model";
-import type { Transformer } from "unified";
 import { type BlockSchema, typedBlockRefusal, validateBlockSchema } from "./block-schema.js";
 import { type MdastNode, remarkDecideTypedBlocks } from "./typed-block-drawing.js";
 
@@ -77,11 +73,13 @@ export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, s
 }
 
 /**
- * The live editor's typed-block step (sjawhar/legion#2433): the read-only parse's drawing decision, made
- * against the editor's schema, read the first time it parses (the remark processor is built
- * before the schema is). A refusal thrown from a paste let the browser insert the plain text
- * itself, its lines joined, so a directive the block schema refuses is drawn as its lines and a
- * paragraph line that opens like a directive stays text, as in the read-only parse.
+ * The live editor's typed-block step (sjawhar/legion#2433), the `'live'` mode of the parse list's
+ * typed-block step (./remark-plugins.ts): the read-only parse's drawing decision, made against
+ * the editor's schema, which `getSchema` answers and which is read the first time it parses (the
+ * editor's remark processor is built before the schema is). A refusal thrown from a paste let the
+ * browser insert the plain text itself, its lines joined, so a directive the block schema refuses
+ * is drawn as its lines and a paragraph line that opens like a directive stays text, as in the
+ * read-only parse.
  *
  * Unlike the read-only parse it keeps every `server` attribute. A paste carries a document the
  * server wrote, and that text can carry an answered ask block's `state`, `answered_by` and
@@ -90,16 +88,14 @@ export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, s
  * a pasted `state="answered"` is put back to the row's state once the paste settles, and once the
  * fleet is one build it takes them off the live tree, since the answer is held on the ask's node
  * alone. (A past version is drawn from the tree its server read, through `setDocumentJSON`, and
- * parses here no longer.) It must be registered after the mark plugins, so a block-level mark span
- * is a mark node when the fit check reads it.
+ * parses here no longer.) It runs after the mark plugins, so a block-level mark span is a mark
+ * node when the fit check reads it.
  */
-export function liveTypedBlocksRemarkPlugin(blockSchema: BlockSchema) {
+export function remarkLiveTypedBlocks(blockSchema: BlockSchema, getSchema: () => Schema) {
   validateBlockSchema(blockSchema);
-  return $remark("remarkLiveTypedBlocks", (ctx) => () => {
-    let decide: ReturnType<typeof remarkDecideTypedBlocks> | undefined;
-    return ((tree: MdastNode, file: { toString(): string }) => {
-      decide ??= remarkDecideTypedBlocks(ctx.get(schemaCtx), acceptedTypedBlock(blockSchema));
-      decide(tree, file);
-    }) as unknown as Transformer<Root, Root>;
-  });
+  let decide: ReturnType<typeof remarkDecideTypedBlocks> | undefined;
+  return (tree: MdastNode, file: { toString(): string }): void => {
+    decide ??= remarkDecideTypedBlocks(getSchema(), acceptedTypedBlock(blockSchema));
+    decide(tree, file);
+  };
 }

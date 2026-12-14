@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "claim": {
+      "$ref": "#/components/schemas/IssueClaim"
+    },
+    "external_links": {
+      "items": {
+        "$ref": "#/components/schemas/ExternalLink"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "status": {
+      "type": "string"
+    },
+    "subtree_done": {
+      "type": "integer"
+    },
+    "subtree_total": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "status",
+    "subtree_done",
+    "subtree_total",
+    "active_at",
+    "external_links"
+  ],
+  "type": "object"
+}

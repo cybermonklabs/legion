@@ -56,7 +56,11 @@ async function sweepLiveRegions(
   includeRoute = false
 ): Promise<void> {
   const regions = await page
-    .locator('#root :is([role="status"], [role="alert"], [aria-live], output)')
+    // MountedLiveViews is outside spec v6 R1's Shell boundary, though its generated DndContext
+    // accessibility node is a direct child of main.
+    .locator(
+      '#root :is([role="status"], [role="alert"], [aria-live], output):not(#main-content > [id^="DndLiveRegion-"][role="status"][aria-live="assertive"])'
+    )
     .evaluateAll(
       (elements, includeRoute) =>
         elements
