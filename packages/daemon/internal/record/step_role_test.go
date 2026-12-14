@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // checkerPlan is the plan `implementer checker` of issue at generation, its one task a in state at
@@ -294,6 +295,74 @@ func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
 			if worker := read.RunWorkerAt(runs, "", phase.Step); read.ObservedStepRole != tc.want || worker != tc.want {
 				t.Errorf("%s at step records the step role %q with %q working its step, want %q, the step of its own scope",
 					issue.Key, read.ObservedStepRole, worker, tc.want)
+			}
+		})
+	}
+}
+
+// The read of an issue serves a step role where the issue's step-run rows put it at step, and
+// none where they put it at any other phase, whatever the copy of its phase (issues.phase) says,
+// which only the workflow's one writer keeps. Each issue below runs the plan `implementer checker`
+// for each task, the checker's run of its task open, and its copy is written over by hand to name
+// another phase than its rows put it at:
+//
+//   - LEGION-216's one task a stands at its checker's step, so its rows put it at step: its copy
+//     says implementing, and it reads checker;
+//   - LEGION-217's task a stands at its implementer's step and b at its checker's: step ranks as
+//     implementing and a comes first in task id order, so its rows put it at implementing (the
+//     workflow's issuePhaseOfTasks): its copy says step, and it reads no step role.
+//
+// The fault it catches is the step role's gate read from issues.phase (its control:
+// observedStepRoleColumn as the release before wrote it, under which LEGION-216 reads none and
+// LEGION-217 reads checker).
+func TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	for _, tc := range []struct {
+		key string
+		// places is the place of each task of the issue, in task id order.
+		places []TaskPlace
+		copied phase.Phase
+		want   claim.Role
+	}{
+		{key: "LEGION-216", places: []TaskPlace{{Kind: PlaceStep, Position: 2}}, copied: phase.Implementing, want: "checker"},
+		{key: "LEGION-217", places: []TaskPlace{{Kind: PlaceStep, Position: 1}, {Kind: PlaceStep, Position: 2}}, copied: phase.Step},
+	} {
+		issue := issueFixture(tc.key)
+		v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+		var tasks []PlanTask
+		var steps []PlanStep
+		ids := []string{"a", "b"}[:len(tc.places)]
+		for i, id := range ids {
+			tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Check " + id + ".",
+				State: TaskRunning, Place: tc.places[i]})
+			steps = append(steps,
+				PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"},
+				PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 2, Role: "checker", Type: "review"})
+		}
+		inTx(t, st, func(tx pgx.Tx) {
+			putPlan(t, tx, v, tasks, steps)
+			for i, id := range ids {
+				if tc.places[i].Position == 2 {
+					stepRun(t, tx, issue.Key, issue.Generation, id, tc.places[i], "checker")
+				}
+			}
+			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+			_, err := tx.Exec(ctx, `update issues set phase = $2 where key = $1`, issue.Key, string(tc.copied))
+			must(t, err)
+		})
+		inTx(t, st, func(tx pgx.Tx) {
+			read, err := records.Issue(ctx, tx, issue.Key)
+			must(t, err)
+			if read == nil {
+				t.Fatalf("%s is not recorded after its write", issue.Key)
+			}
+			if read.Phase != tc.copied {
+				t.Fatalf("UNKNOWN: %s reads the copy of its phase %s, want %s, the copy written over: the case's premise", issue.Key, read.Phase, tc.copied)
+			}
+			if read.ObservedStepRole != tc.want {
+				t.Errorf("%s reads the step role %q with its copy at %s, want %q, from where its rows put it", issue.Key, read.ObservedStepRole, tc.copied, tc.want)
 			}
 		})
 	}

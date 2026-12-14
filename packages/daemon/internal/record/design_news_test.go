@@ -18,13 +18,15 @@ const (
 	newsCriteriaDoc = "doc-criteria"
 )
 
-// newsMember is a member of newsRoot's tree standing in at, in the workflow, with the step today's
-// line runs at that phase, which is what gives the phase a holder (Issue.RunWorkerAt reads a role
-// from a step, never from a phase). A phase that line holds no place of runs no step.
+// newsMember is a member of newsRoot's tree standing in at, in the workflow, running the step of
+// today's line that runs as at, where one does (RunningOf of a run with no plan rows): a role is
+// read from a step the issue runs (Issue.RunWorkerAt), never from its phase alone. The step names
+// no agent, as a step whose plan names none, so its news is the issue's own record (ToldRow).
 func newsMember(key string, at phase.Phase) Issue {
 	member := Issue{Key: key, Tree: newsRoot, Phase: at, Status: "in_progress", Generation: 1}
-	if role := lineRole(at); role != "" {
-		member.Running = []RunningStep{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: role, Phase: at}}
+	for _, step := range RunningOf(PhaseCopy{Phase: at}, false, nil) {
+		step.Agent, step.RunsAsAgent = "", ""
+		member.Running = append(member.Running, step)
 	}
 	return member
 }
