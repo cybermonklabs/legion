@@ -292,6 +292,10 @@ type Intake struct {
 	// once SettingsChanged has returned, so each configured project's starting point is queued by
 	// then: a test knows from it that a wake it sent has been handled. Nil outside tests.
 	wakeHandled func()
+	// replayed, when set, runs in readWhole between the replay's commits and the snapshot's record,
+	// so a test can stop the intake there, as a stop that comes between the two does. Nil outside
+	// tests.
+	replayed func()
 
 	mu sync.Mutex
 	// reported is when each line of reportEvery was last logged for each project, for the lines

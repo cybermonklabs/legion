@@ -1768,12 +1768,15 @@ func TestAReplayStoppedBeforeTheSnapshotRecordKeepsEveryDeferredLiveMove(t *test
 			daemon.serves(daemonStateIn("INFRA", tc.snapshot, inPhase("unrecorded snapshot"), tc.store, otherRun))
 			release := daemon.holds(t)
 			rig.clock.advance(ReadRetryAfter + time.Second)
-			floor, started := first.streamFloor(t.Context()), rig.clock.Now().UTC()
-			if err := writeReadStart(t.Context(), rig.database.Pool, "INFRA", started); err != nil {
-				t.Fatal(err)
-			}
-			answer := make(chan *wholeRead, 1)
-			go func() { answer <- first.fetchWhole(t.Context(), source, started) }()
+			// The real read, stopped between the replay's commits and the snapshot's record.
+			ctx, stop := context.WithCancel(t.Context())
+			first.replayed = stop
+			stopped := make(chan error, 1)
+			go func() {
+				var pending *wholeRead
+				_, err := first.readWhole(ctx, owed, &pending)
+				stopped <- err
+			}()
 			daemon.awaitServed(t, "the snapshot captured before the deferred live suffix", 2)
 			var live []string
 			var boundary int64
@@ -1788,13 +1791,8 @@ func TestAReplayStoppedBeforeTheSnapshotRecordKeepsEveryDeferredLiveMove(t *test
 			}
 			later := rig.publishMoves(tc.after, tc.after+1)
 			release()
-			read := testwait.Receive(t, "the captured snapshot before recording it", answer)
-			read.floor = floor
-			if read.failure != nil {
-				t.Fatal(read.failure)
-			}
-			if err := first.replaySnapshot(t.Context(), owed, read); err != nil {
-				t.Fatal(err)
+			if err := testwait.Receive(t, "the read the stop ends before its record", stopped); !errors.Is(err, context.Canceled) {
+				t.Fatalf("the read stopped after its replay answered %v, want the stop", err)
 			}
 			if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
 				t.Errorf("history before the unrecorded snapshot = %v, want %v", got, want)

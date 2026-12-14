@@ -828,19 +828,32 @@ func writeSkipped(ctx context.Context, tx pgx.Tx, project string, stateIDs []str
 // before it publishes it, so the read holds every event of a message published before it began, and
 // only a message skipped while it is in flight can be past its snapshot (recordWhole). So a read
 // owes no gap read for a message skipped before it, whatever sequence that message claims.
-func writeReadStart(ctx context.Context, db Execer, project string, started time.Time) error {
-	if _, err := db.Exec(ctx, `
-		insert into legion_event_cursors (project, state_url, last_read_started_at)
-		select $1, '', $2
+//
+// It also keeps on the cursor the least of floor, the stream end the read read before it asks the
+// daemon (streamFloor), and the floors of the reads before it since the cursor's baseline last moved
+// (read_floor, which migration 20261214111739's trigger clears where the baseline moves), and answers
+// that least floor, the one the read orders retained messages by (wholeRead.floor): every one of
+// those reads began after the baseline was set, so a message stored above any of their floors was
+// stored after it, and a read that a cut or a stop ended before it recorded anything leaves its floor
+// to the next. A nil floor, a read of the stream end that failed, leaves the stored one as it is; nil
+// is answered where neither is known, and for a key that is no Dispatch project.
+func writeReadStart(ctx context.Context, db store.Queryer, project string, started time.Time, floor *int64) (*int64, error) {
+	var least *int64
+	err := db.QueryRow(ctx, `
+		insert into legion_event_cursors (project, state_url, last_read_started_at, read_floor)
+		select $1, '', $2, $3::bigint
 		where exists (select 1 from projects where key = $1)
 		on conflict (project) do update set
 			last_read_started_at = greatest(legion_event_cursors.last_read_started_at,
 				excluded.last_read_started_at),
+			read_floor = least(legion_event_cursors.read_floor, excluded.read_floor),
 			skipped_state_ids = '{}', skipped_seqs = '{}'
-	`, project, started); err != nil {
-		return fmt.Errorf("record the start of a whole read of %s and empty the state messages it skipped past the cap: %w", project, err)
+		returning read_floor
+	`, project, started, floor).Scan(&least)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("record the start of a whole read of %s and empty the state messages it skipped past the cap: %w", project, err)
 	}
-	return nil
+	return least, nil
 }
 
 // resetCursor is what settingWritten does to project's cursor for a write of stateURL, inside tx,

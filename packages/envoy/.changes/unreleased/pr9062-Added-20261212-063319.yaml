@@ -46,8 +46,10 @@ body: |-
   A legacy cursor with no stream position scans retained messages from the stream's start, and
   records each one that something places after its baseline: a message of its run, a message of
   its store above its sequence whatever the run (a boot at its next sequence among them), a message
-  of the snapshot's store, or of its own above its sequence, stored after the stream end the read
-  read before it asked the daemon, the project's first retained message where it is of the
+  of the snapshot's store, or of its own above its sequence, stored after the least stream end that
+  a read since its baseline last moved read before it asked the daemon (kept on the cursor as
+  `read_floor`, so a read cut, stopped or failed before it recorded leaves it to the next), the
+  project's first retained message where it is of the
   snapshot's run serving the cursor's store, or, where its last move came by a delivered message
   that has left the stream (its newest `legion_reads` row by id, of kind `events` or a good read,
   is of kind `events` and under a week old), every retained message. A message of its store at or
@@ -83,9 +85,10 @@ body: |-
   keeps the cursor, every unrecorded move and every owed read, and owes the read of that address,
   made once due; any other setting write, or a delete, restarts the baseline.
   A trigger clears the stream position where an earlier build takes the cursor back or to another
-  store. The migrations
-  `20261212014541_legion_settings_retired_at`, `20261212023325_legion_pending_observations` and
-  `20261212184321_legion_event_cursors_stream_seq` only expand.
+  store, and another clears the kept floor where the baseline moves. The migrations
+  `20261212014541_legion_settings_retired_at`, `20261212023325_legion_pending_observations`,
+  `20261212184321_legion_event_cursors_stream_seq` and
+  `20261214111739_legion_event_cursors_read_floor` only expand.
 
   The whole read's line, `legion intake: whole read`, names its `transport` (`snapshot` or
   `address`), its `request`, for an address read after a request no daemon accepted,

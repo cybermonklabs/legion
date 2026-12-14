@@ -515,10 +515,10 @@ func (in *Intake) fillInPlace(ctx context.Context, msg *natsgo.Msg, project, sub
 }
 
 // streamFloor is the notification stream's last sequence on the state lanes (stateSubject), read
-// before a whole read begins (readWhole, wholeRead.floor), and nil for an intake with no
-// stored-message reader or where the read fails, which it logs at WARN: a good read that moves the
-// cursor then takes its stream position from its replay and from the position the cursor had in
-// the same store alone (cursor.afterRead), and places no message by the floor (replayPass).
+// before a whole read begins (readWhole), which keeps the least such floor since the cursor's
+// baseline last moved (writeReadStart, wholeRead.floor). It is nil for an intake with no
+// stored-message reader or where the read fails, which it logs at WARN: that read then orders
+// messages by the floor an earlier read kept, if any, and otherwise places none by it (replayPass).
 func (in *Intake) streamFloor(ctx context.Context) *int64 {
 	if in.stored == nil {
 		return nil

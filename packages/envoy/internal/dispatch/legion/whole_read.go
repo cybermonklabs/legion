@@ -244,9 +244,11 @@ type wholeRead struct {
 	started time.Time
 	at      time.Time
 	took    time.Duration
-	// floor is the stream end observed before the request, nil if that read failed. It stays fixed:
-	// a message of the snapshot's store, or of the cursor's above its sequence, stored after it is
-	// observably after the existing cursor's baseline (replayPass).
+	// floor is the least stream end observed before a request by the reads of the project since the
+	// cursor's baseline last moved, this read's among them (writeReadStart), nil where none was read.
+	// It stays fixed: a message of the snapshot's store, or of the cursor's above its sequence, stored
+	// after it is observably after the existing cursor's baseline (replayPass), however many reads a
+	// cut or a stop ended before this one.
 	floor *int64
 	// The snapshot prefix needs its own counter while the durable cursor still identifies the
 	// old run/store; otherwise a retry can confuse restored low counters with old high ones.
@@ -416,9 +418,9 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 	read := *pending
 	project := owed.source.Project
 	if read == nil || read.source != owed.source.Identity() {
-		floor := in.streamFloor(ctx)
 		started := in.clock.Now().UTC()
-		if err := writeReadStart(ctx, in.pool, project, started); err != nil {
+		floor, err := writeReadStart(ctx, in.pool, project, started, in.streamFloor(ctx))
+		if err != nil {
 			return nil, err
 		}
 		fetch, cut := context.WithCancelCause(ctx)
@@ -455,6 +457,12 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 	}
 	if err := in.replaySnapshot(ctx, owed, read); err != nil {
 		return nil, err
+	}
+	if in.replayed != nil {
+		in.replayed()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	recorded, err := in.finishWhole(ctx, owed, read)
 	if err != nil {
