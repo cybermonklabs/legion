@@ -102,6 +102,12 @@
 //     other than the own pull request of the task the event names, in the order of the links
 //     (record.Store.PullRequestLinksOf: repositories compared without case, then numbers), each
 //     read as PullRequest is.
+//   - CloseHeld: a link of the issue's set holds its close (workflow's setHolds: an open linked pull
+//     request, a link whose read is owed, or one refused as unserved or unreadable), or this
+//     process's boot has not yet taken the links of the running issues (the engine's awaitsBoot).
+//   - Entries, by Role: the highest entry the record holds for each role, over its runs of every
+//     generation and step and its phases rows (record.RoleEntryRun and record.PhaseRowsEntry, as the
+//     engine's enter reads them), which a generation's clear does not lower.
 //
 // What the review round reads beside these:
 //
@@ -262,17 +268,23 @@
 //   - judge_close: the close of the issue is judged again (the engine's judgeClose), since a next
 //     change waits for the merger's completion of the generation that merged (changeDue). It
 //     carries nothing and opens no wait.
+//   - take_merge: the runner takes, at T's move into merging, the merge GitHub already made of
+//     Merge, the pull request (Repo, Number), as the issue's own: the merge step's record written
+//     whole on Step (Task, Place, Role and Claim of the merge), and what the engine's take of the
+//     merge writes beside the move into verifying (its merge snapshot, the change it ends, the
+//     stored wait, the merge forward cleared, the row that writes close-wait.md, the first read of
+//     the checks and the close-waits notice). It opens no wait.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,
 // each owe with its open, or the stop of its task (with the stop's open where a failed step made
-// it); then the move's phase-finished notice (a held retro's before its retro-held notice, and
-// await_children with its awaiting-children notice in its place); then the round's tells (a return
-// that counts a review round posts the cap's message, tells the owner pr-blocked and prompts the
-// agents; a round stuck on a merge state messages the reviewer, then tells the owner); then
-// end_step; then rate_retro; then read_merge_state; then the answer to the caller, where there is
-// one. A report that is not current emits, after its closes, its judge_close, then its
-// report_step, and a late review its late_review effects. On an attesting plan the merge's gate
-// tells input heads and asks reads before the moots of the move it gates, a return of the inputs
+// it); then the move's phase-finished notice (a held retro's before its retro-held notice,
+// await_children with its awaiting-children notice in its place, and take_merge after it); then the
+// round's tells (a return that counts a review round posts the cap's message, tells the owner
+// pr-blocked and prompts the agents; a round stuck on a merge state messages the reviewer, then
+// tells the owner); then end_step; then rate_retro; then read_merge_state; then the answer to the
+// caller, where there is one. A report that is not current emits, after its closes, its judge_close,
+// then its report_step, and a late review its late_review effects. On an attesting plan the merge's
+// gate tells input heads and asks reads before the moots of the move it gates, a return of the inputs
 // tells their failed heads before it enters them and an input's round after the input's owe, and
 // the settle of the attestations emits its effects last (a step that answers the caller settles
 // nothing). A report already applied with the same body has no effect: the runner answers it
@@ -485,15 +497,21 @@
 // the head of the newest review the place's claim read on the task, at any place of its role
 // (Reviews gains it at this place), "" where the row holds only other claims' history; a place with
 // no row gains one only where that names a head or a history. Its role's entry rises to one above
-// the highest that role holds on any run of the issue; a run of the place's role and claim at that
-// entry, given, is kept (its claim OwnArchitect at the retro of a task whose owner does it); a
-// reviewer's start drops every linked pull request's decision; every task still owed for that place
-// and role is mooted as entry superseded; owe_task owes the step's task, carrying the report row now
-// holds and the move's reason, with its open, and Owed keeps it; the move's phase-finished notice
-// follows; and at its retro, T's RetroHeldTold empties, since a new run of the retro begins. An
+// the highest that role holds on any run of the issue or in Entries; a run of the place's role and
+// claim at that entry, given, is kept (its claim OwnArchitect at the retro of a task whose owner does
+// it); a reviewer's start drops every linked pull request's decision; every task still owed for that
+// place and role is mooted as entry superseded; owe_task owes the step's task, carrying the report
+// row now holds and the move's reason, with its open, and Owed keeps it; the move's phase-finished
+// notice follows; and at its retro, T's RetroHeldTold empties, since a new run of the retro begins. An
 // accepting place is the owner's acceptance: it keeps a run of its role and claim with no entry,
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
-// hands the architect the acceptance.
+// hands the architect the acceptance. A merging place takes a merge already made where PullRequest
+// merged as the issue's own (not MergedIntoIssueBase) and CloseHeld is false (the engine's
+// mergeClosesAtMove; else the merger is owed as at any place): its role's row there loses its
+// completion; no entry rises and no task is owed; every task still owed for that place and role is
+// mooted as entry superseded; T stands verifying at its merge; MergerOwed is whether a run of the
+// merger given its task stands there, the highest entry (the engine's mergedEntry); the move's
+// phase-finished notice follows; and take_merge asks the runner to take the merge.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
 // phase T stood at:
 //   - The place is T's retro and one of the three holds on the issue's acceptance holds it, the
