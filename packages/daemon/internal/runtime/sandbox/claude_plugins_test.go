@@ -11,12 +11,14 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // claudeArgvRecorder replaces the bridge executable, not the shell that selects its
@@ -69,7 +71,8 @@ func (r claudeArgvRecorder) run(t *testing.T, argv []string, credential *syscall
 	for i := range argv {
 		argv[i] = strings.ReplaceAll(argv[i], claudePluginDir, r.root)
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
+	cmd.WaitDelay = time.Second
 	cmd.Dir = r.dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
 	if credential != nil {
