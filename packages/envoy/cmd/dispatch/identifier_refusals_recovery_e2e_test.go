@@ -297,6 +297,23 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 			t.Fatal("unexpected length on chunked answer accepted")
 		}
 	})
+	t.Run("v1-replay-links-what-the-first-answer-linked", func(t *testing.T) {
+		const generic, specific = `</api/v2>; rel="successor-version"`, `</api/v2/issues>; rel="successor-version"`
+		key := stored
+		key.Path = "/api/v1/issues"
+		key.PublicHeaders = http.Header{"Content-Type": {"application/json"}, "Link": {generic}}
+		first := httpAnswer{status: http.StatusOK, header: http.Header{"Content-Type": {"application/json"}, "Link": {specific}}, body: body}
+		ans := good
+		ans.header = good.header.Clone()
+		ans.header.Set("Link", specific)
+		if res, err := recoveryCheckStoredReplay("v1-link", key, first, "control-key", idRefRecoveryPreferNone, ans, nil, win); err != nil || !res.Equal {
+			t.Fatalf("a replay that links the first answer's successor was rejected: %v %v", err, res.Differences)
+		}
+		ans.header.Set("Link", generic)
+		if res, err := recoveryCheckStoredReplay("v1-stored-link", key, first, "control-key", idRefRecoveryPreferNone, ans, nil, win); err != nil || res.Equal {
+			t.Fatal("a replay that links the stored fallback instead of the first answer's successor was accepted")
+		}
+	})
 	t.Run("status-entry-and-audience-values", func(t *testing.T) {
 		issue := model.Issue{Key: "RCV-101", Status: "in_progress", Title: "original"}
 		entries := []any{map[string]any{"key": "RCV-101", "status": "in_progress", "parent": nil, "previous_last_seq": 3, "issue": issue}}
