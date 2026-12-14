@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -137,6 +138,7 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 			return completeRaw(t, pool, engine, id, done)
 		}
 		bootBefore(t, pool, engine)
+		withCoreEvents(pool, engine)
 		fact = namedReport(t, pool, fact)
 		fact = heldAsRead(t, pool, documents, fact)
 		result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, engine, admissionStub{})
@@ -172,10 +174,33 @@ func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fa
 }
 
 // completion is the handler the completion route applies a completion under id through: the
-// workflow core's runner, built over engine's writes and on engine's clock as the daemon builds
-// it over its own engine, given each completion as the route sends it (routed).
+// workflow core's runner over engine (runnerOf), given each completion as the route sends it
+// (routed).
 func completion(pool store.TxPool, engine *Engine, id string) intake.Handler {
-	return routedCompletion{workflowcore.Completion(workflowcore.Runner(pool, workflowcore.New(engine.store, engine)).WithClock(engineClock{engine}), id)}
+	withCoreEvents(pool, engine)
+	return routedCompletion{workflowcore.Completion(runnerOf(pool, workflowcore.New(engine.store, engine), engine), id)}
+}
+
+// runnerOf is the workflow core's runner of core, the adapter over engine's writes, on engine's
+// clock, as the daemon builds it over its own engine (internal/daemon's openWorkflow).
+func runnerOf(pool store.TxPool, core workflowcore.Core, engine *Engine) workflowcore.CompletionRunner {
+	return workflowcore.Runner(pool, core).WithClock(engine)
+}
+
+// coreEventsSet orders the one setting of each test engine's door to the runner (withCoreEvents)
+// before every apply that reads it.
+var coreEventsSet sync.Mutex
+
+// withCoreEvents has engine raise the workflow core's events through a runner over it on pool, as
+// the daemon's wiring has its own engine, once for each engine: the engine's pull request handlers
+// raise the held implementation's event through it.
+func withCoreEvents(pool store.TxPool, engine *Engine) {
+	coreEventsSet.Lock()
+	defer coreEventsSet.Unlock()
+	if engine.coreEvents == nil {
+		core := workflowcore.New(engine.store, engine)
+		engine.UseCoreEvents(workflowcore.NewEvents(pool, runnerOf(pool, core, engine), core))
+	}
 }
 
 // routedCompletion is runner, the runner's handler, given each completion as the route sends it.
@@ -236,11 +261,6 @@ func writesRecord(role claim.Role, issue *record.Issue) bool {
 	}
 	return false
 }
-
-// engineClock is engine's clock as the runner reads it.
-type engineClock struct{ engine *Engine }
-
-func (c engineClock) Now() time.Time { return c.engine.now() }
 
 // heldAsRead is fact, where it is a plan given that carries no read of the plan in force
 // (intake.PlanGiven.Held), with the read register_plan makes before its fact (api's heldAt): the
