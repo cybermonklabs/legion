@@ -24,6 +24,8 @@ builds:
       ENVOY_OBSERVATION_CLOCK: native
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
+      ENVOY_OIDC_ISSUER: http://127.0.0.1:9
+      ENVOY_OIDC_AUDIENCE: envoyload
     flags:
       roleKeepWindowBuild: 30s
   - program: dispatch

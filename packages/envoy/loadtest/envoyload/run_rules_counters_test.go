@@ -19,6 +19,7 @@ type counterRunOptions struct {
 	events         string
 	fault          string
 	knobs          string
+	settings       string
 }
 
 // counterTestRun is a load run of four listener machines, machine-0 with a second generation, the
@@ -46,6 +47,10 @@ func counterTestRun(t *testing.T, o counterRunOptions) *RunFile {
 	if knobs == "" {
 		knobs = "{}"
 	}
+	settings := o.settings
+	if settings == "" {
+		settings = "{}"
+	}
 	return runTestFile(t, fmt.Sprintf(`checks: %s
 driver: listener
 executor: load
@@ -56,6 +61,7 @@ builds:
     commit: 0123456789abcdef0123456789abcdef01234567
     tags: %s
     before_counters: %t
+    settings: %s
   - program: dispatch
     digest: %s
 programs:
@@ -109,7 +115,7 @@ session_assignment:
 %ssettle:
   bound: 2m
 knobs: %s
-`, o.checks, o.mustPass, tags, o.beforeCounters, runTestDigest, shares, events, fault, knobs))
+`, o.checks, o.mustPass, tags, o.beforeCounters, settings, runTestDigest, shares, events, fault, knobs))
 }
 
 // counterTestEvent is one entry of a phase's events: name at at, with each of params a "key:
@@ -434,6 +440,13 @@ func TestACountersRunFileRefusesWhatItsChecksForbid(t *testing.T) {
 			counterRunOptions{checks: "[h-v-counters]", tags: "[envoyharnessfault]", events: counterTestEvent("registration_refusal", "5m", "cause: consumer_error", "listener: machine-2-a")},
 			"counters-refusal-faults-need-the-refusal-build",
 			counterRunOptions{checks: "[h-v-counters]", tags: "[envoyharnessrefusal]", events: counterTestEvent("registration_refusal", "5m", "cause: consumer_error", "listener: machine-2-a")},
+		},
+		{
+			"identity_issuer_unavailable at a listener with no identity issuer",
+			counterRunOptions{checks: "[h-v-counters]", events: counterTestEvent("registration_refusal", "5m", "cause: identity_issuer_unavailable", "listener: machine-2-a")},
+			"counters-issuer-refusal-needs-an-issuer",
+			counterRunOptions{checks: "[h-v-counters]", settings: "{ENVOY_OIDC_ISSUER: 'http://127.0.0.1:9', ENVOY_OIDC_AUDIENCE: envoyload}",
+				events: counterTestEvent("registration_refusal", "5m", "cause: identity_issuer_unavailable", "listener: machine-2-a")},
 		},
 	}
 	for _, r := range rows {

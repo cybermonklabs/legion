@@ -95,6 +95,7 @@ func init() {
 	RegisterRunRule("counters-gauge-case-knob", namesKnob(gaugeCaseKnob), gaugeCaseRule)
 	RegisterRunRule("counters-probe-stops-knob", namesKnob(probeStopsKnob), probeStopsRule)
 	RegisterRunRule("counters-refusal-faults-need-the-refusal-build", namesEvent(registrationRefusalEvent), refusalFaultsBuild)
+	RegisterRunRule("counters-issuer-refusal-needs-an-issuer", namesEvent(registrationRefusalEvent), issuerRefusalBuild)
 	RegisterRunRule("counters-api-operation-needs-its-control", namesEvent(apiOperationEvent), apiOperationRunRule)
 }
 
@@ -435,6 +436,22 @@ func refusalFaultsBuild(rf *RunFile) error {
 	for _, p := range phaseEvents(rf, []string{registrationRefusalEvent}) {
 		if cause := eventString(p.event.Params, "cause"); refusalMakers[cause].route == refusalByFault {
 			errs = append(errs, fmt.Errorf("%s: the cause %s is planted by cmd/listener/fault_refusal_%s.go, which only a listener build with tags: [%s] holds", p.where, cause, cause, refusalBuildTag))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// issuerRefusalBuild refuses a run whose registration_refusal names identity_issuer_unavailable
+// unless its listener build sets the identity issuer pair: a listener with no issuer answers an
+// identity token as any unknown bearer, 401, and the cause's 503 needs an issuer it cannot read.
+func issuerRefusalBuild(rf *RunFile) error {
+	if build, ok := listenerBuild(rf); ok && build.Settings["ENVOY_OIDC_ISSUER"] != "" && build.Settings["ENVOY_OIDC_AUDIENCE"] != "" {
+		return nil
+	}
+	var errs []error
+	for _, p := range phaseEvents(rf, []string{registrationRefusalEvent}) {
+		if eventString(p.event.Params, "cause") == "identity_issuer_unavailable" {
+			errs = append(errs, fmt.Errorf("%s: identity_issuer_unavailable needs a listener build that sets ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE, the issuer one no server of the run serves", p.where))
 		}
 	}
 	return errors.Join(errs...)
