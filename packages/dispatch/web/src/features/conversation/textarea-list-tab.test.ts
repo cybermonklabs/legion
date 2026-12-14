@@ -3141,11 +3141,14 @@ for (const [text, mark] of [
   ["- Zero\n- Title\n  ===\n- Bravo", "Ti"],
   ["- Alpha\n  # Heading\n- Bravo", "# Head"],
   ["- Alpha\n  > quoted words\n- Bravo", "> quoted"],
+  ["- Zero\n  - >\n    > - b\n- Bravo", "  - >"],
+  ["- Zero\n  - >\n    > b\n- Bravo", "  - "],
   ["- Alpha\n\n      code\n- Bravo", "co"],
   ["- Alpha\n  ```\n  code\n  ```\n- Bravo", "co"],
   ["- [ ] Zero\n- [ ] Alpha\n  > quoted\n- [ ] Bravo", "> quo"],
   ["> - Zero\n> - # Title\n> - Bravo", "# Ti"],
   ["> - Zero\n> - > a b\n> - Bravo", "> a"],
+  ["> - Zero\n>   - >\n>     > - b\n> - Bravo", "  - >"],
 ] as const) {
   for (const outdent of [false, true]) {
     test(`${outdent ? "Shift+Tab" : "Tab"} in a heading, a quote or code inside an item is the browser's own: ${JSON.stringify(text)} after ${JSON.stringify(mark)}`, () => {

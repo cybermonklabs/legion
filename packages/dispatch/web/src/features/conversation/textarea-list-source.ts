@@ -81,7 +81,8 @@ function itemWords(text: string, node: Block): boolean {
  *  of the item's own paragraphs (`itemWords`). Each line that GFM reads as part of another block
  *  inside an item is none: a heading, a quote, a table, code, indented or fenced, an HTML block or
  *  a thematic break, also where the block starts on the item's marker line, as in `- # Title`,
- *  `- > a b`, `- ```js` or `- | a | b |`. A list inside such a quote holds items whose own
+ *  `- > a b`, `- ```js` or `- | a | b |`. A quote's lines before its first block are its own too,
+ *  as the marker line of `- >` over `  > b`. A list inside such a quote holds items whose own
  *  paragraphs are list item lines, and a quote that holds a list keeps its items' paragraphs list
  *  item lines. Each block outside every item is no list item line either. On such a line the list
  *  keys do what they do outside a list, as the Proof editor's list Tab moves only the items whose
@@ -94,18 +95,26 @@ export function blockLines(text: string, blocks: readonly Block[]): ReadonlySet<
   const visit = (nodes: readonly Block[], inItem: boolean) => {
     for (const node of nodes) {
       if (node.type === "listItem") visit(node.children, true);
-      else if (node.type === "list" || node.type === "blockquote") visit(node.children, false);
-      else if (!(inItem && itemWords(text, node))) {
+      else if (node.type === "list") visit(node.children, false);
+      else if (node.type === "blockquote") {
+        const first = node.children[0]?.position?.start.offset;
+        const from = node.position?.start.offset;
+        const to = first === undefined ? blockEnd(text, node) : lineStart(text, first) - 1;
+        if (from !== undefined && to !== undefined) addLines(from, to);
+        visit(node.children, false);
+      } else if (!(inItem && itemWords(text, node))) {
         const from = node.position?.start.offset;
         const to = blockEnd(text, node);
-        if (from === undefined || to === undefined) continue;
-        for (let at = lineStart(text, from); at <= to; ) {
-          lines.add(at);
-          const newline = text.indexOf("\n", at);
-          if (newline === -1) break;
-          at = newline + 1;
-        }
+        if (from !== undefined && to !== undefined) addLines(from, to);
       }
+    }
+  };
+  const addLines = (from: number, to: number) => {
+    for (let at = lineStart(text, from); at <= to; ) {
+      lines.add(at);
+      const newline = text.indexOf("\n", at);
+      if (newline === -1) break;
+      at = newline + 1;
     }
   };
   visit(blocks, false);
