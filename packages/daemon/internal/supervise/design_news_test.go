@@ -476,6 +476,31 @@ func TestARestartCreditsTheNewsOfTheShimsRecordOfTheTasksID(t *testing.T) {
 	}
 }
 
+// A task carrying news that no prompt carried yet — queued behind a turn of the agent's own — has
+// no shim record stored with it, and after a restart its first prompt starts one: the turn that
+// prompt starts confirms the task with the news it carried.
+func TestARestartCreditsTheNewsOfATaskNoPromptCarriedBefore(t *testing.T) {
+	tc := newsCarryingStarts()[0]
+	answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+	h := newsHarness(t, answer)
+	h.reach(StateReady)
+	h.must(StreamTurnStart{Claim: testToken})
+	h.must(tc.start)
+	h.wantPrompts(0)
+	if stored, ok := h.store.delivery(testToken); !ok || stored.ShimRecord.Generation != 0 {
+		t.Fatalf("stored delivery queued behind the agent's own turn = %+v (held %t), want it recording no shim record", stored, ok)
+	}
+
+	h.restart()
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: testToken})
+	stored, ok := h.store.delivery(testToken)
+	if !ok || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Carried, tc.start.News) {
+		t.Fatalf("stored delivery after its first prompt's turn started = %+v (held %t), want it confirmed crediting %s", stored, ok, tc.start.News)
+	}
+}
+
 // A relaunched claim that holds nothing at its ready holds the daemon's own delivery of what the
 // relaunch ended (queueRelaunch), and a task carrying news that arrives while no prompt of that
 // delivery waits on a result takes its place (replaceable), as any newer task does. The relaunch
