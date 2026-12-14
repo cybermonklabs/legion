@@ -280,6 +280,10 @@ type Intake struct {
 	// it shortens firstRetry, so no test waits out a production bound.
 	acceptBound, transferBound time.Duration
 	maxReads                   int
+	// scanBudget is the most bytes of message payloads a scan of the stream holds (Intake.survey):
+	// scanPayloadBudget, which newIntake sets. A test lowers it, so a scan reads its messages again
+	// where it records them (Intake.full).
+	scanBudget int
 	// takeOverHook, when set, is handed takenOver's body at each take-over and runs it, at once or
 	// later, so a test can hold the body back until the messages its schedule needs are keyed. Nil
 	// outside tests: takenOver then runs its body itself.
@@ -377,7 +381,7 @@ type storedMessage = bus.StoredMessage
 func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
 	return &Intake{pool: pool, settingsWake: settingsWake, clock: clock.Real(),
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
-		acceptBound: contracts.LegionStateSnapshotAccept, transferBound: RequestTimeout, maxReads: stateMaxReads,
+		acceptBound: contracts.LegionStateSnapshotAccept, transferBound: RequestTimeout, maxReads: stateMaxReads, scanBudget: scanPayloadBudget,
 		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{},
 		snapshots: map[string]*snapshotWait{}, gapAt: map[string]fillPosition{}}
 }

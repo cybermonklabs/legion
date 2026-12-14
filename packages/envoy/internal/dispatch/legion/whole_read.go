@@ -131,24 +131,6 @@ var (
 // a stop of the intake cuts short logs none of them (readWhole).
 const wholeReadLine = "legion intake: whole read"
 
-// fillLine is the log line of each fill of a project's cursor from the state messages the
-// notification stream holds past it that took or skipped any message, or that messages past
-// stateMaxWaiting called for (Intake.fill), at INFO, naming the project, the subject read, the
-// sequence the scan starts from (from, stream_seq + 1, or 1 for a bootstrap) and the last message
-// read (through), how many of the project's state
-// messages it took and how many messages it skipped (another project's, a snapshot answer's part,
-// one that does not decode, one of a store the cursor drops or another store), how many of the
-// project's messages past stateMaxWaiting were acknowledged beside its runner since the last fill
-// they called for started (pastCap, 0 for a fill they did not call for: Intake.queueFill), and its
-// result: filled when all retained messages were taken; gap at missing sequences or a counter
-// rollback; unavailable with no established source/store, no reader, or a changed source.
-// A failed stream read returns an error and is retried before recording any snapshot.
-const fillLine = "legion intake: the cursor took the state messages the stream holds past it"
-
-// fillReadFailedLine reports a retained-message read that must succeed before a snapshot can
-// replace the project's observations. The runner retries it while keeping its message in hand.
-const fillReadFailedLine = "legion intake: read retained state messages; retrying before recording a snapshot"
-
 // sourceMovedLine is the log line of a whole read, or of the late answer of one the intake cut
 // short, whose project's source names another daemon than the one read when it lands, after a write
 // or a delete of the setting, at INFO, naming the project and the read's reason: it is not recorded
@@ -263,6 +245,9 @@ type wholeRead struct {
 	replayFloor int64
 	// A good answer may not yet authorize the baseline switch across an interleaved live suffix.
 	deferred bool
+	// replay is what the read's replay answered (Intake.replaySnapshot), from which a replay of the
+	// same read made again goes on.
+	replay replayResult
 	// failure is why the read is a failed one, nil for a good read.
 	failure error
 	// transport is how the read took its state (transportSnapshot, transportAddress), request the
@@ -463,8 +448,23 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 		}
 		*pending = read
 	}
-	if err := in.replaySnapshot(ctx, owed, read); err != nil {
+	replay, err := in.replaySnapshot(ctx, owed, owed.message, read, read.replay)
+	if err != nil {
 		return nil, err
+	}
+	read.replay = replay
+	read.replayFloor, read.replaySeq, read.retryOwed, read.deferred = replay.floor, replay.seq, replay.retryOwed, replay.deferred
+	if read.failure != nil && in.stored != nil {
+		// A failed read of a cursor with no stream position places nothing against its retained
+		// messages, so it records no observations over them.
+		source, current, found, err := in.position(ctx, project)
+		if err != nil {
+			return nil, err
+		}
+		if found && source.Identity() == read.source && current.follows(read.source) && current.stateID != nil &&
+			current.lastSeq != nil && current.streamSeq == nil {
+			read.observed = false
+		}
 	}
 	if in.replayed != nil {
 		in.replayed()
