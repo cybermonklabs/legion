@@ -926,8 +926,9 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 }
 
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held
-// from it included, as by a failed merger's claim, an escalation, a stopped task's hold or the hold
-// the upgrade's data move left an issue that was held in production_check. The merge is what ends
+// from it included, as by a failed merger's claim, an escalation or the hold the upgrade's data move
+// left an issue that was held in production_check, and a task stopped at its merge, which stands
+// there with no hold. The merge is what ends
 // merging, so a merged pull request there is a merge still to be taken rather than a merger still
 // at work. It stays a question of its own rather than folding into record.Accepted: a root in
 // retro has been accepted and does not await its merge, and this is what takes an issue's merge

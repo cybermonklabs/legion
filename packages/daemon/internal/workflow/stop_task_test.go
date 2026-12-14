@@ -10,8 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -491,5 +493,41 @@ func TestAStoppedTaskWorksAtNoAct(t *testing.T) {
 				t.Fatalf("%s queued the starts %+v, want none", tc.name, starts)
 			}
 		})
+	}
+}
+
+// A stopped task's round tells nobody: no fact about its pull request reads a review round of it.
+// LEGION-208 stands in reviewing on the default plan, its reviewer's round waiting on GitHub's
+// read of the head, when its owner stops the task. The reviewer's approval and GitHub's draft
+// answer for that head then leave the task stopped at its step and queue no review-stuck notice to
+// the architect and no "the round you approved is stuck" message to the stopped reviewer, whose
+// process the stop ended. The twin is TestAnApprovalOnADraftHeadGitHubLaterReportsCleanMovesOnAndTellsOnce,
+// the same facts on a running task, which tell both once.
+//
+// The fault it catches is a round read for a stopped task at its place's phase (its control:
+// settleReview without its test of the task's state, under which the draft answer writes the
+// notice and the message).
+func TestAStoppedTasksRoundTellsNobody(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedMergeStateRound(t, pool, record.MergeStateUnread)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "the owner's stop", apply("stop", ownersStop(t, issueOf(t, pool, engine, "LEGION-208"), plan.DefaultTask)))
+	stopped := taskOf(t, pool, engine, "LEGION-208")
+
+	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
+	apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
+
+	if task := taskOf(t, pool, engine, "LEGION-208"); task.State != record.TaskStopped || task.Place != stopped.Place {
+		t.Fatalf("the task after the approval and the draft read = %s at %+v, want stopped at %+v", task.State, task.Place, stopped.Place)
+	}
+	if told := reviewStuckNotices(t, pool); len(told) != 0 {
+		t.Fatalf("review-stuck notices %+v, want none: a stopped task's round is read by nobody", told)
+	}
+	if messages := stuckRoleMessages(t, pool); len(messages) != 0 {
+		t.Fatalf("stuck messages to the reviewer %v, want none: its process the stop ended", messages)
 	}
 }

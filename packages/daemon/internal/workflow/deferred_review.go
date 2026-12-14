@@ -88,7 +88,7 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 // and the phase its reviewer's step stands at is that task's standing (TaskScope.at).
 func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by string) error {
 	issue, at := s.issue, s.at()
-	if !record.InWorkflow(issue) {
+	if !record.InWorkflow(issue) || s.stopped() {
 		return nil
 	}
 	if _, owed := record.OwedMergeForward(*pr, issue, nil, at); owed {

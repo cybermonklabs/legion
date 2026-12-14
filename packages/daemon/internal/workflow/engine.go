@@ -832,8 +832,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // start this writes, and each start it leaves to a later fact, whose wait keeps the re-admission:
 // the return out of awaiting_children of a root whose open children hold the retried phase
 // (record.ChildrenWait.Readmission), a step that waits for its agent (record.WaitedStart), and the
-// first step of a stopped task left waiting at no act, which admission or a need's completion
-// starts (waitAtNoAct, startReady).
+// first step of a held task left waiting at no act (retryPhaseAs), which admission or a need's
+// completion starts (waitAtNoAct, startReady).
 //
 // The observation is taken into the value the retry writes (observedIssue), so the one row this
 // transaction writes for the issue carries both: the recorded status kept, which stops
@@ -4255,7 +4255,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// A stopped task stands at its place but works there no more, so no fact moves it: only a later
 	// version of its plan that changes it starts it again (restartTask). The merge of a task stopped
 	// at its merge runs it before it moves it (takeMerge).
-	if s.walk.Stored && s.walk.State == record.TaskStopped {
+	if s.stopped() {
 		return nil
 	}
 	// The row comes from the table of the task's walk: the line of its plan's task, or today's

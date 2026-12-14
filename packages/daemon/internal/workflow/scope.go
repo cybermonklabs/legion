@@ -51,6 +51,14 @@ func (s TaskScope) at() phase.Phase {
 	return at
 }
 
+// stopped says whether s's task is stopped: it stands at its place, which at reads, but works
+// there no more, so no fact moves it (transition) and no fact reads a round or a completion of its
+// step (settleReview, finishDeferredReview, heldImplementationReady) until a later version of its
+// plan starts it again (restartTask).
+func (s TaskScope) stopped() bool {
+	return s.walk.Stored && s.walk.State == record.TaskStopped
+}
+
 // hold is the hold s's task stands in (standing), nil where it is not held.
 func (s TaskScope) hold() *record.Hold {
 	_, hold := s.standing()
