@@ -574,8 +574,8 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-209" },
       "grant.json",
     ],
-    // An implementing round's completion names the Dispatch handoff record and the pushed tip,
-    // which the legion tool found in the pane; the daemon answers an empty object.
+    // An implementing round's completion carries its handoff report and the pushed tip, which the
+    // legion tool found in the pane; the daemon answers an empty object.
     [
       "handoffComplete",
       "/legion/v1/handoff/complete",
@@ -584,8 +584,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         summary: "done",
         verdict: "",
         commit: "abc123",
-        handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-        handoffVersion: 2,
+        report: '{"head":"abc123"}',
       },
       "handoff-complete.json",
     ],
@@ -598,8 +597,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         summary: "the proof is thin",
         verdict: "fail",
         commit: "abc123",
-        handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-        handoffVersion: 3,
+        report: '{"head":"abc123"}',
         returnTo: 1,
       },
       "handoff-complete.json",
@@ -1152,8 +1150,7 @@ test("the registration, the grant and the handoff completion are read whole when
     summary: "done",
     verdict: "",
     commit: "abc123",
-    handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-    handoffVersion: 2,
+    report: '{"head":"abc123"}',
   });
   expect(completion).toEqual(completed as never);
   expect(completion).not.toHaveProperty("mergeQueuePosition");

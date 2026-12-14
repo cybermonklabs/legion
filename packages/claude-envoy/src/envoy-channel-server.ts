@@ -3551,16 +3551,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
       const legionRuntime: LegionToolRuntime = {
         daemon,
         claim: () => claim?.capability(),
-        // The pane's own environment and PATH's jj, and the Dispatch this session's envoy.json
-        // names, which the pane's `dispatch handoff-write` wrote the record to.
+        // The pane's own environment and PATH's jj: the report the call gives goes to the daemon,
+        // which writes the handoff record.
         env: process.env,
-        handoffReport: paneHandoffReport(
-          configFile,
-          process.env,
-          directory,
-          identity.id,
-          CLAUDE_ENVOY_USER_AGENT,
-        ),
+        handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       // The request's signal aborts on the client's notifications/cancelled, which ends a wait

@@ -115,6 +115,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "escalate",
     "sign_off",
     "report_defect",
+    "submit_review",
     "withdraw_defect",
     "close_root",
     "rerun_child",
@@ -135,6 +136,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "declare_wait",
     "read_build",
     "report_defect",
+    "submit_review",
   ],
   controller: [
     "read_build",
@@ -674,6 +676,11 @@ function toolSchema(pi: PiApi): unknown {
     plan_reason: phaseOp.plan_reason,
     return_to: phaseOp.return_to,
     failed_tasks: phaseOp.failed_tasks,
+    report: phaseOp.report,
+    event: phaseOp.event,
+    body: phaseOp.body,
+    comments: phaseOp.comments,
+    pull_request: phaseOp.pull_request,
     round: phaseOp.round,
     defect: phaseOp.defect,
     head: phaseOp.head,
@@ -1028,6 +1035,7 @@ export function createLegionTool(deps: {
       after:
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
+        PHASE_OP_SENTENCES.submitReview +
         "withdraw_defect (issue, defect, reason) is the owning architect's: it takes back a defect of an issue you own, by the id " +
         "report_defect answered, saying why. The daemon refuses it from any other caller (DEFECT_WITHDRAW_NOT_OWNER), for a defect it " +
         "does not hold (DEFECT_NOT_FOUND), for a check's own defect (DEFECT_IS_A_CHECK), for one a merged change carries " +
