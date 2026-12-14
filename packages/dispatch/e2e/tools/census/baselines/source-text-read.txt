@@ -1,28 +1,17 @@
 packages/dispatch/e2e/__tests__/catalog-inventory.test.ts	readFileSync(join(repo, manifest), "utf8")
-packages/dispatch/e2e/__tests__/census.test.ts	readFileSync(baselinePath(root, ruleId), "utf8")
 packages/dispatch/e2e/__tests__/census.test.ts	readFileSync(baselinePath(root, ruleId), "utf8")	#7119
-packages/dispatch/e2e/__tests__/census.test.ts	readFileSync(headsPath(repo.root), "utf8")
-packages/dispatch/e2e/__tests__/census.test.ts	readFileSync(headsPath(repo.root), "utf8")
 packages/dispatch/e2e/__tests__/census.test.ts	readFileSync(headsPath(repo.root), "utf8")	#7119
 packages/dispatch/e2e/__tests__/census.test.ts	readFileSync(headsPath(repo.root), "utf8")	#7119
-packages/dispatch/e2e/__tests__/census.test.ts	readFileSync(join(capturedDirectory, name), "utf8")
 packages/dispatch/e2e/__tests__/census.test.ts	readFileSync(join(capturedDirectory, name), "utf8")	#7119
-packages/dispatch/e2e/__tests__/census.test.ts	readFileSync(pluginConfig, "utf8")
-packages/dispatch/e2e/__tests__/census.test.ts	readFileSync(traceFile, "utf8")
 packages/dispatch/e2e/__tests__/census.test.ts	readFileSync(traceFile, "utf8")	#7119
 packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts	readFileSync(`${tree}${path}`, "utf8")
 packages/dispatch/e2e/__tests__/editor-import-rule.test.ts	readFileSync(join(web, path), "utf8")
 packages/dispatch/e2e/__tests__/fake-models.test.ts	readFileSync(files.certificate, "utf8")	#3924
 packages/dispatch/e2e/__tests__/fake-models.test.ts	readFileSync(token, "utf8")	#3924
-packages/dispatch/e2e/__tests__/listing-cache.test.ts	readFileSync(paths.events, "utf8")
-packages/dispatch/e2e/__tests__/listing-cache.test.ts	readFileSync(paths.holding, "utf8")
-packages/dispatch/e2e/__tests__/listing-cache.ts	readFileSync(join(repository, file))
-packages/dispatch/e2e/__tests__/listing-cache.ts	readFileSync(path, "utf8")
 packages/dispatch/e2e/__tests__/local-instance-support.test.ts	Bun.file(path)
 packages/dispatch/e2e/__tests__/module-timing-collector.test.ts	readFileSync(entry, "utf8")
 packages/dispatch/e2e/__tests__/module-timing-fixtures.ts	readFileSync(file, "utf8")
 packages/dispatch/e2e/__tests__/module-timing-fixtures.ts	readFileSync(join(witnesses, file), "utf8")
-packages/dispatch/e2e/__tests__/no-fixed-wait.test.ts	readFileSync(pluginConfig, "utf8")
 packages/dispatch/e2e/__tests__/no-fixed-wait.test.ts	readFileSync(pluginConfig, "utf8")	#7119
 packages/dispatch/e2e/__tests__/outside-edge-refusals-fixtures.ts	readFileSync(log, "utf8")
 packages/dispatch/e2e/__tests__/outside-path-reach-fixtures.ts	readFileSync(where)
@@ -30,12 +19,7 @@ packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	readFileSync(join(dir,
 packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	readFileSync(join(dir, file), "utf8")
 packages/dispatch/e2e/__tests__/reading-walk.test.ts	readFileSync(path, "utf8")
 packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	readFileSync(handOverPath, "utf8")
-packages/dispatch/e2e/__tests__/report-gate.test.ts	readFileSync(file, "utf8")
-packages/dispatch/e2e/__tests__/report-gate.test.ts	readFileSync(file, "utf8")
-packages/dispatch/e2e/__tests__/report-gate.test.ts	readFileSync(join(options.source, jobsFile), "utf8")
 packages/dispatch/e2e/__tests__/shard-weights-clean.test.ts	readFileSync(ran.table, "utf8")
-packages/dispatch/e2e/__tests__/stays-fixed-waits-inventory.test.ts	readFileSync(join(dispatchDir, file), "utf8")
-packages/dispatch/e2e/__tests__/stays-row-guards-inventory.test.ts	readFileSync(join(dispatchDir, file), "utf8")
 packages/dispatch/e2e/__tests__/stub-answers-inventory.test.ts	readFileSync(current, "utf8")	#7116
 packages/dispatch/e2e/__tests__/stub-answers-inventory.test.ts	readFileSync(filePath, "utf8")	#7116
 packages/dispatch/e2e/__tests__/stub-recordings.test.ts	readFileSync(join(recordings, file), "utf8")
@@ -62,30 +46,22 @@ packages/dispatch/e2e/job-token-live.ts	readFileSync(issuerLog, "utf-8")
 packages/dispatch/e2e/review-routes.ts	readFileSync(path, "utf8")	#3924
 packages/dispatch/e2e/stub/stack-declaration.ts	readFileSync(join(directory, file), "utf8")
 packages/dispatch/e2e/stub/static-server.ts	Bun.file(file)	#7116
-packages/dispatch/e2e/tools/census/files.ts	readFileSync(join(rootDir, path), "utf8")
 packages/dispatch/e2e/tools/census/files.ts	readFileSync(join(rootDir, path), "utf8")	#7119
 packages/dispatch/e2e/tools/check-table-controls-coverage.ts	readFileSync(file, "utf8")
 packages/dispatch/e2e/tools/compare-recordings.ts	readFileSync(join(root, name), "utf8")
 packages/dispatch/e2e/tools/module-timing-records.ts	readFileSync(file, "utf8")
-packages/dispatch/e2e/tools/report-gate.ts	Bun.file(path)
-packages/dispatch/e2e/tools/report-gate.ts	readFileSync(listed.path, "utf8")
-packages/dispatch/e2e/tools/report-gate.ts	readFileSync(path, "utf8")
-packages/dispatch/e2e/tools/report-gate.ts	readFileSync(path, "utf8")
 packages/dispatch/e2e/tools/row-map.ts	readFileSync(`${suiteDirectory}${file}`, "utf8")
 packages/dispatch/e2e/tools/row-map.ts	readFileSync(join(committedRecordings, name), "utf8")
-packages/dispatch/e2e/tools/shard-weights.ts	readFileSync(file, "utf8")
 packages/dispatch/e2e/visual.e2e.ts	readFileSync(path, "utf8")
 packages/dispatch/e2e/writer-refusals-dpop-pem.ts	readFileSync(jwkFile, "utf8")	#7089
 packages/dispatch/e2e/writer-refusals-session.ts	readFileSync(keyFile, "utf8")	#7089
 packages/dispatch/e2e/writer-refusals-session.ts	readFileSync(tokenFile, "utf8")	#7089
 packages/dispatch/e2e/zero-wait-probes.ts	readFileSync(path, "utf8")
 packages/dispatch/web/src/__tests__/captured-answers.ts	readFileSync(new URL(capturedPath(file), webSource), "utf8")	#7045
-packages/dispatch/web/src/__tests__/clock-movers.ts	readFileSync(join(import.meta.dir, "setup.ts"), "utf8")
 packages/dispatch/web/src/__tests__/composer-census/program.ts	readFileSync(path, "utf8")
 packages/dispatch/web/src/__tests__/composer-census/test-titles.ts	readFileSync(path, "utf8")
 packages/dispatch/web/src/__tests__/hold-lazy-loads.ts	readFileSync(file, "utf8")
 packages/dispatch/web/src/__tests__/hold-lazy-loads.ts	readFileSync(path, "utf8")
-packages/dispatch/web/src/__tests__/product-period-inventory.test.ts	readFileSync(file, "utf8")
 packages/dispatch/web/src/api/corrected-post-families.test.ts	readFileSync(import.meta.path, "utf8")
 packages/dispatch/web/src/api/corrected-post-families.test.ts	readFileSync(join(SOURCE_ROOT, file), "utf8")
 packages/dispatch/web/src/api/corrected-post-families.test.ts	readFileSync(path, "utf8")

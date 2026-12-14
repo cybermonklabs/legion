@@ -1,3 +1,4 @@
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	named({ argv: ["bash", "-c", "PGPASSWORD=sekrit psql -c 'select 1'"], from: import.meta.url, })
 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	named({ argv: ["env", "PGPASSWORD=sekrit", "psql", "-c", "select 1"], from: import.meta.url, })
 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	named({ argv: ["psql", "host=127.0.0.1 password=", "-c", "select 1"], from: import.meta.url, })
 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	named({ argv: ["psql", "host=127.0.0.1\npassword=sekrit", "-c", "select 1"], from: import.meta.url, })
