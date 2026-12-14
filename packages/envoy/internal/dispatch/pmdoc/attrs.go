@@ -485,6 +485,8 @@ const (
 	rewriteAttrs
 	checkNul
 	matchAttrs
+	encodeSourceAttrs
+	decodeSourceAttrs
 )
 
 // A codec walks its concrete fields directly. Only the result that belongs to
@@ -503,6 +505,8 @@ type attrVisit struct {
 	object       map[string]any
 	decls        []attrDecl
 	change       func(string) string
+	sourceOut    *sourceWriter
+	sourceIn     *sourceReader
 }
 
 func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(any) (T, bool)) {
@@ -589,6 +593,10 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 				v.found = true
 			}
 		}
+	case encodeSourceAttrs:
+		writeSourceField(v.sourceOut, decl.name, *attr)
+	case decodeSourceAttrs:
+		readSourceField(v.sourceIn, decl.name, attr)
 	}
 }
 
@@ -762,7 +770,7 @@ func codec[I, C any](fields func(C, attrVisit) (C, attrVisit), wrap func(C) I) a
 		decls: registered.decls, byName: byName,
 		visit: func(value I, v attrVisit) (I, attrVisit) {
 			out, v := fields(attrsOf[C](value), v)
-			if v.action == decodeAttrs || v.action == fillAttrs || v.action == rewriteAttrs && v.found {
+			if v.action == decodeAttrs || v.action == decodeSourceAttrs || v.action == fillAttrs || v.action == rewriteAttrs && v.found {
 				value = wrap(out)
 			}
 			return value, v
