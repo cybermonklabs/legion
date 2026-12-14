@@ -57,7 +57,7 @@ func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
-	deps := &listenerDeps{client: client, sessions: sessions, legionAgents: newLegionAgentRegistry(agents)}
+	deps := holdRouteBounds(&listenerDeps{client: client, sessions: sessions, legionAgents: newLegionAgentRegistry(agents)})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", logging.New("test"))
 	return &legionListener{deps: deps, mux: mux}
