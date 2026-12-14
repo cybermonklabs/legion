@@ -45,6 +45,7 @@ var oneHopTables = []copyTable{
 	{"events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at"}},
 	{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
 	{"artifact_retirements", []string{"artifact_id"}},
+	{"artifact_deletions", []string{"artifact_id", "deleted_at", "deleted_by", "delete_count"}},
 	{"artifact_versions", []string{"artifact_id", "number", "authors"}},
 	{"document_indexed_versions", []string{"artifact_id", "version"}},
 	{"document_blocks", []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at"}},
@@ -182,8 +183,8 @@ type oneHopFixture struct {
 // another project with their events, 3,000 of their documents citing the targets the issue's spec
 // cites and each other, 10,000 asks, comments and messages, each with a block citing a document of
 // the first layer or another of its kind, 10,000 components with their facts, and a retired
-// document of each of those issues, so that every table a recorded statement reads holds
-// oneHopMinimumRows or more.
+// document and a deleted document of each of those issues, so that every table a recorded
+// statement reads holds oneHopMinimumRows or more.
 func newOneHopFixture(t *testing.T) oneHopFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -522,6 +523,14 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		owner := "OPS-" + strconv.Itoa(number)
 		retired := document(owner, "OPS", "retired", "The retired document of "+owner)
 		add("artifact_retirements", retired.id.String())
+	}
+	// A deleted document of each issue of the other project, with no blocks, which no link and no
+	// read of the issue reaches, so that artifact_deletions, which every read of a document probes
+	// for its deleted mark, holds oneHopMinimumRows too.
+	for number := 1; number <= oneHopMinimumRows; number++ {
+		owner := "OPS-" + strconv.Itoa(number)
+		deleted := document(owner, "OPS", "deleted", "The deleted document of "+owner)
+		add("artifact_deletions", deleted.id.String(), at, edgesFixtureActor, 1)
 	}
 
 	loadFixture(t, database.Pool, oneHopTables, rows)

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 // The Pipeline page's numbers (LEGION-567 slice 3): how long PR checks, the deploy workflow's
@@ -56,7 +56,7 @@ const (
 )
 
 // OutcomeOf is a conclusion as the Pipeline counts it, by the conclusion's class
-// (githubapp.Conclusion.Class): a pass is a success, a fail a failure and cancelled is cancelled;
+// (cievidence.Conclusion.Class): a pass is a success, a fail a failure and cancelled is cancelled;
 // no result and a run still in progress are not counted, and the second result is false. It reads
 // stored conclusions, which hold only the values their columns take: success, failure and
 // cancelled for a run, and skipped and timed_out too for a job. The intake and the reconcile store
@@ -66,12 +66,12 @@ func OutcomeOf[C ~string](conclusion *C) (Outcome, bool) {
 	if conclusion == nil {
 		return "", false
 	}
-	switch githubapp.Conclusion(*conclusion).Class() {
-	case githubapp.ClassPass:
+	switch cievidence.Conclusion(*conclusion).Class() {
+	case cievidence.ClassPass:
 		return OutcomeSuccess, true
-	case githubapp.ClassFail:
+	case cievidence.ClassFail:
 		return OutcomeFailure, true
-	case githubapp.ClassCancelled:
+	case cievidence.ClassCancelled:
 		return OutcomeCancelled, true
 	default:
 		return "", false

@@ -289,11 +289,11 @@ func TestTheRoleReaperDeletesAClaimItCannotReadAtItsRevision(t *testing.T) {
 			t.Fatalf("store the unreadable claim: %v", err)
 		}
 	})
-	registry.roleKV = bus.NewKeyValue(&beforeDeleteKeyValue{KeyValue: rawRoles, before: func() {
+	registry.roleKV = withTwin(&beforeDeleteKeyValue{KeyValue: rawRoles, before: func() {
 		if _, err := rawRoles.Put(unreadable, claim("ses_fresh", registry.now().UnixMilli())); err != nil {
 			t.Fatalf("rewrite the claim between the reaper's scan and its delete: %v", err)
 		}
-	}}, registry.roleKV.WatchHandle(), registry.roleKV.Streams())
+	}}, registry.roleKV)
 	if sweep, err := registry.ReapRoleClaims(context.Background(), func(string) bool { return false }, 0, 0); err != nil || sweep.Reaped != 0 {
 		t.Fatalf("reap role claims = %+v, %v; want none reaped: the claim the scan saw was rewritten", sweep, err)
 	}

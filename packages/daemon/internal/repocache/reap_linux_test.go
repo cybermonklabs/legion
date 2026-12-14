@@ -3,41 +3,144 @@
 package repocache
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// reapExited reaps the orphans a process is handed as their subreaper. It runs in a child of the
-// test made a subreaper (PR_SET_CHILD_SUBREAPER), so an orphaned grandchild comes to it as one
-// comes to a container's PID 1, and no other test's processes are in reach.
+// reapExited reaps the orphans a process is handed as their subreaper.
+// A separate helper becomes a subreaper so no other test's processes are in reach.
+// A fixed one-second wait could make the reap pass before a delayed orphan exited.
+// The helper holds the grandchild alive until the outer shell exits and adoption is complete.
+// It then releases the orphan, observes zombie state Z and makes exactly one production reapExited pass.
+// Holding the child until adoption keeps the outer shell from reaping it first.
 func TestReapExitedReapsOrphans(t *testing.T) {
 	if os.Getenv("REPOCACHE_REAP_HELPER") == "1" {
 		const prSetChildSubreaper = 36
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); errno != 0 {
-			fmt.Println("prctl:", errno)
-			os.Exit(2)
+			t.Fatalf("setup: prctl: %v", errno)
 		}
-		if err := exec.Command("/bin/sh", "-c", "/bin/sh -c 'sleep 0.2' & exit 0").Run(); err != nil {
-			fmt.Println("spawn:", err)
-			os.Exit(2)
+		// Remaining fails by name when a finite deadline leaves at most the fixed 30-second margin.
+		// Call it before Context for that failure, not to choose the context's duration.
+		// With -timeout 0 there is no deadline, so Remaining does not fail.
+		testwait.Remaining(t)
+		ctx := testwait.Context(t)
+		held, release, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("setup: hold orphan: %v", err)
 		}
-		time.Sleep(time.Second)
+		defer held.Close()
+		defer release.Close()
+		stop := context.AfterFunc(ctx, func() { _ = release.Close() })
+		defer stop()
+
+		// ExtraFiles[0] becomes fd 3 in the outer shell. Only the read end is inherited.
+		// The write end stays private to this helper. EOF releases even a child that reaches read late.
+		// The redirects keep the orphan off Output's pipes and override a background job's
+		// default /dev/null stdin. Output returns after the outer shell exits, before release.
+		command := exec.CommandContext(ctx, "/bin/sh", "-c", "/bin/sh -c 'read hold' <&3 >/dev/null 2>&1 & echo $!")
+		command.ExtraFiles = []*os.File{held}
+		printed, err := command.Output()
+		_ = held.Close()
+		if ctx.Err() != nil {
+			t.Fatalf("unknown: helper context ended before release: %v", ctx.Err())
+		}
+		if err != nil {
+			t.Fatalf("setup: spawn orphan: %v", err)
+		}
+		orphan, err := strconv.Atoi(strings.TrimSpace(string(printed)))
+		if err != nil {
+			t.Fatalf("setup: the shell printed %q, not the orphan's pid: %v", printed, err)
+		}
+		fmt.Printf("orphan=%d\n", orphan)
+		state, err := orphanState(orphan)
+		if err != nil {
+			t.Fatalf("setup: orphan %d before release: %v", orphan, err)
+		}
+		if state == "Z" || state == "X" || state == "x" {
+			t.Fatalf("setup: orphan %d is not live before release: state=%s", orphan, state)
+		}
+		fmt.Printf("orphan-held=%s\n", state)
+		if err := release.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("release orphan %d: %v", orphan, err)
+		}
+
+		// Observe the released orphan's zombie state before the single reap pass.
+		poll := time.NewTicker(testwait.Poll)
+		defer poll.Stop()
+		for {
+			if ctx.Err() != nil {
+				t.Fatalf("waiting for orphan %d to become a zombie: %v", orphan, ctx.Err())
+			}
+			state, err = orphanState(orphan)
+			if err != nil {
+				t.Fatalf("waiting for orphan %d to become a zombie: %v", orphan, err)
+			}
+			if state == "Z" {
+				break
+			}
+			if state == "X" || state == "x" {
+				t.Fatalf("orphan %d ended without a zombie observation: state=%s", orphan, state)
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("waiting for orphan %d to become a zombie: %v", orphan, ctx.Err())
+			case <-poll.C:
+			}
+		}
+		fmt.Println("orphan-ended=zombie")
 		reaped, err := reapExited()
 		fmt.Printf("reaped=%d err=%v\n", reaped, err)
-		os.Exit(0)
+		// Return runs the helper's defers and prevents entry into the parent re-execution path.
+		return
 	}
-	command := exec.Command(os.Args[0], "-test.run=^TestReapExitedReapsOrphans$")
+	args := []string{"-test.run=^TestReapExitedReapsOrphans$"}
+	// The child gets the remaining time minus five seconds, truncated to whole seconds.
+	// Those five seconds leave the parent time to report the result.
+	// Floor the timeout at one second to avoid unlimited -test.timeout=0s.
+	// With no deadline, omit the flag and leave the child unbounded.
+	if deadline, ok := t.Deadline(); ok {
+		left := time.Until(deadline.Add(-5 * time.Second)).Truncate(time.Second)
+		args = append(args, "-test.timeout="+max(left, time.Second).String())
+	}
+	command := exec.Command(os.Args[0], args...)
 	command.Env = append(os.Environ(), "REPOCACHE_REAP_HELPER=1")
 	out, err := command.CombinedOutput()
+	t.Logf("%s", out)
 	if err != nil {
-		t.Fatalf("the helper failed: %v\n%s", err, out)
+		t.Fatalf("the helper failed: %v", err)
 	}
 	if !strings.Contains(string(out), "reaped=1 err=<nil>") {
-		t.Fatalf("the helper said %q, want one orphan reaped", out)
+		t.Fatal("want one orphan reaped")
 	}
+}
+
+// orphanState reads the state letter after the last ')' in /proc/<pid>/stat.
+// Command names can contain ')'.
+// Missing or unusable stat is an error, not an exit observation.
+// Only the subreaper's single production reapExited pass may collect the adopted orphan.
+func orphanState(pid int) (string, error) {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return "", err
+	}
+	text := string(stat)
+	end := strings.LastIndexByte(text, ')')
+	if end < 0 {
+		return "", errors.New("unusable orphan stat: no command terminator")
+	}
+	fields := strings.Fields(text[end+1:])
+	if len(fields) == 0 || len(fields[0]) != 1 || !strings.Contains("RSDTtZXxKWPI", fields[0]) {
+		return "", errors.New("unusable orphan stat: missing or unknown state")
+	}
+	return fields[0], nil
 }
