@@ -90,12 +90,16 @@
 #     A DISPATCH-ONLY POLICY output also needs no image target. Its whole expression is optional
 #     widening disjuncts, then `!steps.<id>.outputs.<flag> && ... && 'true'`, with an optional
 #     `|| 'false'` fallback. It must read no selector step. Every step reference must name the
-#     exact scope script pinned by DISPATCH_SCOPE_RUN below: the policy may negate only its
-#     two_builds_alone, formal_models_deep and lean_cores_alone outputs, which that script sets to
-#     true only on workflow_dispatch and leaves empty on every path event. Widening disjuncts read
-#     the same three outputs and must end in 'true'. Unknown terms and unverified steps are
-#     refused. Such a policy cannot skip a path event, so every build input is checked against the
-#     workflow's triggers directly, with no Bazel filter.
+#     exact scope script pinned by DISPATCH_SCOPE_RUN below: the policy may negate only the
+#     outputs that script writes to $GITHUB_OUTPUT (DISPATCH_FLAGS: two_builds_alone,
+#     formal_models_deep and lean_cores_alone), which it sets to true only on workflow_dispatch
+#     and leaves empty on every path event. Widening disjuncts read the same outputs and must end
+#     in 'true'. Unknown terms and unverified steps are refused. Such a policy cannot skip a path
+#     event, so every build input is checked against the workflow's triggers directly, with no
+#     Bazel filter. The pin is held to ci.yaml's scope step on every run, whether or not a gate
+#     reads its outputs (the changes job's step `id: scope`, and any other of its steps that
+#     writes one of those outputs, must run the pin's text), so a step and a pin that part are
+#     refused before a gate meets a pin that no longer says which outputs are dispatch-only.
 #     One more term is
 #     admitted beside the answers, in a job's `if:` only: a
 #     CALL MODE, `inputs.<name> == ''`, exactly the empty literal, on a <name> the workflow's
@@ -1480,6 +1484,10 @@ echo "lean_cores_alone=$l" >> "$GITHUB_OUTPUT"
 [ -z "$l" ] || echo "lean-cores-depth is $LEAN_CORES_DEPTH, so this run selects the lean-cores job alone"
 """.strip()
 
+# The outputs a dispatch-only policy may negate: those the pin writes, read from it so the two
+# cannot list different outputs.
+DISPATCH_FLAGS = tuple(re.findall(r'^echo "(\w+)=\$\w+" >> "\$GITHUB_OUTPUT"$', DISPATCH_SCOPE_RUN, re.M))
+
 
 def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
     """True for a whole policy expression that cannot exclude any PATH_EVENT.
@@ -1500,7 +1508,6 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
         disjuncts.pop()
     if not disjuncts:
         return False
-    dispatch_flags = {"two_builds_alone", "formal_models_deep", "lean_cores_alone"}
     step_ids = set()
     for index, part in enumerate(disjuncts):
         if not widening(part):
@@ -1514,7 +1521,7 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
             if policy and not negated:
                 return False
             reference = STEP_OUTPUT.fullmatch(unwrap(term[1:]) if negated else term)
-            if not reference or reference.group(2) not in dispatch_flags:
+            if not reference or reference.group(2) not in DISPATCH_FLAGS:
                 return False
             step_ids.add(reference.group(1))
     for step_id in step_ids:
@@ -1559,6 +1566,49 @@ documents = {
     if path.suffix in {".yml", ".yaml"}
 }
 documents = {path: doc for path, doc in documents.items() if isinstance(doc, dict)}
+
+CI_WORKFLOW = WORKFLOWS / "ci.yaml"
+
+
+def scope_steps(document: dict) -> list[dict]:
+    """The steps of the changes job the pin stands for: the one whose id is `scope`, and any other
+    that writes one of DISPATCH_FLAGS, so a renamed step is still held to the pin."""
+    changes = (document.get("jobs") or {}).get("changes") or {}
+    writes = re.compile(r"\b(?:%s)=" % "|".join(map(re.escape, DISPATCH_FLAGS)))
+    return [
+        step for step in changes.get("steps") or []
+        if isinstance(step, dict) and (str(step.get("id")) == "scope" or writes.search(str(step.get("run", ""))))
+    ]
+
+
+# Compared on every run, not only where a gate reads the outputs: compared only there, a pin and
+# a step that part go unseen until the first gate that reads them.
+if not DISPATCH_FLAGS:
+    problems.append("::error::DISPATCH_SCOPE_RUN writes no output to $GITHUB_OUTPUT, so no output is "
+                    "dispatch-only; the pin must hold the scope step's whole run")
+elif CI_WORKFLOW not in documents:
+    print(f"there is no {CI_WORKFLOW}, so DISPATCH_SCOPE_RUN is compared with nothing")
+elif not (held := scope_steps(documents[CI_WORKFLOW])):
+    print(f"{CI_WORKFLOW} jobs.changes holds no scope step, so DISPATCH_SCOPE_RUN is compared with nothing")
+else:
+    for step in held:
+        name = f"step {step.get('id') or step.get('name') or '(unnamed)'}"
+        ran = str(step.get("run", "")).strip()
+        if ran == DISPATCH_SCOPE_RUN:
+            print(f"{CI_WORKFLOW} jobs.changes {name} runs the script DISPATCH_SCOPE_RUN pins, which "
+                  f"writes {', '.join(DISPATCH_FLAGS)}")
+            continue
+        step_lines, pin_lines = ran.splitlines(), DISPATCH_SCOPE_RUN.splitlines()
+        at = next((i for i, (a, b) in enumerate(zip(step_lines, pin_lines)) if a != b),
+                  min(len(step_lines), len(pin_lines)))
+        problems.append(
+            f"::error file={CI_WORKFLOW}::{CI_WORKFLOW} jobs.changes {name} does not run the script "
+            f"DISPATCH_SCOPE_RUN in .github/scripts/check-image-trigger-paths.sh pins: they part at "
+            f"line {at + 1}, where the step runs `{step_lines[at] if at < len(step_lines) else '(nothing)'}` "
+            f"and the pin holds `{pin_lines[at] if at < len(pin_lines) else '(nothing)'}`. The pin says "
+            f"which outputs of the step a gate may read as empty on every path event; change the two "
+            f"together, once each output the step writes is still set only on workflow_dispatch"
+        )
 
 # The one job-level call that names this repository's own workflow by the repository rather
 # than by its local path, as the header says, and the local call it is read as.

@@ -3194,4 +3194,97 @@ check "  and names it" "$(contains "$out" 'ci.yaml on.merge_group + jobs.worker-
 check "  saying a merge group touching only it builds an image for nothing" \
   "$(contains "$out" 'so a pull request or a merge group touching only that builds an image for nothing')"
 
+echo "case: ci.yaml's scope step runs exactly the script DISPATCH_SCOPE_RUN pins, whether or not a gate reads it"
+# A dispatch-only policy reads as path-neutral only over the outputs of the pinned script, so the
+# check holds the pin to ci.yaml's scope step on every run: a step or a pin that gains or loses an
+# output fails here, and no gate needs to read the output for that.
+# scope_step <root> [<old> <new>]: adds to the changes job of ci_router's ci.yaml a step
+# `id: scope` that runs the scope step of this repository's own ci.yaml, with <old> replaced by
+# <new> once where given.
+scope_step() {
+  python3 - "$script_dir/../workflows/ci.yaml" "$1/.github/workflows/ci.yaml" "${2:-}" "${3:-}" <<'PY'
+import sys
+import yaml
+real, path, old, new = sys.argv[1:5]
+run = next(step["run"] for step in yaml.safe_load(open(real))["jobs"]["changes"]["steps"] if step.get("id") == "scope")
+if old:
+    if run.count(old) != 1:
+        sys.exit(f"scope_step: the scope step holds {old!r} {run.count(old)} times, not once")
+    run = run.replace(old, new)
+block = "      - id: scope\n        run: |\n" + "".join(f"          {line}\n" if line else "\n" for line in run.splitlines())
+text = open(path).read()
+anchor = "      - id: filter\n"
+if text.count(anchor) != 1:
+    sys.exit(f"scope_step: {path} holds {anchor!r} {text.count(anchor)} times, not once")
+open(path, "w").write(text.replace(anchor, block + anchor))
+PY
+}
+# pin_scope <root> <old> <new>: replaces the symlinked checker with a copy whose DISPATCH_SCOPE_RUN
+# has <old> replaced by <new> once.
+pin_scope() {
+  local root=$1
+  rm -f "$root/.github/scripts/check-image-trigger-paths.sh"
+  python3 - "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh" "$2" "$3" <<'PYEOF'
+import sys
+source, destination, old, new = sys.argv[1:5]
+text = open(source).read()
+start = text.index('DISPATCH_SCOPE_RUN = """')
+end = text.index('""".strip()', start)
+pin = text[start:end]
+assert pin.count(old) == 1, (old, pin.count(old))
+open(destination, "w").write(text[:start] + pin.replace(old, new) + text[end:])
+PYEOF
+  chmod +x "$root/.github/scripts/check-image-trigger-paths.sh"
+}
+lean_output='echo "lean_cores_alone=$l" >> "$GITHUB_OUTPUT"
+'
+
+root=$(fixture scope-step-pinned)
+ci_router "$root"
+scope_step "$root"
+run_check "$root"
+check "ci.yaml's scope step as the pin holds it passes" "$(is "$status" 0)"
+check "  and says what it compared" \
+  "$(contains "$out" 'jobs.changes step scope runs the script DISPATCH_SCOPE_RUN pins, which writes two_builds_alone, formal_models_deep, lean_cores_alone')"
+
+root=$(fixture scope-step-drops-output)
+ci_router "$root"
+scope_step "$root" "$lean_output" ''
+run_check "$root"
+check "a scope step that no longer writes lean_cores_alone fails, though no gate reads it" "$(is "$status" 1)"
+check "  naming the step and the pin" \
+  "$(contains "$out" '::error file=.github/workflows/ci.yaml::.github/workflows/ci.yaml jobs.changes step scope does not run the script DISPATCH_SCOPE_RUN')"
+check "  and the line where they part" "$(contains "$out" 'the pin holds .echo "lean_cores_alone=')"
+
+root=$(fixture scope-pin-drops-output)
+ci_router "$root"
+scope_step "$root"
+pin_scope "$root" "$lean_output" ''
+run_check "$root"
+check "a pin that no longer writes lean_cores_alone fails against the step that does" "$(is "$status" 1)"
+check "  naming the step and the pin" \
+  "$(contains "$out" 'jobs.changes step scope does not run the script DISPATCH_SCOPE_RUN')"
+check "  and the line where they part" "$(contains "$out" 'the step runs .echo "lean_cores_alone=')"
+
+root=$(fixture scope-step-absent)
+ci_router "$root"
+run_check "$root"
+check "a router with no scope step passes" "$(is "$status" 0)"
+check "  and says the pin was compared with nothing" \
+  "$(contains "$out" 'jobs.changes holds no scope step, so DISPATCH_SCOPE_RUN is compared with nothing')"
+
+echo "case: a Lake build's output under a copied directory is the .dockerignore's to drop"
+# lake build writes .lake beside a Lake project, untracked: a context that copies the project's
+# directory would ship it unless the .dockerignore drops it.
+root=$(fixture lake-output-kept)
+ci_router "$root"
+mkdir -p "$root/packages/app/.lake/config/0"
+echo 'olean' > "$root/packages/app/.lake/config/0/lakefile.olean"
+run_check "$root"
+check "a .lake file under a copied directory fails while the .dockerignore keeps it" "$(is "$status" 1)"
+check "  naming it" "$(contains "$out" 'packages/app/.lake/config/0/lakefile.olean is built into the image')"
+printf '**/.lake\n' >> "$root/.dockerignore"
+run_check "$root"
+check "  and passes once the .dockerignore drops **/.lake" "$(is "$status" 0)"
+
 summary "check-image-trigger-paths.sh"
