@@ -1,0 +1,8 @@
+# The Lean copies of the daemon's pure cores. No Bazel rule builds Lean: ci-job-lean-cores runs
+# lake build and go test from the checkout. This target holds every file of the Lake project, so a
+# change to a copy, its proofs or its entry reaches the job's unit (.github/ci/jobs:lean-cores_steps).
+filegroup(
+    name = "tree",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
