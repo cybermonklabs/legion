@@ -256,7 +256,7 @@ func TestArchitectNoticesFollowCountedRounds(t *testing.T) {
 					wantMessages, wantPrompts = 1, len(defaultCapAgents)
 				}
 				if len(notices) != wantNotices || len(messages) != wantMessages || prompts != wantPrompts {
-					t.Fatalf("move %d (%d counted rounds, %d conflict rounds, review_round_cap=%d) sent %d pr-blocked notices %q, posted %q and wrote %d cap prompts; want %d notices, %d messages and %d prompts",
+					t.Fatalf("move %d (%d counted rounds, %d conflict rounds, review_round_cap=%d) sent %d pr-blocked notices %+v, posted %q and wrote %d cap prompts; want %d notices, %d messages and %d prompts",
 						i+1, counted, conflicts, step.cap, len(notices), notices, messages, prompts, wantNotices, wantMessages, wantPrompts)
 				}
 				counts := capCounts(step.cap, counted, conflicts)

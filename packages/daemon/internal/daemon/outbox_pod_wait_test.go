@@ -979,7 +979,7 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 				first, pods.StartWaitsForPodPrefix, startWaitToldPrefix)
 		}
 		if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 0 {
-			t.Fatalf("the try that cannot read the plan queued the pod-wait-held notices %q, want none", notices)
+			t.Fatalf("the try that cannot read the plan queued the pod-wait-held notices %+v, want none", notices)
 		}
 
 		restore()
@@ -988,7 +988,7 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 			t.Errorf("once the plan reads, the try = %v, want the start's wait, which begins %q and does not begin %q", next, pods.StartWaitsForPodPrefix, startWaitToldPrefix)
 		}
 		if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 0 {
-			t.Errorf("once the plan reads, the outbox holds the pod-wait-held notices %q, want none: a claim records a process in the pod", notices)
+			t.Errorf("once the plan reads, the outbox holds the pod-wait-held notices %+v, want none: a claim records a process in the pod", notices)
 		}
 	})
 
