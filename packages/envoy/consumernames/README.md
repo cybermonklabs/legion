@@ -339,3 +339,7 @@ The tests check every fetch's asynchronous batch error before judging its delive
 subscription while consumer info still names a leader, then requires delivery after release.
 `TestForcedOrderFetchHelpersReportBatchErrors` makes the server reject each helper's batch and
 requires the failure to identify the error, test and server version.
+Each wait sends a consumer read again when no server answers it: nats-server 2.15.1 answers a
+consumer info from no member while the consumer's new group elects its leader, and nats.go sends
+a request once. `TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers` drops the
+readiness wait's first read and requires the wait to read again.

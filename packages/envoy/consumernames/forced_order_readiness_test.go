@@ -49,8 +49,9 @@ func TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription(t *testing.T) 
 	}
 	withheld.Reached(t)
 	ctx := testwait.Context(t)
+	limit := testnats.NewReadLimit()
 	consumer := testwait.Until(t, "consumer info to name its leader while the exact pull subscription is withheld", func() (jetstream.Consumer, bool) {
-		consumer, err := r.live.js.Consumer(ctx, testStream, name)
+		consumer, err := r.readConsumer(ctx, limit, name)
 		return consumer, err == nil && led(r.live.conn, consumer.CachedInfo())
 	})
 	if consumer.CachedInfo().Cluster.Leader != cluster.Name(host) {
@@ -105,4 +106,27 @@ func TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription(t *testing.T) 
 			t.Name(), natsserver.VERSION, pull, cluster.Name(client), cluster.Name(host))
 	}
 	t.Logf("after release, heldConsumer delivered all %d messages and applied its held acknowledgement", protocolMessages)
+}
+
+// awaitLed's first read of the consumer is dropped before it reaches the server, as nats-server
+// v2.15.1 answers a CONSUMER.INFO from no member while a new consumer's group elects its leader
+// (testnats.ReadWithin). The wait sends the read again rather than wait for its answer until the
+// test binary's deadline. The control: the relay counted the dropped read and a read after it.
+func TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers(t *testing.T) {
+	r := newProtocolRig(t, forcedorder.Topologies[0])
+	const name = "unanswered-read"
+	if _, err := r.live.js.CreateConsumer(context.Background(), testStream, jetstream.ConsumerConfig{
+		Durable: name, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "names.unanswered",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	relay := testnats.StartUnansweredRelayOn(t, r.URL, fmt.Sprintf("$JS.API.CONSUMER.INFO.%s.%s", testStream, name))
+	// The reads go through the relay; the subscription check reads the server behind it, which
+	// testnats finds only by the address it started that server at.
+	r.live = &liveStore{conn: r.live.conn, js: reconnectLiveStore(t, relay.URL()).js}
+	relay.Arm(1)
+	r.awaitLed(t, name)
+	if sent := relay.Sent(); sent < 2 {
+		t.Fatalf("control: awaitLed returned after %d reads of %s through the relay, which dropped the first", sent, name)
+	}
 }

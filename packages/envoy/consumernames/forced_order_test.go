@@ -125,12 +125,13 @@ type pullReadiness struct {
 func (r *protocolRig) awaitLed(t *testing.T, name string) jetstream.Consumer {
 	t.Helper()
 	ctx := testwait.Context(t)
+	reads := testnats.NewReadLimit()
 	subject := fmt.Sprintf("$JS.API.CONSUMER.MSG.NEXT.%s.%s", testStream, name)
 	what := fmt.Sprintf("%s (nats-server %s): consumer %s led, and the exact subscription of %s on the client's server",
 		t.Name(), natsserver.VERSION, name, subject)
 	return testwait.Until(t, what, func() (pullReadiness, bool) {
 		reading := pullReadiness{Server: r.live.conn.ConnectedServerName()}
-		reading.consumer, reading.Err = r.live.js.Consumer(ctx, testStream, name)
+		reading.consumer, reading.Err = r.readConsumer(ctx, reads, name)
 		if reading.Err != nil {
 			return reading, false
 		}
@@ -146,6 +147,17 @@ func (r *protocolRig) awaitLed(t *testing.T, name string) jetstream.Consumer {
 	}).consumer
 }
 
+// readConsumer reads consumer name, sent again while no server answers it (testnats.ReadAgain).
+// nats-server v2.15.1 answers a CONSUMER.INFO from no member while the consumer's new group elects
+// its leader, and nats.go sends a request once, so a read bound to ctx alone waits for ctx's end:
+// under testwait.Context that is the test binary's deadline less its margin
+// (TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers).
+func (r *protocolRig) readConsumer(ctx context.Context, reads *testnats.ReadLimit, name string) (jetstream.Consumer, error) {
+	return testnats.ReadAgain(ctx, reads, func(ctx context.Context) (jetstream.Consumer, error) {
+		return r.live.js.Consumer(ctx, testStream, name)
+	})
+}
+
 // releaseAndRestart waits for the replacement's own first state write on every host, releases the
 // held writes, waits for each to finish, restarts the servers, and goes on with a new store
 // connection, since the restart closed the old one and it does not reconnect.
@@ -159,7 +171,7 @@ func (r *protocolRig) releaseAndRestart(t *testing.T, mark int, held forcedorder
 
 // delivered reads consumer name for protocolWindow, acking each, until it has every one of until,
 // and answers the stream sequences, sorted and once each. Its read of the consumer is sent again
-// while no member answers it (testnats.ReadAgain), each send bounded by one run of reads, so a
+// while no member answers it (readConsumer), each send bounded by one run of reads, so a
 // CONSUMER.INFO the server leaves unanswered costs that bound rather than the rest of the window.
 // internal/bus's forcedPull reads its consumer the same way.
 func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uint64 {
@@ -177,11 +189,8 @@ func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uin
 		return true
 	}
 	reads := testnats.NewReadLimit()
-	read := func(ctx context.Context) (jetstream.Consumer, error) {
-		return r.live.js.Consumer(ctx, testStream, name)
-	}
 	for ctx.Err() == nil && !complete() {
-		consumer, err := testnats.ReadAgain(ctx, reads, read)
+		consumer, err := r.readConsumer(ctx, reads, name)
 		if err != nil {
 			time.Sleep(100 * time.Millisecond)
 			continue
