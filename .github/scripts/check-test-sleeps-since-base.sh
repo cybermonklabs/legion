@@ -33,6 +33,7 @@ envoy_packages=(
   internal/ctxlock
   internal/envconf
   internal/fold
+  internal/fold
   internal/id
   internal/kvwatch
   internal/legionclaim
