@@ -752,6 +752,58 @@ async function runMatchManifest(flags: Flags): Promise<number> {
   return differ.length === 0 ? 0 : 1;
 }
 
+/** The name under a run directory of the expected environment its drive was held to. */
+const MATCH_MANIFEST_FILE = "match-manifest.json";
+
+/**
+ * manifestCheck is a run's own check of the expected environment its drive was held to
+ * (--match-manifest), which run.json names (match_manifest) and the drive copied into the run once
+ * its comparison passed: the copy is an expected environment, and the run's own inputs.json,
+ * resources.json and postgres-settings.json differ from it nowhere (environmentDiffer). It is null
+ * where run.json names no manifest; else the copy's digest and each problem, none where it holds.
+ */
+export function manifestCheck(
+  dir: string
+): { file: string; sha256: string | null; problems: string[] } | null {
+  const named = member(parseJSON(readIfPresent(`${dir}/run.json`) ?? "null"), "match_manifest");
+  if (named === undefined) return null;
+  if (named !== MATCH_MANIFEST_FILE)
+    return {
+      file: String(named),
+      sha256: null,
+      problems: [`run.json's match_manifest is not ${MATCH_MANIFEST_FILE}`],
+    };
+  const text = readIfPresent(`${dir}/${MATCH_MANIFEST_FILE}`);
+  if (text === undefined)
+    return { file: named, sha256: null, problems: [`the run holds no ${MATCH_MANIFEST_FILE}`] };
+  const manifest = parseJSON(text);
+  const shape = expectedEnvironmentProblems(manifest);
+  const record = (name: string): Record<string, unknown> | null => {
+    const value = parseJSON(readIfPresent(`${dir}/${name}`) ?? "null");
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  };
+  const inputs = record("inputs.json");
+  const resources = record("resources.json");
+  const settings = record("postgres-settings.json");
+  const missing = [
+    ...(inputs === null ? ["the run holds no inputs.json"] : []),
+    ...(resources === null ? ["the run holds no resources.json"] : []),
+    ...(settings === null ? ["the run holds no postgres-settings.json"] : []),
+  ];
+  return {
+    file: named,
+    sha256: sha256(text),
+    problems:
+      shape.length > 0
+        ? shape.map((problem) => `${MATCH_MANIFEST_FILE}: ${problem}`)
+        : inputs === null || resources === null || settings === null
+          ? missing
+          : environmentDiffer(manifest as ExpectedEnvironment, inputs, resources, settings),
+  };
+}
+
 /** recipeDigest is st_recipe_sha256's digest of the recipe's three files under a checkout's root. */
 export function recipeDigest(root: string): string {
   const file = (path: string) =>
@@ -16107,6 +16159,11 @@ interface StatementLogEntry {
   query_id?: string;
   /** %x where it is not 0: the transaction id the line's transaction was assigned by its first write. */
   xid?: string;
+  /**
+   * A DETAIL line's message as logged, its continuation lines joined by newlines: the parameters
+   * bound to a statement, byte for byte, which text's folded white space is not.
+   */
+  raw?: string;
 }
 
 const STATEMENT_LOG_LINE =
@@ -16118,7 +16175,10 @@ function statementLogEntries(log: string): StatementLogEntry[] {
     const match = STATEMENT_LOG_LINE.exec(line);
     const last = entries.at(-1);
     if (match === null) {
-      if (last !== undefined) last.text = `${last.text} ${line}`.replace(/\s+/g, " ").trim();
+      if (last !== undefined) {
+        last.text = `${last.text} ${line}`.replace(/\s+/g, " ").trim();
+        if (last.raw !== undefined) last.raw = `${last.raw}\n${line}`;
+      }
       continue;
     }
     const fields = match.groups ?? {};
@@ -16135,6 +16195,7 @@ function statementLogEntries(log: string): StatementLogEntry[] {
         : { vxid: fields.vxid ?? "", session_start_s: session }),
       ...(fields.qid === undefined || fields.qid === "0" ? {} : { query_id: fields.qid }),
       ...(fields.xid === undefined || fields.xid === "0" ? {} : { xid: fields.xid }),
+      ...(fields.level === "DETAIL" ? { raw: fields.text ?? "" } : {}),
     });
   }
   const active = new Map<number, StatementLogEntry>();
@@ -19837,12 +19898,24 @@ const SMALL_CASE_IDS = [
   "window-row",
 ];
 
+/** The analysis's failure line for a head's run analysed beside no base run (no --compared-run). */
+const NO_COMPARED_RUN_FAILURE =
+  "no --compared-run: the head's run stands beside no base run, so its fixture, processors, memory, shared_buffers, cache preparation, phase lengths, rate and concurrency are not shown to be the base's";
+
 /**
  * diagnosticExemption names the rule, if any, that exempts one of the analysis's failure lines from
- * a diagnostic's verdict. There is one: a moved wait outside the sites the run scheduled (its
- * --witness-sites) is not driven by design (witness-subset). Every other failure counts.
+ * a diagnostic's verdict. There are two. A moved wait outside the sites the run scheduled (its
+ * --witness-sites) is not driven by design (witness-subset). A run held to an expected environment
+ * stands beside no base run by design, so its NO_COMPARED_RUN_FAILURE is exempt where the run's own
+ * records hold the manifest it copied (manifestHeld, from manifestCheck: expected-environment).
+ * Every other failure counts.
  */
-function diagnosticExemption(line: string, scheduled: Set<string>): string | null {
+function diagnosticExemption(
+  line: string,
+  scheduled: Set<string>,
+  manifestHeld: boolean
+): string | null {
+  if (manifestHeld && line === NO_COMPARED_RUN_FAILURE) return "expected-environment";
   const notDriven = /^moved wait (\S+) was not driven/.exec(line);
   return notDriven !== null && !scheduled.has(notDriven[1] ?? "") ? "witness-subset" : null;
 }
@@ -19856,9 +19929,10 @@ function diagnosticExemption(line: string, scheduled: Set<string>): string | nul
  * search-exclusion case judged against the meaning catalog the analysis read and accepted; and every
  * site the lock-wait phase scheduled ran and finished, driven whole by the analysis's own report of
  * it, with no attempt left in flight. The summary also keeps the storage gates, the lock-wait
- * budget, the observation's failures by kind (observationHealth), each of DIAGNOSTIC_PATHS's long
- * transactions and the per-site times a schedule's --site-times reads. It exits 0 on a pass, 1 on a
- * fail.
+ * budget, the expected environment the drive was held to and the run's own check of it
+ * (manifestCheck), the observation's failures by kind (observationHealth), each of
+ * DIAGNOSTIC_PATHS's long transactions and the per-site times a schedule's --site-times reads. It
+ * exits 0 on a pass, 1 on a fail.
  */
 async function runDiagnosticSummary(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--run", "--out"]);
@@ -19877,9 +19951,13 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
         | undefined) ?? []
     ).flatMap((wave) => wave.sites.map((site) => site.id))
   );
-  const counted = failures.filter((line) => diagnosticExemption(line, scheduled) === null);
+  const manifest = manifestCheck(dir);
+  const manifestHeld = manifest !== null && manifest.problems.length === 0;
+  const counted = failures.filter(
+    (line) => diagnosticExemption(line, scheduled, manifestHeld) === null
+  );
   const exempted = failures
-    .map((line) => ({ rule: diagnosticExemption(line, scheduled), line }))
+    .map((line) => ({ rule: diagnosticExemption(line, scheduled, manifestHeld), line }))
     .filter((entry) => entry.rule !== null);
   const storage = member(member(member(analysis, "pressure"), "time_per_block_read"), "storage");
   const smallCases =
@@ -19966,6 +20044,7 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
         load_span: read("storage-gate-load-span.json"),
       },
       lock_wait_budget: read("lock-wait-budget.json"),
+      expected_environment: manifest,
     },
     observation: observationHealth(failures),
     small_cases: cases,
@@ -20405,11 +20484,33 @@ export function blockIndexPasses(text: string): PassLine[] {
   return passes;
 }
 
+/**
+ * One of an owner's window rows as the window-row drive reads it: its row version, the window
+ * arm's own columns (embeddings_enqueue_window writes text_snapshot as text, content_hash, covers
+ * and project_key), and the project key that function gives the row at the read.
+ */
+export interface WindowRow {
+  id: string;
+  xmin: string;
+  text: string;
+  content_hash: string;
+  covers: string[] | null;
+  project_key: string | null;
+  owner_project_key: string | null;
+}
+
 /** The window rows of one document and its block-index state, as the window-row drive reads them. */
-interface WindowState {
-  rows: { id: string; xmin: string }[];
+export interface WindowState {
+  rows: WindowRow[];
   owed: boolean;
   state_xmin: string | null;
+}
+
+/** A window a window write bound in its payload ($3): its id suffix, text and covers. */
+export interface LoggedWindow {
+  suffix: string;
+  text: string;
+  covers: string[] | null;
 }
 
 /** A transaction of a statement log that tried one owner's window rows (TryLockOwnerWindows). */
@@ -20424,29 +20525,110 @@ export interface LoggedInvocation {
   /** The transaction id its lines carry once its first write assigned one (%x), else null. */
   xid: string | null;
   statements: string[];
+  /**
+   * Its write after the try: a prewrite chunk (refs.WriteChangedWindows), the whole-set statement
+   * that clears the debt (refs.windowsStatement), or none.
+   */
+  write: "prewrite" | "final" | null;
+  /** The windows its write bound, as logged; null where it wrote none or they were not logged whole. */
+  windows: LoggedWindow[] | null;
 }
 
 /** The window arm's try of an owner's window rows (refs.TryLockOwnerWindows at 7f847e19). */
 const TRY_OWNER_WINDOWS =
   /^with taken as materialized \( select 1 from embeddings where kind = \$1 .*for update skip locked/i;
 
+/** The window arm's prewrite of a chunk of changed windows (refs.WriteChangedWindows). */
+const PREWRITE_WINDOWS =
+  /^select embeddings_enqueue_window\(\$1, \$2 \|\| '#' \|\| w\.suffix, w\.text, w\.covers\) from jsonb_to_recordset\(\$3::jsonb\)/;
+
+/** The window arm's whole-set statement, which writes the windows and clears the debt (refs.windowsStatement). */
+const FINAL_WINDOWS =
+  /^with retained as materialized \( select e\.embedding is not null as held from jsonb_to_recordset\(\$3::jsonb\)/;
+
+/**
+ * parameterValues reads the parameters a DETAIL line bound to a statement ("Parameters: $1 = 'a',
+ * $2 = NULL"), each by its number: NULL as null, a quoted value with its doubled quotes undone.
+ */
+export function parameterValues(detail: string): Map<number, string | null> {
+  const values = new Map<number, string | null>();
+  const body = /^Parameters: ([\s\S]*)$/.exec(detail)?.[1] ?? "";
+  for (const [, number, value = ""] of body.matchAll(/\$(\d+) = (NULL|'(?:[^']|'')*')(?:, |$)/g))
+    values.set(Number(number), value === "NULL" ? null : value.slice(1, -1).replaceAll("''", "'"));
+  return values;
+}
+
+/** payloadWindows reads a window write's payload (jsonb_to_recordset's rows), or null where it is none. */
+function payloadWindows(value: string | null | undefined): LoggedWindow[] | null {
+  const rows = parseJSON(value ?? "null");
+  if (!Array.isArray(rows)) return null;
+  const windows: LoggedWindow[] = [];
+  for (const row of rows) {
+    const suffix = member(row, "suffix");
+    const text = member(row, "text");
+    const covers = member(row, "covers") ?? null;
+    if (typeof suffix !== "string" || typeof text !== "string") return null;
+    if (
+      covers !== null &&
+      !(Array.isArray(covers) && covers.every((one) => typeof one === "string"))
+    )
+      return null;
+    windows.push({ suffix, text, covers: covers as string[] | null });
+  }
+  return windows;
+}
+
+/** The statement entries of each logged transaction, by its key, in order. */
+function transactionEntries(entries: StatementLogEntry[]): Map<string, StatementLogEntry[]> {
+  const byKey = new Map<string, StatementLogEntry[]>();
+  for (const entry of entries) {
+    const key = loggedKey(entry);
+    if (key !== null) byKey.set(key, [...(byKey.get(key) ?? []), entry]);
+  }
+  return byKey;
+}
+
+/** The DETAIL line that follows a statement line on its backend: the parameters bound to it. */
+function boundParameters(entries: StatementLogEntry[], index: number): string | null {
+  const statement = entries[index];
+  const next = entries.slice(index + 1).find((other) => other.pid === statement?.pid);
+  return next?.level === "DETAIL" ? (next.raw ?? next.text) : null;
+}
+
 /**
  * windowInvocations finds, in a statement log written under WITNESS_LOG_PREFIX with log_duration
  * on, each transaction whose try of the window rows names ownerKey among its bind parameters (the
- * statement's DETAIL line), with its span and its completed end.
+ * statement's DETAIL line), with its span, its completed end, its transaction id and its write
+ * with the windows that write bound.
  */
 export function windowInvocations(log: string, ownerKey: string): LoggedInvocation[] {
   const entries = statementLogEntries(log);
   const keys = new Set<string>();
+  const writes = new Map<string, Pick<LoggedInvocation, "write" | "windows">>();
   entries.forEach((entry, index) => {
     const key = loggedKey(entry);
-    if (key === null || !TRY_OWNER_WINDOWS.test(loggedStatement(entry) ?? "")) return;
-    const next = entries.slice(index + 1).find((other) => other.pid === entry.pid);
-    if (next?.level === "DETAIL" && next.text.includes(`'${ownerKey}'`)) keys.add(key);
+    const statement = loggedStatement(entry) ?? "";
+    if (key === null) return;
+    if (TRY_OWNER_WINDOWS.test(statement)) {
+      if (boundParameters(entries, index)?.includes(`'${ownerKey}'`)) keys.add(key);
+      return;
+    }
+    const write = PREWRITE_WINDOWS.test(statement)
+      ? "prewrite"
+      : FINAL_WINDOWS.test(statement)
+        ? "final"
+        : null;
+    if (write === null) return;
+    const values = parameterValues(boundParameters(entries, index) ?? "");
+    writes.set(key, {
+      write,
+      windows: values.get(2) === ownerKey ? payloadWindows(values.get(3)) : null,
+    });
   });
+  const byKey = transactionEntries(entries);
   return [...keys]
     .map((key): LoggedInvocation => {
-      const own = entries.filter((entry) => loggedKey(entry) === key);
+      const own = byKey.get(key) ?? [];
       const end = own.find(
         (entry) =>
           /^(commit|end|rollback|abort)\b/i.test(loggedStatement(entry) ?? "") &&
@@ -20468,9 +20650,235 @@ export function windowInvocations(log: string, ownerKey: string): LoggedInvocati
         statements: own
           .flatMap((entry) => loggedStatement(entry) ?? [])
           .map((text) => text.slice(0, 200)),
+        write: writes.get(key)?.write ?? null,
+        windows: writes.get(key)?.windows ?? null,
       };
     })
     .sort((a, b) => a.first_ms - b.first_ms);
+}
+
+/**
+ * The embedding queue's statements that write embeddings rows, each by a part of its text the
+ * server sends, the same before and after the claim and the commit took their rows with skip locked
+ * (041d3029): scanPending's claim (queue.go claimStatement's claimed part), its renewal (claim.go
+ * extendClaim), the commit (queue.go commitEmbeddings) and the retry (queue.go retryRows). Each but
+ * the claim names the rows it writes in its bound ids ($2); the claim picks its rows by its own scan.
+ */
+const EMBEDDER_STATEMENTS: { kind: string; text: string; names_rows: boolean }[] = [
+  {
+    kind: "claim",
+    text: "claimed as ( update embeddings e set next_attempt_at = now() + $2 from",
+    names_rows: false,
+  },
+  {
+    kind: "renewal",
+    text: "update embeddings e set next_attempt_at = now() + $4 from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)",
+    names_rows: true,
+  },
+  {
+    kind: "commit",
+    text: "update embeddings e set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,",
+    names_rows: true,
+  },
+  {
+    kind: "retry",
+    text: "update embeddings e set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures, next_attempt_at = v.next_attempt_at, dead = v.dead,",
+    names_rows: true,
+  },
+];
+
+/** The statements an embedding queue transaction runs beside its write: its bound and its own control. */
+const EMBEDDER_FRAME =
+  /^(?:(?:begin|commit|end)\b|select set_config\('statement_timeout', \$1, true\)$)/i;
+
+/**
+ * embedderWrites reads a statement log for the transactions that are positively the embedding
+ * queue's writes (EMBEDDER_STATEMENTS), by the transaction id their lines carry: each runs at
+ * least one of those statements and nothing but them and its frame (EMBEDDER_FRAME), and it
+ * answers the kinds it ran with the ids its statements bound (null for a claim, which binds none).
+ */
+export function embedderWrites(
+  log: string
+): Map<string, { kinds: string[]; ids: string[] | null }> {
+  const entries = statementLogEntries(log);
+  const writers = new Map<string, { kinds: string[]; ids: string[] | null }>();
+  const indexOf = new Map(entries.map((entry, index) => [entry, index]));
+  for (const own of transactionEntries(entries).values()) {
+    const xid = own.flatMap((entry) => entry.xid ?? []).at(-1);
+    if (xid === undefined) continue;
+    const kinds: string[] = [];
+    let ids: string[] | null = [];
+    let other = false;
+    for (const entry of own) {
+      const statement = loggedStatement(entry);
+      if (statement === null || EMBEDDER_FRAME.test(statement)) continue;
+      const known = EMBEDDER_STATEMENTS.find((one) => statement.includes(one.text));
+      if (known === undefined) {
+        other = true;
+        break;
+      }
+      kinds.push(known.kind);
+      if (!known.names_rows) {
+        ids = null;
+        continue;
+      }
+      const bound = parameterValues(boundParameters(entries, indexOf.get(entry) ?? -1) ?? "").get(
+        2
+      );
+      const named = /^\{(.*)\}$/.exec(bound ?? "")?.[1];
+      if (ids !== null && named !== undefined)
+        ids.push(...named.split(",").map((id) => id.replace(/^"(.*)"$/, "$1")));
+    }
+    if (!other && kinds.length > 0) writers.set(xid, { kinds, ids });
+  }
+  return writers;
+}
+
+/**
+ * windowRollbacks ties each of the server's rollback lines for ownerKey's windows (path
+ * window-prewrite, id ownerKey#suffix, one for each window of the chunk; path window-final, id
+ * ownerKey) to the transaction it reports: the last of the owner's window transactions of that
+ * write, a prewrite whose windows name the suffix or the whole-set statement, begun at or before
+ * the line. It answers the lines by that transaction's key, and the lines it tied to none.
+ */
+export function windowRollbacks(
+  invocations: LoggedInvocation[],
+  lines: RollbackLine[],
+  ownerKey: string
+): { reported: Map<string, RollbackLine[]>; untied: RollbackLine[] } {
+  const reported = new Map<string, RollbackLine[]>();
+  const untied: RollbackLine[] = [];
+  for (const line of lines) {
+    if (line.message !== "rollback") continue;
+    const suffix =
+      line.path === "window-prewrite" && line.id.startsWith(`${ownerKey}#`)
+        ? line.id.slice(ownerKey.length + 1)
+        : null;
+    if (suffix === null && !(line.path === "window-final" && line.id === ownerKey)) continue;
+    const pass = invocations
+      .filter(
+        (one) =>
+          one.first_ms * 1000 <= line.at_us &&
+          (suffix === null
+            ? one.write === "final"
+            : one.write === "prewrite" &&
+              (one.windows === null || one.windows.some((window) => window.suffix === suffix)))
+      )
+      .at(-1);
+    if (pass === undefined) untied.push(line);
+    else reported.set(pass.key, [...(reported.get(pass.key) ?? []), line]);
+  }
+  return { reported, untied };
+}
+
+/** A window row as a sequence of window writes leaves it: the arm's columns and its last writer. */
+interface ReplayedRow {
+  text: string;
+  content_hash: string;
+  covers: string[] | null;
+  /** Its project key where no write of the replay changed it; a written row takes the owner's. */
+  project_key: string | null;
+  /** The transaction id of the replay's last write of it, or null where none wrote it. */
+  writer: string | null;
+  /** Its row version in the state the replay began from, where it was there. */
+  version: string | null;
+}
+
+/**
+ * replayWindowWrites replays, on an owner's window rows as one state holds them, the window writes
+ * given, in order, as the server makes them: each window of a write's payload is inserted, or
+ * updated where its row's content_hash is not its text's sha256, with its text, that hash, its
+ * covers and the owner's project key (embeddings_enqueue_window); a whole-set write then drops each
+ * of the owner's rows its windows do not name. It answers each row the writes leave, by its id.
+ */
+export function replayWindowWrites(
+  from: WindowRow[],
+  writes: LoggedInvocation[],
+  ownerKey: string
+): Map<string, ReplayedRow> {
+  const rows = new Map<string, ReplayedRow>(
+    from.map((row) => [
+      row.id,
+      {
+        text: row.text,
+        content_hash: row.content_hash,
+        covers: row.covers,
+        project_key: row.project_key,
+        writer: null,
+        version: row.xmin,
+      },
+    ])
+  );
+  for (const write of writes) {
+    for (const window of write.windows ?? []) {
+      const id = `${ownerKey}#${window.suffix}`;
+      const hash = sha256(window.text);
+      const row = rows.get(id);
+      if (row !== undefined && row.content_hash === hash) continue;
+      rows.set(id, {
+        text: window.text,
+        content_hash: hash,
+        covers: window.covers,
+        project_key: null,
+        writer: write.xid,
+        version: row?.version ?? null,
+      });
+    }
+    if (write.write !== "final") continue;
+    const kept = new Set((write.windows ?? []).map((window) => `${ownerKey}#${window.suffix}`));
+    for (const id of [...rows.keys()]) if (!kept.has(id)) rows.delete(id);
+  }
+  return rows;
+}
+
+/**
+ * windowRowsExplained names each way a state's window rows are not the replayed rows: a row the
+ * replay leaves that is missing, a row it does not leave, a window-arm column (text, content_hash,
+ * covers, or project_key: the owner's for a written row, else as it was) that differs, and a row
+ * version that is neither the replay's last writer (or, for an unwritten row, its version then)
+ * nor the id of a transaction positively the embedding queue's write of that row (embedderWrites),
+ * which changes none of those columns. Each line names the row and its version's transaction id.
+ */
+export function windowRowsExplained(
+  expected: Map<string, ReplayedRow>,
+  state: WindowState,
+  embedders: Map<string, { kinds: string[]; ids: string[] | null }>,
+  when: string
+): string[] {
+  const reasons: string[] = [];
+  for (const id of expected.keys())
+    if (!state.rows.some((row) => row.id === id))
+      reasons.push(`${when}: window row ${id} is missing`);
+  for (const row of state.rows) {
+    const want = expected.get(row.id);
+    if (want === undefined) {
+      reasons.push(
+        `${when}: window row ${row.id} (xid ${row.xmin}) is no window of the pass's writes`
+      );
+      continue;
+    }
+    const columns = [
+      ...(row.text === want.text ? [] : ["text"]),
+      ...(row.content_hash === want.content_hash ? [] : ["content_hash"]),
+      ...(canonical(row.covers) === canonical(want.covers) ? [] : ["covers"]),
+      ...(row.project_key === (want.writer === null ? want.project_key : row.owner_project_key)
+        ? []
+        : ["project_key"]),
+    ];
+    if (columns.length > 0)
+      reasons.push(
+        `${when}: window row ${row.id}'s ${columns.join(", ")} is not what the pass wrote (xid ${row.xmin})`
+      );
+    const embedder = embedders.get(row.xmin);
+    if (
+      row.xmin !== (want.writer ?? want.version) &&
+      !(embedder !== undefined && (embedder.ids === null || embedder.ids.includes(row.id)))
+    )
+      reasons.push(
+        `${when}: window row ${row.id}'s version (xid ${row.xmin}) is neither the pass's write nor the embedding queue's write of it`
+      );
+  }
+  return reasons;
 }
 
 /**
@@ -20509,21 +20917,29 @@ export interface UngrantedRequest {
 
 /**
  * windowRowCase judges the embedding window row's no-wait drive by Verification v25's whole
- * no-wait predicate. The holder held one of the document's window rows for more than 5 s, and in
- * that hold the protected pass, the window arm's own transaction that tried this document's rows
- * (its backend and virtual transaction from the statement log, not a lease line; a try names the
- * document only once its debt is staged), began after the hold was taken and ended; that pass's
- * backend made no ungranted lock request in its span; and the protected rows (the window rows and
- * the block-index state) kept the row versions they had after the staging write, the debt still
- * owed. After the release a later pass of this document committed and wrote: the debt's clearance
- * (the block-index state's new row version) and every window row whose version changed since the
- * staging carry that pass's own transaction id, so no other transaction's write is credited to it;
- * a further pass changed no row version (the recorded times kept); and the 50 ms sampling ran from
- * the hold through that later pass with no gap past MAX_GAP_US.
+ * no-wait predicate, from the drive's state reads, its statement log and the measured server's log.
+ * The holder held one of the document's window rows for more than 5 s, and in that hold the
+ * protected pass, the window arm's own transaction that tried this document's rows (its backend and
+ * virtual transaction from the statement log, not a lease line; a try names the document only once
+ * its debt is staged), began after the hold was taken and ended; that pass's backend made no
+ * ungranted lock request in its span; and the block-index state kept the version the staging write
+ * gave it, the debt still owed, with the window rows as they were (windowRowsExplained, with no
+ * write). After the release the later pass's whole-set statement committed, and the debt's
+ * clearance carries its transaction id. The rows' content is tied to the pass through the statement
+ * log, never by a row version alone: the pass's committed window writes of the owner (its prewrite
+ * chunks and that whole-set statement, each begun after the hold was taken and committed by the
+ * whole-set's commit, none that a server rollback line reports: windowRollbacks), replayed on the
+ * state after staging, leave the rows read after the release, each row's version that write's or
+ * the embedding queue's positively identified write of the row (embedderWrites). Then the further
+ * pass ran, no window transaction of the owner began after the whole-set's commit through the last
+ * read, and that read holds the block-index state and the window columns read after the release,
+ * any new row version the embedding queue's. The 50 ms sampling ran from the hold through the later
+ * pass with no gap past MAX_GAP_US.
  */
 export function windowRowCase(
   base: Omit<SmallCase, "witness" | "verdict" | "reasons">,
   evidence: {
+    owner: string;
     held_row: string | null;
     before_staging: WindowState | null;
     staged: WindowState | null;
@@ -20532,6 +20948,7 @@ export function windowRowCase(
     after_further: WindowState | null;
     held_us: number;
     released_us: number;
+    after_further_us: number;
     protected_pass: LoggedInvocation | null;
     later_pass: LoggedInvocation | null;
     further_pass: PassLine | null;
@@ -20539,14 +20956,27 @@ export function windowRowCase(
     sample_gaps_us: number[];
     samples: number;
     sampled_until_us: number;
+    /** The statement log from the hold through the last read, and the measured server's log. */
+    statement_log: string;
+    server_log: string;
   }
 ): SmallCase {
+  const { statement_log, server_log, ...recorded } = evidence;
+  const {
+    owner,
+    staged,
+    during,
+    after_release: afterRelease,
+    after_further: afterFurther,
+  } = evidence;
   const reasons: string[] = [];
-  const same = (a: WindowState | null, b: WindowState | null) =>
-    a !== null &&
-    b !== null &&
-    a.state_xmin === b.state_xmin &&
-    canonical(a.rows) === canonical(b.rows);
+  const invocations = windowInvocations(statement_log, owner);
+  const embedders = embedderWrites(statement_log);
+  const rollbacks = windowRollbacks(
+    invocations,
+    rollbackLines(server_log, "measured").filter((line) => line.at_us >= evidence.held_us),
+    owner
+  );
   const pass = evidence.protected_pass;
   if (evidence.held_row === null) reasons.push("the holder held no window row of the document");
   if (evidence.released_us - evidence.held_us <= LONG_US)
@@ -20569,9 +20999,19 @@ export function windowRowCase(
         );
   if (passUngranted.length > 0)
     reasons.push(`the protected pass made ${passUngranted.length} ungranted lock requests`);
-  if (!(same(evidence.staged, evidence.during) && evidence.during?.owed === true))
+  if (staged === null || during === null || during.state_xmin !== staged.state_xmin || !during.owed)
     reasons.push("the protected rows were written, or the debt cleared, during the hold");
+  else
+    reasons.push(
+      ...windowRowsExplained(
+        replayWindowWrites(staged.rows, [], owner),
+        during,
+        embedders,
+        "during the hold"
+      )
+    );
   const later = evidence.later_pass;
+  const final = later === null ? undefined : invocations.find((one) => one.key === later.key);
   if (
     later === null ||
     later.ended !== "commit" ||
@@ -20579,24 +21019,66 @@ export function windowRowCase(
     later.first_ms * 1000 < evidence.released_us
   )
     reasons.push("no pass of this document after the release committed a write");
-  else if (
-    evidence.after_release?.owed !== false ||
-    evidence.after_release.state_xmin !== later.xid ||
-    evidence.after_release.rows.some(
-      (row) =>
-        row.xmin !== later.xid &&
-        row.xmin !== evidence.staged?.rows.find((staged) => staged.id === row.id)?.xmin
-    )
-  )
+  else if (final === undefined || final.write !== "final" || final.windows === null)
     reasons.push(
-      "the debt's clearance or a protected row's new version is not the later pass's own write (its transaction id)"
+      `the later pass (xid ${later.xid}) ran no whole-set write that the statement log holds whole`
     );
+  else if (rollbacks.reported.has(final.key))
+    reasons.push(
+      `the server logged a rollback of the later pass's whole-set write (xid ${later.xid})`
+    );
+  else if (afterRelease?.owed !== false || afterRelease.state_xmin !== later.xid)
+    reasons.push("the debt's clearance is not the later pass's own write (its transaction id)");
+  else if (staged !== null) {
+    const writes = invocations
+      .filter(
+        (one) =>
+          one.write !== null &&
+          one.ended === "commit" &&
+          one.xid !== null &&
+          one.first_ms * 1000 >= evidence.held_us &&
+          one.last_ms <= final.last_ms &&
+          !rollbacks.reported.has(one.key)
+      )
+      .sort((a, b) => a.last_ms - b.last_ms || a.first_ms - b.first_ms);
+    for (const one of writes)
+      if (one.windows === null)
+        reasons.push(`the pass's window write (xid ${one.xid}) is not in the statement log whole`);
+    reasons.push(
+      ...windowRowsExplained(
+        replayWindowWrites(staged.rows, writes, owner),
+        afterRelease,
+        embedders,
+        "after the release"
+      )
+    );
+  }
   if (
     evidence.further_pass === null ||
-    !same(evidence.after_release, evidence.after_further) ||
-    evidence.after_further?.owed !== false
+    afterRelease === null ||
+    afterFurther === null ||
+    afterFurther.owed !== false ||
+    afterFurther.state_xmin !== afterRelease.state_xmin
   )
     reasons.push("the further pass wrote again or did not run");
+  else
+    reasons.push(
+      ...windowRowsExplained(
+        replayWindowWrites(afterRelease.rows, [], owner),
+        afterFurther,
+        embedders,
+        "after the further pass"
+      )
+    );
+  for (const one of invocations)
+    if (
+      later !== null &&
+      one.first_ms > later.last_ms &&
+      one.first_ms * 1000 <= evidence.after_further_us
+    )
+      reasons.push(
+        `a window transaction of the owner (pid ${one.pid}, xid ${one.xid ?? "none"}) began after the later pass`
+      );
   if (
     evidence.samples === 0 ||
     evidence.sample_gaps_us.some((gap) => gap > MAX_GAP_US) ||
@@ -20604,7 +21086,25 @@ export function windowRowCase(
     evidence.sampled_until_us < later.last_ms * 1000
   )
     reasons.push("the sampling did not run whole from the hold through the later pass");
-  return { ...base, witness: evidence, verdict: reasons.length === 0 ? "pass" : "fail", reasons };
+  const versions = new Set(
+    [during, afterRelease, afterFurther].flatMap(
+      (state) => state?.rows.map((row) => row.xmin) ?? []
+    )
+  );
+  return {
+    ...base,
+    witness: {
+      ...recorded,
+      window_transactions: invocations.map(({ windows, ...one }) => ({
+        ...one,
+        suffixes: windows?.map((window) => window.suffix) ?? null,
+      })),
+      rollbacks: { reported: Object.fromEntries(rollbacks.reported), untied: rollbacks.untied },
+      embedder_writes: Object.fromEntries([...embedders].filter(([xid]) => versions.has(xid))),
+    },
+    verdict: reasons.length === 0 ? "pass" : "fail",
+    reasons,
+  };
 }
 
 /**
@@ -20817,14 +21317,25 @@ async function runSmallCases(flags: Flags): Promise<number> {
 const SMALL_CASE_LOG: Record<string, string> = { ...WITNESS_SETTINGS, log_duration: "on" };
 
 /**
+ * The window-row case's statement log: SMALL_CASE_LOG's, with every bound parameter logged whole,
+ * so each window write's payload is read back exactly as the server bound it.
+ */
+const WINDOW_CASE_LOG: Record<string, string> = {
+  ...SMALL_CASE_LOG,
+  log_parameter_max_length: "-1",
+};
+
+/**
  * windowRowDrive is the embedding window row's no-wait drive (windowRowCase). Holder takes one of an
  * ordinary editable document's window rows FOR UPDATE; stage owes the document's windows at the head
  * of the block-index queue and reads the baseline after that write; watch samples every 50 ms for
  * every ungranted lock request, from the hold through the later pass; and a statement log
- * (log_duration on) names each transaction that tried this document's window rows, with its
- * transaction id. The hold lasts until the protected pass has ended and for more than 5 s; then the
- * first later pass that committed a write the cleared debt carries is taken, and a further one must
- * pass, each within a census reach.
+ * (log_duration on, parameters whole) names each transaction that tried this document's window
+ * rows, with its transaction id and the windows it wrote, and the embedding queue's writes, from
+ * the hold through the last read. Each read of the state takes the window rows' versions and the
+ * window arm's own columns. The hold lasts until the protected pass has ended and for more than
+ * 5 s; then the first later pass whose own transaction id the cleared debt carries is taken, and a
+ * further one must pass, each within a census reach.
  */
 async function windowRowDrive(
   stage: SQL,
@@ -20842,15 +21353,25 @@ async function windowRowDrive(
   const ownerKey = owner?.artifact_id ?? "";
   const startedUs = nowMicros();
   const stateOf = async (): Promise<WindowState> => {
-    const rows: { id: string; xmin: string }[] = await stage`
-      select id, xmin::text as xmin from embeddings
+    const rows: (Omit<WindowRow, "covers"> & { covers: string | null })[] = await stage`
+      select id, xmin::text as xmin, text_snapshot as text, content_hash,
+        to_jsonb(covers)::text as covers, project_key,
+        embeddings_owner_project_key(kind, id) as owner_project_key
+      from embeddings
       where kind = 'document_block' and split_part(id, '#', 1) = ${ownerKey} order by id`;
     const state: { owed: boolean; xmin: string }[] = await stage`
       select windows_owed_at is not null as owed, xmin::text as xmin from document_block_versions
       where artifact_id = ${ownerKey}::uuid`;
-    return { rows, owed: state[0]?.owed === true, state_xmin: state[0]?.xmin ?? null };
+    return {
+      rows: rows.map((row) => ({
+        ...row,
+        covers: row.covers === null ? null : (parseJSON(row.covers) as string[] | null),
+      })),
+      owed: state[0]?.owed === true,
+      state_xmin: state[0]?.xmin ?? null,
+    };
   };
-  const statementLog = await openWitnessLog(stage, cleanups, SMALL_CASE_LOG);
+  const statementLog = await openWitnessLog(stage, cleanups, WINDOW_CASE_LOG);
   const ungranted: UngrantedRequest[] = [];
   const gaps: number[] = [];
   let samples = 0;
@@ -20926,7 +21447,6 @@ async function windowRowDrive(
   const afterRelease = later?.value ?? (await stateOf());
   sampling = false;
   await sampler;
-  await statementLog.close();
   const by = performance.now() + plan.census_reach_limit_s * 1000;
   let furtherPass: PassLine | null = null;
   while (laterPass !== null && furtherPass === null && performance.now() < by) {
@@ -20937,6 +21457,11 @@ async function windowRowDrive(
     if (furtherPass === null) await Bun.sleep(plan.poll_ms * 10);
   }
   const afterFurther = await stateOf();
+  const afterFurtherUs = nowMicros();
+  // The log stays open through the last read: a window write of the owner after the later pass, or
+  // an embedding queue write that gave a row its last version, is in it.
+  const statementText = await statementLog.read();
+  await statementLog.close();
   return windowRowCase(
     {
       id: "window-row",
@@ -20950,6 +21475,7 @@ async function windowRowDrive(
       },
     },
     {
+      owner: ownerKey,
       held_row: held[0]?.id ?? null,
       before_staging: beforeStaging,
       staged,
@@ -20958,6 +21484,7 @@ async function windowRowDrive(
       after_further: afterFurther,
       held_us: heldUs,
       released_us: releasedUs,
+      after_further_us: afterFurtherUs,
       protected_pass: protectedPass,
       later_pass: laterPass,
       further_pass: furtherPass,
@@ -20965,6 +21492,8 @@ async function windowRowDrive(
       sample_gaps_us: gaps,
       samples,
       sampled_until_us: sampledUntil,
+      statement_log: statementText,
+      server_log: readIfPresent(serverLog) ?? "",
     }
   );
 }
@@ -25668,9 +26197,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       );
     }
     if (compared === null) {
-      failures.push(
-        "no --compared-run: the head's run stands beside no base run, so its fixture, processors, memory, shared_buffers, cache preparation, phase lengths, rate and concurrency are not shown to be the base's"
-      );
+      failures.push(NO_COMPARED_RUN_FAILURE);
     } else {
       if (member(compared.postgres_container, "counted") !== true)
         failures.push(

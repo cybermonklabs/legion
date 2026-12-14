@@ -5464,12 +5464,16 @@ only when the analysis exists and none of its failures counts, its cold phase ho
 observation (`cold_phase.unknown`), every small case ran and passed, and every site the phase
 scheduled was driven whole by the analysis's own report, with no attempt left in flight. Every
 failure line counts (an R1 recurrence, a sampler that failed, a missing R3 reading among them)
-except one a named rule exempts; the one rule, `witness-subset`, exempts a moved wait outside the
-sites a `--witness-sites` run scheduled. The summary also keeps the counted and exempted lines,
+except one a named rule exempts. There are two rules: `witness-subset` exempts a moved wait outside
+the sites a `--witness-sites` run scheduled, and `expected-environment` exempts the analysis's "no
+--compared-run" line of a run held to an expected environment (`--match-manifest`, below), only
+where the summary's own check of the manifest the run kept passes on the run's own records. A
+counted head still needs its base run. The summary also keeps the counted and exempted lines,
 the observation's failures by kind (unexplained sampler gaps, hold contention samplers without
-their records, unresolved R3 coverage records), the storage gates, the budget, each of
-window-write, version-insert, embedding-commit and search-coverage's long transactions with their
-waits, and `site-times.json`. The drive exits 0 only on that verdict's pass. The launcher takes
+their records, unresolved R3 coverage records), the storage gates, the budget, the expected
+environment and its check, each of window-write, version-insert, embedding-commit and
+search-coverage's long transactions with their waits, and `site-times.json`. The drive exits 0
+only on that verdict's pass. The launcher takes
 `--lock-wait-limit-s` up to 86400 for a diagnostic, and needs `--compared-json`, `--base` and
 `--workspace` given outright: the drive compares the diagnostic with that base run (`--match-run`:
 its inputs but the lock-wait phase's, its resources with the CPU model, and its PostgreSQL
@@ -5505,15 +5509,27 @@ coverage read for the census under its 10 s bound. Those three run inside one st
 reads only plans past 5 s. `window-row` holds one of an ordinary editable document's window rows
 `FOR UPDATE` for more than 5 s, owes the document's windows at the head of the block-index queue,
 and passes only on Verification v25's whole no-wait predicate, judged from the state after its own
-staging write: in the hold, the protected pass (the window arm's transaction whose try of the
-window rows names the document, from the statement log) began and ended, its backend made no
-ungranted lock request, and the window rows and block-index state kept their row versions with
-the debt still owed; after the release the first later pass of the document that committed a write
-is taken, walking past every pass that rolled back or wrote nothing, and the debt's clearance and
-every window row whose version changed since the staging must carry that pass's own transaction
-id (`%x`), so no other transaction's write is credited to it; a further pass changed no row
-version; and the 50 ms sampling of `pg_locks` ran from the hold through the later pass with no gap
-past 100 ms. A case whose one failure is its timing is I/O-only only where complete samples of its
+staging write. Each read takes the window rows' versions and the window arm's own columns (text,
+`content_hash`, covers and project key), and its statement log logs every bound parameter whole
+and stays open through the last read. In the hold, the protected pass (the window arm's
+transaction whose try of the window rows names the document, from the statement log) began and
+ended, its backend made no ungranted lock request, and the block-index state kept its version with
+the debt still owed. After the release the first later pass whose own transaction id (`%x`) the
+cleared debt carries is taken, walking past every pass that rolled back or wrote nothing, and its
+whole-set statement must be in the log whole. A row's version alone never ties its content to the
+pass, since the embedding queue claims and commits every rewritten window: the pass's committed
+window writes of the document (each prewrite chunk and the whole-set statement, begun after the
+hold and committed by the whole-set's commit, none that a server rollback line reports, path
+`window-prewrite` or `window-final`) are replayed from their logged windows on the state after
+staging as `embeddings_enqueue_window` writes them, and the rows read after the release must be
+what the replay leaves. A row whose version is not the replay's own writer (or its version then)
+must carry the id of a transaction the log shows to be the embedding queue's claim, renewal,
+commit or retry of that row and nothing else; its window columns are still the pass's. A further
+pass ran, no window transaction of the document began after the later pass, and the block-index
+state and window columns kept what they were, any new row version the queue's. The same rule holds
+in the hold, with no write. Each line that fails names the row and its version's transaction id.
+The 50 ms sampling of `pg_locks` ran from the hold through the later pass with no gap past 100 ms.
+A case whose one failure is its timing is I/O-only only where complete samples of its
 backend, from its transaction's start to its last line with no gap past 100 ms (the 50 ms sampler
 reads every backend in a transaction, however young), each show an I/O wait; one whose start no
 sample covers is not. Such a case is unproven, never a failure, where the analysis finds the
@@ -6077,7 +6093,10 @@ restore pin (its object, generation, compressed sha256 and sealed tar sha256) an
 and the digest of the recipe files under `--recipe-root`, which the runs it admits must match. The
 launcher takes such a file as a diagnostic's `--compared-json`, refuses one whose recipe digest is
 not the staged recipe's before any Job exists, and its runner checks the node's CPU model against
-the file's, restores the fixture it pins, and passes it to the drive as `--match-manifest`.
+the file's, restores the fixture it pins, and passes it to the drive as `--match-manifest`. Once
+its comparison passes, the drive keeps the file in the run (`match-manifest.json`, which `run.json`
+names as `match_manifest`), so a diagnostic's summary checks it again on the run's own records
+before its `expected-environment` rule exempts anything.
 
 `postgres-start --shared-buffers` sets `shared_buffers` for that start, on a new cluster and on one
 made earlier or restored from an archive alike, whose own `postgresql.conf` names the size it was

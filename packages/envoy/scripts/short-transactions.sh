@@ -2149,11 +2149,14 @@ st_drive() {
     # Where no compared run stands for one, the run is held, before its setup, to the expected
     # environment the manifest names (short-transactions.ts environmentDiffer): the same machine
     # and PostgreSQL version and settings, the fixture its fingerprint, query vectors and loadgen
-    # name, and the recipe's own digest, byte for byte.
+    # name, and the recipe's own digest, byte for byte. The run keeps the manifest it was held to
+    # (match-manifest.json, which run.json names), so a diagnostic's summary checks it again on
+    # the run's own records (short-transactions.ts manifestCheck).
     local manifest_differ
     manifest_differ="$(bun "$st_ts" match-manifest --manifest "$match_manifest" --inputs "$st_out/inputs.json" \
       --resources "$st_out/resources.json" --postgres-settings "$st_out/postgres-settings.json")" ||
       st_refuse "the run differs from --match-manifest's expected environment: $(printf '%s' "$manifest_differ" | tr '\n' ' ')"
+    cp "$match_manifest" "$st_out/match-manifest.json" || st_die "could not keep --match-manifest in the run"
   fi
   # The lock-wait schedule fits its bound with its margin, or the drive stops before the fixture
   # is copied: every site needs a whole-site time of this recipe's own (short-transactions.ts
@@ -2396,6 +2399,7 @@ SQL
     "r3_sources:json=$st_out/r3-sources.json"
   )
   [[ -z "$meaning_catalog_command" ]] || manifest+=("meaning_catalog:s=meaning-catalog.json")
+  [[ -z "$match_manifest" ]] || manifest+=("match_manifest:s=match-manifest.json")
   bun "$st_ts" manifest --out "$st_out/run.json" -- "${manifest[@]}" ||
     st_die "could not write run.json"
 

@@ -48,6 +48,7 @@ import {
   historyReplacedClosed,
   invocationWitness,
   type LoadSpanRead,
+  type LoggedWindow,
   lockWaitBudget,
   lockWaitSchedule,
   loggedReadTies,
@@ -86,6 +87,8 @@ import {
   storageGate,
   transactionEvidence,
   type WaitRecord,
+  type WindowRow,
+  type WindowState,
   watchProtectedRead,
   windowInvocations,
   windowRowCase,
@@ -11894,105 +11897,366 @@ test("F2: a small case's witness is its own invocation's transaction, correlated
   ).toBeUndefined();
 });
 
-test("F3: the window row's no-wait drive judges from the state after its own staging write, a hold past 5 s and the protected pass's own backend, and ties the later write to the pass that made it", async () => {
-  const rows = [
-    { id: "d#1", xmin: "100" },
-    { id: "d#2", xmin: "100" },
+/** The window-row case's owner and the times of its statement log (witnessLine's), in microseconds. */
+const WINDOW_OWNER = "doc-a";
+const WINDOW_AT = (s: string) => Date.parse(`2026-12-14T05:00:${s}Z`) * 1000;
+
+/**
+ * The statements of the window arm (refs at 7f847e19) and the embedding queue (its claim and
+ * commit with skip locked, at 041d3029), as the server sends them.
+ */
+const WINDOW_SQL = {
+  try: "with taken as materialized ( select 1 from embeddings where kind = $1 and kind in ('document_block') and split_part(id, '#', 1) = $2 for update skip locked ) select (select count(*) from taken) = 1",
+  prewrite:
+    "select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers) from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])",
+  final:
+    "with retained as materialized ( select e.embedding is not null as held from jsonb_to_recordset($3::jsonb) as w (suffix text, text text) join embeddings e on e.kind = $1 and e.id = $2 || '#' || w.suffix ) select true as written, 0",
+  bound: "select set_config('statement_timeout', $1, true)",
+  claim:
+    "with head as ( select kind, id, nothing, inserts from embeddings ), taken as ( select kind, id, inserts from head ), locked as ( select kind, id, nothing from taken for update of e skip locked ), claimed as ( update embeddings e set next_attempt_at = now() + $2 from locked where not locked.nothing and e.kind = locked.kind and e.id = locked.id returning e.kind, e.id ) select 'claimed', kind, id from claimed",
+  renewal:
+    "update embeddings e set next_attempt_at = now() + $4 from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash) where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash",
+  commit:
+    "with v as ( select * from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding) ), locked as ( select e.kind, e.id from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash for update of e skip locked ), written as ( update embeddings e set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5, embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now() from v join locked l on l.kind = v.kind and l.id = v.id where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash returning e.kind, e.id ) select true, kind, id from written",
+};
+
+/**
+ * A window-arm transaction's lines: its try of the owner's window rows, then its write with the
+ * windows it binds (as PostgreSQL logs a bound value: quoted, its quotes doubled), and its commit
+ * at its four times.
+ */
+function windowArmLines(
+  at: [string, string, string, string],
+  pid: number,
+  vxid: string,
+  xid: number,
+  write: { sql: string; windows: LoggedWindow[]; payload?: string } | null
+): string[] {
+  const payload =
+    write?.payload ??
+    JSON.stringify(
+      write?.windows.map((window, position) => ({
+        text: window.text,
+        covers: window.covers,
+        suffix: window.suffix,
+        position,
+      }))
+    );
+  return [
+    witnessLine(at[0], pid, vxid, "LOG", "statement: begin"),
+    witnessLine(at[0], pid, vxid, "LOG", `execute s1: ${WINDOW_SQL.try}`),
+    witnessLine(
+      at[0],
+      pid,
+      vxid,
+      "DETAIL",
+      `Parameters: $1 = 'document_block', $2 = '${WINDOW_OWNER}'`,
+      xid
+    ),
+    ...(write === null
+      ? []
+      : [
+          witnessLine(at[1], pid, vxid, "LOG", `execute s2: ${write.sql}`, xid),
+          witnessLine(
+            at[1],
+            pid,
+            vxid,
+            "DETAIL",
+            `Parameters: $1 = 'document_block', $2 = '${WINDOW_OWNER}', $3 = '${payload.replaceAll("'", "''")}'`,
+            xid
+          ),
+        ]),
+    witnessLine(at[2], pid, vxid, "LOG", "statement: commit", xid),
+    witnessLine(at[3], pid, vxid, "LOG", "duration: 0.100 ms", xid),
   ];
-  const written = {
-    rows: [
-      { id: "d#1", xmin: "120" },
-      { id: "d#2", xmin: "100" },
-    ],
-    owed: false,
-    state_xmin: "120",
+}
+
+/** An embedding queue transaction's lines: its bound, its statement with the ids it binds, if any. */
+function embedderLines(
+  at: string,
+  pid: number,
+  vxid: string,
+  xid: number,
+  sql: string,
+  ids?: string[]
+): string[] {
+  return [
+    witnessLine(at, pid, vxid, "LOG", `execute s5: ${WINDOW_SQL.bound}`),
+    witnessLine(at, pid, vxid, "DETAIL", "Parameters: $1 = '4500'"),
+    witnessLine(at, pid, vxid, "LOG", `execute s6: ${sql}`),
+    ...(ids === undefined
+      ? []
+      : [
+          witnessLine(
+            at,
+            pid,
+            vxid,
+            "DETAIL",
+            `Parameters: $1 = '{document_block}', $2 = '{${ids.join(",")}}', $3 = '{h}'`
+          ),
+        ]),
+    witnessLine(at, pid, vxid, "LOG", "duration: 1.000 ms", xid),
+  ];
+}
+
+/** One of the owner's window rows with its text, covers and project key. */
+function windowRow(
+  suffix: string,
+  xmin: string,
+  text: string,
+  change: Partial<WindowRow> = {}
+): WindowRow {
+  return {
+    id: `${WINDOW_OWNER}#${suffix}`,
+    xmin,
+    text,
+    content_hash: createHash("sha256").update(text).digest("hex"),
+    covers: [`b${suffix}`],
+    project_key: "P",
+    owner_project_key: "P",
+    ...change,
   };
-  const invocation = (
-    firstUs: number,
-    lastUs: number,
-    ended: "commit" | "rollback" | null,
-    xid: string | null = null
-  ) => ({
-    key: "31@1#5/1",
-    pid: 31,
-    first_ms: firstUs / 1000,
-    last_ms: lastUs / 1000,
-    ended,
-    xid,
-    statements: [] as string[],
-  });
+}
+
+test("F3: the window row's no-wait drive judges from the state after its own staging write, a hold past 5 s and the protected pass's own backend, and ties the rows to the pass's own logged window writes, the embedding queue's writes aside", async () => {
+  // The real shape: the pass prewrites its changed windows in chunks, each its own transaction
+  // (120, 121), then its whole-set statement (122) clears the debt; the embedding queue renews a
+  // row in the hold (119), claims and commits rows before the read after the release (123, 124),
+  // and commits again before the last read (125).
+  const newOne = "alpha  it's new";
+  const windows: LoggedWindow[] = [
+    { suffix: "1", text: newOne, covers: ["b1"] },
+    { suffix: "2", text: "beta new", covers: ["b2"] },
+    { suffix: "3", text: "gamma", covers: ["b3"] },
+  ];
+  const final = (payload?: string) =>
+    windowArmLines(["09.400", "09.450", "09.500", "09.501"], 32, "6/3", 122, {
+      sql: WINDOW_SQL.final,
+      windows,
+      ...(payload === undefined ? {} : { payload }),
+    });
+  const logOf = (change: { final?: string[]; extra?: string[] } = {}) =>
+    [
+      ...windowArmLines(["02.000", "02.000", "02.100", "02.101"], 31, "5/1", 110, null),
+      ...embedderLines("03.000", 40, "9/0", 119, WINDOW_SQL.renewal, [`${WINDOW_OWNER}#3`]),
+      ...windowArmLines(["09.000", "09.050", "09.100", "09.101"], 32, "6/1", 120, {
+        sql: WINDOW_SQL.prewrite,
+        windows: windows.slice(0, 1),
+      }),
+      ...windowArmLines(["09.200", "09.250", "09.300", "09.301"], 32, "6/2", 121, {
+        sql: WINDOW_SQL.prewrite,
+        windows: windows.slice(1, 2),
+      }),
+      ...(change.final ?? final()),
+      ...embedderLines("09.600", 40, "9/1", 123, WINDOW_SQL.claim),
+      ...embedderLines("09.700", 40, "9/2", 124, WINDOW_SQL.commit, [`${WINDOW_OWNER}#2`]),
+      ...embedderLines("12.000", 40, "9/3", 125, WINDOW_SQL.commit, [`${WINDOW_OWNER}#1`]),
+      ...(change.extra ?? []),
+    ].join("\n");
+  const log = logOf();
+  const invocations = windowInvocations(log, WINDOW_OWNER);
+  expect(invocations.map((one) => [one.xid, one.ended, one.write])).toEqual([
+    ["110", "commit", null],
+    ["120", "commit", "prewrite"],
+    ["121", "commit", "prewrite"],
+    ["122", "commit", "final"],
+  ]);
+  // The payload is read back exactly as bound: its doubled quote undone, its two spaces kept.
+  expect(invocations[1]?.windows).toEqual([windows[0]]);
+  const staged: WindowState = {
+    rows: [
+      windowRow("1", "100", "alpha old"),
+      windowRow("2", "100", "beta old"),
+      windowRow("3", "100", "gamma"),
+    ],
+    owed: true,
+    state_xmin: "51",
+  };
+  const during: WindowState = {
+    ...staged,
+    rows: [...staged.rows.slice(0, 2), windowRow("3", "119", "gamma")],
+  };
+  const released = (rows: WindowRow[]): WindowState => ({ rows, owed: false, state_xmin: "122" });
+  const afterRelease = released([
+    windowRow("1", "123", newOne),
+    windowRow("2", "124", "beta new"),
+    windowRow("3", "119", "gamma"),
+  ]);
+  const afterFurther = released([
+    windowRow("1", "125", newOne),
+    windowRow("2", "124", "beta new"),
+    windowRow("3", "119", "gamma"),
+  ]);
+  type Invocation = (typeof invocations)[number];
+  const protectedPass = invocations[0] ?? null;
+  const laterPass = invocations[3] ?? null;
   const evidence = {
-    held_row: "d#1" as string | null,
-    // The staging write gives the state row a new version: the baseline is the state after it.
-    before_staging: { rows, owed: false, state_xmin: "50" },
-    staged: { rows, owed: true, state_xmin: "51" },
-    during: { rows, owed: true, state_xmin: "51" },
-    after_release: written,
-    after_further: written,
-    held_us: 1_000_000,
-    released_us: 8_000_000,
-    protected_pass: invocation(2_000_000, 3_000_000, "rollback"),
-    later_pass: invocation(9_000_000, 10_000_000, "commit", "120"),
-    further_pass: { at_us: 20_000_000, due_us: 11_000_000, line: "pass" },
+    owner: WINDOW_OWNER,
+    held_row: `${WINDOW_OWNER}#1` as string | null,
+    before_staging: { ...staged, owed: false, state_xmin: "50" },
+    staged,
+    during,
+    after_release: afterRelease,
+    after_further: afterFurther,
+    held_us: WINDOW_AT("01.000"),
+    released_us: WINDOW_AT("08.000"),
+    after_further_us: WINDOW_AT("20.000"),
+    protected_pass: protectedPass as Invocation | null,
+    later_pass: laterPass as Invocation | null,
+    further_pass: { at_us: WINDOW_AT("15.000"), due_us: WINDOW_AT("10.000"), line: "pass" },
     // Another backend's ungranted request is not the protected pass's.
-    ungranted: [{ at_us: 2_500_000, pid: 99, locktype: "transactionid", mode: "ShareLock" }],
+    ungranted: [
+      { at_us: WINDOW_AT("02.050"), pid: 99, locktype: "transactionid", mode: "ShareLock" },
+    ],
     sample_gaps_us: [50_000, 51_000],
     samples: 2,
-    sampled_until_us: 10_000_000,
+    sampled_until_us: WINDOW_AT("10.000"),
+    statement_log: log,
+    server_log: "",
   };
-  expect(windowRowCase(SMALL_BASE("window-row"), evidence)).toMatchObject({
-    verdict: "pass",
-    reasons: [],
+  const passed = windowRowCase(SMALL_BASE("window-row"), evidence);
+  expect(passed).toMatchObject({ verdict: "pass", reasons: [] });
+  expect(passed.witness).not.toHaveProperty("statement_log");
+  expect(passed.witness).toMatchObject({
+    embedder_writes: {
+      "119": { kinds: ["renewal"] },
+      "123": { kinds: ["claim"], ids: null },
+      "124": { kinds: ["commit"] },
+      "125": { kinds: ["commit"] },
+    },
+  });
+  const rollback = (at: string, path: string, id: string) =>
+    `time=2026-12-14T05:00:${at}Z level=WARN msg="dispatch: block index: a statement passed its server bound and rolled back" path=${path} kind=document_block id=${id}`;
+  // A row the second chunk wrote, which the embedding queue has not written since.
+  const prewritten = (rows: WindowRow[]) =>
+    rows.map((row) => (row.id === `${WINDOW_OWNER}#2` ? { ...row, xmin: "121" } : row));
+  const chunkKept = {
+    after_release: released(prewritten(afterRelease.rows)),
+    after_further: released(prewritten(afterFurther.rows)),
+  };
+  expect(windowRowCase(SMALL_BASE("window-row"), { ...evidence, ...chunkKept }).verdict).toBe(
+    "pass"
+  );
+  const withRow = (state: WindowState, suffix: string, change: Partial<WindowRow>) => ({
+    ...state,
+    rows: state.rows.map((row) =>
+      row.id === `${WINDOW_OWNER}#${suffix}` ? { ...row, ...change } : row
+    ),
   });
   const failing: [string, Partial<typeof evidence>][] = [
-    ["protected rows were written", { during: { rows, owed: true, state_xmin: "52" } }],
-    ["did not last more than 5 s", { released_us: 5_500_000 }],
+    ["protected rows were written", { during: { ...during, state_xmin: "52" } }],
+    ["did not last more than 5 s", { released_us: WINDOW_AT("05.500") }],
     [
       "no protected pass of this document began and ended during the hold",
-      { protected_pass: invocation(2_000_000, 3_000_000, null) },
+      { protected_pass: protectedPass === null ? null : { ...protectedPass, ended: null } },
     ],
     [
       "the protected pass made 1 ungranted lock requests",
-      { ungranted: [{ at_us: 2_500_000, pid: 31, locktype: "transactionid", mode: "ShareLock" }] },
-    ],
-    [
-      "no pass of this document after the release committed a write",
-      { later_pass: invocation(9_000_000, 10_000_000, "rollback", "120") },
-    ],
-    [
-      "no pass of this document after the release committed a write",
-      { later_pass: invocation(9_000_000, 10_000_000, "commit", null) },
-    ],
-    // The debt cleared, or a protected row written, by a transaction other than the later pass.
-    [
-      "is not the later pass's own write",
       {
-        after_release: { ...written, state_xmin: "121" },
-        after_further: { ...written, state_xmin: "121" },
+        ungranted: [
+          { at_us: WINDOW_AT("02.050"), pid: 31, locktype: "transactionid", mode: "ShareLock" },
+        ],
       },
     ],
     [
-      "is not the later pass's own write",
+      "no pass of this document after the release committed a write",
+      { later_pass: laterPass === null ? null : { ...laterPass, ended: "rollback" } },
+    ],
+    [
+      "no pass of this document after the release committed a write",
+      { later_pass: laterPass === null ? null : { ...laterPass, xid: null } },
+    ],
+    [
+      "the debt's clearance is not the later pass's own write",
       {
-        after_release: {
-          ...written,
-          rows: [
-            { id: "d#1", xmin: "120" },
-            { id: "d#2", xmin: "125" },
-          ],
-        },
-        after_further: {
-          ...written,
-          rows: [
-            { id: "d#1", xmin: "120" },
-            { id: "d#2", xmin: "125" },
-          ],
-        },
+        after_release: { ...afterRelease, state_xmin: "130" },
+        after_further: { ...afterFurther, state_xmin: "130" },
       },
     ],
-    ["the further pass wrote again", { after_further: { ...written, state_xmin: "130" } }],
-    ["sampling did not run whole", { sampled_until_us: 9_500_000 }],
+    ["the further pass wrote again", { after_further: { ...afterFurther, state_xmin: "131" } }],
+    ["sampling did not run whole", { sampled_until_us: WINDOW_AT("09.000") }],
     ["sampling did not run whole", { sample_gaps_us: [50_000, 150_000] }],
+    // An embedding queue write that changes a window-arm column.
+    [
+      `window row ${WINDOW_OWNER}#2's content_hash is not what the pass wrote (xid 124)`,
+      {
+        after_release: withRow(afterRelease, "2", { content_hash: "0".repeat(64) }),
+        after_further: withRow(afterFurther, "2", { content_hash: "0".repeat(64) }),
+      },
+    ],
+    // A row version no logged transaction explains, and the queue's commit of another row.
+    [
+      `window row ${WINDOW_OWNER}#1's version (xid 999) is neither`,
+      { after_release: withRow(afterRelease, "1", { xmin: "999" }) },
+    ],
+    [
+      `window row ${WINDOW_OWNER}#1's version (xid 124) is neither`,
+      { after_release: withRow(afterRelease, "1", { xmin: "124" }) },
+    ],
+    // A transaction that runs the queue's commit beside another write is not the queue's.
+    [
+      `window row ${WINDOW_OWNER}#2's version (xid 126) is neither`,
+      {
+        statement_log: logOf({
+          extra: [
+            ...embedderLines("09.800", 41, "9/4", 126, WINDOW_SQL.commit, [`${WINDOW_OWNER}#2`]),
+            witnessLine(
+              "09.800",
+              41,
+              "9/4",
+              "LOG",
+              "execute s7: update embeddings set text_snapshot = $1 where id = $2",
+              126
+            ),
+          ],
+        }),
+        after_release: withRow(afterRelease, "2", { xmin: "126" }),
+        after_further: withRow(afterFurther, "2", { xmin: "126" }),
+      },
+    ],
+    // A window write of the owner between the read after the release and the last read.
+    [
+      "a window transaction of the owner (pid 33, xid 130) began after the later pass",
+      {
+        statement_log: logOf({
+          extra: windowArmLines(["12.500", "12.550", "12.600", "12.601"], 33, "7/1", 130, {
+            sql: WINDOW_SQL.prewrite,
+            windows: windows.slice(0, 1),
+          }),
+        }),
+      },
+    ],
+    // A chunk the server logged as rolled back is not the pass's write, whatever the log says.
+    [
+      `window row ${WINDOW_OWNER}#2's version (xid 121) is neither`,
+      { ...chunkKept, server_log: rollback("09.350", "window-prewrite", `${WINDOW_OWNER}#2`) },
+    ],
+    [
+      "the server logged a rollback of the later pass's whole-set write (xid 122)",
+      { server_log: rollback("09.550", "window-final", WINDOW_OWNER) },
+    ],
+    [
+      "the later pass (xid 122) ran no whole-set write that the statement log holds whole",
+      { statement_log: logOf({ final: final('[{"text": "gam') }) },
+    ],
+    // Content the pass's writes did not leave: an old text, a row its windows do not name, covers
+    // or a project key not the window write's.
+    [
+      `window row ${WINDOW_OWNER}#1's text, content_hash is not what the pass wrote (xid 123)`,
+      { after_release: withRow(afterRelease, "1", windowRow("1", "123", "alpha old")) },
+    ],
+    [
+      `window row ${WINDOW_OWNER}#4 (xid 122) is no window of the pass's writes`,
+      { after_release: released([...afterRelease.rows, windowRow("4", "122", "delta")]) },
+    ],
+    [
+      `window row ${WINDOW_OWNER}#1's covers is not what the pass wrote`,
+      { after_release: withRow(afterRelease, "1", { covers: ["bX"] }) },
+    ],
+    [
+      `window row ${WINDOW_OWNER}#1's project_key is not what the pass wrote`,
+      { after_release: withRow(afterRelease, "1", { project_key: "Q" }) },
+    ],
   ];
   for (const [reason, change] of failing) {
     const judged = windowRowCase(SMALL_BASE("window-row"), { ...evidence, ...change });
@@ -12002,37 +12266,35 @@ test("F3: the window row's no-wait drive judges from the state after its own sta
   // The reader walks every pass after the release: a rollback, then a commit that wrote nothing,
   // then one whose transaction id the cleared debt carries; and a commit is never credited with a
   // later pass's write.
-  const cleared = { rows: written.rows, owed: false, state_xmin: "120" };
-  const pass = (ended: "commit" | "rollback", xid: string | null) =>
-    invocation(9_000_000, 10_000_000, ended, xid);
-  const later = (candidates: ReturnType<typeof pass>[]) =>
+  const cleared = { rows: afterRelease.rows, owed: false, state_xmin: "122" };
+  const pass = (ended: "commit" | "rollback", xid: string | null) => ({
+    ...(laterPass ?? invocations[0]),
+    ended,
+    xid,
+  });
+  const later = (candidates: NonNullable<typeof laterPass>[]) =>
     firstAdmitted(candidates, async (one) => (admitsLaterPass(one, cleared) ? one.xid : null));
   expect(
-    (await later([pass("rollback", null), pass("commit", null), pass("commit", "120")]))?.value
-  ).toBe("120");
-  expect((await later([pass("commit", "119"), pass("commit", "120")]))?.value).toBe("120");
-  expect(await later([pass("rollback", "120"), pass("commit", "119")])).toBeNull();
-  // The protected pass is the transaction whose try of the window rows names this document; its
-  // transaction id is the one its lines carry once it wrote.
-  const tryText =
-    "with taken as materialized ( select 1 from embeddings where kind = $1 and kind in ('document_block') and split_part(id, '#', 1) = $2 for update skip locked ) select (select count(*) from taken) = 1";
-  const log = [
-    witnessLine("01.000", 31, "5/1", "LOG", "statement: begin"),
-    witnessLine("01.100", 31, "5/1", "LOG", `execute s3: ${tryText}`),
-    witnessLine("01.100", 31, "5/1", "DETAIL", "Parameters: $1 = 'document_block', $2 = 'doc-a'"),
-    witnessLine("01.200", 31, "5/1", "LOG", "statement: commit", 120),
-    witnessLine("01.201", 31, "5/1", "LOG", "duration: 0.100 ms", 120),
-    witnessLine("02.000", 32, "6/1", "LOG", `execute s3: ${tryText}`),
-    witnessLine("02.000", 32, "6/1", "DETAIL", "Parameters: $1 = 'document_block', $2 = 'doc-b'"),
-  ].join("\n");
-  expect(windowInvocations(log, "doc-a")).toEqual([
-    expect.objectContaining({
-      pid: 31,
-      ended: "commit",
-      xid: "120",
-      first_ms: Date.parse("2026-12-14T05:00:01.000Z"),
-    }),
-  ]);
+    (await later([pass("rollback", null), pass("commit", null), pass("commit", "122")]))?.value
+  ).toBe("122");
+  expect((await later([pass("commit", "121"), pass("commit", "122")]))?.value).toBe("122");
+  expect(await later([pass("rollback", "122"), pass("commit", "121")])).toBeNull();
+  // Only a try that names this document is its transaction.
+  expect(
+    windowInvocations(
+      [
+        witnessLine("02.000", 32, "6/1", "LOG", `execute s3: ${WINDOW_SQL.try}`),
+        witnessLine(
+          "02.000",
+          32,
+          "6/1",
+          "DETAIL",
+          "Parameters: $1 = 'document_block', $2 = 'doc-b'"
+        ),
+      ].join("\n"),
+      WINDOW_OWNER
+    )
+  ).toEqual([]);
   const passLog = [
     'time=2026-12-14T08:44:27.343Z level=INFO msg="dispatch duty: leased pass ran" lease=block-index due=2026-12-14T08:42:37.621826279Z period=2026-12-14T08:42:36Z',
     'time=2026-12-14T08:44:28.000Z level=INFO msg="dispatch duty: leased pass ran" lease=refs-forms-result due=2026-12-14T08:44:00Z period=2026-12-14T08:44:00Z',
@@ -12618,6 +12880,7 @@ test("F8: a drive is held before its setup to the compared run or the expected e
   };
   const drive = (...match: string[]) => {
     const record = write("record", "");
+    const out = join(root, `out-${runs++}`);
     writeFileSync(record, "");
     rmSync(join(root, "filled"), { force: true });
     const ran = recipeShell(
@@ -12643,11 +12906,12 @@ test("F8: a drive is held before its setup to the compared run or the expected e
         "none",
         ...match,
         "--out",
-        join(root, `out-${runs++}`),
+        out,
       ],
       env
     );
     return {
+      out,
       exit: ran.exitCode,
       stderr: ran.stderr.toString(),
       steps: readFileSync(record, "utf8")
@@ -12672,7 +12936,7 @@ test("F8: a drive is held before its setup to the compared run or the expected e
   const otherModel = "Intel(R) Xeon(R) Platinum 8581C CPU @ 2.10GHz";
   expect(
     drive("--match-run", runDir({ resources: { ...resources, cpu_model: otherModel } }))
-  ).toEqual({
+  ).toMatchObject({
     exit: 2,
     stderr: `short-transactions.sh: resources.json differs from --match-run's: cpu_model: "${CPU_MODEL}" here, "${otherModel}" in the compared run\n`,
     steps: [],
@@ -12697,12 +12961,20 @@ test("F8: a drive is held before its setup to the compared run or the expected e
       sources: { resources: "test" },
       ...change,
     });
-  expect(drive("--match-manifest", manifest())).toMatchObject({
+  const held = drive("--match-manifest", manifest());
+  expect(held).toMatchObject({
     exit: 0,
     stderr: "",
     steps: ["fills", "preflight", "stop"],
   });
-  expect(drive("--match-manifest", manifest({ recipe_sha256: "7".repeat(64) }))).toEqual({
+  // The run keeps the manifest it was held to, for its summary's own check (manifestCheck).
+  expect(JSON.parse(readFileSync(join(held.out, "match-manifest.json"), "utf8"))).toMatchObject({
+    kind: "expected-environment",
+    recipe_sha256: inputs.recipe_sha256,
+  });
+  const refused = drive("--match-manifest", manifest({ recipe_sha256: "7".repeat(64) }));
+  expect(existsSync(join(refused.out, "match-manifest.json"))).toBe(false);
+  expect({ exit: refused.exit, stderr: refused.stderr, steps: refused.steps }).toEqual({
     exit: 2,
     stderr: `short-transactions.sh: the run differs from --match-manifest's expected environment: inputs.json recipe_sha256: "${"4".repeat(64)}" here, "${"7".repeat(64)}" expected\n`,
     steps: [],
@@ -12980,6 +13252,73 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
         (a.failures = ["moved wait edit-owner was not driven: no work reached the lock"]),
     }).summary.verdict
   ).toBe("fail");
+  // A run held to an expected environment (--match-manifest) stands beside no base run: the
+  // analysis keeps its failure, which a counted head fails on, and the diagnostic's summary exempts
+  // it only where the run's own records hold the manifest the drive kept (manifestCheck).
+  const unpaired = analyzeRaw(dir, "head", ["--production-io", PRODUCTION_IO]);
+  const noBase = unpaired.failures.filter((line) => line.startsWith("no --compared-run:"));
+  expect(noBase).toHaveLength(1);
+  expect(unpaired.exit).not.toBe(0);
+  const runText = readFileSync(join(dir, "run.json"), "utf8");
+  const own = (name: string) => JSON.parse(readFileSync(join(dir, name), "utf8"));
+  const keep = (change: Record<string, unknown> = {}, named = true) => {
+    const runInputs = own("inputs.json");
+    writeFileSync(
+      join(dir, "match-manifest.json"),
+      JSON.stringify({
+        kind: "expected-environment",
+        resources: own("resources.json"),
+        postgres_settings: own("postgres-settings.json"),
+        fixture: {
+          object: "out/linux/x/sealed-fixture.tar.zst",
+          generation: "17",
+          sha256: "5".repeat(64),
+          tar_sha256: "6".repeat(64),
+          fingerprint: runInputs.fixture_fingerprint,
+          query_vectors_sha256: runInputs.query_vectors_sha256,
+          loadgen_sha256: runInputs.loadgen_sha256,
+        },
+        recipe_sha256: runInputs.recipe_sha256,
+        sources: { resources: "test" },
+        ...change,
+      })
+    );
+    writeFileSync(
+      join(dir, "run.json"),
+      JSON.stringify({
+        ...JSON.parse(runText),
+        ...(named ? { match_manifest: "match-manifest.json" } : {}),
+      })
+    );
+    return write({ analysis: (a) => (a.failures = noBase) }).summary;
+  };
+  expect(keep()).toMatchObject({
+    verdict: "pass",
+    exempted: [{ rule: "expected-environment", line: noBase[0] }],
+    preflight: { expected_environment: { file: "match-manifest.json", problems: [] } },
+  });
+  expect(keep({}, false)).toMatchObject({
+    verdict: "fail",
+    reasons: ["1 analysis failures count (analysis_failures)"],
+    preflight: { expected_environment: null },
+  });
+  const otherMachine = keep({
+    resources: { ...RESOURCES, cgroup: { ...RESOURCES.cgroup, memory_max: "1" } },
+  });
+  expect(otherMachine.verdict).toBe("fail");
+  expect(otherMachine.preflight.expected_environment.problems).toEqual([
+    expect.stringContaining("resources.json cgroup.memory_max:"),
+  ]);
+  expect(keep({ recipe_sha256: "7".repeat(64) }).verdict).toBe("fail");
+  expect(keep({ kind: "run" }).preflight.expected_environment.problems).toEqual([
+    'match-manifest.json: kind is not "expected-environment"',
+  ]);
+  rmSync(join(dir, "match-manifest.json"));
+  expect(write({ analysis: (a) => (a.failures = noBase) }).summary).toMatchObject({
+    verdict: "fail",
+    preflight: { expected_environment: { problems: ["the run holds no match-manifest.json"] } },
+  });
+  writeFileSync(join(dir, "run.json"), runText);
   expect(write({ cases: every.slice(0, 3) }).summary.reasons).toEqual([
     "small case window-row did not run",
   ]);
@@ -13031,4 +13370,4 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
   expect(JSON.parse(readFileSync(join(dir, "diagnostic-summary.json"), "utf8")).reasons).toContain(
     "the run holds no analysis.json"
   );
-});
+}, 20_000);
