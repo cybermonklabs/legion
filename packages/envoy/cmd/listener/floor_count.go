@@ -393,7 +393,11 @@ func (f *floorCounter) tick(ctx context.Context, pin string, list bus.ConsumerLi
 	f.count(ctx, pin, list)
 }
 
-// release forgets the hold: the next hold claims the checkpoint anew, with a new owner token.
+// release forgets the hold: the next hold claims the checkpoint anew, with a new owner token. It
+// runs at a read of the consumer list that does not name this listener the census's pinned client
+// (tick), and at once each time the census engine stops holding the count (censusFrontier.atLoss),
+// so a listener that lost the pin serves no position before its next read of the list. The
+// committed checkpoint, and the totals the listener serves from it, stay as they are.
 func (f *floorCounter) release() {
 	f.series.release()
 	f.pin, f.owner, f.stopped, f.claimed, f.state, f.stream = "", "", "", false, nil, ""
