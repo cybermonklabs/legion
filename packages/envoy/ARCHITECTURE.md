@@ -72,6 +72,13 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   The Markdown round-trip checks keep the shared engine answers only until their parse, read-back, render and size check finish.
   An edit carries its strict read-back into the same transaction's reference index only when the indexed Markdown is byte-identical.
 
+- The display trees, the list answers and the comment lists a process builds are each held to a share of the process's memory limit (`internal/dispatch/memorybudget`), and the process can build each of them again from Postgres.
+  The next build of a kept comment list reads the comments marked since (`comment_list_marks`, `internal/dispatch/api/comment_list_rows.go`) and reads again the block each kept reply to a block shows.
+  A kept list and a list's validator name the list's watermark, the transaction that last raised it, the start of the database server and the identity of the comment tables and their triggers (oids, relfilenodes, trigger and function rows).
+  Two triggers let a watermark only rise and keep every mark, so a kept list is built from only while that stamp stands, and a database restored, truncated or rewritten under a running process, or a restarted one, gets each list built again.
+  The marking triggers and the two guards fire in every session, `session_replication_role = replica` included, and while any of them fires in ordinary sessions only, as a data-only restore with `--disable-triggers` leaves them, no process keeps a list.
+  A process that starts builds, one at a time and paced, the comment lists of the issues with a recent event and the most comments, so their first reads build from a kept list (`internal/dispatch/api/comment_list_warm.go`).
+
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - `internal/dispatch/text` reads Markdown syntax and references through `internal/dispatch/mdengine`, the editor's engine run in V8.

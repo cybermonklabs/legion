@@ -93,6 +93,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/mdengine",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/plain",
