@@ -142,7 +142,9 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 // A's last-step pass queues C's join in the same transaction, before A is attested. C starts
 // testing only when its join ends. Even a verified head and A's own approved review leave A
 // passed until C attests it. That attestation makes A done without a retro of its own, while the
-// issue stays in the workflow with no done status and no linger.
+// issue stays in the workflow with no done status and no linger. Done, A cannot return: a later
+// failing attestation of A by C, through the return of an attestation failure (returnAttested),
+// leaves A done and starts nothing of it.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -244,6 +246,40 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 			t.Fatalf("the status writes of %s hold %+v, want no done: the issue goes on", root.Key, write)
 		}
 	}
+
+	before := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"))
+	onTask(t, pool, engine, root.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		run, err := engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
+		if err != nil {
+			return err
+		}
+		evidence, err := engine.store.Attestations(ctx, tx, root.Key, root.Generation)
+		if err != nil {
+			return err
+		}
+		passed, ok := evidenceOf(evidence, "a", "c", 1)
+		if !ok {
+			t.Fatal("C holds no attestation of A to fail: the case's premise")
+		}
+		attester, _ := s.plan.TaskOf("c")
+		failed := passed
+		failed.Entry, failed.Attempt, failed.Verdict, failed.Report = run.Entry.Entry, attester.JoinAttempt, "fail", "c-fails-a"
+		if err := engine.store.PutAttestation(ctx, tx, failed); err != nil {
+			return err
+		}
+		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
+		if err != nil {
+			return err
+		}
+		return engine.returnAttested(ctx, tx, s, TriggerStepFailed, row)
+	})
+	if a := tasksOf(t, pool, engine, root.Key)["a"]; a.State != record.TaskDone || a.Place != stepPlace(2) {
+		t.Errorf("task a returned after it was done: a done task cannot return; it stands %s at %+v, want %s at %+v",
+			a.State, a.Place, record.TaskDone, stepPlace(2))
+	}
+	if after := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")); after != before {
+		t.Errorf("task a returned after it was done: a done task cannot return; its implementer's starts went from %d to %d", before, after)
+	}
 }
 
 // A move of one task writes the issue in the phase its tasks put it in, with that phase's Dispatch
@@ -253,9 +289,10 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 // needs_review it showed; and a's implementation that passes takes a to its review and leaves the
 // issue in implementing, where b now stands, writing no needs_review.
 //
-// The fault it catches is the issue that takes one task's phase as its own (its control: putScope
-// writing the issue at the moving task's own standing, TaskScope.standing, in place of where its
-// tasks put it, tasksStanding, under which the issue reads reviewing, a's phase, after a's move).
+// The fault it catches is the issue that takes one task's phase as its own (its control:
+// Engine.arrive writing the issue at the moving task's own standing, TaskScope.standing, in place
+// of where its tasks put it, tasksStanding, at its putScopeAt call, under which the issue reads
+// reviewing, a's phase, after a's move).
 func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
