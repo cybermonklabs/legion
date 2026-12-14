@@ -96,6 +96,12 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		// This SHA is held in both repositories, but no source head is known yet. The
 		// native record therefore belongs to the primary repository, and stays there.
 		recordStored(t, handler, issue.Key, "source", applicabilityHead)
+		// No primary head names that commit, so the reads owe the pull requests of it in the
+		// primary repository, a discovery that stands failed for every unscoped check of the issue
+		// until a delivery pass reads it. The pass runs before the source head is stored, since it
+		// also re-reads each open head this test stores, and this stand-in answers an open pull
+		// request with no head commit.
+		readResultsAfterDrain(t, handler, issue.Key)
 		writeHead(t, database, applicabilitySource, 9, applicabilityHead, "open", "")
 		check := checkOf(t, read(), "source")
 		if len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.Repo != applicabilitySource || check.PassStands.Subjects[0].Basis.Commit != applicabilityHead || check.PassStands.Answer == model.PassStandsYes {
@@ -118,10 +124,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 			t.Fatalf("an unscoped check lost a previously required open head: %+v", got)
 		}
 		recordStored(t, handler, issue.Key, "unscoped", applicabilityOther)
-		// The source pass recorded before any source head is a result of the primary repository at
-		// a commit no primary head names, so the reads owe the pull requests of that commit, and
-		// until a delivery pass reads them the failed discovery leaves every unscoped check unknown.
-		if got := checkOf(t, readResultsAfterDrain(t, handler, issue.Key), "unscoped"); got.PassStands.Answer != model.PassStandsYes {
+		if got := checkOf(t, read(), "unscoped"); got.PassStands.Answer != model.PassStandsYes {
 			t.Fatalf("all three native required-head passes should stand: %+v", got)
 		}
 		// A browser can leave invalid scope briefly. It names no applicable head,
