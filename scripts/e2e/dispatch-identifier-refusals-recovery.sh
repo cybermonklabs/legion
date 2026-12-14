@@ -240,18 +240,23 @@ cleanup() {
     rm -rf "$work"
     exit "$rc"
   fi
+  local kept=''
   if [ -n "$job_name" ]; then
     "${manager[@]}" get "job/$job_name" -o json > "$work/manager-job-final.json"
     run_status "$rc" > "$work/launcher.rc"
     printf '%s\n' "${notice:-exact-image recovery exercise}" > "$work/ROLE.txt"
-    if ! tar -C "$work" --exclude=submitter.tar.gz -czf "$work/submitter.tar.gz" .; then
+    if ! tar -C "$work" -czf "$work.tar.gz" . ||
+      ! gcloud storage cp --if-generation-match=0 "$work.tar.gz" "$out_uri/submitter.tar.gz"; then
       rc=1
-    elif ! gcloud storage cp --if-generation-match=0 "$work/submitter.tar.gz" "$out_uri/submitter.tar.gz"; then
-      rc=1
+      kept=1
     fi
     "${manager[@]}" delete "job/$job_name" --ignore-not-found --wait=false >&2 || rc=1
   fi
-  rm -rf "$work"
+  if [ -n "$kept" ]; then
+    say "the submitter evidence was not uploaded; it stays in $work" >&2
+  else
+    rm -rf "$work" "$work.tar.gz"
+  fi
   run_verdict "$rc" \
     "${notice:+$notice: }dispatch-identifier-refusals-recovery: PASS: every recovery assertion, the running image binding and both evidence uploads; evidence=$out_uri" \
     "${notice:+$notice: }dispatch-identifier-refusals-recovery: FAIL: the recovery exercise, its image binding or its evidence did not pass; evidence=$out_uri"
@@ -467,7 +472,19 @@ else
   refuse "running imageID $image_id is neither $recovery_image nor its verified signed index"
 fi
 printf '%s\n' "$image_id" > "$work/running-image-id.txt"
-"${worker[@]}" logs -f "pod/$pod_name" -c harness 2> "$work/harness-follow.stderr" | tee "$work/harness-follow.log" || true
+follow_since=''
+while :; do
+  "${worker[@]}" logs -f "pod/$pod_name" -c harness --timestamps ${follow_since:+"--since-time=$follow_since"} \
+    2>> "$work/harness-follow.stderr" | while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$work/harness-follow.log"
+    printf '%s\n' "${line#* }"
+  done || true
+  [ ! -s "$work/harness-follow.log" ] || follow_since=$(tail -n 1 "$work/harness-follow.log" | cut -d ' ' -f 1)
+  harness_running=$("${worker[@]}" get pods -l "batch.kubernetes.io/job-name=$job_name" \
+    -o jsonpath='{.items[0].status.containerStatuses[?(@.name=="harness")].state.running.startedAt}' 2>> "$work/pods-read.stderr" || true)
+  [ -n "$harness_running" ] || break
+  say "the harness log stream ended while the harness runs; following it again from ${follow_since:-its start}"
+done
 condition=''
 while [ "$SECONDS" -lt "$end" ]; do
   condition=$("${manager[@]}" get "job/$job_name" -o jsonpath='{.status.conditions[?(@.status=="True")].type}' || true)

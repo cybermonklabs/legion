@@ -688,12 +688,9 @@ func recoveryWaitLogContains(t *testing.T, logPath, needle string) string {
 	})
 }
 
-func recoveryStartLocalDispatch(t *testing.T, dbURL, binary string, in recoveryInputs) *dispatchProcess {
+func recoveryStartLocalDispatch(t *testing.T, dbURL, binary string, in recoveryInputs, testHooks bool) *dispatchProcess {
 	t.Helper()
-	// Run W and H without DISPATCH_TEST_HOOKS so their route table and middleware match R's
-	// production container; remove every DISPATCH_TEST_* variable because boot_config_testing
-	// refuses them without DISPATCH_TEST_HOOKS=1.
-	proc := startDispatchProcessWith(t, dbURL, dispatchOptions{
+	options := dispatchOptions{
 		Binary:     binary,
 		SigningKey: in.SigningKey,
 		Env: map[string]string{
@@ -701,13 +698,20 @@ func recoveryStartLocalDispatch(t *testing.T, dbURL, binary string, in recoveryI
 			"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 			"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		},
-		Without: []string{
+	}
+	// The writers of every replayed answer run without DISPATCH_TEST_HOOKS, so their route table
+	// and middleware match the image's; boot_config_testing refuses each DISPATCH_TEST_* setting
+	// without it. Only the process a seed kills mid-call keeps the hooks, under which writeIssue
+	// names its transaction (api.IssuePatchApplicationName) for famKeyedWaitPatchQueuedBehind.
+	if !testHooks {
+		options.Without = []string{
 			"DISPATCH_TEST_HOOKS",
 			"DISPATCH_TEST_POOL_BUDGET",
 			"DISPATCH_TEST_HORIZON_STALL_AFTER",
 			"DISPATCH_TEST_HORIZON_WARN_EVERY",
-		},
-	})
+		}
+	}
+	proc := startDispatchProcessWith(t, dbURL, options)
 	logPath := filepath.Join(in.EvidenceDir, fmt.Sprintf("%s-%d.log", filepath.Base(binary), proc.port))
 	t.Cleanup(func() {
 		if err := os.MkdirAll(in.EvidenceDir, 0o755); err != nil {
@@ -831,7 +835,7 @@ func recoverySeedAbandonedStatusChange(
 
 	// A dedicated process runs the status-change call so SIGKILL abandons it after step 1
 	// commits without draining or closing the main seeding process.
-	aux := recoveryStartLocalDispatch(t, dbURL, binary, in)
+	aux := recoveryStartLocalDispatch(t, dbURL, binary, in, true)
 	holder, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("%s begin child lock tx: %v", writerRole, err)
@@ -1147,7 +1151,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	)
 
 	if !t.Run("phase-1-seed-w", func(t *testing.T) {
-		wProc := recoveryStartLocalDispatch(t, dbURL, in.WarningBin, in)
+		wProc := recoveryStartLocalDispatch(t, dbURL, in.WarningBin, in, false)
 		defer recoveryStopLocalDispatch(t, wProc, "W")
 		wHealth := verifyDispatchProcessHealth(t, "W", wProc, in.WarningSHA)
 		t.Logf("W ready: commit=%s schema_version=%d", wHealth.Commit, wHealth.SchemaVersion)
@@ -1339,7 +1343,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	}
 
 	if !t.Run("phase-2-migrate-and-seed-h", func(t *testing.T) {
-		hProc := recoveryStartLocalDispatch(t, dbURL, in.HeadBin, in)
+		hProc := recoveryStartLocalDispatch(t, dbURL, in.HeadBin, in, false)
 		defer recoveryStopLocalDispatch(t, hProc, "H")
 		hHealth := verifyDispatchProcessHealth(t, "H", hProc, in.HeadSHA)
 		t.Logf("H ready: commit=%s schema_version=%d", hHealth.Commit, hHealth.SchemaVersion)
