@@ -1156,3 +1156,36 @@ test("row 26: the fix of a y-prosemirror undo reaches the room with no other plu
     }
   });
 });
+
+test("row 27: an ended word outside a paste that the paste's text changes the block's reading of gets the rule's link, though no step touched it (the generated test's sequence 14771)", async () => {
+  // Before the last paste the block's tail keeps the rule from linking www.co+alice@example.c;
+  // the paste puts a list in over that tail, so the block ends with the pasted `a`, a word wholly
+  // inside the paste, and the ended word before it, which no step touched, is linked whole.
+  await inEditor(REVIEW_SHAPES[14771].markdown, ({ press, view }) => {
+    dropText(view, "co*http://a-b.c@ex-ample.co.u", 43);
+    placeCaret(view, 21);
+    withHTMLElementGlobal(() => pasteHtml(view, "", "&amp;@e.co_:x `y`*~www", true));
+    select(view, 25, 48);
+    press("Mod-b");
+    placeCaret(view, 60);
+    typeKeys(view, "a");
+    placeCaret(view, 42);
+    typeKeys(view, "#");
+    select(view, 41, 59);
+    pasteHtml(view, "", ADDRESS);
+    placeCaret(view, 56);
+    typeKeys(view, " ");
+    const block = "**_www./_@e.co ya@b&@e.co_:x y*~www.co+alice@example.c";
+    expect(linksIn(view.state.doc, `${block} om.cao*http://a-b.c@ex-ample.co.uco`)).toEqual([
+      ["www./_@e.co", "http://www./_@e.co"],
+    ]);
+    select(view, 57, 67);
+    withHTMLElementGlobal(() =>
+      pasteHtml(view, "", "- a\n  - `x` -q/<http://a.b>\\_@e.co-&&/'{@e.co/x `y`", true)
+    );
+    expect(linksIn(view.state.doc, `${block} a`)).toEqual([
+      ["www./_@e.co", "http://www./_@e.co"],
+      ["www.co+alice@example.c", "mailto:www.co+alice@example.c"],
+    ]);
+  });
+});

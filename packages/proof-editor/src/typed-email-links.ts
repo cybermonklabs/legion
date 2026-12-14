@@ -457,7 +457,6 @@ function keepTextblock(
     touched.some(([from, to]) => start + word.from <= to && start + word.to >= from)
   );
   const ended = outsidePaste.filter((word) => word.ended);
-  if (words.length === 0) return [];
   const holds = (link: LinkRun, set: Set<number>) => {
     for (let offset = link.from; offset < link.to; offset += 1)
       if (set.has(start + offset)) return true;
