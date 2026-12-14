@@ -68,12 +68,9 @@ export TMPDIR="$RUNNER_TEMP"
 # record step after this one keeps each stack's postgres.log, which holds every reset's own lines
 # (e2e/seed.ts) and the plan of any slow statement of one, whatever the leg did.
 export DISPATCH_E2E_KEEP_LOGS=1
-# The two directories this step's output is sorted into, each of them one artifact
-# below: the leg's report, which the merge job reads, and the record of what the run
-# left behind. One directory per artifact because only the first line of a multi-line
-# `path:` is translated into the container's own filesystem - the step below says what
-# that cost when it was not done.
-mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record"
+# This record and the leg report the blob script writes each have one directory, because only
+# the first line of a multi-line upload path is translated into this container's filesystem.
+mkdir -p "$RUNNER_TEMP/dispatch-e2e-record"
 # The sampler, started as a background process of this step's own shell and killed by
 # the trap below, as the alone job starts and kills it. It writes memory-samples.txt
 # and cpu-samples.txt into the directory it is given, which the record below is, and
@@ -93,17 +90,6 @@ export DISPATCH_E2E_PG_CONNECTIONS=$connections
 export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
 export DISPATCH_E2E_ISSUER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dev-oidc-issuer"
 export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
-# The blob report this leg hands the merge job. Its name carries the leg, so the legs'
-# reports keep their own names when the merge job downloads them into one directory.
-export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
-export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-shard-$shard.zip"
-# Where e2e/shard-reporter.ts writes this leg's two row lists, shard-<N>.selection.jsonl and
-# shard-<N>.ran.jsonl: the rows/ directory the upload carries beside the blob report, as it
-# carries the row count written below. The merge job's reading one holds the legs' lists
-# against each other (packages/dispatch/e2e/tools/leg-rows.ts), which is what sees a row of the
-# selection that no leg ran or that two ran; the row count cannot, since it counts only what the
-# legs ran.
-export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
 # The lane's projects, named rather than left to the config, and the one place each
 # lane's list is written. An unknown lane ends the step here rather than running the
 # default set under a name nobody meant, and this is the one place that refuses it now
@@ -197,47 +183,16 @@ esac
 # `packages/dispatch/e2e/playwright.config.ts#aloneProjects`) is what keeps them out of a run
 # that names no project, which this is not. The alone job names them, one machine each.
 #
-# `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
-# read from the list reporter's `Running N tests using M workers` line, which the merge
-# job reports against the merged report's own count. $projects and $lane_files are left
-# unquoted on purpose, to split into words.
-#
-# `./e2e/failure-reporter.ts` beside them, and it has to be named HERE: a `--reporter`
-# on the command line REPLACES the config's reporter list rather than adding to it
-# (e2e/run-outcome.ts cites the line), so without it this leg would load none of the
-# config's own reporters, nothing would record how its rows ended, and the teardown
-# would keep the run directory of every leg, green ones included. A path is read as a
-# reporter module relative to the working directory below, which is this package's
-# root (lib/cli/testActions.js:204-211).
-#
-# `./e2e/shard-reporter.ts` beside them, named here for the same reason: it is what makes
-# `--shard=$shard/$legs` this leg's share of the lane's row TIME rather than Playwright's share
-# of its row count. Each leg places every row of every project the lane selects by the row times
-# that main's full-lane runs, and each run that `--run <id>` named, measured
-# (e2e/shard-weights.json) - a row on its own, or with the rows Playwright must run in order beside
-# it - and keeps its own; e2e/shard-split.ts says why the count split left one leg a fifth heavier
-# than the others, why a split by file came to do the same, and how every leg computes one
-# placement. Without it here the legs would split by count again, every row still run once, and
-# nothing red. It prints one line to the log before the first row: this leg's rows, the row time
-# it expects of this leg and of the run, and how many of its rows it placed by an estimate.
-#
-# The suite's own status is carried in a file, not in `$?` and not in `${PIPESTATUS[0]}`:
-# the run is piped into `tee`, and without the `||` a failing suite would end this script
-# at once under `set -e` and pipefail, before the row count and the sampler's readings
-# below are written. The `||` writes the status and lets the pipeline succeed. Each side
-# of a pipeline is its own subshell, so a variable set in the left-hand one does not
-# survive it, which is why the status goes into a file; the script exits on it at the end.
-rm -f "$RUNNER_TEMP/suite-status"
-{ bunx playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
-    --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts 2>&1 ||
-    echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
+# `--add-reporter=blob` keeps the configured list, failure and shard reporters.
+# The list reporter prints the count the merge job checks, the failure reporter tells
+# teardown whether to keep logs, and the shard reporter places rows by measured time
+# rather than count (e2e/shard-split.ts).
+# The project, grep and file selections are left unquoted on purpose, to split into words.
 status=0
-[ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")
+bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-record-blob.sh" "$RUNNER_TEMP" "shard-$shard" "" \
+  bunx playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
+  --add-reporter=blob || status=$?
 kill "$sampler" 2>/dev/null || true
-# The row count this leg printed, for the merge job's first reading. It travels beside
-# the blob report, in a directory of its own so that `merge-reports` sees zips alone.
-sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |
-  tail -n 1 > "$RUNNER_TEMP/leg-report/rows/shard-$shard.txt"
 # The sampler's two readings, titled with this leg so a run's notices say which
 # machine each is from. After the suite and before the exit below, so this step still
 # ends on the suite's own status.

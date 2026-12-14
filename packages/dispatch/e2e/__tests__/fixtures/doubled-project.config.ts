@@ -1,3 +1,4 @@
+// Job: Plant a duplicate project selection for row-configurations.test.ts to detect in a listing.
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "@playwright/test";
 

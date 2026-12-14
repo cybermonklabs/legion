@@ -1,4 +1,4 @@
-/** The planted controls of e2e/__tests__/zero-wait-loops.test.ts: loops whose number of turns is
+/** Job: The planted controls of e2e/__tests__/zero-wait-loops.test.ts: loops whose number of turns is
  *  one zero-wait read of the page's elements, which decide what a row does as a branch does.
  *
  * `locator.all()` answers the elements that match at the instant it is read, and waits for none,

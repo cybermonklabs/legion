@@ -1,4 +1,4 @@
-/** The one row of e2e/__tests__/playwright-worker-exit.test.ts's Playwright run
+/** Job: The one row of e2e/__tests__/playwright-worker-exit.test.ts's Playwright run
  *  (`worker-exit.config.ts`). It passes at once. With `WORKER_EXIT_HOLD_MAIN_MS` set, a
  *  worker-scoped fixture holds the worker's main thread that long in its teardown, which runs
  *  after the runner's stop: a worker that has not exited and sends no heartbeat, which the runner

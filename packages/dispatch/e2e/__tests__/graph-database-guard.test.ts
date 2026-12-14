@@ -1,3 +1,4 @@
+// Job: Check node-projects.sh, graph-store.sh and graph-sizing.sh refuse nonlocal database URLs.
 import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

@@ -1,4 +1,4 @@
-/** One of the two negative controls of e2e/__tests__/no-browser-rows.test.ts: a row that takes no
+/** Job: One of the two negative controls of e2e/__tests__/no-browser-rows.test.ts: a row that takes no
  *  fixture at all, which `unexplainedRows` must name. Without it, a check that finds nothing in
  *  the real suite would read the same whether it looked or not, and proving it looks must not
  *  need an edit of a real spec.

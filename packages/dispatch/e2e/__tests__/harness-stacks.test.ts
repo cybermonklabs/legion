@@ -1,3 +1,4 @@
+// Job: Check harness-pool.ts and harness-ports.ts isolate stacks and map workers to their ports.
 import { expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";

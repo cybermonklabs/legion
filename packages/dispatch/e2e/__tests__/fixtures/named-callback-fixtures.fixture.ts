@@ -1,4 +1,4 @@
-/** The planted shape of e2e/__tests__/no-browser-rows.test.ts that pins WHAT A RESOLVED
+/** Job: The planted shape of e2e/__tests__/no-browser-rows.test.ts that pins WHAT A RESOLVED
  *  CALLBACK IS READ FOR: the two ways a file declares a callback a row then passes by name, each
  *  binding a fixture, so that reading the declaration's parameters is pinned and not merely the
  *  fail-closed `fixtures: []` every callback the scan cannot read reports.

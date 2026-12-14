@@ -1,3 +1,4 @@
+// Job: Check zero-wait-probes.ts flags loops driven by one snapshot of matching elements.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

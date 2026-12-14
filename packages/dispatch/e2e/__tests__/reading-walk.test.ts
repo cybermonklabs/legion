@@ -1,3 +1,5 @@
+// Job: Hold each rendered row of DISPATCH_READING_SURFACES to one reading-*.e2e.ts driver and to
+// proof tests its file declares.
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

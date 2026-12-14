@@ -23,10 +23,7 @@
 # stand-in for .github/scripts/dispatch-browser-run-reads.sh, which the script calls relative
 # to its working directory. The stand-in writes a fixture's jobs of the caller it is handed
 # instead of reading GitHub; the real read, which keeps only the jobs named under that caller,
-# is dispatch-browser-run-reads.test.sh's. The root's bin/ holds a stand-in `bun`, first
-# on the call's PATH, for the script's reading of the shard legs' row lists
-# (packages/dispatch/e2e/tools/leg-rows.ts, whose own tests are leg-rows.test.ts): it records its
-# arguments and answers with the case's status. The script is run from that root through
+# is dispatch-browser-run-reads.test.sh's. The script is run from that root through
 # the merge job's own call: the step "Reading one, the rows" as dispatch-browser.yaml beside
 # this directory writes it, with each `${{ steps.<id>.conclusion }}` replaced by the case's
 # conclusion and `${{ inputs.job }}` by the case's caller. So a workflow that passes the script
@@ -65,11 +62,8 @@ fi
 caller=dispatch-browser
 
 # fixture <name>: one case's root, with its $RUNNER_TEMP, its step summary, the script under
-# test, the stand-in run-reads script and the stand-in bun. The stand-in bun takes only
-# leg-rows.ts, appends its arguments to bin/bun.calls, and exits with the status in
-# bin/leg-rows.status (0 when there is none), printing an error line when that is not 0. The
-# stand-in run-reads takes only the `jobs` mode with its out-file and caller, appends its
-# arguments to run-reads.calls, and writes the jobs in `jobs.<caller>.json` to the out-file, in
+# test and the stand-in run-reads script. The stand-in records its `jobs` call and writes the
+# jobs in `jobs.<caller>.json` to the out-file, in
 # the shape the real read writes: an array of {id, name, conclusion, leg}. A caller the case
 # holds no jobs for fails it. The fixture holds dispatch-browser's: the four shards ran and the
 # alone leg was skipped, so it owes no blob. It carries a leg name, so only the script's filter on
@@ -92,18 +86,6 @@ printf '%s\n' "$*" >> "$(dirname "$0")/run-reads.calls"
 cp "$(dirname "$0")/jobs.$3.json" "$2"
 STANDIN
   chmod +x "$root/.github/scripts/dispatch-browser-run-reads.sh"
-  mkdir -p "$root/bin"
-  cat > "$root/bin/bun" <<'STANDIN'
-#!/usr/bin/env bash
-set -euo pipefail
-here=$(dirname "$0")
-[ "$1" = packages/dispatch/e2e/tools/leg-rows.ts ] || { echo "stand-in bun: $1" >&2; exit 2; }
-printf '%s\n' "$*" >> "$here/bun.calls"
-status=$(cat "$here/leg-rows.status" 2>/dev/null || echo 0)
-[ "$status" = 0 ] || echo "::error::stand-in leg-rows: a row of the selection ran on no shard leg"
-exit "$status"
-STANDIN
-  chmod +x "$root/bin/bun"
   cat > "$root/.github/scripts/jobs.dispatch-browser.json" <<'JOBS'
 [
   {"id": 10, "name": "dispatch-browser / binaries", "conclusion": "success", "leg": null},
@@ -116,6 +98,15 @@ STANDIN
 ]
 JOBS
   echo "$root"
+}
+
+# report_job <root> <caller> <leg> <conclusion>: add a named job to the caller's job list.
+report_job() {
+  local jobs="$1/.github/scripts/jobs.$2.json"
+  jq --arg name "$2 / $3" --arg leg "$3" --arg conclusion "$4" \
+    '. + [{id: (map(.id) | max + 1), name: $name, leg: $leg, conclusion: $conclusion}]' \
+    "$jobs" > "$jobs.new"
+  mv "$jobs.new" "$jobs"
 }
 
 # leg <root> <leg> <rows>: one leg's blob report and row count as the selection step leaves
@@ -174,7 +165,7 @@ run_rows() {
       ;;
   esac
   set +e
-  out=$(cd "$1" && env PATH="$1/bin:$PATH" RUNNER_TEMP="$1/temp" GITHUB_STEP_SUMMARY="$1/summary.md" GH_TOKEN=t \
+  out=$(cd "$1" && env RUNNER_TEMP="$1/temp" GITHUB_STEP_SUMMARY="$1/summary.md" GH_TOKEN=t \
     GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT=1 bash -c "$cmd" 2>&1)
   status=$?
   set -e
@@ -184,7 +175,6 @@ errors() { grep -c '::error::' <<<"$out" || true; }
 error_line() { grep '::error::' <<<"$out" || true; }
 notice_line() { grep '::notice title=dispatch-browser rows::' <<<"$out" || true; }
 table_rows() { grep -c -- "$2" "$1/summary.md" || true; }
-bun_calls() { cat "$1/bin/bun.calls" 2>/dev/null || true; }
 run_reads_calls() { cat "$1/.github/scripts/run-reads.calls" 2>/dev/null || true; }
 
 echo "case: the download step never ran, as in run 44754426131 attempt 1"
@@ -359,10 +349,6 @@ check "the table marks that leg's blob MISSING" \
   "$(is "$(table_rows "$root" '^| shard-4 | not read | MISSING |$')" 1)"
 check "the notice counts the three legs read" \
   "$(contains "$(notice_line)" 'holds 120 rows, against 120 printed by the 3 legs whose count this job read')"
-# The row lists are read only once every owed blob arrived, so their reading adds no second error
-# line to a missing blob's (Tester4660-2's finding: the stand-in bun answers 0 whatever it reads,
-# so without this check a reading moved before the missing-blob branch passed every check).
-check "and reads no row list, since a leg's blob is missing" "$(is "$(bun_calls "$root")" "")"
 
 echo "case: the download and the selection succeeded and no leg uploaded a blob"
 # The download succeeds with no artifact, the selection writes empty directories and exits 0, and
@@ -378,7 +364,6 @@ check "rather than a merged report short of rows" \
 check "the table marks each leg's blob MISSING" "$(is "$(table_rows "$root" '| not read | MISSING |$')" 4)"
 check "the notice says this job has no merged report" \
   "$(contains "$(notice_line)" "rows::this job has no merged report to hold against the legs' counts: shard-1 not read, shard-2 not read, shard-3 not read, shard-4 not read$")"
-check "and reads no row list, since a leg's blob is missing" "$(is "$(bun_calls "$root")" "")"
 
 echo "case: the download and the selection succeeded, one leg uploaded no blob, and there is no merged report"
 # The merge step failed or the job's limit stopped it. The leg that sent no blob is named; there
@@ -396,7 +381,6 @@ check "rather than a merged report short of rows" \
   "$(is "$(contains "$(error_line)" 'merged report is short')" false)"
 check "the notice says the same of the report" \
   "$(contains "$(notice_line)" "rows::this job has no merged report to hold against the legs' counts: shard-1 30, shard-2 40, shard-3 50, shard-4 not read$")"
-check "and reads no row list, since a leg's blob is missing" "$(is "$(bun_calls "$root")" "")"
 
 echo "case: the download failed"
 root=$(fixture failure)
@@ -431,8 +415,6 @@ check "the notice reads both counts" \
 check "and the summary says the same" \
   "$(contains "$(cat "$root/summary.md")" '^The merged report holds 180 rows, against 180 printed by the legs\.$')"
 check "and marks each leg's blob held" "$(is "$(table_rows "$root" '| yes |$')" 4)"
-check "and reads the shard legs' row lists once, from the selected rows, for the shards alone" \
-  "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows shard-1 shard-2 shard-3 shard-4")"
 
 echo "case: the pull-request lane reads its own legs and none of the full lane's"
 # The fixture holds full and pull-request legs under the same leg names to test caller
@@ -466,27 +448,47 @@ check "naming the alone leg its own jobs owe" \
 check "having handed the read its own id" \
   "$(is "$(run_reads_calls "$root")" "jobs $root/temp/jobs.json dispatch-browser")"
 
-echo "case: every owed blob arrived, the counts agree, and the shard legs' row lists do not"
-# The counts cannot see a row no shard ran, nor one two shards ran; the row lists can, and the
-# step fails on them though every count agrees.
-root=$(fixture lists-disagree)
-leg "$root" shard-1 30
-leg "$root" shard-2 40
-leg "$root" shard-3 50
-leg "$root" shard-4 60
-merged "$root" 170 3 4 3
-echo 1 > "$root/bin/leg-rows.status"
+echo "case: a leg of two blobs and a summed count agrees with the merged total"
+root=$(fixture multiprocess-report)
+report_job "$root" "$caller" multiprocess success
+for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
+leg "$root" multiprocess 13
+touch "$root/temp/selected-blobs/blob-report/report-multiprocess.signin.zip"
+merged "$root" 133 0 0 0
 run_rows "$root" success success
-check "fails the step" "$(is "$status" 1)"
-check "with the row lists' own line" "$(contains "$(error_line)" 'stand-in leg-rows: a row of the selection ran on no shard leg')"
-check "and the counts' notice all the same" \
-  "$(contains "$(notice_line)" 'holds 180 rows, against 180 printed by the legs')"
+check "exits 0" "$(is "$status" 0)"
+check "counts the 13 rows once for both blobs" \
+  "$(contains "$(notice_line)" 'holds 133 rows, against 133 printed by the legs [(]multiprocess 13,')"
+check "shows one multiprocess leg with a blob" \
+  "$(is "$(table_rows "$root" '^| multiprocess | 13 | yes |$')" 1)"
 
-echo "case: the download step never ran, so the row lists are not read"
-root=$(fixture lists-skipped)
-run_rows "$root" skipped skipped
-check "fails the step" "$(is "$status" 1)"
-check "and reads no row list, since no leg's was read" "$(is "$(bun_calls "$root")" "")"
+echo "case: the embedder leg on the pull-request lane owes its blob and its count"
+caller=dispatch-browser-pr
+root=$(fixture pr-embedder)
+two_callers "$root"
+report_job "$root" "$caller" embedder success
+for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
+merged "$root" 122 0 0 0
+run_rows "$root" success success
+check "fails without the embedder blob" "$(is "$status" 1)"
+check "names the missing embedder blob" "$(contains "$(error_line)" 'no blob report arrived from: embedder;')"
+leg "$root" embedder 2
+rm "$root/temp/selected-blobs/rows/embedder.txt"
+run_rows "$root" success success
+check "fails without the embedder count" "$(is "$status" 1)"
+check "names the unread embedder count" "$(contains "$(error_line)" 'read no row count of: embedder,')"
+leg "$root" embedder 2
+run_rows "$root" success success
+check "passes with both the embedder blob and count" "$(is "$status" 0)"
+check "shows the embedder leg and its count" "$(is "$(table_rows "$root" '^| embedder | 2 | yes |$')" 1)"
+
+echo "case: a skipped visual or multiprocess job owes no blob"
+report_job "$root" "$caller" visual skipped
+report_job "$root" "$caller" multiprocess skipped
+run_rows "$root" success success
+check "passes with no visual or multiprocess blob" "$(is "$status" 0)"
+check "neither skipped job is in the leg table" "$(is "$(table_rows "$root" '^| \(visual\|multiprocess\) |')" 0)"
+caller=dispatch-browser
 
 echo "case: every owed blob arrived and the merge dropped rows"
 root=$(fixture dropped)
@@ -536,8 +538,7 @@ check "and not saying the merge dropped rows" \
   "$(is "$(contains "$(error_line)" 'the merge dropped rows')" false)"
 
 echo "case: every owed blob arrived and three legs' count files hold no number"
-# The legs' suite scripts write the count file from the log's last "Running N tests" line, so a
-# count file that holds no number is a log that printed no such line this job could read.
+# An empty count file means one of the leg's runs printed no "Running N tests" line.
 root=$(fixture count-empty)
 leg "$root" shard-1 30
 leg "$root" shard-2 40
@@ -552,7 +553,7 @@ check "fails the step" "$(is "$status" 1)"
 check "naming those legs as unread" \
   "$(contains "$(error_line)" 'read no row count of: shard-2, shard-3, shard-4, so')"
 check "and sending the reader to their own logs for the line the count comes from" \
-  "$(contains "$(error_line)" "A leg's count is the N of the last \"Running N tests\" line its own log printed; the log of each leg named here shows whether it printed one\.$")"
+  "$(contains "$(error_line)" "A leg's count is the sum of the \"Running N tests\" lines its runs printed; the log of each leg named here shows whether its runs printed them\.$")"
 check "and the table calls their counts not read, not 0" \
   "$(is "$(table_rows "$root" '^| shard-[234] | not read | yes |$')" 3)"
 check "the notice counts the one leg read, as one leg" \
@@ -571,18 +572,6 @@ check "exits 0" "$(is "$status" 0)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 check "the notice says this job has no merged report, with the legs' counts" \
   "$(contains "$(notice_line)" "rows::this job has no merged report to hold against the legs' counts: shard-1 30, shard-2 40, shard-3 50, shard-4 60$")"
-
-echo "case: every owed blob arrived, there is no merged report, and the shard legs' row lists disagree"
-# With no count to compare, the row lists still decide the step.
-root=$(fixture no-report-lists-disagree)
-leg "$root" shard-1 30
-leg "$root" shard-2 40
-leg "$root" shard-3 50
-leg "$root" shard-4 60
-echo 1 > "$root/bin/leg-rows.status"
-run_rows "$root" success success
-check "fails the step" "$(is "$status" 1)"
-check "with the row lists' own line" "$(contains "$(error_line)" 'stand-in leg-rows: a row of the selection ran on no shard leg')"
 
 echo "case: every owed blob arrived, one leg's count file holds no number, and there is no merged report"
 # As in the case above, with nothing to hold the counts against. The unread count is then no

@@ -1,4 +1,4 @@
-/** The reporter e2e/__tests__/shard-split.test.ts lists `row-keys.config.ts` through: it writes
+/** Job: The reporter e2e/__tests__/shard-split.test.ts lists `row-keys.config.ts` through: it writes
  *  every row of the listing as `rowOf` of e2e/shard-reporter.ts builds it - its project, its file,
  *  its titles below the file joined by `titleSeparator`, and whether it runs - to the file
  *  ROW_KEYS_OUTPUT names, as one JSON array. That reporter's `preprocess` places every row as

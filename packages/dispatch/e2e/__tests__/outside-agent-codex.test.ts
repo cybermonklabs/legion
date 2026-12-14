@@ -1,4 +1,4 @@
-/** The Codex leg of the outside agent's acceptance (`e2e/acceptance/outside-agent-codex.sh`, rows
+/** Job: The Codex leg of the outside agent's acceptance (`e2e/acceptance/outside-agent-codex.sh`, rows
  *  C0-C7) against stand-ins of what it drives; its stand-in model
  *  (`e2e/acceptance/outside-agent-codex-model.ts`) against the requests Codex sends it; and the
  *  reads of its provenance helper (`e2e/acceptance/outside-agent-codex-provenance.ts`).

@@ -1,7 +1,6 @@
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from "@playwright/test";
 
 import { devSignInError, devSignInPath, reusableSessionCookie } from "./api";
-import { measured } from "./measure";
 
 /** Signs `context` in as `login`, with the cookie an issuer sign-in issues.
  *
@@ -18,17 +17,15 @@ import { measured } from "./measure";
  *  the config's baseURL. The route answers a sign-in with a 302, which is not followed: the
  *  redirect is the dashboard, which this does not need. */
 export async function signIn(context: BrowserContext, login: string): Promise<void> {
-  await measured("sign-in", async () => {
-    const reusable = reusableSessionCookie(login);
-    if (reusable !== undefined) {
-      await context.addCookies([await reusable]);
-      return;
-    }
-    const response = await context.request.get(devSignInPath(login), { maxRedirects: 0 });
-    if (response.status() !== 302) {
-      throw devSignInError(login, response.status(), await response.text());
-    }
-  });
+  const reusable = reusableSessionCookie(login);
+  if (reusable !== undefined) {
+    await context.addCookies([await reusable]);
+    return;
+  }
+  const response = await context.request.get(devSignInPath(login), { maxRedirects: 0 });
+  if (response.status() !== 302) {
+    throw devSignInError(login, response.status(), await response.text());
+  }
 }
 
 export async function asUser(
@@ -62,7 +59,7 @@ export async function withAlice(
 export async function asPlainHttpUser(browser: Browser, login: string): Promise<BrowserContext> {
   const context = await browser.newContext();
   const page = await context.newPage();
-  const landed = await measured("sign-in", () => page.goto(devSignInPath(login)));
+  const landed = await page.goto(devSignInPath(login));
   const signInResponse = (await landed?.request().redirectedFrom()?.response()) ?? landed;
   if (signInResponse?.status() !== 302) {
     throw devSignInError(

@@ -1,3 +1,4 @@
+// Job: Verify harness-up.ts stops its stack and exits with the right status on signals.
 import { beforeAll, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";

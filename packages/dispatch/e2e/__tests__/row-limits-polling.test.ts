@@ -1,3 +1,4 @@
+// Job: Give row-limits.ts a polling row that already uses the required short bound.
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 

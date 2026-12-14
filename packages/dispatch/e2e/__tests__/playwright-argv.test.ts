@@ -1,4 +1,4 @@
-/** `e2e/playwright-argv.ts`'s classification, against the help of the Playwright this checkout
+/** Job: `e2e/playwright-argv.ts`'s classification, against the help of the Playwright this checkout
  *  installs.
  *
  *  Two readers in this tree take their rule from that classification, both in

@@ -19,10 +19,10 @@
 # ci_filter_coverage.py's ENV_ALLOWED drops that job out of check-ci-filters.sh's reduction of
 # what a go command compiles. The step keeps its own `timeout-minutes` and its working
 # directory, packages/dispatch, which is where e2e/visual-run.sh is run from below.
-# It reads one variable the runner sets for every step, $RUNNER_TEMP, under which the stack's
-# run directory is made.
+# $RUNNER_TEMP holds the stack's run directory. $GITHUB_WORKSPACE holds the report, because that
+# checkout is mounted into the Playwright container and $RUNNER_TEMP is not.
 #
-# Run from packages/dispatch, with $RUNNER_TEMP set:
+# Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
 #   ../../.github/scripts/dispatch-browser-visual-suite.sh 100
 # CI runs it in dispatch-browser.yaml's visual job, at the step "Browser-test dispatch dashboard
 # against its baselines".
@@ -37,10 +37,8 @@ usage() {
 [ "$#" -eq 1 ] || usage "$@"
 connections=$1
 
-# $RUNNER_TEMP holds everything this step writes, the run directory of the stack
-# e2e/visual-run.sh starts among it. TMPDIR and that stack's Postgres image are
-# exported on the command line, not in this step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets gives.
+# Keep the stack's run directory in $RUNNER_TEMP. Export TMPDIR and the Postgres image here
+# rather than in the step's `env:`, for the reason the header gives.
 export TMPDIR="$RUNNER_TEMP"
 # pgvector, the copy in ghcr.io/cybermonklabs/legion/ci (.github/ci-images.yaml),
 # started per stack by e2e/harness-postgres.ts. The shard and alone jobs take their
@@ -56,4 +54,6 @@ export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # worker (e2e/playwright.config.ts), since two comparisons drawing at once on one
 # machine is the contention that makes one read a half-drawn frame, so a second stack
 # would stand idle.
-e2e/visual-run.sh
+export DISPATCH_E2E_REPORT_TAG=@job-visual
+bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-record-blob.sh" "$GITHUB_WORKSPACE" visual "" \
+  e2e/visual-run.sh --add-reporter=blob

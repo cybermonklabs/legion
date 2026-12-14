@@ -1,3 +1,4 @@
+// Job: Check run-server.sh distinguishes default, explicit and empty roots of The Spec.
 import { beforeAll, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

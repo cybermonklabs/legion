@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/outside-path-reach.sh` decides before any probe: the inputs it refuses
+/** Job: What `e2e/acceptance/outside-path-reach.sh` decides before any probe: the inputs it refuses
  *  (the origin, the target list and its lines, the shell, the tools on PATH), the origin's answers
  *  to its two HTTP reads, and its classifier, driven through the script's classify hook. No row
  *  here reaches the probes, so none needs a network beyond the loopback fake Dispatch most of

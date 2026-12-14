@@ -611,6 +611,7 @@ jobs:
       lane: full
       job: dispatch-browser
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      migration-base: ${{ inputs.migration-base }}
 
   # why: .github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file
   dispatch-browser-pr:
@@ -627,6 +628,7 @@ jobs:
       lane: pull-request
       job: dispatch-browser-pr
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      migration-base: ${{ inputs.migration-base }}
 
   # why: .github/ci-notes/ci.md#the-reference-rows-preview-job
   dispatch-references:
@@ -639,6 +641,7 @@ jobs:
     with:
       lane: references
       job: dispatch-references
+      migration-base: ${{ inputs.migration-base }}
 
   claude-envoy:
     needs: changes

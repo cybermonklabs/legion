@@ -12,6 +12,9 @@ EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references 
     '.github/scripts/dispatch-browser-reading-rows.sh',
     '.github/scripts/dispatch-browser-latest-blobs.sh',
     '.github/scripts/dispatch-browser-fetch-artifact.sh',
+    # The merge step fetches the base for the report gate's only-shrink check.
+    '.github/scripts/edited-migrations-base.sh',
+    '.github/scripts/fetch-depth-if-shallow.sh',
     # why: .github/ci-notes/ci.md#dispatch_references-the-eleven-spec-files-and-the-helpers-only-they-share
     'packages/dispatch/e2e/bare-references.e2e.ts',
     'packages/dispatch/e2e/btw.e2e.ts',

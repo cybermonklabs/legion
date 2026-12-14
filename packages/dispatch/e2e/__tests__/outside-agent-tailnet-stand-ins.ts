@@ -1,4 +1,4 @@
-/** The stand-ins `outside-agent-acceptance.test.ts` runs the tailnet leg against: a git checkout
+/** Job: The stand-ins `outside-agent-acceptance.test.ts` runs the tailnet leg against: a git checkout
  *  whose commits the pins name, a deployment repository and a workflow behind a stand-in `gh`, an
  *  `agent-secrets` and an `agent-secrets-helper` that act as the broker would, a Dispatch that
  *  names its serving build and answers the full member's browser session, a read sweep and a public

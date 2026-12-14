@@ -1,4 +1,4 @@
-/** The refusal of the first-rollout run (e2e/first-rollout.ts), which the second browser run of
+/** Job: The refusal of the first-rollout run (e2e/first-rollout.ts), which the second browser run of
  *  CI's dispatch-two-builds job gets through `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`. The run holds
  *  Dispatch B to that commit and to a live registry whose lowest schema version is 0, so a build
  *  that registers its schema numbers, or a build of another commit, fails the run instead of

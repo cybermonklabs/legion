@@ -1,3 +1,4 @@
+// Job: Check two-builds-routes.ts covers the lazy pages and routes declared by app.tsx.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

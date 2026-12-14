@@ -1,4 +1,4 @@
-/** How `e2e/acceptance/outside-edge-refusals.sh` ends when a HUP, INT or TERM comes: at one verdict
+/** Job: How `e2e/acceptance/outside-edge-refusals.sh` ends when a HUP, INT or TERM comes: at one verdict
  *  line, never at bash's own exit with nothing printed; FAIL where a refusal line was reached
  *  before it; with every job it started killed and the directory its answers went to removed,
  *  even when a second signal comes during that cleanup. The fixtures, and the stand-in each row

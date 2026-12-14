@@ -1,4 +1,4 @@
-/** What `e2e/tools/shard-weights.ts` reads out of a merged report and writes into the table
+/** Job: What `e2e/tools/shard-weights.ts` reads out of a merged report and writes into the table
  *  `e2e/shard-split.ts` places rows by. */
 import { expect, test } from "bun:test";
 
@@ -45,6 +45,25 @@ test("a row's time is every attempt it took, and a row that never ran is no row"
     [JSON.stringify(["chromium", "a.e2e.ts", "one attempt"]), 2],
     [JSON.stringify(["chromium", "a.e2e.ts", "a retry"]), 4.5],
   ]);
+});
+
+test("a row a job tag marks is no row of the table", () => {
+  const times = rowTimes({
+    suites: [
+      {
+        specs: [
+          { file: "a.e2e.ts", title: "untagged", tests: [{ results: [{ duration: 1000 }] }] },
+          {
+            file: "a.e2e.ts",
+            title: "embedder only",
+            tags: ["phone", "job-embedder"],
+            tests: [{ results: [{ duration: 90_000 }] }],
+          },
+        ],
+      },
+    ],
+  });
+  expect([...times]).toEqual([[JSON.stringify(["", "a.e2e.ts", "untagged"]), 1]]);
 });
 
 test("a row is its median over the reports, a file the mean of its rows, a project the median", () => {

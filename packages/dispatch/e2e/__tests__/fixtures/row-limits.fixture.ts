@@ -1,4 +1,4 @@
-/** The planted controls of e2e/__tests__/row-limits.test.ts: each shape the guard reads that the
+/** Job: The planted controls of e2e/__tests__/row-limits.test.ts: each shape the guard reads that the
  *  header of e2e/row-limits.ts names by a `fixture:N` line, and the reasons above limits it reads,
  *  so proving the check looks needs no edit of a real test file. Without them a check that finds
  *  nothing in the directory would read the same whether it looked or not.

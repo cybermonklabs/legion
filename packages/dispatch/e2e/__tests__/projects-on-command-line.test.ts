@@ -1,4 +1,4 @@
-/** The projects a `playwright test` command line names, read as Playwright reads it.
+/** Job: Check configurations.ts reads the projects on a command line just as Playwright does.
  *
  *  `e2e/playwright.config.ts` asks this once per run, and `e2e/stub/selection.ts` turns the
  *  answer into what the run gets: a run that names the stub projects and nothing else is the

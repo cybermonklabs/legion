@@ -1,3 +1,4 @@
+// Job: Check visual-run.sh forwards reporter settings, names artifacts and stops its stack.
 import { afterAll, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -42,6 +43,7 @@ esac
 writeFileSync(
   join(stubs, "docker"),
   `#!/bin/sh
+[ -z "$STUB_DOCKER_PRINT_ARGS" ] || printf '%s\\n' "$@"
 [ -z "$STUB_DOCKER_STARTED" ] || echo $$ > "$STUB_DOCKER_STARTED"
 [ -z "$STUB_DOCKER_HOLD" ] || sleep "$STUB_DOCKER_HOLD"
 exit "$STUB_DOCKER_STATUS"
@@ -51,7 +53,11 @@ chmodSync(join(stubs, "bun"), 0o755);
 chmodSync(join(stubs, "docker"), 0o755);
 
 /** One run of the script with the stand-ins and the container's status. */
-function visualRun(status: number, args: readonly string[]) {
+function visualRun(
+  status: number,
+  args: readonly string[],
+  environment: Record<string, string> = {}
+) {
   return runBounded({
     argv: ["sh", "e2e/visual-run.sh", ...args],
     bound: "short",
@@ -61,10 +67,29 @@ function visualRun(status: number, args: readonly string[]) {
       PATH: `${stubs}:/usr/bin:/bin`,
       STUB_DOCKER_STATUS: String(status),
       TMPDIR: stubs,
+      ...environment,
     },
     from: import.meta.url,
   });
 }
+
+test(
+  "the visual container receives the job tag and blob reporter settings",
+  async () => {
+    const run = await visualRun(0, ["--add-reporter=blob"], {
+      DISPATCH_E2E_REPORT_TAG: "@job-visual",
+      PLAYWRIGHT_BLOB_OUTPUT_DIR: `${stubs}/blob-report`,
+      PLAYWRIGHT_BLOB_OUTPUT_NAME: "report-visual.zip",
+      STUB_DOCKER_PRINT_ARGS: "1",
+    });
+    expect(run.code).toBe(0);
+    expect(run.stdout).toContain("-e\nDISPATCH_E2E_REPORT_TAG\n");
+    expect(run.stdout).toContain("-e\nPLAYWRIGHT_BLOB_OUTPUT_DIR\n");
+    expect(run.stdout).toContain("-e\nPLAYWRIGHT_BLOB_OUTPUT_NAME\n");
+    expect(run.stdout).toContain("--add-reporter=blob\n");
+  },
+  rowLimit("short")
+);
 
 /** The line a failed run ends with, naming `directory` as the run prints it: from the repository
  *  root, where a reader of a CI log and the job's upload start. */

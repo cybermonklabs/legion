@@ -1,4 +1,5 @@
-/** What a run wants of the stubbed layer, read as `e2e/playwright.config.ts` reads it.
+/** Job: Check stub/selection.ts distinguishes stub-only, recording and real-stack runs.
+ *  What a run wants of the stubbed layer, read as `e2e/playwright.config.ts` reads it.
  *
  *  The three answers decide a lot and are easy to get wrong in one direction without anyone
  *  noticing in the other: a run given the static file server where there is none to start dies

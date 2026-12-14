@@ -1,3 +1,4 @@
+// Job: Check psql.ts reuses sessions and rolls back failures against a real Postgres server.
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { captureEnvironment } from "@legion/test-fixtures/environment";

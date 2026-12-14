@@ -1,3 +1,4 @@
+// Job: Check pg-url.ts, psql.ts and launchers keep database passwords out of argv and handovers.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";

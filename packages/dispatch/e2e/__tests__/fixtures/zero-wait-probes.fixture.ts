@@ -1,4 +1,4 @@
-/** The planted controls of e2e/__tests__/zero-wait-probes.test.ts: one probe of every shape the
+/** Job: The planted controls of e2e/__tests__/zero-wait-probes.test.ts: one probe of every shape the
  *  rule has an answer for, so proving the check looks needs no edit of a real spec. Without them
  *  a check that refuses nothing in the suite would read the same whether it looked or not.
  *

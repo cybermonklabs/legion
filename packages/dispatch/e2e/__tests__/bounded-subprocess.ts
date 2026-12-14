@@ -1,5 +1,5 @@
-/** The module that starts every one-shot subprocess a row or hook of this directory waits for,
- *  but the two stated edges below: the argv, the working directory, the environment the caller
+/** Job: `runBounded` starts the one-shot subprocesses that rows and hooks of this directory wait
+ *  for through it, and holds for each: the argv, the working directory, the environment the caller
  *  chose, how the pipes are read, the bound that stops a child that is stuck, and the line the
  *  run that started a child prints on its own stderr when that child ends. It also holds the
  *  limit a row states for itself, which is read from the bounds of what that row waits for, and
@@ -29,7 +29,11 @@
  * through its `Supervisor`, the stand-in Dispatches `prepareStandIn` of
  * `outside-agent-tailnet-stand-ins.ts` starts, and the squatters `squat` of
  * `outside-agent-acceptance.test.ts` leaves running until its row ends. Three subprocesses a row
- * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
+ * can wait for run outside it, as stated edges, and four files start a short child of their own
+ * outside it with no edge stated: the `git ls-files` of `row-limits.test.ts`'s inventory row, the
+ * `Bun.spawnSync` children of `psql-password.test.ts`, the `Bun.spawn` of
+ * `run-server-spec-roots.test.ts` and the `git` of `outside-agent-codex.test.ts`. The first edge
+ * is the psql of `e2e/psql.ts` (the rows and
  * hooks of `psql-session.test.ts`, and the scratch databases of `replace-blocks-guard.test.ts`),
  * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
  * psql would reach past `e2e/__tests__/`. Another is the `ps` that reads the process table on a
@@ -41,9 +45,8 @@
  * and the stand-in Dispatch's readiness wait in `outside-agent-tailnet-stand-ins.ts`.
  *
  * `bun test` collects only a file whose name carries a `test` or `spec` token, `*.test.ts` and
- * its kin (`collectedTestFile` of `e2e/row-limits.ts` holds the measured set), so a plain `.ts`
- * module under `__tests__/` runs nowhere by itself, and `e2e/tools/row-map.ts` can import it, as
- * it already imports `e2e/__tests__/playwright-listing.ts`.
+ * its kin, so a plain `.ts` module under `__tests__/` runs nowhere by itself, and
+ * `e2e/tools/row-map.ts` can import it, as it already imports `e2e/__tests__/playwright-listing.ts`.
  *
  * What a bound is. A bound stops a child that is stuck. It is no budget for a slow one. The
  * end-line and late-open rows of `delivery-live-probe.test.ts` read the probe's own `open` and
@@ -61,8 +64,7 @@
  * three per CPU, on a pod of 3 CPUs, from 2026-11-15 to 2026-11-16. Three readings are older, and
  * each names the run it came from: the driver's 3.59 s and the listing's 76.20 s and 78.4 s. A
  * later run may read more: a bound holds while it stays at least three times the largest reading
- * of its kind, and that is what a reader of a new run checks. The reading behind `twoStackBuild`
- * was taken from cold, on a pod with four cores.
+ * of its kind, and that is what a reader of a new run checks.
  *
  * - `short`, against 11.95 s: what the one `playwright test --help` of `playwright-argv.test.ts`
  *   cost. The other short commands, the two compare-recordings runs, the two `bun --eval`
@@ -78,8 +80,6 @@
  *   of its own, so the inner bound fires first and the inner message is what the reader sees. The
  *   30 s is the tool's own start and the work it does outside its two listings. The generation
  *   that `row-map.test.ts` waits for cost 45.23 s at most.
- * - `twoStackBuild`, against about nine minutes, measured from cold on that four-core pod. That
- *   child builds two stacks, and each stack is a Go build and an initdb.
  * - `edgeRun`, against 175.0 s: the slowest of 30 runs, one after another, of
  *   `e2e/acceptance/outside-edge-refusals.sh` against one stand-in edge of its tests, with their
  *   lists and probe bounds, on a dev box of 288 CPUs at a 1-minute load of 1,024 to 1,892 on
@@ -96,16 +96,6 @@
  *   `short` those runs read 1.94 s to 55.52 s, slowed by the start of the 20 or so Bun processes
  *   each run starts and by the leg's polls. Three times 55.52 s, rounded up to the minute, is
  *   180 s. A run that stops before any Codex starts, at an input it refuses, stays under `short`.
- * - `stoppedLeg`, against 28.24 s: the slowest of 35 drivers of the stop rows of
- *   `unit-repeat.test.ts`, each a copy of the repeat tool over a package of one or two files with
- *   its Bun, the stop, the kill or the cancel the row sends, its names runs and its count of what
- *   was left: the seven rows that run such a driver, 5 runs each, on 3 CPUs (`taskset`) with 9
- *   busy loops on them, on a dev box of 288 CPUs at a 1-minute load of 1,233 to 1,466 on
- *   2026-11-21. The others took 6.15 s to 15.92 s. Three times 28.24 s, rounded up to the next
- *   half minute, is 90 s. That driver counted what was left with one `find` over every process's
- *   `/proc/<pid>/cwd`, which took 1.3 to 11.5 s alone on that box; the driver since walks its own
- *   tree instead, and its 35 runs on 8 CPUs (`taskset`, under a CPU quota of 8) with 16 busy loops
- *   on them, on that box at a load of about 400 the same day, took 0.28 s to 2.81 s.
  * - `publicRun`, against 67.59 s: the slowest of 1,008 runs of `e2e/acceptance/outside-agent-public.sh`
  *   against the stand-ins of `outside-agent-public.test.ts`, each of which ended by itself, in two
  *   build pods of 10 CPUs under gVisor on 2026-11-26. In each pod the file's two rows, six runs a
@@ -130,11 +120,9 @@
  *   rounded up to 30 s.
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
- * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child after 30 s, a stop
- * row's driver (`stoppedLeg`) after 90 s, a listing after 6 minutes, the generation after 6.5
- * minutes, a run of the Codex leg after 3 minutes, a run of the public leg after 4 minutes, a run
- * of the edge check after 9 minutes, and
- * the two-stack build after 30 minutes.
+ * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child after 30 s, a listing
+ * after 6 minutes, the generation after 6.5 minutes, a run of the Codex leg after 3 minutes, a run
+ * of the public leg after 4 minutes, and a run of the edge check after 9 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
  * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
@@ -142,16 +130,14 @@
  * 140641118486, 140655511529 and 140663760909) on 2026-11-27, and the lane started 84 to 102 s
  * in. A stuck listing therefore fails about 8 minutes into the job, and a stuck run of the edge
  * check about 11: longer than any green run of the job, and inside its limit, so the job reports
- * the failure rather than losing it to a kill from outside. The largest row limit below the
- * two-stack row's is 1 110 000 ms, on the edge check's host-name row, which runs the check twice;
+ * the failure rather than losing it to a kill from outside. The largest row limit is
+ * 1 110 000 ms, on the edge check's host-name row, which runs the check twice;
  * a hung run of it fails at its own 540 s bound, and the row's limit fires only when the row itself
  * stalls outside its children. Each row that runs the edge check once states 570 000 ms, and the
  * two rows that start seven `short` children one after another state 450 000 ms (the first rows of
  * `harness-signin.test.ts` and of the `DISPATCH_E2E_PROCESSES` block of
  * `round-robin-proxy.test.ts`, each read from its lists through a spread the guard does not
- * total): a hung child of either fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
- * longer than the job and never fires there: that row skips unless `DISPATCH_E2E_PG_BIN` or
- * `DISPATCH_E2E_PG_IMAGE` names a Postgres, and no job of `ci.yaml` names either.
+ * total): a hung child of either fails at its own 60 s bound.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -169,15 +155,10 @@ export const bounds = Object.freeze({
   listing: 360_000,
   /** `bun e2e/tools/row-map.ts`, which starts two listings of its own. */
   generation: 390_000,
-  /** The `bun --eval` of `second-global-setup.test.ts`, which builds two stacks. */
-  twoStackBuild: 1_800_000,
   /** One run of `e2e/acceptance/outside-edge-refusals.sh` that probes a stand-in edge. */
   edgeRun: 540_000,
   /** One run of `e2e/acceptance/outside-agent-codex.sh` against the stand-ins of its tests. */
   codexRun: 180_000,
-  /** One driver of a stop row of `unit-repeat.test.ts`: a copy of the repeat tool, its Bun, the
-   *  stop or kill the row sends, and its names runs. */
-  stoppedLeg: 90_000,
   /** The deliberate stuck child that proves a timeout reports its output and live processes. */
   stuckOnPurpose: 5_000,
   /** The public leg's start through its T5 hold, measured under the row's parallel shape. */
@@ -1184,12 +1165,12 @@ async function drain(
  *  and never into the text this answers with: rows of this directory read a child's stderr as
  *  exactly empty.
  *
- *  This never throws for an exit status. Eleven files of this directory run children that are
+ *  This never throws for an exit status. Ten files of this directory run children that are
  *  meant to exit non-zero and read the code - `compare-recordings-refusal.test.ts`,
  *  `delivery-live-probe.test.ts`, `harness-signin.test.ts`, `harness-stacks.test.ts`,
  *  `outside-agent-acceptance.test.ts`, `outside-agent-public.test.ts`,
  *  `outside-edge-refusals.test.ts` (through `outside-edge-refusals-fixtures.ts`),
- *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts`, `unit-repeat.test.ts` and
+ *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts` and
  *  `visual-run.test.ts` - so a helper that always threw
  *  would fail every row of theirs that reads a refusal. A caller that does refuse a non-zero exit
  *  builds its message from `named`.

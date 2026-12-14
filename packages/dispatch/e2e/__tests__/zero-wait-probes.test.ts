@@ -1,3 +1,4 @@
+// Job: Check zero-wait-probes.ts requires reasons for browser reads that decide a test's path.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

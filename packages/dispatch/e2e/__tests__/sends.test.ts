@@ -1,3 +1,4 @@
+// Job: Check sends.ts's refusal helper distinguishes retryable outages from final write refusals.
 import { expect, test } from "bun:test";
 import { IDEMPOTENCY_KEY_COMMITTED, IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts";
 import type { Page, Route } from "@playwright/test";

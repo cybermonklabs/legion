@@ -1,4 +1,4 @@
-/** `bun e2e/tools/compare-recordings.ts <fresh>`: whether a fresh recording of every stubbed
+/** Job: `bun e2e/tools/compare-recordings.ts <fresh>`: whether a fresh recording of every stubbed
  *  row still says what the committed one says.
  *
  *  The re-record job of `.github/workflows/dispatch-browser-nightly.yaml` runs it. That job

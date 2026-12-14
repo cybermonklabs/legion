@@ -1,3 +1,4 @@
+// Job: Check visual-guard.ts distinguishes allowed reads from writes in HTTP and live traffic.
 import { expect, test } from "bun:test";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import {

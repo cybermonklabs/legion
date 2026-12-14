@@ -1,4 +1,4 @@
-/** The planted shape of e2e/__tests__/no-browser-rows.test.ts whose halves are BOTH names and
+/** Job: The planted shape of e2e/__tests__/no-browser-rows.test.ts whose halves are BOTH names and
  *  whose callback is declared in ANOTHER MODULE: the title is computed and the second argument
  *  is an identifier imported from `cross-file-row-callback.ts`. Playwright runs it like any
  *  other row and it binds no browser fixture, so `rowsOfFiles` must report it and

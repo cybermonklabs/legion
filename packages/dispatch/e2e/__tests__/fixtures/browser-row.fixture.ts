@@ -1,4 +1,4 @@
-/** The other negative control of e2e/__tests__/no-browser-rows.test.ts: a row that does take
+/** Job: The other negative control of e2e/__tests__/no-browser-rows.test.ts: a row that does take
  *  `{ page }`. It serves twice. `unexplainedRows` must leave it alone, which is what shows that
  *  check names the row it should and not every row it reads; and an exemption naming it is an
  *  exemption for a row that drives a browser, which `staleExemptions` must report stale.

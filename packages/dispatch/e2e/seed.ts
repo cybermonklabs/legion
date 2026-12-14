@@ -3,7 +3,6 @@ import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
-import { measured } from "./measure";
 import { harnessApplicationName, sql } from "./psql";
 
 // The dashboard tables (dashboard_builds, dashboard_assets, dashboard_build_assets, migration 0136)
@@ -542,22 +541,14 @@ ${storeDeletes
  * (`forgetSessions`, which also forgets every other login's and every browser sign-in since the
  * last reset); a context signing in as one of them carries the kept cookie instead of minting
  * (e2e/users.ts).
- *
- * The two sides are the timing fixture's parts `reset-sql` and `reset-fakes` (e2e/measure.ts):
- * the fakes are one part, settled together so one failing still lets the others finish.
  */
 export async function resetDatabase(): Promise<void> {
   const resets = await Promise.allSettled([
-    measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
-    measured("reset-fakes", async () => {
-      const fakes = await Promise.allSettled([
-        resetFakeEnvoy(),
-        resetFakeBroker(),
-        resetFakeGithub(),
-        resetFakeEmbedder(),
-      ]);
-      for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
-    }),
+    quiesceDocuments().then(resetDatabaseOnce),
+    resetFakeEnvoy(),
+    resetFakeBroker(),
+    resetFakeGithub(),
+    resetFakeEmbedder(),
   ]);
   for (const reset of resets) if (reset.status === "rejected") throw reset.reason;
   forgetSessions();

@@ -1,4 +1,4 @@
-/** A planted control of e2e/__tests__/no-browser-rows.test.ts: the two row shapes with one half
+/** Job: A planted control of e2e/__tests__/no-browser-rows.test.ts: the two row shapes with one half
  *  written in the call and one half not, which a reading that wanted both a literal title and
  *  an inline callback dropped without a word. One row is titled from a variable; the other's
  *  callback is declared beside it and passed by name. Neither binds a browser fixture, so

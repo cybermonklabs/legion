@@ -1,3 +1,4 @@
+// Job: Check harness-pool.ts stops its test stack once when sent TERM, HUP or QUIT.
 import { beforeAll, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { constants } from "node:os";

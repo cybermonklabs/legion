@@ -1,4 +1,4 @@
-/** The fixtures of the tests of `e2e/acceptance/outside-path-reach.sh`, the driver of the check
+/** Job: The fixtures of the tests of `e2e/acceptance/outside-path-reach.sh`, the driver of the check
  *  `c-outside-path-reach`, which measures which of our listed addresses a machine reaches over the
  *  path we give a person from outside.
  *  Four files use them: `outside-path-reach-input.test.ts` (the inputs the script refuses, the
@@ -86,7 +86,13 @@ const rowTimeout = 109_000;
 
 /** One row that stops before the probes: `test.skipIf(skip)` with `rowTimeout`. */
 export function row(skip: boolean) {
-  return (name: string, body: () => Promise<void>) => test.skipIf(skip)(name, body, rowTimeout);
+  return (name: string, body: () => Promise<void>) =>
+    test.skipIf(skip)(
+      name,
+      body,
+      // Twice the slowest pre-probe run measured under contention, rounded up to a second.
+      rowTimeout
+    );
 }
 
 /** The timeout of a row that reaches the probes. It only stops a run that hangs: no row reads how
@@ -105,7 +111,12 @@ const probingRowTimeout = 435_000;
 /** One row that reaches the probes, as `row` with `probingRowTimeout`. */
 export function probingRow(skip: boolean) {
   return (name: string, body: () => Promise<void>) =>
-    test.skipIf(skip)(name, body, probingRowTimeout);
+    test.skipIf(skip)(
+      name,
+      body,
+      // Three times the slowest probe run measured under contention, rounded up to a second.
+      probingRowTimeout
+    );
 }
 
 /** The bound every run here gives each of the script's two reads of its origin, to connect and in
@@ -266,8 +277,9 @@ const dispatchHost = fakeHost<Answers, Seen>(
  *  Dispatch in the test process, the row "fails naming an origin that serves a read with no
  *  credential" read "did not answer as Dispatch" (UNKNOWN) in place of FAIL 2 times in 320 runs of
  *  its file under the e2e lane's load, and once in 47 ordinary runs of the lane. In four runs that
- *  each ran the harness lane 20 times (`bun run test:repeat --lane harness --reruns 20`), a 50 ms
- *  interval timer in that file measured the test process's longest stall at 5,850, 12,681, 6,080
+ *  each ran the harness lane 20 times (`bun run test:repeat --lane harness --reruns 20`, which
+ *  `bun run test:harness --randomize --rerun-each 20 e2e/__tests__` repeats today),
+ *  a 50 ms interval timer in that file measured the test process's longest stall at 5,850, 12,681, 6,080
  *  and 1,557 ms, and its longest stall during that row's run of the script at 1,517, 12,631, 6,030
  *  and 757 ms: under that default, a stall past 10 s leaves the script's read of
  *  `/api/v1/projects` unanswered. The runs here give each read `originSeconds` instead. */

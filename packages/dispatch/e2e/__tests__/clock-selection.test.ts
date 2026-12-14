@@ -1,4 +1,4 @@
-/** The wall-clock file a Playwright command names, read as `e2e/playwright.config.ts` reads it
+/** Job: The wall-clock file a Playwright command names, read as `e2e/playwright.config.ts` reads it
  *  before it refuses such a command (`e2e/configurations.ts`'s `clockFileOnCommandLine`).
  *
  *  Both directions cost a reader something, and only one of them is loud. A command the reader

@@ -1,4 +1,5 @@
-/** The rows of `shard-groups.config.ts`: eight rows Playwright may run anywhere, three in a
+/** Job: Give shard-split.test.ts serial and default suites whose rows must stay together.
+ *  The rows of `shard-groups.config.ts`: eight rows Playwright may run anywhere, three in a
  *  `serial` `describe` and three in a `default`-mode one, which Playwright runs in order in one
  *  worker, and two `serial` `describe`s of one title with four rows each, which Playwright allows
  *  since their rows' titles differ and which the placement's key cannot tell apart. The rows do

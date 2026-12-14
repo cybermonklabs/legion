@@ -22,6 +22,18 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (".github/workflows/dispatch-browser.yaml",
      "`packages/dispatch/e2e/__tests__/shard-split.test.ts#shardLegs` reads the shard job's matrix out of it at a new URL, the leg count "
      f"that file's listings prove the split over, and {DISPATCH_UI_HARNESS} runs it"),
+    (".github/scripts/dispatch-browser-merge-reports.sh",
+     f"`packages/dispatch/e2e/__tests__/merge-reports.test.ts` runs it to merge Playwright blobs made with two roots; {DISPATCH_UI_HARNESS} runs that suite"),
+    (".github/scripts/dispatch-browser-record-blob.sh",
+     f"`packages/dispatch/e2e/__tests__/merge-reports.test.ts` runs it to collect blobs and the summed count for a two-run leg; {DISPATCH_UI_HARNESS} runs that suite"),
+    (".github/scripts/dispatch-browser-reading-leg-exits.sh",
+     f"`packages/dispatch/e2e/__tests__/merge-reports.test.ts` runs it on a failed multiprocess leg with two blobs; {DISPATCH_UI_HARNESS} runs that suite"),
+    (".github/scripts/dispatch-browser-verdict.sh",
+     f"`packages/dispatch/e2e/__tests__/merge-reports.test.ts` runs it on a failed tagged row in the merged report; {DISPATCH_UI_HARNESS} runs that suite"),
+    (".github/scripts/edited-migrations-base.sh",
+     f"the merge step run by `packages/dispatch/e2e/__tests__/merge-reports.test.ts` uses it to find the base for the report gate; {DISPATCH_UI_HARNESS} runs that suite"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"edited-migrations-base.sh fetches the report gate's base through it when {DISPATCH_UI_HARNESS} runs the merge step's event tests"),
     # why: .github/ci-notes/ci.md#dispatch_references-the-reference-rows-preview-dispatch-references-the-eleven-spec-files
     (".github/ci-gates/dispatch-references.py", f"`packages/dispatch/web/src/features/refs/surface-lists.test.ts#referenceFilter` reads the dispatch_references filter's hand-kept patterns out of it, at the path `packages/dispatch/web/src/features/refs/surface-lists.test.ts#REFERENCE_GATE` names, patterns every covered box's file must match, and {at('dispatch-ui', 'Test dispatch dashboard')} runs it"),
     (f"{FIX}/live/**", "`packages/dispatch/web/src/features/delivery/lib/applyDelta.test.ts#fixtures/live/` and `packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts#fixtures/live/` import the frames under it"),
@@ -51,10 +63,6 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
      "proxy's contract (its prefix, forwarded paths, workflow-runs query, error codes and trimmed fields, which "
      "githubapi/contract_test.go holds to proxy.go) that every committed GitHub entry is held to, which "
      f"{DISPATCH_UI_HARNESS} runs"),
-    (".github/workflows/dispatch-unit-repeat.yaml",
-     "`packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts#each budget of the repeat workflow is exactly its rule over the measurement beside it` reads it at a new URL and holds the workflow's "
-     "budgets to the measurements beside them, and `packages/dispatch/e2e/__tests__/unit-repeat.test.ts#a step the run cancels names its running row, as GitHub's runner signals it` runs the test step's own "
-     f"text as GitHub's runner cancels it, and {DISPATCH_UI_HARNESS} runs both"),
     (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#../../envoy/scripts/lib/pg-url.sh` sources it, and "
                                        "`packages/dispatch/e2e/acceptance/replace-blocks.sh#pg-url.sh` does, which e2e/__tests__/replace-blocks-guard.test.ts runs; "
                                        f"{DISPATCH_UI_HARNESS} runs both"),

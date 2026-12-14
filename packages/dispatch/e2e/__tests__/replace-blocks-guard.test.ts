@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/replace-blocks.sh` does with the DATABASE_URL it is given before it starts
+/** Job: What `e2e/acceptance/replace-blocks.sh` does with the DATABASE_URL it is given before it starts
  *  anything: its guard.
  *
  *  The driver's `bun run dispatch:local` truncates and reseeds the database it is given, so the

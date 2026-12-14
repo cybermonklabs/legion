@@ -1,4 +1,4 @@
-/** What the two legs of the outside agent's acceptance print when a row's target is absent:
+/** Job: What the two legs of the outside agent's acceptance print when a row's target is absent:
  *  `e2e/acceptance/outside-agent-public.sh` (rows P1-P10, the leg a runner on the public internet
  *  runs) and `e2e/acceptance/outside-agent-tailnet.sh` (the pins, the scratch project's issue,
  *  rows T1-T5, the public leg's rows, the public leg's own last word, the sweep, the pins at the
