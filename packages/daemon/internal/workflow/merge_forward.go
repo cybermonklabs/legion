@@ -18,9 +18,12 @@ import (
 )
 
 // mergeForward asks for a confirmed conflict on s's task without changing its phase or starting
-// another run. Before merging it asks the agent of the task's implementation step
-// (implementationAgent), whether Legion, the deployment or the plan defines that role. In merging
-// it asks the merger. Each recipient is selected from this task's stored runs.
+// another run. Before and at the task's review it asks the agent of the task's implementation
+// step (implementationAgent), whether Legion, the deployment or the plan defines that role. After
+// the review approved the task's work (Walk.pastReview) the merge of the base is the merger's: in
+// merging it asks the merger, and anywhere else it asks nobody and holds nobody, since the merger
+// does not run there yet. The conflict stays recorded, and the move into merging asks the merger
+// (mergeForwardOnEntry). Each recipient is selected from this task's stored runs.
 //
 // Away from the implementation step, another worker of this task is told to stop writing the
 // shared working copy while the merge runs, and its owning architect gets a checks-red notice.
@@ -63,6 +66,11 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	at := record.StandsAtOf(current, hold)
 	place, _ := w.placeIn(record.PlacedAtOf(current, hold))
 	if pr.State != record.PullRequestOpen || !mergeForwardStands(w, place) {
+		return nil
+	}
+	if at != phase.Merging && w.pastReview(place) {
+		e.logOnCommit(ctx, "workflow: a confirmed conflict after the review waits for the merger",
+			"issue", issue.Key, "phase", at, "pullRequest", pr.Number, "head", pr.HeadSHA, "base", pr.Base, "why", why)
 		return nil
 	}
 	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
@@ -153,10 +161,12 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 // (Walk.atImplementation: implementing on today's steps, or a step of the type implementation
 // under another role's name) owns changes to the branch and clears the old ask. Testing and
 // reviewing withdraw an earlier ask of the implementation step's agent before it can hold the new
-// round. Other phases keep an ask their role still owes. Without an owed ask, a move into merging
-// (record.StandsIn) asks the merger about a recorded conflict, and an ask made at the
-// implementation step, which covers that step alone, is asked again where the task now stands. An
-// outstanding ask carried to another phase is reconsidered with no fresh rules.
+// round. A move past the task's review withdraws an ask of that agent too (withdrawPastReview):
+// from there the merge of the base is the merger's. Other phases keep an ask their role still
+// owes. Without an owed ask, a move into merging (record.StandsIn) asks the merger about a
+// recorded conflict, and an ask made at the implementation step, which covers that step alone, is
+// asked again where the task now stands. An outstanding ask carried to another phase is
+// reconsidered with no fresh rules.
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	current, hold := s.standing()
 	at := record.StandsAtOf(current, hold)
@@ -172,6 +182,9 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 			return err
 		}
 		return e.tellConfirmedConflict(ctx, tx, s, pr)
+	}
+	if err := e.withdrawPastReview(ctx, tx, s, pr); err != nil {
+		return err
 	}
 	if classify.ConflictDefersForRound(current, hold) {
 		if err := e.withdrawUnowed(ctx, tx, s, pr); err != nil {
@@ -213,6 +226,31 @@ func (e *Engine) withdrawStaleAsk(ctx context.Context, tx pgx.Tx, s TaskScope, p
 		return nil
 	}
 	return e.withdraw(ctx, tx, s, pr, asked)
+}
+
+// withdrawPastReview ends an ask of the implementation step's agent once s's task stands after its
+// review (Walk.pastReview): the merge of the base is the merger's from there, and an ask made
+// before the review would otherwise stay owed into merging and hold the merger there.
+func (e *Engine) withdrawPastReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+	asked, open := agentsOpenAsk(*pr)
+	place, _ := s.walk.placeIn(s.placedAt())
+	if !open || !s.walk.pastReview(place) {
+		return nil
+	}
+	return e.withdraw(ctx, tx, s, pr, asked)
+}
+
+// pastReview says whether w's task, standing at place, stands after its review: after its last step
+// of the type review that the owner does not do, the owner's acceptance being its own decision on
+// work the review already approved. So on the default steps accepting, the retro and merging stand
+// past it. A task with no such step is past none.
+func (w Walk) pastReview(place record.TaskPlace) bool {
+	for i := len(w.Steps) - 1; i >= 0; i-- {
+		if step := w.Steps[i]; step.Type == plan.TypeReview && !step.PlanAgent().Owner() {
+			return place.Started() && place.Rank() > record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}.Rank()
+		}
+	}
+	return false
 }
 
 // agentsOpenAsk excludes the merger, whose assignment does not depend on plan steps.

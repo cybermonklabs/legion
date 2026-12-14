@@ -350,8 +350,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 		pr.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
 		pr.MergeForward = recorded.MergeForward
-		// A close does not end the forward-read observation. A same-head reopen keeps it;
-		// readForwardMerge replaces it if the reopen observes a changed head in merging.
+		// A close does not end the forward read. A same-head reopen keeps it; readForwardMerge
+		// replaces it where the reopen leaves an approved head behind.
 		pr.ForwardRead = recorded.ForwardRead
 		reopened = true
 	}
@@ -447,8 +447,9 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // (classify.AdvancePullRequestHead). It reads no CI result: a settlement moves nothing, in any
 // phase, and the roles that work the issue were told what it said when it arrived (checks,
 // dispatch://INFRA-714/spec R1). In reviewing the head's arrival re-asks the round (settleRound):
-// any push may change code, so an approval of the previous head does not approve the new one
-// (classify.ApprovalStands), whether the push that left it is known yet or not. The push's own
+// a push may change code, so an approval of the previous head approves the new one only once the
+// read the arrival queues (readForwardMerge) answers that the commits between them merge the base
+// forward (classify.ApprovalStands), and it waits on that read meanwhile. The push's own
 // handler re-asks it again when it arrives, and a round stuck the same way at the same head is
 // told once (stuckAs). A synchronize that moves nothing - a redelivery, or one carrying no head -
 // changes nothing the round reads, and applies and re-asks nothing. A synchronize of a pull
@@ -500,7 +501,6 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	moved := classify.MovesBy(*pr, fact.HeadSHA)
 	if moved {
 		*pr = classify.AdvancePullRequestHead(*pr, arrival, fact.HeadSHA)
-		takeBackPushedDecision(pr)
 	} else {
 		*pr = classify.NameMove(*pr, named)
 	}
@@ -574,7 +574,6 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 	var dropped classify.Dropped
 	*pr, dropped = classify.ApplyPushDropping(*pr, record.ClassifiedPush{SHA: fact.After, Before: fact.Before,
 		ByReviewApp: e.byReviewApp(fact.Pusher), Sender: fact.Sender})
-	takeBackPushedDecision(pr)
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err
 	}

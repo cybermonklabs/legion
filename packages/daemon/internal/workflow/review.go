@@ -1261,15 +1261,6 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 	return ownDecided, nil
 }
 
-// takeBackPushedDecision clears the decision of a review round pr holds of its own
-// (record.PullRequest.ReviewDecision: the decision of a linked pull request, dispatch://INFRA-5910
-// decision 7) once a push leaves it a decision of other code than the head.
-func takeBackPushedDecision(pr *record.PullRequest) {
-	if d := pr.ReviewDecision; d != nil && !classify.ApprovalStands(*pr, d.Head) {
-		pr.ReviewDecision = nil
-	}
-}
-
 // reviewedCommitStays is why review, a deciding review of the reviewer's own session (byReviewer)
 // that its round has just taken, leaves the commit the reviewer read where it stands
 // (record.PhaseRow.ReviewedHead), entry being the run of the reviewer's entry where the task stands
@@ -1370,6 +1361,7 @@ const (
 	byMergeState       = "GitHub's merge state for the head"
 	byMerge            = "the pull request's merge"
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
+	byForwardMerge     = "Dispatch's read of the commits since the approved head"
 )
 
 // mergeStateUnread rechecks an approved round's merge-state deadline after a failed GitHub
@@ -1607,11 +1599,24 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	case decided == "":
 		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.HeadSHA, reason: undecidedReason(row, *pr)}
 	case classify.ApprovalSetAside(*pr, row.Decision.Head):
-		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA,
-			reason: fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s: a push since may have changed code, so only an APPROVE of %s or a REQUEST_CHANGES ends the round",
-				row.Decision.Head, prName(pr.Repo, pr.Number), pr.HeadSHA, pr.HeadSHA)}
+		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: setAsideReason(row.Decision.Head, *pr)}
 	}
 	return round{}
+}
+
+// setAsideReason is what the architect is told of an approval of reviewed set aside at pr's head
+// (stuckApprovedOtherCode): why that head is other code than the one approved, as the read of the
+// commits between them answered (classify.ForwardReadOf), and what ends the round.
+func setAsideReason(reviewed string, pr record.PullRequest) string {
+	why := "a push since may have changed code"
+	if read := classify.ForwardReadOf(pr, reviewed); read != nil && read.Answer != nil {
+		why = fmt.Sprintf("Dispatch read that the commits since it do more than merge %s forward", pr.Base)
+		if !read.Answer.Read {
+			why = fmt.Sprintf("Dispatch could not read whether the commits since it only merge %s forward (%s)", pr.Base, read.Answer.Reason)
+		}
+	}
+	return fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s: %s, so only an APPROVE of %s or a REQUEST_CHANGES ends the round",
+		reviewed, prName(pr.Repo, pr.Number), pr.HeadSHA, why, pr.HeadSHA)
 }
 
 // roundPulls is the pull requests a review round of a task judges (reviewRound): own, the task's
@@ -1949,7 +1954,9 @@ func toldFinding(r round) record.StuckTold {
 //
 // Every fact that can change GitHub's answer asks, and the list is this function's switch rather
 // than calls spread through the handlers: pull request events, a push, a review, a CI settlement,
-// a reviewer's completion, and a push to the base.
+// a reviewer's completion, and a push to the base. So does Dispatch's answer of whether the head
+// only merges the base forward onto the approved one (intake.ForwardMergeComputed), which decides
+// whether the round waits on GitHub's answer for the head at all.
 // It names a head move for an opened or reopened pull request, a synchronize, and a CI settlement
 // of a head the record does not hold. A push to the branch leaves its head move to its synchronize
 // (its case says why the push is not one). Apply calls it once, after the handler,
@@ -2001,6 +2008,8 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
 	case intake.PullRequestReviewRequests:
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
+	case intake.ForwardMergeComputed:
+		pr, err = e.pullRequestRow(ctx, tx, fact.Read.Repo, fact.Read.Number)
 	case intake.HandoffComplete:
 		if fact.Role != claim.RoleReviewer {
 			return nil

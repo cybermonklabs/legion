@@ -622,8 +622,6 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 			ask: []string{}, land: []string{}},
 		{name: "the default steps, merging", at: phase.Merging, pr: settledGreen("lint"),
 			ask: []string{"merger ask"}, land: []string{"merger landed"}},
-		{name: "implementer reviewer tester, testing", steps: []string{"implementer", "reviewer", "tester"}, at: phase.Testing, pr: settledGreen("lint"),
-			ask: []string{"implementer ask", "tester hold"}, land: []string{"tester landed"}, legacy: true},
 		{name: "implementer reviewer tester, reviewing", steps: []string{"implementer", "reviewer", "tester"}, at: phase.Reviewing, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "reviewer hold"}, land: []string{"reviewer landed"}, legacy: true},
 		{name: "implementer acceptance:owner reviewer, accepting", steps: []string{"implementer", "acceptance:owner", "reviewer"}, at: phase.Accepting, pr: settledGreen("lint"),
@@ -631,8 +629,6 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 		{name: "implementer acceptance:owner reviewer, reviewing", steps: []string{"implementer", "acceptance:owner", "reviewer"}, at: phase.Reviewing, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "reviewer hold"}, land: []string{"reviewer landed"}, legacy: true},
 		{name: "implementer planner reviewer, planning", steps: []string{"implementer", "planner", "reviewer"}, at: phase.Planning, pr: settledGreen("lint"),
-			ask: []string{"implementer ask", "planner hold"}, land: []string{"planner landed"}},
-		{name: "implementer reviewer planner, planning", steps: []string{"implementer", "reviewer", "planner"}, at: phase.Planning, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "planner hold"}, land: []string{"planner landed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

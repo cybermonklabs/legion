@@ -1185,21 +1185,53 @@ func onPathFrom(pushes []record.ClassifiedPush, head string) map[[2]string]bool 
 }
 
 // ApprovalStands says whether an approval of reviewed approves the pull request's current head: it
-// is an approval of the head itself, since any push may change code. Nothing stands while a push is
-// on its way from the head (CodeOnItsWay): the push event can come first, and the approval is then
-// of a head already on its way out.
+// is an approval of the head itself, or of a head the current one adds only merges of the base
+// forward to (carried). Any other push may change code. Nothing stands while a push is on its way
+// from the head (CodeOnItsWay): the push event can come first, and the approval is then of a head
+// already on its way out.
 func ApprovalStands(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
+	return reviewed != "" && !CodeOnItsWay(pr) && (reviewed == pr.HeadSHA || carried(pr, reviewed))
 }
 
 // ApprovalSetAside is the one spelling of the state an approval of reviewed is in when it neither
 // stands at the pull request's head nor waits on anything the record already holds: it is no
-// approval of the head itself (ApprovalStands), and no push is on its way to replace that head
-// (CodeOnItsWay), whose arrival would decide it. The branch has moved past the code the reviewer
-// read and nothing more is coming, so only a review of the head itself ends the round (workflow's
-// stuckApprovedOtherCode).
+// approval of the head (ApprovalStands), no push is on its way to replace that head
+// (CodeOnItsWay), whose arrival would decide it, and no read of whether the head only merges the
+// base forward onto reviewed is on its way (carryPending), whose answer would decide it. The branch
+// has moved past the code the reviewer read and nothing more is coming, so only a review of the
+// head itself ends the round (workflow's stuckApprovedOtherCode).
 func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && !ApprovalStands(pr, reviewed) && !CodeOnItsWay(pr)
+	return reviewed != "" && !ApprovalStands(pr, reviewed) && !CodeOnItsWay(pr) && !carryPending(pr, reviewed)
+}
+
+// carried says whether the record's forward-merge read (record.PullRequest.ForwardRead) of the move
+// from reviewed to the pull request's head, on its base, answered that every commit of that move
+// the base lacks merges the base forward (dispatch.ForwardMergeAnswer.Carries). A chain of such
+// merges is one read from the approved head, so it carries too. A read that failed or answered no
+// carries nothing, and the approval stands at its own head alone.
+func carried(pr record.PullRequest, reviewed string) bool {
+	read := ForwardReadOf(pr, reviewed)
+	return read != nil && read.Answer != nil && read.Answer.Carries()
+}
+
+// carryPending says whether the record's forward-merge read of the move from reviewed to the pull
+// request's head, on its base, is still on its way: the outbox has not applied its answer.
+func carryPending(pr record.PullRequest, reviewed string) bool {
+	read := ForwardReadOf(pr, reviewed)
+	return read != nil && read.Answer == nil
+}
+
+// ForwardReadOf is the record's forward-merge read where it is of the move from reviewed to the
+// head pr stands at on pr's base, nil otherwise: a read of another approved head, of a head the
+// branch has left or against a base the pull request no longer targets answers nothing here. It is
+// the one test of which read speaks of an approval, which the rule above and workflow's notice of
+// an approval set aside (setAsideReason) read.
+func ForwardReadOf(pr record.PullRequest, reviewed string) *record.ForwardRead {
+	read := pr.ForwardRead
+	if read == nil || read.From != reviewed || read.Head != pr.HeadSHA || read.BaseBranch != pr.Base {
+		return nil
+	}
+	return read
 }
 
 // CodeOnItsWay says whether a push lies on the path forward from the pull request's current head,
@@ -1245,10 +1277,12 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 // RoundWaitsOnMergeState says whether a review round waits on GitHub's answer about merging the
 // pull request's head: the issue is in reviewing, its pull request is open, its reviewer's review
 // approved the head the pull request now stands at (ApprovalStands, which is the whole of that
-// test: a review of another head approves nothing, and a push on its way takes an approval of this
-// head back), the merge state the record holds for that head does not end the round
-// (MergeOutcomeOf), the unread state among them, and the record does not hold that head in a
-// confirmed conflict with its base (ConflictRound).
+// test: a review of another head approves nothing unless the head only merges the base forward
+// onto it, and a push on its way takes an approval of this head back), the merge state the record
+// holds for that head does not end the round (MergeOutcomeOf), the unread state among them, and the
+// record does not hold that head in a confirmed conflict with its base (ConflictRound). An approval
+// carried across merges of the base so waits for that head's own checks to conclude
+// (ChecksConcludedOnHead): the checks run again at the head the merge left.
 //
 // Two readers ask it, and they must answer alike, which is the whole reason the rule is here
 // rather than in either of them: the engine asks it to decide whether this round is one the

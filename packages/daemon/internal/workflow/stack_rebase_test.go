@@ -65,12 +65,8 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				if got := pr; got.HeadSHA != "rebased" || got.Base != "main" || got.MergeForward != nil {
 					t.Fatalf("after the rebase the pull request is at %q on %q with merge forward %+v, want rebased on main and no merge-forward ask", got.HeadSHA, got.Base, got.MergeForward)
 				}
-				if read := pr.ForwardRead; at.phase == phase.Merging {
-					if read == nil || read.ID == "" || read.Head != "rebased" || read.Answer != nil {
-						t.Fatalf("after the rebase in merging the forward read is %+v, want a pending read of rebased", read)
-					}
-				} else if read != nil {
-					t.Fatalf("after the rebase in %s the forward read is %+v, want none", at.phase, read)
+				if read := pr.ForwardRead; read == nil || read.ID == "" || read.From != "head" || read.Head != "rebased" || read.Answer != nil {
+					t.Fatalf("after the rebase in %s the forward read is %+v, want a pending read from the approved head to rebased", at.phase, read)
 				}
 				if got := issuePhase(t, pool); got != at.phase {
 					t.Fatalf("after the rebase the issue is in %s, want it left in %s", got, at.phase)
@@ -79,14 +75,10 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 					t.Fatalf("after the rebase the task counts %d passes, %d rounds, %d conflict rounds and moves %v, want none",
 						got.Pass, got.Rounds, got.ConflictRounds, got.BackwardMoves)
 				}
-				// In merging, the rebase queues its read-only observation, never a message,
-				// worker start or write to Dispatch. The other phases queue nothing.
-				var wantKinds []string
-				if at.phase == phase.Merging {
-					wantKinds = []string{"forward_merge_read"}
-				}
-				if got := outboxKinds(t, pool); !slices.Equal(got, wantKinds) {
-					t.Fatalf("after the rebase the outbox holds %v, want only %v", got, wantKinds)
+				// Past the review the rebase queues its read of the commits since the approved head
+				// (readForwardMerge), never a message, worker start or write to Dispatch.
+				if got := outboxKinds(t, pool); !slices.Equal(got, []string{"forward_merge_read"}) {
+					t.Fatalf("after the rebase the outbox holds %v, want only the forward-merge read", got)
 				}
 				if at.phase != phase.Merging {
 					return

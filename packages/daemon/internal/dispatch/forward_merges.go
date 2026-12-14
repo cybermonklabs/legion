@@ -12,20 +12,24 @@ import (
 
 // ForwardMergeAnswer is Dispatch's read of one pair through the merge window's conflict worker.
 // Read distinguishes a valid false verdict from a failure; a read requires the resolved Base
-// and the complete ConflictMerges inventory. Clean is the sole predicate from which the writer
-// records the frozen ForwardRead.Clean verdict once when an answer is stored.
+// and the complete ConflictMerges inventory.
 type ForwardMergeAnswer struct {
 	Read             bool     `json:"read"`
 	Base             string   `json:"base"`
 	From             string   `json:"from"`
 	To               string   `json:"to"`
 	ForwardMergeOnly bool     `json:"forward_merge_only"`
+	BaseMergesOnly   bool     `json:"base_merges_only"`
 	ConflictMerges   []string `json:"conflict_merges"`
 	Reason           string   `json:"reason,omitempty"`
 }
 
-func (a ForwardMergeAnswer) Clean() bool {
-	return a.Read && a.Reason == "" && a.Base != "" && a.ForwardMergeOnly && a.ConflictMerges != nil && len(a.ConflictMerges) == 0
+// Carries says whether an approval of From stands at To: every commit To adds over From that the
+// base lacks merges the base forward, with or without a resolved conflict. Either rule proves it,
+// as the merge window's carry reads them, so a Dispatch or a worker that predates
+// base_merges_only still carries a clean merge through forward_merge_only.
+func (a ForwardMergeAnswer) Carries() bool {
+	return a.Read && (a.ForwardMergeOnly || a.BaseMergesOnly)
 }
 
 // forwardMergeTimeout leaves one minute for the App's access and branch reads around the

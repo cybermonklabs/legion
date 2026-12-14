@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -42,17 +43,25 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 	}
 
 	outcomes := []struct {
-		name      string
-		answer    dispatch.ForwardMergeAnswer
-		wantClean bool
+		name    string
+		answer  dispatch.ForwardMergeAnswer
+		carries bool
 	}{
 		{
-			name: "clean answer with complete empty inventory",
+			name: "a clean merge of the base",
 			answer: dispatch.ForwardMergeAnswer{
 				Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
-				ForwardMergeOnly: true, ConflictMerges: []string{},
+				ForwardMergeOnly: true, BaseMergesOnly: true, ConflictMerges: []string{},
 			},
-			wantClean: true,
+			carries: true,
+		},
+		{
+			name: "a merge of the base that resolved a conflict",
+			answer: dispatch.ForwardMergeAnswer{
+				Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
+				BaseMergesOnly: true, ConflictMerges: []string{conflictCommit},
+			},
+			carries: true,
 		},
 		{
 			name: "valid false answer with conflict inventory",
@@ -60,23 +69,6 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 				Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
 				ForwardMergeOnly: false, ConflictMerges: []string{conflictCommit},
 			},
-			wantClean: false,
-		},
-		{
-			name: "contradictory true flag with named conflicts is not clean",
-			answer: dispatch.ForwardMergeAnswer{
-				Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
-				ForwardMergeOnly: true, ConflictMerges: []string{conflictCommit},
-			},
-			wantClean: false,
-		},
-		{
-			name: "read answer omitting conflict inventory is not clean",
-			answer: dispatch.ForwardMergeAnswer{
-				Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
-				ForwardMergeOnly: true, ConflictMerges: nil,
-			},
-			wantClean: false,
 		},
 		{
 			name: "not read answer with reason",
@@ -84,7 +76,6 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 				Read: false, Base: baseSHA, From: approvedHead, To: forwardHead,
 				Reason: "the conflict worker timed out",
 			},
-			wantClean: false,
 		},
 	}
 
@@ -132,8 +123,8 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 					ID: pending.ID, Generation: 1, Task: plan.DefaultTask, Repo: "sjawhar/legion",
 					Number: 42, BaseBranch: "main", From: approvedHead, Head: forwardHead,
 				}
-				if pending != wantPending || pr.ForwardRead.Answer != nil || pr.ForwardRead.Clean {
-					t.Fatalf("pending read = %+v, want %+v with nil answer and clean=false", pr.ForwardRead, wantPending)
+				if pending != wantPending || pr.ForwardRead.Answer != nil {
+					t.Fatalf("pending read = %+v, want %+v with nil answer", pr.ForwardRead, wantPending)
 				}
 				if got, want := payloadsSince(t, pool, mark), append(slices.Clone(tc.before), pending); !reflect.DeepEqual(got, want) {
 					t.Fatalf("push queued %#v, want existing rows plus one read %#v", got, want)
@@ -159,12 +150,12 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 					t.Fatalf("ForwardMergeComputed queued %#v, want no outbox row", got)
 				}
 				pr = recordedPR(t, pool, "LEGION-208")
-				wantStored := record.ForwardRead{ForwardMergeRead: pending, Answer: &outcome.answer, Clean: outcome.wantClean}
+				wantStored := record.ForwardRead{ForwardMergeRead: pending, Answer: &outcome.answer}
 				if got := pr.ForwardRead; got == nil || !reflect.DeepEqual(*got, wantStored) {
 					t.Fatalf("stored forward-merge read = %+v, want %+v", got, wantStored)
 				}
-				if got := pr.ForwardRead.Clean; got != outcome.wantClean {
-					t.Fatalf("stored Clean = %t, want %t", got, outcome.wantClean)
+				if got := classify.ApprovalStands(pr, approvedHead); got != outcome.carries {
+					t.Fatalf("the approval of %s stands at %s: %t, want %t", approvedHead, pr.HeadSHA, got, outcome.carries)
 				}
 				if !reflect.DeepEqual(pr.MergeForward, askBefore) {
 					t.Fatalf("ForwardMergeComputed changed ask to %+v, want %+v", pr.MergeForward, askBefore)
@@ -186,7 +177,7 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 				flipped := computed
 				flipped.Answer = dispatch.ForwardMergeAnswer{
 					Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
-					ForwardMergeOnly: !outcome.wantClean, ConflictMerges: []string{},
+					ForwardMergeOnly: !outcome.carries, BaseMergesOnly: !outcome.carries, ConflictMerges: []string{},
 				}
 				applyRefusingNothing(t, pool, readsAfter(5*time.Minute), flipped)
 				if got := recordedPR(t, pool, "LEGION-208").ForwardRead; got == nil || !reflect.DeepEqual(*got, wantStored) {
@@ -265,34 +256,38 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 		if !reflect.DeepEqual(got.MergeForward, pr.MergeForward) {
 			t.Fatalf("the answer after the ask left the record's merge forward %+v, want %+v", got.MergeForward, pr.MergeForward)
 		}
-		if read := got.ForwardRead; read == nil || read.Answer == nil || !reflect.DeepEqual(*read.Answer, answer) || read.Clean {
-			t.Fatalf("the answer after the ask left the record's forward read %+v, want %+v recorded, not clean", read, answer)
+		if read := got.ForwardRead; read == nil || read.Answer == nil || !reflect.DeepEqual(*read.Answer, answer) || classify.ApprovalStands(got, approvedHead) {
+			t.Fatalf("the answer after the ask left the record's forward read %+v, want %+v recorded, carrying no approval", read, answer)
 		}
 	})
 
-	t.Run("no authoritative approved head records empty From and closed PR rejects computed fact", func(t *testing.T) {
+	t.Run("a push with no approval behind it reads nothing, a person's approval is read, and a closed pull request refuses the answer", func(t *testing.T) {
 		t.Parallel()
 		pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
-		// Uncompleted person approval is not authoritative.
+		pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
+		if got := recordedPR(t, pool, "LEGION-208").ForwardRead; got != nil || len(queuedForwardReads(t, pool)) != 0 {
+			t.Fatalf("a push with no approval behind it left the forward read %+v and queued %+v, want neither", got, queuedForwardReads(t, pool))
+		}
+		// Who approved is the round's to weigh (pullRound): the read asks only what the commits are.
 		seedPhase(t, pool, record.PhaseRow{
 			Issue: "LEGION-208", Role: claim.RoleReviewer,
 			Claim: seededClaim(t, claim.RoleReviewer), Entry: 1,
 			Decision: &record.ReviewDecision{State: "approved", Head: approvedHead, Person: true},
 		})
-		pushedInMerging(t, pool, 3*time.Minute, conflictHead, forwardHead)
+		pushedInMerging(t, pool, 3*time.Minute, forwardHead, newestHead)
 		pending := recordedPR(t, pool, "LEGION-208").ForwardRead.ForwardMergeRead
-		if pending.From != "" {
-			t.Fatalf("pending.From = %q without authoritative approval, want empty", pending.From)
+		if pending.From != approvedHead || pending.Head != newestHead {
+			t.Fatalf("the read after a person's approval = %+v, want one from %s to %s", pending, approvedHead, newestHead)
 		}
 
-		applyRefusingNothing(t, pool, readsAfter(4*time.Minute), closedAt(forwardHead, firstConflictRead.Add(4*time.Minute)))
+		applyRefusingNothing(t, pool, readsAfter(4*time.Minute), closedAt(newestHead, firstConflictRead.Add(4*time.Minute)))
 		if forwardReadOwed(t, pool, pending) {
 			t.Fatal("closed PR still owes forward-merge read")
 		}
 		mark := lastOutboxID(t, pool)
 		applyRefusingNothing(t, pool, readsAfter(5*time.Minute), intake.ForwardMergeComputed{
 			Issue: "LEGION-208", Read: pending,
-			Answer: dispatch.ForwardMergeAnswer{Read: false, To: forwardHead, Reason: "no authoritative approved head"},
+			Answer: dispatch.ForwardMergeAnswer{Read: true, Base: baseSHA, From: approvedHead, To: newestHead, BaseMergesOnly: true, ConflictMerges: []string{}},
 		})
 		if got := payloadsSince(t, pool, mark); len(got) != 0 {
 			t.Fatalf("closed-PR computed fact queued %#v, want no row", got)
@@ -301,6 +296,14 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 			t.Fatalf("closed-PR computed fact wrote %+v, want pending read untouched", got)
 		}
 	})
+}
+
+// approvedBeforeThePush is the reviewer's approval of an earlier head than conflictHead, which a
+// push in merging leaves behind, so the push queues a forward read (readForwardMerge).
+func approvedBeforeThePush(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: seededClaim(t, claim.RoleReviewer), Entry: 1,
+		Decision: &record.ReviewDecision{State: "approved", Head: headEarlier}})
 }
 
 func TestAForwardReadIsClearedOnlyWhenItsStretchOfWorkEnds(t *testing.T) {
@@ -316,6 +319,7 @@ func TestAForwardReadIsClearedOnlyWhenItsStretchOfWorkEnds(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/ask=%t", tc.name, withAsk), func(t *testing.T) {
 				t.Parallel()
 				pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
+				approvedBeforeThePush(t, pool)
 				pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
 				pr := recordedPR(t, pool, "LEGION-208")
 				pending := pr.ForwardRead.ForwardMergeRead
@@ -357,6 +361,7 @@ func TestAForwardReadIsClearedOnlyWhenItsStretchOfWorkEnds(t *testing.T) {
 func TestASameHeadReopenKeepsTheForwardReadWithoutAnAsk(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
+	approvedBeforeThePush(t, pool)
 	pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
 	before := recordedPR(t, pool, "LEGION-208")
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), closedAt(forwardHead, firstConflictRead.Add(2*time.Minute)))

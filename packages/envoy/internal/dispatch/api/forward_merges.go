@@ -22,13 +22,17 @@ type forwardMergesQuery struct {
 
 // forwardMergesResponse distinguishes a negative worker answer from a failed read. Base is the
 // immutable commit resolved for this request, never the supplied branch or a cached window head.
-// A read answer always includes the worker's complete conflict inventory, even when it is empty.
+// A read answer always includes the worker's complete conflict inventory, even when it is empty,
+// and both of its rules: forward_merge_only for clean merges of the base alone, base_merges_only
+// for merges of the base with or without a resolved conflict. A reader built before
+// base_merges_only ignores it and still reads a clean carry from forward_merge_only.
 type forwardMergesResponse struct {
 	Read             bool     `json:"read"`
 	Base             string   `json:"base"`
 	From             string   `json:"from"`
 	To               string   `json:"to"`
 	ForwardMergeOnly bool     `json:"forward_merge_only"`
+	BaseMergesOnly   bool     `json:"base_merges_only"`
 	ConflictMerges   []string `json:"conflict_merges"`
 	Reason           string   `json:"reason,omitempty"`
 }
@@ -96,6 +100,7 @@ func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 	}
 	answer.Read = true
 	answer.ForwardMergeOnly = got.ForwardMergeOnly
+	answer.BaseMergesOnly = got.BaseMergesOnly
 	answer.ConflictMerges = got.ConflictMerges
 	WriteJSON(w, http.StatusOK, answer)
 }

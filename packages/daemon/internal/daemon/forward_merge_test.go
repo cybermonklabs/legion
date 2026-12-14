@@ -32,7 +32,7 @@ func (d *forwardMergeDispatch) ForwardMerges(_ context.Context, _, _, _, _ strin
 	return d.answer, d.err
 }
 
-func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently(t *testing.T) {
+func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesItsAnswerIdempotently(t *testing.T) {
 	t.Parallel()
 	const (
 		baseSHA      = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -104,37 +104,12 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 			t.Fatalf("Dispatch calls = %d, want 1", client.calls.Load())
 		}
 		stored := readStored(t, pool, records)
-		if stored == nil || stored.Answer == nil || stored.Answer.Read || stored.Answer.Reason == "" || stored.Clean {
+		if stored == nil || stored.Answer == nil || stored.Answer.Read || stored.Answer.Reason == "" || stored.Answer.Carries() {
 			t.Fatalf("stored read = %+v, want recorded not-read with reason", stored)
 		}
 	})
 
-	t.Run("missing approved From records not read without calling Dispatch", func(t *testing.T) {
-		t.Parallel()
-		pool := isolatedOutboxPool(t)
-		records := record.NewStore()
-		pending := record.ForwardMergeRead{
-			ID: "obs-no-from", Generation: 1, Task: planwords.DefaultTask, Repo: "acme/widgets", Number: 42,
-			BaseBranch: "main", From: "", Head: pushedHead,
-		}
-		row := seedPending(t, pool, records, pending)
-		client := &forwardMergeDispatch{}
-		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}}
-
-		if err := runner.execute(t.Context(), row); err != nil {
-			t.Fatalf("execute with empty From = %v, want nil", err)
-		}
-		if client.calls.Load() != 0 {
-			t.Fatalf("Dispatch calls = %d, want 0 without an authoritative From", client.calls.Load())
-		}
-		stored := readStored(t, pool, records)
-		if stored == nil || stored.Answer == nil || stored.Answer.Read || stored.Answer.Reason == "" || stored.Clean {
-			t.Fatalf("stored read = %+v, want not-read recorded with reason", stored)
-		}
-	})
-
-	t.Run("clean answer records once and replaying the same delivery is idempotent", func(t *testing.T) {
+	t.Run("an answer that carries records once and replaying the same delivery is idempotent", func(t *testing.T) {
 		t.Parallel()
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
@@ -143,18 +118,18 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 			BaseBranch: "main", From: approvedHead, Head: pushedHead,
 		}
 		row := seedPending(t, pool, records, pending)
-		cleanAnswer := dispatch.ForwardMergeAnswer{
+		carries := dispatch.ForwardMergeAnswer{
 			Read: true, Base: baseSHA, From: approvedHead, To: pushedHead,
-			ForwardMergeOnly: true, ConflictMerges: []string{},
+			BaseMergesOnly: true, ConflictMerges: []string{},
 		}
-		client := &forwardMergeDispatch{answer: cleanAnswer}
+		client := &forwardMergeDispatch{answer: carries}
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}}
 
 		if err := runner.execute(t.Context(), row); err != nil {
 			t.Fatalf("first execute = %v", err)
 		}
-		want := record.ForwardRead{ForwardMergeRead: pending, Answer: &cleanAnswer, Clean: true}
+		want := record.ForwardRead{ForwardMergeRead: pending, Answer: &carries}
 		if got := readStored(t, pool, records); got == nil || !reflect.DeepEqual(*got, want) {
 			t.Fatalf("stored read = %+v, want %+v", got, want)
 		}
