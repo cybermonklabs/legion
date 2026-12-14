@@ -183,6 +183,8 @@ export interface DeliveryOutcome {
   readonly answeredWithError?: boolean;
   readonly replyId?: MessageDelivery["reply_id"];
   readonly withdrawnAt?: MessageDelivery["withdrawn_at"];
+  readonly heldReason?: MessageDelivery["held_reason"];
+  readonly sessionGone?: boolean;
 }
 
 /** Legacy failed rows use the envelope-based error interpretation for outcomes and retry guidance.
@@ -209,6 +211,7 @@ export function deliveryOutcome(
     createdAt: row.created_at,
     duplicate: row.duplicate,
     error: row.error,
+    heldReason: row.held_reason,
     replyId: row.reply_id,
     state: deliveryOutcomeState(row.state),
     withdrawnAt: row.withdrawn_at,
@@ -251,6 +254,8 @@ export function attemptOutcome(
         | "writeReceiptExpiredAt"
         | "replyId"
         | "withdrawnAt"
+        | "heldReason"
+        | "sessionGone"
       >
     | undefined
 ): AttemptOutcome {
@@ -266,6 +271,11 @@ export function attemptOutcome(
     return "refused";
   if (latest.withdrawnAt != null) return "withdrawn";
   if (latest.writeReceipt === "written") return "written";
+  if (latest.heldReason != null) {
+    return latest.sessionGone === true || latest.writeReceiptExpiredAt != null
+      ? "unconfirmed"
+      : "pending";
+  }
   // With no receipt or envelope-backed error reply, the older plugin's acceptance still means
   // delivered: a later listener failure cannot undo the session's claim that it took the Send.
   if (latest.acceptedAs === "user_turn" && latest.writeReceipt == null) return "legacy-accepted";
@@ -296,6 +306,14 @@ export function nativeWriteNotice(outcome: AttemptOutcome): string | undefined {
     return "Waiting for the session to confirm a transcript write or store a reply.";
   if (outcome === "unconfirmed")
     return "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still arrive if the session resumes. You can send a new message, including to a new session; if this session resumes, both messages may arrive.";
+  return undefined;
+}
+
+export function heldNotice(reason: MessageDelivery["held_reason"]): string | undefined {
+  if (reason === "record_unsaved")
+    return "Held: the session's record of this message cannot be saved yet";
+  if (reason === "behind_undecided")
+    return "Held: waiting behind an earlier message the session has not confirmed";
   return undefined;
 }
 

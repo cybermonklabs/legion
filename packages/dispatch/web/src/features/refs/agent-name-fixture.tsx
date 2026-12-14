@@ -17,6 +17,7 @@ export function listed(
     state: "live",
     title,
     dir: "/w",
+    held_reason: null,
     host: "host",
     machine_id: "host",
     roles: [],

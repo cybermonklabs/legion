@@ -83,11 +83,12 @@ func TestNativeWritesReadTheRowThatEndsEachTerminatedLine(t *testing.T) {
 		{name: "row whose strings hold braces, an escaped quote and an escaped backslash, appended after fragment cut inside a string", text: cutInString + quoted + "\n", written: true, end: len(cutInString) + len(quoted) + 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			written := make(map[string]struct{})
-			end, _, err := readNativeWrites(strings.NewReader(row.text), written)
+			rows := nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{})}
+			end, _, err := readNativeWrites(strings.NewReader(row.text), rows)
 			if err != nil {
 				t.Fatalf("readNativeWrites error = %v, want none", err)
 			}
+			written := rows.written
 			_, found := written[dispatchUUID]
 			if found != row.written || len(written) > 1 {
 				t.Fatalf("native UUIDs = %v, want target written %t", written, row.written)
@@ -113,9 +114,11 @@ func TestDispatchSendReconcilesCompleteNativeRowsWhileTheFinalRowIsBeingWritten(
 		t.Run(row.name, func(t *testing.T) {
 			cfg := nativeFixture(t, row.text)
 			bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+			withTestJournal(t, bridge)
 			answer := make(chan InboxAnswer, 1)
 			deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
 			if row.written {
+				settleJournal(t, bridge)
 				select {
 				case got := <-answer:
 					if !got.OK {
@@ -149,8 +152,10 @@ func TestADeliveryIsTakenWhereACompleteRowThatIsNotJSONComesBeforeItsRow(t *test
 	malformed := `{"type":"user","uuid":"an-interrupted-row` + `{"type":"assistant","uuid":"the-resumed-row","message":{"role":"assistant"}}` + "\n"
 	text := malformed + nativeRow(dispatchUUID)
 	bridge := &bridge{cfg: nativeFixture(t, text), turn: "turn", log: log.New(io.Discard, "", 0)}
+	withTestJournal(t, bridge)
 	answer := make(chan InboxAnswer, 1)
 	deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
+	settleJournal(t, bridge)
 	select {
 	case got := <-answer:
 		if !got.OK {
@@ -175,8 +180,10 @@ func TestADeliveryIsTakenWhereACompleteRowThatIsNotJSONComesBeforeItsRow(t *test
 func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testing.T) {
 	cfg := nativeFixture(t, `{"type":"user","uuid":"`+dispatchUUID+`","message":{"role":"user","content":"original words"}}`+"\n")
 	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+	withTestJournal(t, bridge)
 	answer := make(chan InboxAnswer, 1)
 	deliverReconciled(t, bridge, delivery{id: "new-envelope-id", uuid: dispatchUUID, content: "envoy: a replay card with other text", answer: answer})
+	settleJournal(t, bridge)
 	if got := <-answer; !got.OK {
 		t.Fatal(got.Error)
 	}
@@ -185,9 +192,106 @@ func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testi
 	}
 }
 
+// The test above is a card line that carries its Send's UUID. claude-envoy 7.3.0's card line
+// carries neither the UUID nor the message: after a restart its redelivery of a Send whose attempt
+// it recorded as handled is the card alone, which names the Send only in its envelope's header. A
+// card of a Send whose attempt the restart holds is answered from that attempt, by the card's own
+// id, and never handed to Claude Code: refused plainly while the attempt is undecided, so that
+// client's later deliveries go on, taken once it is decided taken, and nothing recorded under the
+// card's own identity.
+func TestAReleasedCardOfARecoveredSendIsAnsweredFromItsAttempt(t *testing.T) {
+	line, err := userLine(releasedCardBody, nil, releasedCardMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handover := JournalRecord{Kind: JournalHandover, ID: releasedCardMessage, UUID: releasedCardMessage,
+		Message: releasedCardMessage, Line: line}
+	undecided := JournalRecord{Kind: JournalUndecided, ID: releasedCardMessage, UUID: releasedCardMessage}
+	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody))
+	restored := func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(releasedCardMessage))
+	}
+	t.Run("undecided, then taken at the next restart", func(t *testing.T) {
+		r := journalRig(t, &journalFiles{}, nil, readAhead, []JournalRecord{handover}, "-p", "--resume", sessionID)
+		r.logged("the restart leaves attempt " + releasedCardMessage + " undecided")
+		inbox := r.dialInbox()
+		inbox.writeLine(card)
+		r.cardNotHandedOver(releasedCardEvent, releasedCardMessage)
+		inbox.plainlyRefused(releasedCardEvent)
+		r.quiet()
+		r.journalNamesNoCard(releasedCardEvent)
+		seed := r.journal()
+		r.end()
+
+		next := restartRig(t, &journalFiles{}, nil, readAhead, seed, restored, "-p", "--resume", sessionID)
+		again := next.dialInbox()
+		again.writeLine(card)
+		next.cardNotHandedOver(releasedCardEvent, releasedCardMessage)
+		if got := again.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+			t.Fatalf("the card of the Send the restart took got %+v, want taken by its own id", got)
+		}
+		next.quiet()
+		if n := userWritesIn(next.recorded()); n != 0 {
+			t.Fatalf("Claude Code read %d user messages, want none:\n%s", n, next.recorded())
+		}
+		next.journalNamesNoCard(releasedCardEvent)
+	})
+	t.Run("taken once the decision is durable", func(t *testing.T) {
+		files := &journalFiles{}
+		files.holdSyncs(t)
+		r := restartRig(t, files, nil, readAhead, []JournalRecord{handover, undecided}, restored, "-p", "--resume", sessionID)
+		journalStarts(t, files)
+		decision := heldSync(t, files, "the restart's take decision")
+		inbox := r.dialInbox()
+		inbox.writeLine(card)
+		// Every frame waits behind the held decision; what follows its release shows whether the
+		// card is handed over.
+		r.logged("Envoy delivery " + releasedCardEvent)
+		inbox.noAnswer()
+		files.mu.Lock()
+		files.hold = false
+		files.mu.Unlock()
+		decision.free()
+		if got := inbox.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+			t.Fatalf("the card got %+v once the Send's decision was durable, want taken by its own id", got)
+		}
+		if n := userWritesIn(r.recorded()); n != 0 {
+			t.Fatalf("Claude Code read %d user messages, want none:\n%s", n, r.recorded())
+		}
+		r.quiet()
+		r.journalNamesNoCard(releasedCardEvent)
+	})
+}
+
+// cardNotHandedOver waits for the bridge to answer the card of Envoy event event from the attempt
+// of Dispatch message message, or to hand some user message to Claude Code, and fails on the
+// latter.
+func (r *rig) cardNotHandedOver(event, message string) {
+	r.t.Helper()
+	r.waitFor("the card to be answered from its Send's attempt or handed over", func() bool {
+		return strings.Contains(r.log.String(), "Envoy delivery "+event+" is a card of Dispatch message "+message) ||
+			userWritesIn(r.recorded()) > 0
+	})
+	if n := userWritesIn(r.recorded()); n != 0 {
+		r.t.Fatalf("Claude Code read %d user messages, want none: the card of a Send the bridge holds was handed over:\n%s", n, r.recorded())
+	}
+}
+
+// journalNamesNoCard holds that the journal records nothing under the identity a card of Envoy
+// event event would have of its own: its id, or the UUID the bridge derives from it.
+func (r *rig) journalNamesNoCard(event string) {
+	r.t.Helper()
+	for _, record := range r.journal() {
+		if record.ID == event || record.UUID == heldTag(event) {
+			r.t.Fatalf("the journal records the card under its own identity: %+v", record)
+		}
+	}
+}
+
 func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowledgesIt(t *testing.T) {
 	cfg := nativeFixture(t, `{"type":"user","uuid":"another-native-turn","message":{"role":"user","content":"same words"}}`+"\n")
 	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+	journal := withTestJournal(t, bridge)
 	answer := make(chan InboxAnswer, 1)
 	deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "same words", answer: answer})
 	if len(bridge.queue) != 1 {
@@ -202,11 +306,18 @@ func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowle
 	default:
 	}
 	bridge.echoed(message, dispatchUUID)
+	select {
+	case got := <-answer:
+		t.Fatalf("the Send was answered %+v before its take was durable", got)
+	default:
+	}
+	settleJournal(t, bridge)
 	if got := <-answer; !got.OK {
 		t.Fatal(got.Error)
 	}
-	if len(bridge.taking) != 0 {
-		t.Fatal("the exact native echo did not settle its Send")
+	records := journal.Records()
+	if len(bridge.taking) != 0 || len(records) != 1 || records[0].Kind != JournalTake || records[0].UUID != dispatchUUID || records[0].Evidence != JournalEvidenceEcho {
+		t.Fatalf("the exact native echo did not take its Send durably: taking %v, journal %+v", bridge.taking, records)
 	}
 }
 
@@ -344,23 +455,55 @@ func (r *rig) holdTranscriptIn(project string) string {
 const unreadableProject = "~unreadable"
 
 // transcriptRead waits for the bridge to open the held transcript at path and answers its write
-// end, which the test holds open so that the bridge's read waits on it. A write-only open that
-// does not wait succeeds only once a reader holds the pipe, so its success is the bridge's read
-// under way. The cleanup closes the write end, which ends a read still waiting whatever the test's
-// outcome, so the rig's own cleanup can end the bridge.
+// end, which the test holds open so that the bridge's read waits on it. It opens that end once,
+// write-only and waiting: the open returns once a reader holds the pipe, so its return is the
+// bridge's read under way, and it counts as a writer from its start, so the bridge's read never
+// finds the pipe without one. A non-blocking open retried until a reader came would not do:
+// gVisor before its commit d6786915 counts each one that fails as a writer that opened and closed,
+// so a read whose open overlaps one returns at once, reads to EOF and closes, and leaves no reader
+// for any later open. The cleanup closes the write end, which ends a read still waiting whatever
+// the test's outcome, so the rig's own cleanup can end the bridge; where no reader came, a
+// non-blocking read-only open first ends the write-only open's wait.
 func (r *rig) transcriptRead(path string) *os.File {
 	r.t.Helper()
-	var writer *os.File
+	type writeEnd struct {
+		file *os.File
+		err  error
+	}
+	opened := make(chan writeEnd, 1)
+	go func() {
+		file, err := os.OpenFile(path, os.O_WRONLY, 0)
+		opened <- writeEnd{file, err}
+	}()
+	var end *writeEnd
+	r.t.Cleanup(func() {
+		if end == nil {
+			reader, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				r.t.Errorf("end the wait of the held transcript's write-only open: %v", err)
+				return
+			}
+			e := <-opened
+			_ = reader.Close()
+			end = &e
+		}
+		if end.file != nil {
+			_ = end.file.Close()
+		}
+	})
 	r.waitFor("the bridge to open the native transcript", func() bool {
-		file, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-		if err != nil {
+		select {
+		case e := <-opened:
+			end = &e
+			return true
+		default:
 			return false
 		}
-		writer = file
-		return true
 	})
-	r.t.Cleanup(func() { _ = writer.Close() })
-	return writer
+	if end.err != nil {
+		r.t.Fatal(end.err)
+	}
+	return end.file
 }
 
 // finishTranscript writes rows to the held transcript and closes it, which ends the bridge's read.
@@ -659,6 +802,17 @@ func writesIn(recorded, uuid string) int {
 	return n
 }
 
+// userWritesIn is how many user messages of any UUID recorded shows the bridge wrote.
+func userWritesIn(recorded string) int {
+	n := 0
+	for _, line := range strings.Split(recorded, "\n") {
+		if strings.HasPrefix(line, "in ") && strings.Contains(line, `"type":"user"`) {
+			n++
+		}
+	}
+	return n
+}
+
 // stepEnds waits for the turn a delivery started to begin and to end: the step's result has
 // reached the bridge.
 func (r *rig) stepEnds() {
@@ -721,12 +875,13 @@ func TestADeliveryWhoseRowCompletesAnInterruptedRowIsTakenAndWrittenOnce(t *test
 	}
 }
 
-// A delivery Claude Code ended its step without writing or echoing is not taken, and the read of
-// the transcript after that step is what says so: its answer waits for that read, and once the
-// read finds no row of it, it is errNotTaken, so Envoy delivers it again, and that redelivery
-// reaches Claude Code.
+// A Claude Code that reports no lifecycle state of its inputs (A3b(ii-b)) leaves a delivery it
+// ended its step without writing or echoing to the read of the transcript after that step: its
+// answer waits for that read, and once the read finds no row of it, it is errNotTaken, so Envoy
+// delivers it again, and that redelivery reaches Claude Code. Where Claude Code reports states,
+// the same delivery is undecided instead (TestAReadWithoutTheRowLeavesAFrameUndecided).
 func TestADeliveryClaudeCodeNeitherWroteNorEchoedIsNotTaken(t *testing.T) {
-	r := newRig(t, "-p", "--resume", sessionID)
+	r := startRig(t, noLifecycle, nil, "-p", "--resume", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	delivery := InboxDelivery{ID: "dropped", UUID: dispatchUUID, Message: "dispatch-dropped", Content: "dropped say never taken"}
@@ -762,7 +917,7 @@ func TestARedeliveryDuringTheReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testi
 		{name: "unwritten", body: "dropped say never taken", want: notTaken("pasted")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, "-p", "--resume", sessionID)
+			r := startRig(t, noLifecycle, nil, "-p", "--resume", sessionID)
 			held := r.holdTranscriptIn("held")
 			inbox := r.dialInbox()
 			delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: row.body}
@@ -798,7 +953,7 @@ func TestARedeliveryDuringTheReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testi
 // in the middle of one. The deliveries' UUIDs differ outside their low 31 bits, as different
 // messages' UUIDs do: UUIDs equal in all but those are one message's (familyOf).
 func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
-	r := newRig(t, "-p", "--resume", sessionID)
+	r := startRig(t, noLifecycle, nil, "-p", "--resume", sessionID)
 	path := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -937,7 +1092,7 @@ func TestAFailedReadLeavesTheDeliveryToTheNextReadThatFindsItsRow(t *testing.T) 
 // Envoy's redelivery is written once more.
 func TestAFailedReadThenAReadWithoutTheRowAnswersTheDeliveryNotTaken(t *testing.T) {
 	clock := &stopClock{}
-	r := newRigOn(t, clock, "-p", "--resume", sessionID)
+	r := startRig(t, noLifecycle, clock, "-p", "--resume", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	delivery := InboxDelivery{ID: "dropped", UUID: dispatchUUID, Message: "dispatch-dropped", Content: "dropped say never taken"}
@@ -976,7 +1131,7 @@ func TestAFailedReadThenAReadWithoutTheRowAnswersTheDeliveryNotTaken(t *testing.
 // the third read, which the clock never reaches.
 func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *testing.T) {
 	clock := &stopClock{}
-	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	send := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"}
@@ -1026,7 +1181,7 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItToWrite(t *testing.T)
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &stopClock{}
-			r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+			r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
 			held := r.holdTranscriptIn("held")
 			inbox := r.dialInbox()
 			message := InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: row.content}
@@ -1068,7 +1223,7 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItToWrite(t *testing.T)
 func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *testing.T) {
 	const sendUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
-	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	inbox.writeLine(InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: "dropped say an agent's message"})
@@ -1097,7 +1252,7 @@ func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *tes
 func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	const laterUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
-	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"})
@@ -1119,9 +1274,9 @@ func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 // A person's Send with a native UUID that waits for the first read of the transcript to load the
 // snapshot waits no longer than unreadBound from its arrival, a first read that never ends
 // included: at its bound it is refused transcript_unread, with a reason that says the bridge never
-// wrote it, and the next delivery, one that needs no snapshot since it carries no UUID, reaches
-// Claude Code and is taken while that read is still held. A next delivery with a UUID would wait
-// for the same read, as long.
+// wrote it. A later Send whose line carries no UUID waits for the same read, since the bridge gives
+// it a UUID of its own before it decides it (an earlier process may have written it), and is
+// refused so at its own bound. Claude Code reads neither.
 func TestADeliveryWhoseFirstReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
@@ -1133,11 +1288,13 @@ func TestADeliveryWhoseFirstReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	clock.raise(unreadBound)
 	inbox.neverWritten("queued")
 	inbox.person("later", "dispatch-later", "say the later delivery")
-	r.stepEnds()
-	inbox.deliveryAnswer("later", "", "")
+	r.logged("Envoy delivery later waits for the read of the native transcript")
+	inbox.noAnswer()
+	clock.raise(2 * unreadBound)
+	inbox.neverWritten("later")
 	r.quiet()
-	if strings.Contains(r.recorded(), "say never reconciled") {
-		t.Fatalf("Claude Code read the delivery refused before the first read ended:\n%s", r.recorded())
+	if recorded := r.recorded(); strings.Contains(recorded, "say never reconciled") || strings.Contains(recorded, "say the later delivery") {
+		t.Fatalf("Claude Code read a delivery refused before the first read ended:\n%s", recorded)
 	}
 }
 
@@ -1418,7 +1575,8 @@ func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.
 //     redelivery never.
 //
 // The clock runs the agent's message's bound for the first read first, then each step's bound in
-// turn, so the later delivery's bound passes at 3*unreadBound.
+// turn, so the later delivery's bound passes at 3*unreadBound. The fake reports no lifecycle
+// state (A3b(ii-b)): where it does, the evidence rule decides the frames instead.
 func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing.T) {
 	const coveredUUID = "55555555-5555-4555-8555-555555555555"
 	for _, row := range []struct {
@@ -1430,7 +1588,7 @@ func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &stopClock{}
-			r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+			r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
 			r.transcriptHolds(nativeRow("an-earlier-native-turn"))
 			spoiled := r.holdTranscriptIn("spoiled")
 			agent, later := r.dialInbox(), r.dialInbox()
@@ -1494,7 +1652,8 @@ func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing
 //
 // The resumed session's transcript exists before the first read, as Claude Code's does. A read
 // lists the project directories once, as it starts (nativeWrites), so a transcript whose
-// directory only the second delivery's row made would be no file of the read under way.
+// directory only the second delivery's row made would be no file of the read under way. The fake
+// reports no lifecycle state (A3b(ii-b)), so the reads decide the first delivery.
 func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -1504,7 +1663,7 @@ func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *te
 		{name: "a Stop aborted its step", stopped: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+			r := startRig(t, noLifecycle, &stopClock{}, "--resume", sessionID)
 			r.transcriptHolds(nativeRow("an-earlier-native-turn"))
 			held := r.holdTranscriptIn("held")
 			turn := r.beginStopPrompt("wait r1")
@@ -1576,8 +1735,10 @@ func TestAStopWaitsForNoReadAfterAStepOnceASnapshotIsLoaded(t *testing.T) {
 	r.release("stop-result")
 	r.endPrompt("prompt", true)
 	// The read is still held. A Stop that waited for it passes its bound here and is answered
-	// not_taken, withdrawing nothing; one that settled at its result has its answer already.
-	clock.raise(turnStopTimeout)
+	// not_taken, withdrawing nothing; one that settled at its result is answered once the journal
+	// holds the withdrawal of the delivery's line, which carries no take_receipts mark, durable: a
+	// local sync, which a bound raised at once on the clock would outrun (stopAnsweredOrBound).
+	r.stopAnsweredOrBound(clock, "stop")
 	c.stopAnswer("stop", "stopped", "dispatch-queued")
 	person.deliveryAnswer("queued", "withdrawn by a stop of turn "+turn, "withdrawn")
 	finishTranscript(t, reading, "")

@@ -222,6 +222,7 @@ function agent(sessionId: string, title: string, capabilities: string[] = []): A
   return {
     capabilities,
     dir: "/w",
+    held_reason: null,
     host: "m",
     last_activity: null,
     last_seen: 1,

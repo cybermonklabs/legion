@@ -35,6 +35,8 @@
 
 - Every registry write goes through the session's one `serialized` chain, and nothing in it waits without a bound, since shutdown's deregistration queues behind it.
 
+- A prompt moves the phase reminder's record and the update-answered marker only once the transcript row whose `promptId` is the hook's `prompt_id` confirms Claude Code saved it (`src/legion-phase-hook.ts`, `createClaudePromptFrames` in `src/claude-transcript.ts`): no rule tells prompts apart by their text.
+
 ## Component notes
 
 - `.dispatch/architecture/claude-envoy-bridge.md` at the repository root: the Claude Code plugin.

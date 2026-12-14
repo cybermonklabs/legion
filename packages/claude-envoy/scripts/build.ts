@@ -191,10 +191,12 @@ const LEGION_HOOKS: readonly {
       // woken by it rather than a stalled one, and earns no reminder.
       backgroundTasks: "${background_tasks}",
     },
-    // The `Stop` answer waits on two daemon calls, each bounded at 3 s: the reminder's owed check
-    // (OWED_READ_BOUND_MS, packages/pi-shared/src/phase-reminder.ts) and the activity report
-    // (ACTIVITY_REPORT_BOUND_MS, packages/pi-shared/src/session-activity.ts). The others answer
-    // from memory and the state file alone.
+    // The `Stop` answer waits for the transcript row of the prompt that started its turn, bounded
+    // at 1 s (TURN_END_ROW_WAIT_MS, src/legion-phase-hook.ts), and then on two daemon calls, each
+    // bounded at 3 s: the reminder's owed check (OWED_READ_BOUND_MS,
+    // packages/pi-shared/src/phase-reminder.ts) and the activity report (ACTIVITY_REPORT_BOUND_MS,
+    // packages/pi-shared/src/session-activity.ts), at most 7 s together. The others answer from
+    // memory and the state file; `StopFailure` adds one transcript read, and waits for no row.
     timeout: 30,
   },
   {
@@ -214,7 +216,10 @@ const LEGION_HOOKS: readonly {
   },
   {
     event: "UserPromptSubmit",
-    input: { event: "UserPromptSubmit", prompt: "${prompt}" },
+    // `prompt_id` is the submission's identity, which its user row in the transcript carries as
+    // `promptId`: the endpoint keeps what the prompt moves until that row confirms the turn was
+    // saved. The prompt's text is no identity, since two prompts may share it, and is not passed.
+    input: { event: "UserPromptSubmit", promptId: "${prompt_id}" },
     timeout: 10,
   },
 ]
@@ -384,7 +389,7 @@ async function writeAgents(
 }
 
 /** The phase reminder's hooks (`LEGION_HOOKS`) as `root/hooks/hooks.json`. */
-async function writeLegionHooks(root: string): Promise<void> {
+export async function writeLegionHooks(root: string): Promise<void> {
   await mkdir(join(root, "hooks"))
   await writeFile(
     join(root, "hooks", "hooks.json"),

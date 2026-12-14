@@ -13,6 +13,21 @@
     "dir": {
       "type": "string"
     },
+    "held_count": {
+      "type": "integer"
+    },
+    "held_reason": {
+      "enum": [
+        "record_unsaved",
+        "behind_undecided",
+        "output_unsaved",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "host": {
       "type": "string"
     },
@@ -57,7 +72,8 @@
     "roles",
     "capabilities",
     "state",
-    "last_seen"
+    "last_seen",
+    "held_reason"
   ],
   "type": "object"
 }

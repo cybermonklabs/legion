@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Sessions can report held delivery attempts and their backlog, with a reason, through
+  held-reports routes. Session reports also accept output_unsaved for blocked output.
+  Only the recipient session may write either report. A project that records proven sessions
+  requires a credential proving that session. Dispatch stores the reports for conversation
+  reloads without changing delivery outcomes or receipt evidence. A stored reply, host refusal,
+  withdrawal, terminal delivery refusal or positive write receipt clears the attempt's hold in
+  the same transaction. Receipt expiry preserves unresolved holds. Only the bridge writes the
+  session's backlog count and output reason.
+time: 2026-12-13T22:05:36Z
+custom:
+  Issue: delivery-held-reports

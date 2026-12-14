@@ -3551,3 +3551,88 @@ describe("write recipients negotiation", () => {
     }
   });
 });
+
+test("held writes preserve attempt reasons and session counts without changing accept", async () => {
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse({
+      message_id: "message",
+      body: "stored",
+      delivery: "steer",
+      held_reason: "record_unsaved",
+      held_at: "2026-12-13T00:00:00Z",
+    }),
+    jsonResponse({
+      message_id: "message",
+      body: "stored",
+      delivery: "steer",
+      held_reason: null,
+      held_at: null,
+    }),
+    jsonResponse({ session_id: "session-1", held_count: 17, held_reason: "record_unsaved" }),
+    jsonResponse({ session_id: "session-1", held_count: 0, held_reason: null }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const held = await client.setMessageDeliveryHeld("message", 1, {
+    actor,
+    held: true,
+    reason: "record_unsaved",
+  });
+  const cleared = await client.setMessageDeliveryHeld("message", 1, { actor, held: false });
+  const session = await client.setSessionHeld("session-1", {
+    actor,
+    count: 17,
+    reason: "record_unsaved",
+  });
+  const ended = await client.setSessionHeld("session-1", { actor, count: 0 });
+  expect(held.held_reason).toBe("record_unsaved");
+  expect(cleared.held_reason).toBeNull();
+  expect(session.held_count).toBe(17);
+  expect(ended.held_reason).toBeNull();
+  expect(requests.map(({ url }) => new URL(url).pathname)).toEqual([
+    "/api/v1/messages/message/deliveries/1/held-reports",
+    "/api/v1/messages/message/deliveries/1/held-reports",
+    "/api/v1/agents/session-1/held-reports",
+    "/api/v1/agents/session-1/held-reports",
+  ]);
+  expect(requests.map(requestBody)).toEqual([
+    { actor, held: true, reason: "record_unsaved" },
+    { actor, held: false },
+    { actor, count: 17, reason: "record_unsaved" },
+    { actor, count: 0 },
+  ]);
+});
+
+test("session output holds decode through drain and clear without widening attempt answers", async () => {
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse({ session_id: "session-1", held_count: 2, held_reason: "output_unsaved" }),
+    jsonResponse({ session_id: "session-1", held_count: 1, held_reason: "behind_undecided" }),
+    jsonResponse({ session_id: "session-1", held_count: 0, held_reason: null }),
+    jsonResponse({
+      message_id: "message",
+      body: "stored",
+      delivery: "steer",
+      held_reason: "output_unsaved",
+      held_at: "2026-12-14T00:00:00Z",
+    }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const output = await client.setSessionHeld("session-1", {
+    actor,
+    count: 2,
+    reason: "output_unsaved",
+  });
+  expect(output.held_reason).toBe("output_unsaved");
+  expect(output.held_count).toBe(2);
+  const drained = await client.setSessionHeld("session-1", {
+    actor,
+    count: 1,
+    reason: "behind_undecided",
+  });
+  expect(drained.held_reason).toBe("behind_undecided");
+  expect(drained.held_count).toBe(1);
+  expect((await client.setSessionHeld("session-1", { actor, count: 0 })).held_reason).toBeNull();
+  await expect(
+    client.setMessageDeliveryHeld("message", 1, { actor, held: true, reason: "record_unsaved" })
+  ).rejects.toMatchObject({ code: "ANSWER_LOST" });
+  expect(requests).toHaveLength(4);
+});

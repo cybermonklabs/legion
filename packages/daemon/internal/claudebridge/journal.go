@@ -1,0 +1,966 @@
+package claudebridge
+
+// The journal is the bridge's durable record of each frame it hands to Claude Code and of what
+// it decided about it, read again by the next bridge of the session. It is one file,
+// JournalPath, created 0600 in a 0700 directory, of one JSON object per line:
+// {"seq":<n>,"kind":"<kind>","at":"<RFC 3339>", ...}, the fields of JournalRecord. seq rises by
+// one for each record appended, and a rewrite keeps each record's seq. A rewrite that drops the
+// newest record adds a checkpoint record, {"seq":<n>,"kind":"checkpoint","at":"<RFC 3339>"}, at
+// the next seq. The checkpoint stays while it is the newest line, so no seq the file or the
+// store ever took is used again. The file and the store hold one checkpoint at most.
+//
+// OpenJournal reads the file and, given a JournalSink, the store's copy, and keeps each record
+// either holds: a missing file, or an older copy of it, comes back from the store. It sends the
+// store any record the file holds past the store's last, then rewrites the file. A final line
+// that is not whole, a kill mid-append, is skipped; a damaged line before a whole record fails
+// the open.
+//
+// Append returns once its records are durable: written and synced to the file, then appended to
+// the store. Records appended while a batch is being synced go in the next batch, one sync and
+// one store append each. The journal sets each record's seq and at. An append that fails returns
+// one of two errors:
+//
+//   - ErrJournalNotWritten: the records are in neither the file nor the store. Appending them
+//     again is the retry.
+//   - ErrJournalUnconfirmed: the records are in the file, and the store answered an error, so it
+//     may hold them or not. The journal sends that same batch again, before any later record, at
+//     the next Append or Flush; once one of them returns nil, the records are durable. Until
+//     then, every Append returns ErrJournalNotWritten.
+//
+// The journal rewrites itself on OpenJournal and after every 256 appends, with
+// JournalOptions.Holds, and Rewrite rewrites it now with another predicate. A rewrite keeps every
+// record of an unsettled delivery whole, its handover records with their exact stdin line
+// among them, and every output, sealed and failed_write record that names one. It keeps each
+// response record after the handover of an unsettled delivery, each capture_start that the
+// handover of an unsettled delivery names, and the newest capture_start, whose capture may
+// still be running and hand over later. A delivery is settled when the restored transcript
+// holds it (the predicate answers true) or a decided record says taken or not_taken; a replay's
+// decided record (written) and an owed record settle nothing. A held record goes with its
+// settled delivery, and once a withdrawn record names its message.
+// A delivery handed over with receipt_required that an owed or undecided record marks stays
+// even once settled: while no take or refused record has answered the mark, and while a settled
+// or refused line it owes (Receipts) has no later ack. The mark may come before or after its
+// take. A delivery that no record marks retires on the transcript's evidence alone. A rewrite
+// asks the predicate about every delivery, drops nothing where it fails, and does not run while
+// the store has not confirmed a batch. A rewrite syncs the kept lines to a temporary file,
+// replaces the store's lines with exactly those lines, then renames the file. A store replace
+// that fails drops nothing from the local file. A crash after the store's replace but before the
+// rename leaves the file whole, and the next open joins both copies by seq before it rewrites
+// either.
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+)
+
+// JournalSink is the launcher's store of the journal, beside the local file. Append gets whole
+// lines in seq order. A batch whose Append failed is sent again unchanged before any later
+// record, and OpenJournal resends file records past the store's last seq. The store skips a
+// record it holds already (same seq and bytes); every other seq must be above every seq it
+// holds. Load returns the lines it holds, in seq order. Replace atomically makes it hold exactly
+// lines, keeping each seq and byte; a failed Replace changes nothing. The journal calls Replace
+// before renaming its local file, so a crash or an ambiguous result then leaves the union of
+// the file and the store whole.
+type JournalSink interface {
+	Append(ctx context.Context, batch []byte) error
+	Load(ctx context.Context) ([]byte, error)
+	Replace(ctx context.Context, lines []byte) error
+}
+
+// JournalKind is a record's kind, which names the fields it carries.
+type JournalKind string
+
+const (
+	// JournalHandover is a frame the bridge hands to Claude Code: ID, UUID, LegacyUUID, Message,
+	// Line and ReceiptRequired, appended before the stdin write. It may name ClaudePID,
+	// ClaudeStart (boot id and /proc stat starttime), ClaudeVersion, JournalBootID, JournalDev,
+	// JournalIno and StoreSeq (the store's last confirmed seq at hand-over); the journal uses
+	// none of these as evidence, and leaves each out when zero.
+	JournalHandover JournalKind = "handover"
+	// JournalTake is a take: ID, UUID, Evidence and RowFound, appended before the answer.
+	JournalTake JournalKind = "take"
+	// JournalOutput is output of a turn that holds hand-overs: Handovers, MessageID and
+	// ToolUseIDs, appended before the line is forwarded.
+	JournalOutput JournalKind = "output"
+	// JournalSealed is a sealed turn: Handovers.
+	JournalSealed JournalKind = "sealed"
+	// JournalFailedWrite marks the hand-overs of a turn during which an append failed: Handovers.
+	JournalFailedWrite JournalKind = "failed_write"
+	// JournalDecided is a recorded decision: ID, UUID and Outcome.
+	JournalDecided JournalKind = "decided"
+	// JournalOwed and JournalUndecided keep an obligation: ID and UUID. Where the delivery's
+	// handover has ReceiptRequired, each also marks that its take or refusal, recorded before or
+	// after the mark, is answered by a settled or refused line on the receipts connection. The
+	// bridge makes the mark durable before it sends such a late line, and appends one when it
+	// records a frame it answered frame_unrecorded.
+	JournalOwed      JournalKind = "owed"
+	JournalUndecided JournalKind = "undecided"
+	// JournalRefused is a refusal of a frame the bridge handed over from its own queue: ID, UUID
+	// and Count; or a stop's withdrawal of a marked line the bridge answered undecided while it
+	// held it behind undecided input (saveBehind), whose client holds it until such a line, with
+	// Reason, the withdrawal's words, which that refused line carries.
+	JournalRefused JournalKind = "refused"
+	// JournalAck is the plugin's acknowledgement of a settled or refused line: ID, UUID and Of,
+	// and Count for Of=refused. The ack retires only that refusal number.
+	JournalAck JournalKind = "ack"
+	// JournalCheckpoint is the journal's own record of its highest seq, which only a rewrite
+	// writes and Records leaves out.
+	JournalCheckpoint JournalKind = "checkpoint"
+	// JournalResponse is model response bytes the capture proxy forwards to Claude Code: Request,
+	// Bytes (len of Data), Data (the exact bytes, in seq order), ToolUse, MessageID, Final and
+	// CaptureID, appended before the bytes are forwarded.
+	JournalResponse JournalKind = "response"
+	// JournalCaptureStart is the start of a capture: CaptureID, appended before any handover that
+	// names that capture. It is the positive witness that responses since such a handover were
+	// recorded: without it, no response record after a handover proves nothing.
+	JournalCaptureStart JournalKind = "capture_start"
+	// JournalWithdrawn is a person's Send a stop withdrew: ID, UUID where it has one, Message and
+	// Reason, the words of the stop's refusal. Every later line or card of that message is refused
+	// with them and never handed over. No record settles it, so every rewrite keeps it.
+	JournalWithdrawn JournalKind = "withdrawn"
+	// JournalHeld is a line the bridge holds behind an input Claude Code has not decided, whose
+	// client writes no later line while it waits for its answer: ID, UUID, LegacyUUID, Message,
+	// Line, its exact frame, and ReceiptRequired, its take_receipts mark. A marked line, an agent's
+	// with no Message among them, is saved with its undecided mark before it is answered undecided;
+	// claude-envoy 7.3.0's line of a person's Send, which has no undecided handling of its own, is
+	// saved before it is refused. The next bridge hands Line over once, in record order, where no
+	// handover of its attempt and no withdrawn record of its message follows. A rewrite drops it
+	// with its settled attempt, and once a withdrawn record names its message.
+	JournalHeld JournalKind = "held"
+)
+
+const (
+	JournalEvidenceRow    = "row"
+	JournalEvidenceEcho   = "echo"
+	JournalEvidenceFold   = "fold"
+	JournalEvidenceResult = "result"
+
+	// JournalOutcomeTaken settles its delivery. JournalOutcomeNotTaken does too, recorded only
+	// once a refusal reached its requester (a direct answer, or a refused line whose ack is
+	// durable) or the third refusal gave it up. A refusal with no such recorded answer settles
+	// nothing. JournalOutcomeWritten, a replay, does not settle it.
+	JournalOutcomeTaken    = "taken"
+	JournalOutcomeWritten  = "written"
+	JournalOutcomeNotTaken = "not_taken"
+
+	JournalAckSettled = "settled"
+	JournalAckRefused = "refused"
+)
+
+// JournalAttempt is one delivery's attempt: the inbox delivery id and the attempt UUID.
+type JournalAttempt struct {
+	ID   string `json:"id"`
+	UUID string `json:"uuid"`
+}
+
+// JournalRecord is one line of the journal. Every field but seq, kind and at is left out of the
+// line when false, zero or empty.
+type JournalRecord struct {
+	Seq             uint64           `json:"seq"`
+	Kind            JournalKind      `json:"kind"`
+	At              time.Time        `json:"at"`
+	ID              string           `json:"id,omitempty"`
+	UUID            string           `json:"uuid,omitempty"`
+	LegacyUUID      string           `json:"legacy_uuid,omitempty"`
+	Message         string           `json:"message,omitempty"`
+	Line            []byte           `json:"line,omitempty"`
+	ReceiptRequired bool             `json:"receipt_required,omitempty"`
+	ClaudePID       int              `json:"claude_pid,omitempty"`
+	ClaudeStart     string           `json:"claude_start,omitempty"`
+	ClaudeVersion   string           `json:"claude_version,omitempty"`
+	JournalBootID   string           `json:"journal_boot_id,omitempty"`
+	JournalDev      uint64           `json:"journal_dev,omitempty"`
+	JournalIno      uint64           `json:"journal_ino,omitempty"`
+	StoreSeq        uint64           `json:"store_seq,omitempty"`
+	Evidence        string           `json:"evidence,omitempty"`
+	RowFound        bool             `json:"row_found,omitempty"`
+	Handovers       []JournalAttempt `json:"handovers,omitempty"`
+	MessageID       string           `json:"message_id,omitempty"`
+	ToolUseIDs      []string         `json:"tool_use_ids,omitempty"`
+	Outcome         string           `json:"outcome,omitempty"`
+	Count           int              `json:"count,omitempty"`
+	Of              string           `json:"of,omitempty"`
+	Request         uint64           `json:"request,omitempty"`
+	Bytes           int              `json:"bytes,omitempty"`
+	ToolUse         bool             `json:"tool_use,omitempty"`
+	Final           bool             `json:"final,omitempty"`
+	Data            []byte           `json:"data,omitempty"`
+	CaptureID       string           `json:"capture_id,omitempty"`
+	Reason          string           `json:"reason,omitempty"`
+}
+
+// attempts are the deliveries the record belongs to.
+func (r JournalRecord) attempts() []JournalAttempt {
+	switch r.Kind {
+	case JournalOutput, JournalSealed, JournalFailedWrite:
+		return r.Handovers
+	case JournalCheckpoint, JournalResponse, JournalCaptureStart:
+		return nil
+	}
+	return []JournalAttempt{{ID: r.ID, UUID: r.UUID}}
+}
+
+func checkJournalRecord(r JournalRecord) error {
+	switch r.Kind {
+	case JournalCheckpoint:
+		return errors.New("a checkpoint record is the journal's own")
+	case JournalResponse:
+		if r.Request < 1 || r.Bytes != len(r.Data) {
+			return errors.New("a response record needs its request number and Bytes equal to len(Data)")
+		}
+		return nil
+	case JournalCaptureStart:
+		if r.CaptureID == "" {
+			return errors.New("a capture_start record needs its capture id")
+		}
+		return nil
+	case JournalOutput, JournalSealed, JournalFailedWrite:
+		if len(r.Handovers) == 0 {
+			return fmt.Errorf("a %s record names no hand-over", r.Kind)
+		}
+		for _, a := range r.Handovers {
+			if a.ID == "" || a.UUID == "" {
+				return fmt.Errorf("a %s record names a hand-over without its delivery id and attempt uuid", r.Kind)
+			}
+		}
+		return nil
+	case JournalWithdrawn:
+		if r.ID == "" || r.Message == "" {
+			return errors.New("a withdrawn record needs its delivery id and Dispatch message")
+		}
+		return nil
+	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck:
+		if r.ID == "" || r.UUID == "" {
+			return fmt.Errorf("a %s record needs its delivery id and attempt uuid", r.Kind)
+		}
+		switch {
+		case (r.Kind == JournalHandover || r.Kind == JournalHeld) && len(r.Line) == 0:
+			return fmt.Errorf("a %s record needs its stdin line", r.Kind)
+		case r.Kind == JournalHeld && r.Message == "" && !r.ReceiptRequired:
+			return errors.New("a held record of an unmarked line needs its Dispatch message")
+		case r.Kind == JournalRefused && r.Count < 1:
+			return errors.New("a refused record needs its refusal number")
+		case r.Kind == JournalAck && r.Of == JournalAckRefused && r.Count < 1:
+			return errors.New("an ack of a refused line needs its refusal number")
+		case r.Kind == JournalAck && r.Of == JournalAckSettled && r.Count != 0:
+			return errors.New("an ack of a settled line carries no refusal number")
+		case r.Kind == JournalAck && r.Of != JournalAckSettled && r.Of != JournalAckRefused:
+			return fmt.Errorf("an ack of unknown line %q", r.Of)
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown journal record kind %q", r.Kind)
+}
+
+// ResponseSince reports whether a durable response record follows seq, and whether one of them
+// carried a tool use. Its false proves no response was forwarded only where CaptureStarted holds
+// for that handover's capture; otherwise what was forwarded is unknown.
+func (j *Journal) ResponseSince(seq uint64) (forwarded, toolUse bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, entry := range j.entries[:j.durable] {
+		if r := entry.record; r.Kind == JournalResponse && r.Seq > seq {
+			forwarded, toolUse = true, toolUse || r.ToolUse
+		}
+	}
+	return forwarded, toolUse
+}
+
+// CaptureStarted reports whether a durable capture_start of captureID comes before seq before.
+func (j *Journal) CaptureStarted(captureID string, before uint64) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.ContainsFunc(j.entries[:j.durable], func(entry journalEntry) bool {
+		r := entry.record
+		return r.Kind == JournalCaptureStart && r.CaptureID == captureID && r.Seq < before
+	})
+}
+
+// JournalReceipt is a settled or refused line the plugin has not acknowledged yet. Count is the
+// refusal number for a refused line, and zero for a settled line. Reason is the error a refused
+// line carries where its record names one (Journal.Receipts); no ack names it.
+type JournalReceipt struct {
+	Attempt JournalAttempt
+	Of      string
+	Count   int
+	Reason  string
+}
+
+// JournalHolds answers whether the restored transcript holds the delivery: its own row, or a
+// fold attachment that names it. An error is a failed transcript read.
+type JournalHolds func(JournalAttempt) (bool, error)
+
+// JournalOptions are a journal's inputs.
+type JournalOptions struct {
+	Path string
+	// Sink is the launcher's store; nil keeps the journal in the local file alone.
+	Sink JournalSink
+	// Holds is the predicate of the journal's own rewrites, called from the journal's goroutine
+	// while the bridge runs. Nil drops nothing.
+	Holds JournalHolds
+
+	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
+	// rewriteEvery, where above zero, replaces journalRewriteEvery, so a test can make the
+	// journal compact itself after a few appends.
+	rewriteEvery int
+}
+
+// journalFile is what the journal writes through: an *os.File, or a test's file whose syncs it
+// holds, fails or undoes.
+type journalFile interface {
+	io.WriterAt
+	Sync() error
+	Truncate(size int64) error
+	Close() error
+}
+
+func openJournalFile(name string, flag int, perm os.FileMode) (journalFile, error) {
+	file, err := os.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return file, nil
+}
+
+var (
+	ErrJournalNotWritten  = errors.New("the journal did not write the records")
+	ErrJournalUnconfirmed = errors.New("the journal's store has not confirmed the records")
+)
+
+const journalRewriteEvery = 256
+
+// JournalPath is where the bridge of sessionID keeps its journal, config being the Claude
+// configuration directory the transcript read resolves.
+func JournalPath(config, sessionID string) string {
+	return filepath.Join(config, "legion-bridge", sessionID+".jsonl")
+}
+
+type journalEntry struct {
+	record JournalRecord
+	line   []byte
+}
+
+type journalBatch struct {
+	entries []journalEntry
+	data    []byte
+}
+
+// journalWait is one call waiting on the writer: records to append (none for a Flush), or a
+// rewrite.
+type journalWait struct {
+	records []JournalRecord
+	rewrite bool
+	holds   JournalHolds
+	done    chan error
+}
+
+// Journal is an open journal. Its methods are safe to call from any goroutine.
+type Journal struct {
+	path     string
+	sink     JournalSink
+	holds    JournalHolds
+	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
+	// rewriteEvery is how many appends the writer makes between its own rewrites.
+	rewriteEvery int
+	ctx          context.Context
+	cancel       context.CancelFunc
+	done         chan struct{}
+
+	mu      sync.Mutex
+	wake    *sync.Cond
+	pending []*journalWait
+	closed  bool
+	entries []journalEntry
+	durable int
+
+	// The writer goroutine's own.
+	file        journalFile
+	size        int64
+	next        uint64
+	appended    int
+	unconfirmed *journalBatch
+	dirty       bool
+}
+
+// OpenJournal opens the journal at opts.Path, restores from opts.Sink what the file lacks, and
+// rewrites it with opts.Holds.
+func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
+	j := &Journal{path: opts.Path, sink: opts.Sink, holds: opts.Holds, openFile: opts.openFile, rewriteEvery: opts.rewriteEvery, done: make(chan struct{})}
+	if j.rewriteEvery <= 0 {
+		j.rewriteEvery = journalRewriteEvery
+	}
+	if j.openFile == nil {
+		j.openFile = openJournalFile
+	}
+	j.wake = sync.NewCond(&j.mu)
+	dir := filepath.Dir(j.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := syncJournalDir(filepath.Dir(dir)); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(j.path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	entries, err := parseJournal(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", j.path, err)
+	}
+	if j.sink != nil {
+		if entries, err = j.restore(ctx, entries); err != nil {
+			return nil, err
+		}
+	}
+	if len(entries) > 0 {
+		j.next = entries[len(entries)-1].record.Seq
+	}
+	j.next++
+	kept, _ := keptJournal(entries, j.holds)
+	kept, err = j.withCheckpoint(entries, kept)
+	if err != nil {
+		return nil, err
+	}
+	if err := j.replace(ctx, kept); err != nil {
+		if j.file != nil {
+			_ = j.file.Close()
+		}
+		return nil, err
+	}
+	j.ctx, j.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	go j.write()
+	return j, nil
+}
+
+// restore joins the store's records with the file's, and sends the store the file's records
+// past its last.
+func (j *Journal) restore(ctx context.Context, local []journalEntry) ([]journalEntry, error) {
+	data, err := j.sink.Load(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load the journal's store: %w", err)
+	}
+	stored, err := parseJournal(data)
+	if err != nil {
+		return nil, fmt.Errorf("the journal's store: %w", err)
+	}
+	var last uint64
+	bySeq := make(map[uint64]journalEntry, len(stored)+len(local))
+	for _, entry := range stored {
+		bySeq[entry.record.Seq] = entry
+		last = max(last, entry.record.Seq)
+	}
+	var behind []byte
+	for _, entry := range local {
+		if _, ok := bySeq[entry.record.Seq]; !ok {
+			bySeq[entry.record.Seq] = entry
+		}
+		if entry.record.Seq > last {
+			behind = append(behind, entry.line...)
+		}
+	}
+	if len(behind) > 0 {
+		if err := j.sink.Append(ctx, behind); err != nil {
+			return nil, fmt.Errorf("send the journal's store the records it lacks: %w", err)
+		}
+	}
+	entries := make([]journalEntry, 0, len(bySeq))
+	for _, entry := range bySeq {
+		entries = append(entries, entry)
+	}
+	slices.SortFunc(entries, func(a, b journalEntry) int { return cmp.Compare(a.record.Seq, b.record.Seq) })
+	return entries, nil
+}
+
+// parseJournal reads each whole line. Damaged lines with no whole record after them are the
+// tail a kill left, and skipped; a damaged line before a whole record is refused.
+func parseJournal(data []byte) ([]journalEntry, error) {
+	var entries []journalEntry
+	var damaged error
+	for {
+		end := bytes.IndexByte(data, '\n')
+		if end < 0 {
+			return entries, nil
+		}
+		line := data[:end+1]
+		data = data[end+1:]
+		var record JournalRecord
+		if err := json.Unmarshal(line, &record); err != nil {
+			if damaged == nil {
+				damaged = fmt.Errorf("a damaged journal line after %d records: %w", len(entries), err)
+			}
+			continue
+		}
+		if damaged != nil {
+			return nil, damaged
+		}
+		entries = append(entries, journalEntry{record: record, line: bytes.Clone(line)})
+	}
+}
+
+// receiptsOwed reads the receipt obligations entries hold. A delivery handed over, or held behind
+// undecided input (JournalHeld), with receipt_required that an owed or undecided record marks,
+// before or after its take, owes the plugin a line for each take (settled) and refused record
+// (refused) of it that no later ack of that line answers; owed holds each with the record it
+// answers. waiting holds every such delivery that owes a line, or whose mark no take or refused
+// record has answered yet. A take of a delivery no record marks was answered on its own request,
+// and owes nothing.
+func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord, waiting map[JournalAttempt]bool) {
+	capable := make(map[JournalAttempt]bool)
+	marked := make(map[JournalAttempt]bool)
+	for _, entry := range entries {
+		r := entry.record
+		a := JournalAttempt{ID: r.ID, UUID: r.UUID}
+		switch {
+		case (r.Kind == JournalHandover || r.Kind == JournalHeld) && r.ReceiptRequired:
+			capable[a] = true
+		case r.Kind == JournalOwed || r.Kind == JournalUndecided:
+			marked[a] = true
+		}
+	}
+	owed = make(map[JournalReceipt]JournalRecord)
+	answered := make(map[JournalAttempt]bool)
+	for _, entry := range entries {
+		r := entry.record
+		receipt := JournalReceipt{Attempt: JournalAttempt{ID: r.ID, UUID: r.UUID}}
+		if !capable[receipt.Attempt] || !marked[receipt.Attempt] {
+			continue
+		}
+		switch r.Kind {
+		case JournalTake:
+			receipt.Of = JournalAckSettled
+		case JournalRefused:
+			receipt.Of, receipt.Count = JournalAckRefused, r.Count
+		case JournalAck:
+			receipt.Of, receipt.Count = r.Of, r.Count
+			delete(owed, receipt)
+			continue
+		default:
+			continue
+		}
+		answered[receipt.Attempt] = true
+		if _, ok := owed[receipt]; !ok {
+			owed[receipt] = r
+		}
+	}
+	waiting = make(map[JournalAttempt]bool)
+	for a := range marked {
+		if capable[a] && !answered[a] {
+			waiting[a] = true
+		}
+	}
+	for receipt := range owed {
+		waiting[receipt.Attempt] = true
+	}
+	return owed, waiting
+}
+
+// keptJournal is entries less those of settled deliveries, and less each held record of a message
+// a withdrawn record names, or all of them where holds fails.
+func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
+	if holds == nil {
+		return entries, nil
+	}
+	_, waiting := receiptsOwed(entries)
+	decided := make(map[JournalAttempt]bool)
+	withdrawn := make(map[string]bool)
+	var order []JournalAttempt
+	for _, entry := range entries {
+		r := entry.record
+		for _, a := range r.attempts() {
+			if _, ok := decided[a]; !ok {
+				decided[a] = false
+				order = append(order, a)
+			}
+		}
+		if r.Kind == JournalDecided && (r.Outcome == JournalOutcomeTaken || r.Outcome == JournalOutcomeNotTaken) {
+			decided[JournalAttempt{ID: r.ID, UUID: r.UUID}] = true
+		}
+		if r.Kind == JournalWithdrawn {
+			withdrawn[r.Message] = true
+		}
+	}
+	settled := make(map[JournalAttempt]bool, len(order))
+	for _, a := range order {
+		held, err := holds(a)
+		if err != nil {
+			return entries, err
+		}
+		settled[a] = (held || decided[a]) && !waiting[a]
+	}
+	var firstHandover uint64
+	captures := make(map[string]bool)
+	newestCapture := -1
+	for i, entry := range entries {
+		if entry.record.Kind == JournalCaptureStart {
+			newestCapture = i
+		}
+	}
+	for _, entry := range entries {
+		if r := entry.record; r.Kind == JournalHandover && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
+			if firstHandover == 0 {
+				firstHandover = r.Seq
+			}
+			if r.CaptureID != "" {
+				captures[r.CaptureID] = true
+			}
+		}
+	}
+	var kept []journalEntry
+	for i, entry := range entries {
+		r := entry.record
+		switch r.Kind {
+		case JournalResponse:
+			if firstHandover != 0 && r.Seq > firstHandover {
+				kept = append(kept, entry)
+			}
+		case JournalCaptureStart:
+			if captures[r.CaptureID] || i == newestCapture {
+				kept = append(kept, entry)
+			}
+		case JournalHeld:
+			if !withdrawn[r.Message] && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
+				kept = append(kept, entry)
+			}
+		default:
+			if slices.ContainsFunc(r.attempts(), func(a JournalAttempt) bool { return !settled[a] }) {
+				kept = append(kept, entry)
+			}
+		}
+	}
+	return kept, nil
+}
+
+// Append appends records and returns once they are durable, or with ErrJournalNotWritten or
+// ErrJournalUnconfirmed.
+func (j *Journal) Append(records ...JournalRecord) error {
+	for _, r := range records {
+		if err := checkJournalRecord(r); err != nil {
+			return fmt.Errorf("%w: %w", ErrJournalNotWritten, err)
+		}
+	}
+	return j.wait(&journalWait{records: records})
+}
+
+// Flush sends the store again a batch it has not confirmed, and returns nil once every record
+// the file holds is durable.
+func (j *Journal) Flush() error {
+	return j.wait(&journalWait{})
+}
+
+// Rewrite rewrites the journal now with holds, and returns holds' error, having dropped nothing.
+func (j *Journal) Rewrite(holds JournalHolds) error {
+	return j.wait(&journalWait{rewrite: true, holds: holds})
+}
+
+// Records are the records the file holds, oldest first, less the journal's checkpoint: after
+// OpenJournal, the unsettled ones.
+func (j *Journal) Records() []JournalRecord {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	records := make([]JournalRecord, 0, len(j.entries))
+	for _, entry := range j.entries {
+		if entry.record.Kind != JournalCheckpoint {
+			records = append(records, entry.record)
+		}
+	}
+	return records
+}
+
+// Receipts are the settled and refused lines the durable records owe the plugin, in record
+// order: what the bridge writes on each receipts connection until each ack.
+func (j *Journal) Receipts() []JournalReceipt {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	owed, _ := receiptsOwed(j.entries[:j.durable])
+	receipts := make([]JournalReceipt, 0, len(owed))
+	for receipt := range owed {
+		receipts = append(receipts, receipt)
+	}
+	slices.SortFunc(receipts, func(a, b JournalReceipt) int { return cmp.Compare(owed[a].Seq, owed[b].Seq) })
+	for i := range receipts {
+		receipts[i].Reason = owed[receipts[i]].Reason
+	}
+	return receipts
+}
+
+// Close stops the journal: a store append under way is cancelled, and calls still waiting are
+// answered.
+func (j *Journal) Close() error {
+	j.mu.Lock()
+	if j.closed {
+		j.mu.Unlock()
+		<-j.done
+		return nil
+	}
+	j.closed = true
+	j.wake.Broadcast()
+	j.mu.Unlock()
+	j.cancel()
+	<-j.done
+	return j.file.Close()
+}
+
+func (j *Journal) wait(w *journalWait) error {
+	w.done = make(chan error, 1)
+	j.mu.Lock()
+	if j.closed {
+		j.mu.Unlock()
+		return fmt.Errorf("%w: the journal is closed", ErrJournalNotWritten)
+	}
+	j.pending = append(j.pending, w)
+	j.wake.Signal()
+	j.mu.Unlock()
+	return <-w.done
+}
+
+// write serves the waiting calls, every call that arrived during one batch in the next.
+func (j *Journal) write() {
+	defer close(j.done)
+	for {
+		j.mu.Lock()
+		for len(j.pending) == 0 && !j.closed {
+			j.wake.Wait()
+		}
+		waits := j.pending
+		j.pending = nil
+		j.mu.Unlock()
+		if len(waits) == 0 {
+			return
+		}
+		var appends, rewrites []*journalWait
+		for _, w := range waits {
+			if w.rewrite {
+				rewrites = append(rewrites, w)
+			} else {
+				appends = append(appends, w)
+			}
+		}
+		if len(appends) > 0 {
+			j.commit(appends)
+		}
+		for _, w := range rewrites {
+			w.done <- j.rewrite(w.holds)
+		}
+		if j.appended >= j.rewriteEvery {
+			_ = j.rewrite(j.holds)
+		}
+	}
+}
+
+func (j *Journal) commit(waits []*journalWait) {
+	if err := j.resend(); err != nil {
+		for _, w := range waits {
+			if len(w.records) == 0 {
+				w.done <- fmt.Errorf("%w: %w", ErrJournalUnconfirmed, err)
+			} else {
+				w.done <- fmt.Errorf("%w: the store has not confirmed an earlier batch: %w", ErrJournalNotWritten, err)
+			}
+		}
+		return
+	}
+	var records []JournalRecord
+	for _, w := range waits {
+		records = append(records, w.records...)
+	}
+	var err error
+	if len(records) > 0 {
+		err = j.append(records)
+	}
+	for _, w := range waits {
+		if len(w.records) == 0 && j.unconfirmed == nil {
+			w.done <- nil
+		} else {
+			w.done <- err
+		}
+	}
+}
+
+func (j *Journal) resend() error {
+	if j.unconfirmed == nil {
+		return nil
+	}
+	if err := j.sink.Append(j.ctx, j.unconfirmed.data); err != nil {
+		return err
+	}
+	j.mu.Lock()
+	j.durable = len(j.entries)
+	j.mu.Unlock()
+	j.appended += len(j.unconfirmed.entries)
+	j.unconfirmed = nil
+	return nil
+}
+
+func (j *Journal) append(records []JournalRecord) error {
+	if j.dirty {
+		if err := j.truncate(); err != nil {
+			return fmt.Errorf("%w: %w", ErrJournalNotWritten, err)
+		}
+	}
+	at := time.Now().UTC()
+	var data []byte
+	for i, record := range records {
+		record.Seq, record.At = j.next+uint64(i), at
+		line, err := json.Marshal(record)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrJournalNotWritten, err)
+		}
+		data = append(append(data, line...), '\n')
+	}
+	entries, err := parseJournal(data)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrJournalNotWritten, err)
+	}
+	_, err = j.file.WriteAt(data, j.size)
+	if err == nil {
+		err = j.file.Sync()
+	}
+	if err != nil {
+		if j.truncate() != nil {
+			j.dirty = true
+		}
+		return fmt.Errorf("%w: %w", ErrJournalNotWritten, err)
+	}
+	j.size += int64(len(data))
+	j.next += uint64(len(records))
+	j.mu.Lock()
+	j.entries = append(j.entries, entries...)
+	j.mu.Unlock()
+	if j.sink != nil {
+		if err := j.sink.Append(j.ctx, data); err != nil {
+			j.unconfirmed = &journalBatch{entries: entries, data: data}
+			return fmt.Errorf("%w: %w", ErrJournalUnconfirmed, err)
+		}
+	}
+	j.mu.Lock()
+	j.durable = len(j.entries)
+	j.mu.Unlock()
+	j.appended += len(records)
+	return nil
+}
+
+// truncate cuts the file back to its last durable batch.
+func (j *Journal) truncate() error {
+	if err := j.file.Truncate(j.size); err != nil {
+		return err
+	}
+	if err := j.file.Sync(); err != nil {
+		return err
+	}
+	j.dirty = false
+	return nil
+}
+
+func (j *Journal) rewrite(holds JournalHolds) error {
+	if j.unconfirmed != nil {
+		return fmt.Errorf("%w: a rewrite waits for the store", ErrJournalUnconfirmed)
+	}
+	j.appended = 0
+	kept, err := keptJournal(j.entries, holds)
+	if err != nil {
+		return fmt.Errorf("the journal kept every record: %w", err)
+	}
+	if kept, err = j.withCheckpoint(j.entries, kept); err != nil {
+		return err
+	}
+	if len(kept) == len(j.entries) && (len(kept) == 0 || kept[len(kept)-1].record.Seq == j.entries[len(j.entries)-1].record.Seq) {
+		return nil
+	}
+	return j.replace(j.ctx, kept)
+}
+
+// withCheckpoint is kept plus the line that holds the journal's highest seq where kept lost it:
+// the checkpoint that is already the newest line, else a new one at the next seq. The new one
+// consumes its seq even where the rewrite then fails, since the store may have taken it.
+func (j *Journal) withCheckpoint(entries, kept []journalEntry) ([]journalEntry, error) {
+	if len(entries) == 0 {
+		return kept, nil
+	}
+	top := entries[len(entries)-1]
+	if len(kept) > 0 && kept[len(kept)-1].record.Seq == top.record.Seq {
+		return kept, nil
+	}
+	if top.record.Kind == JournalCheckpoint {
+		return append(kept, top), nil
+	}
+	line, err := json.Marshal(JournalRecord{Seq: j.next, Kind: JournalCheckpoint, At: time.Now().UTC()})
+	if err != nil {
+		return nil, err
+	}
+	checkpoint, err := parseJournal(append(line, '\n'))
+	if err != nil {
+		return nil, err
+	}
+	j.next++
+	return append(kept, checkpoint...), nil
+}
+
+// replace syncs entries to a new file, replaces the store's lines, then renames the file over
+// the journal. Once the rename is done it writes to the new file even if syncing its directory
+// fails, since writing to the old file then would lose any later append.
+func (j *Journal) replace(ctx context.Context, entries []journalEntry) error {
+	temp := j.path + ".rewrite"
+	if err := os.Remove(temp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	file, err := j.openFile(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	var data []byte
+	for _, entry := range entries {
+		data = append(data, entry.line...)
+	}
+	_, err = file.WriteAt(data, 0)
+	if err == nil {
+		err = file.Sync()
+	}
+	if err == nil && j.sink != nil {
+		if err = j.sink.Replace(ctx, data); err != nil {
+			err = fmt.Errorf("replace the journal's store: %w", err)
+		}
+	}
+	if err == nil {
+		err = os.Rename(temp, j.path)
+	}
+	if err != nil {
+		_ = file.Close()
+		_ = os.Remove(temp)
+		return err
+	}
+	if j.file != nil {
+		_ = j.file.Close()
+	}
+	j.file, j.size, j.dirty, j.appended = file, int64(len(data)), false, 0
+	j.mu.Lock()
+	j.entries = entries
+	j.durable = len(entries)
+	j.mu.Unlock()
+	return syncJournalDir(filepath.Dir(j.path))
+}
+
+func syncJournalDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if closeErr := d.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}

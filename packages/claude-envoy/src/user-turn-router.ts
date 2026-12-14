@@ -64,7 +64,12 @@ import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-str
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelNotificationOutcome } from "./envoy-channel-server"
-import { InboxLegacyConflictError, type InboxNotifier, inboxLineUUID } from "./legion-inbox"
+import {
+  type InboxHold,
+  InboxLegacyConflictError,
+  type InboxNotifier,
+  inboxLineUUID,
+} from "./legion-inbox"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
@@ -627,6 +632,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const inPane = options.inbox !== undefined
   /** The row ids the pane's inbox writes a Send's line under; undefined outside a pane. */
   const inboxRows = options.inbox?.rows
+  /** Whether the pane's bridge takes receipts (`InboxNotifier.receipts`): it answers a Send's line
+   *  taken only once the take's record is durable, and the receipt of the Send's native write
+   *  waits for that take (`UserTurnState.handleAwaitingTake`). */
+  const receiptBridge = options.inbox?.receipts !== undefined
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
   const shownPictures = new Set<string>()
@@ -636,6 +645,39 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const answered = new Set<string>()
   let recovering: Promise<void> | undefined
   let recoverAgain = false
+  options.inbox?.receipts?.bind({
+    saved: state.inboxHolds(),
+    save: (holds) => {
+      void state.saveInboxHolds(holds).catch((error: unknown) => {
+        warn(`could not save the inbox's held deliveries: ${messageFor(error)}`)
+      })
+    },
+    settled: (hold) => {
+      const key = heldAttempt(hold)
+      if (key === undefined) return
+      void state
+        .confirmTake(key)
+        .catch((error: unknown) => {
+          warn(`could not save the Legion bridge's take of attempt ${key}: ${messageFor(error)}`)
+        })
+        .then(() =>
+          recoverNativeOnly(options.sessionId(), () =>
+            reconciled.receiptAttempts().filter((attempt) => attempt === key),
+          ),
+        )
+    },
+  })
+
+  /** The reserved attempt whose line the bridge holds as `hold`: the one attempt of the hold's
+   *  message whose line the inbox writes under the hold's row id (`inboxLineUUID`). */
+  const heldAttempt = ([id, uuid]: InboxHold): string | undefined => {
+    if (inboxRows === undefined) return undefined
+    const keys = state.receiptAttempts().filter((key) => {
+      const attempt = parseAttemptKey(key)
+      return attempt?.messageId === id && inboxLineUUID(attempt, inboxRows) === uuid
+    })
+    return keys.length === 1 ? keys[0] : undefined
+  }
 
   const holdsAttempt = (key: string): boolean => awaited.some((row) => row.key === key)
 
@@ -663,6 +705,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const forgetRow = (row: AwaitedRow): void => {
     const index = awaited.indexOf(row)
     if (index >= 0) awaited.splice(index, 1)
+  }
+
+  /** Takes the Legion bridge's durable take of the attempt `key` names
+   *  (`UserTurnState.confirmTake`): the receipt of its native write, which waited for the take,
+   *  posts now where the Send's own row is recorded already (`written`), and otherwise once the
+   *  row comes (`observe`). */
+  const bridgeTake = async (
+    key: string,
+    written: (() => Promise<void>) | undefined,
+  ): Promise<void> => {
+    await state.confirmTake(key)
+    if (state.nativeWritten(key)) await written?.()
   }
 
   const record = (row: string, messageId: string): void => {
@@ -726,7 +780,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       checkRecipient,
       dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
       frame,
-      handle: state.handle,
+      handle: receiptBridge ? state.handleAwaitingTake : state.handle,
       handoffEnds,
       handled: state.handled,
       rendered,
@@ -917,12 +971,30 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           forgetRow(started.expected)
           throw error
         }
+        if (typeof outcome === "object" && outcome.outcome === "held") {
+          const decided = outcome.decided.then(
+            async () => {
+              options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
+              for (const address of pictures.shown) shownPictures.add(address)
+              await bridgeTake(key, bridgeWritten)
+              return "taken" as const
+            },
+            (error: unknown) => {
+              forgetRow(started.expected)
+              throw error
+            },
+          )
+          return { ...outcome, decided }
+        }
         if (outcome !== "taken") {
           forgetRow(started.expected)
           return outcome
         }
         options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
-        await bridgeWritten?.()
+        // A take from a receipt-capable bridge can rest on a `result` alone, which proves no
+        // transcript write, so there it confirms the write only beside the Send's own row.
+        if (receiptBridge) await bridgeTake(key, bridgeWritten)
+        else await bridgeWritten?.()
       }
       for (const address of pictures.shown) shownPictures.add(address)
       return "taken"
@@ -1172,6 +1244,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     nativeWritten: state.nativeWritten,
     settleNativeWrite: state.settleNativeWrite,
   }
+
+  /** A recovery pass, as the session `actorId`, over the reservations `attempts` names, which
+   *  hands nothing over: it confirms each native write Dispatch's answer shows still pending. */
+  const recoverNativeOnly = (actorId: string, attempts: () => readonly string[]): Promise<void> =>
+    recoverReservations({
+      actorId,
+      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      state: { ...reconciled, receiptAttempts: attempts },
+      recovery: { kind: "native-only" },
+      withdrawals,
+      commandRunning: (key) => state.command(key) === "started",
+      warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
+      queued: (step) => logQueuedRecovery(options.log, step),
+    })
 
   /** Answers the Send whose write cannot be told (`UserTurnState.writeUnknown`), which Dispatch
    *  holds `accepted` and unsettled, as the attempt's action its caller holds: one error reply,
@@ -1535,7 +1621,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         guardWrite,
         confirmWrite === undefined ? undefined : () => nativeWrite(key, confirmWrite),
       )
-      if (typeof outcome === "object") {
+      if (typeof outcome === "object" && outcome.outcome === "withdrawn") {
         // A bridge's withdrawal is recorded before this handoff answers, so before the relay
         // settles the frame. A write the Stop held back answers "withdrawn": the Stop recorded
         // its withdrawal when it came (`markWaitingPersonMessages`).
@@ -1600,17 +1686,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           await recoverCommandReplies(options, undefined, actorId)
           await recoverUnknownWrites(actorId)
           if (options.sessionId() !== actorId) return
-          await recoverReservations({
-            actorId,
-            dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
-            state: reconciled,
-            recovery: { kind: "native-only" },
-            withdrawals,
-            commandRunning: (key) => state.command(key) === "started",
-            warn: (id, error) =>
-              warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
-            queued: (step) => logQueuedRecovery(options.log, step),
-          })
+          await recoverNativeOnly(actorId, reconciled.receiptAttempts)
           if (!recoverAgain) break
           const now = state.now()
           if (

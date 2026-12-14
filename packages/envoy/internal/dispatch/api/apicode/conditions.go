@@ -19,6 +19,12 @@ type Refusal struct {
 	Code      Code
 }
 
+var (
+	HeldNotTheSession   = Condition{"held report by another session"}
+	HeldInputInvalid    = Condition{"held count or reason invalid"}
+	HeldSessionUnproven = Condition{"held report on a credential that does not prove a proven project's session"}
+)
+
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
 // version a Define body names (POST /api/v2/definitions's version) that its document does not

@@ -39,6 +39,24 @@
         "string"
       ]
     },
+    "held_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "held_reason": {
+      "enum": [
+        "record_unsaved",
+        "behind_undecided",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "message_id": {
       "type": "string"
     },
@@ -101,7 +119,9 @@
     "created_at",
     "requested_by",
     "accepted_at",
-    "accepted_as"
+    "accepted_as",
+    "held_reason",
+    "held_at"
   ],
   "type": "object"
 }

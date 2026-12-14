@@ -1,12 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type { AgentConversationRead } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
@@ -28,6 +29,7 @@ const agent: Agent = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/planner",
   host: "planner-host",
+  held_reason: null,
   last_activity: null,
   last_seen: Date.now(),
   machine_id: "planner-host",
@@ -122,10 +124,12 @@ function LiveView(): ReactNode {
 }
 
 /** SESSION's live view, signed in as sami, reading `read` as its stored conversation. */
-function openLiveView(read: AgentConversationRead): void {
+function openLiveView(read: AgentConversationRead, agents: Agent[] = [agent]): QueryClient {
+  const registry = answerRegistry(agents);
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
-    spyOn(api, "listAgents").mockResolvedValue([agent]),
+    registry.listAgents,
+    registry.listAgentStates,
     spyOn(api, "listAgentMessages").mockResolvedValue([read]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
@@ -151,6 +155,7 @@ function openLiveView(read: AgentConversationRead): void {
       </QueryClientProvider>
     </MemoryRouter>
   );
+  return client;
 }
 
 // A reply means the Send reached the session, so a withdrawal beside it is no Stop's withdrawal of
@@ -199,4 +204,264 @@ test("the live transcript keeps withdrawal above Dispatch's own expiry", async (
   expect(await screen.findByText("Not run")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
   expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
+});
+
+for (const reason of ["record_unsaved", "behind_undecided"] as const) {
+  test(`the live view replays and clears an attempt held for ${reason}`, async () => {
+    const read = withdrawnSend(false, {
+      withdrawn_at: undefined,
+      write_receipt: "pending",
+      held_reason: reason,
+      held_at: "2026-09-27T21:16:17Z",
+    });
+    const explanation =
+      reason === "record_unsaved"
+        ? "Held: the session's record of this message cannot be saved yet"
+        : "Held: waiting behind an earlier message the session has not confirmed";
+    try {
+      openLiveView(read);
+      expect(await screen.findByText(explanation)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      cleanup();
+      const reloaded = openLiveView(structuredClone(read));
+      expect(await screen.findByText(explanation)).toBeInTheDocument();
+      const cleared = structuredClone(read);
+      const clearedDelivery = cleared.message.deliveries?.[0];
+      if (clearedDelivery === undefined) throw new Error("expected delivery");
+      Object.assign(clearedDelivery, { held_reason: null, held_at: null });
+      await act(async () => {
+        reloaded.setQueryData(["agents", SESSION, "messages"], [cleared]);
+      });
+      expect(
+        await screen.findByText(
+          "Waiting for the session to confirm a transcript write or store a reply."
+        )
+      ).toBeInTheDocument();
+      expect(screen.queryByText(explanation)).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+}
+
+test("the live view replays and clears the session held count for a Send behind the backlog", async () => {
+  const read = withdrawnSend(false, {
+    accepted_as: null,
+    accepted_at: null,
+    withdrawn_at: undefined,
+  });
+  const held: Agent = { ...agent, held_count: 17, held_reason: "record_unsaved" };
+  try {
+    openLiveView(read, [held]);
+    expect(
+      await screen.findByText("17 messages held: the session's record cannot be saved")
+    ).toBeInTheDocument();
+    cleanup();
+    const reloaded = openLiveView(structuredClone(read), [structuredClone(held)]);
+    expect(
+      await screen.findByText("17 messages held: the session's record cannot be saved")
+    ).toBeInTheDocument();
+    await act(async () => {
+      seedChunk(reloaded, [`session:${SESSION}`], [{ ...agent, held_count: 0, held_reason: null }]);
+    });
+    await screen.findByText("Queued for the session");
+    expect(screen.queryByText(/messages held:/)).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
+});
+
+test("retiring a session's held count leaves its unresolved legacy attempt held", async () => {
+  const read = withdrawnSend(false, {
+    withdrawn_at: undefined,
+    write_receipt: undefined,
+    held_reason: "record_unsaved",
+    held_at: "2026-09-27T21:16:17Z",
+  });
+  const explanation = "Held: the session's record of this message cannot be saved yet";
+  try {
+    const client = openLiveView(read, [{ ...agent, held_count: 1, held_reason: "record_unsaved" }]);
+    await screen.findByText(explanation);
+    await act(async () => {
+      seedChunk(client, [`session:${SESSION}`], [{ ...agent, held_count: 0, held_reason: null }]);
+    });
+    expect(screen.getByText(explanation)).toBeInTheDocument();
+    expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    cleanup();
+    openLiveView(structuredClone(read), [{ ...agent, held_count: 0, held_reason: null }]);
+    expect(await screen.findByText(explanation)).toBeInTheDocument();
+    expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
+});
+
+test("an output-only hold replays separately from a confirmed delivery and clears with the session report", async () => {
+  const read = withdrawnSend(false, {
+    withdrawn_at: undefined,
+    write_receipt: "written",
+    written_at: "2026-09-27T21:16:17Z",
+  });
+  const held: Agent = { ...agent, held_count: 1, held_reason: "output_unsaved" };
+  const notice = "Output held: the session record cannot be saved yet";
+  try {
+    openLiveView(read, [held]);
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    expect(await screen.findByText("Delivered to the session's conversation.")).toBeInTheDocument();
+    expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
+    cleanup();
+    const client = openLiveView(structuredClone(read), [structuredClone(held)]);
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    await act(async () => {
+      seedChunk(client, [`session:${SESSION}`], [{ ...held, held_count: 0 }]);
+    });
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+    expect(screen.getByText("Delivered to the session's conversation.")).toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
+});
+
+for (const reason of ["record_unsaved", "behind_undecided"] as const) {
+  test(`output draining preserves a legacy attempt held for ${reason} across reload and session clear`, async () => {
+    const read = withdrawnSend(false, {
+      withdrawn_at: undefined,
+      write_receipt: undefined,
+      held_reason: reason,
+      held_at: "2026-09-27T21:16:17Z",
+    });
+    const held: Agent = { ...agent, held_count: 2, held_reason: "output_unsaved" };
+    const notice = "Output held: the session record cannot be saved yet";
+    const explanation =
+      reason === "record_unsaved"
+        ? "Held: the session's record of this message cannot be saved yet"
+        : "Held: waiting behind an earlier message the session has not confirmed";
+    const remaining =
+      reason === "record_unsaved"
+        ? "1 message held: the session's record cannot be saved"
+        : "1 message held: waiting behind an earlier message the session has not confirmed";
+    try {
+      openLiveView(read, [held]);
+      expect(await screen.findByText(notice)).toBeInTheDocument();
+      expect(await screen.findByText(explanation)).toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+      cleanup();
+      const client = openLiveView(structuredClone(read), [structuredClone(held)]);
+      expect(await screen.findByText(notice)).toBeInTheDocument();
+      expect(await screen.findByText(explanation)).toBeInTheDocument();
+      await act(async () => {
+        seedChunk(
+          client,
+          [`session:${SESSION}`],
+          [{ ...agent, held_count: 1, held_reason: reason }]
+        );
+      });
+      expect(await screen.findByText(remaining)).toBeInTheDocument();
+      expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      expect(screen.getByText(explanation)).toBeInTheDocument();
+      await act(async () => {
+        seedChunk(client, [`session:${SESSION}`], [{ ...agent, held_count: 0, held_reason: null }]);
+      });
+      expect(screen.queryByTestId("session-held")).not.toBeInTheDocument();
+      expect(screen.getByText(explanation)).toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      cleanup();
+      openLiveView(structuredClone(read), [{ ...agent, held_count: 0, held_reason: null }]);
+      expect(await screen.findByText(explanation)).toBeInTheDocument();
+      expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+}
+
+for (const end of ["gone", "expired"] as const) {
+  test(`an output hold never turns a ${end} attempt into Delivered or Retry`, async () => {
+    const read = withdrawnSend(false, {
+      withdrawn_at: undefined,
+      write_receipt: end === "expired" ? "unconfirmed" : "pending",
+      write_receipt_expired_at: end === "expired" ? "2026-09-27T21:16:18Z" : undefined,
+      state: end === "expired" ? "failed" : "sent",
+      error: end === "expired" ? "The session ended without confirming a transcript write." : null,
+      held_reason: "record_unsaved",
+      held_at: "2026-09-27T21:16:17Z",
+    });
+    const held: Agent = { ...agent, held_count: 1, held_reason: "output_unsaved" };
+    const notice = "Output held: the session record cannot be saved yet";
+    try {
+      const client = openLiveView(read, [held]);
+      expect(await screen.findByText(notice)).toBeInTheDocument();
+      if (end === "gone") {
+        await act(async () => {
+          seedChunk(client, [`session:${SESSION}`], []);
+        });
+        expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      }
+      expect(
+        await screen.findByText(/It may still arrive if the session resumes/)
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Held: the session's record of this message cannot be saved yet")
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      cleanup();
+      openLiveView(structuredClone(read), end === "gone" ? [] : [structuredClone(held)]);
+      expect(
+        await screen.findByText(/It may still arrive if the session resumes/)
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Held: the session's record of this message cannot be saved yet")
+      ).toBeInTheDocument();
+      if (end === "gone") expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      else expect(screen.getByText(notice)).toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+}
+
+test("a gone session keeps its held attempt explanation beside the late-resume outcome", async () => {
+  const read = withdrawnSend(false, {
+    withdrawn_at: undefined,
+    write_receipt: "pending",
+    held_reason: "record_unsaved",
+    held_at: "2026-09-27T21:16:17Z",
+  });
+  try {
+    const client = openLiveView(read, [
+      { ...agent, held_count: 17, held_reason: "record_unsaved" },
+    ]);
+    await screen.findByText("Held: the session's record of this message cannot be saved yet");
+    await act(async () => {
+      seedChunk(client, [`session:${SESSION}`], []);
+    });
+    expect(
+      await screen.findByText(/It may still arrive if the session resumes/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Held: the session's record of this message cannot be saved yet")
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("session-held")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    spies.push(spyOn(api, "listAgentStates").mockRejectedValue(new Error("registry unavailable")));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["agent-states"] });
+    });
+    await screen.findByTestId("agent-list-unreachable");
+    expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+    expect(
+      screen.getByText("Held: the session's record of this message cannot be saved yet")
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("session-held")).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
 });

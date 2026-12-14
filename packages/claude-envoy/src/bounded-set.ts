@@ -44,10 +44,10 @@ export function rememberBounded(
  * `Set` does, and setting a key the map already holds leaves that order alone, so the oldest
  * entry is the one its first key names.
  */
-export function rememberBoundedEntry(
-  remembered: Map<string, string>,
+export function rememberBoundedEntry<Value>(
+  remembered: Map<string, Value>,
   key: string,
-  value: string,
+  value: Value,
   max: number,
 ): void {
   remembered.set(key, value)

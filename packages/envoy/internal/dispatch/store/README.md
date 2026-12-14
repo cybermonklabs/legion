@@ -85,6 +85,19 @@ A `DROP … CASCADE` of such a table or column drops each function that reads it
 A migration that drops such a table or column first replaces the functions with bodies that do not read it.
 One that retypes such a column drops the functions, or replaces them with bodies that do not read it, before the type change, and creates them again after it, in the same migration.
 
+**Held delivery reports do not settle a delivery.**
+Migration `20261213220536_delivery_holds` adds nullable `held_reason` and `held_at` to `message_deliveries`, and a `session_holds` table keyed by session id.
+The attempt columns are catalog-only additions with a not-valid reason check; the new table has no foreign key and locks no existing table.
+Only the recipient session writes the attempt's hold, and only a session writes its own count.
+Clearing the session's hold deletes its row.
+The agent reads join held state only onto sessions the listener still lists, so a gone session does not retain a held-count line.
+The prior release reads neither the columns nor the table, and a rollback needs no schema change.
+Migration `20261214042049_session_output_holds` widens only the session reason check to accept `output_unsaved`.
+It rewrites no row and takes `ACCESS EXCLUSIVE` only on `session_holds` for the catalog change, with no validation scan.
+The attempt check still accepts only `record_unsaved` and `behind_undecided`.
+An image rollback needs no schema change.
+The optional down migration must run after the output reporter stops and its output holds drain; it refuses while any `output_unsaved` row remains, without changing holds or its migration record.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).

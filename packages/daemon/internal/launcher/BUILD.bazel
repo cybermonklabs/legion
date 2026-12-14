@@ -35,6 +35,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/leakguard",
@@ -147,6 +148,7 @@ go_test(
         "x86_64",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",

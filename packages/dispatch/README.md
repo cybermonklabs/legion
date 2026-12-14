@@ -57,6 +57,12 @@ A nonempty draft still grows to fit multiple lines.
 With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
 This uses an additional controls row instead of cutting off the delivery mode.
 
+The live view shows `Output held: the session record cannot be saved yet` while the session reports blocked output.
+That notice is separate from each Send's delivery status: a taken Send may have output waiting to be saved.
+When output drains, the notice clears and any remaining session hold count and attempt explanations stay visible.
+Clearing the session's count alone does not clear an unresolved attempt's hold, including one reported by a legacy session.
+Reload reads the stored facts again; a gone or expired attempt keeps its held explanation beside the late-resume warning rather than claiming Delivered or offering Retry.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.

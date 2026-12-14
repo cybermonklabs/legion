@@ -245,7 +245,12 @@ function ConversationReply({
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
+              attempts: deliveryAttempts(
+                reply.deliveries ?? [],
+                targetName,
+                root.root.target,
+                agents
+              ),
               retry: replyRetry(capabilities, retry),
               targetName,
             }
@@ -958,7 +963,12 @@ export function TargetedMessageTurn({
       canSteer={capabilities?.includes("steer") !== false}
       current={current}
       deleted={postDeletion(item.root)}
-      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}
+      deliveries={deliveryAttempts(
+        item.root.deliveries ?? [],
+        targetName,
+        item.root.target,
+        agents
+      )}
       header={<Avatar actor={asker} />}
       onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
       onRetry={retry.mutate}

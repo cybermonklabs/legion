@@ -293,6 +293,22 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.confirmMessageDeliveryWritten("message-1", 1, { actor }),
   },
   {
+    method: "setMessageDeliveryHeld",
+    route: "POST /api/v1/messages/{id}/deliveries/{attempt}/held-reports",
+    call: (client) =>
+      client.setMessageDeliveryHeld("message-1", 1, {
+        actor,
+        held: true,
+        reason: "record_unsaved",
+      }),
+  },
+  {
+    method: "setSessionHeld",
+    route: "POST /api/v1/agents/{session_id}/held-reports",
+    call: (client) =>
+      client.setSessionHeld("session-1", { actor, count: 17, reason: "record_unsaved" }),
+  },
+  {
     method: "docEdit",
     route: "POST /api/v1/artifacts/{id}/edits",
     call: (client) =>

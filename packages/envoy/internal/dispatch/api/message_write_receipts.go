@@ -130,6 +130,7 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 	updated := attempt
 	updated.WriteReceipt = new(model.WriteReceiptWritten)
 	updated.WrittenAt = new(writtenAt)
+	updated.HeldReason, updated.HeldAt = nil, nil
 	if reached {
 		updated.State, updated.Error = model.DeliveryStateSent, nil
 		updated.WriteReceiptExpiredAt = nil
@@ -140,7 +141,8 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("", `update message_deliveries set written_at = $6, write_receipt = $3,
-			state = $4, error = $5, write_receipt_due_at = null, write_receipt_expired_at = $7
+			state = $4, error = $5, write_receipt_due_at = null, write_receipt_expired_at = $7,
+			held_reason = null, held_at = null
 			where message_id = $1 and attempt = $2 returning `+messageDeliveryColumns,
 			message.ID, number, model.WriteReceiptWritten, updated.State, updated.Error, updated.WrittenAt, updated.WriteReceiptExpiredAt,
 		).QueryRow(func(row pgx.Row) error {

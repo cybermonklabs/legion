@@ -18,6 +18,7 @@ beforeAll(async () => {
 const planner: Agent = {
   capabilities: ["steer"],
   dir: "/workspaces/planner",
+  held_reason: null,
   host: "build-host",
   last_activity: null,
   last_seen: Date.now(),

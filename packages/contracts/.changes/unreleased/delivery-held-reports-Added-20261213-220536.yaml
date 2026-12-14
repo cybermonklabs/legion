@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Delivery attempts and receipts carry optional held reasons and timestamps. Agent reads carry
+  the session's held count and reason. Held reports follow each project's proven-session rule
+  and never decide delivery or recovery. Dispatch clears an attempt's hold with its recorded
+  reply, host refusal, withdrawal, terminal delivery refusal or positive write receipt, without
+  deriving the bridge's session count. Receipt expiry, a gone session, recovery and completed
+  transport sends or queued copies preserve unresolved attempt holds. Older clients that
+  never report a hold keep their existing delivery behavior.
+  Gone and expired attempts keep their held explanation beside the late-resume warning,
+  without changing delivery outcomes, receipt precedence or Retry.
+  Session reports also accept output_unsaved for output that cannot yet be durably recorded;
+  attempt reports and delivery events retain only their two delivery-hold reasons. The session
+  count includes each distinct held delivery or blocked-output identity once. Output draining
+  removes only that contribution and leaves unresolved attempt holds visible.
+time: 2026-12-13T22:05:36Z
+custom:
+  Issue: delivery-held-reports

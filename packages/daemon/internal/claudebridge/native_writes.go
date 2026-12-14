@@ -37,12 +37,13 @@ const rereadDelay = time.Second
 const unreadBound = 30 * time.Second
 
 // nativeSnapshot is what one read of the native transcript found (nativeWrites): which read it
-// was, counted from 1 (bridge.reads), the user UUIDs of the rows it read, where it ended in each
-// transcript file, how many bytes it read, each span it skipped as no transcript row, and how
-// long it took, or why it could not be read.
+// was, counted from 1 (bridge.reads), the user UUIDs of the rows it read and those a hook dropped,
+// where it ended in each transcript file, how many bytes it read, each span it skipped as no
+// transcript row, and how long it took, or why it could not be read.
 type nativeSnapshot struct {
 	read    uint64
 	written map[string]struct{}
+	dropped map[string]struct{}
 	files   map[string]nativeFile
 	bytes   int64
 	skipped []skippedText
@@ -71,11 +72,12 @@ func (b *bridge) readNative() {
 	b.reading = read
 	b.reads++
 	b.covered = len(b.unechoed)
+	b.readWanted = false
 	cfg, files, number := b.cfg, b.nativeFiles, b.reads
 	go func() {
 		start := time.Now()
-		written, ended, total, skipped, err := cfg.nativeWrites(files)
-		read <- nativeSnapshot{read: number, written: written, files: ended, bytes: total, skipped: skipped, took: time.Since(start), err: err}
+		rows, ended, total, skipped, err := cfg.nativeWrites(files)
+		read <- nativeSnapshot{read: number, written: rows.written, dropped: rows.dropped, files: ended, bytes: total, skipped: skipped, took: time.Since(start), err: err}
 	}()
 }
 
@@ -133,8 +135,10 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 			b.indexFamily(uuid)
 		}
 		b.nativeFiles = snapshot.files
+		b.rows.add(snapshot.written)
 		b.readFailure = nil
 		maps.DeleteFunc(b.unread, func(_ string, from uint64) bool { return from <= snapshot.read })
+		b.transcriptEvidence(snapshot.written, snapshot.dropped)
 	} else {
 		b.log.Printf("the read of the native transcript failed after %v: %v", snapshot.took, snapshot.err)
 		b.readFailure = snapshot.err
@@ -148,9 +152,10 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 			if _, unread := b.unread[d.uuid]; unread {
 				b.log.Printf("Envoy delivery %s is refused: a delivery of its UUID was, since no read of the native transcript decided it, and none has since", d.id)
 				b.refuseUnread(d)
+				b.settleWaiting(d.uuid, b.refuseUnread)
 				continue
 			}
-		case b.answeredNatively(d, kept):
+		case b.answeredNatively(d, kept, true):
 			continue
 		}
 		kept = append(kept, d)
@@ -222,6 +227,13 @@ func (b *bridge) answerUnechoed(failed error) {
 		case written:
 			b.log.Printf("Envoy delivery %s is in the native transcript, so Claude Code took it", d.id)
 			d.respond(nil)
+			b.settleWaiting(d.uuid, func(w delivery) { w.respond(nil) })
+			delete(b.handed, d.uuid)
+			continue
+		case b.stepEnded(d):
+			b.log.Printf("Envoy delivery %s is not in the native transcript, which decides nothing of a frame Claude Code reports states of", d.id)
+			d.readBound = nil
+			b.pending = append(b.pending, d)
 			continue
 		case d.rewrite:
 			b.log.Printf("Envoy delivery %s is not in the native transcript, so the bridge writes it, once", d.id)
@@ -233,6 +245,8 @@ func (b *bridge) answerUnechoed(failed error) {
 		default:
 			b.log.Printf("Envoy delivery %s is not in the native transcript: %v", d.id, errNotTaken)
 			d.respond(errNotTaken)
+			b.settleWaiting(d.uuid, func(w delivery) { w.respond(errNotTaken) })
+			delete(b.handed, d.uuid)
 			continue
 		}
 		left = append(left, d)
@@ -241,6 +255,29 @@ func (b *bridge) answerUnechoed(failed error) {
 	b.unechoed = left
 	b.covered = 0
 	b.oldestBoundKnown = false
+}
+
+// settleWaiting answers each line that waits in pending or undecided on the frame of uuid, which a
+// route other than the evidence rule has just answered for good, as answer answers that frame's
+// own line: a resubmission that joined the frame (joinHeld) and a card answered from its attempt
+// (answeredAsCard) wait on it, and nothing would decide them once it is answered.
+func (b *bridge) settleWaiting(uuid string, answer func(delivery)) {
+	if uuid == "" {
+		return
+	}
+	var waiting []delivery
+	match := func(d delivery) bool {
+		if d.uuid != uuid {
+			return false
+		}
+		waiting = append(waiting, d)
+		return true
+	}
+	b.pending = slices.DeleteFunc(b.pending, match)
+	b.undecided = slices.DeleteFunc(b.undecided, match)
+	for _, d := range waiting {
+		answer(d)
+	}
 }
 
 // readAgain starts the read that a failed one put off by rereadDelay (reconciled), where a
@@ -253,19 +290,49 @@ func (b *bridge) readAgain() {
 }
 
 // awaitsRead is whether a delivery or a stop waits for a read of the native transcript: one in
-// unechoed, a stop in settling, or, while no snapshot is loaded, a queued delivery with a native
-// UUID (deliver).
+// unechoed, a stop in settling, a frame that became undecided since the last read started
+// (readWanted), or, while no snapshot is loaded, a queued delivery with a native UUID (deliver).
 func (b *bridge) awaitsRead() bool {
-	return len(b.unechoed) > 0 || len(b.settling) > 0 ||
+	return len(b.unechoed) > 0 || len(b.settling) > 0 || b.readWanted ||
 		b.native == nil && slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid != "" })
+}
+
+// transcriptEvidence decides each frame the evidence rule holds after its step ended (stepEnded,
+// undecided among them) that the transcript records: taken where it holds the frame's row or a
+// fold of it, and not taken where it holds the frame's removal by a UserPromptSubmit hook and no
+// write of it. A frame a Claude Code with no lifecycle states wrote keeps the reads' own rule
+// (answerUnechoed).
+func (b *bridge) transcriptEvidence(written, dropped map[string]struct{}) {
+	if !b.lifecycleSeen {
+		return
+	}
+	for _, uuid := range b.handedUUIDs() {
+		if !b.handed[uuid].stepEnded {
+			continue
+		}
+		_, row := written[uuid]
+		_, drop := dropped[uuid]
+		switch {
+		case row:
+			b.decideTaken(uuid, JournalEvidenceRow)
+		case drop:
+			if _, earlier := b.native[uuid]; !earlier {
+				b.decideNotTaken(uuid, "a UserPromptSubmit hook dropped it from Claude Code's queue")
+			}
+		}
+	}
 }
 
 // boundReads starts the bound of each delivery of ds with a native UUID: ds are the deliveries a
 // step ended without their echo (result), each of which waits for a read of the transcript from
-// now, in unechoed or in the stop that holds it. They share one timer of the bridge's clock.
+// now, in unechoed or in the stop that holds it. They share one timer of the bridge's clock. A
+// frame the evidence rule takes (stepEnded) has a bound of its own instead.
 func (b *bridge) boundReads(ds []delivery) {
 	var bound <-chan time.Time
 	for i := range ds {
+		if b.stepEnded(ds[i]) {
+			continue
+		}
 		if ds[i].uuid == "" {
 			continue
 		}
@@ -345,6 +412,7 @@ func (b *bridge) expireUnechoed() {
 		if i < b.covered {
 			covered--
 		}
+		b.settleWaiting(d.uuid, b.refuseUnread)
 	}
 	clear(b.unechoed[len(left):])
 	b.unechoed, b.covered, b.oldestBoundKnown = left, covered, false
@@ -399,6 +467,7 @@ func (b *bridge) expireQueue() {
 		if _, unread := b.unread[d.uuid]; unread {
 			b.log.Printf("Envoy delivery %s is refused: a delivery of its UUID was, since no read of the native transcript decided it, and none has since", d.id)
 			b.refuseUnread(d)
+			b.settleWaiting(d.uuid, b.refuseUnread)
 			return true
 		}
 		b.log.Printf("Envoy delivery %s is refused: no read of the native transcript has succeeded within %v of its arrival", d.id, unreadBound)
@@ -412,6 +481,7 @@ func (b *bridge) expireQueue() {
 			if d.legacy != "" {
 				b.unread[d.legacy] = math.MaxUint64
 			}
+			b.settleWaiting(d.uuid, b.refuseUnread)
 			return true
 		}
 		b.log.Printf("Envoy delivery %s waits on, owed no answer, for a read of the native transcript that succeeds, which has it written where Claude Code did not write it", d.id)
@@ -441,8 +511,12 @@ func (b *bridge) expireQueue() {
 // waited for a read that started after its step ended (expireUnechoed), and whether Claude Code
 // wrote it is unknown. Where it never wrote one, it waited for a read to load the snapshot
 // (expireQueue), and the answer says the bridge never wrote it. Each names why no read decided
-// it, and the newest read's failure where that failed (readFailure).
+// it, and the newest read's failure where that failed (readFailure). This retires d's local held
+// count without clearing its unresolved Dispatch attempt, and keeps a person's Send's refusal
+// (refused).
 func (b *bridge) refuseUnread(d delivery) {
+	b.retireHeld(d)
+	b.refusedLine(d, false)
 	_, wrote := b.offered[d.uuid]
 	var why error
 	if wrote {
@@ -469,6 +543,9 @@ func (b *bridge) refuseUnread(d delivery) {
 // is under way, the next, since the one under way may have passed the row Claude Code wrote. One
 // with none has nothing to look for and is answered errNotTaken.
 func (b *bridge) awaitUnechoed(d delivery) {
+	if b.stepEnded(d) {
+		d.readBound = nil
+	}
 	if d.uuid == "" {
 		d.respond(errNotTaken)
 		return
@@ -505,11 +582,22 @@ func (b *bridge) awaitUnechoed(d delivery) {
 // records a row of the same message (familyOf, superseded). Each answer is by the line's own UUID:
 // neither family's write answers the other's line taken, and a match of a message's UUIDs proves
 // no write.
-func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
+//
+// queued is d's being a line of the queue that a read just reconciled (reconciled). Lines that wait
+// in pending on its UUID then wait on d itself, unless a frame of that UUID is handed over, being
+// recorded, unechoed, in a stop's taking or queued ahead of d: they leave d in the queue, and an
+// answer that decides d for good decides them too (settleWaiting).
+func (b *bridge) answeredNatively(d delivery, earlier []delivery, queued bool) bool {
 	same := func(other delivery) bool { return other.uuid == d.uuid }
+	for _, held := range b.undecided {
+		if held.uuid == d.uuid {
+			b.holdUndecided(d)
+			return true
+		}
+	}
 	_, written := b.native[d.uuid]
 	waiting := slices.ContainsFunc(earlier, same)
-	awaiting := slices.ContainsFunc(b.taking, same)
+	awaiting := slices.ContainsFunc(b.taking, same) || b.recordingUUID == d.uuid
 	unechoed := slices.ContainsFunc(b.unechoed, same)
 	_, unread := b.unread[d.uuid]
 	var stop *turnStop
@@ -519,6 +607,13 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 			break
 		}
 	}
+	elsewhere := b.handed[d.uuid] != nil || waiting || awaiting || unechoed || stop != nil
+	for _, held := range b.pending {
+		if held.uuid == d.uuid && (!queued || elsewhere) {
+			b.pending = append(b.pending, d)
+			return true
+		}
+	}
 	held := written || waiting || awaiting || unechoed || stop != nil || unread
 	switch {
 	case d.legacy != "" && held:
@@ -526,7 +621,9 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 	case d.legacy != "":
 		if why := b.legacyWrite(d.legacy, earlier); why != "" {
 			b.log.Printf("Envoy delivery %s is not written: %s, so which attempt was written is unknown", d.id, why)
-			d.refuse(codeLegacyUnknown, why+"; this line was not written, and its answer proves no write")
+			reason := why + "; this line was not written, and its answer proves no write"
+			d.refuse(codeLegacyUnknown, reason)
+			b.settleWaiting(d.uuid, func(w delivery) { w.refuse(codeLegacyUnknown, reason) })
 			return true
 		}
 		b.claimLegacy(d)
@@ -539,13 +636,17 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 	}
 	switch {
 	case written:
-		d.respond(nil)
+		b.answerTaken(d, JournalEvidenceRow)
+		b.settleWaiting(d.uuid, func(w delivery) { b.answerTaken(w, JournalEvidenceRow) })
 	case unread:
 		b.log.Printf("Envoy delivery %s is refused: a delivery of its UUID was, since no read of the native transcript decided it, and none has since", d.id)
 		b.refuseUnread(d)
+		b.settleWaiting(d.uuid, b.refuseUnread)
 		if b.reading == nil {
 			b.readNative()
 		}
+	case (waiting || awaiting) && d.receipts:
+		b.joinHeld(d, earlier)
 	case waiting:
 		d.respond(errors.New("this native turn is already waiting for Claude Code"))
 	case awaiting:
@@ -570,6 +671,20 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 		return false
 	}
 	return true
+}
+
+// joinHeld answers d, a marked client's resubmission of a frame the bridge holds queued or handed
+// over, from what it holds, and never hands the frame over a second time: a frame the bridge keeps
+// unwritten until it can record it is answered frame_unrecorded again, and any other is answered
+// as that frame is decided (pending).
+func (b *bridge) joinHeld(d delivery, earlier []delivery) {
+	if i := slices.IndexFunc(earlier, func(q delivery) bool { return q.uuid == d.uuid }); i >= 0 && earlier[i].held && earlier[i].answer == nil {
+		b.log.Printf("Envoy delivery %s is a resubmission of a frame held unwritten", d.id)
+		d.refuse(codeFrameUnrecorded, "the bridge still holds this frame unwritten, and hands it over once it can record it")
+		return
+	}
+	b.log.Printf("Envoy delivery %s is a resubmission of a frame Claude Code has not decided: it is answered as that frame is", d.id)
+	b.pending = append(b.pending, d)
 }
 
 // legacyWrite is why a line of legacy UUID m may be, or become, the write of the message an exact
@@ -649,10 +764,12 @@ func (b *bridge) supersedeQueued() {
 }
 
 // supersede answers d, a line another attempt of its message supersedes for why, which the bridge
-// never writes.
+// never writes, and so each line that waits on it (settleWaiting).
 func (b *bridge) supersede(d delivery, why string) {
 	b.log.Printf("Envoy delivery %s is superseded: %s", d.id, why)
-	d.refuse(codeSuperseded, why+"; this line was not written")
+	reason := why + "; this line was not written"
+	d.refuse(codeSuperseded, reason)
+	b.settleWaiting(d.uuid, func(w delivery) { w.refuse(codeSuperseded, reason) })
 }
 
 // uuidFamily is a native UUID with its low 31 bits cleared. claude-envoy gives each attempt of a
@@ -701,14 +818,14 @@ func (b *bridge) indexFamily(uuid string) {
 // read cannot prove an existing write.
 //
 // from is where the last read that succeeded ended in each transcript file, nil before the first
-// one. Each file is read on from there (readNativeFile), so written holds the UUIDs of the rows
-// written since, every UUID of the file for one read from its start, and ended is where this
-// read ended in each file it found; total is how many bytes it read, and skipped each span it
-// passed over as not a transcript row.
-func (cfg Config) nativeWrites(from map[string]nativeFile) (written map[string]struct{}, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
-	written, ended = make(map[string]struct{}), make(map[string]nativeFile)
+// one. Each file is read on from there (readNativeFile), so rows holds what the rows written since
+// say, all of the file for one read from its start, and ended is where this read ended in each
+// file it found; total is how many bytes it read, and skipped each span it passed over as not a
+// transcript row.
+func (cfg Config) nativeWrites(from map[string]nativeFile) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
+	rows, ended = nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{})}, make(map[string]nativeFile)
 	if cfg.SessionID == "" || filepath.Base(cfg.SessionID) != cfg.SessionID {
-		return nil, nil, 0, nil, errors.New("the native transcript needs this session's id")
+		return nativeRows{}, nil, 0, nil, errors.New("the native transcript needs this session's id")
 	}
 	config := envValue(cfg.Env, "CLAUDE_CONFIG_DIR")
 	if config == "" {
@@ -716,7 +833,7 @@ func (cfg Config) nativeWrites(from map[string]nativeFile) (written map[string]s
 		if home == "" {
 			home, err = os.UserHomeDir()
 			if err != nil {
-				return nil, nil, 0, nil, err
+				return nativeRows{}, nil, 0, nil, err
 			}
 		}
 		config = filepath.Join(home, ".claude")
@@ -724,10 +841,10 @@ func (cfg Config) nativeWrites(from map[string]nativeFile) (written map[string]s
 	projects := filepath.Join(config, "projects")
 	entries, err := os.ReadDir(projects)
 	if errors.Is(err, os.ErrNotExist) {
-		return written, ended, 0, nil, nil
+		return rows, ended, 0, nil, nil
 	}
 	if err != nil {
-		return nil, nil, 0, nil, err
+		return nativeRows{}, nil, 0, nil, err
 	}
 	for _, entry := range entries {
 		link := entry.Type()&os.ModeSymlink != 0
@@ -746,29 +863,29 @@ func (cfg Config) nativeWrites(from map[string]nativeFile) (written map[string]s
 			}
 		}
 		if err != nil {
-			return nil, nil, 0, nil, err
+			return nativeRows{}, nil, 0, nil, err
 		}
-		end, read, rows, err := readNativeFile(file, from[path], written)
+		end, read, spans, err := readNativeFile(file, from[path], rows)
 		closeErr := file.Close()
 		if err != nil {
-			return nil, nil, 0, nil, fmt.Errorf("read native user UUIDs: %w", err)
+			return nativeRows{}, nil, 0, nil, fmt.Errorf("read native user UUIDs: %w", err)
 		}
 		if closeErr != nil {
-			return nil, nil, 0, nil, closeErr
+			return nativeRows{}, nil, 0, nil, closeErr
 		}
 		ended[path] = end
 		total += read
-		skipped = append(skipped, rows...)
+		skipped = append(skipped, spans...)
 	}
-	return written, ended, total, skipped, nil
+	return rows, ended, total, skipped, nil
 }
 
-// readNativeFile reads the user UUIDs of file into written, from where last ended where file is
-// the file last read and is no shorter than that, and from its start otherwise: a file replaced,
-// or cut, holds rows the last read never saw before that offset. It answers where this read
-// ended, how many bytes it read and each span it skipped, by its offset in the file. A file that
-// cannot seek, such as a pipe, is read from the start, where it always begins.
-func readNativeFile(file *os.File, last nativeFile, written map[string]struct{}) (nativeFile, int64, []skippedText, error) {
+// readNativeFile reads the rows of file into rows, from where last ended where file is the file
+// last read and is no shorter than that, and from its start otherwise: a file replaced, or cut,
+// holds rows the last read never saw before that offset. It answers where this read ended, how
+// many bytes it read and each span it skipped, by its offset in the file. A file that cannot
+// seek, such as a pipe, is read from the start, where it always begins.
+func readNativeFile(file *os.File, last nativeFile, rows nativeRows) (nativeFile, int64, []skippedText, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return nativeFile{}, 0, nil, err
@@ -782,19 +899,26 @@ func readNativeFile(file *os.File, last nativeFile, written map[string]struct{})
 			return nativeFile{}, 0, nil, err
 		}
 	}
-	read, skipped, err := readNativeWrites(file, written)
+	read, skipped, err := readNativeWrites(file, rows)
 	for i := range skipped {
 		skipped[i].path, skipped[i].offset = file.Name(), start+skipped[i].offset
 	}
 	return nativeFile{info: info, end: start + read}, read, skipped, err
 }
 
-// readNativeWrites reads the user UUIDs of source's complete rows into written, and answers how
-// many bytes those rows take, the offset, from where source started, just past the last of them,
-// and each span of a complete line that is not a transcript row (parseLine), by its offset and
-// length. That span proves no write, and its bytes count as read, so it stops neither this read
-// nor the next.
-func readNativeWrites(source io.Reader, written map[string]struct{}) (int64, []skippedText, error) {
+// nativeRows is what reads of the native transcript found: the user UUIDs Claude Code wrote a row
+// or a fold of (written), and those a UserPromptSubmit hook dropped from its queue (dropped).
+type nativeRows struct {
+	written map[string]struct{}
+	dropped map[string]struct{}
+}
+
+// readNativeWrites reads what source's complete rows say into rows, and answers how many bytes
+// those rows take, the offset, from where source started, just past the last of them, and each
+// span of a complete line that is not a transcript row (parseLine), by its offset and length.
+// That span proves no write, and its bytes count as read, so it stops neither this read nor the
+// next.
+func readNativeWrites(source io.Reader, rows nativeRows) (int64, []skippedText, error) {
 	reader := bufio.NewReader(source)
 	var read int64
 	var skipped []skippedText
@@ -811,8 +935,17 @@ func readNativeWrites(source io.Reader, written map[string]struct{}) (int64, []s
 		if start > 0 {
 			skipped = append(skipped, skippedText{offset: read, bytes: start, rowAfter: start < len(line)})
 		}
-		if row.Type == "user" && row.Message.Role == "user" && row.UUID != "" {
-			written[row.UUID] = struct{}{}
+		row.addUserInputs(rows.written)
+		// A fold attachment names the input it folded by source_uuid; its delivery_id is an id of
+		// Claude Code's own that no input carries.
+		if row.Type == "attachment" && row.Attachment.Type == "queued_command" && row.Attachment.SourceUUID != "" {
+			rows.written[row.Attachment.SourceUUID] = struct{}{}
+		}
+		// A hook's drop names the input by commandUuid (cg/fold-withheld-310, transcript line
+		// 46). Every other removal's reason, absorbed_mid_turn among them, says nothing of a
+		// refusal: an absorbed input was taken into the running turn.
+		if row.Type == "queue-operation" && row.Operation == "remove" && row.Reason == "dropped_by_hook" && row.CommandUUID != "" {
+			rows.dropped[row.CommandUUID] = struct{}{}
 		}
 		read += int64(len(line))
 	}
@@ -825,6 +958,30 @@ type transcriptRow struct {
 	Message struct {
 		Role string `json:"role"`
 	} `json:"message"`
+	Attachment struct {
+		Type       string `json:"type"`
+		SourceUUID string `json:"source_uuid"`
+	} `json:"attachment"`
+	Operation   string `json:"operation"`
+	Reason      string `json:"reason"`
+	CommandUUID string `json:"commandUuid"`
+	// MergedSendUUIDs lists the earlier frames a fold's user row holds: the row's own uuid is
+	// its last frame's (Claude Code 2.1.310 and 2.1.311, the promptId probe's fold rows).
+	MergedSendUUIDs []string `json:"mergedSendUuids"`
+}
+
+// addUserInputs records the UUIDs of the inputs a user row holds as written: its own, and each
+// one a fold merged into it.
+func (row transcriptRow) addUserInputs(written map[string]struct{}) {
+	if row.Type != "user" || row.Message.Role != "user" || row.UUID == "" {
+		return
+	}
+	written[row.UUID] = struct{}{}
+	for _, merged := range row.MergedSendUUIDs {
+		if merged != "" {
+			written[merged] = struct{}{}
+		}
+	}
 }
 
 // parseLine parses line, one complete line of the transcript, as a row, and answers the row and

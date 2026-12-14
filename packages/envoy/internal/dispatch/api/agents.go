@@ -20,6 +20,8 @@ type agentResponse struct {
 	envoy.Session
 	OpenAsks     int     `json:"open_asks"`
 	LastActivity *string `json:"last_activity"`
+	HeldCount    *int    `json:"held_count,omitempty"`
+	HeldReason   *string `json:"held_reason" enum:"record_unsaved,behind_undecided,output_unsaved"`
 }
 
 // agentOpenAskCounts counts each session's open asks on open issues and on project documents. The
@@ -161,6 +163,11 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
+	held, err := s.sessionHeldStates(r.Context(), sessionIDs)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
 
 	rows := make([]agentResponse, 0, len(sessions))
 	for _, session := range sessions {
@@ -176,6 +183,8 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 			Session:      session,
 			OpenAsks:     openAsks[session.SessionID],
 			LastActivity: lastActivity,
+			HeldCount:    new(held[session.SessionID].HeldCount),
+			HeldReason:   held[session.SessionID].HeldReason,
 		})
 	}
 	return rows, true
@@ -226,6 +235,8 @@ type agentStateRow struct {
 	Capabilities []string `json:"capabilities"`
 	State        string   `json:"state" enum:"live,unresponsive"`
 	LastSeen     *int64   `json:"last_seen"`
+	HeldCount    *int     `json:"held_count,omitempty"`
+	HeldReason   *string  `json:"held_reason" enum:"record_unsaved,behind_undecided,output_unsaved"`
 }
 
 type agentStatesQuery struct {
@@ -278,6 +289,19 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 			row.LastSeen = &session.LastSeen
 		}
 		rows = append(rows, row)
+	}
+	sessionIDs := make([]string, len(rows))
+	for index := range rows {
+		sessionIDs[index] = rows[index].SessionID
+	}
+	held, err := s.sessionHeldStates(r.Context(), sessionIDs)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	for index := range rows {
+		rows[index].HeldCount = new(held[rows[index].SessionID].HeldCount)
+		rows[index].HeldReason = held[rows[index].SessionID].HeldReason
 	}
 	slices.SortFunc(rows, func(left, right agentStateRow) int { return strings.Compare(left.SessionID, right.SessionID) })
 	WriteJSON(w, http.StatusOK, pageOf(rows, query.pageQuery))

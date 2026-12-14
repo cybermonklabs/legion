@@ -1256,6 +1256,7 @@ test("From an answer without links, References names the agent that owns a conve
       {
         capabilities: [],
         dir: "/w",
+        held_reason: null,
         host: "host",
         last_activity: null,
         last_seen: 1,

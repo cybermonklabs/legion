@@ -208,6 +208,7 @@ go_test(
         "search_text_test.go",
         "search_text_upgrade_test.go",
         "search_vector_test.go",
+        "session_output_holds_migration_test.go",
         "session_projects_test.go",
         "session_settings_test.go",
         "session_titles_deadlock_test.go",

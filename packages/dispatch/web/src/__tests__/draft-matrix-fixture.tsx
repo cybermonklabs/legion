@@ -562,6 +562,7 @@ export function drawInboxColumn(
 export const planner: Agent = {
   capabilities: ["aside", "btw"],
   dir: "/workspaces/planner",
+  held_reason: null,
   host: "build-host",
   last_activity: new Date(Date.now() - 60_000).toISOString(),
   last_seen: Date.now() - 30_000,

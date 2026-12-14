@@ -1,11 +1,18 @@
 import { z } from "zod";
 import { ActorSchema, InboundBySchema } from "./dispatch-api-core";
+import { DeliveryHeldReasonSchema } from "./dispatch-api-messages";
 
 /**
  * The sessions Dispatch knows: the registry rows the Agents page lists, who is subscribed to an
  * owner's topics, the payload of `subscription.remove_requested` and `subscription.removed`, and
  * the payload of `role.undelivered`, an event's copy for a role that reached no session.
  */
+
+export const SessionHeldReasonSchema = z.enum([
+  ...DeliveryHeldReasonSchema.options,
+  "output_unsaved",
+]);
+export type SessionHeldReason = z.output<typeof SessionHeldReasonSchema>;
 
 // SubscriptionRemovedEventPayload is the wire payload of subscription.removed:
 // a human unsubscribed session_id from topics on this issue or document, and

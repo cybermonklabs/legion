@@ -344,6 +344,7 @@ const SESSION = "01a1058e-f14f-7684-87eb-3dc885955551";
 const renamed: Agent = {
   capabilities: [],
   dir: "/workspaces/planner",
+  held_reason: null,
   host: "host-a",
   last_activity: null,
   last_seen: 1_700_000_000_000,

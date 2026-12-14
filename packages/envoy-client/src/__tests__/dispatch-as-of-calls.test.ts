@@ -194,6 +194,7 @@ function issueRead() {
 const HOLDER_AGENT: Agent = {
   capabilities: [],
   dir: "/workspace",
+  held_reason: null,
   host: "omp",
   last_activity: null,
   last_seen: Date.parse(AT),

@@ -157,7 +157,7 @@ import {
   type StopQueueMark,
   type StopWithdrawal,
 } from "./claude-stop"
-import { readClaudeNativeUserRows } from "./claude-transcript"
+import { createClaudePromptFrames, readClaudeNativeUserRows } from "./claude-transcript"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -174,8 +174,11 @@ import {
   createInboxNotifier,
   INBOX_ATTEMPT_ROWS_VARIABLE,
   INBOX_CAPABILITIES,
+  INBOX_RECEIPTS_VARIABLE,
   INBOX_STOP_VARIABLE,
   INBOX_VARIABLE,
+  InboxGiveUpError,
+  InboxUnrecordedSendError,
 } from "./legion-inbox"
 import {
   createPhaseHookEndpoint,
@@ -338,7 +341,17 @@ export interface ChannelWithdrawal {
   readonly reason: string
 }
 
-export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
+/** The Legion bridge's answer that holds a marked line (`InboxHoldCode`, `./legion-inbox`): no
+ *  refusal and no take. `decided` resolves once the bridge's `settled` line reports the take, and
+ *  rejects with the bridge's refusal (`InboxGiveUpError` at its third). Until then the frame stays
+ *  owned: the relay keeps it held with `progress`, and the Send stays not yet known. */
+export interface ChannelHold {
+  readonly outcome: "held"
+  readonly code: "undecided" | "take_unrecorded" | "frame_unrecorded"
+  readonly decided: Promise<"taken">
+}
+
+export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal | ChannelHold
 
 export interface ChannelNotifier {
   /** Notifiers that cannot withdraw a delivery may resolve without an outcome. */
@@ -359,9 +372,12 @@ export interface ChannelInboxEntry {
 
 type RelaySettlement = "done" | "nak"
 type ReplyOnClose = () => Promise<RelaySettlement>
+/** What a frame's run answers: its outcome, or a settlement that comes later: a returned slash
+ *  command's Dispatch answer, or a held line's (`ChannelHold`), `true` once the bridge's `settled`
+ *  line reports the take. */
 type ChannelDeliveryResult =
   | ChannelDeliveryOutcome
-  | { readonly settlement: Promise<RelaySettlement> }
+  | { readonly settlement: Promise<RelaySettlement | true> }
 type PreparedChannelHandoff =
   | { readonly handoff: PreparedUserTurn["handoff"] }
   | { readonly settle: ReplyOnClose }
@@ -1514,6 +1530,9 @@ export function createChannelDelivery(input: {
           () => undefined,
         )
       }
+      /** A held line's settlement (`ChannelHold`): the frame keeps its claim on the attempt's
+       *  handoff until it settles, since the delivery stays owned and not yet known until then. */
+      let holding: Promise<unknown> | undefined
       const run = queued<ChannelDeliveryResult>(async () => {
         const write = prepared === undefined ? undefined : await prepared
         if (entry?.admission !== undefined) {
@@ -1533,6 +1552,17 @@ export function createChannelDelivery(input: {
                 return input.notifier.notification(notification(rendered, rendered.content))
               })
             : await write.handoff()
+        if (typeof outcome === "object" && outcome.outcome === "held") {
+          const settlement = outcome.decided.then(() => {
+            if (write === undefined && rendered.delivery?.resource === "message") {
+              input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
+            }
+            list(rendered)
+            return true as const
+          })
+          holding = settlement
+          return { settlement }
+        }
         if (typeof outcome === "object") {
           // The bridge withdraws only a person's message, which a card never carries.
           if (write === undefined || rendered.delivery === undefined) {
@@ -1554,8 +1584,18 @@ export function createChannelDelivery(input: {
         list(rendered)
         return true
       })
+      // Resolved in the run's own settlement where nothing is held, before the caller's await on
+      // the run resumes: a recovery the caller starts then finds the frame ended.
       void run.then(
-        () => frameDone.resolve(),
+        () => {
+          if (holding === undefined) frameDone.resolve()
+          else {
+            void holding.then(
+              () => frameDone.resolve(),
+              () => frameDone.resolve(),
+            )
+          }
+        },
         () => frameDone.resolve(),
       )
       if (entry === undefined) return run
@@ -2523,11 +2563,36 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   /**
+   * Settles a held frame the bridge gave up at its third refusal (`InboxGiveUpError`) as the relay
+   * settles a frame at its own third failure: the session is shown the frame's failure notice,
+   * and the frame is answered `done` once somebody was told, and `nak` when nobody was, so the
+   * stream keeps the message.
+   */
+  const settleGivenUp = async (
+    owner: Relay,
+    frame: ConsumerFrame,
+    error: InboxGiveUpError,
+  ): Promise<void> => {
+    sessionStderr(`envoy-channel: ${error.message}; this session gets its failure notice\n`)
+    const { envelope } = renderInbound(frame.data, owner.sessionID, frame.subject)
+    const told =
+      envelope !== undefined && (await ledger.liveFailed(owner.sessionID, envelope, error))
+    if (!told) {
+      frame.nak()
+      return
+    }
+    frame.done()
+    owner.delivery.persist()
+  }
+
+  /**
    * Hands one relay frame to the channel and answers it once Claude Code has it:
    * `done` once the host confirmed the write (`createChannelDelivery`) and the ledger recorded
    * the frame, or once it is skipped, suppressed (a late BTW), rejected (once the reply is
    * posted) or already shown. A write that fails throws, which the relay answers `nak`, so the
-   * listener sends the frame again (from its third delivery on, `done` with a failure notice).
+   * listener sends the frame again (from its third delivery on, `done` with a failure notice). A
+   * person's Send the bridge could not record (`InboxUnrecordedSendError`) is answered `nak` here
+   * instead, with no throw, so its refusals count toward no give-up and no notice ever names it.
    * Releasing a frame lets the next one prepare without settling this one. Both channel queues
    * stay within the relay's existing window of unacknowledged frames.
    */
@@ -2576,6 +2641,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         return
       }
       claim.release()
+      if (error instanceof InboxGiveUpError) {
+        await settleGivenUp(owner, frame, error)
+        return
+      }
+      if (error instanceof InboxUnrecordedSendError) {
+        frame.nak()
+        return
+      }
       throw error
     } finally {
       owner.handoffs.delete(handoff)
@@ -4151,14 +4224,15 @@ export interface NativeTranscript {
 }
 
 /**
- * The Claude Code transcript both of a session's readers of it read: the restore's check of its
- * restored Sends (`restoredNativeUserRows`) and the live view. The directory is Claude Code's
+ * The Claude Code transcript each of a session's readers of it reads: the restore's check of its
+ * restored Sends (`restoredNativeUserRows`), the live view, and the phase hook's confirmation of
+ * the prompts Claude Code saved (`PhaseHookDeps.promptFrames`). The directory is Claude Code's
  * config directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`), and the native session id is the
  * session id where the session follows `/clear`; under the QA override `ENVOY_SESSION_ID`, which
  * names an Envoy identity that follows none, it is the id the mod reports (`modSessionId`), else
  * the one Claude Code started this process with (`CLAUDE_CODE_SESSION_ID`). Undefined where no
- * native id is known: neither reader reads a transcript then, and the restore's restored Sends
- * wait for a later read.
+ * native id is known: no reader reads a transcript then, the restore's restored Sends wait for a
+ * later read, and so do the phase hook's pending prompts.
  */
 export function claudeNativeTranscript(
   env: Readonly<Record<string, string | undefined>>,
@@ -4312,6 +4386,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     directory,
   )
   const stateDirectory = pluginStateDirectory()
+  const booting = new AbortController()
   // In a Legion pane a person's message goes to the bridge's inbox, which makes it a user turn;
   // in a terminal session everything this server writes goes through the mod.
   const inboxSocket = configuredValue(process.env[INBOX_VARIABLE])
@@ -4325,7 +4400,15 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const inbox =
     inboxSocket === undefined
       ? undefined
-      : createInboxNotifier(inboxSocket, process.env[INBOX_ATTEMPT_ROWS_VARIABLE])
+      : createInboxNotifier(
+          inboxSocket,
+          process.env[INBOX_ATTEMPT_ROWS_VARIABLE],
+          process.env[INBOX_RECEIPTS_VARIABLE],
+          {
+            signal: booting.signal,
+            log: (text) => serverStderr(`envoy-channel: ${text}\n`),
+          },
+        )
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
@@ -4382,6 +4465,15 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // The live id, which follows a `/clear`: the marker is the session's own, in the state directory
   // the turn-end stale-ask hook reads for the id its `Stop` names.
   const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
+  // INFRA-1026: the link to this session's Claude Code mod, bound below once the MCP transport is
+  // up. It is this process's own socket, closed with the server. `linked` resolves with it for
+  // the live view, which also needs the NATS connection this function opens further down.
+  let modLink: ModLink | undefined
+  const linked = Promise.withResolvers<ModLink>()
+  /** The Claude Code transcript every one of this session's readers of it reads
+   *  (`claudeNativeTranscript`). */
+  const nativeTranscript = claudeNativeTranscript(process.env, () => modLink?.sessionId())
+  const promptFrames = createClaudePromptFrames()
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
@@ -4391,13 +4483,20 @@ export async function runEnvoyChannelServer(): Promise<void> {
           booted: claimBooted.promise,
           firstTurnStarted: () => reportFirstTurn?.(),
           sessionStateDirectory,
+          promptFrames: async () => {
+            const transcript = nativeTranscript(identity.id)
+            if (transcript === undefined) {
+              throw new Error("Claude Code has named no native session id for this session")
+            }
+            return await promptFrames(transcript.configDir, transcript.sessionId)
+          },
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
           inbox:
             inbox === undefined
               ? undefined
-              : async (text) => {
-                  await inbox.notification({ content: text })
+              : async (text, eventId) => {
+                  await inbox.notification({ content: text, eventId })
                 },
           publish: client.publish,
           env: process.env,
@@ -4410,7 +4509,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefinitions }))
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     if (phaseHook !== undefined && request.params.name === PHASE_HOOK_TOOL_NAME) {
-      return mcpResult(await phaseHook.handle(request.params.arguments))
+      return mcpResult(await phaseHook.handle(request.params.arguments, extra.signal))
     }
     if (daemon !== undefined && request.params.name === LEGION_TOOL_NAME) {
       const legionRuntime: LegionToolRuntime = {
@@ -4460,14 +4559,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
       return { content: [{ type: "text", text: messageFor(error) }], isError: true }
     }
   })
-  // INFRA-1026: the link to this session's Claude Code mod, bound below once the MCP transport is
-  // up. It is this process's own socket, closed with the server. `linked` resolves with it for
-  // the live view, which also needs the NATS connection this function opens further down.
-  let modLink: ModLink | undefined
-  const linked = Promise.withResolvers<ModLink>()
-  /** The Claude Code transcript both of this session's readers of it read
-   *  (`claudeNativeTranscript`). */
-  const nativeTranscript = claudeNativeTranscript(process.env, () => modLink?.sessionId())
   // The Agents page's live view of this session, once both the link and the connection are up.
   let agentStream: AgentStreamRunner | undefined
   // The session itself, as this server drives it (`./mod-session`). The link binds after this
@@ -4509,7 +4600,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
   }
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
-  const booting = new AbortController()
 
   const stopped = Promise.withResolvers<void>()
   let session: ChannelSession | undefined

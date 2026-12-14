@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "count": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "reason": {
+      "enum": [
+        "record_unsaved",
+        "behind_undecided",
+        "output_unsaved"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

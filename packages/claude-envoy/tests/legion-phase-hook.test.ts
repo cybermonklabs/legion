@@ -1,5 +1,5 @@
 import { expect, jest, test } from "bun:test"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
@@ -15,6 +15,8 @@ import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
 import pkg from "../package.json" with { type: "json" }
+import { createClaudePromptFrames } from "../src/claude-transcript"
+import { inboxUserUUID } from "../src/inbox-uuid"
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
@@ -43,6 +45,9 @@ const implementer: ClaimCapability = {
 }
 
 const WORK = "the implementing phase of LEGION-208"
+/** Input frames the bridge writes, each one prompt's. */
+const FRAME = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+const SECOND_FRAME = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 const REMINDER = owedReminder(WORK)
 /** The stand-in daemon's answers to `POST /legion/v1/claims/owed`. */
 const owesWork = () => Response.json({ owes: true, work: WORK })
@@ -74,14 +79,20 @@ function recorded(state: string, count: number, extra: Record<string, unknown> =
 interface Harness {
   readonly endpoint: PhaseHookEndpoint
   readonly file: string
-  /** The record on disk, or undefined when nothing has been written. */
+  /** The reminder's record on disk, or undefined when nothing has been written: the entry the
+   * shared machine keeps and this host's keys, without the prompts and frames the endpoint keeps
+   * beside them (`pending`). */
   readonly record: () => Promise<unknown>
+  /** The prompts the record holds pending, by prompt id. */
+  readonly pending: () => Promise<readonly string[]>
   /** The record as it stood when the daemon was asked what the claim owes. */
   readonly recordAtDaemonRead: () => unknown
   /** Every route this endpoint asked the daemon for, in order. */
   readonly daemonPaths: readonly string[]
   /** The lines this endpoint wrote into the bridge's inbox, in order. */
   readonly inbox: readonly string[]
+  /** The input frame each of those lines becomes (`inboxUserUUID` of its event id). */
+  readonly inboxFrames: readonly string[]
   readonly published: readonly PublishInput[]
   readonly reports: readonly ActivityInput[]
   /** Every question this endpoint asked the daemon about what the claim owes, in order. */
@@ -92,6 +103,10 @@ interface Harness {
   readonly boot: () => void
   /** How often the endpoint has said a turn of this session started (`firstTurnStarted`). */
   readonly turnsStarted: () => number
+  /** Claude Code submitting one prompt of the input frames `frames`: the `UserPromptSubmit` hook
+   * call under `promptId`, then the submission's user row in the transcript, which Claude Code
+   * writes after the hook returns; resolves once the endpoint has confirmed it. */
+  readonly submit: (promptId: string, frames: readonly string[]) => Promise<void>
   /** The session's Dispatch state directory, where `update-answered` lives. */
   readonly stateDirectory: string
   readonly lines: readonly string[]
@@ -123,10 +138,21 @@ async function harness(
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
   const file = phaseStallFile(directory, SESSION)
   const stateDirectory = join(directory, "dispatch-state", SESSION)
+  const transcript = join(directory, "projects", "-work", `${SESSION}.jsonl`)
   if (options.record !== undefined) await writeFile(file, options.record)
+  const raw = async (): Promise<Record<string, unknown> | undefined> => {
+    const text = await readFile(file, "utf8").catch(() => undefined)
+    return text === undefined ? undefined : (JSON.parse(text) as Record<string, unknown>)
+  }
   const record = async (): Promise<unknown> => {
-    const raw = await readFile(file, "utf8").catch(() => undefined)
-    return raw === undefined ? undefined : JSON.parse(raw)
+    const held = await raw()
+    if (held === undefined) return undefined
+    const { pendingPrompts: _pending, countedFrames: _counted, ownFrames: _own, ...shown } = held
+    return shown
+  }
+  const pending = async (): Promise<readonly string[]> => {
+    const prompts = (await raw())?.["pendingPrompts"]
+    return Array.isArray(prompts) ? prompts.map((prompt) => prompt.promptId) : []
   }
   let atRead: unknown
   let owed = options.owed ?? owesWork
@@ -152,6 +178,8 @@ async function harness(
   })
   const lines: string[] = []
   const inbox: string[] = []
+  const inboxFrames: string[] = []
+  const promptFrames = createClaudePromptFrames()
   const published: PublishInput[] = []
   const reports: ActivityInput[] = []
   let turnsStarted = 0
@@ -164,6 +192,7 @@ async function harness(
       turnsStarted += 1
     },
     sessionStateDirectory: () => stateDirectory,
+    promptFrames: () => promptFrames(directory, SESSION),
     readOwed: (question, signal) => daemon.owed(question, { signal }),
     // Through the daemon client, as the channel server sends it, so the signal the bound aborts
     // reaches the stand-in daemon's request.
@@ -175,8 +204,9 @@ async function harness(
     inbox:
       options.inbox === false
         ? undefined
-        : async (text) => {
+        : async (text, eventId) => {
             inbox.push(text)
+            inboxFrames.push(inboxUserUUID(eventId))
             if (options.inboxAnswer !== undefined) await options.inboxAnswer(inbox.length)
           },
     publish: async (input) => {
@@ -190,8 +220,10 @@ async function harness(
     endpoint,
     file,
     record,
+    pending,
     recordAtDaemonRead: () => atRead,
     inbox,
+    inboxFrames,
     daemonPaths: paths,
     published,
     reports,
@@ -201,6 +233,26 @@ async function harness(
     },
     boot: booted.resolve,
     turnsStarted: () => turnsStarted,
+    submit: async (promptId, frames) => {
+      expect(await endpoint.handle({ event: "UserPromptSubmit", promptId })).toEqual({})
+      await mkdir(join(directory, "projects", "-work"), { recursive: true })
+      const merged = frames.slice(0, -1)
+      await appendFile(
+        transcript,
+        `${JSON.stringify({
+          type: "user",
+          sessionId: SESSION,
+          uuid: frames.at(-1),
+          promptId,
+          ...(merged.length === 0 ? {} : { mergedSendUuids: merged }),
+          message: { role: "user", content: [{ type: "text", text: "Implement LEGION-208." }] },
+        })}\n`,
+      )
+      await waitFor(
+        async () => !(await pending()).includes(promptId),
+        `the submission of ${promptId} to be confirmed`,
+      )
+    },
     stateDirectory,
     lines,
     close: async () => {
@@ -401,7 +453,7 @@ test("a fresh launch whose first turn ends in StopFailure is reported by the tim
   })
   try {
     boot()
-    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    await endpoint.handle({ event: "UserPromptSubmit", promptId: "prompt-1" })
     expect(
       await endpoint.handle({
         event: "StopFailure",
@@ -428,7 +480,7 @@ test("a fresh launch whose refused turn ran a tool is reported by the timer as b
   })
   try {
     boot()
-    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    await endpoint.handle({ event: "UserPromptSubmit", promptId: "prompt-1" })
     // The tool may have started a background task, and the `StopFailure` that ends the turn
     // cannot say whether it did.
     await endpoint.handle({ event: "PostToolUse", toolName: "Bash", agentId: "" })
@@ -796,7 +848,7 @@ test("a stop that ends a worker's turn reports its activity and arms the reminde
     },
   })
   try {
-    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    await endpoint.handle({ event: "UserPromptSubmit", promptId: "prompt-1" })
     jest.useFakeTimers()
     const stoppedAt = Date.now()
     expect(endpoint.bridgeStopSettled("stopped")).toBeUndefined()
@@ -822,7 +874,7 @@ test("a stop that ends a worker's turn gives no Stop continuation", async () => 
     record: recorded("active", 0),
   })
   try {
-    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    await endpoint.handle({ event: "UserPromptSubmit", promptId: "prompt-1" })
     jest.useFakeTimers()
     expect(endpoint.bridgeStopSettled("stopped")).toBeUndefined()
     await Promise.resolve()
@@ -842,7 +894,7 @@ test("a stop that ends a worker's turn gives no Stop continuation", async () => 
 test("a stop answered nothing to stop, or one that did not take, changes nothing in the reminder", async () => {
   const { endpoint, record, reports, asked, inbox, close } = await harness({ claim: implementer })
   try {
-    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    await endpoint.handle({ event: "UserPromptSubmit", promptId: "prompt-1" })
     const before = await record()
     jest.useFakeTimers()
     endpoint.bridgeStopSettled("nothing")
@@ -944,8 +996,72 @@ test("a ready_for_update answer blocks no Stop: the answering turn ends, and not
   }
 })
 
-test("the prompt that carries this endpoint's own reminder does not reset its count", async () => {
+// Claude Code cancels a running `Stop` hook when an interrupt ends the turn, and the MCP client
+// then sends `notifications/cancelled` for the hook's tool call, which aborts the call's signal on
+// the server (`extra.signal`). A reminder the cancelled hook would block with never reaches the
+// model.
+test("a Stop hook Claude Code cancelled before it settled settles nothing", async () => {
+  const { endpoint, record, asked, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+  })
+  try {
+    const cancelled = new AbortController()
+    cancelled.abort()
+    expect(
+      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." }, cancelled.signal),
+    ).toEqual({})
+    expect(asked).toEqual([])
+    expect(reports).toEqual([])
+    expect(await record()).toEqual({ state: "active", count: 0, reported: false })
+  } finally {
+    await close()
+  }
+})
+
+test("a Stop hook cancelled after its reminder was counted uncounts it, and the timer brings the reminder instead", async () => {
+  const daemon = Promise.withResolvers<Response>()
+  const reportStarted = Promise.withResolvers<void>()
   const { endpoint, record, inbox, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    activity: () => {
+      reportStarted.resolve()
+      return daemon.promise
+    },
+  })
+  try {
+    const cancelled = new AbortController()
+    const answered = endpoint.handle(
+      { event: "Stop", lastAssistantMessage: "Pushed." },
+      cancelled.signal,
+    )
+    // The settle counted the reminder it would block with, and the report after it is running.
+    await reportStarted.promise
+    expect(await record()).toEqual({
+      state: "active",
+      count: 1,
+      reported: false,
+      lastMessage: "Pushed.",
+    })
+    cancelled.abort()
+    daemon.resolve(new Response(null, { status: 204 }))
+    expect(await answered).toEqual({})
+    await waitFor(async () => inbox.length === 1, "the timer's reminder in place of the block")
+    expect(inbox).toEqual([REMINDER])
+    expect(await record()).toEqual({
+      state: "active",
+      count: 1,
+      reported: false,
+      lastMessage: "Pushed.",
+    })
+  } finally {
+    await close()
+  }
+})
+
+test("the submission of this endpoint's own reminder does not reset its count", async () => {
+  const { endpoint, record, inbox, inboxFrames, submit, close } = await harness({
     record: recorded("active", 1),
     claim: implementer,
   })
@@ -956,7 +1072,7 @@ test("the prompt that carries this endpoint's own reminder does not reset its co
     await waitFor(async () => inbox.length > 0, "the timer's reminder to reach the inbox")
     const said = { reported: false, lastMessage: "Still here." }
     expect(await record()).toEqual({ state: "active", count: 2, ...said })
-    expect(await endpoint.handle({ event: "UserPromptSubmit", prompt: inbox[0] ?? "" })).toEqual({})
+    await submit("reminder-prompt", [inboxFrames[0] ?? ""])
     expect(await record()).toEqual({ state: "active", count: 2, ...said })
   } finally {
     await close()
@@ -971,14 +1087,14 @@ test("every prompt submitted says a turn of this session has started, before the
   // runs before any claim exists, since it writes the transcript the boot waits for — as for
   // an architect's turn, and the server decides what each comes to.
   const seeding = await harness()
-  expect(await seeding.endpoint.handle({ event: "UserPromptSubmit", prompt: "/rename" })).toEqual(
+  expect(await seeding.endpoint.handle({ event: "UserPromptSubmit", promptId: "rename" })).toEqual(
     {},
   )
   expect(seeding.turnsStarted()).toBe(1)
   await seeding.close()
 
   const architect = await harness({ claim: { ...implementer, role: "architect" } })
-  await architect.endpoint.handle({ event: "UserPromptSubmit", prompt: "plan it" })
+  await architect.endpoint.handle({ event: "UserPromptSubmit", promptId: "plan" })
   expect(architect.turnsStarted()).toBe(1)
   await architect.close()
 
@@ -986,8 +1102,8 @@ test("every prompt submitted says a turn of this session has started, before the
   await worker.endpoint.handle({ event: "PostToolUse", toolName: "Bash" })
   await worker.endpoint.handle({ event: "Stop" })
   expect(worker.turnsStarted()).toBe(0)
-  await worker.endpoint.handle({ event: "UserPromptSubmit", prompt: "implement it" })
-  await worker.endpoint.handle({ event: "UserPromptSubmit", prompt: "and again" })
+  await worker.endpoint.handle({ event: "UserPromptSubmit", promptId: "implement" })
+  await worker.endpoint.handle({ event: "UserPromptSubmit", promptId: "again" })
   // Once per prompt: the step behind the signal claims once however often it is run
   // (`claimRoleAtFirstTurn`, `@legion/pi-shared/legion-claim-core`).
   expect(worker.turnsStarted()).toBe(2)
@@ -999,11 +1115,11 @@ test("every prompt submitted says a turn of this session has started, before the
   await worker.close()
 })
 
-// `UserPromptSubmit` also removes the `ready_for_update` marker the `legion` tool left for the
-// turn-end stale-ask check (`../src/update-answered-marker`), before the claim gate, so a pane
+// A saved prompt also removes the `ready_for_update` marker the `legion` tool left for the
+// turn-end stale-ask check (`../src/update-answered-marker`), whatever the pane's claim, so a pane
 // with no claim yet and an architect's pane clear it too: the new turn is a run the check may
 // continue again, and a refused call moves nothing.
-test("UserPromptSubmit removes the update-answered marker, with or without a claim and for an architect", async () => {
+test("a saved prompt removes the update-answered marker, with or without a claim and for an architect", async () => {
   for (const [label, claim] of [
     ["with no claim yet", undefined],
     ["for an architect", { ...implementer, role: "architect" as const }],
@@ -1020,13 +1136,10 @@ test("UserPromptSubmit removes the update-answered marker, with or without a cla
       expect(updateAnsweredMarked(run.stateDirectory), `${label}: still marked after refusal`).toBe(
         true,
       )
-      expect(
-        await run.endpoint.handle({ event: "UserPromptSubmit", prompt: "Start the next turn." }),
-      ).toEqual({})
-      expect(
-        updateAnsweredMarked(run.stateDirectory),
-        `${label}: cleared on UserPromptSubmit`,
-      ).toBe(false)
+      await run.submit("next-turn", [FRAME])
+      expect(updateAnsweredMarked(run.stateDirectory), `${label}: cleared by the saved turn`).toBe(
+        false,
+      )
     } finally {
       await run.close()
     }
@@ -1036,19 +1149,25 @@ test("UserPromptSubmit removes the update-answered marker, with or without a cla
 // Every prompt but this endpoint's own reminder is an inbound message — the daemon's task, an
 // Envoy delivery this server wrote, a person's message — and moves the rhythm's count and
 // nothing else.
-test("every other prompt is an inbound message, which starts the count again", async () => {
-  const { endpoint, record, close } = await harness({
+test("every other saved prompt is an inbound message, which starts the count again", async () => {
+  const { endpoint, record, submit, close } = await harness({
     record: recorded("active", 2),
     claim: implementer,
   })
   try {
-    for (const prompt of [
-      "Envoy delivery from the architect: the architect asks for a status",
-      "Implement INFRA-220.",
-    ]) {
-      expect(await endpoint.handle({ event: "UserPromptSubmit", prompt })).toEqual({})
-      expect(await record()).toEqual({ state: "active", count: 0, reported: false })
-    }
+    await submit("delivery", [FRAME])
+    expect(await record()).toEqual({ state: "active", count: 0, reported: false })
+    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Started." })).toEqual({
+      decision: "block",
+      reason: REMINDER,
+    })
+    await submit("task", [SECOND_FRAME])
+    expect(await record()).toEqual({
+      state: "active",
+      count: 0,
+      reported: false,
+      lastMessage: "Started.",
+    })
   } finally {
     await close()
   }
@@ -1059,7 +1178,7 @@ test("every other prompt is an inbound message, which starts the count again", a
 // can decide that a reminder goes out, so the daemon's answer that the claim owes nothing keeps it
 // quiet: no guard says so, the construction does.
 test("an update message sent to a role whose phase is closed produces no reminder", async () => {
-  const { endpoint, inbox, asked, close } = await harness({
+  const { endpoint, inbox, asked, submit, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
@@ -1072,12 +1191,7 @@ test("an update message sent to a role whose phase is closed produces no reminde
       {},
     )
 
-    expect(
-      await endpoint.handle({
-        event: "UserPromptSubmit",
-        prompt: "Your pod is being updated: push what you keep.",
-      }),
-    ).toEqual({})
+    await submit("update-message", [FRAME])
     expect(
       await endpoint.handle({ event: "Stop", lastAssistantMessage: "Nothing of mine to push." }),
     ).toEqual({})
@@ -1238,7 +1352,7 @@ test("the architect notice of a child goes to the architect the daemon names as 
 })
 
 test("a timer whose turn has started again writes nothing", async () => {
-  const { endpoint, record, inbox, close } = await harness({
+  const { endpoint, record, inbox, submit, close } = await harness({
     record: recorded("active", 1),
     claim: implementer,
   })
@@ -1246,9 +1360,7 @@ test("a timer whose turn has started again writes nothing", async () => {
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still here." })).toEqual(
       {},
     )
-    expect(
-      await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on with INFRA-220." }),
-    ).toEqual({})
+    await submit("carry-on", [FRAME])
     // Three times the 20 ms the armed reminder was waiting for.
     await Bun.sleep(60)
     expect(inbox).toEqual([])
@@ -1289,9 +1401,7 @@ test("a resumed session whose task arrives first is not reminded on top of it", 
   try {
     // The daemon re-sending an interrupted task arrives as a prompt, and drops the resume
     // reminder through the same generation guard.
-    expect(
-      await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on with INFRA-220." }),
-    ).toEqual({})
+    expect(await endpoint.handle({ event: "UserPromptSubmit", promptId: "carry-on" })).toEqual({})
     boot()
     await Bun.sleep(60)
     expect(inbox).toEqual([])
@@ -1301,7 +1411,7 @@ test("a resumed session whose task arrives first is not reminded on top of it", 
 })
 
 test("a worker whose workspace was recreated is told once, as a turn of its own", async () => {
-  const { endpoint, record, inbox, boot, close } = await harness({
+  const { record, inbox, inboxFrames, submit, boot, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     env: { LEGION_WORKSPACE_RECREATED: "true" },
@@ -1320,7 +1430,7 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
       recreatedNoticeSent: true,
     })
     // The turn it starts is an inbound message like any other: it says nothing of what is owed.
-    await endpoint.handle({ event: "UserPromptSubmit", prompt: inbox[0] ?? "" })
+    await submit("notice-turn", [inboxFrames[0] ?? ""])
     expect(await record()).toEqual({
       state: "active",
       count: 0,
@@ -1452,7 +1562,7 @@ test("a launcher that recreated nothing sends no notice and records no key", asy
 test("a reminder made afresh reports nothing while the daemon answers that the claim owes nothing", async () => {
   for (const record of [undefined, recorded("closed", 0), recorded("open", 3)]) {
     const label = record ?? "no record"
-    const { endpoint, inbox, asked, boot, answersOwed, close } = await harness({
+    const { endpoint, inbox, asked, boot, answersOwed, submit, close } = await harness({
       ...(record === undefined ? {} : { record }),
       claim: implementer,
       owed: owesNothing,
@@ -1468,10 +1578,7 @@ test("a reminder made afresh reports nothing while the daemon answers that the c
       expect(inbox, label).toEqual([])
 
       answersOwed(owesWork)
-      expect(
-        await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement it." }),
-        label,
-      ).toEqual({})
+      await submit("implement", [FRAME])
       expect(
         await endpoint.handle({ event: "Stop", lastAssistantMessage: "Started." }),
         label,

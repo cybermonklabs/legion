@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Claude Code bridge clears a delivery attempt's held state only after a durable positive take. A non-take answer retires only the bridge's local held count; Dispatch clears the attempt when it records settlement. A session count of zero at exit leaves unresolved attempt holds intact, including for older plugins that send no write receipt.
+time: 2026-12-14T04:00:00Z
+custom:
+    Issue: bridge-held-positive-take

@@ -33,6 +33,7 @@ import {
   issueFields,
   messageDeliveryFields,
   messageFields,
+  SessionHeldReasonSchema,
   versionFields,
 } from "@legion/contracts";
 import { z } from "zod";
@@ -284,6 +285,8 @@ const acceptedDelivery = writeObject({
   delivery: z.string(),
   write_receipt: messageDeliveryFields.write_receipt,
   written_at: messageDeliveryFields.written_at,
+  held_reason: messageDeliveryFields.held_reason,
+  held_at: messageDeliveryFields.held_at,
   answered: z.boolean().optional(),
   reply_id: messageDeliveryFields.reply_id.optional(),
 });
@@ -475,6 +478,12 @@ export const WRITE_ROWS = {
   acceptMessageDelivery: acceptedDelivery,
   recoverMessageDelivery: acceptedDelivery,
   confirmMessageDeliveryWritten: acceptedDelivery,
+  setMessageDeliveryHeld: acceptedDelivery,
+  setSessionHeld: writeObject({
+    session_id: z.string(),
+    held_count: z.number().int().nonnegative(),
+    held_reason: SessionHeldReasonSchema.nullish(),
+  }),
   docEdit: writeObject({
     applied: z.number().int(),
     version: z.looseObject({ number: versionFields.number }).nullable(),

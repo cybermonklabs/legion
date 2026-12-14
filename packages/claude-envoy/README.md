@@ -353,8 +353,9 @@ leave open each due ask (`@legion/envoy-client/stale-asks`).
   token commands, and HTTP whenever `stop_hook_active` is `true` (so a continued turn never loops),
   whenever `ENVOY_STALE_ASK_HOURS` is `0`, and whenever the session's state directory holds the
   `update-answered` marker that a Claude Code Legion pane writes after its `legion` tool's
-  `ready_for_update` answers (`src/update-answered-marker.ts`, cleared at the next
-  `UserPromptSubmit` before the claim gate). Dispatch outages and read timeouts (`3 s`) print one
+  `ready_for_update` answers (`src/update-answered-marker.ts`; in any pane it is cleared once the
+  transcript row of the next prompt confirms that Claude Code saved it, as "Legion phase workers"
+  says). Dispatch outages and read timeouts (`3 s`) print one
   `envoy:` line to stderr and exit 0 with empty stdout; a pending secrets-broker credential trade
   with no device-login lock held is cut once output drains (`endOnceWritten`), so the hook never
   stalls past its 20 s timeout.
@@ -804,7 +805,30 @@ the implementer's Legion plugin alone), and a per-claim
   the bridge handles both alike. The bridge runs Claude Code with `--replay-user-messages` and
   answers a delivery only once Claude Code re-emits it as the user message it took, or with an
   error once Claude Code ended a step without taking it or exited; a relayed frame is `done` on
-  that answer.
+  that answer;
+- drives the phase reminder (`src/legion-phase-hook.ts`) from the hooks Claude Code fires against
+  `legion_phase_hook`. The `UserPromptSubmit` hook passes the submission's `prompt_id` and never
+  its text, since two prompts may share a text. What a prompt moves in the reminder's record (the
+  count starting again) and the `update-answered` marker's removal wait under that id until the
+  transcript's user row with the same `promptId` confirms that Claude Code saved the turn. That
+  row's `uuid` and `mergedSendUuids` name the input frames the submission holds. A frame already
+  counted counts for nothing, and a submission of nothing but the server's own reminders starts no
+  count: each reminder's inbox line frame is recorded before the line is handed over. A prompt
+  whose hook ran in a process that died before its row moves nothing, and the replay, which Claude
+  Code runs under a new `prompt_id`, is confirmed once. A `Stop` waits up to 1 s for the row of
+  the prompt that started its turn, since Claude Code can run the hook before that row lands; it
+  stops waiting at a transcript read that fails, and once a wait ran out on a transcript that read,
+  later `Stop`s of the server read once and wait for no row until a row confirms a prompt again, so
+  a session whose rows never show pays the second at most once. `StopFailure` does not wait. An
+  interrupt is not held by it: Claude Code cancels a running `Stop` hook and ends the turn at once,
+  and runs no `Stop` hook for a turn interrupted during its model call. Its cancellation reaches
+  the server, and a cancelled `Stop` settles nothing, or gives back the reminder it counted, which
+  the timer then brings. A row that lands later still applies where its prompt's hook was:
+  the count is the reminders counted since that hook, and the marker goes only if it was left
+  before the hook, so a `ready_for_update` answered after the prompt keeps its marker. A confirmed
+  prompt drops every prompt kept before it, since its later reset supersedes theirs. These rules
+  rest on the prompt identity probe on Claude Code 2.1.310 and 2.1.311
+  (`gs://theorem-build-io/out/legion/linux-2471/promptid-probe-ESpj2s/`).
 
 The inbox supplies a stable native user UUID for each delivery.
 A person's Send and its replay card use the same UUID, not their text or envelope ids.
@@ -1058,6 +1082,14 @@ Otherwise, or where the thread cannot be read, the attempt is unknown: it does n
 A guarded bridge's `legacy_unknown` or `superseded` answer leaves the attempt unknown the same way, and is no write whatever the thread holds; a row of the message's tag that Claude Code appends afterwards is evidence under the rule above.
 A bridge's `transcript_unread` answer leaves the attempt unknown the same way: the bridge gives it to a Send it wrote whose step ended without the Send's echo once no read of Claude Code's transcript has decided the Send within 30 s of that step's end, whether the reads failed or one never ended, and to each later Send of that row id until a read that started after that step's end succeeds; a card of that row id gets a plain refusal until then and is not written; and it gives it to a Send queued before its first read of the transcript that succeeds once no read has succeeded within 30 s of the Send's arrival, a Send it never wrote and never writes afterwards.
 A line that names no Dispatch message, such as an agent's message or a card, gets a plain refusal at that bound instead, and the bridge keeps it, writing it once where the first read that started after its step's end and succeeds finds no row of it, or, for a line queued before the first successful read, where that first read finds no row; since each redelivery is refused until then, the server may show the session its failure notice for the message after its third refusal, before the bridge writes the message.
+On a bridge that sets `LEGION_CLAUDE_INBOX_RECEIPTS` to its own inbox socket, every line carries `take_receipts: true`, and the bridge may answer it `undecided`, `take_unrecorded` or, for a line that names no Dispatch message, `frame_unrecorded`.
+None of these is a refusal: none counts toward the give-up after three refusals, the relay keeps the frame with `progress` replies, a person's Send stays not yet known, and later frames go on.
+A person's Send that the bridge answers `frame_unrecorded` is refused, since the bridge could not record it before its hand-over and keeps no line of it, but that refusal counts toward no give-up either: the server answers the frame `nak` and nothing else, so the relay offers it again until the bridge records and takes it, a Stop withdraws it, or the bridge answers it `withdrawn`, and no failure notice ever names it.
+Every other refusal of a Send still counts toward the give-up after three.
+While any delivery is held, the server keeps a receipts connection to the bridge, opens it again whenever it closes, and saves the held deliveries in the turn file's `inbox_holds`, so a restarted server opens it by itself.
+It acknowledges each `settled` and `refused` line, and applies a line once per delivery and refusal number: `settled` takes the delivery; a refusal below the third keeps an agent's frame the bridge holds in its own queue, and returns any other held delivery to the relay as an inbox refusal; the third gives the delivery up with the session's failure notice.
+Each `frame_unrecorded` frame is written again, byte for byte, on each new receipts connection, and a bridge that holds it answers from what it holds.
+A take from such a bridge proves no write: only the Send's own row confirms it.
 No Stop withdraws an unknown attempt or names it, with its attempt or with `null`: it may have run, and a withdrawal would show it as not run and make Dispatch store nothing of its real reply.
 Where Dispatch holds it accepted and unsettled, recovery answers it with an error that says its delivery cannot be told; an error sets no reply, so a real reply from the session that comes later is stored as the attempt's reply.
 If the transcript is missing or unreadable while a reservation needs that check, restore still builds the router, and only the restored reservations that needed the read wait: no recovery settles one, a frame of one returns to the listener without a card or a handoff, and no Stop withdraws one, with one exception.

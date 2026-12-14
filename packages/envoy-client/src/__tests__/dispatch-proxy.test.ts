@@ -2547,6 +2547,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   acceptMessageDelivery: "api",
   recoverMessageDelivery: "api",
   confirmMessageDeliveryWritten: "api",
+  setMessageDeliveryHeld: "api",
+  setSessionHeld: "api",
   nameArtifactVersion: "api",
 };
 

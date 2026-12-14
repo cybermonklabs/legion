@@ -1031,6 +1031,7 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
   const listed = (session_id: string, title: string): Agent => ({
     capabilities: ["aside"],
     dir: "/workspaces/legion",
+    held_reason: null,
     host: "build-host",
     last_activity: null,
     last_seen: Date.now(),

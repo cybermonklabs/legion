@@ -26,7 +26,12 @@ import {
 } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
 import { latestAttemptTo, withdrawnFromSession } from "../agents/attempts";
-import { attemptOutcome, deliveryOutcome, nativeWriteNotice } from "../conversation/delivery";
+import {
+  attemptOutcome,
+  deliveryOutcome,
+  heldNotice,
+  nativeWriteNotice,
+} from "../conversation/delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -250,15 +255,18 @@ function borrowStreamIds(
 function storedDeliveryNotice(
   message: Message,
   sessionId: string,
-  answered: ReadonlySet<string | null>
+  answered: ReadonlySet<string | null>,
+  sessionGone: boolean
 ): string | undefined {
   if (postDeletion(message) !== null || answered.has(message.id)) return undefined;
   const latest = latestAttemptTo(message, sessionId);
   if (latest === undefined) return undefined;
-  const outcome = attemptOutcome(deliveryOutcome(latest));
-  return outcome === "refused"
-    ? `Failed: ${latest.error ?? "delivery failed"}`
-    : nativeWriteNotice(outcome);
+  const outcome = attemptOutcome({ ...deliveryOutcome(latest), sessionGone });
+  if (outcome === "refused") return `Failed: ${latest.error ?? "delivery failed"}`;
+  if (latest.held_reason != null && (outcome === "pending" || outcome === "unconfirmed")) {
+    return [nativeWriteNotice(outcome), heldNotice(latest.held_reason)].filter(Boolean).join("\n");
+  }
+  return nativeWriteNotice(outcome);
 }
 
 /** `storedDeliveryNotice` of each message against `stored`, the session's stored reads. A read
@@ -266,7 +274,8 @@ function storedDeliveryNotice(
  *  read or another session, and a streamed frame computes none again. */
 function storedDeliveryNotices(
   stored: readonly AgentConversationMessage[],
-  sessionId: string
+  sessionId: string,
+  sessionGone: boolean
 ): (message: Message) => string | undefined {
   // The messages this session answered, whose rows carry no delivery notice.
   const answered = new Set(
@@ -277,7 +286,7 @@ function storedDeliveryNotices(
   const notices = new Map<Message, string | undefined>();
   return (message) => {
     if (notices.has(message)) return notices.get(message);
-    const notice = storedDeliveryNotice(message, sessionId, answered);
+    const notice = storedDeliveryNotice(message, sessionId, answered, sessionGone);
     notices.set(message, notice);
     return notice;
   };
@@ -570,6 +579,7 @@ export function AgentRuntimeThread({
   sendAgain,
   sendDisabled,
   sessionId,
+  sessionGone = false,
   stop,
   stored,
   storedPending,
@@ -609,6 +619,7 @@ export function AgentRuntimeThread({
   /** Holds the composer's Send while a model or thinking switch awaits the session. */
   sendDisabled: boolean;
   sessionId: string;
+  sessionGone?: boolean;
   stop: StopPresentation;
   stored: readonly AgentConversationRead[] | undefined;
   /** Whether the first stored read is still out (not a refresh of an existing answer). */
@@ -632,8 +643,8 @@ export function AgentRuntimeThread({
     [rows.storedById, sessionId, storedRows]
   );
   const deliveryNotice = useMemo(
-    () => storedDeliveryNotices(storedRows, sessionId),
-    [sessionId, storedRows]
+    () => storedDeliveryNotices(storedRows, sessionId, sessionGone),
+    [sessionId, sessionGone, storedRows]
   );
   const merged = useMemo(
     () =>

@@ -1,0 +1,1727 @@
+package claudebridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func journalFrame(id string) JournalRecord {
+	return JournalRecord{Kind: JournalHandover, ID: id, UUID: "attempt-" + id, Line: []byte("stdin " + id + "\n")}
+}
+
+func journalRow(kind JournalKind, id string) JournalRecord {
+	return JournalRecord{Kind: kind, ID: id, UUID: "attempt-" + id}
+}
+
+func journalOpen(t *testing.T, opts JournalOptions) *Journal {
+	t.Helper()
+	j, err := OpenJournal(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := j.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return j
+}
+
+func journalAppend(t *testing.T, j *Journal, records ...JournalRecord) {
+	t.Helper()
+	if err := j.Append(records...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// journalRead is the journal file as a reader that knows only the line format sees it.
+func journalRead(t *testing.T, path string) []JournalRecord {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []JournalRecord
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+		var record JournalRecord
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("invalid stored line %q: %v", line, err)
+		}
+		records = append(records, record)
+	}
+	return records
+}
+
+func journalKinds(records []JournalRecord) []JournalKind {
+	kinds := make([]JournalKind, len(records))
+	for i, record := range records {
+		kinds[i] = record.Kind
+	}
+	return kinds
+}
+
+func TestJournalPrivateModesOnCreationAndRewrite(t *testing.T) {
+	t.Parallel()
+	path := JournalPath(t.TempDir(), "session")
+	files := &journalFiles{}
+	opts := JournalOptions{Path: path, openFile: files.open}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, journalFrame("one"))
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		for name, want := range map[string]os.FileMode{filepath.Dir(path): 0o700, path: 0o600} {
+			info, err := os.Stat(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != want {
+				t.Fatalf("%s mode = %o, want %o", name, info.Mode().Perm(), want)
+			}
+		}
+	}
+	check()
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	journalOpen(t, opts)
+	check()
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(before, after) {
+		t.Fatal("start did not replace the journal with a rewrite")
+	}
+	files.mu.Lock()
+	defer files.mu.Unlock()
+	if len(files.tempModes) != 2 {
+		t.Fatalf("temporary files created = %v, want one per start", files.tempModes)
+	}
+	for _, mode := range files.tempModes {
+		if mode != 0o600 {
+			t.Fatalf("temporary file created %o, want 600 before the rename", mode)
+		}
+	}
+}
+
+func TestJournalSettledThousandShrinkAndOwedSurvives(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) { return a.ID != "owed", nil }}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, journalFrame("owed"), journalRow(JournalOwed, "owed"))
+	owed := journalRead(t, opts.Path)
+	for batch := range 10 {
+		var rows []JournalRecord
+		for i := range 50 {
+			id := fmt.Sprintf("settled-%d", batch*50+i)
+			rows = append(rows, journalFrame(id), JournalRecord{Kind: JournalTake, ID: id, UUID: "attempt-" + id, Evidence: JournalEvidenceRow, RowFound: true})
+		}
+		journalAppend(t, j, rows...)
+	}
+	if got := len(journalRead(t, opts.Path)); got >= 2+256 {
+		t.Fatalf("no rewrite after 256 appends: the file holds %d records", got)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, opts)
+	if got := journalRead(t, opts.Path); len(got) != 3 || !reflect.DeepEqual(got[:2], owed) || got[2].Kind != JournalCheckpoint || got[2].Seq <= 1002 {
+		t.Fatalf("1,000 settled records did not shrink to the owed delivery and one checkpoint above every seq used: %+v", got)
+	}
+	if got := j.Records(); !reflect.DeepEqual(got, owed) {
+		t.Fatalf("records after the start = %+v, want the owed delivery's", got)
+	}
+}
+
+// A held record of a line saved behind undecided input stays while its attempt is unsettled and
+// its message withdrawn by no record, and a rewrite drops it once a withdrawn record names its
+// message, keeping the withdrawn record, or once its attempt is settled. A held record without its
+// exact frame or its message is refused.
+func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
+	t.Parallel()
+	held := func(id string) JournalRecord {
+		return JournalRecord{Kind: JournalHeld, ID: id, UUID: "attempt-" + id, Message: "message-" + id, Line: []byte("stdin " + id + "\n")}
+	}
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) { return a.ID == "taken", nil }}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, held("waiting"), held("withdrawn"), held("taken"),
+		JournalRecord{Kind: JournalWithdrawn, ID: "withdrawn", UUID: "attempt-withdrawn", Message: "message-withdrawn", Reason: "withdrawn by a stop of turn t"})
+	for _, bad := range []JournalRecord{{Kind: JournalHeld, ID: "x", UUID: "attempt-x", Message: "message-x"}, {Kind: JournalHeld, ID: "x", UUID: "attempt-x", Line: []byte("stdin x\n")}} {
+		if err := j.Append(bad); err == nil {
+			t.Fatalf("a held record was taken without its frame or message: %+v", bad)
+		}
+	}
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, r := range journalRead(t, opts.Path) {
+		if r.Kind != JournalCheckpoint {
+			kept = append(kept, string(r.Kind)+" "+r.ID)
+		}
+	}
+	if want := []string{"held waiting", "withdrawn withdrawn"}; !slices.Equal(kept, want) {
+		t.Fatalf("the rewrite kept %q, want %q", kept, want)
+	}
+}
+
+func TestJournalFailingPredicateDropsNothing(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+	j := journalOpen(t, opts)
+	taken := journalRow(JournalDecided, "first")
+	taken.Outcome = JournalOutcomeTaken
+	journalAppend(t, j, journalFrame("first"), taken, journalFrame("second"), journalRow(JournalOwed, "second"))
+	before := journalRead(t, opts.Path)
+	readFailed := errors.New("transcript read failed")
+	asked := map[string]bool{}
+	err := j.Rewrite(func(a JournalAttempt) (bool, error) {
+		asked[a.ID] = true
+		if a.ID == "second" {
+			return false, readFailed
+		}
+		return true, nil
+	})
+	if !errors.Is(err, readFailed) {
+		t.Fatalf("rewrite error = %v, want the transcript read's", err)
+	}
+	if !asked["second"] || !reflect.DeepEqual(journalRead(t, opts.Path), before) {
+		t.Fatalf("a rewrite whose read failed dropped records: %+v", journalRead(t, opts.Path))
+	}
+	var rows []JournalRecord
+	for i := range 150 {
+		id := fmt.Sprintf("more-%d", i)
+		rows = append(rows, journalFrame(id), journalRow(JournalTake, id))
+	}
+	j.Close()
+	opts.Holds = func(JournalAttempt) (bool, error) { return true, readFailed }
+	j = journalOpen(t, opts)
+	journalAppend(t, j, rows...)
+	if got := len(journalRead(t, opts.Path)); got != 4+300 {
+		t.Fatalf("rewrites with a failing read left %d of %d records", got, 4+300)
+	}
+	if got := j.Records()[:4]; !reflect.DeepEqual(got, before) {
+		t.Fatalf("start with a failing read changed records: %+v", got)
+	}
+}
+
+func TestJournalRestartReadFailsOwedRewriteKillRestart(t *testing.T) {
+	t.Parallel()
+	files := &journalFiles{}
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), openFile: files.open}
+	j := journalOpen(t, opts)
+	frame := journalFrame("kept")
+	output := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: frame.ID, UUID: frame.UUID}}, MessageID: "assistant-one", ToolUseIDs: []string{"tool-one"}}
+	journalAppend(t, j, frame, output)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opts.Holds = func(JournalAttempt) (bool, error) { return false, errors.New("transcript unavailable") }
+	j = journalOpen(t, opts)
+	journalAppend(t, j, journalRow(JournalOwed, "kept"))
+	journalAppend(t, j, journalFrame("settled"))
+	if err := j.Rewrite(func(a JournalAttempt) (bool, error) { return a.ID == "settled", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := journalKinds(journalRead(t, opts.Path)); !reflect.DeepEqual(got, []JournalKind{JournalHandover, JournalOutput, JournalOwed, JournalCheckpoint}) {
+		t.Fatalf("the forced rewrite did not run, or lost the owed delivery or its output: %v", got)
+	}
+	files.restore(t)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opts.openFile = nil
+	j = journalOpen(t, opts)
+	got := j.Records()
+	if len(got) != 3 || got[0].ID != "kept" || !bytes.Equal(got[0].Line, frame.Line) || got[1].MessageID != "assistant-one" || !reflect.DeepEqual(got[1].ToolUseIDs, []string{"tool-one"}) || got[2].Kind != JournalOwed {
+		t.Fatalf("restart lost the owed delivery or its output: %+v", got)
+	}
+}
+
+func TestJournalRestoreDiscardsOnlyUnconfirmedSync(t *testing.T) {
+	t.Parallel()
+	files := &journalFiles{}
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), openFile: files.open}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, journalFrame("answered"), journalRow(JournalOwed, "answered"))
+	files.restore(t)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	files = &journalFiles{}
+	opts.openFile = files.open
+	j = journalOpen(t, opts)
+	if got := j.Records(); len(got) != 2 || got[0].ID != "answered" {
+		t.Fatalf("records whose append returned were lost on restore: %+v", got)
+	}
+	files.holdSyncs(t)
+	answer := make(chan error, 1)
+	go func() { answer <- j.Append(journalRow(JournalTake, "answered")) }()
+	held := journalHeldOrAnswer(t, files.held, answer)
+	select {
+	case err := <-answer:
+		t.Fatalf("append returned before its sync completed: %v", err)
+	default:
+	}
+	files.restore(t)
+	held.free()
+	if err := testwait.Receive(t, "the append whose unsynced bytes were lost", answer); err == nil {
+		t.Fatal("an append whose sync never completed returned nil")
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opts.openFile = nil
+	j = journalOpen(t, opts)
+	if got := journalKinds(j.Records()); !reflect.DeepEqual(got, []JournalKind{JournalHandover, JournalOwed}) {
+		t.Fatalf("restore kept an unsynced take or lost an answered record: %v", got)
+	}
+}
+
+func TestJournalGroupCommitNextBatchDuringSync(t *testing.T) {
+	t.Parallel()
+	files := &journalFiles{}
+	sink := &journalStore{}
+	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open})
+	files.holdSyncs(t)
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- j.Append(journalFrame("first")) }()
+	one := journalHeldOrAnswer(t, files.held, first)
+	go func() { second <- j.Append(journalFrame("second")) }()
+	testwait.Eventually(t, "the second record to queue behind the sync in flight", func() bool {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		return len(j.pending) == 1
+	})
+	one.free()
+	if err := testwait.Receive(t, "the first batch", first); err != nil {
+		t.Fatal(err)
+	}
+	two := journalHeldOrAnswer(t, files.held, second)
+	if got := sink.snapshot(); len(got) != 1 || !bytes.Contains(got[0], []byte(`"id":"first"`)) || bytes.Contains(got[0], []byte(`"id":"second"`)) {
+		t.Fatalf("the record that came during the sync joined the batch in flight: %q", got)
+	}
+	select {
+	case err := <-second:
+		t.Fatalf("the second record returned before its own batch synced: %v", err)
+	default:
+	}
+	two.free()
+	if err := testwait.Receive(t, "the second batch", second); err != nil {
+		t.Fatal(err)
+	}
+	got := sink.snapshot()
+	if len(got) != 2 || bytes.Contains(got[1], []byte(`"id":"first"`)) || !bytes.Contains(got[1], []byte(`"id":"second"`)) {
+		t.Fatalf("the store did not get two batches in order: %q", got)
+	}
+	files.mu.Lock()
+	syncs := files.completed
+	files.mu.Unlock()
+	if syncs != 3 {
+		t.Fatalf("completed file syncs = %d, want the start's rewrite and one per batch", syncs)
+	}
+}
+
+func TestJournalSinkErrorFailsAppendAndRetryKeepsBatchIdentity(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{failure: errors.New("store unavailable"), commitOnFailure: true}
+	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink})
+	if err := j.Append(journalFrame("first")); !errors.Is(err, ErrJournalUnconfirmed) {
+		t.Fatalf("an append the store failed returned %v, want unconfirmed", err)
+	}
+	if err := j.Append(journalFrame("must-not-overtake")); !errors.Is(err, ErrJournalNotWritten) {
+		t.Fatalf("an append behind an unconfirmed batch returned %v, want not written", err)
+	}
+	calls := sink.snapshot()
+	if len(calls) != 2 || !bytes.Equal(calls[0], calls[1]) {
+		t.Fatalf("the resend changed the batch: %q", calls)
+	}
+	if err := j.Flush(); !errors.Is(err, ErrJournalUnconfirmed) {
+		t.Fatalf("flush with the store still failing returned %v", err)
+	}
+	sink.mu.Lock()
+	sink.failure = nil
+	sink.mu.Unlock()
+	if err := j.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	journalAppend(t, j, journalFrame("second"))
+	calls = sink.snapshot()
+	if len(calls) != 5 || !bytes.Equal(calls[0], calls[3]) || bytes.Contains(calls[4], []byte(`"id":"first"`)) {
+		t.Fatalf("the unconfirmed batch was not resent unchanged before later records: %q", calls)
+	}
+	if got := j.Records(); len(got) != 2 || got[0].Seq != 1 || got[1].Seq != 2 || got[1].ID != "second" {
+		t.Fatalf("the refused later append took a seq or changed the order: %+v", got)
+	}
+	stored := sink.stored(t)
+	if len(stored) != 2 || stored[0].ID != "first" || stored[1].ID != "second" {
+		t.Fatalf("the store holds %+v, want first once, then second", stored)
+	}
+}
+
+func TestJournalLocalSyncErrorDoesNotReachSink(t *testing.T) {
+	t.Parallel()
+	files := &journalFiles{}
+	sink := &journalStore{}
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open}
+	j := journalOpen(t, opts)
+	files.mu.Lock()
+	files.failSync = errors.New("disk sync failed")
+	files.mu.Unlock()
+	if err := j.Append(journalFrame("failed")); !errors.Is(err, ErrJournalNotWritten) {
+		t.Fatalf("an append whose local sync failed returned %v", err)
+	}
+	if calls := sink.snapshot(); len(calls) != 0 {
+		t.Fatalf("an unsynced batch reached the store: %q", calls)
+	}
+	if got := journalRead(t, opts.Path); len(got) != 0 {
+		t.Fatalf("a failed local write left a frame to replay: %+v", got)
+	}
+	journalAppend(t, j, journalFrame("next"))
+	if got := j.Records(); len(got) != 1 || got[0].Seq != 1 || got[0].ID != "next" {
+		t.Fatalf("records after a failed local write = %+v", got)
+	}
+}
+
+func TestJournalTornFinalTakeSkippedEarlierObligationSurvives(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, journalFrame("earlier"), journalRow(JournalOwed, "earlier"))
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(opts.Path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteString(`{"seq":3,"kind":"take","at":"2026-01-01T00:00:00Z","id":"earlier","uuid":"attempt-earlier"`)
+	if closeErr := file.Close(); err != nil || closeErr != nil {
+		t.Fatalf("write the torn tail: %v, close: %v", err, closeErr)
+	}
+	j = journalOpen(t, opts)
+	if got := journalKinds(j.Records()); !reflect.DeepEqual(got, []JournalKind{JournalHandover, JournalOwed}) {
+		t.Fatalf("the torn tail made a take or erased the obligation: %v", got)
+	}
+	journalAppend(t, j, journalRow(JournalUndecided, "earlier"))
+	if got := journalRead(t, opts.Path); len(got) != 3 || got[2].Seq != 3 || got[2].Kind != JournalUndecided {
+		t.Fatalf("an append after the torn tail did not continue cleanly: %+v", got)
+	}
+}
+
+func TestJournalDamagedFinalLineSkippedDamageBeforeRecordRefused(t *testing.T) {
+	t.Parallel()
+	later := `{"seq":4,"kind":"owed","at":"2026-01-01T00:00:00Z","id":"later","uuid":"attempt-later"}` + "\n"
+	for _, row := range []struct {
+		name    string
+		tail    string
+		refused bool
+	}{
+		{name: "damaged final line", tail: "\x00\x00{\"seq\":3,\"kind\":\n"},
+		{name: "damaged line before a record", tail: "\x00\x00{\"seq\":3,\"kind\":\n" + later, refused: true},
+		{name: "mistyped field before a record", tail: `{"seq":3,"kind":"handover","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","line":"eA==","claude_pid":"12"}` + "\n" + later, refused: true},
+		{name: "negative device before a record", tail: `{"seq":3,"kind":"handover","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","line":"eA==","journal_dev":-1}` + "\n" + later, refused: true},
+		{name: "mistyped store seq before a record", tail: `{"seq":3,"kind":"handover","at":"2026-01-01T00:00:00Z","id":"x","uuid":"attempt-x","line":"eA==","store_seq":"3"}` + "\n" + later, refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+			j := journalOpen(t, opts)
+			journalAppend(t, j, journalFrame("earlier"), journalRow(JournalOwed, "earlier"))
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.OpenFile(opts.Path, os.O_WRONLY|os.O_APPEND, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = file.WriteString(row.tail)
+			if closeErr := file.Close(); err != nil || closeErr != nil {
+				t.Fatalf("write the tail: %v, close: %v", err, closeErr)
+			}
+			reopened, err := OpenJournal(context.Background(), opts)
+			if row.refused {
+				if err == nil {
+					reopened.Close()
+					t.Fatal("a damaged record before a valid one was dropped in silence")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			if got := journalKinds(reopened.Records()); !reflect.DeepEqual(got, []JournalKind{JournalHandover, JournalOwed}) {
+				t.Fatalf("records after a damaged final line = %v", got)
+			}
+		})
+	}
+}
+
+func TestJournalRewriteKeepsResultOnlyFrameAndUndecidedEffectsWhole(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+	j := journalOpen(t, opts)
+	frame := journalFrame("result-only")
+	frame.Line = []byte("{\"uuid\":\"attempt-result-only\",\"content\":[{\"type\":\"image\",\"data\":\"AAH/\"}]}\n\x00\xff")
+	frame.LegacyUUID, frame.Message = "original-uuid", "dispatch-message"
+	take := journalRow(JournalTake, "result-only")
+	take.Evidence = JournalEvidenceResult
+	second := journalFrame("unanswered")
+	output := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: second.ID, UUID: second.UUID}}, MessageID: "assistant", ToolUseIDs: []string{"tool"}}
+	journalAppend(t, j, frame, take, second, output, journalFrame("settled"))
+	before := journalRead(t, opts.Path)[:4]
+	if err := j.Rewrite(func(a JournalAttempt) (bool, error) { return a.ID == "settled", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, opts)
+	if got := j.Records(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("the rewrite did not keep the undecided frames and their records whole: %+v", got)
+	}
+	got := j.Records()[0]
+	if !bytes.Equal(got.Line, frame.Line) || got.LegacyUUID != "original-uuid" || got.Message != "dispatch-message" || got.UUID != "attempt-result-only" {
+		t.Fatalf("the persisted frame changed: %+v", got)
+	}
+}
+
+func TestJournalReplayWrittenSettlesNothingDecidedTakenAndFoldSettle(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+	j := journalOpen(t, opts)
+	replay := journalRow(JournalDecided, "replay")
+	replay.Outcome = JournalOutcomeWritten
+	taken := journalRow(JournalDecided, "taken")
+	taken.Outcome = JournalOutcomeTaken
+	journalAppend(t, j, journalFrame("replay"), replay, journalFrame("replay"), journalFrame("taken"), taken, journalFrame("fold"), JournalRecord{Kind: JournalTake, ID: "fold", UUID: "attempt-fold", Evidence: JournalEvidenceFold})
+	if err := j.Rewrite(func(a JournalAttempt) (bool, error) { return a.ID == "fold", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := j.Records(); len(got) != 3 || got[0].ID != "replay" || got[1].Outcome != JournalOutcomeWritten || got[2].ID != "replay" {
+		t.Fatalf("the replay was settled, or the decided take or the fold was not: %+v", got)
+	}
+}
+
+func TestJournalRestoresMissingAndOlderLocalFromSink(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing=%t", missing), func(t *testing.T) {
+			t.Parallel()
+			sink := &journalStore{}
+			opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink}
+			j := journalOpen(t, opts)
+			journalAppend(t, j, journalFrame("one"))
+			old, err := os.ReadFile(opts.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journalAppend(t, j, journalRow(JournalOwed, "one"), journalFrame("two"))
+			want := j.Records()
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if missing {
+				err = os.RemoveAll(filepath.Dir(opts.Path))
+			} else {
+				err = os.WriteFile(opts.Path, old, 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			j = journalOpen(t, opts)
+			if got := j.Records(); !reflect.DeepEqual(got, want) || !reflect.DeepEqual(journalRead(t, opts.Path), want) {
+				t.Fatalf("the store's restore lost records: %+v, want %+v", got, want)
+			}
+			journalAppend(t, j, journalFrame("three"))
+			for i, record := range j.Records() {
+				if record.Seq != uint64(i+1) || record.At.IsZero() {
+					t.Fatalf("an append after the restore is not contiguous or has no time: %+v", record)
+				}
+			}
+		})
+	}
+}
+
+func journalCapable(id string) JournalRecord {
+	frame := journalFrame(id)
+	frame.ReceiptRequired = true
+	return frame
+}
+
+func journalAck(id, of string) JournalRecord {
+	ack := journalRow(JournalAck, id)
+	ack.Of = of
+	return ack
+}
+
+func journalRefusedAck(id string, count int) JournalRecord {
+	ack := journalAck(id, JournalAckRefused)
+	ack.Count = count
+	return ack
+}
+
+func journalRefusal(id string, count int) JournalRecord {
+	refused := journalRow(JournalRefused, id)
+	refused.Count = count
+	return refused
+}
+
+func TestJournalRefusedLinesOwedOncePerCount(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return false, nil }}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, journalCapable("held"), journalRow(JournalOwed, "held"), journalRefusal("held", 1))
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, opts)
+	line := func(count int) JournalReceipt {
+		return JournalReceipt{Attempt: JournalAttempt{ID: "held", UUID: "attempt-held"}, Of: JournalAckRefused, Count: count}
+	}
+	if got := j.Receipts(); !reflect.DeepEqual(got, []JournalReceipt{line(1)}) {
+		t.Fatalf("a refusal whose ack was lost is not owed again, once, after the restart: %+v", got)
+	}
+	journalAppend(t, j, journalRefusedAck("held", 2))
+	if got := j.Receipts(); !reflect.DeepEqual(got, []JournalReceipt{line(1)}) {
+		t.Fatalf("an ack of another refusal number released refusal 1: %+v", got)
+	}
+	journalAppend(t, j, journalRefusedAck("held", 1))
+	journalAppend(t, j, journalCapable("held"), journalRefusal("held", 2), journalRefusal("held", 2), journalCapable("held"), journalRefusal("held", 3))
+	if got := j.Receipts(); !reflect.DeepEqual(got, []JournalReceipt{line(2), line(3)}) {
+		t.Fatalf("receipts for three distinct refusals = %+v, want refusals 2 and 3 once each", got)
+	}
+	notTaken := journalRow(JournalDecided, "held")
+	notTaken.Outcome = JournalOutcomeNotTaken
+	journalAppend(t, j, journalRefusedAck("held", 3), notTaken)
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	if got := j.Receipts(); !reflect.DeepEqual(got, []JournalReceipt{line(2)}) || len(j.Records()) == 0 {
+		t.Fatalf("the given-up delivery retired while refusal 2 had no ack: receipts %+v", got)
+	}
+	journalAppend(t, j, journalRefusedAck("held", 2))
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	if got := j.Records(); len(j.Receipts()) != 0 || len(got) != 0 {
+		t.Fatalf("every refusal acked and given up still left %+v", got)
+	}
+	if got := journalRead(t, opts.Path); !journalOnlyCheckpoint(got) {
+		t.Fatalf("the file still holds %+v", got)
+	}
+}
+
+func TestJournalDirectOkTakeRetiresDeferredTakeSurvivesUntilAck(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return true, nil }}
+	j := journalOpen(t, opts)
+	refusal := journalRow(JournalRefused, "held")
+	refusal.Count = 1
+	journalAppend(t, j,
+		journalCapable("direct"), journalRow(JournalTake, "direct"),
+		journalCapable("deferred"), journalRow(JournalUndecided, "deferred"), journalRow(JournalTake, "deferred"),
+		journalCapable("held"), journalRow(JournalOwed, "held"), refusal,
+		journalCapable("late-marker"), journalRow(JournalTake, "late-marker"), journalRow(JournalOwed, "late-marker"),
+		journalCapable("pending"), journalRow(JournalUndecided, "pending"),
+		journalFrame("legacy"), journalRow(JournalUndecided, "legacy"), journalRow(JournalTake, "legacy"),
+	)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, opts)
+	want := []JournalReceipt{
+		{Attempt: JournalAttempt{ID: "deferred", UUID: "attempt-deferred"}, Of: JournalAckSettled},
+		{Attempt: JournalAttempt{ID: "held", UUID: "attempt-held"}, Of: JournalAckRefused, Count: 1},
+		{Attempt: JournalAttempt{ID: "late-marker", UUID: "attempt-late-marker"}, Of: JournalAckSettled},
+	}
+	if got := j.Receipts(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the restart cannot resend each owed line once: %+v", got)
+	}
+	var ids []string
+	for _, record := range j.Records() {
+		if record.Kind == JournalHandover {
+			ids = append(ids, record.ID)
+		}
+	}
+	if !reflect.DeepEqual(ids, []string{"deferred", "held", "late-marker", "pending"}) || len(j.Records()) != 11 || !bytes.Equal(j.Records()[0].Line, journalCapable("deferred").Line) {
+		t.Fatalf("frames kept = %v of %+v, want each marked delivery whole and no direct or legacy one", ids, j.Records())
+	}
+	journalAppend(t, j, journalRefusedAck("deferred", 1))
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	if got := j.Receipts(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("an ack of another line released a receipt: %+v", got)
+	}
+	journalAppend(t, j, journalAck("deferred", JournalAckSettled), journalRefusedAck("held", 1), journalAck("late-marker", JournalAckSettled))
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	if got := j.Records(); len(j.Receipts()) != 0 || len(got) != 2 || got[0].ID != "pending" || got[1].Kind != JournalUndecided {
+		t.Fatalf("acks released the wrong records, or a marker with no result yet was retired: %+v", got)
+	}
+	journalAppend(t, j, journalRow(JournalTake, "pending"))
+	if got := j.Receipts(); len(got) != 1 || got[0].Attempt.ID != "pending" || got[0].Of != JournalAckSettled {
+		t.Fatalf("receipts after the pending take = %+v", got)
+	}
+	journalAppend(t, j, journalAck("pending", JournalAckSettled))
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	if len(j.Receipts()) != 0 || len(j.Records()) != 0 || !journalOnlyCheckpoint(journalRead(t, opts.Path)) {
+		t.Fatalf("durable acks did not release every marked delivery: %+v", j.Records())
+	}
+}
+
+func TestJournalLateMarkerOwesReceiptOnceDurable(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink})
+	journalAppend(t, j, journalCapable("late"), journalRow(JournalTake, "late"))
+	if got := j.Receipts(); len(got) != 0 {
+		t.Fatalf("a direct take owes a receipt from its capability alone: %+v", got)
+	}
+	sink.mu.Lock()
+	sink.failure = errors.New("store unavailable")
+	sink.mu.Unlock()
+	if err := j.Append(journalRow(JournalOwed, "late")); !errors.Is(err, ErrJournalUnconfirmed) {
+		t.Fatalf("marker with the store down = %v", err)
+	}
+	if got := j.Receipts(); len(got) != 0 {
+		t.Fatalf("a marker that is not durable made a receipt owed: %+v", got)
+	}
+	sink.mu.Lock()
+	sink.failure = nil
+	sink.mu.Unlock()
+	if err := j.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	want := []JournalReceipt{{Attempt: JournalAttempt{ID: "late", UUID: "attempt-late"}, Of: JournalAckSettled}}
+	if got := j.Receipts(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("receipts after the durable marker = %+v, want %+v", got, want)
+	}
+	if err := j.Rewrite(func(JournalAttempt) (bool, error) { return true, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(j.Records()); got != 3 {
+		t.Fatalf("the rewrite retired a take whose late receipt is owed: %d records left", got)
+	}
+}
+
+func TestJournalReceiptRequiresStoreDurabilityForTakeAndAck(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink})
+	frame := journalFrame("marked")
+	frame.ReceiptRequired = true
+	journalAppend(t, j, frame, journalRow(JournalUndecided, "marked"))
+	fail := func(err error) {
+		sink.mu.Lock()
+		sink.failure = err
+		sink.mu.Unlock()
+	}
+	fail(errors.New("store unavailable"))
+	if err := j.Append(journalRow(JournalTake, "marked")); !errors.Is(err, ErrJournalUnconfirmed) {
+		t.Fatalf("append with store down = %v", err)
+	}
+	if got := j.Receipts(); len(got) != 0 {
+		t.Fatalf("an unconfirmed take produced a settled receipt: %+v", got)
+	}
+	fail(nil)
+	if err := j.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	want := []JournalReceipt{{Attempt: JournalAttempt{ID: "marked", UUID: "attempt-marked"}, Of: JournalAckSettled}}
+	if got := j.Receipts(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("confirmed take receipts = %+v, want %+v", got, want)
+	}
+	ack := journalRow(JournalAck, "marked")
+	ack.Of = JournalAckSettled
+	fail(errors.New("store unavailable"))
+	if err := j.Append(ack); !errors.Is(err, ErrJournalUnconfirmed) {
+		t.Fatalf("ack with store down = %v", err)
+	}
+	if got := j.Receipts(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("an ack that was not durable released a receipt: %+v", got)
+	}
+	if err := j.Rewrite(func(JournalAttempt) (bool, error) { return true, nil }); !errors.Is(err, ErrJournalUnconfirmed) {
+		t.Fatalf("rewrite with an unconfirmed ack = %v", err)
+	}
+	fail(nil)
+	if err := j.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := j.Receipts(); len(got) != 0 {
+		t.Fatalf("durable ack left receipts: %+v", got)
+	}
+	if err := j.Rewrite(func(JournalAttempt) (bool, error) { return true, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := j.Records(); len(got) != 0 {
+		t.Fatalf("durable ack did not release settled records: %+v", got)
+	}
+}
+
+func TestJournalFailedReadKeepsEvenDecidedRecords(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+	j := journalOpen(t, opts)
+	decision := journalRow(JournalDecided, "decided")
+	decision.Outcome = JournalOutcomeTaken
+	journalAppend(t, j, journalFrame("decided"), decision)
+	readFailed := errors.New("transcript read failed")
+	err := j.Rewrite(func(JournalAttempt) (bool, error) { return false, readFailed })
+	if !errors.Is(err, readFailed) || len(journalRead(t, opts.Path)) != 2 {
+		t.Fatalf("a failed read dropped a decided delivery: error=%v records=%+v", err, j.Records())
+	}
+}
+
+func TestJournalStoreStaysBoundedToTheKeptRecords(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, Holds: func(a JournalAttempt) (bool, error) {
+		return a.ID[0] != 'k', nil
+	}}
+	j := journalOpen(t, opts)
+	most := 0
+	for batch := range 12 {
+		var rows []JournalRecord
+		for i := range 50 {
+			id := fmt.Sprintf("settled-%d", batch*50+i)
+			if i%10 == 0 {
+				id = fmt.Sprintf("kept-%d", batch*50+i)
+			}
+			rows = append(rows, journalFrame(id), journalRow(JournalTake, id))
+		}
+		journalAppend(t, j, rows...)
+		most = max(most, len(sink.stored(t)))
+	}
+	if most >= 2*60+256+100 {
+		t.Fatalf("the store held %d records, past the kept set and one rewrite's span", most)
+	}
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := sink.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := os.ReadFile(opts.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := journalRead(t, opts.Path)
+	if !bytes.Equal(stored, local) || len(file) != 2*60+1 || file[2*60].Kind != JournalCheckpoint {
+		t.Fatalf("after the rewrite the store holds %d bytes and the file %d records; want both the 120 kept lines and one checkpoint", len(stored), len(file))
+	}
+	journalAppend(t, j, journalFrame("kept-after"))
+	if got := sink.stored(t); got[len(got)-1].ID != "kept-after" || got[len(got)-1].Seq <= file[2*60].Seq {
+		t.Fatalf("the store did not take the next record above the checkpoint: %+v", got[len(got)-1])
+	}
+}
+
+func TestJournalFailedStoreReplaceDropsNothing(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, journalFrame("kept"), journalRow(JournalOwed, "kept"), journalFrame("settled"), journalRow(JournalTake, "settled"))
+	local, err := os.ReadFile(opts.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := sink.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("store unavailable")
+	sink.mu.Lock()
+	sink.replaceFailure = failed
+	sink.mu.Unlock()
+	holds := func(a JournalAttempt) (bool, error) { return a.ID == "settled", nil }
+	if err := j.Rewrite(holds); !errors.Is(err, failed) {
+		t.Fatalf("a rewrite whose store replace failed returned %v", err)
+	}
+	nowLocal, _ := os.ReadFile(opts.Path)
+	nowStored, _ := sink.Load(context.Background())
+	if !bytes.Equal(nowLocal, local) || !bytes.Equal(nowStored, stored) || len(j.Records()) != 4 {
+		t.Fatalf("a failed store replace dropped records: file %q, store %q", nowLocal, nowStored)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opts.Holds = holds
+	if _, err := OpenJournal(context.Background(), opts); !errors.Is(err, failed) {
+		t.Fatalf("an open whose store replace failed returned %v", err)
+	}
+	if nowLocal, _ := os.ReadFile(opts.Path); !bytes.Equal(nowLocal, local) {
+		t.Fatalf("a failed open dropped records from the file: %q", nowLocal)
+	}
+	sink.mu.Lock()
+	sink.replaceFailure = nil
+	sink.mu.Unlock()
+	j = journalOpen(t, opts)
+	if got := journalKinds(sink.stored(t)); !reflect.DeepEqual(got, []JournalKind{JournalHandover, JournalOwed, JournalCheckpoint}) || len(journalRead(t, opts.Path)) != 3 {
+		t.Fatalf("the rewrite after the store came back left the store with %v", got)
+	}
+}
+
+func TestJournalCrashBetweenStoreReplaceAndRenameRestoresUnsettled(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, journalFrame("row-old"))
+	if err := j.Rewrite(func(a JournalAttempt) (bool, error) { return a.ID == "row-old", nil }); err != nil {
+		t.Fatal(err)
+	}
+	journalAppend(t, j, journalFrame("kept"), journalRow(JournalOwed, "kept"), journalFrame("unanswered"))
+	for i := range 5 {
+		id := fmt.Sprintf("row-%d", i)
+		journalAppend(t, j, journalFrame(id), JournalRecord{Kind: JournalTake, ID: id, UUID: "attempt-" + id, Evidence: JournalEvidenceRow, RowFound: true})
+	}
+	want := j.Records()
+	sink.mu.Lock()
+	sink.replaceFailure, sink.replaceCommits = errors.New("killed after the store replace"), true
+	sink.mu.Unlock()
+	if err := j.Rewrite(func(a JournalAttempt) (bool, error) { return a.ID[0] == 'r', nil }); err == nil {
+		t.Fatal("the rewrite reported success though the process died before the rename")
+	}
+	if got := journalKinds(sink.stored(t)); !reflect.DeepEqual(got, []JournalKind{JournalHandover, JournalOwed, JournalHandover, JournalCheckpoint}) {
+		t.Fatalf("the store holds %v, want the 3 records the replace kept and its checkpoint", got)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sink.mu.Lock()
+	sink.replaceFailure, sink.replaceCommits = nil, false
+	sink.mu.Unlock()
+	opts.Holds = func(JournalAttempt) (bool, error) { return false, nil }
+	j = journalOpen(t, opts)
+	if got := j.Records(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("records after the restart = %+v, want every record the restored transcript leaves unsettled: %+v", got, want)
+	}
+	stored := sink.stored(t)
+	if len(stored) != len(want)+1 || !reflect.DeepEqual(stored[:len(want)], want) || stored[len(want)].Kind != JournalCheckpoint {
+		t.Fatalf("the store after the restart holds %+v, want %+v and the checkpoint", stored, want)
+	}
+	journalAppend(t, j, journalRow(JournalUndecided, "unanswered"))
+	if got := j.Records(); got[len(got)-1].Seq <= stored[len(want)].Seq {
+		t.Fatalf("the append after the restart took seq %d, not above the checkpoint %d", got[len(got)-1].Seq, stored[len(want)].Seq)
+	}
+}
+
+func journalOnlyCheckpoint(records []JournalRecord) bool {
+	return len(records) == 1 && records[0].Kind == JournalCheckpoint
+}
+
+func TestJournalReopenEmptyAfterCompactionNeverReusesASeq(t *testing.T) {
+	t.Parallel()
+	for _, withStore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("store=%t", withStore), func(t *testing.T) {
+			t.Parallel()
+			opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return true, nil }}
+			sink := &journalStore{}
+			if withStore {
+				opts.Sink = sink
+			}
+			var used uint64
+			appendAbove := func(j *Journal, id string) {
+				t.Helper()
+				journalAppend(t, j, journalFrame(id), journalRow(JournalTake, id))
+				got := j.Records()
+				if first := got[len(got)-2].Seq; first <= used {
+					t.Fatalf("%s took seq %d, not above every seq used before (%d)", id, first, used)
+				}
+				used = got[len(got)-1].Seq
+			}
+			j := journalOpen(t, opts)
+			appendAbove(j, "one")
+			appendAbove(j, "two")
+			if err := j.Rewrite(opts.Holds); err != nil {
+				t.Fatal(err)
+			}
+			file := journalRead(t, opts.Path)
+			if !journalOnlyCheckpoint(file) || len(j.Records()) != 0 {
+				t.Fatalf("after every delivery settled the file holds %+v", file)
+			}
+			used = file[0].Seq
+			if withStore && !reflect.DeepEqual(sink.stored(t), file) {
+				t.Fatalf("the store holds %+v, want the file's one checkpoint", sink.stored(t))
+			}
+			for _, id := range []string{"after-reopen", "after-second-reopen"} {
+				if err := j.Close(); err != nil {
+					t.Fatal(err)
+				}
+				j = journalOpen(t, opts)
+				if file := journalRead(t, opts.Path); !journalOnlyCheckpoint(file) || file[0].Seq < used {
+					t.Fatalf("the reopened journal holds %+v, want one checkpoint at or above seq %d", file, used)
+				}
+				used = journalRead(t, opts.Path)[0].Seq
+				appendAbove(j, id)
+			}
+		})
+	}
+}
+
+func TestJournalCrashBeforeLocalRenameNeverReusesASeq(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	holds := func(a JournalAttempt) (bool, error) { return a.ID[0] == 's', nil }
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, Holds: holds}
+	j := journalOpen(t, opts)
+	for _, id := range []string{"s1", "s2", "s3"} {
+		journalAppend(t, j, journalFrame(id), journalRow(JournalTake, id))
+	}
+	local, err := os.ReadFile(opts.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink.mu.Lock()
+	sink.replaceFailure, sink.replaceCommits = errors.New("killed after the store replace"), true
+	sink.mu.Unlock()
+	if err := j.Rewrite(holds); err == nil {
+		t.Fatal("the rewrite reported success though the process died before the rename")
+	}
+	stored := sink.stored(t)
+	if !journalOnlyCheckpoint(stored) || stored[0].Seq <= 6 {
+		t.Fatalf("the store holds %+v, want one checkpoint above seq 6", stored)
+	}
+	if now, _ := os.ReadFile(opts.Path); !bytes.Equal(now, local) {
+		t.Fatalf("the file changed though its rename never ran: %q", now)
+	}
+	sink.mu.Lock()
+	sink.replaceFailure, sink.replaceCommits = nil, false
+	sink.mu.Unlock()
+	journalAppend(t, j, journalFrame("kept"), journalRow(JournalOwed, "kept"))
+	got := j.Records()
+	if got[len(got)-2].Seq <= stored[0].Seq {
+		t.Fatalf("the next append took seq %d, at or below the store's checkpoint %d", got[len(got)-2].Seq, stored[0].Seq)
+	}
+	top := got[len(got)-1].Seq
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, opts)
+	if got := journalKinds(j.Records()); !reflect.DeepEqual(got, []JournalKind{JournalHandover, JournalOwed}) {
+		t.Fatalf("records after the restart = %v, want the kept delivery", got)
+	}
+	journalAppend(t, j, journalRow(JournalUndecided, "kept"))
+	if got := j.Records(); got[len(got)-1].Seq <= top {
+		t.Fatalf("the append after the restart took seq %d, not above %d", got[len(got)-1].Seq, top)
+	}
+}
+
+func TestJournalDecidedNotTakenSettlesErrNotTakenAloneDoesNot(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return false, nil }}
+	j := journalOpen(t, opts)
+	notTaken := func(id string) JournalRecord {
+		decided := journalRow(JournalDecided, id)
+		decided.Outcome = JournalOutcomeNotTaken
+		return decided
+	}
+	refusal := func(id string, count int) JournalRecord {
+		refused := journalRow(JournalRefused, id)
+		refused.Count = count
+		return refused
+	}
+	journalAppend(t, j,
+		journalFrame("answered"), notTaken("answered"),
+		journalFrame("given-up"), refusal("given-up", 3), notTaken("given-up"),
+		journalFrame("refused-only"), refusal("refused-only", 1),
+		journalCapable("unacked"), journalRow(JournalOwed, "unacked"), refusal("unacked", 3), notTaken("unacked"),
+	)
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, record := range j.Records() {
+		if record.Kind == JournalHandover {
+			ids = append(ids, record.ID)
+		}
+	}
+	if !reflect.DeepEqual(ids, []string{"refused-only", "unacked"}) {
+		t.Fatalf("frames kept = %v, want the refusal with no durable answer and the one whose refused line has no ack", ids)
+	}
+	journalAppend(t, j, journalRefusedAck("unacked", 3))
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	if got := j.Records(); len(got) != 2 || got[0].ID != "refused-only" || got[1].Kind != JournalRefused {
+		t.Fatalf("records after the ack = %+v, want only the refusal with no durable answer", got)
+	}
+}
+
+func journalResponse(request uint64, toolUse bool) JournalRecord {
+	data := []byte("shown words\n")
+	return JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: request, Bytes: len(data), Data: data, ToolUse: toolUse, MessageID: "msg_probe_1"}
+}
+
+func TestJournalResponseSinceCountsOnlyResponsesAfterTheHandover(t *testing.T) {
+	t.Parallel()
+	after := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session")})
+	journalAppend(t, after, journalFrame("handed"), journalResponse(1, true))
+	if forwarded, toolUse := after.ResponseSince(after.Records()[0].Seq); !forwarded || !toolUse {
+		t.Fatalf("a tool-use response after the handover: forwarded=%t toolUse=%t, want both", forwarded, toolUse)
+	}
+	before := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session")})
+	journalAppend(t, before, journalResponse(1, true), journalFrame("handed"))
+	handover := before.Records()[1].Seq
+	if forwarded, toolUse := before.ResponseSince(handover); forwarded || toolUse {
+		t.Fatalf("a response only before the handover: forwarded=%t toolUse=%t, want neither", forwarded, toolUse)
+	}
+	journalAppend(t, before, journalResponse(2, false))
+	if forwarded, toolUse := before.ResponseSince(handover); !forwarded || toolUse {
+		t.Fatalf("a plain response after the handover beside a tool use before it: forwarded=%t toolUse=%t, want forwarded alone", forwarded, toolUse)
+	}
+}
+
+func TestJournalResponseSinceSkipsAnUnconfirmedBatch(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, journalFrame("handed"))
+	handover := j.Records()[0].Seq
+	sink.mu.Lock()
+	sink.failure = errors.New("store unavailable")
+	sink.mu.Unlock()
+	if err := j.Append(journalResponse(1, true)); !errors.Is(err, ErrJournalUnconfirmed) {
+		t.Fatalf("a response with the store down = %v", err)
+	}
+	if forwarded, toolUse := j.ResponseSince(handover); forwarded || toolUse {
+		t.Fatalf("an unconfirmed response counted: forwarded=%t toolUse=%t", forwarded, toolUse)
+	}
+	sink.mu.Lock()
+	sink.failure = nil
+	sink.mu.Unlock()
+	if err := j.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if forwarded, toolUse := j.ResponseSince(handover); !forwarded || !toolUse {
+		t.Fatalf("the confirmed response did not count: forwarded=%t toolUse=%t", forwarded, toolUse)
+	}
+}
+
+func TestJournalRewriteKeepsResponsesAfterAnUnsettledHandover(t *testing.T) {
+	t.Parallel()
+	holds := func(a JournalAttempt) (bool, error) { return a.ID != "unsettled", nil }
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: holds}
+	j := journalOpen(t, opts)
+	settledFrame, unsettledFrame := journalFrame("settled-first"), journalFrame("unsettled")
+	settledFrame.CaptureID, unsettledFrame.CaptureID = "old-capture", "capture"
+	journalAppend(t, j,
+		JournalRecord{Kind: JournalCaptureStart, CaptureID: "old-capture"},
+		journalResponse(1, true),
+		settledFrame, journalResponse(2, true),
+		JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"},
+		unsettledFrame, journalResponse(3, false),
+		journalFrame("settled-later"), journalResponse(4, true),
+	)
+	unsettled := j.Records()[5].Seq
+	if err := j.Rewrite(holds); err != nil {
+		t.Fatal(err)
+	}
+	var captures []string
+	for _, record := range journalRead(t, opts.Path) {
+		if record.Kind == JournalCaptureStart {
+			captures = append(captures, record.CaptureID)
+		}
+	}
+	if !reflect.DeepEqual(captures, []string{"capture"}) {
+		t.Fatalf("capture starts kept = %v, want only the unsettled handover's", captures)
+	}
+	if !j.CaptureStarted("capture", unsettled) {
+		t.Fatal("the rewrite lost the capture start of an unsettled handover")
+	}
+	var requests []uint64
+	for _, record := range journalRead(t, opts.Path) {
+		if record.Kind == JournalResponse {
+			requests = append(requests, record.Request)
+		}
+	}
+	if !reflect.DeepEqual(requests, []uint64{3, 4}) {
+		t.Fatalf("responses kept = %v, want those after the unsettled handover alone", requests)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, opts)
+	if forwarded, toolUse := j.ResponseSince(unsettled); !forwarded || !toolUse {
+		t.Fatalf("after the rewrite and a restart: forwarded=%t toolUse=%t, want both", forwarded, toolUse)
+	}
+	decided := journalRow(JournalDecided, "unsettled")
+	decided.Outcome = JournalOutcomeTaken
+	journalAppend(t, j, decided)
+	if err := j.Rewrite(holds); err != nil {
+		t.Fatal(err)
+	}
+	got := journalRead(t, opts.Path)
+	if len(got) != 2 || got[0].Kind != JournalCaptureStart || got[0].CaptureID != "capture" || got[1].Kind != JournalCheckpoint {
+		t.Fatalf("once the delivery settled the file holds %+v, want the newest capture start and the checkpoint", got)
+	}
+}
+
+// The capture outlives the deliveries it serves: a rewrite between a settled hand-over and the
+// next one keeps its start, or the next hand-over would name a capture with no durable start and
+// a kill would leave it undecided rather than replayed.
+func TestJournalRewriteKeepsTheRunningCapturesStart(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	holds := func(a JournalAttempt) (bool, error) { return a.ID == "settled", nil }
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, Holds: holds}
+	j := journalOpen(t, opts)
+	settled, next := journalFrame("settled"), journalFrame("next")
+	settled.CaptureID, next.CaptureID = "capture", "capture"
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"}, settled, journalResponse(1, true))
+	if err := j.Rewrite(holds); err != nil {
+		t.Fatal(err)
+	}
+	journalAppend(t, j, next)
+	records := j.Records()
+	handover := records[len(records)-1].Seq
+	if !j.CaptureStarted("capture", handover) {
+		t.Fatalf("after the rewrite the journal holds %+v, with no capture start before the next hand-over", records)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := journalOpen(t, opts)
+	if !reopened.CaptureStarted("capture", handover) {
+		t.Fatal("a reopened journal lost the running capture's start")
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	local, err := os.ReadFile(opts.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(opts.Path); err != nil {
+		t.Fatal(err)
+	}
+	if !journalOpen(t, opts).CaptureStarted("capture", handover) {
+		t.Fatalf("a journal restored from the store lost the running capture's start; the local file held %s", local)
+	}
+}
+
+func TestJournalResponseDataSurvivesLocalAndStoreRestore(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink}
+	j := journalOpen(t, opts)
+	data := []byte("{\"type\":\"content_block_delta\",\"delta\":{\"text\":\"already shown\"}}\n\x00\xff\r\n")
+	response := JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: 1, Bytes: len(data), Data: data, Final: true}
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"}, journalFrame("handed"), response)
+	check := func(where string) {
+		t.Helper()
+		got := j.Records()
+		if len(got) != 3 || got[2].Kind != JournalResponse || !bytes.Equal(got[2].Data, data) || got[2].Bytes != len(data) || !got[2].Final {
+			t.Fatalf("after %s the response is %+v, want its exact bytes", where, got[len(got)-1])
+		}
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, opts)
+	check("a restart on the local file")
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Dir(opts.Path)); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, opts)
+	check("a restore from the store")
+}
+
+func TestJournalCaptureStartIsThePositiveWitness(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink})
+	frame := journalFrame("handed")
+	frame.CaptureID = "capture"
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "another"}, frame, JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"})
+	handover := j.Records()[1].Seq
+	if j.CaptureStarted("capture", handover) {
+		t.Fatal("a capture start after the handover, or of another capture, counted as its witness")
+	}
+	if forwarded, _ := j.ResponseSince(handover); forwarded {
+		t.Fatal("a response was counted where none was appended")
+	}
+	covered := journalFrame("covered")
+	covered.CaptureID = "capture"
+	journalAppend(t, j, covered)
+	coveredSeq := j.Records()[3].Seq
+	if !j.CaptureStarted("capture", coveredSeq) {
+		t.Fatal("the durable capture start before the handover was not found")
+	}
+	if forwarded, toolUse := j.ResponseSince(coveredSeq); forwarded || toolUse {
+		t.Fatalf("with the capture started and no response after the handover: forwarded=%t toolUse=%t, want neither", forwarded, toolUse)
+	}
+	sink.mu.Lock()
+	sink.failure = errors.New("store unavailable")
+	sink.mu.Unlock()
+	if err := j.Append(JournalRecord{Kind: JournalCaptureStart, CaptureID: "unconfirmed"}); !errors.Is(err, ErrJournalUnconfirmed) {
+		t.Fatalf("a capture start with the store down = %v", err)
+	}
+	if j.CaptureStarted("unconfirmed", ^uint64(0)) {
+		t.Fatal("an unconfirmed capture start counted as a witness")
+	}
+}
+
+func TestJournalResponseLineFormat(t *testing.T) {
+	t.Parallel()
+	path := JournalPath(t.TempDir(), "session")
+	j := journalOpen(t, JournalOptions{Path: path})
+	final := JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: 7, Bytes: 4, Data: []byte("hi\n\x00"), ToolUse: true, MessageID: "msg_probe_1", Final: true}
+	empty := JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: 8}
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"}, final, empty)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
+	if len(lines) != 3 {
+		t.Fatalf("want three lines, got %q", data)
+	}
+	for i, suffix := range []string{
+		`"kind":"capture_start","at":`,
+		`"message_id":"msg_probe_1","request":7,"bytes":4,"tool_use":true,"final":true,"data":"aGkKAA==","capture_id":"capture"}`,
+		`"request":8,"capture_id":"capture"}`,
+	} {
+		if i == 0 {
+			if !bytes.Contains(lines[0], []byte(suffix)) || !bytes.HasSuffix(lines[0], []byte(`"capture_id":"capture"}`)) {
+				t.Fatalf("capture start line = %s", lines[0])
+			}
+			continue
+		}
+		if !bytes.HasSuffix(lines[i], []byte(suffix)) {
+			t.Fatalf("line %d = %s, want suffix %s", i+1, lines[i], suffix)
+		}
+	}
+}
+
+func TestJournalLineFormat(t *testing.T) {
+	t.Parallel()
+	path := JournalPath(t.TempDir(), "session")
+	j := journalOpen(t, JournalOptions{Path: path})
+	frame := journalFrame("format")
+	frame.ReceiptRequired = true
+	journalAppend(t, j, frame)
+	journalAppend(t, j, JournalRecord{Kind: JournalTake, ID: "format", UUID: "attempt-format", Evidence: JournalEvidenceEcho})
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
+	if len(lines) != 2 {
+		t.Fatalf("want one object per line, got %q", data)
+	}
+	for i, prefix := range []string{`{"seq":1,"kind":"handover","at":"`, `{"seq":2,"kind":"take","at":"`} {
+		if !bytes.HasPrefix(lines[i], []byte(prefix)) {
+			t.Fatalf("line %d = %s, want prefix %s", i+1, lines[i], prefix)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(lines[i], &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := time.Parse(time.RFC3339, fields["at"].(string)); err != nil {
+			t.Fatalf("line %d's at is not RFC 3339: %v", i+1, err)
+		}
+	}
+	if !bytes.HasSuffix(lines[0], []byte(`"id":"format","uuid":"attempt-format","line":"c3RkaW4gZm9ybWF0Cg==","receipt_required":true}`)) {
+		t.Fatalf("handover fields = %s", lines[0])
+	}
+	if !bytes.HasSuffix(lines[1], []byte(`"id":"format","uuid":"attempt-format","evidence":"echo"}`)) {
+		t.Fatalf("take fields = %s", lines[1])
+	}
+}
+
+func TestJournalHandoverProcessFieldsRoundTrip(t *testing.T) {
+	t.Parallel()
+	path := JournalPath(t.TempDir(), "session")
+	j := journalOpen(t, JournalOptions{Path: path})
+	frame := journalFrame("process")
+	frame.ClaudePID, frame.ClaudeStart, frame.ClaudeVersion = 4242, "8a2c1f0e-boot:123456789", "2.1.311"
+	frame.JournalBootID, frame.JournalDev, frame.JournalIno, frame.StoreSeq = "8a2c1f0e-boot", 64769, 1048577, 17
+	journalAppend(t, j, frame, journalFrame("plain"))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
+	want := `"line":"c3RkaW4gcHJvY2Vzcwo=","claude_pid":4242,"claude_start":"8a2c1f0e-boot:123456789","claude_version":"2.1.311","journal_boot_id":"8a2c1f0e-boot","journal_dev":64769,"journal_ino":1048577,"store_seq":17}`
+	if len(lines) != 2 || !bytes.HasSuffix(lines[0], []byte(want)) {
+		t.Fatalf("handover line = %s, want suffix %s", lines[0], want)
+	}
+	if !bytes.HasSuffix(lines[1], []byte(`"line":"c3RkaW4gcGxhaW4K"}`)) {
+		t.Fatalf("a handover with no process fields wrote some: %s", lines[1])
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, JournalOptions{Path: path})
+	got := j.Records()[0]
+	if got.ClaudePID != 4242 || got.ClaudeStart != frame.ClaudeStart || got.ClaudeVersion != frame.ClaudeVersion || got.JournalBootID != frame.JournalBootID || got.JournalDev != 64769 || got.JournalIno != 1048577 || got.StoreSeq != 17 {
+		t.Fatalf("process fields after a reopen = %+v", got)
+	}
+}
+
+func TestJournalWrongInputRejectedWithoutConsumingSequence(t *testing.T) {
+	t.Parallel()
+	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session")})
+	for _, bad := range []JournalRecord{
+		{Kind: "not-a-record", ID: "id", UUID: "uuid"},
+		{Kind: JournalHandover, ID: "id", UUID: "uuid"},
+		{Kind: JournalTake, ID: "id"},
+		{Kind: JournalOutput},
+		{Kind: JournalOutput, Handovers: []JournalAttempt{{UUID: "uuid"}}},
+		{Kind: JournalRefused, ID: "id", UUID: "uuid"},
+		{Kind: JournalAck, ID: "id", UUID: "uuid", Of: JournalAckRefused},
+		{Kind: JournalAck, ID: "id", UUID: "uuid", Of: JournalAckSettled, Count: 1},
+		{Kind: JournalAck, ID: "id", UUID: "uuid", Of: "taken"},
+		{Kind: JournalCheckpoint},
+		{Kind: JournalResponse, Request: 1, Bytes: -1},
+		{Kind: JournalResponse, Request: 1, Bytes: 2, Data: []byte("x")},
+		{Kind: JournalResponse, Data: []byte("x"), Bytes: 1},
+		{Kind: JournalCaptureStart},
+	} {
+		if err := j.Append(journalFrame("valid"), bad); err == nil {
+			t.Fatalf("an invalid record was accepted: %+v", bad)
+		}
+	}
+	journalAppend(t, j, journalFrame("valid"))
+	if got := j.Records(); len(got) != 1 || got[0].Seq != 1 {
+		t.Fatalf("invalid input wrote records or took a seq: %+v", got)
+	}
+}
+
+type journalHeld struct {
+	release chan struct{}
+	once    *sync.Once
+}
+
+func (h journalHeld) free() { h.once.Do(func() { close(h.release) }) }
+
+// journalHeldOrAnswer waits for the next held sync, and fails the test where the append answers
+// first, which only an append that skipped its sync can do.
+func journalHeldOrAnswer(t *testing.T, held <-chan journalHeld, answer <-chan error) journalHeld {
+	t.Helper()
+	type result struct {
+		held journalHeld
+		err  error
+		done bool
+	}
+	ch := make(chan result, 1)
+	go func() {
+		select {
+		case h := <-held:
+			ch <- result{held: h}
+		case err := <-answer:
+			ch <- result{err: err, done: true}
+		}
+	}()
+	r := testwait.Receive(t, "a held sync or the append's answer", ch)
+	if r.done {
+		t.Fatalf("the append answered without a sync: %v", r.err)
+	}
+	return r.held
+}
+
+// journalFiles is the journal's writer under the test: it can hold or fail a sync, and restore
+// drops every byte each open file holds past its last completed sync, as a restored disk does.
+type journalFiles struct {
+	mu        sync.Mutex
+	files     []*journalTestFile
+	held      chan journalHeld
+	parked    []journalHeld
+	hold      bool
+	failSync  error
+	completed int
+	tempModes []os.FileMode
+}
+
+type journalTestFile struct {
+	*os.File
+	owner  *journalFiles
+	synced int64
+	dead   bool
+	closed bool
+}
+
+func (fs *journalFiles) open(name string, flag int, perm os.FileMode) (journalFile, error) {
+	file, err := os.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	f := &journalTestFile{File: file, owner: fs, synced: info.Size()}
+	fs.files = append(fs.files, f)
+	if flag&os.O_EXCL != 0 {
+		fs.tempModes = append(fs.tempModes, info.Mode().Perm())
+	}
+	return f, nil
+}
+
+// holdSyncs makes each later sync wait until the test frees it, and frees every one still
+// waiting when the test ends, so a test that fails during a hold still closes its journal.
+func (fs *journalFiles) holdSyncs(t *testing.T) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.hold, fs.held = true, make(chan journalHeld, 8)
+	t.Cleanup(func() {
+		fs.mu.Lock()
+		fs.hold = false
+		parked := fs.parked
+		fs.mu.Unlock()
+		for _, h := range parked {
+			h.free()
+		}
+	})
+}
+
+func (f *journalTestFile) WriteAt(p []byte, off int64) (int, error) {
+	f.owner.mu.Lock()
+	defer f.owner.mu.Unlock()
+	if f.dead {
+		return 0, errors.New("the file was restored")
+	}
+	return f.File.WriteAt(p, off)
+}
+
+func (f *journalTestFile) Truncate(n int64) error {
+	f.owner.mu.Lock()
+	defer f.owner.mu.Unlock()
+	if f.dead {
+		return errors.New("the file was restored")
+	}
+	return f.File.Truncate(n)
+}
+
+func (f *journalTestFile) Sync() error {
+	fs := f.owner
+	fs.mu.Lock()
+	var h journalHeld
+	if fs.hold {
+		h = journalHeld{release: make(chan struct{}), once: &sync.Once{}}
+		fs.parked = append(fs.parked, h)
+	}
+	held := fs.held
+	fs.mu.Unlock()
+	if h.release != nil {
+		held <- h
+		<-h.release
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if f.dead {
+		return errors.New("the sync was cut by the restore")
+	}
+	if fs.failSync != nil {
+		err := fs.failSync
+		fs.failSync = nil
+		return err
+	}
+	if err := f.File.Sync(); err != nil {
+		return err
+	}
+	info, err := f.File.Stat()
+	if err != nil {
+		return err
+	}
+	f.synced = info.Size()
+	fs.completed++
+	return nil
+}
+
+func (f *journalTestFile) Close() error {
+	f.owner.mu.Lock()
+	defer f.owner.mu.Unlock()
+	if f.closed {
+		return nil
+	}
+	f.closed = true
+	return f.File.Close()
+}
+
+func (fs *journalFiles) restore(t *testing.T) {
+	t.Helper()
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for _, f := range fs.files {
+		if f.closed {
+			continue
+		}
+		if err := f.File.Truncate(f.synced); err != nil {
+			t.Fatal(err)
+		}
+		f.dead = true
+	}
+}
+
+// journalStore is the launcher's store as the journal relies on it: it holds each record once,
+// by seq; it skips a record it holds already, refusing one that differs, and refuses a record
+// whose seq is not above every seq it holds; Replace makes it hold exactly the lines given.
+type journalStore struct {
+	mu              sync.Mutex
+	held            map[uint64][]byte
+	calls           [][]byte
+	failure         error
+	commitOnFailure bool
+	replaceFailure  error
+	replaceCommits  bool
+}
+
+func journalStoreLines(data []byte) (map[uint64][]byte, []uint64, error) {
+	lines := make(map[uint64][]byte)
+	var order []uint64
+	for _, line := range bytes.SplitAfter(data, []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+		var record JournalRecord
+		if err := json.Unmarshal(line, &record); err != nil {
+			return nil, nil, err
+		}
+		lines[record.Seq] = bytes.Clone(line)
+		order = append(order, record.Seq)
+	}
+	return lines, order, nil
+}
+
+func (s *journalStore) highest() uint64 {
+	var top uint64
+	for seq := range s.held {
+		top = max(top, seq)
+	}
+	return top
+}
+
+func (s *journalStore) Append(_ context.Context, batch []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, bytes.Clone(batch))
+	if s.failure != nil && !s.commitOnFailure {
+		return s.failure
+	}
+	lines, order, err := journalStoreLines(batch)
+	if err != nil {
+		return err
+	}
+	top := s.highest()
+	for _, seq := range order {
+		if held, ok := s.held[seq]; ok {
+			if !bytes.Equal(held, lines[seq]) {
+				return fmt.Errorf("seq %d sent again with other content", seq)
+			}
+			continue
+		}
+		if seq <= top {
+			return fmt.Errorf("seq %d lands behind seq %d", seq, top)
+		}
+		top = seq
+	}
+	if s.held == nil {
+		s.held = make(map[uint64][]byte)
+	}
+	for seq, line := range lines {
+		s.held[seq] = line
+	}
+	return s.failure
+}
+
+func (s *journalStore) Replace(_ context.Context, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.replaceFailure != nil && !s.replaceCommits {
+		return s.replaceFailure
+	}
+	lines, _, err := journalStoreLines(data)
+	if err != nil {
+		return err
+	}
+	for seq, line := range lines {
+		if held, ok := s.held[seq]; ok && !bytes.Equal(held, line) {
+			return fmt.Errorf("replace rewrote seq %d", seq)
+		}
+	}
+	s.held = lines
+	return s.replaceFailure
+}
+
+func (s *journalStore) Load(context.Context) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seqs := slices.Sorted(maps.Keys(s.held))
+	var data []byte
+	for _, seq := range seqs {
+		data = append(data, s.held[seq]...)
+	}
+	return data, nil
+}
+
+func (s *journalStore) stored(t *testing.T) []JournalRecord {
+	t.Helper()
+	data, err := s.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []JournalRecord
+	for _, line := range bytes.SplitAfter(data, []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+		var record JournalRecord
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, record)
+	}
+	return records
+}
+
+func (s *journalStore) snapshot() [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	calls := make([][]byte, len(s.calls))
+	for i, call := range s.calls {
+		calls[i] = bytes.Clone(call)
+	}
+	return calls
+}

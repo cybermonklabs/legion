@@ -181,6 +181,15 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - `OMP_SESSION_SQL_DSN_FILE` names the live Oh My Pi SQL sessions database shared by the pods, not a database for tests or migrations (`internal/ompsessions`).
 
+- Claude Code's bridge owns its delivery journal (`internal/claudebridge`), separate from Claude Code's transcript: writing a frame to stdin proves no native take, and a missing transcript row proves no non-take.
+  The journal keeps exact attempt identities and frame bytes, positive take evidence and outstanding receipt obligations so another bridge can continue the protocol without repeating an uncertain delivery.
+  Replay additionally needs positive producer-side coverage; absence of an output record after a crash is not coverage.
+  The coverage is the bridge's capture, a loopback proxy that Claude Code's model calls go through (`ANTHROPIC_BASE_URL`) and that records each answer in the journal before Claude Code reads it.
+  The bridge opens the journal and starts the capture before it starts Claude Code; where either fails, Claude Code calls its model directly, no hand-over names a capture, and no restart replays one.
+  The capture also stays off where a provider switch, a gateway login or a settings source Claude Code applies to its environment could send a model call past `ANTHROPIC_BASE_URL`, since it witnesses nothing it cannot see.
+  `internal/ompsessions` implements the journal's durable store beside its local file, and `cmd/legion` connects them because the launcher and the bridge run in separate processes.
+  The launcher restores the stored journal before starting the child; store compaction preserves the unsettled records and the sequence high-water mark.
+
 ## Credentials and controller
 
 - The daemon serves a repository only after GitHub confirms both role Apps are installed on it (`internal/daemon/repositories.go`).

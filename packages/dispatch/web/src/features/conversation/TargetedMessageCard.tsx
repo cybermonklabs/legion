@@ -20,6 +20,7 @@ import {
   duplicateText,
   endedByDeleteText,
   failureGuidance,
+  heldNotice,
   isSafeRetry,
   MODE_LABELS,
   nativeWriteNotice,
@@ -175,12 +176,18 @@ export function DeliveryStatus({
 }): ReactNode {
   const delivery = deliveries.at(-1);
   const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
+  const outcome = attemptOutcome(delivery);
+  const hold =
+    outcome === "pending" || outcome === "unconfirmed"
+      ? heldNotice(delivery?.heldReason ?? null)
+      : undefined;
   return (
     <>
       <p className={`mt-2 text-sm font-semibold ${textPrimaryOnSurface}`}>
         <AgentParts parts={headline.parts} />
         {headline.asking ? <Timestamp at={delivery?.createdAt ?? ""} /> : null}
       </p>
+      {hold === undefined ? null : <p className={`mt-2 text-sm ${textMutedOnSurface}`}>{hold}</p>}
       {deliveries.length > 1 ? (
         <div className={`mt-2 flex flex-col gap-1 text-xs ${textMutedOnSurface}`}>
           {deliveries.slice(0, -1).map((attempt) => (

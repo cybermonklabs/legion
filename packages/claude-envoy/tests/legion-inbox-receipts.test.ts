@@ -1,0 +1,406 @@
+import { afterEach, expect, test } from "bun:test"
+import { once } from "node:events"
+import { createServer, type Server, type Socket } from "node:net"
+import { join } from "node:path"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled, until } from "@legion/test-fixtures/wait"
+import type { ChannelHold, ChannelNotificationOutcome } from "../src/envoy-channel-server"
+import {
+  createInboxNotifier,
+  InboxGiveUpError,
+  type InboxHold,
+  type InboxReceiptsHost,
+  InboxUnrecordedSendError,
+} from "../src/legion-inbox"
+
+// Each inbox's unix socket stands in for the bridge's, which Go binds
+// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
+// on Linux (`socketPathRefusal`). The maker names a directory <prefix>-XXXXXX.
+const prefix = "inbox-receipts"
+const scratch = temporaryDirectories(prefix, {
+  root: socketRoot("legion-inbox-receipts.test.ts's inbox", (root) =>
+    socketPathRefusal(join(root, `${prefix}-XXXXXX`, "inbox.sock")),
+  ),
+})
+const servers: Server[] = []
+const sockets = new Set<Socket>()
+const lifetimes: AbortController[] = []
+afterEach(() => {
+  for (const lifetime of lifetimes.splice(0)) lifetime.abort()
+  for (const socket of sockets) socket.destroy()
+  sockets.clear()
+  for (const server of servers.splice(0)) server.close()
+})
+
+interface Line {
+  readonly id: string
+  readonly uuid?: string
+  readonly kind?: string
+  readonly content?: string
+  readonly message?: string
+  readonly take_receipts?: boolean
+  readonly of?: string
+  readonly count?: number
+}
+
+/** A stand-in for the bridge's inbox (`claudebridge/inbox.go`): it records each line, keeps each
+ *  receipts connection in `receipts`, and answers each delivery line with `answer`, or, where that
+ *  gives nothing, when the test calls `answerLater`. */
+async function bridge(answer: (line: Line) => object | undefined) {
+  const path = join(scratch(), "inbox.sock")
+  const lines: Line[] = []
+  const receipts: Socket[] = []
+  const carriers = new Map<string, Socket>()
+  const server = createServer((socket) => {
+    sockets.add(socket)
+    let buffered = ""
+    socket.setEncoding("utf8")
+    socket.on("data", (chunk: string) => {
+      buffered += chunk
+      for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
+        const line = JSON.parse(buffered.slice(0, end)) as Line
+        buffered = buffered.slice(end + 1)
+        lines.push(line)
+        if (line.kind === "receipts") receipts.push(socket)
+        if (line.kind !== undefined) continue
+        carriers.set(line.id, socket)
+        const response = answer(line)
+        if (response !== undefined) send(socket, response)
+      }
+    })
+  })
+  servers.push(server)
+  server.listen(path)
+  await once(server, "listening")
+  const lifetime = new AbortController()
+  lifetimes.push(lifetime)
+  return {
+    path,
+    lines,
+    receipts,
+    signal: lifetime.signal,
+    deliveries: (id: string) => lines.filter((line) => line.kind === undefined && line.id === id),
+    acks: () => lines.filter((line) => line.kind === "ack"),
+    answerLater: (id: string, response: object) => {
+      const socket = carriers.get(id)
+      if (socket === undefined) throw new Error(`no line of ${id} reached the bridge`)
+      send(socket, { id, ...response })
+    },
+  }
+}
+
+function send(socket: Socket, line: object): void {
+  socket.write(`${JSON.stringify(line)}\n`)
+}
+
+function held(outcome: ChannelNotificationOutcome): ChannelHold {
+  if (typeof outcome !== "object" || outcome.outcome !== "held") {
+    throw new Error(`the inbox answered ${JSON.stringify(outcome)}, not a hold`)
+  }
+  return outcome
+}
+
+/** A receipts host that records each list of holds the notifier saves, and each saved hold it
+ *  reports settled. */
+function recordingHost(saved: readonly InboxHold[] = []) {
+  const saves: (readonly InboxHold[])[] = []
+  const settles: InboxHold[] = []
+  const host: InboxReceiptsHost = {
+    saved,
+    save: (holds) => saves.push(holds),
+    settled: (hold) => settles.push(hold),
+  }
+  return { host, saves, settles }
+}
+
+const SEND = { messageId: "33333333-3333-4333-8333-333333333333", attempt: 1 }
+
+test("a line is marked take_receipts only where the receipts variable names this inbox", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: true }))
+  for (const advertised of [inbox.path, undefined, "/tmp/legion-claude-0/inbox.sock", ""]) {
+    const notifier = createInboxNotifier(inbox.path, inbox.path, advertised, inbox)
+    expect(await notifier.notification({ content: "agent", eventId: "evt-agent" })).toBe("taken")
+  }
+  expect(inbox.deliveries("evt-agent").map((line) => line.take_receipts)).toEqual([
+    true,
+    undefined,
+    undefined,
+    undefined,
+  ])
+})
+
+test("without the receipts variable an undecided answer is still a refusal and no receipts connection opens", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: false, code: "undecided", error: "undecided" }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, undefined, inbox)
+  await expect(notifier.notification({ content: "agent", eventId: "evt-agent" })).rejects.toThrow(
+    "the Legion inbox refused delivery evt-agent",
+  )
+  expect(notifier.receipts).toBeUndefined()
+  expect(inbox.receipts).toEqual([])
+})
+
+for (const code of ["undecided", "take_unrecorded", "frame_unrecorded"] as const) {
+  test(`a ${code} answer holds the delivery with no refusal, opens a receipts connection, and a repeated settled line takes it once while another delivery is answered`, async () => {
+    const inbox = await bridge(({ id }) =>
+      id === "evt-later" ? undefined : { id, ok: false, code, error: "held" },
+    )
+    const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+    const hold = held(await notifier.notification({ content: "agent", eventId: "evt-agent" }))
+    expect(hold.code).toBe(code)
+    let takes = 0
+    void hold.decided.then(() => {
+      takes += 1
+    })
+    await until("the receipts connection", () => inbox.receipts[0])
+    expect(inbox.lines.find((line) => line.kind === "receipts")).toEqual({
+      kind: "receipts",
+      id: expect.any(String),
+    })
+    // The bridge answers in input order on a connection; this stand-in answers at once, so the
+    // held frame's own resubmission is answered before the later line is written.
+    if (code === "frame_unrecorded") {
+      await until("the frame's resubmission", () => inbox.deliveries("evt-agent").length === 2)
+    }
+    const later = notifier.notification({ content: "later", eventId: "evt-later" })
+    await until("the later line waiting for its answer", () => inbox.deliveries("evt-later")[0])
+    const uuid = inbox.deliveries("evt-agent")[0]?.uuid
+    const receipts = inbox.receipts[0]
+    if (uuid === undefined || receipts === undefined) throw new Error("no receipts connection")
+    send(receipts, { kind: "settled", id: "evt-agent", uuid })
+    send(receipts, { kind: "settled", id: "evt-agent", uuid })
+    expect(await settled("the settled delivery", hold.decided)).toBe("taken")
+    await until("both acknowledgements", () => inbox.acks().length === 2)
+    inbox.answerLater("evt-later", { ok: true })
+    expect(await settled("the later delivery's own answer", later)).toBe("taken")
+    expect(takes).toBe(1)
+    expect(inbox.acks()).toEqual([
+      { kind: "ack", id: "evt-agent", uuid, of: "settled" },
+      { kind: "ack", id: "evt-agent", uuid, of: "settled" },
+    ])
+  })
+}
+
+test("three undecided answers for one delivery are no refusals, and its settled line takes each of them", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: false, code: "undecided", error: "undecided" }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const holds: ChannelHold[] = []
+  for (let answer = 0; answer < 3; answer += 1) {
+    holds.push(held(await notifier.notification({ content: "agent", eventId: "evt-agent" })))
+  }
+  const receipts = await until("the receipts connection", () => inbox.receipts[0])
+  const uuid = inbox.deliveries("evt-agent")[0]?.uuid
+  send(receipts, { kind: "settled", id: "evt-agent", uuid })
+  expect(
+    await settled("every hold's take", Promise.all(holds.map((hold) => hold.decided))),
+  ).toEqual(["taken", "taken", "taken"])
+})
+
+test("a frame_unrecorded frame is resubmitted byte for byte on each new receipts connection until it is settled, and no other hold is", async () => {
+  const inbox = await bridge(({ id }) => ({
+    id,
+    ok: false,
+    code: id === "evt-undecided" ? "undecided" : "frame_unrecorded",
+    error: "held",
+  }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const frame = held(await notifier.notification({ content: "exact\nwords", eventId: "evt-agent" }))
+  held(await notifier.notification({ content: "other", eventId: "evt-undecided" }))
+  await until("the resubmission on the first receipts connection", () =>
+    inbox.deliveries("evt-agent").length === 2 ? inbox.receipts[0] : undefined,
+  )
+  inbox.receipts[0]?.destroy()
+  await until("the resubmission on the reconnected receipts connection", () =>
+    inbox.deliveries("evt-agent").length === 3 ? inbox.receipts[1] : undefined,
+  )
+  const [original, ...resubmitted] = inbox.deliveries("evt-agent")
+  if (original === undefined) throw new Error("the frame reached no bridge")
+  expect(resubmitted).toEqual([original, original])
+  expect(inbox.deliveries("evt-undecided")).toHaveLength(1)
+  const { uuid } = original
+  if (uuid === undefined) throw new Error("the frame carries no uuid")
+  inbox.receipts[1]?.write(`${JSON.stringify({ kind: "settled", id: "evt-agent", uuid })}\n`)
+  expect(await settled("the settled frame", frame.decided)).toBe("taken")
+})
+
+test("a refused line counts once per refusal number, a held frame stays held below the third, and the third gives up even after a reconnect", async () => {
+  const inbox = await bridge(({ id }) => ({
+    id,
+    ok: false,
+    code: "frame_unrecorded",
+    error: "held",
+  }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const hold = held(await notifier.notification({ content: "agent", eventId: "evt-agent" }))
+  let ended: unknown
+  void hold.decided.then(
+    (taken) => {
+      ended = taken
+    },
+    (error: unknown) => {
+      ended = error
+    },
+  )
+  const first = await until("the receipts connection", () => inbox.receipts[0])
+  const uuid = inbox.deliveries("evt-agent")[0]?.uuid
+  for (const count of [1, 1, 2, 2]) {
+    send(first, { kind: "refused", id: "evt-agent", uuid, count, error: "prompt_check" })
+  }
+  await until("four acknowledgements", () => inbox.acks().length === 4)
+  expect(ended).toBeUndefined()
+  first.destroy()
+  const second = await until("the reconnected receipts connection", () => inbox.receipts[1])
+  send(second, { kind: "refused", id: "evt-agent", uuid, count: 2, error: "prompt_check" })
+  send(second, { kind: "refused", id: "evt-agent", uuid, count: 3, error: "prompt_check" })
+  await expect(hold.decided).rejects.toBeInstanceOf(InboxGiveUpError)
+  await until("six acknowledgements", () => inbox.acks().length === 6)
+  expect(inbox.acks().map(({ of, count }) => [of, count])).toEqual([
+    ["refused", 1],
+    ["refused", 1],
+    ["refused", 2],
+    ["refused", 2],
+    ["refused", 2],
+    ["refused", 3],
+  ])
+})
+
+test("a refused line below the third rejects an undecided hold as an inbox refusal, since the bridge waits for the delivery again", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: false, code: "undecided", error: "undecided" }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const hold = held(await notifier.notification({ content: "agent", eventId: "evt-agent" }))
+  const receipts = await until("the receipts connection", () => inbox.receipts[0])
+  const uuid = inbox.deliveries("evt-agent")[0]?.uuid
+  send(receipts, { kind: "refused", id: "evt-agent", uuid, count: 1, error: "prompt_check" })
+  const refusal = await hold.decided.then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  expect(refusal).toBeInstanceOf(Error)
+  expect(refusal).not.toBeInstanceOf(InboxGiveUpError)
+})
+
+test("a refused line the bridge sends again after a lost acknowledgement refuses nothing a second time, and the next refusal number does", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: false, code: "undecided", error: "undecided" }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const first = held(await notifier.notification({ content: "agent", eventId: "evt-agent" }))
+  const receipts = await until("the receipts connection", () => inbox.receipts[0])
+  const uuid = inbox.deliveries("evt-agent")[0]?.uuid
+  send(receipts, { kind: "refused", id: "evt-agent", uuid, count: 1, error: "prompt_check" })
+  await expect(first.decided).rejects.toThrow("the Legion inbox refused delivery evt-agent")
+  // The relay's redelivery of the frame is answered undecided again.
+  const again = held(await notifier.notification({ content: "agent", eventId: "evt-agent" }))
+  let ended: unknown
+  void again.decided.then(
+    (taken) => {
+      ended = taken
+    },
+    (error: unknown) => {
+      ended = error
+    },
+  )
+  const open = await until("the reopened receipts connection", () => inbox.receipts[1])
+  send(open, { kind: "refused", id: "evt-agent", uuid, count: 1, error: "prompt_check" })
+  await until("the replay's acknowledgement", () => inbox.acks().length === 2)
+  expect(ended).toBeUndefined()
+  send(open, { kind: "refused", id: "evt-agent", uuid, count: 2, error: "prompt_check" })
+  await expect(again.decided).rejects.toThrow("the Legion inbox refused delivery evt-agent")
+})
+
+test("a person's Send answered frame_unrecorded is refused, never held", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: false, code: "frame_unrecorded", error: "x" }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  await expect(
+    notifier.notification({
+      content: "the person's words",
+      eventId: "evt-send",
+      messageId: SEND.messageId,
+      nativeAttempt: SEND,
+    }),
+  ).rejects.toThrow("the Legion inbox refused delivery evt-send")
+  expect(inbox.receipts).toEqual([])
+})
+
+test("a marked person's Send answered frame_unrecorded rejects as an unrecorded Send, and the same answer to an unmarked line, or a refusal with no code, rejects as any refusal", async () => {
+  const inbox = await bridge(({ id }) =>
+    id === "evt-uncoded"
+      ? { id, ok: false, error: "Claude Code did not take this delivery" }
+      : { id, ok: false, code: "frame_unrecorded", error: "the bridge could not record it" },
+  )
+  const refusal = (receipts: string | undefined, eventId: string): Promise<unknown> =>
+    createInboxNotifier(inbox.path, inbox.path, receipts, inbox)
+      .notification({
+        content: "the person's words",
+        eventId,
+        messageId: SEND.messageId,
+        nativeAttempt: SEND,
+      })
+      .then(
+        (outcome) => {
+          throw new Error(`the inbox answered ${JSON.stringify(outcome)}, not a refusal`)
+        },
+        (error: unknown) => error,
+      )
+  const unrecorded = await refusal(inbox.path, "evt-marked")
+  expect(unrecorded).toBeInstanceOf(InboxUnrecordedSendError)
+  expect(String(unrecorded)).toContain("the bridge could not record it")
+  for (const [receipts, eventId] of [
+    [undefined, "evt-unmarked"],
+    [inbox.path, "evt-uncoded"],
+  ] as const) {
+    const other = await refusal(receipts, eventId)
+    expect(other).toBeInstanceOf(Error)
+    expect(other).not.toBeInstanceOf(InboxUnrecordedSendError)
+  }
+  expect(inbox.receipts).toEqual([])
+})
+
+test("a restarted plugin reopens the receipts connection for the holds its turn state saved, acknowledges their lines, reports the settled one alone, and closes it once none is left", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: true }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const { host, saves, settles } = recordingHost([
+    ["evt-saved", "uuid-saved"],
+    ["evt-refused", "uuid-refused"],
+  ])
+  notifier.receipts?.bind(host)
+  const receipts = await until("the reopened receipts connection", () => inbox.receipts[0])
+  send(receipts, { kind: "refused", id: "evt-refused", uuid: "uuid-refused", count: 1 })
+  send(receipts, { kind: "settled", id: "evt-saved", uuid: "uuid-saved" })
+  await until("the acknowledgements", () => inbox.acks().length === 2)
+  await until("the closed receipts connection", () => receipts.closed || receipts.destroyed)
+  expect(saves.at(-1)).toEqual([])
+  expect(settles).toEqual([["evt-saved", "uuid-saved"]])
+})
+
+test("the host saves each hold as it begins, and the list without it once it ends", async () => {
+  const answers: Record<string, object> = {
+    "evt-undecided": { ok: false, code: "undecided", error: "undecided" },
+    "evt-unrecorded": { ok: false, code: "take_unrecorded", error: "unrecorded" },
+  }
+  const inbox = await bridge(({ id }) => {
+    const answer = answers[id]
+    return answer === undefined ? undefined : { id, ...answer }
+  })
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const { host, saves, settles } = recordingHost()
+  notifier.receipts?.bind(host)
+  const undecided = held(await notifier.notification({ content: "a", eventId: "evt-undecided" }))
+  const unrecorded = held(
+    await notifier.notification({
+      content: "the person's words",
+      eventId: "evt-unrecorded",
+      messageId: SEND.messageId,
+      nativeAttempt: SEND,
+    }),
+  )
+  expect(saves.at(-1)?.map(([id]) => id)).toEqual(["evt-undecided", "evt-unrecorded"])
+  const receipts = await until("the receipts connection", () => inbox.receipts[0])
+  const uuidOf = (id: string) => inbox.deliveries(id)[0]?.uuid
+  send(receipts, { kind: "settled", id: "evt-unrecorded", uuid: uuidOf("evt-unrecorded") })
+  await settled("the unrecorded Send's take", unrecorded.decided)
+  expect(saves.at(-1)?.map(([id]) => id)).toEqual(["evt-undecided"])
+  send(receipts, { kind: "settled", id: "evt-undecided", uuid: uuidOf("evt-undecided") })
+  await settled("the undecided delivery's take", undecided.decided)
+  expect(saves.at(-1)).toEqual([])
+  // Each hold a frame of this process holds reports its take through that frame alone.
+  expect(settles).toEqual([])
+})

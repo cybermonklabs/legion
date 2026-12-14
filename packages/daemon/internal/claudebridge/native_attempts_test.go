@@ -133,23 +133,21 @@ func TestAnExactLineIsNotWrittenBesideAnOlderClientsQueuedLine(t *testing.T) {
 }
 
 // A line of the legacy UUID that the bridge wrote to Claude Code stays evidence of a possible
-// write for the bridge's life, though Claude Code neither echoed it nor, as far as the reads can
-// say, wrote it: the read after its step failed, the next one found no row of it, and it was
-// answered not taken and left every list the bridge keeps. An exact line of the same message that
-// comes then is answered legacy_unknown and not written.
+// write for the bridge's life, though Claude Code refused it before checking its prompt and it
+// was answered not taken and left every list the bridge keeps. An exact line of the same message
+// that comes then is answered legacy_unknown and not written.
 func TestAnExactLineIsNotWrittenAfterTheBridgeWroteItsLegacyUUID(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--resume", sessionID)
 	held := r.holdTranscriptIn("held")
 	old := r.dialInbox()
-	old.attemptLine("old", dispatchUUID, "", "dropped say the message")
+	old.attemptLine("old", dispatchUUID, "", "script queued,started,init,result:self:0:pc,cancelled")
 	finishTranscript(t, r.transcriptRead(held), "")
-	r.stepEnds()
-	r.readFails(held, 1)
-	clock.raise(rereadDelay)
-	finishTranscript(t, r.transcriptRead(held), "")
+	r.expect("agent_start", nil)
+	r.expect("message_end", nil)
+	r.expect("agent_end", nil)
 	if answer := old.answer(); answer != notTaken("old") {
-		t.Fatalf("the line Claude Code neither echoed nor, by the reads, wrote was answered %+v, want %+v", answer, notTaken("old"))
+		t.Fatalf("the line Claude Code refused before checking its prompt was answered %+v, want %+v", answer, notTaken("old"))
 	}
 	exact := r.dialInbox()
 	exact.attemptLine("exact", exactUUID, dispatchUUID, "say the message")

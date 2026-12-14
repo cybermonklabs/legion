@@ -1,6 +1,7 @@
 package claudebridge
 
 import (
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -36,7 +37,7 @@ func TestADeferredStopObservesBytesBeforeTheReaderCanReadThem(t *testing.T) {
 	}
 	defer read.Close()
 	defer write.Close()
-	out, err := newClaudeOutput(read)
+	out, err := newClaudeOutput(read, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +47,8 @@ func TestADeferredStopObservesBytesBeforeTheReaderCanReadThem(t *testing.T) {
 	defer release()
 	stop, ended := make(chan struct{}), make(chan struct{})
 	defer close(stop)
-	lines := make(chan []byte)
-	go out.read(func(line []byte) bool { return send(lines, stop, line) }, func() { close(ended) })
+	lines := make(chan *nativeLine)
+	go out.read(func(line *nativeLine) bool { return send(lines, stop, line) }, func() { close(ended) })
 	wait := func(ch <-chan struct{}, what string) {
 		t.Helper()
 		select {
@@ -71,8 +72,8 @@ func TestADeferredStopObservesBytesBeforeTheReaderCanReadThem(t *testing.T) {
 	release()
 	select {
 	case line := <-lines:
-		if string(line) != result {
-			t.Fatalf("read %q, want %q", line, result)
+		if got := nativeString(t, line); got != result {
+			t.Fatalf("read %q, want %q", got, result)
 		}
 	case <-time.After(deadlineWait(t)):
 		t.Fatal("the reader did not hand over the result")
@@ -103,7 +104,7 @@ func TestAnUnreadOutputProbeFailureNeverReportsAnEmptyPipe(t *testing.T) {
 			}
 			defer read.Close()
 			defer write.Close()
-			out, err := newClaudeOutput(read)
+			out, err := newClaudeOutput(read, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +127,7 @@ func TestAnUnreadOutputProbeFailureNeverReportsAnEmptyPipe(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer write.Close()
-		out, err := newClaudeOutput(read)
+		out, err := newClaudeOutput(read, nil)
 		if err != nil {
 			_ = read.Close()
 			t.Fatal(err)
@@ -134,7 +135,7 @@ func TestAnUnreadOutputProbeFailureNeverReportsAnEmptyPipe(t *testing.T) {
 		if err := read.Close(); err != nil {
 			t.Fatal(err)
 		}
-		out.read(func([]byte) bool {
+		out.read(func(*nativeLine) bool {
 			t.Error("a closed pipe handed over a line")
 			return true
 		}, func() {})
@@ -153,18 +154,23 @@ func TestClaudeOutputKeepsItsLineFraming(t *testing.T) {
 	}
 	defer read.Close()
 	defer write.Close()
-	out, err := newClaudeOutput(read)
+	out, err := newClaudeOutput(read, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer out.lines.close()
 	long := strings.Repeat("x", 128<<10)
 	go func() {
 		_, _ = write.WriteString(" \n\t" + long + " \n\n last ")
 		_ = write.Close()
 	}()
 	var lines []string
-	out.read(func(line []byte) bool {
-		lines = append(lines, string(line))
+	out.read(func(line *nativeLine) bool {
+		if line.partial {
+			line.close()
+			return true
+		}
+		lines = append(lines, nativeString(t, line))
 		if unread, err := out.unread(); !unread || err != nil {
 			t.Errorf("line not yet handed over: unread=%t, err=%v", unread, err)
 		}
@@ -176,4 +182,14 @@ func TestClaudeOutputKeepsItsLineFraming(t *testing.T) {
 	if out.held != 0 {
 		t.Fatalf("reader still holds %d bytes", out.held)
 	}
+}
+
+func nativeString(t *testing.T, line *nativeLine) string {
+	t.Helper()
+	defer line.close()
+	data, err := io.ReadAll(line.reader())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(data))
 }

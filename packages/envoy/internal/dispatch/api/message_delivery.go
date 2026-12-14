@@ -693,7 +693,8 @@ func (s *server) recordPendingMessageDelivery(
 			// `mine`, and if the agent answered the frame it already held it would append a
 			// SECOND message.delivery receipt for this attempt.
 			if err := tx.QueryRow(ctx, `
-				update message_deliveries set state = 'failed', error = $3, claimed_at = now()
+				update message_deliveries set state = 'failed', error = $3, claimed_at = now(),
+					held_reason = null, held_at = null
 				where message_id = $1 and attempt = $2 and state = 'pending'
 				returning attempt
 			`, message.ID, stranded.Attempt, failure).Scan(&stranded.Attempt); err != nil {
@@ -891,6 +892,7 @@ func messageDeliveryReceipt(
 			SessionID: attempt.SessionID, Target: messageTarget(message.Target), Title: title,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
 			WriteReceipt: attempt.WriteReceipt, WrittenAt: attempt.WrittenAt, WriteReceiptExpiredAt: attempt.WriteReceiptExpiredAt,
+			HeldReason: attempt.HeldReason, HeldAt: attempt.HeldAt,
 		})
 }
 
@@ -932,7 +934,9 @@ func (s *server) completeMessageDelivery(
 			return scanMessageDelivery(tx.QueryRow(ctx, `
 				update message_deliveries set envelope_id = $4,
 					state = case when accepted_at is not null and $5 = 'failed' then 'sent' else $5 end,
-					error = case when accepted_at is null then $6 end, duplicate = $7, session_id = $8
+					error = case when accepted_at is null then $6 end, duplicate = $7, session_id = $8,
+					held_reason = case when accepted_at is null and $5 = 'failed' then null else held_reason end,
+					held_at = case when accepted_at is null and $5 = 'failed' then null else held_at end
 				where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
 				returning `+messageDeliveryColumns,
 				message.ID, pending.attempt, pending.claimedAt, envelopeID, written, writtenFailure, reported.Duplicate,
@@ -1655,7 +1659,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		// evidence and leave legacy receipt metadata null.
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
 			update message_deliveries set state = 'failed', error = $3, write_receipt_due_at = null,
-				write_receipt_expired_at = null
+				write_receipt_expired_at = null, held_reason = null, held_at = null
 			where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
 			message.ID, attempt.Attempt, *input.Error,
@@ -1693,7 +1697,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
 				update message_deliveries set reply_id = $3, state = 'sent', error = null, write_receipt_due_at = null,
-					write_receipt_expired_at = null
+					write_receipt_expired_at = null, held_reason = null, held_at = null
 				where message_id = $1 and attempt = $2
 			`, message.ID, attempt.Attempt, reply.ID)
 			return queueAnsweredDelivery(b, answeredDelivery{
@@ -1910,7 +1914,7 @@ func (s *server) insertSessionReply(
 
 // messageDeliveryColumns is the message_deliveries select list scanMessageDelivery reads, in
 // scan order.
-const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at, write_receipt_expired_at, withdrawn_at`
+const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at, write_receipt_expired_at, withdrawn_at, held_reason, held_at`
 
 // scanMessageDelivery decodes one messageDeliveryColumns row; extra receives any columns
 // selected after them.
@@ -1921,7 +1925,7 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 		&delivery.MessageID, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID, &delivery.EnvelopeID,
 		&delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ReplyID, &delivery.CreatedAt,
 		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WriteReceipt, &delivery.WrittenAt,
-		&delivery.WriteReceiptExpiredAt, &delivery.WithdrawnAt,
+		&delivery.WriteReceiptExpiredAt, &delivery.WithdrawnAt, &delivery.HeldReason, &delivery.HeldAt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err

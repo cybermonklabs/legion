@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "claims.go",
         "claude_bridge.go",
+        "claude_bridge_held.go",
         "cli.go",
         "config_reference.go",
         "controller.go",
@@ -154,6 +155,7 @@ go_test(
         "claims_suspend_test.go",
         "claims_test.go",
         "claims_wait_test.go",
+        "claude_bridge_held_test.go",
         "claude_bridge_linux_test.go",
         "claude_bridge_test.go",
         "cli_stderr_test.go",

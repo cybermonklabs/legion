@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto"
 import { createConnection, type Socket } from "node:net"
 import type { DeliveryCapability } from "@legion/contracts"
-import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
+import { z } from "zod"
+import { rememberBounded } from "./bounded-set"
+import type {
+  ChannelHold,
+  ChannelNotification,
+  ChannelNotificationOutcome,
+} from "./envoy-channel-server"
 import { inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
 
 /**
@@ -19,6 +25,11 @@ export const INBOX_STOP_VARIABLE = "LEGION_CLAUDE_INBOX_STOP"
  *  (`legacy_uuid`) only when this variable names its own inbox socket: it writes no such line
  *  while a row or line of that tag, which an earlier release wrote, may be the same Send. */
 export const INBOX_ATTEMPT_ROWS_VARIABLE = "LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
+
+/** A bridge answers a line marked `take_receipts` with a hold (`InboxHoldCode`), and writes its
+ *  later `settled` and `refused` lines on a receipts connection, only when this variable names its
+ *  own inbox socket: one inherited from an older bridge's parent advertises nothing. */
+export const INBOX_RECEIPTS_VARIABLE = "LEGION_CLAUDE_INBOX_RECEIPTS"
 
 /**
  * The row ids the bridge's line of a person's Send, and of a card of that Send's attempt, carry.
@@ -139,11 +150,116 @@ function connectInbox(
   return socket
 }
 
+/** A bridge's answer to a marked line that holds it, neither taken nor refused: `undecided`, where
+ *  no evidence decides the take yet; `take_unrecorded`, where the take is shown but its record
+ *  cannot be saved yet; and `frame_unrecorded`, where an agent's message could not be recorded
+ *  before its hand-over and the bridge keeps it in its own queue. */
+export type InboxHoldCode = ChannelHold["code"]
+
+/** A held delivery as the session's turn state saves it: its inbox id and its line's row id. */
+export type InboxHold = readonly [id: string, uuid: string]
+
+/** Where a receipt-capable notifier saves its holds (`InboxReceipts.bind`). `save` may not throw:
+ *  it reports its own failure. */
+export interface InboxReceiptsHost {
+  /** The holds the session's saved turn state lists, which a restarted plugin waits on. */
+  readonly saved: readonly InboxHold[]
+  save(holds: readonly InboxHold[]): void
+  /** Takes the bridge's `settled` line of a hold `saved` listed that no frame of this process
+   *  holds, so no `ChannelHold.decided` reports it: the bridge's durable take of that line. */
+  settled(hold: InboxHold): void
+}
+
+export interface InboxReceipts {
+  /** Saves through `host` from now on, and waits on the holds it saved. */
+  bind(host: InboxReceiptsHost): void
+}
+
+/** The bridge's third refusal of a held delivery: it drops the frame, and the session is told. */
+export class InboxGiveUpError extends Error {
+  override readonly name = "InboxGiveUpError"
+
+  constructor(id: string, reason: string) {
+    super(`the Legion bridge gave up delivery ${id} at its third refusal: ${reason}`)
+  }
+}
+
+/** The bridge's refusal of a marked person's Send that it could not record before its hand-over
+ *  (`frame_unrecorded`): it handed nothing over and keeps no line of it, so the relay offers the
+ *  frame again until the bridge records and takes it, or a Stop withdraws it. While its record
+ *  cannot be saved the bridge refuses every offer so, which says nothing of the Send itself, so
+ *  the refusal counts toward no give-up. */
+export class InboxUnrecordedSendError extends Error {
+  override readonly name = "InboxUnrecordedSendError"
+
+  constructor(id: string, reason: string) {
+    super(`the Legion inbox refused delivery ${id}: ${reason}`)
+  }
+}
+
+const RECEIPTS_RECONNECT_MS = 250
+/** The refusal number at which the bridge drops a held frame and the session gives it up. */
+const GIVE_UP_REFUSAL = 3
+/** The refusal numbers remembered, so a refused line the bridge sends again after a lost
+ *  acknowledgement counts once: each held delivery is refused at most three times, and a session
+ *  holds far fewer than a thousand. */
+const REFUSALS_REMEMBERED = 3_000
+
+const ReceiptLineSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("settled"), id: z.string().min(1), uuid: z.string().min(1) }),
+  z.object({
+    kind: z.literal("refused"),
+    id: z.string().min(1),
+    uuid: z.string().min(1),
+    count: z.number().int().positive(),
+    error: z.string().optional(),
+  }),
+])
+
+/** The code of a bridge's answer that holds a line, or undefined. A person's Send (`person`) is
+ *  never held unrecorded: the bridge keeps no line of it and refuses it
+ *  (`InboxUnrecordedSendError`). */
+function holdCode(code: unknown, person: boolean): InboxHoldCode | undefined {
+  if (code === "undecided" || code === "take_unrecorded") return code
+  if (code === "frame_unrecorded" && !person) return code
+  return undefined
+}
+
+/** The error a refused line rejects with; `markedSend` is a line of a person's Send marked
+ *  `take_receipts`. */
+function refusal(
+  id: string,
+  answer: Record<string, unknown>,
+  line: string,
+  markedSend = false,
+): Error {
+  const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
+  const code = answer["code"]
+  if (
+    answer["ok"] === false &&
+    (code === "legacy_unknown" || code === "superseded" || code === "transcript_unread")
+  ) {
+    return new InboxLegacyConflictError(id, code, reason)
+  }
+  if (markedSend && answer["ok"] === false && code === "frame_unrecorded") {
+    return new InboxUnrecordedSendError(id, reason)
+  }
+  return new Error(`the Legion inbox refused delivery ${id}: ${reason}`)
+}
+
 /** A session's writer of lines into the bridge's inbox (`createInboxNotifier`). */
 export interface InboxNotifier {
   /** The row ids it writes a line under (`InboxRows`), which its answers are read by. */
   readonly rows: InboxRows
+  /** Present only where the bridge takes receipts (`INBOX_RECEIPTS_VARIABLE`). */
+  readonly receipts?: InboxReceipts | undefined
   notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
+}
+
+export interface InboxNotifierOptions {
+  /** Ends the receipts connection and its reconnects. */
+  readonly signal?: AbortSignal
+  readonly log?: (text: string) => void
 }
 
 /**
@@ -156,23 +272,82 @@ export interface InboxNotifier {
  * the value of `INBOX_ATTEMPT_ROWS_VARIABLE`: the bridge takes an attempt's own row ids (`rows`,
  * `InboxRows`) only where it names `socketPath` itself, since a value inherited from an older
  * bridge's parent advertises nothing.
+ *
+ * `receipts` is the value of `INBOX_RECEIPTS_VARIABLE`, and is read the same way. Where it names
+ * `socketPath`, each line is marked `take_receipts`, and a hold (`InboxHoldCode`) resolves as a
+ * `ChannelHold`: no refusal, so nothing counts toward the give-up, and the delivery stays owned and
+ * not yet known until a `settled` line takes it or a `refused` line refuses it. While any is held a
+ * receipts connection stays open, reopened whenever it closes, and each line on it is
+ * acknowledged and applied once per delivery and refusal number. The bridge keeps a
+ * `frame_unrecorded` frame in its own queue and hands it over again after a refusal below the
+ * third, so it stays held; after a refusal of any other hold the bridge holds nothing, so the hold
+ * rejects as an inbox refusal does, and the relay sends the frame again. A third refusal rejects
+ * with `InboxGiveUpError`. A new bridge may hold no `frame_unrecorded` frame at all, so each is
+ * written again, byte for byte, whenever a receipts connection opens; a bridge that holds it
+ * answers from what it holds and hands nothing over twice. A person's Send answered
+ * `frame_unrecorded` is held by neither side: it rejects with `InboxUnrecordedSendError`.
  */
 export function createInboxNotifier(
   socketPath: string,
   attemptRows: string | undefined,
+  receiptsVariable?: string,
+  options: InboxNotifierOptions = {},
 ): InboxNotifier {
+  const { signal, log } = options
   const rows: InboxRows = attemptRows === socketPath ? "attempt" : "message"
+  const takesReceipts = receiptsVariable === socketPath
+  interface Waiting {
+    readonly id: string
+    answered(answer: Record<string, unknown>, line: string): void
+    failed(error: Error): void
+  }
   interface Connection {
     readonly socket: Socket
-    readonly waiting: {
-      readonly id: string
-      readonly settle: PromiseWithResolvers<ChannelNotificationOutcome>
-    }[]
+    readonly waiting: Waiting[]
+  }
+  interface Hold {
+    readonly id: string
+    readonly uuid: string
+    /** Undefined for a hold restored from the saved turn state, whose answer no frame here read. */
+    code: InboxHoldCode | undefined
+    /** The exact line of a `frame_unrecorded` frame, which `resubmit` writes again. */
+    line: string | undefined
+    readonly decisions: PromiseWithResolvers<"taken">[]
   }
   let current: Connection | undefined
+  const holds = new Map<string, Hold>()
+  /** Each refusal applied, as `holdKey` and its number. */
+  const refusals = new Set<string>()
+  let host: InboxReceiptsHost | undefined
+  let receipts: Socket | undefined
+  let reconnect: ReturnType<typeof setTimeout> | undefined
+  const holdKey = (id: string, uuid: string): string => `${id}\n${uuid}`
+
+  const save = (): void => host?.save([...holds.values()].map(({ id, uuid }) => [id, uuid]))
+
+  /** Ends `hold`: taken, or rejected with `error`. Once nothing is held the receipts connection
+   *  ends, after the lines already read with this one are acknowledged too. */
+  const end = (hold: Hold, error?: Error): void => {
+    holds.delete(holdKey(hold.id, hold.uuid))
+    for (const decision of hold.decisions) {
+      if (error === undefined) decision.resolve("taken")
+      else decision.reject(error)
+    }
+    save()
+    if (error === undefined && hold.code === undefined) host?.settled([hold.id, hold.uuid])
+    queueMicrotask(() => {
+      if (holds.size > 0) return
+      clearTimeout(reconnect)
+      reconnect = undefined
+      const open = receipts
+      receipts = undefined
+      open?.end()
+    })
+  }
+
   const connected = (): Connection => {
     if (current !== undefined && !current.socket.destroyed) return current
-    const waiting: Connection["waiting"] = []
+    const waiting: Waiting[] = []
     const socket = connectInbox(
       socketPath,
       (line) => {
@@ -180,43 +355,136 @@ export function createInboxNotifier(
         if (pending === undefined) throw new Error("the Legion inbox sent an unsolicited answer")
         const answer = answerFor(line, pending.id)
         waiting.shift()
-        if (answer["ok"] === true) pending.settle.resolve("taken")
-        else if (answer["ok"] === false && answer["code"] === "withdrawn") {
-          const reason = answer["error"]
-          pending.settle.resolve({
-            outcome: "withdrawn",
-            reason:
-              typeof reason === "string" && reason.trim() !== ""
-                ? reason
-                : "the bridge gave no reason",
-          })
-        } else {
-          const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
-          if (
-            answer["ok"] === false &&
-            (answer["code"] === "legacy_unknown" ||
-              answer["code"] === "superseded" ||
-              answer["code"] === "transcript_unread")
-          ) {
-            pending.settle.reject(new InboxLegacyConflictError(pending.id, answer["code"], reason))
-          } else {
-            pending.settle.reject(
-              new Error(`the Legion inbox refused delivery ${pending.id}: ${reason}`),
-            )
-          }
-        }
+        pending.answered(answer, line)
       },
       (error) => {
         if (current?.socket === socket) current = undefined
-        for (const pending of waiting.splice(0)) pending.settle.reject(error)
+        for (const pending of waiting.splice(0)) pending.failed(error)
       },
     )
     current = { socket, waiting }
     return current
   }
 
+  /** Writes a held frame's line again, as the delivery line it is; its answer settles the hold
+   *  where the bridge took it, keeps it where the bridge holds it still, and rejects it where the
+   *  bridge refused it. */
+  const resubmit = (hold: Hold, line: string): void => {
+    const connection = connected()
+    connection.waiting.push({
+      id: hold.id,
+      answered: (answer, text) => {
+        if (holds.get(holdKey(hold.id, hold.uuid)) !== hold) return
+        if (answer["ok"] === true) {
+          end(hold)
+          return
+        }
+        const code = answer["ok"] === false ? holdCode(answer["code"], false) : undefined
+        if (code === undefined) end(hold, refusal(hold.id, answer, text))
+        else hold.code = code
+      },
+      failed: () => undefined,
+    })
+    connection.socket.write(line)
+  }
+
+  const receiptLine = (socket: Socket, text: string): void => {
+    const line = ReceiptLineSchema.parse(JSON.parse(text))
+    const { id, uuid } = line
+    const key = holdKey(id, uuid)
+    socket.write(
+      `${JSON.stringify({
+        kind: "ack",
+        id,
+        uuid,
+        of: line.kind,
+        ...(line.kind === "refused" ? { count: line.count } : {}),
+      })}\n`,
+    )
+    const hold = holds.get(key)
+    if (line.kind === "settled") {
+      if (hold !== undefined) end(hold)
+      return
+    }
+    const counted = `${key}\n${line.count}`
+    if (refusals.has(counted)) return
+    rememberBounded(refusals, counted, REFUSALS_REMEMBERED)
+    if (hold === undefined) return
+    const reason = line.error ?? "the bridge gave no reason"
+    if (line.count >= GIVE_UP_REFUSAL) end(hold, new InboxGiveUpError(id, reason))
+    else if (hold.code !== "frame_unrecorded") {
+      end(hold, new Error(`the Legion inbox refused delivery ${id}: ${reason}`))
+    }
+  }
+
+  const openReceipts = (): void => {
+    if (receipts !== undefined || reconnect !== undefined || holds.size === 0) return
+    if (signal?.aborted === true) return
+    let opened = false
+    const socket = connectInbox(
+      socketPath,
+      (text) => receiptLine(socket, text),
+      (error) => {
+        if (receipts !== socket) return
+        receipts = undefined
+        if (opened) log?.(`the Legion inbox's receipts connection ended: ${error.message}`)
+        if (holds.size === 0 || signal?.aborted === true) return
+        reconnect = setTimeout(() => {
+          reconnect = undefined
+          openReceipts()
+        }, RECEIPTS_RECONNECT_MS)
+      },
+    )
+    receipts = socket
+    socket.once("connect", () => {
+      opened = true
+      for (const hold of holds.values()) {
+        if (hold.code === "frame_unrecorded" && hold.line !== undefined) resubmit(hold, hold.line)
+      }
+    })
+    socket.write(`${JSON.stringify({ kind: "receipts", id: randomUUID() })}\n`)
+  }
+
+  signal?.addEventListener("abort", () => {
+    clearTimeout(reconnect)
+    reconnect = undefined
+    receipts?.destroy()
+    receipts = undefined
+  })
+
+  /** Holds `id`'s line `text` for `code`, and answers the delivery with the hold. */
+  const hold = (id: string, uuid: string, code: InboxHoldCode, text: string): ChannelHold => {
+    const key = holdKey(id, uuid)
+    let held = holds.get(key)
+    if (held === undefined) {
+      held = { id, uuid, code, line: undefined, decisions: [] }
+      holds.set(key, held)
+      save()
+    }
+    held.code = code
+    held.line = code === "frame_unrecorded" ? text : undefined
+    const decision = Promise.withResolvers<"taken">()
+    held.decisions.push(decision)
+    openReceipts()
+    return { outcome: "held", code, decided: decision.promise }
+  }
+
   return {
     rows,
+    receipts: takesReceipts
+      ? {
+          bind(next) {
+            host = next
+            for (const [id, uuid] of next.saved) {
+              const key = holdKey(id, uuid)
+              if (holds.has(key)) continue
+              holds.set(key, { id, uuid, code: undefined, line: undefined, decisions: [] })
+            }
+            if (holds.size !== next.saved.length) save()
+            openReceipts()
+          },
+        }
+      : undefined,
     notification(notification) {
       const id = notification.eventId ?? randomUUID()
       let row: ReturnType<typeof inboxLineRows>
@@ -227,20 +495,45 @@ export function createInboxNotifier(
       }
       const { uuid, legacy } = row
       const settle = Promise.withResolvers<ChannelNotificationOutcome>()
+      // The text stays on every line. Older bridges ignore the optional blocks, message id,
+      // legacy tag and receipts mark.
+      const text = `${JSON.stringify({
+        id,
+        uuid,
+        ...(legacy === undefined ? {} : { legacy_uuid: legacy }),
+        content: notification.content,
+        blocks: notification.blocks,
+        message: notification.messageId,
+        ...(takesReceipts ? { take_receipts: true } : {}),
+      })}\n`
       const connection = connected()
-      connection.waiting.push({ id, settle })
-      // The text stays on every line. Older bridges ignore the optional blocks, message id and
-      // legacy tag.
-      connection.socket.write(
-        `${JSON.stringify({
-          id,
-          uuid,
-          ...(legacy === undefined ? {} : { legacy_uuid: legacy }),
-          content: notification.content,
-          blocks: notification.blocks,
-          message: notification.messageId,
-        })}\n`,
-      )
+      connection.waiting.push({
+        id,
+        answered: (answer, line) => {
+          if (answer["ok"] === true) {
+            settle.resolve("taken")
+            return
+          }
+          if (answer["ok"] === false && answer["code"] === "withdrawn") {
+            const reason = answer["error"]
+            settle.resolve({
+              outcome: "withdrawn",
+              reason:
+                typeof reason === "string" && reason.trim() !== ""
+                  ? reason
+                  : "the bridge gave no reason",
+            })
+            return
+          }
+          const person = notification.messageId !== undefined
+          const code =
+            takesReceipts && answer["ok"] === false ? holdCode(answer["code"], person) : undefined
+          if (code === undefined) settle.reject(refusal(id, answer, line, takesReceipts && person))
+          else settle.resolve(hold(id, uuid, code, text))
+        },
+        failed: settle.reject,
+      })
+      connection.socket.write(text)
       return settle.promise
     },
   }

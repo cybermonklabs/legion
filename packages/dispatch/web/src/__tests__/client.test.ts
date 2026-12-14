@@ -1803,6 +1803,7 @@ test("listAgentStates names each session and role in a parameter of its own and 
   const row = {
     capabilities: ["steer"],
     dir: "/work/legion",
+    held_reason: null,
     host: "devbox",
     last_seen: null,
     machine_id: "devbox",

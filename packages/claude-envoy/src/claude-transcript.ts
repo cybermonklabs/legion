@@ -965,6 +965,103 @@ export async function readClaudeNativeUserRows(
   return written
 }
 
+/** One prompt submission's row: the prompt id Claude Code gave the submission's hooks
+ *  (`prompt_id`), and the input frames the row holds. */
+interface SubmissionRow {
+  readonly promptId: string
+  readonly frames: readonly string[]
+}
+
+/** A user row of a prompt submission, keyed by its own uuid: the row's `uuid` is the last input
+ *  frame of the submission and `mergedSendUuids` the earlier ones a fold took into it. A tool
+ *  result carries the `promptId` of the submission whose turn ran the tool, and Claude Code's own
+ *  context rows (`isMeta`) and a subagent's (`isSidechain`) may too, so none of them is read: each
+ *  would bind a uuid no input frame had to that submission. */
+function submissionRow(data: JsonObject): readonly [string, SubmissionRow] | undefined {
+  const message = data["message"]
+  const promptId = data["promptId"]
+  const uuid = data["uuid"]
+  if (
+    data["type"] !== "user" ||
+    !isObject(message) ||
+    message["role"] !== "user" ||
+    data["isMeta"] === true ||
+    data["isSidechain"] === true ||
+    data["sourceToolAssistantUUID"] !== undefined ||
+    data["toolUseResult"] !== undefined ||
+    contentOf(message["content"]).some((block) => block.type === "tool_result") ||
+    typeof promptId !== "string" ||
+    promptId === "" ||
+    typeof uuid !== "string" ||
+    uuid === ""
+  ) {
+    return undefined
+  }
+  const merged = data["mergedSendUuids"]
+  const earlier = Array.isArray(merged)
+    ? merged.filter((each): each is string => typeof each === "string" && each !== "")
+    : []
+  return [uuid, { promptId, frames: [...earlier, uuid] }]
+}
+
+/** What a prompt frames reader (`createClaudePromptFrames`) answers for one session: the input
+ *  frames of each completed prompt submission, by prompt id. */
+export type ClaudePromptFrames = (
+  configDir: string,
+  sessionId: string,
+) => Promise<ReadonlyMap<string, readonly string[]>>
+
+/**
+ * A reader of the input frames each completed prompt submission of a session holds, by its prompt
+ * id: Claude Code's `prompt_id` in the submission's hooks equals its user row's `promptId`, and the
+ * row is written only after those hooks return, so a submission whose hooks ran in a process that
+ * died before its row is absent. Read across every project copy of the transcript as
+ * `readClaudeNativeUserRows` reads, and each copy's index is kept between reads, so a read takes
+ * only the rows appended since the last. A missing transcript or a failed read rejects.
+ */
+export function createClaudePromptFrames(clock: TranscriptClock = REAL_TIME): ClaudePromptFrames {
+  const indexes = new Map<string, JsonlIndex<SubmissionRow>>()
+  return async (configDir, sessionId) => {
+    if (!isNativeClaudeSessionId(sessionId)) {
+      throw new Error("the native transcript needs a session id")
+    }
+    const projects = join(configDir, "projects")
+    const entries = await readdir(projects, { withFileTypes: true })
+    const frames = new Map<string, string[]>()
+    let found = false
+    for (const entry of entries) {
+      const reading = readClaudeProject(projects, entry, async (project) => {
+        const path = join(project, `${sessionId}.jsonl`)
+        const index = await refreshIndexAcrossAppends(
+          path,
+          "this session's native transcript",
+          indexes.get(path),
+          submissionRow,
+          changeWait(clock),
+        )
+        indexes.set(path, index)
+        // Copied before the next await: a later read extends this map in place.
+        return [...index.rows.values()]
+      })
+      if (reading === undefined) continue
+      try {
+        const rows = await reading
+        if (rows === undefined) continue
+        found = true
+        for (const { promptId, frames: held } of rows) {
+          const known = frames.get(promptId)
+          if (known === undefined) frames.set(promptId, [...held])
+          else known.push(...held.filter((frame) => !known.includes(frame)))
+        }
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOENT")) throw error
+      }
+    }
+    if (!found) throw new Error("this session's native transcript could not be found")
+    return frames
+  }
+}
+
 export function createClaudeTranscript(options: TranscriptOptions): ClaudeTranscript {
   const { clock = REAL_TIME, configDir, sessionId } = options
   const projects = join(configDir, "projects")

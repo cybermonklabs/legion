@@ -103,7 +103,8 @@ function BroadcastRecipientRow({
   const attempts = deliveryAttempts(
     recipient.message.deliveries ?? [],
     recipientAgent,
-    recipient.message.target
+    recipient.message.target,
+    liveAgents
   );
   const latest = attempts.at(-1);
   const accepted = acceptedAsUserTurn(attempts);

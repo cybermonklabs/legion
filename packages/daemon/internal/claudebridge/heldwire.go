@@ -1,0 +1,156 @@
+package claudebridge
+
+// The bridge reports held Sends through heldreport.go. It clears an attempt only after durable
+// positive take evidence; other final answers retire the local count and leave Dispatch to clear
+// the attempt in its settlement transaction. An undecided answer keeps both holds.
+// Config.Held nil reports nothing.
+
+// heldLine keeps a held frame's reason and optional Dispatch report target.
+type heldLine struct {
+	attempt   HeldAttempt
+	byAttempt bool
+	message   string
+	reason    HeldReason
+}
+
+// Agent frames count toward the session backlog but have no Dispatch message target.
+func heldTarget(d delivery) (heldLine, bool) {
+	if d.uuid == "" {
+		return heldLine{}, false
+	}
+	if a, ok := heldAttemptOf(d.uuid, d.legacy, d.message); ok {
+		return heldLine{attempt: a, byAttempt: true}, true
+	}
+	return heldLine{message: d.message}, true
+}
+
+func (b *bridge) reportHeld(s heldLine, reason HeldReason) {
+	if s.byAttempt {
+		b.cfg.Held.Attempt(s.attempt, reason)
+		return
+	}
+	if s.message != "" {
+		b.cfg.Held.Message(s.message, reason)
+	}
+}
+
+// hold reports d held for reason, and the session's count where it changes.
+func (b *bridge) hold(d delivery, reason HeldReason) {
+	if b.cfg.Held == nil {
+		return
+	}
+	s, ok := heldTarget(d)
+	if !ok {
+		return
+	}
+	key := JournalAttempt{ID: d.id, UUID: d.uuid}
+	if held, ok := b.heldSends[key]; ok && held.reason == reason {
+		return
+	}
+	if b.heldSends == nil {
+		b.heldSends = make(map[JournalAttempt]heldLine)
+	}
+	s.reason = reason
+	b.heldSends[key] = s
+	b.reportHeld(s, reason)
+	b.reportSession()
+}
+
+// unhold ends d's hold, d's take being durable.
+func (b *bridge) unhold(d delivery) {
+	if b.cfg.Held == nil {
+		return
+	}
+	key := JournalAttempt{ID: d.id, UUID: d.uuid}
+	s, ok := b.heldSends[key]
+	if !ok {
+		return
+	}
+	b.reportHeld(s, HeldNone)
+	b.retireHeld(d)
+}
+
+// retireHeld removes d from this process's active count without clearing its Dispatch attempt.
+func (b *bridge) retireHeld(d delivery) {
+	if b.cfg.Held == nil {
+		return
+	}
+	key := JournalAttempt{ID: d.id, UUID: d.uuid}
+	if _, ok := b.heldSends[key]; !ok {
+		return
+	}
+	delete(b.heldSends, key)
+	b.reportSession()
+}
+
+// holdBehind counts every queued frame, including agents, while Claude Code may still hold one,
+// and saves each line whose client waits on it with every later delivery (saveBehind).
+func (b *bridge) holdBehind() {
+	if !b.framesHold() {
+		return
+	}
+	for i := range b.queue {
+		b.saveBehind(&b.queue[i])
+		b.hold(b.queue[i], HeldBehindUndecided)
+	}
+}
+
+// reportSession combines delivery and blocked-output identities without issuing attempt reports.
+func (b *bridge) reportSession() {
+	count, reason := b.sessionHolds()
+	if b.heldReported && count == b.heldCount && reason == b.heldReason {
+		return
+	}
+	b.heldReported, b.heldCount, b.heldReason = true, count, reason
+	b.cfg.Held.Session(count, reason)
+}
+
+// endHeld retires this process's active count at exit. Unresolved attempt holds remain in
+// Dispatch for settlement or positive take evidence from a later bridge.
+func (b *bridge) endHeld() {
+	if b.cfg.Held == nil {
+		return
+	}
+	b.heldSends = nil
+	b.outputBlocks, b.outputHoldBound, b.outputHoldVisible = nil, nil, false
+	b.heldReported = false
+	b.reportSession()
+	b.cfg.Held.Close()
+}
+
+// Recovery restores unresolved frames to the session count even without a Dispatch target.
+// Only a durable positive take clears a person's attempt.
+func (b *bridge) reportRecovered() {
+	if b.cfg.Held == nil {
+		return
+	}
+	for a, s := range b.attempts {
+		if s.handover == nil || !s.earlier {
+			continue
+		}
+		target, ok := heldTarget(delivery{id: a.ID, uuid: a.UUID, legacy: s.handover.LegacyUUID, message: s.handover.Message})
+		if !ok {
+			continue
+		}
+		switch {
+		case s.taken:
+			target.reason = HeldNone
+		case s.outcome == recoveredTaken || s.outcome == recoveredReplayed:
+			target.reason = HeldRecordUnsaved
+		case s.outcome == recoveredUndecided || s.outcome == recoveredOwed:
+			target.reason = HeldBehindUndecided
+		default:
+			continue
+		}
+		b.reportHeld(target, target.reason)
+		if target.reason == HeldNone {
+			continue
+		}
+		if b.heldSends == nil {
+			b.heldSends = make(map[JournalAttempt]heldLine)
+		}
+		b.heldSends[a] = target
+	}
+	b.heldReported = false
+	b.reportSession()
+}

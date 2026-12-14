@@ -436,7 +436,9 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.written_at <= ` + cut + ` then d.written_at end as written_at,
 		null::timestamptz as write_receipt_due_at,
 		case when not y.replied and r.id is not null
-			then (r.payload->>'write_receipt_expired_at')::timestamptz end as write_receipt_expired_at
+			then (r.payload->>'write_receipt_expired_at')::timestamptz end as write_receipt_expired_at,
+		r.payload->>'held_reason' as held_reason,
+		(r.payload->>'held_at')::timestamptz as held_at
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

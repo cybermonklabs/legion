@@ -45,6 +45,24 @@
         "string"
       ]
     },
+    "held_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "held_reason": {
+      "enum": [
+        "record_unsaved",
+        "behind_undecided",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "message_id": {
       "type": "string"
     },
@@ -108,6 +126,8 @@
     "requested_by",
     "accepted_at",
     "accepted_as",
+    "held_reason",
+    "held_at",
     "body"
   ],
   "type": "object"

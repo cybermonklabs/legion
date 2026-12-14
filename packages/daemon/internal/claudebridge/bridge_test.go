@@ -109,8 +109,17 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
 	}
+	var err error
+	if packageTestdata, err = filepath.Abs("testdata"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	os.Exit(m.Run())
 }
+
+// packageTestdata is the package's testdata directory, absolute, read before any test changes
+// its working directory (t.Chdir); every fake the rig starts reads its fixtures there.
+var packageTestdata string
 
 // fakeClaudeCopy is the path of this test binary, which a test runs as the fake Claude Code with
 // fakeClaudeEnv=1 in the copy's environment. It fails t where fakeClaudeCopyRefusal refuses.
@@ -218,6 +227,9 @@ func fakeClaude() int {
 	fmt.Fprintf(record, "inbox-stop %s\n", os.Getenv("LEGION_CLAUDE_INBOX_STOP"))
 	fmt.Fprintf(record, "inbox-attempt-rows %s\n", os.Getenv("LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"))
 	fmt.Fprintf(record, "pid %d\n", os.Getpid())
+	for _, name := range []string{"ANTHROPIC_BASE_URL", "NO_PROXY", "no_proxy"} {
+		fmt.Fprintf(record, "env %s=%s\n", name, os.Getenv(name))
+	}
 	out := json.NewEncoder(os.Stdout)
 	emit := func(v any) { _ = out.Encode(v) }
 	// released waits for the test to create name beside the record, and takes it.
@@ -252,15 +264,37 @@ func fakeClaude() int {
 		}
 		emit(line)
 	}
-	reader := bufio.NewReader(os.Stdin)
+	// With FAKE_CLAUDE_READ_AHEAD set, a reader records each line the bridge writes as soon as it
+	// is written, one line ahead of the script, so a test reads what the bridge handed over while
+	// the script still holds its turn.
+	type inputLine struct {
+		line []byte
+		err  error
+	}
+	lines := make(chan inputLine)
+	go func() {
+		reader := bufio.NewReader(os.Stdin)
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err == nil && os.Getenv("FAKE_CLAUDE_READ_AHEAD") != "" {
+				fmt.Fprintf(record, "in %s", line)
+			}
+			lines <- inputLine{line: line, err: err}
+			if err != nil {
+				return
+			}
+		}
+	}()
 	read := func() (fakeClaudeInput, error) {
 		var input fakeClaudeInput
-		line, err := reader.ReadBytes('\n')
-		if err != nil {
-			return input, err
+		in := <-lines
+		if in.err != nil {
+			return input, in.err
 		}
-		fmt.Fprintf(record, "in %s", line)
-		return input, json.Unmarshal(line, &input)
+		if os.Getenv("FAKE_CLAUDE_READ_AHEAD") == "" {
+			fmt.Fprintf(record, "in %s", in.line)
+		}
+		return input, json.Unmarshal(in.line, &input)
 	}
 	write := func(line []byte) { fmt.Fprintf(os.Stdout, "%s\n", line) }
 	burst := func() {
@@ -362,6 +396,12 @@ func fakeClaude() int {
 			replay(record, file)
 			continue
 		}
+		if spec, ok := strings.CutPrefix(body, "script "); ok {
+			if !playScript(spec, msg, emit, released, read) {
+				return 3
+			}
+			continue
+		}
 		if rest, ok := strings.CutPrefix(body, "stoppable "); ok {
 			file, words, unechoed := strings.Cut(rest, " ")
 			message := msg.Message
@@ -389,8 +429,11 @@ func fakeClaude() int {
 			result("success", false)
 			continue
 		}
-		// Claude Code 2.1.310 wraps a UUID-bearing user input in a command lifecycle too.
-		if msg.UUID != "" {
+		// Claude Code 2.1.310 wraps a UUID-bearing user input in a command lifecycle too. With
+		// FAKE_CLAUDE_NO_LIFECYCLE set the fake reports none, as a Claude Code that emits no states
+		// does, whose frames the evidence rule leaves to the transcript's reads (evidence.go).
+		lifecycle := msg.UUID != "" && os.Getenv("FAKE_CLAUDE_NO_LIFECYCLE") == ""
+		if lifecycle {
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
 		}
@@ -518,7 +561,7 @@ func fakeClaude() int {
 			assistant(text("done"))
 		}
 		result("success", false)
-		if msg.UUID != "" {
+		if lifecycle {
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "completed"})
 		}
 	}
@@ -568,8 +611,16 @@ func (in fakeClaudeInput) isInterrupt() bool {
 	return in.Type == "control_request" && in.Request.Subtype == "interrupt" && in.RequestID != ""
 }
 
+// fakeClaudeTestdataEnv names the package's testdata directory, absolute, for a fake whose test
+// changed its working directory (t.Chdir), so the fake's fixtures are found wherever it runs.
+const fakeClaudeTestdataEnv = "FAKE_CLAUDE_TESTDATA"
+
 func stopFixture(name string) [][]byte {
-	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	dir := os.Getenv(fakeClaudeTestdataEnv)
+	if dir == "" {
+		dir = "testdata"
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		panic(err)
 	}
@@ -750,15 +801,30 @@ func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 // its timers on clock, or on the wall clock where clock is nil.
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
+	return startRigWith(t, extra, clock, nil, args...)
+}
+
+// startRigWith is startRig with configure, where set, changing the bridge's Config before Run
+// starts: the journal's store and file seams, among them.
+func startRigWith(t *testing.T, extra []string, clock Clock, configure func(*Config), args ...string) *rig {
+	t.Helper()
 	dir := t.TempDir()
 	// Run opens the inbox under the process TMPDIR, so the rig places that directory itself, with
 	// room for the inbox's socket.
 	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
-	env := append(os.Environ(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
+	// Reporting tests supply their own daemon below; an inherited pane's daemon would receive
+	// these test turns and add report-timeout timers to the test's clock.
+	env := append(os.Environ(), "LEGION_DAEMON_URL=", "LEGION_BOOT_TOKEN_FILE=", "LEGION_GENERATION=",
+		fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate, fakeClaudeTestdataEnv+"="+packageTestdata,
 		fakeClaudeGateDeadlineEnv+"="+time.Now().Add(deadlineWait(t)).Format(time.RFC3339Nano),
 		"CLAUDE_CONFIG_DIR="+dir, "LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7")
+	// A provider switch the pod sets would keep the capture from starting (captureBypass); a
+	// test that wants one names it in extra.
+	for _, name := range providerSwitches {
+		env = append(env, name+"=")
+	}
 	env = append(env, extra...)
 	cfg, err := Configure(argv, env)
 	if err != nil {
@@ -768,6 +834,9 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	outR, outW := io.Pipe()
 	logged := &lockedBuffer{}
 	cfg.Stdin, cfg.Stdout, cfg.Log, cfg.Clock = inR, outW, logged, clock
+	if configure != nil {
+		configure(&cfg)
+	}
 	r := &rig{t: t, daemon: inW, frames: make(chan map[string]any, 100), record: record, gate: gate,
 		log: logged, done: make(chan int, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -775,13 +844,36 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	go func() {
 		scanner := bufio.NewScanner(outR)
 		scanner.Buffer(nil, 1<<20)
+		var chunks shimwire.Reassembler
 		for scanner.Scan() {
 			var frame map[string]any
 			if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
 				t.Errorf("the bridge wrote a line that is not JSON: %q", scanner.Text())
 				continue
 			}
+			if frame["type"] == "rpc_chunk" {
+				var chunk shimwire.RPCChunk
+				if err := json.Unmarshal(scanner.Bytes(), &chunk); err != nil {
+					t.Errorf("decode shim chunk: %v", err)
+					return
+				}
+				whole, err := chunks.Push(chunk)
+				if err != nil {
+					t.Errorf("reassemble shim frame: %v", err)
+					return
+				}
+				if whole == nil {
+					continue
+				}
+				if err := json.Unmarshal(whole, &frame); err != nil {
+					t.Errorf("decode reassembled shim frame: %v", err)
+					return
+				}
+			}
 			r.frames <- frame
+		}
+		if err := scanner.Err(); err != nil {
+			t.Errorf("read shim frames: %v", err)
 		}
 	}()
 	go func() {
@@ -1753,7 +1845,7 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	stdin, daemon := io.Pipe()
 	t.Cleanup(func() { _ = daemon.Close() })
 	logged := &lockedBuffer{}
-	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: os.Environ(),
+	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: append(os.Environ(), "CLAUDE_CONFIG_DIR="+dir),
 		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged}
 	done := make(chan int, 1)
 	go func() {

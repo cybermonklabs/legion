@@ -1,0 +1,785 @@
+package claudebridge
+
+// The capture is the bridge's witness of the model output that reaches Claude Code. The bridge
+// points Claude Code's ANTHROPIC_BASE_URL at StartCapture's loopback listener, which sends each
+// request on to the provider and records each part of each answer in the journal before Claude
+// Code gets it. With the gate (CaptureGate) the bridge's hand-overs take, a journal whose capture
+// started before a hand-over and that holds no response record after it shows that no byte of a
+// model's answer was written to Claude Code after that hand-over's stdin write.
+//
+// An answer is recorded in records of kind response (JournalResponse), each with the capture's
+// id and the request's number in this capture (1, 2, ...). The first, with no bytes, releases the
+// answer's status line and headers, which the journal does not hold. With no body to follow, that
+// record is final. Each later one is a batch of the body: its exact bytes and their count, the
+// message id the answer named, tool_use where the batch closes a tool_use block, and final where
+// it holds message_stop or the end of a body that is not an event stream. An event stream is cut
+// between whole events only, and a batch ends at the first content_block_stop or message_stop it
+// holds, so Claude Code cannot see a block's end before its record; otherwise a batch is what the
+// provider has sent so far. A body that is not an event stream is held whole, up to the hold. The
+// capture writes a chunked body's end with its last batch, so every byte Claude Code reads
+// follows a record. A provider that gives no answer gets Claude Code a 502 from the capture,
+// recorded the same way; a request the capture does not answer at all, as when it stops, has its
+// connection closed with no byte written.
+//
+// While the journal cannot record a batch, Claude Code gets nothing more of that answer: a batch
+// the journal did not write is appended again; one the store has not confirmed is in the file
+// already, so the journal is flushed until the store has it, and it is never appended twice. Each
+// answer whose batch is not durable yet counts as held for the bridge's loop (captureHolds), which
+// shows the person that output is held as it does for its own output records (outputheld.go).
+//
+// Each answer holds at most HoldLimit bytes Claude Code has not received, and then the capture
+// stops reading it from the provider, so N concurrent answers hold at most N × HoldLimit. The
+// bound is per answer because one budget across answers would let an answer Claude Code does not
+// read stall every other answer while the journal works. A hold is at least 64 KiB, far larger
+// than an event that opens or closes a message or a block, so those always arrive whole and
+// classify their batch; a hold full of one unfinished event sends that part on. When Claude Code
+// drops a request, at a Stop or its exit, the provider's request is cancelled at once.
+//
+// The capture adds no credential: Claude Code's own headers go on to the provider as they came,
+// less the hop-by-hop ones, with Accept-Encoding identity so that the journal holds the bytes
+// Claude Code reads. Neither the journal nor the log holds a request's headers or its body.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"mime"
+	"net"
+	"net/http"
+	"net/textproto"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	// captureHoldDefault is the hold of a CaptureConfig that names none.
+	captureHoldDefault = 8 << 20
+	// captureHoldLeast is the least hold a capture takes, so that an event that opens or closes
+	// a message or a block, which is far smaller, is always read whole.
+	captureHoldLeast  = 64 << 10
+	captureReadSize   = 32 << 10
+	captureRetryFirst = 50 * time.Millisecond
+	captureRetryMost  = time.Second
+)
+
+// CaptureGate orders the bridge's hand-overs against the capture's writes to Claude Code. A batch
+// holds it shared from the append that makes its record durable until its bytes are written, and
+// a hand-over holds it whole (WithForwardPaused). So a byte written after a hand-over's stdin
+// write has a record whose seq is above the hand-over's.
+type CaptureGate struct {
+	forwards sync.RWMutex
+	// handovers counts the hand-overs, so that a batch whose record the store confirmed only
+	// after one knows to record its release again.
+	handovers uint64
+}
+
+// WithForwardPaused runs handover, the hand-over's append and its stdin write, once no batch is
+// between its record and the end of its write, while no other starts, and returns its error. A
+// batch whose write Claude Code does not read holds handover back until Claude Code reads it.
+func (g *CaptureGate) WithForwardPaused(handover func() error) error {
+	g.forwards.Lock()
+	defer g.forwards.Unlock()
+	g.handovers++
+	return handover()
+}
+
+// CaptureConfig is a capture's inputs.
+type CaptureConfig struct {
+	// ID names the capture in its capture_start record and in each response record. The bridge
+	// gives it to each hand-over it makes while the capture runs; no other capture of the
+	// journal may have it.
+	ID      string
+	Journal *Journal
+	// Gate is the one the bridge's hand-overs take.
+	Gate *CaptureGate
+	// Upstream is the provider's base URL, with no userinfo. A request's path follows its path.
+	Upstream *url.URL
+	// Log is where the capture says why it holds an answer back; nil logs nothing.
+	Log *log.Logger
+	// HoldLimit is the most bytes of one answer the capture holds that Claude Code has not
+	// received: 0 is 8 MiB, and less than 64 KiB is refused.
+	HoldLimit int
+	// Clock is what the waits between journal retries pass on; nil is the wall clock. The
+	// capture waits on no other clock.
+	Clock Clock
+	// holds is where the capture counts the answers it holds back for the bridge's loop; nil
+	// counts none.
+	holds *captureHolds
+
+	transport http.RoundTripper
+	listener  func(net.Listener) net.Listener
+}
+
+// StartCapture records the capture's start in cfg.Journal, durably, and then serves on a
+// loopback port until stop is called or ctx ends. baseURL is the listener's, for
+// ANTHROPIC_BASE_URL. stop cancels every request and returns once each has ended; a request
+// whose journal append is under way ends once the append answers.
+func StartCapture(ctx context.Context, cfg CaptureConfig) (baseURL string, stop func() error, err error) {
+	switch {
+	case cfg.ID == "":
+		return "", nil, errors.New("a capture needs an id")
+	case cfg.Journal == nil:
+		return "", nil, errors.New("a capture needs the journal it records in")
+	case cfg.Gate == nil:
+		return "", nil, errors.New("a capture needs the gate the bridge's hand-overs take")
+	case cfg.Upstream == nil || cfg.Upstream.Scheme == "" || cfg.Upstream.Host == "":
+		return "", nil, errors.New("a capture needs the provider's absolute URL")
+	case cfg.Upstream.User != nil:
+		return "", nil, errors.New("a capture adds no credential, so the provider's URL may carry none")
+	case cfg.HoldLimit != 0 && cfg.HoldLimit < captureHoldLeast:
+		return "", nil, fmt.Errorf("a capture's hold of %d bytes is less than %d", cfg.HoldLimit, captureHoldLeast)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	c := &capture{id: cfg.ID, journal: cfg.Journal, gate: cfg.Gate, upstream: cfg.Upstream, log: cfg.Log, limit: cfg.HoldLimit, clock: cfg.Clock, transport: cfg.transport, holds: cfg.holds}
+	if c.limit == 0 {
+		c.limit = captureHoldDefault
+	}
+	if c.log == nil {
+		c.log = log.New(io.Discard, "", 0)
+	}
+	if c.clock == nil {
+		c.clock = wallClock{}
+	}
+	if c.transport == nil {
+		// No timeout of the transport's own: a dial or a handshake that hangs ends when Claude
+		// Code drops the request, which cancels the provider's.
+		c.transport = &http.Transport{Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true, MaxIdleConns: 100}
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	if err := cfg.Journal.Append(JournalRecord{Kind: JournalCaptureStart, CaptureID: cfg.ID}); err != nil {
+		_ = listener.Close()
+		return "", nil, fmt.Errorf("record the capture's start: %w", err)
+	}
+	baseURL = "http://" + listener.Addr().String()
+	if cfg.listener != nil {
+		listener = cfg.listener(listener)
+	}
+	serving, cancel := context.WithCancel(ctx)
+	server := &http.Server{Handler: c, BaseContext: func(net.Listener) context.Context { return serving }, ErrorLog: c.log}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = server.Serve(listener)
+	}()
+	var once sync.Once
+	var stopErr error
+	stop = func() error {
+		once.Do(func() {
+			c.mu.Lock()
+			c.stopped = true
+			c.mu.Unlock()
+			cancel()
+			stopErr = server.Close()
+			<-served
+			c.running.Wait()
+			if idle, ok := c.transport.(interface{ CloseIdleConnections() }); ok {
+				idle.CloseIdleConnections()
+			}
+		})
+		return stopErr
+	}
+	go func() {
+		<-serving.Done()
+		_ = stop()
+	}()
+	return baseURL, stop, nil
+}
+
+type capture struct {
+	id        string
+	journal   *Journal
+	gate      *CaptureGate
+	upstream  *url.URL
+	log       *log.Logger
+	limit     int
+	clock     Clock
+	transport http.RoundTripper
+	holds     *captureHolds
+	requests  atomic.Uint64
+
+	mu      sync.Mutex
+	stopped bool
+	running sync.WaitGroup
+}
+
+func (c *capture) enter() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped {
+		return false
+	}
+	c.running.Add(1)
+	return true
+}
+
+func (c *capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// A request the capture does not answer has its connection closed with no byte written: any
+	// status written here would reach Claude Code with no record.
+	if !c.enter() {
+		panic(http.ErrAbortHandler)
+	}
+	defer c.running.Done()
+	request := c.requests.Add(1)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	out := r.Clone(ctx)
+	out.RequestURI, out.Host, out.URL = "", "", c.target(r.URL)
+	captureDropHop(out.Header)
+	out.Header.Set("Accept-Encoding", "identity")
+	var sent chan struct{}
+	if r.Body != nil && r.Body != http.NoBody {
+		body := &captureSent{ReadCloser: r.Body, done: make(chan struct{})}
+		out.Body, sent = body, body.done
+	}
+	resp, err := c.transport.RoundTrip(out)
+	if err != nil {
+		c.log.Printf("capture %s: request %d: the provider did not answer: %v", c.id, request, err)
+		// Claude Code acts on the capture's own error status as on the provider's, so it goes
+		// as an answer, under a record.
+		resp = &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{}, Body: http.NoBody}
+	}
+	defer resp.Body.Close()
+	if sent != nil {
+		select {
+		case <-sent:
+		case <-ctx.Done():
+			panic(http.ErrAbortHandler)
+		}
+	}
+	// The capture writes the answer to the connection itself, so that its end, which the server
+	// would write after this handler returns, is written under the gate after a record too.
+	conn, client, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		c.log.Printf("capture %s: request %d: the connection could not be taken over: %v", c.id, request, err)
+		panic(http.ErrAbortHandler)
+	}
+	defer conn.Close()
+	context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	go func() {
+		_, _ = io.Copy(io.Discard, client.Reader)
+		cancel()
+	}()
+	c.relay(ctx, conn, request, r.Method, resp)
+}
+
+func (c *capture) target(in *url.URL) *url.URL {
+	out := *c.upstream
+	out.Path = strings.TrimSuffix(c.upstream.Path, "/") + in.Path
+	out.RawPath = strings.TrimSuffix(c.upstream.EscapedPath(), "/") + in.EscapedPath()
+	out.RawQuery = in.RawQuery
+	out.Fragment, out.RawFragment = "", ""
+	return &out
+}
+
+// captureHop are the hop-by-hop headers, which a proxy does not pass on (RFC 9110, 7.6.1).
+var captureHop = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
+
+func captureDropHop(h http.Header) {
+	for _, value := range h.Values("Connection") {
+		for _, name := range strings.Split(value, ",") {
+			if name = textproto.TrimString(name); name != "" {
+				h.Del(name)
+			}
+		}
+	}
+	for _, name := range captureHop {
+		h.Del(name)
+	}
+}
+
+// captureSent is a request body that says when the transport is done with it: the server's
+// connection is taken over only then, since the body reads from it.
+type captureSent struct {
+	io.ReadCloser
+	done chan struct{}
+	once sync.Once
+}
+
+func (b *captureSent) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(func() { close(b.done) })
+	return err
+}
+
+// relay forwards the provider's answer to Claude Code, its status line and headers first and
+// then its body batch by batch, each once its record is durable, and returns when the answer has
+// ended, broken off, or ctx ended.
+func (c *capture) relay(ctx context.Context, conn net.Conn, request uint64, method string, resp *http.Response) {
+	hold := newCaptureHold(c.limit)
+	context.AfterFunc(ctx, func() { hold.end(context.Cause(ctx)) })
+	go hold.fill(resp.Body)
+	stream := newCaptureStream(resp)
+	framing := newCaptureFraming(resp, method)
+	// Claude Code acts on a status alone, an error's retry among them, so the head is released
+	// under a record of its own, which holds no byte of it: no header reaches the journal. With no
+	// body to follow, the head is the whole answer, and its record the final one.
+	head := JournalRecord{Kind: JournalResponse, CaptureID: c.id, Request: request, Final: framing.bodiless}
+	if !c.forward(ctx, request, head, net.Buffers{framing.head}, conn) || framing.bodiless {
+		return
+	}
+	for {
+		batch, cut, last, end := hold.take(stream)
+		if ctx.Err() != nil {
+			return
+		}
+		broken := last && !errors.Is(end, io.EOF)
+		if broken {
+			c.log.Printf("capture %s: request %d: the provider's answer broke off: %v", c.id, request, end)
+			if len(batch) == 0 {
+				return
+			}
+		}
+		record := JournalRecord{
+			Kind: JournalResponse, CaptureID: c.id, Request: request, Bytes: len(batch), Data: batch,
+			ToolUse: cut.toolUse, MessageID: stream.messageID, Final: cut.final,
+		}
+		if !c.forward(ctx, request, record, framing.frame(batch, last && !broken), conn) {
+			return
+		}
+		hold.release(len(batch))
+		if last {
+			return
+		}
+	}
+}
+
+// forward makes record durable, then writes frame, holding the gate shared from the append that
+// made it durable until the write ends. While the journal refuses, nothing is written and the
+// record is tried again; once Claude Code has dropped the request, nothing more is appended. It
+// answers false where that came first or the write failed. The answer counts as held until the
+// record is durable or forward gives up, not while the write waits for Claude Code to read it.
+func (c *capture) forward(ctx context.Context, request uint64, record JournalRecord, frame net.Buffers, conn net.Conn) bool {
+	appended := false
+	var since uint64
+	held := false
+	c.holds.hold()
+	for wait := captureRetryFirst; ; wait = min(2*wait, captureRetryMost) {
+		c.gate.forwards.RLock()
+		if ctx.Err() != nil {
+			c.gate.forwards.RUnlock()
+			c.holds.release(held)
+			return false
+		}
+		err := c.durable(&record, &appended, &since)
+		if err == nil {
+			c.holds.release(held)
+			_, err = frame.WriteTo(conn)
+			c.gate.forwards.RUnlock()
+			if held {
+				c.log.Printf("capture %s: request %d: the journal recorded the held batch", c.id, request)
+			}
+			return err == nil
+		}
+		c.gate.forwards.RUnlock()
+		if !held {
+			c.log.Printf("capture %s: request %d: holding the answer, since the journal did not record its batch: %v", c.id, request, err)
+			held = true
+			c.holds.fail()
+		}
+		select {
+		case <-ctx.Done():
+			c.holds.release(held)
+			return false
+		case <-c.clock.After(wait):
+		}
+	}
+}
+
+// durable makes record durable, under the gate's shared hold. appended says the journal's file
+// holds it, unconfirmed by the store, and since is the gate's hand-over count at its append.
+func (c *capture) durable(record *JournalRecord, appended *bool, since *uint64) error {
+	for {
+		if !*appended {
+			*since = c.gate.handovers
+			err := c.journal.Append(*record)
+			*appended = errors.Is(err, ErrJournalUnconfirmed)
+			return err
+		}
+		if err := c.journal.Flush(); err != nil {
+			return err
+		}
+		if *since == c.gate.handovers {
+			return nil
+		}
+		// A hand-over came after the record while the store held it, so the record's seq is
+		// below the hand-over's: a record of the release with no bytes, appended now, follows
+		// the hand-over's, and the bytes stay recorded once.
+		record.Data, record.Bytes = nil, 0
+		*appended = false
+	}
+}
+
+// captureHolds is what the capture tells the bridge's loop of the answers it holds back: pending,
+// those whose batch it has not made durable yet, and failing, those of them an append failed for.
+// Each change wakes the loop on changed, which keeps one wake at most, so the capture never waits
+// on the loop, and the loop reads the newest counts (read). hold, fail and release of a nil one do
+// nothing.
+type captureHolds struct {
+	mu               sync.Mutex
+	pending, failing int
+	changed          chan struct{}
+}
+
+func newCaptureHolds() *captureHolds {
+	return &captureHolds{changed: make(chan struct{}, 1)}
+}
+
+// hold counts an answer whose batch is being made durable.
+func (h *captureHolds) hold() { h.add(1, 0) }
+
+// fail counts a held answer whose append failed, once for that answer's batch.
+func (h *captureHolds) fail() { h.add(0, 1) }
+
+// release ends an answer's hold, its batch durable or never to be written; failed is whether fail
+// counted it.
+func (h *captureHolds) release(failed bool) {
+	if failed {
+		h.add(-1, -1)
+		return
+	}
+	h.add(-1, 0)
+}
+
+func (h *captureHolds) add(pending, failing int) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.pending += pending
+	h.failing += failing
+	h.mu.Unlock()
+	select {
+	case h.changed <- struct{}{}:
+	default:
+	}
+}
+
+// read answers whether the capture holds an answer back, and whether an append of one failed.
+func (h *captureHolds) read() (held, failed bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.pending > 0, h.failing > 0
+}
+
+// wake is what the loop waits on for a change of the counts, nil for a nil one.
+func (h *captureHolds) wake() <-chan struct{} {
+	if h == nil {
+		return nil
+	}
+	return h.changed
+}
+
+// captureFraming is how an answer goes to Claude Code: its head, then its bytes chunked or by
+// their Content-Length, or none.
+type captureFraming struct {
+	head     []byte
+	chunked  bool
+	bodiless bool
+}
+
+func newCaptureFraming(resp *http.Response, method string) *captureFraming {
+	header := resp.Header.Clone()
+	captureDropHop(header)
+	header.Del("Content-Length")
+	framing := &captureFraming{}
+	switch {
+	case method == http.MethodHead || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified:
+		framing.bodiless = true
+		if resp.ContentLength > 0 {
+			header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+		}
+	case resp.ContentLength >= 0:
+		framing.bodiless = resp.ContentLength == 0
+		header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+	default:
+		header.Set("Transfer-Encoding", "chunked")
+		framing.chunked = true
+	}
+	header.Set("Connection", "close")
+	var head bytes.Buffer
+	fmt.Fprintf(&head, "HTTP/1.1 %03d %s\r\n", resp.StatusCode, http.StatusText(resp.StatusCode))
+	_ = header.Write(&head)
+	head.WriteString("\r\n")
+	framing.head = head.Bytes()
+	return framing
+}
+
+// frame is what goes to Claude Code with batch, and the end of a chunked body after the last.
+func (f *captureFraming) frame(batch []byte, end bool) net.Buffers {
+	var frame net.Buffers
+	if !f.chunked {
+		if len(batch) > 0 {
+			frame = append(frame, batch)
+		}
+		return frame
+	}
+	if len(batch) > 0 {
+		frame = append(frame, []byte(strconv.FormatInt(int64(len(batch)), 16)+"\r\n"), batch, []byte("\r\n"))
+	}
+	if end {
+		frame = append(frame, []byte("0\r\n\r\n"))
+	}
+	return frame
+}
+
+// captureHold is what the capture has read from the provider and Claude Code has not received:
+// buf, the bytes not yet taken into a batch, and held, all of them, the batch on its way
+// included.
+type captureHold struct {
+	mu    sync.Mutex
+	more  *sync.Cond
+	buf   []byte
+	held  int
+	limit int
+	ended error
+}
+
+func newCaptureHold(limit int) *captureHold {
+	h := &captureHold{limit: limit}
+	h.more = sync.NewCond(&h.mu)
+	return h
+}
+
+// fill reads body into the hold while it holds less than its limit, until the body or the hold
+// ends.
+func (h *captureHold) fill(body io.Reader) {
+	for {
+		h.mu.Lock()
+		for h.held >= h.limit && h.ended == nil {
+			h.more.Wait()
+		}
+		if h.ended != nil {
+			h.mu.Unlock()
+			return
+		}
+		want := min(captureReadSize, h.limit-h.held)
+		h.buf = slices.Grow(h.buf, want)
+		room := h.buf[len(h.buf) : len(h.buf)+want]
+		h.mu.Unlock()
+		n, err := body.Read(room)
+		h.mu.Lock()
+		h.buf = h.buf[:len(h.buf)+n]
+		h.held += n
+		if err != nil && h.ended == nil {
+			h.ended = err
+		}
+		h.more.Broadcast()
+		h.mu.Unlock()
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (h *captureHold) end(err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ended == nil {
+		h.ended = err
+	}
+	h.more.Broadcast()
+}
+
+// take waits for the next batch stream cuts from the hold, and answers it, what it closes,
+// whether it is the last, and how the body ended: nil while it goes on, io.EOF at its end.
+func (h *captureHold) take(stream *captureStream) (batch []byte, cut captureCut, last bool, end error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for {
+		n, cut := stream.cut(h.buf, h.ended, h.held >= h.limit)
+		if n > 0 || h.ended != nil {
+			batch, h.buf = h.buf[:n:n], h.buf[n:]
+			return batch, cut, h.ended != nil && len(h.buf) == 0, h.ended
+		}
+		h.more.Wait()
+	}
+}
+
+func (h *captureHold) release(n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.held -= n
+	h.more.Broadcast()
+}
+
+// captureCut is what a batch closes: toolUse where it closes a tool_use block, final where it
+// holds message_stop or the end of a body that is not an event stream.
+type captureCut struct {
+	toolUse, final bool
+}
+
+// captureStream reads the provider's answer as Claude Code will, to cut it into batches.
+type captureStream struct {
+	// events is an event stream in plain bytes, read event by event.
+	events  bool
+	success bool
+	// split is a body that is not an event stream, sent on before its end because it outgrew
+	// the hold.
+	split bool
+	// tools are the open tool_use blocks, by index.
+	tools     map[int]bool
+	messageID string
+}
+
+func newCaptureStream(resp *http.Response) *captureStream {
+	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	coding := resp.Header.Get("Content-Encoding")
+	return &captureStream{
+		events:  media == "text/event-stream" && (coding == "" || strings.EqualFold(coding, "identity")),
+		success: resp.StatusCode >= 200 && resp.StatusCode < 300,
+	}
+}
+
+// cut answers how many bytes of held are the next batch, and what that batch closes; 0 waits for
+// more. end is how the body ended, nil while it goes on, and full says the hold is full.
+func (s *captureStream) cut(held []byte, end error, full bool) (int, captureCut) {
+	if !s.events {
+		switch {
+		case end != nil:
+			cut := captureCut{final: errors.Is(end, io.EOF)}
+			cut.toolUse = cut.final && s.success && (s.split || s.readBody(held))
+			return len(held), cut
+		case full:
+			s.split = true
+			return len(held), captureCut{}
+		}
+		return 0, captureCut{}
+	}
+	taken := 0
+	for {
+		size := captureEventSize(held[taken:])
+		if size < 0 {
+			break
+		}
+		taken += size
+		if cut, closes := s.read(held[taken-size : taken]); closes {
+			return taken, cut
+		}
+	}
+	if taken == 0 && (end != nil || full) {
+		return len(held), captureCut{}
+	}
+	return taken, captureCut{}
+}
+
+// readBody reads a whole body that is not an event stream for its message id, and answers
+// whether it may hold a tool_use block: one it holds, or a body it cannot read as a message.
+func (s *captureStream) readBody(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	var message struct {
+		ID      string `json:"id"`
+		Type    string `json:"type"`
+		Content []struct {
+			Type string `json:"type"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(body, &message) != nil {
+		return true
+	}
+	if message.Type == "message" {
+		s.messageID = message.ID
+	}
+	return slices.ContainsFunc(message.Content, func(block struct {
+		Type string `json:"type"`
+	}) bool {
+		return block.Type == "tool_use"
+	})
+}
+
+// read reads one whole event and answers what it closes, and whether it closes a block or the
+// message.
+func (s *captureStream) read(event []byte) (captureCut, bool) {
+	name, data := captureEventFields(event)
+	switch string(name) {
+	case "", "message_start", "content_block_start", "content_block_stop", "message_stop":
+	default:
+		return captureCut{}, false
+	}
+	var e struct {
+		Type    string `json:"type"`
+		Index   int    `json:"index"`
+		Message struct {
+			ID string `json:"id"`
+		} `json:"message"`
+		ContentBlock struct {
+			Type string `json:"type"`
+		} `json:"content_block"`
+	}
+	if json.Unmarshal(data, &e) != nil {
+		return captureCut{}, false
+	}
+	switch e.Type {
+	case "message_start":
+		s.messageID = e.Message.ID
+		clear(s.tools)
+	case "content_block_start":
+		if e.ContentBlock.Type == "tool_use" {
+			if s.tools == nil {
+				s.tools = make(map[int]bool)
+			}
+			s.tools[e.Index] = true
+		}
+	case "content_block_stop":
+		toolUse := s.tools[e.Index]
+		delete(s.tools, e.Index)
+		return captureCut{toolUse: toolUse}, true
+	case "message_stop":
+		return captureCut{final: true}, true
+	}
+	return captureCut{}, false
+}
+
+// captureEventSize is the length of the first whole event in b, through the blank line that ends
+// it, or -1 where b holds none.
+func captureEventSize(b []byte) int {
+	for start := 0; ; {
+		i := bytes.IndexByte(b[start:], '\n')
+		if i < 0 {
+			return -1
+		}
+		line := b[start : start+i]
+		start += i + 1
+		if len(line) == 0 || (len(line) == 1 && line[0] == '\r') {
+			return start
+		}
+	}
+}
+
+// captureEventFields reads an event's name and its data, the data lines joined by newlines.
+func captureEventFields(event []byte) (name, data []byte) {
+	lines := 0
+	for rest := event; len(rest) > 0; {
+		var line []byte
+		line, rest, _ = bytes.Cut(rest, []byte{'\n'})
+		field, value, _ := bytes.Cut(bytes.TrimSuffix(line, []byte{'\r'}), []byte{':'})
+		value = bytes.TrimPrefix(value, []byte{' '})
+		switch string(field) {
+		case "event":
+			name = value
+		case "data":
+			if lines > 0 {
+				data = append(append(data[:len(data):len(data)], '\n'), value...)
+			} else {
+				data = value
+			}
+			lines++
+		}
+	}
+	return name, data
+}

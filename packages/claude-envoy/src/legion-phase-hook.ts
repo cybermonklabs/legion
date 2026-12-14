@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import type { LegionOwed } from "@legion/contracts/legion-api"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { ActivityInput, OwedInput } from "@legion/pi-shared/daemon-client"
@@ -21,7 +22,9 @@ import {
 import { stallLimits } from "@legion/pi-shared/stall-limits"
 import { workspaceRecreated, workspaceRecreatedNotice } from "@legion/pi-shared/workspace-recreated"
 import { z } from "zod"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { configuredValue } from "./claude-session"
+import { inboxUserUUID } from "./inbox-uuid"
 import type { BridgeStopOutcome } from "./legion-inbox"
 import { clearUpdateAnswered } from "./update-answered-marker"
 
@@ -59,6 +62,17 @@ import { clearUpdateAnswered } from "./update-answered-marker"
  * and holds the issue, and a refusal that can clear fails nothing, so the reminders keep their
  * pace. At six such turns in a row the daemon sends the `provider-errors` notice once
  * (`providerErrorRunReached` in the daemon's `workflow.go` says to whom).
+ *
+ * What a prompt moves in what this file keeps — the count starting again, the update-answered
+ * marker going — is what a turn Claude Code saved moves. Claude Code gives each submission's hooks
+ * a `prompt_id` that the submission's user row in the transcript carries as `promptId`, and writes
+ * that row only after the hooks have returned. A process killed inside the hook leaves no row, and
+ * the bridge's replay of the same input frame runs the hooks again under a new id; a frame whose
+ * row exists is never submitted again. So a prompt's effects wait under its id, and apply once a
+ * row confirms it, by the input frames that row holds: a frame counted already counts for
+ * nothing, and a submission of nothing but this endpoint's own reminders starts no count. A row
+ * can land after its turn has settled, so its effects apply where its hook was, not where the row
+ * landed (`PendingPrompt`).
  */
 
 /** The tool's name: Claude Code shows it as `mcp__legion__legion_phase_hook`, and a hook entry
@@ -85,7 +99,9 @@ const HOOK_EVENTS = [
 
 /** One hook call's arguments: the event, and that event's own fields. Claude Code substitutes
  * `${…}` as strings, so every field is one — `stopHookActive` ("true"/"false") and
- * `backgroundTasks` (the JSON array, as text) included. */
+ * `backgroundTasks` (the JSON array, as text) included. `promptId` is the submission's
+ * `${prompt_id}`, the one identity of a prompt this endpoint reads: never its text, which two
+ * prompts may share. */
 const hookArguments = z.object({
   event: z.enum(HOOK_EVENTS),
   lastAssistantMessage: z.string().optional(),
@@ -93,7 +109,7 @@ const hookArguments = z.object({
   backgroundTasks: z.string().optional(),
   toolName: z.string().optional(),
   agentId: z.string().optional(),
-  prompt: z.string().optional(),
+  promptId: z.string().optional(),
 })
 
 /** The `${background_tasks}` payload: one entry per task of the session, of which only the status
@@ -142,8 +158,11 @@ export interface PhaseHookAnswer {
 }
 
 export interface PhaseHookEndpoint {
-  /** Answers one hook call, with the record written before the answer. */
-  readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
+  /** Answers one hook call, with the record written before the answer. `signal` is the MCP
+   * request's own (`extra.signal`), which Claude Code's client aborts with
+   * `notifications/cancelled` when it cancels the hook: a `Stop` cancelled so settles nothing, or
+   * gives back the reminder it counted. */
+  readonly handle: (input: unknown, signal?: AbortSignal) => Promise<PhaseHookAnswer>
   /** The operator's Stop is not a Claude Code hook. Only a confirmed stop ends the turn here. */
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   /** The `legion` tool's `ready_for_update` returned without throwing: the worker has pushed
@@ -177,10 +196,14 @@ export interface PhaseHookDeps {
   /** The session's Dispatch state directory (`sessionDirectory`,
    * `@legion/envoy-client/dispatch-session-directory`) for the session id live now, which holds the
    * marker a `ready_for_update` that answered leaves (`./update-answered-marker`). The endpoint
-   * removes the marker at every `UserPromptSubmit`, before the claim gate, so a pane with no claim
-   * yet and an architect's pane clear it too: a new turn is a run the turn-end stale-ask check
-   * may continue again. A throw, as a removal that fails, is logged. */
+   * removes the marker once a prompt's submission is confirmed, whatever the pane's claim, so a
+   * pane with no claim yet and an architect's pane clear it too: a new turn is a run the turn-end
+   * stale-ask check may continue again. A throw, as a removal that fails, is logged. */
   readonly sessionStateDirectory: () => string
+  /** The input frames of each completed prompt submission of the session live now, by prompt id
+   * (`createClaudePromptFrames`, `./claude-transcript`). A read that cannot say rejects, and the
+   * prompts it would have confirmed stay pending. */
+  readonly promptFrames: () => Promise<ReadonlyMap<string, readonly string[]>>
   /** What this session's claim owes now (`LegionDaemonClient.owed`), the one answer that decides
    * whether a reminder goes out, aborted with `signal` once the check's bound passes
    * (`PhaseReminderDeps.readOwed`). An answer that does not arrive is the shared reminder's to
@@ -199,10 +222,11 @@ export interface PhaseHookDeps {
    * the report a timer sends after it clears the reminder wake is `ACTIVITY_BETWEEN_TURNS_BOUND_MS`
    * (`reportActivityBetweenTurns`), both in `@legion/pi-shared/session-activity`. */
   readonly reportActivity: (input: ActivityInput, signal: AbortSignal) => Promise<void>
-  /** Writes one line into the session over the bridge's inbox, which turns it into a user turn,
-   * and resolves once the bridge has queued it. Undefined for a session outside a Legion pane,
-   * where nothing can reach the worker between its turns. */
-  readonly inbox: ((text: string) => Promise<void>) | undefined
+  /** Writes one line, of the event id `eventId`, into the session over the bridge's inbox, which
+   * turns it into a user turn whose input frame is `inboxUserUUID(eventId)` (`./inbox-uuid`), and
+   * resolves once the bridge has queued it. Undefined for a session outside a Legion pane, where
+   * nothing can reach the worker between its turns. */
+  readonly inbox: ((text: string, eventId: string) => Promise<void>) | undefined
   /** The server's own Envoy client's `publish`, or undefined when Envoy is off for the session:
    * the architect is then not told, and the count still climbs. */
   readonly publish: EnvoyPublish | undefined
@@ -255,6 +279,37 @@ export interface PhaseStallRecord {
    * tool since is held as none and never written: none is what a fresh launch reads as, and a
    * report from either says the same, no background work (`createPhaseHookEndpoint`). */
   readonly backgroundReading: BackgroundReading | undefined
+  /** The prompts whose hooks ran and whose submissions no transcript row has confirmed yet
+   * (`pendingPrompts` in the file), oldest first; none for a record that names no such key. */
+  readonly pendingPrompts: readonly PendingPrompt[]
+  /** The input frames of confirmed submissions (`countedFrames`), each of which has had its
+   * effect. */
+  readonly countedFrames: readonly string[]
+  /** The input frames of this endpoint's own reminders (`ownFrames`), each kept before its line
+   * was handed to the inbox. */
+  readonly ownFrames: readonly string[]
+}
+
+/** A prompt whose hooks ran, kept under its `prompt_id` until a transcript row confirms its
+ * submission, with its place among what the reminder did after its hook: a row may come after
+ * the turn has settled, and the prompt's effects still apply where its hook was. */
+export interface PendingPrompt {
+  readonly promptId: string
+  /** Whether the confirmed submission of an inbound frame starts the count again: its hook passed
+   * the claim gate. */
+  readonly resets: boolean
+  /** The reminders counted since the hook, or since the count last went to 0 after it: the count
+   * the prompt's own reset leaves, followed by everything after it. */
+  readonly after: number
+  /** Whether the reminder's state has moved since the hook, as a settle's wait or a
+   * `ready_for_update` moves it: the state that move left then stands. */
+  readonly stateMoved: boolean
+  /** Whether the architect has been told since the count last went to 0 after the hook. A notice
+   * from before the hook belongs to the run the prompt ends. */
+  readonly reportedAfter: boolean
+  /** Whether a `ready_for_update` has left the update-answered marker since the hook: a prompt
+   * removes only a marker left before it. */
+  readonly markerSetAfter: boolean
 }
 
 /**
@@ -283,10 +338,25 @@ const recordedBackgroundReading = z.object({
   toolSince: z.boolean(),
 })
 
+const recordedPendingPrompts = z.array(
+  z.object({
+    promptId: z.string().min(1),
+    resets: z.boolean(),
+    after: z.number().int().nonnegative(),
+    stateMoved: z.boolean(),
+    reportedAfter: z.boolean(),
+    markerSetAfter: z.boolean(),
+  }),
+)
+const recordedFrames = z.array(z.string().min(1))
+
 const NO_RECORD: PhaseStallRecord = {
   entry: undefined,
   recreatedNoticeSent: false,
   backgroundReading: undefined,
+  pendingPrompts: [],
+  countedFrames: [],
+  ownFrames: [],
 }
 
 /**
@@ -296,9 +366,11 @@ const NO_RECORD: PhaseStallRecord = {
  * `{"state":"closed"}` with its count, `{"state":"quiet"}` or `{"state":"text-call"}` — reads as
  * the rhythm's `active` here too, and a missing `count`, `reported` or `reportKey` reads as 0,
  * false and absent. This host adds the warning for a record it understands none of, and its own
- * two keys: `recreatedNoticeSent`, false unless the file says true, and `backgroundReading`, none
+ * keys: `recreatedNoticeSent`, false unless the file says true, and `backgroundReading`, none
  * unless the file holds one of its shape (`recordedBackgroundReading`), so a record written before
- * the key existed reads as a launch that has started no background work.
+ * the key existed reads as a launch that has started no background work; `pendingPrompts`,
+ * `countedFrames` and `ownFrames`, empty unless the file holds a list of their shape, so a record
+ * written before they existed reads as one that waits on no prompt.
  */
 export function readPhaseStallRecord(file: string, log: PhaseReminderLog): PhaseStallRecord {
   let raw: string
@@ -339,10 +411,19 @@ export function readPhaseStallRecord(file: string, log: PhaseReminderLog): Phase
   const reading = recordedBackgroundReading.safeParse(
     "backgroundReading" in data ? data.backgroundReading : undefined,
   )
+  const listed = <T>(key: string, schema: z.ZodType<T[]>): T[] => {
+    const parsed = schema.safeParse(
+      key in data ? (data as Record<string, unknown>)[key] : undefined,
+    )
+    return parsed.success ? parsed.data : []
+  }
   return {
     entry,
     recreatedNoticeSent: "recreatedNoticeSent" in data && data.recreatedNoticeSent === true,
     backgroundReading: reading.success ? reading.data : undefined,
+    pendingPrompts: listed("pendingPrompts", recordedPendingPrompts),
+    countedFrames: listed("countedFrames", recordedFrames),
+    ownFrames: listed("ownFrames", recordedFrames),
   }
 }
 
@@ -350,9 +431,10 @@ export function readPhaseStallRecord(file: string, log: PhaseReminderLog): Phase
  * directory renamed into place, so a process killed mid-write never leaves half a record to read:
  * the shape the Go bridge wrote the same file in while it kept this record, kept so a session
  * carried across the cutover reads whatever the build now in the pods left. Each key is written
- * only while it says something, `recreatedNoticeSent` once it is true and `backgroundReading`
- * while there is one, so a record this host writes is otherwise the shared entry and nothing more.
- * A write that fails is logged rather than thrown: the worker still gets its reminder. */
+ * only while it says something, `recreatedNoticeSent` once it is true, `backgroundReading` while
+ * there is one and each list while it holds an entry, so a record this host writes is otherwise
+ * the shared entry and nothing more. A write that fails is logged rather than thrown: the worker
+ * still gets its reminder. */
 export function writePhaseStallRecord(
   file: string,
   entry: PhaseStallEntry,
@@ -369,6 +451,9 @@ export function writePhaseStallRecord(
         ...(keys.backgroundReading === undefined
           ? {}
           : { backgroundReading: keys.backgroundReading }),
+        ...(keys.pendingPrompts.length === 0 ? {} : { pendingPrompts: keys.pendingPrompts }),
+        ...(keys.countedFrames.length === 0 ? {} : { countedFrames: keys.countedFrames }),
+        ...(keys.ownFrames.length === 0 ? {} : { ownFrames: keys.ownFrames }),
       }),
       { mode: 0o600 },
     )
@@ -382,20 +467,63 @@ export function writePhaseStallRecord(
   }
 }
 
+/** The most prompts kept pending at once. A confirmed prompt drops every prompt kept before it,
+ * so what stays is the prompt of a hook whose process died before its row, which never confirms;
+ * the bound only keeps those from growing without end. */
+const PENDING_PROMPTS_MAX = 16
+/** The most input frames kept as counted, and as this endpoint's own reminders: a frame is
+ * submitted within moments of its hand-over, and a frame with a row is never submitted again. */
+const COUNTED_FRAMES_MAX = 64
+const OWN_FRAMES_MAX = 64
+/** How often, and for how long, a prompt this process kept is looked for in the transcript after
+ * its hook. The turn-end stale-ask check reads the update-answered marker in a process of its own
+ * beside this endpoint's `Stop`, so a confirmed prompt's removal of the marker has to land while
+ * the turn runs, not at its end. */
+const CONFIRM_POLL_MS = 100
+const CONFIRM_BOUND_MS = 10_000
+/** How long a `Stop` waits for the row of the prompt that started its turn, and how often it
+ * looks. Claude Code writes the row after that prompt's hooks have returned, and can run the
+ * turn's `Stop` hooks before it lands: on 2.1.310 a turn whose model answered at once reached its
+ * `Stop` 59 ms after its prompt's hook, and the row landed 43 ms after that `Stop` began. A row
+ * found before the settle applies before it; one later than the bound still applies where its
+ * hook was (`PendingPrompt`). The turn's result, and the next message the bridge delivers, wait
+ * for the `Stop` hook, so the bound is short, and a session whose rows have stopped arriving
+ * pays it once (`rowsLate`). `StopFailure` does not wait. */
+const TURN_END_ROW_WAIT_MS = 1_000
+const TURN_END_ROW_LOOK_MS = 25
+
 export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint {
   const limits = stallLimits(deps.env, deps.log, configuredValue(deps.env["LEGION_ROLE"]))
   const restored = readPhaseStallRecord(deps.stateFile, deps.log)
   let entry: PhaseStallEntry = restored.entry ?? { state: "active", count: 0, reported: false }
   let recreatedNoticeSent = restored.recreatedNoticeSent
   let reading = restored.backgroundReading
+  const pending = new Map(restored.pendingPrompts.map((prompt) => [prompt.promptId, prompt]))
+  const counted = new Set(restored.countedFrames)
+  const own = new Set(restored.ownFrames)
+  let recordWrites = 0
   const saveRecord = (next: PhaseStallEntry): void => {
     entry = next
+    recordWrites += 1
     writePhaseStallRecord(
       deps.stateFile,
       next,
-      { recreatedNoticeSent, backgroundReading: reading },
+      {
+        recreatedNoticeSent,
+        backgroundReading: reading,
+        pendingPrompts: [...pending.values()],
+        countedFrames: [...counted],
+        ownFrames: [...own],
+      },
       deps.log,
     )
+  }
+  /** Runs `change`, and writes the record if `change` wrote none: what moved beside the entry
+   * lands in the one write of the entry's own change, where there is one. */
+  const withRecord = (change: () => void): void => {
+    const before = recordWrites
+    change()
+    if (recordWrites === before) saveRecord(entry)
   }
   // `recreatedNoticeSent` exists only so a server Claude Code restarts inside one `claude`
   // process, whose environment is still its launch's, does not repeat that launch's notice. The
@@ -407,6 +535,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     saveRecord(entry)
   }
 
+  let closed = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const dropTimer = (): void => {
     if (timer === undefined) return
@@ -417,17 +546,24 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     dropTimer()
     timer = setTimeout(() => {
       timer = undefined
-      void callback()
+      // A prompt Claude Code saved before the reminder is due applies first: its count starts
+      // again before the reminder counts.
+      void reconcile("a phase reminder").then(() => {
+        if (!closed) return callback()
+        return undefined
+      })
     }, delayMs)
   }
 
-  /** The reminder last written to the inbox: the prompt that carries it back is this endpoint's
-   * own reminder, and a reminder must never reset the count it just moved. */
-  let lastReminder: string | undefined
-  /** Writes `text` into the session over the bridge's inbox, and settles as the inbox does: it
-   * rejects when the bridge did not queue the line. A session with no inbox says so and writes
-   * nothing, and that is no failure: no later attempt could reach the worker either. */
-  const writeToSession = async (text: string, what: string): Promise<void> => {
+  /** Writes `text` into the session over the bridge's inbox as the line of `eventId`, and settles
+   * as the inbox does: it rejects when the bridge did not queue the line. A session with no inbox
+   * says so and writes nothing, and that is no failure: no later attempt could reach the worker
+   * either. */
+  const writeToSession = async (
+    text: string,
+    what: string,
+    eventId: string = randomUUID(),
+  ): Promise<void> => {
     const { inbox } = deps
     if (inbox === undefined) {
       deps.log.warn(`legion: ${what} has no way to reach this worker: this session has no inbox`, {
@@ -435,14 +571,191 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       })
       return
     }
-    await inbox(text)
+    await inbox(text, eventId)
   }
 
   // The inbox's failure goes back to the runner, which logs it, uncounts the reminder and arms
   // the next one: no turn starts on a line the bridge did not take, so no `Stop` would.
   const sendReminder = (text: string): Promise<void> => {
-    lastReminder = text
-    return writeToSession(text, "a phase reminder")
+    const eventId = randomUUID()
+    if (deps.inbox !== undefined) {
+      // On disk before the hand-over, so a process killed after it still knows the submission
+      // the line becomes as its own reminder, which starts no count.
+      rememberBounded(own, inboxUserUUID(eventId), OWN_FRAMES_MAX)
+      saveRecord(entry)
+    }
+    return writeToSession(text, "a phase reminder", eventId)
+  }
+
+  const clearMarker = (): void => {
+    try {
+      clearUpdateAnswered(deps.sessionStateDirectory())
+    } catch (error) {
+      deps.log.warn(
+        "legion: could not clear this session's ready_for_update mark for the turn-end stale-ask check",
+        { error: messageFor(error) },
+      )
+    }
+  }
+
+  /** Keeps the prompt `promptId` names pending until a row confirms its submission, and looks for
+   * that row while the turn runs. A call that names no id comes from a binary that substitutes no
+   * `${prompt_id}`: nothing could confirm what it would move, so nothing is kept. */
+  const keepPrompt = (promptId: string | undefined, resets: boolean): void => {
+    if (promptId === undefined || promptId === "") {
+      deps.log.warn(
+        "legion: a UserPromptSubmit hook named no prompt id, so what its prompt would move is not kept",
+      )
+      return
+    }
+    rememberBoundedEntry(
+      pending,
+      promptId,
+      {
+        promptId,
+        resets,
+        after: 0,
+        stateMoved: false,
+        reportedAfter: false,
+        markerSetAfter: false,
+      },
+      PENDING_PROMPTS_MAX,
+    )
+    saveRecord(entry)
+    turnPrompt = promptId
+    lookForRow(promptId)
+  }
+
+  /** Moves each pending prompt's place along with a change the reminder made after its hook
+   * (`PendingPrompt`): a reminder counted, one uncounted, the count back at 0, a state moved, a
+   * notice sent. */
+  const followPending = (before: PhaseStallEntry, next: PhaseStallEntry): void => {
+    for (const prompt of [...pending.values()]) {
+      let after = prompt.after
+      if (next.count === 0) after = 0
+      else if (next.count === before.count + 1) after += 1
+      else if (next.count === before.count - 1) after = Math.max(0, after - 1)
+      pending.set(prompt.promptId, {
+        ...prompt,
+        after,
+        stateMoved: prompt.stateMoved || next.state !== before.state,
+        reportedAfter:
+          next.count !== 0 && (prompt.reportedAfter || (next.reported && !before.reported)),
+      })
+    }
+  }
+
+  /** The entry a confirmed inbound prompt leaves, applied where its hook was: its reset, then
+   * everything the reminder did after it (`PendingPrompt`). */
+  const orderedEntry = (prompt: PendingPrompt): PhaseStallEntry => {
+    const noticeStands = prompt.after > 0 && prompt.reportedAfter && entry.reported
+    return {
+      state: prompt.stateMoved ? entry.state : "active",
+      count: prompt.after,
+      reported: noticeStands,
+      ...(noticeStands && entry.reportKey !== undefined ? { reportKey: entry.reportKey } : {}),
+      ...(entry.lastMessage === undefined ? {} : { lastMessage: entry.lastMessage }),
+    }
+  }
+
+  /**
+   * Applies a confirmed submission's effects once, where its hook was among the turns Claude Code
+   * saved, however late its row came. The frames it holds that are not counted yet are what it
+   * brings. The marker goes only where it was left before the hook. One of those frames that is
+   * not this endpoint's own reminder starts the count again (`orderedEntry`), and that later reset
+   * supersedes every prompt kept before it, which is dropped. The marker goes before the record is
+   * written, and the prompt leaves `pending` in the same write as the count moves: a process
+   * killed between the two confirms it again, which removes a marker already gone and moves the
+   * count the first time.
+   */
+  const confirm = (prompt: PendingPrompt, frames: readonly string[]): void => {
+    const kept = [...pending.keys()]
+    const earlier = kept.slice(0, kept.indexOf(prompt.promptId))
+    pending.delete(prompt.promptId)
+    rowsLate = false
+    const fresh = frames.filter((frame) => !counted.has(frame))
+    for (const frame of fresh) rememberBounded(counted, frame, COUNTED_FRAMES_MAX)
+    if (fresh.length > 0 && !prompt.markerSetAfter) clearMarker()
+    if (!prompt.resets || !fresh.some((frame) => !own.has(frame))) {
+      saveRecord(entry)
+      return
+    }
+    for (const promptId of earlier) pending.delete(promptId)
+    const ordered = orderedEntry(prompt)
+    if (JSON.stringify(ordered) === JSON.stringify(entry)) {
+      saveRecord(entry)
+      return
+    }
+    reminder.restore(ordered)
+    saveRecord(ordered)
+  }
+
+  /** Confirms each pending prompt whose submission's row the transcript holds now, oldest first,
+   * and answers whether the transcript was read. One the read cannot answer for stays pending,
+   * which is what a prompt Claude Code never saved does: nothing moves for it. */
+  const reconcile = async (what: string): Promise<boolean> => {
+    if (pending.size === 0) return true
+    let frames: ReadonlyMap<string, readonly string[]>
+    try {
+      frames = await deps.promptFrames()
+    } catch (error) {
+      deps.log.debug(
+        `legion: which prompts Claude Code saved is not read for ${what}; their effects wait`,
+        { error: messageFor(error) },
+      )
+      return false
+    }
+    for (const promptId of [...pending.keys()]) {
+      const prompt = pending.get(promptId)
+      const held = frames.get(promptId)
+      if (prompt !== undefined && held !== undefined) confirm(prompt, held)
+    }
+    return true
+  }
+
+  /** The prompt this process kept for the turn now running, whose row that turn's `Stop` waits
+   * for. A read that fails ends the wait, since a transcript that cannot be read now will most
+   * likely not be read within the bound either, and a session whose reads keep failing would
+   * otherwise end every turn the whole bound late; the prompt stays pending all the same. */
+  let turnPrompt: string | undefined
+  /** Whether a `Stop` waited out its bound on a transcript that read without the row: later
+   * `Stop`s of this process read once and wait for no row, until a row confirms a prompt again. */
+  let rowsLate = false
+  const reconcileStop = async (signal: AbortSignal | undefined): Promise<void> => {
+    const awaited = turnPrompt
+    turnPrompt = undefined
+    const giveUpAt = Date.now() + TURN_END_ROW_WAIT_MS
+    if (!(await reconcile("this turn's end")) || rowsLate) return
+    while (awaited !== undefined && pending.has(awaited) && signal?.aborted !== true) {
+      if (Date.now() >= giveUpAt) {
+        rowsLate = true
+        return
+      }
+      await delay(TURN_END_ROW_LOOK_MS)
+      if (!(await reconcile("this turn's end"))) return
+    }
+  }
+
+  /** A `Stop` Claude Code cancelled: logged, and answered with nothing, which no model reads. */
+  const cancelledStop = (what: string): PhaseHookAnswer => {
+    deps.log.debug(`legion: Claude Code cancelled this Stop hook; ${what}`)
+    return {}
+  }
+
+  let looking: ReturnType<typeof setTimeout> | undefined
+  const lookForRow = (promptId: string): void => {
+    clearTimeout(looking)
+    const giveUpAt = Date.now() + CONFIRM_BOUND_MS
+    const look = (): void => {
+      looking = setTimeout(() => {
+        looking = undefined
+        void reconcile("a prompt just submitted").then(() => {
+          if (closed || looking !== undefined || !pending.has(promptId)) return
+          if (Date.now() < giveUpAt) look()
+        })
+      }, CONFIRM_POLL_MS)
+    }
+    look()
   }
 
   /**
@@ -483,8 +796,12 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     // The record lands before the hook answers: every change of it is this synchronous write, and
     // the machine makes it inside `settle` before that promise resolves. Claude Code may restart
     // this server inside the same `claude` process, and a reminder the worker was given but whose
-    // count was never recorded is what the count exists to catch.
-    saveEntry: saveRecord,
+    // count was never recorded is what the count exists to catch. Each pending prompt's place
+    // moves in the same write.
+    saveEntry: (next) => {
+      followPending(entry, next)
+      saveRecord(next)
+    },
     claim: deps.claim,
     readOwed: deps.readOwed,
     // A timer whose check decided not to remind has cleared the wake. This host otherwise reports
@@ -509,6 +826,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     log: deps.log,
   })
   reminder.restore(restored.entry)
+  // A prompt the process before this one kept, whose row Claude Code wrote before that process
+  // ended, is a turn Claude Code saved: it applies now rather than at whatever comes next.
+  void reconcile("this server's start")
 
   /**
    * INFRA-945: what this session is doing, reported to the daemon so the idle rule can decide
@@ -595,7 +915,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     keepReading(claim, backgroundWork, false)
     return backgroundWork
   }
-  let closed = false
 
   return {
     bridgeStopSettled(outcome) {
@@ -610,12 +929,26 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         return undefined
       })
     },
-    updateAnswered: () => reminder.apply({ kind: "update-answered" }),
+    updateAnswered: () => {
+      if (pending.size === 0) {
+        reminder.apply({ kind: "update-answered" })
+        return
+      }
+      // The marker this answer left came after every prompt kept so far, and none of them removes
+      // it; the wait it begins moves their places as any change does (`followPending`).
+      withRecord(() => {
+        for (const prompt of [...pending.values()]) {
+          pending.set(prompt.promptId, { ...prompt, markerSetAfter: true })
+        }
+        reminder.apply({ kind: "update-answered" })
+      })
+    },
     stop() {
       closed = true
       dropTimer()
+      clearTimeout(looking)
     },
-    handle: async (input) => {
+    handle: async (input, signal) => {
       const parsed = hookArguments.safeParse(input)
       // An event this endpoint does not know, or none at all, is the model calling the tool
       // itself: it is refused, and no state moves, so it cannot zero its own count.
@@ -627,18 +960,20 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       // whatever role this pane holds, an architect's included. What a prompt before the boot
       // registered its step comes to is the server's to decide, not this endpoint's: it holds
       // the step the signal runs (`src/envoy-channel-server.ts`). The same holds for the mark a
-      // `ready_for_update` left: the run this prompt starts is one the turn-end stale-ask check
-      // may continue again, in any pane.
+      // `ready_for_update` left: the run a saved prompt starts is one the turn-end stale-ask
+      // check may continue again, in any pane, so a prompt is kept here, whose count only a
+      // worker's moves. A `Stop` waits for the row of the prompt that started its turn before it
+      // settles anything; a `StopFailure` reads once and waits for nothing, and a row later than
+      // either still applies where its hook was.
       if (event.event === "UserPromptSubmit") {
         deps.firstTurnStarted()
-        try {
-          clearUpdateAnswered(deps.sessionStateDirectory())
-        } catch (error) {
-          deps.log.warn(
-            "legion: could not clear this session's ready_for_update mark for the turn-end stale-ask check",
-            { error: messageFor(error) },
-          )
-        }
+        const holder = deps.claim()
+        keepPrompt(event.promptId, holder !== undefined && holder.role !== "architect")
+      } else if (event.event === "Stop") {
+        await reconcileStop(signal)
+      } else if (event.event === "StopFailure") {
+        turnPrompt = undefined
+        await reconcile("this turn's end")
       }
       // The same gate as `phaseWorkerSession` in `packages/pi-legion/extensions/legion.ts`: the
       // machine runs for a phase worker whose claim has booted, and for nobody else. The bridge's
@@ -649,6 +984,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       if (claim === undefined || claim.role === "architect") return {}
       switch (event.event) {
         case "Stop": {
+          // Read afresh after each await: Claude Code may cancel the hook while it runs.
+          const cancelled = (): boolean => signal?.aborted === true
+          if (cancelled()) return cancelledStop("it settles nothing")
           // `stop_hook_active` arrives as "true" once this hook has already continued the turn. It
           // decides nothing: the count is what bounds a run of reminders. `background_tasks` does
           // decide: a turn that ends with a background task of the worker's own still running is
@@ -669,10 +1007,31 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             lastAssistantText: event.lastAssistantMessage ?? "",
             backgroundWork,
           })
+          // A reminder this hook counted but can no longer block with goes the way of any dropped
+          // continuation: uncounted, and brought by the timer instead.
+          let dropped = false
+          const dropIfCancelled = (): boolean => {
+            if (dropped || reminded === undefined || !cancelled()) return false
+            dropped = true
+            return reminder.continuationDropped()
+          }
+          dropIfCancelled()
           // After the settle, so the report carries the wake that settle armed. The daemon
           // releases no claim whose last report is older than its last turn, so it goes at every
           // settle, whatever it says.
           await sendActivity(claim, backgroundWork, reportActivityWithin)
+          // Cancelled while the report ran: the timer that now brings the reminder is reported
+          // too, as a timer that clears the wake is.
+          if (dropIfCancelled()) {
+            void sendActivity(claim, backgroundWork, reportActivityBetweenTurns)
+          }
+          if (cancelled()) {
+            return cancelledStop(
+              reminded === undefined
+                ? "its settle stands, with no reminder to give back"
+                : "its reminder comes from the timer",
+            )
+          }
           return reminded === undefined ? {} : { decision: "block", reason: reminded }
         }
         case "StopFailure": {
@@ -723,18 +1082,13 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           return {}
         }
         case "UserPromptSubmit": {
-          // D7: the only sight this server has of an inbound turn. The daemon's task reaches
-          // Claude Code's stdin from the bridge and never this process, so a turn is read from the
-          // prompt itself: this endpoint's own reminder, or an inbound message, which starts the
-          // count again and says nothing of what the claim owes. The turn is declared first,
+          // D7: the only sight this server has of a turn starting. The turn is declared first,
           // which makes every armed timer stale, and the pending one is dropped outright: the
           // runner's generation guard answers the same for the timers it armed, and dropping the
-          // one timer this server holds is the plainest way to say the same thing.
+          // one timer this server holds is the plainest way to say the same thing. What the
+          // prompt moves in the record waits for its row (`keepPrompt`).
           reminder.turnStarted()
           dropTimer()
-          const prompt = event.prompt ?? ""
-          if (prompt === lastReminder) return {}
-          reminder.apply({ kind: "inbound" })
           return {}
         }
       }

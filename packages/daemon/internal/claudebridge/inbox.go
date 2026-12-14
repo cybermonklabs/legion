@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -26,6 +27,12 @@ const InboxStopVariable = "LEGION_CLAUDE_INBOX_STOP"
 // legacy UUID (InboxDelivery.LegacyUUID) and guards the message's write with it. An inherited
 // value naming an older bridge's socket does not advertise the guard.
 const InboxAttemptRowsVariable = "LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
+
+// InboxReceiptsVariable equals InboxVariable's value only when this bridge answers a delivery line
+// marked take_receipts (InboxDelivery.TakeReceipts) with the codes undecided, take_unrecorded and
+// frame_unrecorded, and serves a receipts connection. An inherited value naming another socket
+// advertises nothing.
+const InboxReceiptsVariable = "LEGION_CLAUDE_INBOX_RECEIPTS"
 
 // InboxDelivery is one line a client writes to the inbox: an Envoy delivery, already rendered, that
 // becomes a user turn. InboxAnswer is the line the bridge writes back once Claude Code has taken the
@@ -49,6 +56,9 @@ type InboxDelivery struct {
 	// to Claude Code as it came — and Content stays the delivery's text, so a line without the
 	// field is the line it always was and a bridge of any age delivers the text.
 	Blocks []json.RawMessage `json:"blocks,omitempty"`
+	// TakeReceipts marks a line of a client that reads InboxReceiptsVariable's codes and lines; a
+	// line without it keeps every answer an older client knows.
+	TakeReceipts bool `json:"take_receipts,omitempty"`
 }
 
 type InboxAnswer struct {
@@ -155,12 +165,13 @@ const (
 	malformedDelivery = "an inbox delivery is one JSON object with an id and content"
 )
 
-// owed is one response in the order the client wrote its inbox lines. A turns watch takes
-// over that connection after all earlier replies, if any.
+// owed is one response in the order the client wrote its inbox lines. A turns watch or a receipts
+// connection takes over that connection after all earlier replies, if any.
 type owed struct {
-	id     string
-	answer <-chan InboxAnswer
-	watch  *turnWatch
+	id       string
+	answer   <-chan InboxAnswer
+	watch    *turnWatch
+	receipts *receiptsWatch
 }
 
 type turnWatch struct {
@@ -243,6 +254,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			answer := make(chan InboxAnswer, 1)
 			var request event
 			var watch *turnWatch
+			var receipts *receiptsWatch
 			var refusal string
 			// The kind decides what the line is, and so what it must name and how it is refused.
 			switch err := json.Unmarshal(line, &d); {
@@ -253,7 +265,12 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "" && d.LegacyUUID != "" && (d.UUID == "" || d.LegacyUUID == d.UUID):
 				refusal = "an inbox delivery's legacy_uuid needs a uuid of the line's own that differs from it"
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}
+				derived := d.UUID == ""
+				if d.UUID == "" {
+					// A redelivery may change its rendered text, but keeps the same wire id.
+					d.UUID = heldTag(d.ID)
+				}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":
@@ -264,12 +281,19 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				refusal = "an inbox stop line has no turn"
 			case d.Kind == "stop":
 				request = event{stop: &stopRequest{id: d.ID, turn: d.Turn, answer: answer}}
+			case d.Kind == "receipts" && d.ID == "":
+				refusal = "an inbox receipts line has no id"
+			case d.Kind == "receipts":
+				receipts = newReceiptsWatch(d.ID)
 			default:
 				refusal = "the bridge reads no inbox line of kind " + d.Kind
 			}
 			next := owed{id: d.ID, answer: answer}
 			if watch != nil {
 				next = owed{id: d.ID, watch: watch}
+			}
+			if receipts != nil {
+				next = owed{id: d.ID, receipts: receipts}
 			}
 			// Reserve the response slot before handing the loop the request; it can
 			// then settle the response even if it closes the inbox immediately.
@@ -278,6 +302,12 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case <-served:
 				return
 			case <-stop:
+				return
+			}
+			if receipts != nil {
+				// A receipts connection carries the client's acknowledgements after its opening
+				// line, and no delivery.
+				readAcks(reader, receipts, hand)
 				return
 			}
 			if watch != nil {
@@ -303,6 +333,10 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			serveTurns(conn, encoder, o.watch, hand, stop)
 			return
 		}
+		if o.receipts != nil {
+			serveReceipts(conn, encoder, o.receipts, hand, stop)
+			return
+		}
 		var answer InboxAnswer
 		select {
 		case answer = <-o.answer:
@@ -313,6 +347,9 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				return
 			}
 		}
+		// A line is answered by its own id, which a card answered as its Send's attempt does not
+		// carry (answeredAsCard).
+		answer.ID = o.id
 		if err := encoder.Encode(answer); err != nil {
 			logger.Printf("could not answer inbox line %s: %v", o.id, err)
 			return
@@ -365,4 +402,159 @@ func (in *inbox) close() {
 	_ = in.listener.Close()
 	in.wg.Wait()
 	_ = os.RemoveAll(in.dir)
+}
+
+// cardField is one field of an object in the envelope of a claude-envoy 7.3.0 card: required, or
+// left out where its value is empty; and an object, whose own fields follow on the lines after it,
+// indented deeper, or else a value on its own line.
+type cardField struct {
+	key      string
+	required bool
+	object   bool
+}
+
+var (
+	// legacyEnvelope is the envelope's header and legacyEvent its Dispatch event's, in the order
+	// that client's renderer (renderInbound) writes them, through the object that holds the
+	// message.
+	legacyEnvelope = []cardField{{key: "to"}, {key: "from", required: true}, {key: "at", required: true},
+		{key: "id", required: true}, {key: "kept_at"}, {key: "by"}, {key: "urgency"}, {key: "expects_reply"},
+		{key: "re"}, {key: "supersedes"}, {key: "reply_with", object: true}, {key: "reply_role", object: true},
+		{key: "dispatch", required: true, object: true}}
+	legacyEvent = []cardField{{key: "owner"}, {key: "type", required: true}, {key: "actor", required: true, object: true},
+		{key: "relation"}, {key: "named"}, {key: "payload", required: true, object: true}}
+)
+
+// legacyCardMessage is the Dispatch message that a line of claude-envoy 7.3.0's card path, of wire
+// id id and content content, names, and whether it names one. That client writes a person's
+// message as a card once it has recorded the message's attempt as handled, on a line with no
+// message and no UUID whose id is the Envoy event's: the card's envelope is the one place it names
+// the message. Its renderer lays the envelope out in TOON, two spaces an indent, and quotes and
+// escapes every string that holds a line break, so each field is one line and the header is fixed:
+//
+//	envoy:
+//	  to, from, at, id, kept_at, by, urgency, expects_reply, re, supersedes, reply_with, reply_role
+//	  dispatch:
+//	    owner, type: message.created, actor, relation, named
+//	    payload:
+//	      id: <message>
+//
+// The envelope's id is the line's own, quoted where it reads as a number, and the message's id is
+// the payload's first field, as Dispatch's message leads with it. Nothing after that line is read:
+// the body that follows is a person's own text.
+func legacyCardMessage(id, content string) (string, bool) {
+	rest, ok := strings.CutPrefix(content, "envoy:\n")
+	if !ok {
+		return "", false
+	}
+	card := cardLines{rest: rest}
+	envelope, ok := card.fields("  ", legacyEnvelope, "id")
+	if !ok || envelope != id && envelope != `"`+id+`"` {
+		return "", false
+	}
+	if event, ok := card.fields("    ", legacyEvent, "type"); !ok || event != "message.created" {
+		return "", false
+	}
+	line, _ := card.next()
+	if message, ok := strings.CutPrefix(line, "      id: "); ok && message != "" {
+		return message, true
+	}
+	return "", false
+}
+
+// noticeHeader opens the notice an Envoy relay writes once it gives a frame up, after the frame's
+// third failed delivery: claude-envoy 7.3.0's and the current plugin's alike lay it out in TOON
+// with its notice and the frame's event id first (failureNoticeFields, encode5 in
+// dist/envoy-channel.js; packages/envoy-client/src/delivery-ledger.ts).
+const noticeHeader = "envoy:\n  notice: message not shown\n  event_id: "
+
+// noticeEvent is the Envoy event id that d, a relay's notice that a frame was not shown, names,
+// and whether d is such a notice: a line with no message and no blocks whose content opens with
+// noticeHeader and the event id, quoted where it reads as a number, on a line of its own. Nothing
+// after that line is read: the notice's summary that follows is the sender's own words.
+func noticeEvent(d delivery) (string, bool) {
+	if d.message != "" || len(d.blocks) > 0 {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(d.content, noticeHeader)
+	if !ok {
+		return "", false
+	}
+	event, _, ok := strings.Cut(rest, "\n")
+	if !ok {
+		return "", false
+	}
+	if quoted, ok := strings.CutPrefix(event, `"`); ok {
+		if event, ok = strings.CutSuffix(quoted, `"`); !ok {
+			return "", false
+		}
+	}
+	return event, event != ""
+}
+
+// cardLines is what is left to read of a card's content, a line at a time.
+type cardLines struct{ rest string }
+
+func (c *cardLines) next() (string, bool) {
+	if c.rest == "" {
+		return "", false
+	}
+	line, rest, _ := strings.Cut(c.rest, "\n")
+	c.rest = rest
+	return line, true
+}
+
+// fields reads one object's fields, each on a line indented by indent and in the order of fields,
+// through the last of them, and answers the value of the field key and whether they had that form.
+// A field that is not required may be left out, and the lines after an object field that are
+// indented deeper are its own fields.
+func (c *cardLines) fields(indent string, fields []cardField, key string) (string, bool) {
+	deeper := indent + "  "
+	var value string
+	next, object := 0, false
+	for {
+		line, ok := c.next()
+		if !ok {
+			return "", false
+		}
+		if strings.HasPrefix(line, deeper) {
+			if !object {
+				return "", false
+			}
+			continue
+		}
+		field, ok := strings.CutPrefix(line, indent)
+		if !ok {
+			return "", false
+		}
+		name, v, ok := strings.Cut(field, ":")
+		if !ok {
+			return "", false
+		}
+		for next < len(fields) && fields[next].key != name {
+			if fields[next].required {
+				return "", false
+			}
+			next++
+		}
+		if next == len(fields) {
+			return "", false
+		}
+		f := fields[next]
+		next++
+		if object = v == ""; object != f.object {
+			return "", false
+		}
+		if !object {
+			if v, ok = strings.CutPrefix(v, " "); !ok || v == "" {
+				return "", false
+			}
+		}
+		if name == key {
+			value = v
+		}
+		if next == len(fields) {
+			return value, true
+		}
+	}
 }

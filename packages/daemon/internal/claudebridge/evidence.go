@@ -1,0 +1,529 @@
+package claudebridge
+
+import (
+	"slices"
+	"strings"
+	"time"
+)
+
+// The evidence rule for a frame the bridge wrote with a native UUID, once this Claude Code has
+// shown that it reports a command_lifecycle state for such an input (lifecycleSeen): before that,
+// a step that ends without its echo is decided by the transcript's read alone, as it always was.
+//
+// A frame is taken by its echo, its own row in the transcript, or a result that names it alone
+// with num_turns of 1 or more. It is not taken where a result names it with num_turns 0 and a
+// prompt_check error. Nothing else decides it: a read that succeeds and finds no row may have
+// passed a write still to come, and a result that names other inputs, several inputs or none may
+// be another turn's (Claude Code runs a background task's turn of its own while a frame waits in
+// its queue). It is undecided once the bridge holds a final state of it and a later result that
+// lists other inputs, in either order; or unreadBound after the newest of its hand-over, its final
+// state and such a result, where it then has a final state, has no state at all, or is still
+// queued with no turn running. While its step is open, only a frame with no state at all, or one
+// waiting queued-only, has a bound: a frame reported started is a running turn, which has none,
+// and a queued frame's bound starts when its queued-only wait starts, at its queued state or at
+// the end of a turn Claude Code runs ahead of it, and stops while such a turn runs (paceQueued).
+// An undecided frame is owned: a marked line is answered codeUndecided, an unmarked line's request
+// stays pending, it is never written to this Claude Code again, and later evidence decides it.
+// While one frame of an ended step is still in Claude Code's queue, or an undecided one has no
+// final state, no later frame is written: Claude Code would put it into the same model request.
+
+const (
+	// codeUndecided answers a marked line whose frame Claude Code neither took nor refused by
+	// any evidence the bridge holds: it claims no take, no refusal and no write.
+	codeUndecided = "undecided"
+	// codeTakeUnrecorded answers a marked line whose take the bridge holds evidence of but could
+	// not record yet; a settled line follows once the record is durable.
+	codeTakeUnrecorded = "take_unrecorded"
+	// codeFrameUnrecorded answers a marked agent's line whose frame the bridge could not record
+	// before its hand-over: the bridge keeps it and writes it once a record is durable.
+	codeFrameUnrecorded = "frame_unrecorded"
+)
+
+// handedFrame is what Claude Code's stdout has said of one frame the bridge wrote with a native
+// UUID, from its hand-over until evidence decides it.
+type handedFrame struct {
+	state string
+	final bool
+	// stepEnded is its step having ended (result) without evidence of it; waiting is that it was
+	// then still in Claude Code's queue, unstarted, so Claude Code would run it after later input.
+	stepEnded, waiting bool
+	// foreign is a result read after its hand-over that listed other inputs and not it, and
+	// fieldless one that listed none.
+	foreign, fieldless bool
+	// behind is a turn of Claude Code's own having begun while it was unstarted in its open step
+	// (ownTurnStarts), which that turn's result, the end of the step, ends.
+	behind    bool
+	undecided bool
+	bound     <-chan time.Time
+}
+
+// resultInputs is what a result line says of the inputs of its turn: listed is whether it carries
+// user_message_uuids at all.
+type resultInputs struct {
+	listed      bool
+	named       []string
+	turns       int
+	promptCheck bool
+}
+
+func readResultInputs(uuids *[]string, turns int, errors []string) resultInputs {
+	in := resultInputs{listed: uuids != nil, turns: turns}
+	if uuids != nil {
+		in.named = *uuids
+	}
+	in.promptCheck = turns == 0 && slices.ContainsFunc(errors, func(e string) bool { return strings.HasPrefix(e, "prompt_check") })
+	return in
+}
+
+// handOver starts the evidence of d's frame, which the bridge has just written, and, where this
+// Claude Code reports lifecycle states, its bound.
+func (b *bridge) handOver(d delivery) {
+	if d.uuid == "" {
+		return
+	}
+	if b.handed == nil {
+		b.handed = make(map[string]*handedFrame)
+	}
+	h := &handedFrame{}
+	b.handed[d.uuid] = h
+	if b.lifecycleSeen {
+		b.armFrame(d.uuid, h)
+	}
+}
+
+// frameLifecycle reads a command_lifecycle state of a frame the bridge wrote.
+func (b *bridge) frameLifecycle(uuid, state string) {
+	h := b.handed[uuid]
+	if h == nil || state == "" {
+		return
+	}
+	b.lifecycleSeen = true
+	if !h.stepEnded && h.state != state {
+		// While its step is open, a new state ends the bound it had: a queued state starts its
+		// queued-only wait anew (paceQueued), a started frame is a running turn, which has no
+		// bound, and a frame with a final state waits for its step's result.
+		h.bound = nil
+	}
+	h.state = state
+	if state == "queued" || state == "started" || h.final {
+		b.paceQueued()
+		return
+	}
+	h.final = true
+	b.paceQueued()
+	if h.foreign {
+		b.undecide(uuid, "its final state came after a result that did not name it")
+		return
+	}
+	if h.stepEnded && !h.undecided {
+		b.armFrame(uuid, h)
+	}
+	b.startQueued()
+}
+
+// resultEvidence reads what a result says of each frame the bridge holds undecided.
+func (b *bridge) resultEvidence(in resultInputs) {
+	for _, uuid := range b.handedUUIDs() {
+		h := b.handed[uuid]
+		named := slices.Contains(in.named, uuid)
+		switch {
+		case named && in.promptCheck:
+			b.decideNotTaken(uuid, "a prompt_check result names it")
+		case named && len(in.named) == 1 && in.turns >= 1:
+			b.decideTaken(uuid, JournalEvidenceResult)
+		case named:
+			b.log.Printf("a result names %s beside other inputs, which decides none of them", uuid)
+		case in.listed && h.final && !h.undecided:
+			b.undecide(uuid, "a result that did not name it followed its final state")
+		case in.listed:
+			h.foreign = true
+			if h.stepEnded && !h.final {
+				b.armFrame(uuid, h)
+			}
+		default:
+			h.fieldless = true
+		}
+	}
+}
+
+// handedUUIDs is the frames the bridge holds evidence of, in a fixed order.
+func (b *bridge) handedUUIDs() []string {
+	uuids := make([]string, 0, len(b.handed))
+	for uuid := range b.handed {
+		uuids = append(uuids, uuid)
+	}
+	slices.Sort(uuids)
+	return uuids
+}
+
+// stepEnded takes d, whose step ended without evidence of it, under the evidence rule where this
+// Claude Code reports lifecycle states (lifecycleSeen), and answers whether it did: its bound
+// starts now, and it holds later frames back where Claude Code still had it queued, unstarted.
+func (b *bridge) stepEnded(d delivery) bool {
+	h := b.handed[d.uuid]
+	if h == nil || !b.lifecycleSeen {
+		return false
+	}
+	if !h.stepEnded {
+		h.stepEnded = true
+		h.waiting = !h.final && (h.state == "" || h.state == "queued")
+		b.armFrame(d.uuid, h)
+	}
+	return true
+}
+
+// ruled is whether the evidence rule decides d, whose step ended (stepEnded).
+func (b *bridge) ruled(d delivery) bool {
+	h := b.handed[d.uuid]
+	return h != nil && h.stepEnded && b.lifecycleSeen
+}
+
+// forget drops the evidence of the frames of ds, which another rule has answered.
+func (b *bridge) forget(ds []delivery) {
+	for _, d := range ds {
+		delete(b.handed, d.uuid)
+	}
+}
+
+// framesHold is whether a frame Claude Code may still hold in its queue keeps every later frame
+// from being written: one whose step ended while it waited there unstarted, until its final state
+// or evidence, and one undecided with no final state.
+func (b *bridge) framesHold() bool {
+	if !b.lifecycleSeen {
+		return false
+	}
+	for _, h := range b.handed {
+		if h.stepEnded && !h.final && (h.waiting || h.undecided) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownTurnStarts reads an init of Claude Code's while a frame of the open step is still unstarted:
+// Claude Code writes a frame's started state before its step's init, so this is a turn of its own,
+// run ahead of that frame.
+func (b *bridge) ownTurnStarts() {
+	for _, h := range b.handed {
+		if !h.stepEnded && !h.final && (h.state == "" || h.state == "queued") {
+			h.behind = true
+		}
+	}
+	b.paceQueued()
+}
+
+// turnRuns is whether Claude Code runs a turn ahead of a frame waiting queued-only in its open
+// step: a frame reported started with no final state, a slash command's block, which is agent work
+// however long it runs (commandLifecycle), or a turn of its own (ownTurnStarts). The bridge's own
+// turn of a step whose frame Claude Code never started is no such turn.
+func (b *bridge) turnRuns() bool {
+	if b.command != "" {
+		return true
+	}
+	for _, h := range b.handed {
+		if h.state == "started" && !h.final || h.behind && !h.stepEnded {
+			return true
+		}
+	}
+	return false
+}
+
+// paceQueued stops the bound of each frame waiting queued-only in its open step while a turn runs
+// (turnRuns), and otherwise starts it where it has none: the bound starts when that wait starts.
+func (b *bridge) paceQueued() {
+	running := b.turnRuns()
+	for uuid, h := range b.handed {
+		if h.state != "queued" || h.stepEnded || h.final {
+			continue
+		}
+		switch {
+		case running:
+			h.bound = nil
+		case h.bound == nil:
+			b.armFrame(uuid, h)
+		}
+	}
+}
+
+// frameExpiry is the end of one bound of a frame (armFrame): the loop acts on it only while it is
+// still the frame's newest.
+type frameExpiry struct {
+	uuid  string
+	bound <-chan time.Time
+}
+
+// armFrame starts the frame's bound anew. Each frame's bound starts at a time of its own, so its
+// end reaches the loop as an input of its own rather than as one channel among several the loop
+// could wait on in the wrong order.
+func (b *bridge) armFrame(uuid string, h *handedFrame) {
+	bound := b.cfg.clock().After(unreadBound)
+	h.bound = bound
+	expiries, stop := b.expiries, b.stop
+	go func() {
+		select {
+		case <-bound:
+		case <-stop:
+			return
+		}
+		select {
+		case expiries <- frameExpiry{uuid: uuid, bound: bound}:
+		case <-stop:
+		}
+	}()
+}
+
+// expireFrame applies a frame's bound: it is undecided where it has a final state or no state at
+// all, or is still queued with no turn running, after a result or, its step open, with no turn of
+// Claude Code's ahead of it (turnRuns); a started frame waits for its final state, and a queued one
+// behind a running turn waits another bound, or, its step open, for that turn's end (paceQueued).
+func (b *bridge) expireFrame(e frameExpiry) {
+	h := b.handed[e.uuid]
+	if h == nil || h.bound != e.bound || h.undecided || b.claudeExited {
+		return
+	}
+	h.bound = nil
+	switch {
+	case h.final:
+		b.undecide(e.uuid, "no result named it within "+unreadBound.String()+" of its final state")
+	case h.state == "":
+		b.undecide(e.uuid, "Claude Code reported no state of it within "+unreadBound.String())
+	case h.state == "queued" && !h.stepEnded:
+		if !b.turnRuns() {
+			b.undecide(e.uuid, "it stayed queued with no turn running for "+unreadBound.String())
+		}
+	case h.state == "queued" && (h.foreign || h.fieldless) && !b.nativeTurnRunning():
+		b.undecide(e.uuid, "it stayed queued with no turn running for "+unreadBound.String())
+	case h.state == "queued":
+		b.armFrame(e.uuid, h)
+	}
+}
+
+// nativeTurnRunning is whether Claude Code runs a turn: the bridge's own or one it started, or a
+// frame reported started with no final state.
+func (b *bridge) nativeTurnRunning() bool {
+	if b.turn != "" {
+		return true
+	}
+	for _, h := range b.handed {
+		if h.state == "started" && !h.final {
+			return true
+		}
+	}
+	return false
+}
+
+// takeEach takes out of every list that holds deliveries of a handed frame those of uuid.
+func (b *bridge) takeEach(uuid string) []delivery {
+	var found []delivery
+	match := func(d delivery) bool {
+		if d.uuid != uuid {
+			return false
+		}
+		found = append(found, d)
+		return true
+	}
+	b.taking = slices.DeleteFunc(b.taking, match)
+	before := len(b.unechoed)
+	kept := b.unechoed[:0]
+	for i, d := range b.unechoed {
+		if match(d) {
+			if i < b.covered {
+				b.covered--
+			}
+			continue
+		}
+		kept = append(kept, d)
+	}
+	clear(b.unechoed[len(kept):before])
+	b.unechoed = kept
+	b.oldestBoundKnown = false
+	b.pending = slices.DeleteFunc(b.pending, match)
+	b.undecided = slices.DeleteFunc(b.undecided, match)
+	for _, p := range b.settling {
+		p.taking = slices.DeleteFunc(p.taking, match)
+	}
+	return found
+}
+
+// decideTaken answers taken every delivery of uuid the bridge holds, on evidence.
+func (b *bridge) decideTaken(uuid, evidence string) {
+	found := b.takeEach(uuid)
+	delete(b.handed, uuid)
+	if b.native != nil {
+		b.native[uuid] = struct{}{}
+		b.indexFamily(uuid)
+	}
+	for _, d := range found {
+		b.log.Printf("Envoy delivery %s is taken: its %s", d.id, evidence)
+		b.answerTaken(d, evidence)
+	}
+	b.startQueued()
+}
+
+// decideNotTaken answers not taken every delivery of uuid the bridge holds, on evidence that
+// Claude Code refused it: why.
+func (b *bridge) decideNotTaken(uuid, why string) {
+	found := b.takeEach(uuid)
+	delete(b.handed, uuid)
+	for _, d := range found {
+		b.log.Printf("Envoy delivery %s is not taken: %s", d.id, why)
+		b.answerNotTaken(d)
+	}
+	b.startQueued()
+}
+
+// undecide answers every delivery of uuid the bridge holds undecided: owned, never written to this
+// Claude Code again, and decided by later evidence.
+func (b *bridge) undecide(uuid, why string) {
+	h := b.handed[uuid]
+	if h == nil || h.undecided {
+		return
+	}
+	h.undecided, h.stepEnded, h.bound = true, true, nil
+	for _, d := range b.takeEach(uuid) {
+		b.log.Printf("Envoy delivery %s is undecided: %s", d.id, why)
+		b.holdUndecided(d)
+	}
+	// The transcript may record what decides it: its row, or a hook's drop of it
+	// (transcriptEvidence). A read under way may have passed that row, so the next one looks.
+	if b.reading == nil {
+		b.readNative()
+	} else {
+		b.readWanted = true
+	}
+	b.startQueued()
+}
+
+// holdUndecided keeps d, a delivery of an undecided frame, owned, and records its undecided mark:
+// a marked line is answered so, once the mark is durable or the journal fails it. A line of a
+// person's Send that names no UUID of its own and reads no receipts codes, claude-envoy 7.3.0's,
+// is refused plainly at once (refuseHeld), never left pending, since that client writes none of
+// its later deliveries while one waits, and the Send is reported held: it stays owned, and later
+// evidence takes it, or hands it over once more where it decides Claude Code did not take it
+// (offerAgain). Any other unmarked line's request stays pending, owed the answer later evidence
+// gives. The mark is durable before any late settled or refused line of it (Journal.Receipts).
+func (b *bridge) holdUndecided(d delivery) {
+	answer := d
+	answered := false
+	undecided := func() {
+		if answered || !answer.receipts {
+			return
+		}
+		answered = true
+		answer.refuse(codeUndecided, "whether Claude Code took this delivery is not known yet; it is not written again, and this answer claims no take, no refusal and no write")
+	}
+	switch {
+	case d.receipts:
+		d.answer = nil
+	case d.card != "":
+		// A card waiting on the frame (answeredAsCard) waits no more: the frame's own line keeps
+		// its obligation.
+		b.refuseHeld(d)
+		return
+	case d.derived && d.message != "" && d.answer != nil:
+		b.refuseHeld(d)
+		d.answer, d.owned = nil, true
+		b.hold(d, HeldBehindUndecided)
+	}
+	b.undecided = append(b.undecided, d)
+	if d.uuid == "" {
+		undecided()
+		return
+	}
+	b.record(&journalOp{records: []JournalRecord{markRecord(JournalUndecided, d)}, durable: undecided,
+		unwritable: func(err error) bool {
+			b.log.Printf("the undecided mark of Envoy delivery %s waits for the journal: %v", d.id, err)
+			undecided()
+			return true
+		}})
+}
+
+// answerNotTaken answers d not taken: a pending request with errNotTaken, and a marked delivery
+// whose answer was given already with a refused line, the attempt's next refusal, once it is
+// durable (Journal.Receipts). A line the bridge owns (delivery.owned), whose client sends no other
+// line of it, is handed over once more (offerAgain). This retires d's local held count; Dispatch
+// clears the attempt only when it records the outcome. Output after its frame is not its own.
+func (b *bridge) answerNotTaken(d delivery) {
+	b.retireHeld(d)
+	b.notTaken(d)
+	if d.answer != nil || d.uuid == "" {
+		d.respond(errNotTaken)
+		return
+	}
+	if !d.receipts {
+		if d.owned {
+			b.offerAgain(d)
+		}
+		return
+	}
+	s := b.attemptOf(d)
+	s.refused++
+	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused}},
+		durable: func() {}, unwritable: keepTrying})
+}
+
+// attemptOf is what the bridge holds of d's attempt, made where it holds nothing yet.
+func (b *bridge) attemptOf(d delivery) *attemptState {
+	a := JournalAttempt{ID: d.id, UUID: d.uuid}
+	if b.attempts == nil {
+		b.attempts = make(map[JournalAttempt]*attemptState)
+	}
+	s := b.attempts[a]
+	if s == nil {
+		s = &attemptState{}
+		b.attempts[a] = s
+	}
+	return s
+}
+
+// offerAgain queues d, the own line of a person's Send that evidence decided Claude Code did not
+// take, to be handed over once more: its client settled the line at its refusal and sends no
+// other, so only the bridge can still deliver it. Each such non-take counts toward its give-up as
+// a refused line does, and at the third the bridge gives it up.
+func (b *bridge) offerAgain(d delivery) {
+	s := b.attemptOf(d)
+	s.refused++
+	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused}},
+		durable: func() {}, unwritable: keepTrying})
+	switch {
+	case s.refused >= 3:
+		b.log.Printf("Envoy delivery %s is not taken a third time: it is given up", d.id)
+	case slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == d.uuid }):
+	default:
+		b.log.Printf("Envoy delivery %s, whose line the bridge answered already, is not taken: the bridge hands it over once more", d.id)
+		d.seq, d.readBound = b.arrivals, nil
+		b.arrivals++
+		b.queue = append(b.queue, d)
+	}
+}
+
+// answerTaken answers d taken once its take record is durable. While the record cannot be
+// written, a marked line is answered take_unrecorded, which claims nothing about a write, and
+// later gets a settled line, its owed mark recorded before it; an unmarked line's request stays
+// pending until the record is durable.
+func (b *bridge) answerTaken(d delivery, evidence string) {
+	if d.uuid == "" {
+		d.respond(nil)
+		return
+	}
+	deferred := false
+	op := &journalOp{records: []JournalRecord{{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow}}}
+	op.durable = func() {
+		b.unhold(d)
+		if deferred {
+			b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: func() {}, unwritable: keepTrying})
+			return
+		}
+		d.respond(nil)
+	}
+	op.unwritable = func(err error) bool {
+		b.log.Printf("the take of Envoy delivery %s waits for the journal: %v", d.id, err)
+		if d.receipts && d.answer != nil {
+			d.refuse(codeTakeUnrecorded, recordUnrecorded("this delivery's take", err)+"; a settled line follows once it can")
+			d.answer, deferred = nil, true
+		}
+		b.hold(d, HeldRecordUnsaved)
+		return true
+	}
+	b.record(op)
+}

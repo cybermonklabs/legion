@@ -369,7 +369,8 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		receiptType: "message.delivery",
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update message_deliveries set state = 'failed', error = $3, envelope_id = null
+				update message_deliveries set state = 'failed', error = $3, envelope_id = null,
+					held_reason = null, held_at = null
 				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
 				returning attempt, delivery, duplicate
 			`, post.ID, envelopeID, failure)

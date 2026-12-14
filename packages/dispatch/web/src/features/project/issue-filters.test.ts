@@ -16,6 +16,7 @@ function agent(sessionID: string): Agent {
     session_id: sessionID,
     title: "Implementer",
     dir: "/w",
+    held_reason: null,
     host: "host",
     machine_id: "host",
     roles: [],

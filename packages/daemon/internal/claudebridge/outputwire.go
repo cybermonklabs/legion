@@ -1,0 +1,439 @@
+package claudebridge
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+)
+
+// Output after a hand-over (agreed B, the journal's output records): from a frame's hand-over until
+// the turn that holds it is sealed, the bridge records Claude Code's output before it acts on it.
+// The first assistant line after a frame is handed over, and each assistant line with a tool_use
+// id not recorded yet, gets an output record naming every frame of the turn not answered not
+// taken; that line and every later one wait, in the order Claude Code wrote them, until the record
+// is durable. A record asked for while a batch is being made durable joins the next batch
+// (pumpJournal), so a line waits for the rest of the batch in flight and its own.
+//
+// A frame's turn is sealed by a result that names it or a frame handed over after it, by a result
+// that lists no inputs at all, and by Claude Code's drained exit; a result that names neither, a
+// background turn's or one Claude Code wrote while the frame still waited in its queue, seals
+// nothing. While the journal cannot record, the held output is read on up to
+// recordingBacklogLimit and Claude Code's stdout is then left unread, but for a stop waiting for
+// its answer, which reads on into the spool up to stopSpoolLimit more; a failed append during a
+// turn that holds a hand-over queues a failed_write marker naming its frames, written with the held
+// records once the journal records again.
+
+// unsealedFrame is a frame handed over whose turn is not sealed: its attempt, the count of lines
+// read before its hand-over (a line read from then on may be its output), and whether an output
+// record names it yet.
+type unsealedFrame struct {
+	attempt  JournalAttempt
+	message  string
+	after    uint64
+	recorded bool
+}
+
+// heldOutput is a line of Claude Code's stdout read and not yet acted on: its place among the
+// lines read, whether its record is decided (planned) and whether it is a result, the output
+// record it waits for (op) until that record is durable, and what a pending stop read of it
+// (head).
+type heldOutput struct {
+	line            *nativeLine
+	seq             uint64
+	planned, result bool
+	op              *journalOp
+	durable         bool
+	head            *lineHead
+}
+
+// lineHead is what a pending stop reads of a held line (heldEnd): its type, and a result's
+// terminal reason.
+type lineHead struct {
+	Type           string `json:"type"`
+	TerminalReason string `json:"terminal_reason"`
+}
+
+// readClaude takes a line read from Claude Code's stdout: acted on at once where no line is held
+// before it, no handover record is being made durable and it needs no record, and otherwise held.
+// A held line that shows the pending stop's interrupt ended the turn settles that stop at once
+// (heldEnd).
+func (b *bridge) readClaude(line *nativeLine) {
+	if line.partial {
+		b.recordNativePart(line)
+		return
+	}
+	l := &heldOutput{line: line, seq: b.readSeq}
+	b.readSeq++
+	if !b.recording && len(b.backlog) == 0 {
+		b.planOutput(l)
+		b.planOutputBarrier(l)
+		if l.op == nil {
+			b.expireStopIfReady()
+			b.actOn(l)
+			return
+		}
+	}
+	b.backlog = append(b.backlog, l)
+	b.backlogBytes += line.size
+	b.planBacklog()
+	if b.heldEnd(l) {
+		b.settleHeld(b.pendingStop)
+	}
+}
+
+// heldEnd is whether l, just held, is the result that ends the pending stop's step with its
+// interrupt (resultLine.interrupted), so that the stop is settled from it before the loop acts on
+// it (settleHeld): the interrupt is sent, the turn is the stop's, no frame is being recorded or
+// taken, and no held line before l is a result, a command's lifecycle or a line it cannot read,
+// any of which could make l another step's result or a command's.
+func (b *bridge) heldEnd(l *heldOutput) bool {
+	p := b.pendingStop
+	if p == nil || p.deferred || p.held || b.turn == "" || b.recording || len(b.taking) > 0 || b.seeding || b.commandResult {
+		return false
+	}
+	if l.line.file != nil && l.line.size > nativeReadBuffer {
+		return false
+	}
+	if head := l.readHead(); head.Type != "result" || !(resultLine{terminalReason: head.TerminalReason}).interrupted() {
+		return false
+	}
+	for _, earlier := range b.backlog[:len(b.backlog)-1] {
+		if kind := earlier.readHead().Type; kind == "" || kind == "result" || kind == "command_lifecycle" {
+			return false
+		}
+	}
+	return true
+}
+
+// readHead reads l's lineHead once, its Type empty where l is no JSON object it can read. A line
+// spooled for its length is read by projectNative, which keeps no terminal reason.
+func (l *heldOutput) readHead() lineHead {
+	if l.head != nil {
+		return *l.head
+	}
+	var data []byte
+	var err error
+	switch {
+	case l.line.file == nil:
+		data = l.line.data
+	case l.line.size <= nativeReadBuffer:
+		data, err = io.ReadAll(l.line.reader())
+	default:
+		data, err = projectNative(l.line.reader())
+	}
+	var head lineHead
+	if err != nil || json.Unmarshal(data, &head) != nil {
+		head = lineHead{}
+	}
+	l.head = &head
+	return head
+}
+
+// planBacklog decides the record of each held line in order, through the first result line: the
+// result may seal the turn, so the lines after it are decided once it has been acted on.
+func (b *bridge) planBacklog() {
+	for _, l := range b.backlog {
+		if !l.planned {
+			b.planOutput(l)
+			b.planOutputBarrier(l)
+		}
+		if l.result {
+			return
+		}
+	}
+}
+
+// nextOutput is the oldest held line, taken off the backlog, where the loop may act on it: none
+// while a handover record is being made durable, and none while that line waits for its record,
+// until Claude Code's drained exit seals every turn.
+func (b *bridge) nextOutput() *heldOutput {
+	if b.recording || len(b.backlog) == 0 {
+		return nil
+	}
+	b.planBacklog()
+	l := b.backlog[0]
+	if l.op != nil && !l.durable {
+		if !b.outputDrained {
+			return nil
+		}
+		if l.line.file != nil {
+			b.failOutput(fmt.Errorf("native output spool is not journal-durable at exit"))
+			return nil
+		}
+	}
+	b.backlog[0] = nil
+	b.backlog = b.backlog[1:]
+	b.backlogBytes -= l.line.size
+	return l
+}
+
+// actOn releases a complete line only after its journal barrier. The existing parser may allocate
+// for a large, now durable line; that transient allocation is not unconfirmed held-output memory.
+func (b *bridge) actOn(l *heldOutput) {
+	defer l.line.close()
+	b.lineSeq = l.seq
+	data := l.line.data
+	if l.line.file != nil {
+		var err error
+		data, err = io.ReadAll(l.line.reader())
+		if err != nil {
+			b.failOutput(err)
+			return
+		}
+	}
+	b.fromClaude(data)
+}
+
+// planOutput decides whether l needs an output record, and queues that record.
+func (b *bridge) planOutput(l *heldOutput) {
+	l.planned = true
+	if l.line.file != nil {
+		l.result = true
+		naming, _ := b.outputAttempts(l.seq)
+		if len(naming) > 0 {
+			b.recordSpoolCompletion(l, naming)
+		}
+		return
+	}
+	b.planOutputMetadata(l, l.line.data)
+}
+
+// Lines without new metadata still follow earlier appends. An empty append is a flush in the
+// journal; queuing it behind the earlier operations preserves local-and-store ordering without
+// inventing an assistant output record for a control response or lifecycle line.
+func (b *bridge) planOutputBarrier(l *heldOutput) {
+	if l.op != nil || b.journalFlight == nil && len(b.journalOps) == 0 && !b.journalDown && !b.journalFlushing {
+		return
+	}
+	naming, _ := b.outputAttempts(l.seq)
+	if len(naming) == 0 {
+		return
+	}
+	op := &journalOp{
+		durable: func() {
+			l.durable = true
+			l.line.confirm()
+		},
+		unwritable: func(err error) bool {
+			b.logHeldOutput(err)
+			return true
+		},
+	}
+	l.op = op
+	b.trackOutput(op, naming)
+	b.record(op)
+}
+
+func (b *bridge) planOutputMetadata(l *heldOutput, data []byte) {
+	var head struct {
+		Type    string `json:"type"`
+		Message struct {
+			ID      string `json:"id"`
+			Content []struct {
+				Type string `json:"type"`
+				ID   string `json:"id"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(data, &head) != nil {
+		return
+	}
+	l.result = head.Type == "result"
+	if head.Type != "assistant" {
+		return
+	}
+	naming, fresh := b.outputAttempts(l.seq)
+	if len(naming) == 0 {
+		return
+	}
+	var tools []string
+	for _, block := range head.Message.Content {
+		if _, seen := b.recordedTools[block.ID]; block.Type == "tool_use" && block.ID != "" && !seen {
+			tools = append(tools, block.ID)
+		}
+	}
+	if !fresh && len(tools) == 0 {
+		return
+	}
+	for i := range b.unsealed {
+		if b.unsealed[i].after <= l.seq {
+			b.unsealed[i].recorded = true
+		}
+	}
+	if b.recordedTools == nil {
+		b.recordedTools = make(map[string]struct{})
+	}
+	for _, id := range tools {
+		b.recordedTools[id] = struct{}{}
+	}
+	op := &journalOp{records: []JournalRecord{{Kind: JournalOutput, Handovers: naming, MessageID: head.Message.ID, ToolUseIDs: tools}}}
+	op.durable = func() {
+		l.durable = true
+		l.line.confirm()
+	}
+	op.unwritable = func(err error) bool {
+		b.logHeldOutput(err)
+		return true
+	}
+	l.op = op
+	b.trackOutput(op, naming)
+	b.record(op)
+}
+
+func (b *bridge) outputAttempts(seq uint64) ([]JournalAttempt, bool) {
+	var naming []JournalAttempt
+	fresh := false
+	for _, f := range b.unsealed {
+		if f.after <= seq {
+			naming = append(naming, f.attempt)
+			fresh = fresh || !f.recorded
+		}
+	}
+	return naming, fresh
+}
+
+// recordNativePart journals partial lines in bounded chunks, each read from the spool as its
+// record is appended (journalOp.part). The reader's byte budget is released by durability, not by
+// writing the spool, so a blocked store pauses even an incomplete line.
+func (b *bridge) recordNativePart(line *nativeLine) {
+	naming, _ := b.outputAttempts(b.readSeq)
+	if len(naming) == 0 {
+		line.close()
+		return
+	}
+	line.retain()
+	op := &journalOp{
+		records: []JournalRecord{{Kind: JournalOutput, Handovers: naming, Bytes: int(line.size)}},
+		part:    line,
+		durable: line.close,
+		unwritable: func(err error) bool {
+			b.logHeldOutput(err)
+			return true
+		},
+	}
+	b.trackOutput(op, naming)
+	b.record(op)
+}
+
+// recordSpoolCompletion follows every chunk of a complete line. Only after that barrier may
+// metadata be decoded; tool ids then have their own durable record before normal handling.
+func (b *bridge) recordSpoolCompletion(l *heldOutput, naming []JournalAttempt) {
+	op := &journalOp{records: []JournalRecord{{Kind: JournalOutput, Handovers: naming, Final: true}}}
+	op.unwritable = func(err error) bool {
+		b.logHeldOutput(err)
+		return true
+	}
+	op.durable = func() {
+		metadata, err := projectNative(l.line.reader())
+		if err != nil {
+			b.failOutput(err)
+			return
+		}
+		previous := l.op
+		b.planOutputMetadata(l, metadata)
+		if l.op == previous {
+			l.durable = true
+		}
+	}
+	l.op = op
+	b.trackOutput(op, naming)
+	b.record(op)
+}
+
+func (b *bridge) logHeldOutput(err error) {
+	b.showOutputHold()
+	if !b.outputHeldLogged {
+		b.outputHeldLogged = true
+		b.log.Printf("Claude Code's output waits for its record, and none of it is acted on: %v", err)
+	}
+}
+
+func (b *bridge) failOutput(err error) {
+	if b.outputError == nil {
+		b.outputError = err
+		b.log.Printf("cannot handle Claude Code's output: %v", err)
+		if b.stopOutput != nil {
+			b.stopOutput()
+		}
+	}
+}
+
+// handedOver starts the turn of d's frame, which the bridge has just handed over.
+func (b *bridge) handedOver(d delivery) {
+	b.unsealed = append(b.unsealed, unsealedFrame{attempt: JournalAttempt{ID: d.id, UUID: d.uuid}, message: d.message, after: b.readSeq})
+}
+
+// notTaken drops d's frame from its turn: output after it is not its own.
+func (b *bridge) notTaken(d delivery) {
+	b.unsealed = slices.DeleteFunc(b.unsealed, func(f unsealedFrame) bool { return f.attempt.UUID == d.uuid })
+	b.afterSeal()
+}
+
+// seal seals, at the result line just acted on (lineSeq), the turns it ended: every frame handed
+// over before it where it lists no inputs, and otherwise every frame handed over no later than the
+// newest frame it names.
+func (b *bridge) seal(in resultInputs) {
+	limit, sealing := b.lineSeq, !in.listed
+	if in.listed {
+		for _, f := range b.unsealed {
+			if f.after <= b.lineSeq && slices.Contains(in.named, f.attempt.UUID) && (!sealing || f.after > limit) {
+				limit, sealing = f.after, true
+			}
+		}
+	}
+	if !sealing {
+		return
+	}
+	var sealed []JournalAttempt
+	b.unsealed = slices.DeleteFunc(b.unsealed, func(f unsealedFrame) bool {
+		if f.after <= limit {
+			sealed = append(sealed, f.attempt)
+			return true
+		}
+		return false
+	})
+	b.recordSealed(sealed)
+}
+
+// drainOutput seals every turn at Claude Code's drained exit, after which no held line waits for
+// its record.
+func (b *bridge) drainOutput() {
+	b.outputDrained = true
+	var sealed []JournalAttempt
+	for _, f := range b.unsealed {
+		sealed = append(sealed, f.attempt)
+	}
+	b.unsealed = nil
+	b.recordSealed(sealed)
+}
+
+func (b *bridge) recordSealed(sealed []JournalAttempt) {
+	if len(sealed) > 0 {
+		b.record(&journalOp{records: []JournalRecord{{Kind: JournalSealed, Handovers: sealed}}, durable: func() {}, unwritable: keepTrying})
+	}
+	b.afterSeal()
+}
+
+// afterSeal forgets the recorded tool_use ids once no turn holds a hand-over.
+func (b *bridge) afterSeal() {
+	b.refreshOutputHold()
+	if len(b.unsealed) == 0 {
+		b.recordedTools = nil
+	}
+}
+
+// markFailedWrite queues, after a failed append during a turn that holds a hand-over, the marker
+// naming the turn's frames, which the journal writes once it records again: C1 never replays them.
+func (b *bridge) markFailedWrite() {
+	if len(b.unsealed) == 0 || b.failedWriteQueued {
+		return
+	}
+	var naming []JournalAttempt
+	for _, f := range b.unsealed {
+		naming = append(naming, f.attempt)
+	}
+	b.failedWriteQueued = true
+	b.journalOps = append(b.journalOps, &journalOp{records: []JournalRecord{{Kind: JournalFailedWrite, Handovers: naming}},
+		durable: func() { b.failedWriteQueued = false }, unwritable: keepTrying})
+}

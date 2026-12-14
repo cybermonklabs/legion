@@ -72,6 +72,10 @@ type event struct {
 	stop     *stopRequest
 	watch    *turnWatch
 	unwatch  *turnWatch
+	// receipts and unreceipts open and close a receipts connection, and ack is one of its
+	// acknowledgements (receipts.go).
+	receipts, unreceipts *receiptsWatch
+	ack                  *receiptAck
 }
 
 // delivery is one Envoy delivery waiting to be a user turn. answer, buffered, is answered once:
@@ -98,6 +102,7 @@ type delivery struct {
 	id        string
 	uuid      string
 	legacy    string
+	derived   bool   // the bridge derived uuid from the inbox wire id
 	message   string // Dispatch message id; empty for agent and phase deliveries
 	content   string
 	blocks    []json.RawMessage
@@ -105,6 +110,40 @@ type delivery struct {
 	seq       uint64
 	readBound <-chan time.Time
 	rewrite   bool
+	// receipts is the line's take_receipts mark: its client reads the answers and receipt lines
+	// of InboxReceiptsVariable.
+	receipts bool
+	// held marks a frame no record holds, which the bridge keeps queued to hand over once a
+	// record can be written (holdUnrecorded).
+	held bool
+	// line is the exact frame the bridge hands over: from a handover record a restart hands over
+	// again (C1), or from the held record of a line saved behind undecided input (saveBehind,
+	// restoreHeld); nil for every other delivery an inbox line brought.
+	line []byte
+	// card is the wire id of the claude-envoy 7.3.0 card this line of its Send's attempt answers
+	// (answeredAsCard), and "" for any other line: the card's own id, which a relay's notice of
+	// the card names (wireID). dispatchRead marks a card Dispatch's record shows not withdrawn
+	// (readCardWithdrawal).
+	card         string
+	dispatchRead bool
+	// owned marks a line whose client the bridge has answered already and which sends no other line
+	// of it: claude-envoy 7.3.0's line of a person's Send refused while it was undecided
+	// (holdUndecided) or while it was saved behind undecided input (saveBehind), a marked line
+	// answered undecided while it was saved so, or a frame of either a restart hands over once more
+	// (recoverAttempt, restoreHeld). Where evidence decides Claude Code did not take an unmarked
+	// one, the bridge hands it over once more (offerAgain). saving marks a line whose held record is
+	// being made durable (saveBehind).
+	owned  bool
+	saving bool
+}
+
+// wireID is the id d's client wrote its line under: the card's own, for a card answered as its
+// Send's attempt.
+func (d delivery) wireID() string {
+	if d.card != "" {
+		return d.card
+	}
+	return d.id
 }
 
 // bridge is Run's state. Everything but the readers, the native transcript's read (readNative),
@@ -153,7 +192,9 @@ type bridge struct {
 	arrivals uint64
 	// settling is the stops whose turn ended while what they withdraw waits for the transcript's
 	// read (awaitsTranscript), in the order they were pressed; reconciled settles them.
-	settling []*turnStop
+	// withdrawing is the withdrawals of stops that wait for their records (pendingWithdrawal).
+	settling    []*turnStop
+	withdrawing []*pendingWithdrawal
 	// offered is every native UUID the bridge has written to Claude Code as a user message
 	// (sendQueued), for the bridge's life: Claude Code may have written a row of each whatever an
 	// echo or a read said since, a read that failed or found nothing included, so it is evidence of
@@ -163,8 +204,36 @@ type bridge struct {
 	// outlives the bridge; after a restart the transcript's rows of a message's other attempts
 	// supersede such a line instead (nativeFamilies).
 	offered, claimed map[string]struct{}
+	// withdrawnSends is the reason a stop gave for each person's Send it withdrew, by Dispatch
+	// message: from the withdrawal on, and after a restart from the journal's withdrawn records
+	// (indexJournal). A line or a claude-envoy 7.3.0 card of such a Send is answered withdrawn again
+	// and never handed over (answeredWithdrawn, answeredAsCard).
+	withdrawnSends map[string]string
+	// refused is each person's Send whose line or claude-envoy 7.3.0 card the bridge refused or
+	// answered withdrawn, by that line's wire id, which a relay's notice of the frame names
+	// (answeredNotice); after a restart, each the journal's withdrawn records name (indexJournal).
+	refused map[string]refusedSend
+	// cardReads is each claude-envoy 7.3.0 card of a Send the bridge holds no attempt of, by its
+	// wire id, held while Dispatch's record of the Send's withdrawal is read (readCardWithdrawal),
+	// and withdrawals the end of each read and of each wait before one.
+	cardReads   map[string]*cardRead
+	withdrawals chan cardReadEnd
+	// replies is each Send the opened journal holds withdrawn whose withdrawal Dispatch is being
+	// told of (replyWithdrawals), by Dispatch message, with how many tries in a row failed, and
+	// replied the end of each try and of each wait before one.
+	replies map[string]int
+	replied chan replyEnd
+	// handed is the evidence of each frame with a native UUID the bridge wrote, until it is
+	// decided (evidence.go); lifecycleSeen is this Claude Code having reported a lifecycle state of
+	// one. pending is the deliveries whose step ended and whose read found no row, which wait for
+	// the stream's evidence, and undecided those the evidence rule left undecided.
+	handed             map[string]*handedFrame
+	lifecycleSeen      bool
+	pending, undecided []delivery
 	// retryRead receives once rereadDelay has passed after a read that failed left a delivery or a
 	// stop waiting for another (reconciled, readAgain), and is nil when no read is put off so.
+	// readWanted is a frame having become undecided while a read was under way: the next read
+	// may find what Claude Code recorded of it since (undecide).
 	// readFailure is why the newest read failed, nil once one succeeds, which a refusal at a
 	// delivery's bound names (refuseUnread). unread is the native UUIDs refused because no read
 	// decided them, each with the number of the first read that started after its step's end, the
@@ -178,6 +247,7 @@ type bridge struct {
 	// math.MaxUint64, which no read reaches, and so has the legacy UUID it names: the bridge never
 	// wrote the Send, and never writes a line of either UUID afterwards.
 	retryRead   <-chan time.Time
+	readWanted  bool
 	readFailure error
 	unread      map[string]uint64
 
@@ -245,6 +315,83 @@ type bridge struct {
 	setModelNamed bool
 	// heldBack is the shim having once fallen framesHighWater frames behind, which is logged once.
 	heldBack bool
+	// stop is Run's own, closed once it returns, which ends every goroutine waiting to hand the
+	// loop a frame's bound (armFrame) on expiries.
+	stop     <-chan struct{}
+	expiries chan frameExpiry
+
+	// The journal (journalwire.go): journal once open, journalOpening while an open is under way;
+	// journalOps the ops queued, journalFlight the batch being made durable, unconfirmed the ops
+	// the store has not confirmed, which a Flush makes durable (journalFlushing), journalDone each
+	// batch's end, journalRetry the wait after a failure, journalDown whether the newest batch
+	// failed and journalErr why. rows is what the transcript's reads found, which the journal's
+	// rewrites read. recording is a handover record being made durable: what Claude Code writes
+	// meanwhile is held in backlog, backlogBytes long, and not acted on, so Claude Code never
+	// blocks on its stdout while the capture's gate waits for it to read a model answer
+	// (WithForwardPaused); so is output waiting for its record (outputwire.go).
+	journal         *Journal
+	journalOpening  <-chan journalOpened
+	journalOps      []*journalOp
+	journalFlight   []*journalOp
+	unconfirmed     []*journalOp
+	journalFlushing bool
+	journalDone     chan error
+	journalRetry    <-chan time.Time
+	journalDown     bool
+	journalErr      error
+	rows            transcriptRows
+	recording       bool
+	// recordingUUID is the native UUID of the frame whose handover record recording waits for:
+	// that frame is in no queue or list until its record is durable or fails. recordingFrame is
+	// that frame, which a stop that comes before it is written withdraws (stopRecording).
+	recordingUUID  string
+	recordingFrame *recordedFrame
+	backlog        []*heldOutput
+	backlogBytes   int64
+	// readSeq counts the lines read from Claude Code's stdout and lineSeq is the place of the line
+	// being acted on; unsealed is each frame whose turn is not sealed and recordedTools the
+	// tool_use ids the output records of those turns name (outputwire.go). outputDrained is
+	// Claude Code's drained exit, which seals every turn.
+	readSeq, lineSeq  uint64
+	unsealed          []unsealedFrame
+	recordedTools     map[string]struct{}
+	outputDrained     bool
+	outputHeldLogged  bool
+	outputCapped      bool
+	failedWriteQueued bool
+	outputError       error
+	stopOutput        func()
+	outputChunkSeq    uint64
+	// Output hold contributions are session display metadata, independent of delivery holds.
+	outputBlocks      map[JournalAttempt]int
+	outputHoldBound   <-chan time.Time
+	outputHoldVisible bool
+	// captureHolds is what the capture tells of the answers it holds back, nil where none runs,
+	// and captureHeld the loop's newest reading of it: an answer whose record is not durable
+	// (outputheld.go).
+	captureHolds *captureHolds
+	captureHeld  bool
+	// attempts is what the durable journal holds of each attempt and what the restart decided of
+	// it (indexJournal, recoverJournal); recovered is the restart's decisions made, and
+	// recoverRetry the wait for an earlier Claude Code to end before they are.
+	attempts     map[JournalAttempt]*attemptState
+	recovered    bool
+	recoverRetry <-chan time.Time
+	// receiptConns is each open receipts connection (receipts.go).
+	receiptConns map[*receiptsWatch]struct{}
+	// claudePID and claudeStart are the Claude Code process the handover records name
+	// (processStart), and captureID the capture whose start the journal holds, "" where none
+	// runs.
+	claudePID   int
+	claudeStart string
+	captureID   string
+	captureGate *CaptureGate
+	// heldSends counts each retained frame, including agents, by attempt; heldCount and
+	// heldReason are the session's count last reported, where heldReported.
+	heldSends    map[JournalAttempt]heldLine
+	heldReported bool
+	heldCount    int
+	heldReason   HeldReason
 }
 
 // Run starts Claude Code and bridges until it exits, returning its exit status: its code, or 128
@@ -266,9 +413,10 @@ type bridge struct {
 // end's timers need nothing of the loop, Claude Code is reaped by Grace after its SIGTERM, the loop
 // takes that exit at once, drainTimeout bounds what is left of Claude Code's stdout,
 // inboxFlushTimeout the answers the inbox's clients are owed, and flushTimeout what is left of the
-// shim's frames. The bounds count on what no reader of the bridge's governs: Claude Code dying of
-// SIGKILL, exec's Wait copying nothing (Claude Code's stderr is a file, as a pane's is), and the log
-// taking the loop's writes.
+// shim's frames. Where Config.Held is set, its Close then adds at most heldCloseTimeout, 3 s, for
+// the session's held count of 0 to reach Dispatch (endHeld). The bounds count on what no reader
+// of the bridge's governs: Claude Code dying of SIGKILL, exec's Wait copying nothing (Claude
+// Code's stderr is a file, as a pane's is), and the log taking the loop's writes.
 func Run(ctx context.Context, cfg Config) (int, error) {
 	logOut := cfg.Log
 	if logOut == nil {
@@ -281,10 +429,24 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		offered: make(map[string]struct{}), claimed: make(map[string]struct{})}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.reports = startTurnReports(cfg, b.log)
+	defer b.endHeld()
 	// stop ends the outputs' writers and every reader's send, once Run returns. It does not
 	// interrupt a reader blocked on its pipe, and Run does not wait for those readers.
 	stop := make(chan struct{})
 	defer close(stop)
+	b.stop, b.expiries, b.journalDone, b.withdrawals = stop, make(chan frameExpiry), make(chan error), make(chan cardReadEnd)
+	b.replied = make(chan replyEnd)
+	// The capture records in the journal and Claude Code's environment names it, so the journal
+	// is opened, and the capture started, before Claude Code starts. What the open decides
+	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
+	opened := b.openJournalNow(context.WithoutCancel(ctx))
+	defer func() {
+		if b.journal != nil {
+			_ = b.journal.Close()
+		}
+	}()
+	captureEnv, stopCapture := b.startCapture(ctx, opened.journal)
+	defer stopCapture()
 	b.toShim = newOutput("the shim", cfg.Stdout, stop, b.log)
 	events := make(chan event)
 	// inboxStop releases sends blocked on the loop and closes every inbox connection.
@@ -301,7 +463,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path,
-		InboxAttemptRowsVariable+"="+inbox.path)
+		InboxAttemptRowsVariable+"="+inbox.path, InboxReceiptsVariable+"="+inbox.path)
+	cmd.Env = append(cmd.Env, captureEnv...)
 	cmd.Stderr = logOut
 	setParentDeathSignal(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -314,12 +477,26 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	if err != nil {
 		return 1, fmt.Errorf("start %s: %w", cfg.Argv[0], err)
 	}
-	claudeOut, err := newClaudeOutput(stdout)
+	claudeOut, err := newClaudeOutput(stdout, cfg.pipeRead)
 	if err != nil {
 		_ = stdout.Close()
 		_ = childStdout.Close()
 		return 1, fmt.Errorf("read %s output: %w", cfg.Argv[0], err)
 	}
+	if cfg.outputLines != nil {
+		claudeOut.lines = cfg.outputLines
+	}
+	claudeOut.lines.onHold = func() {
+		b.log.Printf("Claude Code's output waits: unconfirmed native bytes reached its cap of %d, including reader look-ahead and the partial line", recordingBacklogLimit)
+	}
+	claudeOut.lines.onPastCap = func(full bool) {
+		if full {
+			b.log.Printf("Claude Code's output waits: the spool holds the %d bytes past its cap that a stop may read", stopSpoolLimit)
+		} else {
+			b.log.Printf("Claude Code's output goes on past its cap of %d bytes, into the spool, while a stop waits for its answer: by up to %d bytes", recordingBacklogLimit, stopSpoolLimit)
+		}
+	}
+	defer claudeOut.lines.close()
 	cmd.Stdout = childStdout
 	if err := cmd.Start(); err != nil {
 		_ = stdout.Close()
@@ -328,16 +505,21 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	}
 	_ = childStdout.Close()
 	b.log.Printf("started %s (pid %d) for session %s", cfg.Argv[0], cmd.Process.Pid, cfg.SessionID)
+	b.claudePID = cmd.Process.Pid
+	if b.claudeStart, err = cfg.processStart(b.claudePID); err != nil {
+		b.log.Printf("the handover records name Claude Code's pid alone: its start cannot be read: %v", err)
+	}
 	// A write blocked on a Claude Code that reads nothing ends with Claude Code: exec's Wait closes
 	// the pipe once Claude Code is reaped.
 	b.toClaude = newOutput("Claude Code", stdin, stop, b.log)
 	// stalled is closed once Claude Code has stopped reading, and end ends Claude Code on it.
 	stalled := make(chan struct{})
-	b.toClaude.limit, b.toClaude.full = claudeQueueLength, func() { close(stalled) }
+	b.stopOutput = sync.OnceFunc(func() { close(stalled) })
+	b.toClaude.limit, b.toClaude.full = claudeQueueLength, b.stopOutput
 
 	// Claude Code's lines come on a channel of their own, so the loop can stop taking them alone.
-	claudeLines, pipeEnded := make(chan []byte), make(chan struct{})
-	go claudeOut.read(func(line []byte) bool { return send(claudeLines, stop, line) }, func() {
+	claudeLines, pipeEnded := make(chan *nativeLine), make(chan struct{})
+	go claudeOut.read(func(line *nativeLine) bool { return send(claudeLines, stop, line) }, func() {
 		_ = stdout.Close()
 		close(pipeEnded)
 	})
@@ -359,6 +541,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		b.initializeBound = cfg.clock().After(initializeTimeout)
 		b.writeControl(initializeID, "initialize")
 	}
+	b.journalOpenEnded(opened)
 
 	// Claude Code is done once it has exited and its stdout has been read to its end, or
 	// drainTimeout after the exit when something it started still holds the pipe: every line it
@@ -372,8 +555,25 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		done                           = ctx.Done()
 		drainBound, flushBound         <-chan time.Time
 	)
+	pastCap := false
 	for {
-		if !claudeDone && b.claudeExited && drained == nil {
+		if l := b.nextOutput(); l != nil {
+			b.expireStopIfReady()
+			b.actOn(l)
+			continue
+		}
+		if b.outputError != nil && b.claudeExited && drained == nil {
+			for _, l := range b.backlog {
+				l.line.close()
+			}
+			b.backlog, b.backlogBytes = nil, 0
+			return 1, b.outputError
+		}
+		if b.claudeExited && drained == nil && !b.outputDrained {
+			b.drainOutput()
+			continue
+		}
+		if !claudeDone && b.claudeExited && drained == nil && len(b.backlog) == 0 {
 			b.log.Printf("Claude Code exited with status %d", status)
 			claudeDone = true
 		}
@@ -381,8 +581,15 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			answerAll(b.taking, errClaudeExited)
 			answerAll(b.unechoed, errClaudeExited)
 			answerAll(b.queue, errClaudeExited)
+			answerAll(b.pending, errClaudeExited)
+			answerAll(b.undecided, errClaudeExited)
+			for _, c := range b.cardReads {
+				answerAll(c.cards, errClaudeExited)
+			}
+			b.pending, b.undecided, b.handed, b.cardReads = nil, nil, nil, nil
 			b.taking, b.unechoed, b.covered, b.queue = nil, nil, 0, nil
 			b.oldestBoundKnown = false
+			b.dropWithdrawals(errClaudeExited)
 			b.dropStop("", errClaudeExited)
 			for _, p := range b.settling {
 				b.abandonStop(p, "", errClaudeExited)
@@ -397,10 +604,28 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				flushBound = cfg.clock().After(flushTimeout)
 			}
 		}
-		claudeIn := (<-chan []byte)(claudeLines)
+		claudeIn := (<-chan *nativeLine)(claudeLines)
+		if b.backlogBytes < recordingBacklogLimit {
+			b.outputCapped = false
+		}
+		// Claude Code writes the lines that answer a stop behind the output a full pipe holds back,
+		// so while a stop waits for them its output is read on past the cap, into the spool.
+		stopReads := b.pendingStop != nil && !b.pendingStop.held
+		if stopReads != pastCap {
+			pastCap = stopReads
+			if past := claudeOut.lines.readPastCap(pastCap); !pastCap && past > 0 {
+				b.log.Printf("Claude Code's output waits at its cap again, no stop waiting for it: %d bytes read past the cap wait in the spool for their records", past)
+			}
+		}
 		switch {
 		case claudeDone:
 			claudeIn = nil
+		case b.backlogBytes >= recordingBacklogLimit && !stopReads:
+			claudeIn = nil
+			if !b.outputCapped {
+				b.outputCapped = true
+				b.log.Printf("Claude Code's output waits: the bridge holds %d bytes of it not acted on, its cap, and reads no more until it can act on them", b.backlogBytes)
+			}
 		case !b.claudeExited && b.toShim.waiting() >= framesHighWater:
 			claudeIn = nil
 			if !b.heldBack {
@@ -411,13 +636,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		}
 		b.expireStopIfReady()
 		var claudeSettled <-chan struct{}
-		if p := b.pendingStop; p != nil && p.deferred && claudeIn != nil && !b.claudeExited {
+		if p := b.pendingStop; p != nil && p.deferred && claudeIn != nil && !b.claudeExited && !b.recording {
 			// A ready line takes precedence. Otherwise the reader and the pipe must both be
 			// empty before an interrupt delayed behind the shim can be sent.
 			select {
 			case line := <-claudeIn:
-				b.expireStopIfReady()
-				b.fromClaude(line)
+				b.readClaude(line)
 				continue
 			default:
 				unread, err := claudeOut.unread()
@@ -438,14 +662,34 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		}
 		select {
 		case line := <-claudeIn:
-			b.expireStopIfReady()
-			b.fromClaude(line)
+			b.readClaude(line)
+		case e := <-b.expiries:
+			b.expireFrame(e)
+		case o := <-b.journalOpening:
+			b.journalOpenEnded(o)
+		case err := <-b.journalDone:
+			b.journaled(err)
+		case <-b.journalRetry:
+			b.retryJournal(ctx)
+		case <-b.outputHoldBound:
+			b.showOutputHold()
+		case <-b.captureHolds.wake():
+			b.captureChanged()
+		case <-b.recoverRetry:
+			b.recoverRetry = nil
+			b.recoverJournal()
+		case end := <-b.withdrawals:
+			b.cardReadEnded(end)
+		case end := <-b.replied:
+			b.replyEnded(end)
 		case <-b.stopBound():
 			b.dropStop("not_taken", nil)
 		case snapshot := <-b.reading:
 			b.reconciled(snapshot)
 		case <-b.settleBound():
 			b.expireSettling()
+		case <-b.recordBound():
+			b.expireRecordWait()
 		case <-b.unechoedBound():
 			b.expireUnechoed()
 		case <-b.retryRead:
@@ -487,6 +731,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				b.addWatch(ev.watch)
 			case ev.unwatch != nil:
 				b.removeWatch(ev.unwatch)
+			case ev.receipts != nil:
+				b.addReceipts(ev.receipts)
+			case ev.unreceipts != nil:
+				b.removeReceipts(ev.unreceipts)
+			case ev.ack != nil:
+				b.acknowledged(*ev.ack)
 			}
 		case <-done:
 			done, stopping = nil, true
@@ -503,6 +753,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			}
 		case <-drained:
 			drained, drainBound = nil, nil
+			claudeOut.mu.Lock()
+			readErr := claudeOut.failure
+			claudeOut.mu.Unlock()
+			if readErr != nil {
+				b.failOutput(readErr)
+			}
 		case <-drainBound:
 			drainBound, claudeDone = nil, true
 			b.log.Printf("Claude Code exited with status %d, and something it started still holds its stdout", status)
@@ -640,7 +896,10 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // sendQueued sends it and starts its turn.
 // Otherwise result, releaseStartup and stop paths determine later steps, turns or withdrawal.
 // The bridge acknowledges a delivery only when Claude Code takes it (echoed, or answerUnechoed
-// where its step ended without its echo).
+// where its step ended without its echo). A line of a person's Send a stop withdrew, before a
+// restart or after one, is answered withdrawn and never queued (answeredWithdrawn), and so is a
+// relay's notice of a Send whose line the bridge refused and that it withdrew or still holds
+// (answeredNotice).
 //
 // Once a snapshot of the transcript is loaded, a delivery with a native UUID is reconciled first:
 // one the session's transcript records, or one of a UUID already waiting, is answered and never
@@ -672,9 +931,19 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // UUID stays refused with it, so the line is taken where a row of its own is and is otherwise
 // refused as that Send was, never written (expireQueue).
 func (b *bridge) deliver(d delivery) {
+	if b.answeredWithdrawn(d) || b.answeredNotice(d) || b.recovered && b.answeredFromJournal(&d) {
+		return
+	}
+	if d.derived {
+		same := func(q delivery) bool { return q.id == d.id && q.uuid == d.uuid }
+		if b.recordingUUID == d.uuid || slices.ContainsFunc(b.queue, same) || slices.ContainsFunc(b.taking, same) {
+			b.pending = append(b.pending, d)
+			return
+		}
+	}
 	if d.uuid != "" {
 		if b.native != nil {
-			answered := b.answeredNatively(d, b.queue)
+			answered := b.answeredNatively(d, b.queue, false)
 			if d.legacy != "" {
 				b.supersedeQueued()
 			}
@@ -690,8 +959,16 @@ func (b *bridge) deliver(d delivery) {
 	}
 	d.seq = b.arrivals
 	b.arrivals++
+	if d.uuid != "" && b.journalDown && !b.holdUnrecorded(&d, b.journalErr) {
+		return
+	}
 	b.queue = append(b.queue, d)
 	switch {
+	// A frame the bridge handed over as a step of its own that Claude Code never started is no
+	// running turn: what a later delivery waits behind is input Claude Code has not decided.
+	case b.framesHold():
+		b.log.Printf("Envoy delivery %s waits behind an input Claude Code has not decided", d.id)
+		b.holdBehind()
 	case b.turn != "" || b.holdingStartup():
 		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
 	case !b.sendable():
@@ -703,37 +980,237 @@ func (b *bridge) deliver(d delivery) {
 }
 
 // sendable is whether the oldest queued delivery can be Claude Code's next user message. One
-// with a native UUID waits for the transcript's snapshot to load (reconciled), and every one waits
-// while a stop whose turn has ended may still withdraw it (settling).
+// with a native UUID waits for the transcript's snapshot to load (reconciled) and for a journal
+// that records (journalWritable), and every one waits while a stop whose turn has ended may still
+// withdraw it (settling) or waits for the record of a withdrawal (withdrawing), while a frame's
+// record is being made durable (recording), behind a frame Claude Code may still hold
+// (framesHold), and while its own held record is being made durable (saveBehind).
 func (b *bridge) sendable() bool {
-	return len(b.queue) > 0 && len(b.settling) == 0 && (b.queue[0].uuid == "" || b.native != nil)
+	if len(b.queue) == 0 || b.recording || len(b.settling) > 0 || len(b.withdrawing) > 0 || b.framesHold() || b.queue[0].saving {
+		return false
+	}
+	return b.queue[0].uuid == "" || b.native != nil && b.journalWritable() && b.recovered
 }
 
 // startQueued starts a turn with the oldest queued delivery where nothing holds it: no turn runs,
 // startup is over, and the delivery can be sent (sendable).
 func (b *bridge) startQueued() {
+	b.holdBehind()
 	if b.turn == "" && !b.holdingStartup() && b.sendable() {
 		b.sendQueued()
 	}
 }
 
-// sendQueued sends the oldest queued delivery, which sendable allows, as the next user message, a
-// step of the turn running or else the first of a turn, and waits for Claude Code to take it. A
-// native UUID it sends stays offered for the bridge's life, whatever later answers the delivery.
-// The delivery's wait for the first read, if it had one, is over (readBound).
+// sendQueued sends the oldest queued delivery between turns (sendNext).
 func (b *bridge) sendQueued() {
+	b.sendNext(nil)
+}
+
+// sendNext sends the oldest queued delivery, which sendable allows, as the next user message: a
+// step of the turn running, or else the first of a turn it begins. A frame with a native UUID is
+// written only once its handover record is durable, the exact line among it; until then the loop
+// reads none of Claude Code's output and starts nothing else (recording). Where the record cannot
+// be written the frame is not handed over (holdUnrecorded), and orElse, or where none is given
+// the end of the turn begun for it, ends the turn the frame would have been a step of. A native
+// UUID it writes stays offered for the bridge's life, whatever later answers the delivery. The
+// delivery's wait for the first read, if it had one, is over (readBound). A line of a Send a stop
+// withdrew is answered withdrawn instead (answeredWithdrawn), so is a relay's notice of a Send the
+// bridge withdrew or holds (answeredNotice), and a card of a Send whose attempt the bridge now
+// holds is answered from that attempt (answeredAsCard): one queued before the first recovery, or
+// while the Send's frame was being recorded, is never handed over. Where nothing sendable is left
+// after such lines, orElse ends the turn running, if one is.
+func (b *bridge) sendNext(orElse func()) {
+	for len(b.queue) > 0 && (b.answeredWithdrawn(b.queue[0]) || b.answeredNotice(b.queue[0]) || b.answeredAsCard(b.queue[0])) {
+		b.queue[0] = delivery{}
+		b.queue = b.queue[1:]
+	}
+	if !b.sendable() {
+		if orElse != nil {
+			orElse()
+		}
+		return
+	}
 	d := b.queue[0]
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	d.readBound = nil
-	b.taking = append(b.taking, d)
-	if d.uuid != "" {
-		b.offered[d.uuid] = struct{}{}
-	}
 	if b.turn == "" {
 		b.beginRun("")
 	}
-	b.step(d.content, d.blocks, d.uuid)
+	line, err := d.line, error(nil)
+	if line == nil {
+		line, err = userLine(d.content, d.blocks, d.uuid)
+	}
+	if err != nil {
+		b.log.Printf("could not write Envoy delivery %s to Claude Code: %v", d.id, err)
+		d.respond(err)
+		b.settleWaiting(d.uuid, func(w delivery) { w.respond(err) })
+		b.endTurnWithout(orElse)
+		return
+	}
+	if d.uuid == "" {
+		b.handTo(d, line, nil)
+		return
+	}
+	b.recording, b.recordingUUID = true, d.uuid
+	records := []JournalRecord{b.handoverRecord(d, line)}
+	// A frame answered frame_unrecorded is owed its settled line in place of an answer: the
+	// owed mark goes in the handover's batch, durable before any take of it.
+	if d.held && d.receipts && d.answer == nil {
+		records = append(records, markRecord(JournalOwed, d))
+	}
+	op := &journalOp{records: records}
+	b.recordingFrame = &recordedFrame{d: d, op: op, orElse: orElse}
+	op.durable = func() {
+		b.recording, b.recordingUUID, b.recordingFrame = false, "", nil
+		b.handTo(d, line, op.release)
+	}
+	op.unwritable = func(err error) bool {
+		// A stop withdrew the frame while its record was made (stopRecording).
+		if op.abandoned {
+			return false
+		}
+		b.recording, b.recordingUUID, b.recordingFrame = false, "", nil
+		if held := d; b.holdUnrecorded(&held, err) {
+			b.queue = slices.Insert(b.queue, 0, held)
+		}
+		b.endTurnWithout(orElse)
+		return false
+	}
+	b.recordHandover(op)
+}
+
+// endTurnWithout ends the turn whose next frame was not handed over: with orElse where the turn
+// had a step already, and otherwise as a turn that ran no step.
+func (b *bridge) endTurnWithout(orElse func()) {
+	if orElse != nil {
+		orElse()
+		return
+	}
+	b.endTurn(resultLine{}, nil, "")
+}
+
+// handTo writes d's frame, line, to Claude Code as the step of the turn running; written, where
+// set, runs once the line's write ended. A Send refused unrecorded under d's wire id is so no more.
+func (b *bridge) handTo(d delivery, line []byte, written func()) {
+	b.taking = append(b.taking, d)
+	b.handOver(d)
+	if d.uuid != "" {
+		b.offered[d.uuid] = struct{}{}
+		b.handedOver(d)
+		if r, ok := b.refused[d.id]; ok && r.unrecorded && r.attempt.UUID == d.uuid {
+			r.unrecorded = false
+			b.refused[d.id] = r
+		}
+	}
+	b.stepping, b.stepInitialized = true, false
+	b.toClaude.putThen(line, "", written)
+}
+
+// holdUnrecorded answers d, a frame no record holds, which is not handed over, and answers
+// whether the bridge keeps it to hand over once a record can be written: a marked person's Send
+// is refused frame_unrecorded, which tells its client the bridge could not record it, and is not
+// kept, so it is written only once its client offers it again; its own attempt is reported held
+// record_unsaved, and a stop withdraws it until a later offer of it is handed over (refused). A
+// marked agent's message is answered frame_unrecorded and kept, owed no other answer; an unmarked
+// line is kept with its request pending, the compatibility route of a client that knows no new
+// code.
+func (b *bridge) holdUnrecorded(d *delivery, err error) bool {
+	why := recordUnrecorded("this frame before handing it to Claude Code", err)
+	switch {
+	case d.receipts && d.message != "":
+		b.log.Printf("Envoy delivery %s is refused unwritten: %s", d.id, why)
+		reason := why + "; it was not handed over"
+		d.refuse(codeFrameUnrecorded, reason)
+		b.settleWaiting(d.uuid, func(w delivery) {
+			if w.receipts {
+				w.refuse(codeFrameUnrecorded, reason)
+				return
+			}
+			w.respond(errors.New(reason))
+		})
+		b.refusedLine(*d, true)
+		b.hold(*d, HeldRecordUnsaved)
+		return false
+	case d.receipts:
+		b.log.Printf("Envoy delivery %s is held unwritten: %s", d.id, why)
+		d.refuse(codeFrameUnrecorded, why+"; the bridge keeps it and hands it over once it can record it")
+		d.answer = nil
+	default:
+		b.log.Printf("Envoy delivery %s waits unwritten: %s", d.id, why)
+	}
+	d.held = true
+	b.hold(*d, HeldRecordUnsaved)
+	return true
+}
+
+// saveBehind saves d, a queued line held behind input Claude Code has not decided (framesHold),
+// whose client writes none of its later deliveries while d's line waits for its answer, so a Send
+// behind d would never reach the bridge, and would show the person a delivery that never happened:
+// a line marked take_receipts, and claude-envoy 7.3.0's line of a person's Send, with no mark and
+// no UUID of its own. Once the journal holds d's exact frame durable (JournalHeld), and a marked
+// line's undecided mark beside it, d's line is answered: a marked one codeUndecided, which its
+// client holds with no refusal until the settled or refused line of d's take or refusal
+// (Journal.Receipts), and a 7.3.0 one refused plainly, which counts toward no give-up
+// (refuseHeld). d keeps its place, owned: the bridge hands that frame over once nothing holds it
+// back, or the next bridge does from the record (restoreHeld). While the journal does not record,
+// d stays pending, and is saved once it records again.
+func (b *bridge) saveBehind(d *delivery) {
+	if d.answer == nil || d.saving || !b.journalWritable() || !d.receipts && (!d.derived || d.message == "") {
+		return
+	}
+	line, err := userLine(d.content, d.blocks, d.uuid)
+	if err != nil {
+		return
+	}
+	id, seq, marked := d.id, d.seq, d.receipts
+	records := []JournalRecord{{Kind: JournalHeld, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Message: d.message, Line: line, ReceiptRequired: marked}}
+	if marked {
+		records = append(records, markRecord(JournalUndecided, *d))
+	}
+	d.saving = true
+	b.record(&journalOp{records: records,
+		durable: func() {
+			q := b.savingAt(seq)
+			if q == nil {
+				return
+			}
+			q.saving, q.line = false, line
+			if marked {
+				b.log.Printf("Envoy delivery %s waits behind an input Claude Code has not decided, its frame saved: it is answered undecided, and the bridge hands that frame over itself", id)
+				q.refuse(codeUndecided, "this delivery waits behind an earlier one whose arrival is not known yet; the bridge keeps it and hands it over once nothing holds it back, and this answer claims no take, no refusal and no write")
+			} else {
+				b.log.Printf("Envoy delivery %s waits behind an input Claude Code has not decided, its frame saved: its line is refused, and the bridge hands that frame over itself", id)
+				b.refuseHeld(*q)
+			}
+			q.answer, q.owned = nil, true
+			b.startQueued()
+		},
+		unwritable: func(err error) bool {
+			if q := b.savingAt(seq); q != nil {
+				q.saving = false
+			}
+			b.log.Printf("Envoy delivery %s stays pending behind an input Claude Code has not decided: its frame could not be saved: %v", id, err)
+			return false
+		}})
+}
+
+// savingAt is the delivery of arrival seq whose held record is being made durable, queued or
+// held by a withdrawal that waits for its record, and nil where none is.
+func (b *bridge) savingAt(seq uint64) *delivery {
+	for i := range b.queue {
+		if b.queue[i].seq == seq && b.queue[i].saving {
+			return &b.queue[i]
+		}
+	}
+	for _, w := range b.withdrawing {
+		for i := range w.lines {
+			if l := &w.lines[i]; l.d.seq == seq && l.d.saving {
+				return &l.d
+			}
+		}
+	}
+	return nil
 }
 
 // beginRun marks a turn running and tells the daemon it began. prompt is the request id of the
@@ -766,12 +1243,14 @@ func (b *bridge) fromClaude(line []byte) {
 		// ParentToolUseID names the tool call an assistant line of a subagent serves; a line of
 		// the main conversation carries null ("Follow subagent messages" of Claude Code's headless
 		// docs). A subagent can run on a model of its own, so its lines name no model of the worker.
-		ParentToolUseID string   `json:"parent_tool_use_id"`
-		RequestID       string   `json:"request_id"`
-		IsError         bool     `json:"is_error"`
-		Errors          []string `json:"errors"`
-		CommandUUID     string   `json:"command_uuid"`
-		State           string   `json:"state"`
+		ParentToolUseID  string    `json:"parent_tool_use_id"`
+		RequestID        string    `json:"request_id"`
+		IsError          bool      `json:"is_error"`
+		Errors           []string  `json:"errors"`
+		CommandUUID      string    `json:"command_uuid"`
+		State            string    `json:"state"`
+		UserMessageUUIDs *[]string `json:"user_message_uuids"`
+		NumTurns         int       `json:"num_turns"`
 		// TerminalReason is what a result says ended the turn: the prompt_result carries an
 		// error only for the one value a provider failure takes, `api_error` (result). It is a
 		// member of the result line itself, measured on the pinned Claude Code
@@ -816,13 +1295,16 @@ func (b *bridge) fromClaude(line []byte) {
 	case "control_response":
 		b.controlResponse(head.Response.RequestID, head.Response.Subtype)
 	case "result":
+		inputs := readResultInputs(head.UserMessageUUIDs, head.NumTurns, head.Errors)
 		b.result(resultLine{
 			subtype:        head.Subtype,
 			isError:        head.IsError,
 			errors:         head.Errors,
 			httpStatus:     httpStatusOf(head.APIErrorStatus),
 			terminalReason: head.TerminalReason,
+			inputs:         inputs,
 		})
+		b.seal(inputs)
 	}
 }
 
@@ -839,6 +1321,7 @@ type resultLine struct {
 	errors         []string
 	httpStatus     int
 	terminalReason string
+	inputs         resultInputs
 }
 
 // terminalAPIError and subtypeMaxTurns are the two members providerFailed reads, as the pinned
@@ -892,16 +1375,18 @@ func httpStatusOf(raw json.RawMessage) int {
 // whose closing row is lost costs the one init and the one result its `started` owes and no
 // line after them.
 //
-// Claude Code also emits this lifecycle for a user input carrying its own UUID. An id in taking
-// belongs to the bridge's step, not a separate command: its one result must end that step. That
-// input's `started` row is no evidence that Claude Code took the input, and a stop may still
-// withdraw the delivery. Claude Code 2.1.310 writes the row before the step's `init` (as
-// fakeClaude plays it), and a stop can end a step after its `init` and before Claude Code checks
-// its prompt, with no echo and no turn run (testdata/interrupt-before-prompt-check.jsonl). The
-// echo says Claude Code took the input (echoed), and the native transcript says it was written
-// (nativeWrites).
+// Claude Code also emits this lifecycle for a user input carrying its own UUID. An id the bridge
+// wrote (offered) is such an input, not a separate command: its one result must end the step it
+// belongs to, and Claude Code may start it after another turn's result where it waited in its
+// queue (evidence.go). That input's `started` row is no evidence that Claude Code took the input,
+// and a stop may still withdraw the delivery. Claude Code 2.1.310 writes the row before the step's
+// `init` (as fakeClaude plays it), and a stop can end a step after its `init` and before Claude
+// Code checks its prompt, with no echo and no turn run
+// (testdata/interrupt-before-prompt-check.jsonl). The echo says Claude Code took the input
+// (echoed), and the native transcript says it was written (nativeWrites).
 func (b *bridge) commandLifecycle(command, state string) {
-	if state == "started" && command != "" && slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == command }) {
+	b.frameLifecycle(command, state)
+	if _, input := b.offered[command]; state == "started" && input {
 		return
 	}
 	switch {
@@ -909,7 +1394,12 @@ func (b *bridge) commandLifecycle(command, state string) {
 		b.command, b.commandInit, b.commandResult = command, true, true
 	case command == b.command && command != "":
 		b.command, b.commandInit, b.commandResult = "", false, false
+	default:
+		return
 	}
+	// A frame queued behind the block waits on it (turnRuns): its bound stops, or starts at the
+	// block's end.
+	b.paceQueued()
 }
 
 // systemInit acts on an `init` line of Claude Code's, which it writes for a step of a turn, for a
@@ -938,6 +1428,7 @@ func (b *bridge) systemInit(model string) {
 		b.log.Printf("ignoring the init of the command Claude Code is running")
 		return
 	}
+	b.ownTurnStarts()
 	if b.stepping {
 		b.stepInitialized = true
 		if p := b.pendingStop; p != nil && p.retry {
@@ -955,6 +1446,7 @@ func (b *bridge) systemInit(model string) {
 // contentBlock is one block of a stream-json message's content.
 type contentBlock struct {
 	Type  string          `json:"type"`
+	ID    string          `json:"id"`
 	Text  string          `json:"text"`
 	Name  string          `json:"name"`
 	Input json.RawMessage `json:"input"`
@@ -1022,6 +1514,14 @@ func (b *bridge) echoed(message json.RawMessage, uuid string) {
 		}
 	}
 	text := strings.Join(texts, "\n")
+	if uuid != "" {
+		for _, ds := range [][]delivery{b.taking, b.unechoed, b.pending, b.undecided} {
+			if slices.ContainsFunc(ds, func(d delivery) bool { return d.uuid == uuid }) {
+				b.decideTaken(uuid, JournalEvidenceEcho)
+				return
+			}
+		}
+	}
 	for i, d := range b.taking {
 		if d.uuid != "" && d.uuid == uuid || d.uuid == "" && d.content == text {
 			if d.uuid != "" && b.native != nil {
@@ -1096,7 +1596,8 @@ func answerAll(deliveries []delivery, err error) {
 // snapshot records it once a read of the transcript that starts after this result has ended, and
 // only otherwise the stop's to withdraw or answer not taken, once such a read has succeeded, so
 // the stop waits for such a read (readFrom), which starts here unless one is under way, and, where
-// reads fail, for one that succeeds or for its bound.
+// reads fail, for one that succeeds or for its bound. A stop settled from this result while it was
+// held (settleHeld) only ends the turn here: its answer, and its withdrawals, came then.
 //
 // The turn's end also carries a prompt_result when a prompt of the daemon's started it, and that
 // frame says whether the provider failed the turn (providerFailed). A result that ends a step
@@ -1118,6 +1619,7 @@ func (b *bridge) result(res resultLine) {
 		b.log.Printf("ignoring the %s result of the command Claude Code is running", res.subtype)
 		return
 	}
+	b.resultEvidence(res.inputs)
 	if b.turn == "" {
 		b.log.Printf("ignoring a %s result outside any turn", res.subtype)
 		return
@@ -1126,18 +1628,33 @@ func (b *bridge) result(res resultLine) {
 	b.stepping, b.stepInitialized = false, false
 	b.refusal = ""
 	// Each delivery the step ended unechoed waits for a read of the transcript from here, and its
-	// bound starts now, whether the stop holds it or unechoed does.
+	// bound starts now, whether the stop holds it or unechoed does. A frame the evidence rule
+	// takes (stepEnded) is no stop's: a stop is no evidence of whether Claude Code took it, so it
+	// waits for evidence as any frame whose step ended does, and the stop neither withdraws it nor
+	// answers it not taken.
 	b.boundReads(b.taking)
+	var legacy []delivery
+	for _, d := range b.taking {
+		if b.ruled(d) {
+			b.awaitUnechoed(d)
+		} else {
+			legacy = append(legacy, d)
+		}
+	}
 	p := b.pendingStop
+	b.pendingStop = nil
 	aborted := p != nil && res.interrupted()
-	if p != nil {
-		b.pendingStop = nil
-		p.aborted, p.stepped, p.ended, p.taking = aborted, stepped, b.arrivals, b.taking
-		if slices.ContainsFunc(p.taking, func(d delivery) bool { return d.uuid != "" }) {
-			p.readFrom = b.reads + 1
+	settle := p
+	if p != nil && p.held {
+		settle = nil
+	}
+	if settle != nil {
+		settle.aborted, settle.stepped, settle.ended, settle.taking = aborted, stepped, b.arrivals, legacy
+		if slices.ContainsFunc(settle.taking, func(d delivery) bool { return d.uuid != "" }) {
+			settle.readFrom = b.reads + 1
 		}
 	} else {
-		for _, d := range b.taking {
+		for _, d := range legacy {
 			b.awaitUnechoed(d)
 		}
 	}
@@ -1161,9 +1678,15 @@ func (b *bridge) result(res resultLine) {
 			"role": "assistant", "stopReason": "error", "errorMessage": failure}})
 	}
 	if p == nil && stepped && b.sendable() {
-		b.sendQueued()
+		b.sendNext(func() { b.endTurn(res, nil, failure) })
 		return
 	}
+	b.endTurn(res, settle, failure)
+}
+
+// endTurn ends the turn res ended, settling p, the stop of its step, where one is pending. failure
+// is the failed step's own words, which a prompt_result's error carries (providerFailed).
+func (b *bridge) endTurn(res resultLine, p *turnStop, failure string) {
 	refusal := b.refusal
 	b.refusal = ""
 	b.emit(shimwire.AgentEnd{})
@@ -1201,16 +1724,8 @@ func (b *bridge) result(res resultLine) {
 		}
 		b.emit(result)
 	}
-	switch {
-	case p == nil:
-	case b.awaitsTranscript(p):
-		b.log.Printf("stop %s waits for the native transcript to settle what it withdraws", p.requests[0].id)
-		b.settling = append(b.settling, p)
-		if b.reading == nil {
-			b.readNative()
-		}
-	default:
-		b.settleStop(p)
+	if p != nil {
+		b.settleOrWait(p)
 	}
 	b.turn = ""
 	b.publishTurn()
@@ -1230,6 +1745,17 @@ func (b *bridge) result(res resultLine) {
 // delivery or the daemon's prompt to arrive inside the block. A block is closed by a row of its
 // own command_uuid in any state but `started` (commandLifecycle).
 func (b *bridge) writeUser(text string, blocks []json.RawMessage, uuid string) {
+	line, err := userLine(text, blocks, uuid)
+	if err != nil {
+		b.log.Printf("could not write to Claude Code: %v", err)
+		return
+	}
+	b.toClaude.put(line, "")
+}
+
+// userLine is the stream-json line of a user message (writeUser), its newline included: the bytes
+// a handover record holds and a restart writes again exactly.
+func userLine(text string, blocks []json.RawMessage, uuid string) ([]byte, error) {
 	content := any([]map[string]string{{"type": "text", "text": text}})
 	if len(blocks) > 0 {
 		content = blocks
@@ -1238,7 +1764,11 @@ func (b *bridge) writeUser(text string, blocks []json.RawMessage, uuid string) {
 	if uuid != "" {
 		frame["uuid"] = uuid
 	}
-	b.writeClaude(frame)
+	line, err := json.Marshal(frame)
+	if err != nil {
+		return nil, err
+	}
+	return append(line, '\n'), nil
 }
 
 // writeClaude queues v for Claude Code as one stream-json line.
@@ -1253,17 +1783,25 @@ func (b *bridge) writeClaude(v any) {
 
 func (b *bridge) respond(r shimwire.Response) { b.emit(r) }
 
-// emit queues f for the shim, encoded and checked as shimwire's Writer writes a frame.
+// emit keeps the ordinary small-frame path and chunks a larger logical frame using the shim's
+// existing wire protocol. Large native errors must not disappear at the plain-frame limit.
 func (b *bridge) emit(f shimwire.Frame) {
 	if err := b.frames.WriteFrame(f); err != nil {
+		if errors.Is(err, shimwire.ErrLineTooLong) {
+			line, encodeErr := json.Marshal(f)
+			if encodeErr == nil {
+				b.emitChunks(line, f.FrameType())
+				return
+			}
+			err = encodeErr
+		}
 		b.log.Printf("could not write a %s frame to the shim: %v", f.FrameType(), err)
 		return
 	}
 	b.toShim.put(b.encoded.take(), f.FrameType())
 }
 
-// emitRaw queues v for the shim as one frame line; a line over the frame limit is a pane summary
-// the shim goes without.
+// emitRaw preserves tool arguments and error text beyond the plain-frame limit as well.
 func (b *bridge) emitRaw(v map[string]any) {
 	line, err := json.Marshal(v)
 	if err == nil {
@@ -1272,8 +1810,26 @@ func (b *bridge) emitRaw(v map[string]any) {
 	switch {
 	case err == nil:
 		b.toShim.put(b.encoded.take(), "")
-	case !errors.Is(err, shimwire.ErrLineTooLong):
+	case errors.Is(err, shimwire.ErrLineTooLong):
+		b.emitChunks(line, "")
+	default:
 		b.log.Printf("could not write to the shim: %v", err)
+	}
+}
+
+func (b *bridge) emitChunks(line []byte, kind string) {
+	b.outputChunkSeq++
+	chunks, err := shimwire.SplitChunks(fmt.Sprintf("claude-output-%d", b.outputChunkSeq), line)
+	if err != nil {
+		b.failOutput(fmt.Errorf("chunk native %s frame for the shim: %w", kind, err))
+		return
+	}
+	for _, chunk := range chunks {
+		if err := b.frames.WriteFrame(chunk); err != nil {
+			b.failOutput(fmt.Errorf("write native %s chunk for the shim: %w", kind, err))
+			return
+		}
+		b.toShim.put(b.encoded.take(), kind)
 	}
 }
 

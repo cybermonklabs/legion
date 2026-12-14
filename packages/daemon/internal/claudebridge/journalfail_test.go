@@ -1,0 +1,137 @@
+package claudebridge
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+// B, the journal cannot be written: no frame with a native UUID is handed over without a durable
+// record. A marked person's Send is refused frame_unrecorded, which tells the plugin the bridge
+// could not record it, and is not kept: it is never written until the plugin offers it again; a
+// marked agent's frame is answered frame_unrecorded, held, answered so again on resubmission,
+// handed over once the journal records again and settled on the receipts connection; an unmarked
+// line stays pending, today's answer, until its frame is recorded and taken.
+func TestAnUnwritableJournalKeepsFramesUntilItCanRecordThem(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		marked  bool
+		person  bool
+		initial string
+	}{
+		{name: "marked person's Send", marked: true, person: true, initial: "refused"},
+		{name: "marked agent frame", marked: true, initial: codeFrameUnrecorded},
+		{name: "unmarked person's Send", person: true},
+		{name: "unmarked agent frame"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			files := &journalFiles{}
+			files.holdSyncs(t)
+			clock := &stopClock{}
+			r := journalRig(t, files, clock, readAhead, nil, "-p", "--resume", sessionID)
+			opening := heldSync(t, files, "the journal's open")
+			files.mu.Lock()
+			files.failSync = errors.New("the disk cannot sync")
+			files.hold = false
+			files.mu.Unlock()
+			opening.free()
+			r.logged("the journal cannot be opened")
+			inbox := r.dialInbox()
+			line := InboxDelivery{ID: "send", UUID: dispatchUUID, Content: sendScript, TakeReceipts: row.marked}
+			if row.person {
+				line.Message = "dispatch-send"
+			}
+			inbox.writeLine(line)
+			switch row.initial {
+			case "refused":
+				var got stopWireAnswer
+				inbox.readLine(&got)
+				if got.ID != "send" || got.OK || got.Code != codeFrameUnrecorded || !strings.HasSuffix(got.Error, "; it was not handed over") {
+					t.Fatalf("an unwritten Send got %+v, want refused %s, saying it was not handed over", got, codeFrameUnrecorded)
+				}
+			case codeFrameUnrecorded:
+				inbox.refusedAs("send", codeFrameUnrecorded)
+				// The plugin resubmits each frame it holds so whenever it reconnects.
+				_ = inbox.conn.Close()
+				inbox = r.dialInbox()
+				inbox.writeLine(line)
+				inbox.refusedAs("send", codeFrameUnrecorded)
+			default:
+				inbox.noAnswer()
+			}
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("Claude Code read the unrecorded frame %d times", n)
+			}
+			clock.raise(rereadDelay)
+			if row.initial == "refused" {
+				inbox.noAnswer()
+				if n := r.writes(dispatchUUID); n != 0 {
+					t.Fatalf("Claude Code read the refused Send after recovery: %d writes", n)
+				}
+				return
+			}
+			if row.marked {
+				receipts := r.dialInbox()
+				receipts.writeLine(map[string]string{"kind": "receipts", "id": "receipts"})
+				var got receiptLine
+				receipts.readLine(&got)
+				if got.Kind != JournalAckSettled || got.ID != "send" || got.UUID != dispatchUUID {
+					t.Fatalf("recovered held frame got %+v, want settled", got)
+				}
+			} else if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("the unmarked line got %+v, want ok only after recovery", got)
+			}
+			r.stepEnds()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("Claude Code read the recovered frame %d times, want once", n)
+			}
+		})
+	}
+}
+
+// B: a take the journal cannot record yet answers a marked line take_unrecorded, which claims no
+// write, and owes it a settled line after its owed mark; an unmarked line stays pending until the
+// take is durable.
+func TestAnUnrecordedTakeStaysPendingOrOwesASettledReceipt(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		t.Run(map[bool]string{true: "marked", false: "unmarked"}[marked], func(t *testing.T) {
+			files := &journalFiles{}
+			files.holdSyncs(t)
+			clock := &stopClock{}
+			r := journalRig(t, files, clock, readAhead, nil, "-p", "--resume", sessionID)
+			journalStarts(t, files)
+			inbox := r.dialInbox()
+			inbox.writeLine(InboxDelivery{ID: "send", UUID: dispatchUUID, Content: sendScript, TakeReceipts: marked})
+			heldSync(t, files, "the handover's sync").free()
+			take := heldSync(t, files, "the take's sync")
+			files.mu.Lock()
+			files.failSync = errors.New("the take's sync failed")
+			files.hold = false
+			files.mu.Unlock()
+			take.free()
+			if marked {
+				inbox.refusedAs("send", codeTakeUnrecorded)
+			} else {
+				inbox.noAnswer()
+			}
+			clock.raise(rereadDelay)
+			if marked {
+				receipts := r.dialInbox()
+				receipts.writeLine(map[string]string{"kind": "receipts", "id": "receipts"})
+				var got receiptLine
+				receipts.readLine(&got)
+				if got != (receiptLine{Kind: JournalAckSettled, ID: "send", UUID: dispatchUUID}) {
+					t.Fatalf("receipt = %+v, want settled", got)
+				}
+				if r.journalHolds(JournalOwed, dispatchUUID) == nil {
+					t.Fatal("the settled line preceded its owed record")
+				}
+			} else if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("unmarked answer = %+v, want ok once durable", got)
+			}
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge handed the taken frame over %d times", n)
+			}
+		})
+	}
+}

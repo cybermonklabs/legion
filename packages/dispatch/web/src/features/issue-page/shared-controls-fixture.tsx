@@ -274,6 +274,7 @@ export function listed(sessionId: string, title: string, state: Agent["state"] =
   return {
     capabilities: [],
     dir: "/w",
+    held_reason: null,
     host: "host",
     last_activity: null,
     last_seen: Date.now() - 3 * 60_000,

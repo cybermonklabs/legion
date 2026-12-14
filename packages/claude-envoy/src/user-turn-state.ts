@@ -55,6 +55,14 @@
 //     note withdrew among them, owes its answer apart from that receipt
 //     (`withdrawn_after_write`), until Dispatch is seen holding the withdrawal or a reply, or this
 //     session posts the Stop's error reply (`confirmRefusal`).
+//   - the deliveries the Legion bridge holds for this session whose `settled` or `refused` line a
+//     receipts connection still waits for (`InboxHold`, `./legion-inbox`), so a restarted server
+//     opens that connection again by itself.
+//   - the reservations accepted on a Legion bridge that takes receipts, whose bridge has not yet
+//     reported its durable take of their line (`take_pending`): their native write is recorded as
+//     any other, and only its receipt waits for that take, also across a restart. A refusal or a
+//     withdrawal of the line leaves the take pending, so the receipt never posts on the write
+//     alone; the holds above tell a line the bridge still holds from one it refused.
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -72,6 +80,7 @@ import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
+import type { InboxHold } from "./legion-inbox"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
 import {
@@ -133,7 +142,9 @@ interface Withdrawal {
  * earlier release ignores it and writes none, so its next save drops it, and it owes such a
  * withdrawal nothing once the receipt is written or confirmed. After a rollback to it and an
  * upgrade back, a dropped entry cannot be rebuilt: the file then holds the withdrawal beside a
- * written or confirmed receipt, which owes nothing (`stopAnswerDue`).
+ * written or confirmed receipt, which owes nothing (`stopAnswerDue`). `take_pending` names the
+ * reservations whose receipt waits for the Legion bridge's take; a file with none, an earlier
+ * release's among them, holds no such wait, and a reader of an earlier release writes none.
  */
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
@@ -149,6 +160,11 @@ export const UserTurnStateSchema = z.object({
   /** Withdrawals of an attempt whose native write is recorded, before the withdrawal or after it,
    *  whose Stop's answer is still owed apart from that receipt (`Withdrawal.afterWrite`). */
   withdrawn_after_write: z.array(z.string()).optional(),
+  /** The held deliveries a receipts connection waits on (`InboxHold`, `./legion-inbox`). */
+  inbox_holds: z.array(z.tuple([z.string(), z.string()])).optional(),
+  /** Reservations whose native write's receipt waits for the Legion bridge's durable take of their
+   *  line (`UserTurnState.takePending`). */
+  take_pending: z.array(z.string()).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -189,6 +205,20 @@ export interface UserTurnState {
   /** Records the attempt `key` as handled, as `handle` does, and holds no reservation of it: an
    *  attempt this session refuses before any accept, which no recovery may accept. */
   handleWithoutReservation(key: string): Promise<void>
+  /** Records the attempt `key` as handled, as `handle` does, for a Legion bridge that takes
+   *  receipts (`INBOX_RECEIPTS_VARIABLE`, `./legion-inbox`): the receipt of its native write waits
+   *  for the bridge's durable take of its line (`takePending`). */
+  handleAwaitingTake(key: string): Promise<void>
+  /** Whether the receipt of the native write of the reservation `key` names waits for the Legion
+   *  bridge's durable take of its line (`handleAwaitingTake`), which no answer `taken` and no
+   *  `settled` line has reported yet (`confirmTake`). A refusal or withdrawal of the line leaves it
+   *  waiting. A reservation no such handling made, one a file of an earlier release holds among
+   *  them, waits for none. */
+  takePending(key: string): boolean
+  /** Records the Legion bridge's durable take of the line of the reservation `key` names: its
+   *  answer `taken`, or the `settled` line of its hold. In memory at once, then on disk; a write
+   *  that fails rejects, and the next write saves it. */
+  confirmTake(key: string): Promise<void>
   /** The Dispatch-confirmed command this attempt names, if any. */
   command(key: string): CommandReceipt | undefined
   /** An owned settlement already knows the command's outcome and is posting its reply. */
@@ -339,7 +369,8 @@ export interface UserTurnState {
   /** Persists a native write before confirming it, sharing an in-flight or successful receipt,
    *  and marks a withdrawal of the attempt as `recordNativeWrite` does. An observer that already
    *  started `recordNativeWrite` supplies that same promise as `recorded`, so confirmation waits
-   *  for the record without writing the evidence twice. */
+   *  for the record without writing the evidence twice. While the receipt waits for the Legion
+   *  bridge's take (`takePending`), it records the write and posts nothing. */
   settleNativeWrite(
     key: string,
     receipt: () => Promise<void>,
@@ -408,6 +439,10 @@ export interface UserTurnState {
    *  nothing, and the next call saves them again, with the same time. Undefined where no such
    *  time waits to be saved. */
   saveRestoredTimes(): Promise<void> | undefined
+  /** The held deliveries a receipts connection waits on, as last saved (`inbox_holds`). */
+  inboxHolds(): readonly InboxHold[]
+  /** Saves `holds` as those, behind the state's other writes. */
+  saveInboxHolds(holds: readonly InboxHold[]): Promise<void>
 }
 
 /** Restored plain reservations whose native write still needs evidence. Commands have their
@@ -575,6 +610,14 @@ export function userTurnState(
   const confirmingNative = new Map<string, Promise<void>>()
   const commandReplies = new Set<string>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
+  let inboxHolds: readonly InboxHold[] = restored.inbox_holds ?? []
+  /** The reservations whose receipt waits for the Legion bridge's take (`takePending`), with
+   *  entries whose reservation has since settled, which `awaitsTake` and the file leave out. */
+  const takePending = new Set(restored.take_pending ?? [])
+  const awaitsTake = (key: string): boolean => {
+    const receipt = receipts.get(key)
+    return takePending.has(key) && (receipt === "reserved" || receipt === "written")
+  }
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
   /** The write the withdrawals made since the last one started wait for (`withdraw`). */
@@ -649,6 +692,7 @@ export function userTurnState(
         : [[key, withdrawal.recordedAt]],
     )
     const unknownWrites = [...stopUnknown].filter((key) => receipts.get(key) === "reserved")
+    const awaitingTake = [...takePending].filter(awaitsTake)
     const afterWrite = [...withdrawals]
       .filter(([, withdrawal]) => withdrawal.afterWrite === true)
       .map(([key]) => key)
@@ -664,6 +708,10 @@ export function userTurnState(
             withdrawn_recorded_at: recordedAt,
           }),
       ...(afterWrite.length === 0 ? {} : { withdrawn_after_write: afterWrite }),
+      ...(inboxHolds.length === 0
+        ? {}
+        : { inbox_holds: inboxHolds.map(([id, uuid]): [string, string] => [id, uuid]) }),
+      ...(awaitingTake.length === 0 ? {} : { take_pending: awaitingTake }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
       // interrupted list distinguishes an unknown result without making the whole file unreadable.
       commands: [...commands].map(([key, receipt]) => [
@@ -763,17 +811,26 @@ export function userTurnState(
    *  `stopLeftUnknown`, `legacyConflict`): reserved, no Stop withdrew it, and not counted written. */
   const mayMarkUnknown = (key: string): boolean =>
     receipts.get(key) === "reserved" && !withdrawals.has(key) && !recoverNative.has(key)
+  const handle = (key: string): Promise<void> => {
+    rememberHandled(key)
+    if (!receipts.has(key)) receipts.set(key, "reserved")
+    pruneReceipts()
+    return write()
+  }
   return {
     handled: (key) => handled.has(key),
-    handle(key) {
-      rememberHandled(key)
-      if (!receipts.has(key)) receipts.set(key, "reserved")
-      pruneReceipts()
-      return write()
-    },
+    handle,
     handleWithoutReservation(key) {
       rememberHandled(key)
       return write()
+    },
+    handleAwaitingTake(key) {
+      takePending.add(key)
+      return handle(key)
+    },
+    takePending: awaitsTake,
+    confirmTake(key) {
+      return takePending.delete(key) ? write() : settled
     },
     canRecover: (key) => receipts.has(key) && receipts.get(key) !== "confirmed",
     async retireReservation(key) {
@@ -976,6 +1033,10 @@ export function userTurnState(
       const pending = confirmingNative.get(key)
       if (pending !== undefined) return pending
       if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      if (takePending.has(key)) {
+        recordWritten(key)
+        return recorded ?? write()
+      }
       const confirmation = (async () => {
         recordWritten(key)
         // Write again after a failed persistence attempt, even when the evidence is in memory.
@@ -1050,6 +1111,11 @@ export function userTurnState(
       // Both callers see the actual write result, including a failure to persist the row.
       if (rows.get(row) === messageId) return lastWrite
       rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
+      return write()
+    },
+    inboxHolds: () => inboxHolds,
+    saveInboxHolds(holds) {
+      inboxHolds = holds
       return write()
     },
     idle: () => settled,

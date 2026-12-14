@@ -1,0 +1,949 @@
+package claudebridge
+
+import (
+	"bufio"
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// A restarted bridge decides each frame an earlier bridge of the session handed over and left
+// undecided (agreed C), from the journal and a read of the restored transcript. A take the journal
+// holds decides its attempt taken before any of these, so it is never handed over again, left
+// undecided or kept owed, and a withdrawn record of its Send leaves it withdrawn, never handed
+// over again (answeredWithdrawn):
+//
+//   - C4: the read fails. The delivery stays owed (B3) and is not handed over; a redelivery gets
+//     the answer a live bridge gives a frame no read decided (refuseUnread).
+//   - C2: the transcript holds the delivery's own row, a fold attachment naming it, or a row whose
+//     parent chain reaches its attempt UUID, in the session's transcript or its sidechain files.
+//     It is taken (a decided record), not handed over again.
+//   - C3: the journal holds output, a failed write or a model response after the handover. It is
+//     not handed over again: undecided and owned.
+//   - C1: none of those, and the journal holds a positive witness that no model response reached
+//     Claude Code after the handover: a capture whose start comes before the handover and names
+//     the capture the handover names, and no response record after it. Only then is the exact
+//     frame the record holds handed over once more. Without that witness the delivery is undecided
+//     and owned (B3): the absence of a record proves nothing.
+//
+// Nothing is decided while the Claude Code process a handover names (its pid and start identity)
+// still lives: a second Claude Code on the same session would be a second actor.
+
+// attemptState is what the durable journal holds of one attempt, and what the restart decided:
+// outcome, and decided once the record of a taken outcome is durable. held is the record of its
+// line saved behind undecided input (JournalHeld).
+type attemptState struct {
+	handover *JournalRecord
+	held     *JournalRecord
+	earlier  bool // its newest handover came before this bridge's start
+	taken    bool
+	refused  int
+	output   bool
+	outcome  string
+	decided  bool
+}
+
+const (
+	recoveredTaken     = "taken"
+	recoveredUndecided = "undecided"
+	recoveredOwed      = "owed"
+	recoveredReplayed  = "replayed"
+	recoveredWithdrawn = "withdrawn"
+)
+
+// indexJournal adds records, durable now, to what the bridge holds of each attempt, to the Sends
+// a stop withdrew (withdrawnSends), and to the refused lines a relay's notice may name (refused).
+func (b *bridge) indexJournal(records []JournalRecord) {
+	if b.attempts == nil {
+		b.attempts = make(map[JournalAttempt]*attemptState)
+	}
+	state := func(a JournalAttempt) *attemptState {
+		s := b.attempts[a]
+		if s == nil {
+			s = &attemptState{}
+			b.attempts[a] = s
+		}
+		return s
+	}
+	for i := range records {
+		r := records[i]
+		switch r.Kind {
+		case JournalHandover:
+			s := state(JournalAttempt{ID: r.ID, UUID: r.UUID})
+			s.handover, s.earlier = &r, b.journal == nil || !b.recovered
+		case JournalHeld:
+			state(JournalAttempt{ID: r.ID, UUID: r.UUID}).held = &r
+		case JournalTake:
+			state(JournalAttempt{ID: r.ID, UUID: r.UUID}).taken = true
+		case JournalDecided:
+			if r.Outcome == JournalOutcomeTaken {
+				state(JournalAttempt{ID: r.ID, UUID: r.UUID}).taken = true
+			}
+		case JournalRefused:
+			s := state(JournalAttempt{ID: r.ID, UUID: r.UUID})
+			s.refused = max(s.refused, r.Count)
+		case JournalOutput, JournalFailedWrite:
+			for _, a := range r.Handovers {
+				state(a).output = true
+			}
+		case JournalWithdrawn:
+			if b.withdrawnSends == nil {
+				b.withdrawnSends = make(map[string]string)
+			}
+			b.withdrawnSends[r.Message] = r.Reason
+			if _, kept := b.refused[r.ID]; !kept {
+				b.refusedLine(delivery{id: r.ID, uuid: r.UUID, message: r.Message}, false)
+			}
+		}
+	}
+}
+
+// recoveryRead is a whole read of the restored transcript for the restart's decisions: the
+// UUIDs that the session's transcript and its sidechain files hold as user rows or fold sources,
+// and the parent of each row.
+type recoveryRead struct {
+	taken   map[string]struct{}
+	parents map[string]string
+}
+
+// descends answers whether the read holds the attempt uuid's own row, a fold of it, or a row whose
+// parent chain reaches it.
+func (r recoveryRead) descends(uuid string) bool {
+	if _, ok := r.taken[uuid]; ok {
+		return true
+	}
+	for row := range r.parents {
+		seen := 0
+		for at := row; at != "" && seen <= len(r.parents); seen++ {
+			parent, ok := r.parents[at]
+			if !ok {
+				break
+			}
+			if parent == uuid {
+				return true
+			}
+			at = parent
+		}
+	}
+	return false
+}
+
+// readForRecovery reads every transcript file of the session under the configuration directory:
+// <config>/projects/<project>/<session>.jsonl and <config>/projects/<project>/<session>/
+// subagents/*.jsonl. Any failure fails the whole read.
+func (cfg Config) readForRecovery() (recoveryRead, error) {
+	read := recoveryRead{taken: make(map[string]struct{}), parents: make(map[string]string)}
+	config, err := claudeConfigDir(cfg.Env)
+	if err != nil {
+		return read, err
+	}
+	projects := filepath.Join(config, "projects")
+	entries, err := os.ReadDir(projects)
+	if errors.Is(err, os.ErrNotExist) {
+		return read, nil
+	}
+	if err != nil {
+		return read, err
+	}
+	for _, entry := range entries {
+		project := filepath.Join(projects, entry.Name())
+		if info, err := os.Stat(project); err != nil || !info.IsDir() {
+			continue
+		}
+		files := []string{filepath.Join(project, cfg.SessionID+".jsonl")}
+		sidechains, err := filepath.Glob(filepath.Join(project, cfg.SessionID, "subagents", "*.jsonl"))
+		if err != nil {
+			return read, err
+		}
+		files = append(files, sidechains...)
+		for _, path := range files {
+			if err := read.file(path); err != nil {
+				return read, err
+			}
+		}
+	}
+	return read, nil
+}
+
+func (r recoveryRead) file(path string) error {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	reader := bufio.NewReader(file)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read %s: %w", path, err)
+		}
+		start, ok := rowStart(line)
+		if !ok {
+			continue
+		}
+		var row struct {
+			transcriptRow
+			ParentUUID string `json:"parentUuid"`
+		}
+		if json.Unmarshal(line[start:], &row) != nil {
+			continue
+		}
+		row.addUserInputs(r.taken)
+		if row.Type == "attachment" && row.Attachment.Type == "queued_command" && row.Attachment.SourceUUID != "" {
+			r.taken[row.Attachment.SourceUUID] = struct{}{}
+		}
+		if row.UUID != "" && row.ParentUUID != "" {
+			r.parents[row.UUID] = row.ParentUUID
+		}
+	}
+}
+
+// recoverJournal decides, once the journal is open, each attempt an earlier bridge handed over
+// that the journal leaves undecided. It waits, reading again rereadDelay apart on the clock,
+// while a Claude Code process a handover names still lives.
+func (b *bridge) recoverJournal() {
+	var open []JournalAttempt
+	for a, s := range b.attempts {
+		if s.handover != nil && s.earlier && s.outcome == "" {
+			open = append(open, a)
+		}
+	}
+	slices.SortFunc(open, func(x, y JournalAttempt) int {
+		return int(b.attempts[x].handover.Seq) - int(b.attempts[y].handover.Seq)
+	})
+	for _, a := range open {
+		h := b.attempts[a].handover
+		if h.ClaudePID == 0 {
+			continue
+		}
+		lives, err := b.cfg.processLives(h.ClaudePID, h.ClaudeStart)
+		switch {
+		case err != nil:
+			b.log.Printf("the restart decides nothing yet: whether Claude Code %d, which handed attempt %s over, still runs is unknown: %v", h.ClaudePID, a.UUID, err)
+		case lives:
+			b.log.Printf("the restart decides nothing yet: Claude Code %d (%s), which handed attempt %s over, still runs", h.ClaudePID, h.ClaudeStart, a.UUID)
+		default:
+			continue
+		}
+		b.recoverRetry = b.cfg.clock().After(rereadDelay)
+		return
+	}
+	b.recovered = true
+	b.restoreHeld()
+	if len(open) > 0 {
+		read, err := b.cfg.readForRecovery()
+		for _, a := range open {
+			b.recoverAttempt(a, read, err)
+		}
+		b.recheckQueue()
+	}
+	b.reportRecovered()
+	b.startQueued()
+}
+
+// restoreHeld queues, at the queue's head in record order, each line an earlier bridge saved
+// behind input Claude Code had not decided (JournalHeld) and neither handed over nor withdrew. Its
+// line was answered, refused or undecided, so its client sends no other line of it, and only the
+// bridge still delivers it. The hold behind that input lasts until the next start, and this Claude
+// Code holds none of it, so each is handed over once, its exact frame, and held until its take is
+// durable (hold); a marked one keeps its mark, so that take sends its settled line.
+func (b *bridge) restoreHeld() {
+	var saved []*JournalRecord
+	for _, s := range b.attempts {
+		if h := s.held; h != nil && s.handover == nil {
+			if _, withdrawn := b.withdrawnSends[h.Message]; !withdrawn {
+				saved = append(saved, h)
+			}
+		}
+	}
+	if len(saved) == 0 {
+		return
+	}
+	slices.SortFunc(saved, func(x, y *JournalRecord) int { return cmp.Compare(x.Seq, y.Seq) })
+	restored := make([]delivery, 0, len(saved))
+	for _, h := range saved {
+		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: !h.ReceiptRequired, message: h.Message, line: h.Line, receipts: h.ReceiptRequired, owned: true}
+		b.log.Printf("the restart hands Envoy delivery %s over once: an earlier bridge saved its frame behind an input Claude Code had not decided", d.id)
+		b.hold(d, HeldBehindUndecided)
+		restored = append(restored, d)
+	}
+	b.queue = slices.Insert(b.queue, 0, restored...)
+	// No inbox line starts the read of the transcript that a frame with a native UUID waits for
+	// (sendable), as one does for a delivery (deliver), so the restored frames start it.
+	if b.native == nil && b.reading == nil {
+		b.readNative()
+	}
+}
+
+// recoverAttempt decides one attempt (C1 to C4).
+func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr error) {
+	s := b.attempts[a]
+	h := s.handover
+	d := delivery{id: a.ID, uuid: a.UUID, legacy: h.LegacyUUID, message: h.Message, receipts: h.ReceiptRequired}
+	forwarded, _ := b.journal.ResponseSince(h.Seq)
+	covered := h.CaptureID != "" && b.journal.CaptureStarted(h.CaptureID, h.Seq) && !forwarded
+	_, withdrawn := b.withdrawnSends[h.Message]
+	switch {
+	case s.taken:
+		b.log.Printf("the restart takes attempt %s: the journal holds a take of it", a.UUID)
+		s.outcome = recoveredTaken
+		b.recordDecided(s, d)
+	case withdrawn && h.Message != "":
+		b.log.Printf("the restart hands attempt %s over no more: the journal holds that a stop withdrew its Send", a.UUID)
+		s.outcome = recoveredWithdrawn
+	case readErr != nil:
+		b.log.Printf("the restart keeps attempt %s owed: the read of the restored transcript failed: %v", a.UUID, readErr)
+		s.outcome = recoveredOwed
+		// An earlier bridge wrote it, so its refusal says whether Claude Code wrote it is unknown.
+		b.offered[a.UUID] = struct{}{}
+		b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: func() {}, unwritable: keepTrying})
+	case read.descends(a.UUID):
+		b.log.Printf("the restart takes attempt %s: the restored transcript holds it or a turn it began", a.UUID)
+		s.outcome = recoveredTaken
+		// The take owes a settled line to a client answered undecided or owed before the
+		// restart (Journal.Receipts); the decided record keeps the restart's decision.
+		b.recordDecided(s, d, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: true})
+	case s.output || forwarded:
+		b.log.Printf("the restart leaves attempt %s undecided: the journal holds output after its handover and no take of it", a.UUID)
+		s.outcome = recoveredUndecided
+		b.record(&journalOp{records: []JournalRecord{markRecord(JournalUndecided, d)}, durable: func() {}, unwritable: keepTrying})
+	case covered:
+		b.log.Printf("the restart hands attempt %s over once more: no model response reached Claude Code after its handover", a.UUID)
+		s.outcome = recoveredReplayed
+		d.line = h.Line
+		// claude-envoy 7.3.0 sends its own line of a Send once, under the message's id and tag;
+		// what comes again is the card, which names no attempt to hand over.
+		d.owned = !h.ReceiptRequired && h.Message != "" && h.ID == h.Message && h.UUID == heldTag(h.Message)
+		b.queue = slices.Insert(b.queue, 0, d)
+		// A frame with a native UUID is written only once a snapshot of the transcript is
+		// loaded (sendable). No inbox line need arrive to start that read, as one does for a
+		// delivery (deliver), so the replay starts it.
+		if b.native == nil && b.reading == nil {
+			b.readNative()
+		}
+	default:
+		b.log.Printf("the restart leaves attempt %s undecided: nothing the journal holds proves that no model response reached Claude Code after its handover", a.UUID)
+		s.outcome = recoveredUndecided
+		b.record(&journalOp{records: []JournalRecord{markRecord(JournalUndecided, d)}, durable: func() {}, unwritable: keepTrying})
+	}
+}
+
+func keepTrying(error) bool { return true }
+
+// recordDecided records a restart's taking of d, whose attempt is s, after records. A delivery
+// of it that arrives before the decision is durable waits for it (answeredFromJournal), and is
+// answered taken once it is.
+func (b *bridge) recordDecided(s *attemptState, d delivery, records ...JournalRecord) {
+	records = append(records, JournalRecord{Kind: JournalDecided, ID: d.id, UUID: d.uuid, Outcome: JournalOutcomeTaken})
+	b.record(&journalOp{records: records,
+		durable: func() {
+			s.decided = true
+			b.unhold(d)
+			for _, waiting := range b.takeEach(d.uuid) {
+				b.log.Printf("Envoy delivery %s is taken: the restart's decision of its attempt is durable", waiting.id)
+				waiting.respond(nil)
+			}
+		},
+		unwritable: keepTrying})
+}
+
+// errGivenUp answers a delivery whose client gave it up at its third refusal.
+var errGivenUp = errors.New("Claude Code refused this delivery three times; it is given up")
+
+// answeredFromJournal answers d from what the journal holds of its attempt, and answers whether
+// it did: a delivery whose third refusal the journal holds is refused, given up; a delivery the
+// restart left owed, undecided, taken or replayed is answered as that decision says, and never
+// handed over twice. A delivery of no attempt the journal holds may be the card of a Send whose
+// attempt the bridge holds, which is answered from that attempt (answeredAsCard).
+func (b *bridge) answeredFromJournal(d *delivery) bool {
+	s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]
+	switch {
+	case d.uuid == "":
+		return false
+	case s == nil:
+		return b.answeredAsCard(*d)
+	case s.refused >= 3:
+		b.log.Printf("Envoy delivery %s is refused: its client gave it up at its third refusal", d.id)
+		b.retireHeld(*d)
+		d.respond(errGivenUp)
+	case s.outcome == recoveredTaken && s.decided:
+		d.respond(nil)
+	case s.outcome == recoveredTaken:
+		b.pending = append(b.pending, *d)
+	case s.outcome == recoveredOwed:
+		b.refuseUnread(*d)
+	case s.outcome == recoveredUndecided:
+		b.holdUndecided(*d)
+	case s.outcome == recoveredReplayed:
+		return b.answeredReplayed(d)
+	default:
+		return false
+	}
+	return true
+}
+
+// answeredReplayed answers d, a delivery of an attempt the restart handed over once more, while
+// this bridge holds that frame: undecided while it is so, and otherwise as it is decided
+// (pending). Once the frame is decided, d is answered as any delivery of its UUID is
+// (answeredNatively), whose take waits for its record.
+func (b *bridge) answeredReplayed(d *delivery) bool {
+	h := b.handed[d.uuid]
+	held := b.recordingUUID == d.uuid || slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == d.uuid })
+	switch {
+	case h != nil && h.undecided:
+		b.holdUndecided(*d)
+	case h != nil || held:
+		b.pending = append(b.pending, *d)
+	default:
+		return false
+	}
+	return true
+}
+
+// cardHold is what an attempt of a person's Send holds of a card of its message (answeredAsCard).
+// A card is answered from the attempt of its message that holds the most: one taken, since the
+// message reached Claude Code, before one still held, before one refused or given up. A line the
+// bridge saved behind undecided input and still holds queued (cardBehind) holds more than the same
+// line merely queued (cardHeld).
+type cardHold int
+
+const (
+	cardFree cardHold = iota
+	cardGivenUp
+	cardUnread
+	cardOwed
+	cardReplayed
+	cardHeld
+	cardBehind
+	cardUndecided
+	cardWritten
+	cardDeciding
+	cardTaken
+)
+
+// refusedSend is what the bridge keeps of a person's Send whose line or card it refused or
+// answered withdrawn (bridge.refused): its Dispatch message and the attempt of the refused line.
+// One refused because no record could hold its line (holdUnrecorded) is unrecorded, refused at
+// arrival seq, until a later line of its attempt is handed over or a stop withdraws it
+// (withdrawForStop).
+type refusedSend struct {
+	message    string
+	attempt    JournalAttempt
+	unrecorded bool
+	seq        uint64
+}
+
+// refusedLine keeps that the bridge refused d, a line or card of a person's Send, or answered it
+// withdrawn (refused), under the id its client wrote it with (wireID); unrecorded marks a
+// refusal because no record could hold it.
+func (b *bridge) refusedLine(d delivery, unrecorded bool) {
+	if d.message == "" {
+		return
+	}
+	if b.refused == nil {
+		b.refused = make(map[string]refusedSend)
+	}
+	r, kept := b.refused[d.wireID()]
+	if !kept {
+		r = refusedSend{message: d.message, attempt: JournalAttempt{ID: d.id, UUID: d.uuid}}
+	}
+	if unrecorded && !r.unrecorded {
+		r.unrecorded, r.seq = true, d.seq
+	}
+	b.refused[d.wireID()] = r
+}
+
+// errHeldLine refuses a line of a person's Send whose client reads no receipts codes,
+// claude-envoy 7.3.0's above all, while the bridge holds that Send undecided, owed or handed over
+// once more, and a card of it: a refusal with no code, which that client reads as a failed
+// delivery and goes on from to its next (src/legion-inbox.ts). Such a client knows no undecided
+// answer, and while a line of it waits for one it writes none of its later deliveries.
+var errHeldLine = errors.New("the Legion bridge holds this Send and has not decided whether Claude Code took it; this line is not handed to Claude Code, and this refusal claims no take and no write")
+
+// refuseHeld refuses d, a line or card of a person's Send the bridge holds undecided, owed or
+// handed over once more, with errHeldLine, and keeps that it did (refused). The Send keeps its
+// obligation: the refusal counts toward no give-up, and evidence still decides its attempt.
+func (b *bridge) refuseHeld(d delivery) {
+	b.log.Printf("Envoy delivery %s, a line of Dispatch message %s, is refused: the bridge holds that Send and decides it itself", d.wireID(), d.message)
+	b.refusedLine(d, false)
+	d.respond(errHeldLine)
+}
+
+// answeredWithdrawn refuses d, with the words of the stop, where it is a line of a person's Send
+// a stop withdrew, and answers whether it did. Such a Send is never handed to Claude Code,
+// whatever line of it comes again, before a restart or after one (withdrawnSends); a line or card
+// that waits on d is refused with it.
+func (b *bridge) answeredWithdrawn(d delivery) bool {
+	reason, withdrawn := b.withdrawnSends[d.message]
+	if d.message == "" || !withdrawn {
+		return false
+	}
+	b.log.Printf("Envoy delivery %s is a line of Dispatch message %s, which a stop withdrew: it is answered withdrawn, and never handed to Claude Code", d.id, d.message)
+	refuse := func(w delivery) {
+		b.retireHeld(w)
+		b.refusedLine(w, false)
+		w.refuse("withdrawn", reason)
+	}
+	refuse(d)
+	b.settleWaiting(d.uuid, refuse)
+	return true
+}
+
+// noticeOf is the event id a relay's notice d names (noticeEvent) and the Dispatch message of the
+// person's Send whose line under that id the bridge refused (refused), and whether d is such a
+// notice.
+func (b *bridge) noticeOf(d delivery) (event, message string, ok bool) {
+	if event, ok = noticeEvent(d); !ok {
+		return "", "", false
+	}
+	r, refused := b.refused[event]
+	return event, r.message, refused
+}
+
+// answeredNotice answers d where it is a relay's notice of a person's Send whose line the bridge
+// refused, and the bridge holds that Send withdrawn or still holds an attempt of it (owes), and
+// answers whether it did. Such a notice never reaches Claude Code: its summary is the Send's own
+// words, which a withdrawn Send must not bring and a Send the bridge still delivers would bring a
+// second time. It is answered withdrawn, which settles the relay's notice without a take
+// (src/legion-inbox.ts), and no journal record is written of it. A notice of a Send the bridge
+// holds nothing of goes on as any line does: the relay's word that its message was not shown.
+func (b *bridge) answeredNotice(d delivery) bool {
+	event, message, ok := b.noticeOf(d)
+	if !ok {
+		return false
+	}
+	reason, withdrawn := b.withdrawnSends[message]
+	if !withdrawn {
+		if !b.owes(message) {
+			return false
+		}
+		reason = "the Legion bridge holds Dispatch message " + message + " and delivers it itself; this notice of it is not shown"
+	}
+	b.log.Printf("Envoy delivery %s is a relay's notice of event %s, a line of Dispatch message %s, which the bridge withdrew or holds: it is answered withdrawn, and never handed to Claude Code", d.id, event, message)
+	b.retireHeld(d)
+	d.refuse("withdrawn", reason)
+	return true
+}
+
+// owes is whether the bridge holds an attempt of message (heldAttempt) it is still to decide or
+// deliver, or has taken: a line of it the bridge wrote that no read decided counts, since a
+// restart decides it, and one its client gave up, or one the bridge never wrote, does not.
+func (b *bridge) owes(message string) bool {
+	line, hold := b.heldAttempt(message)
+	switch hold {
+	case cardFree, cardGivenUp:
+		return false
+	case cardUnread:
+		_, wrote := b.offered[line.uuid]
+		return wrote
+	}
+	return true
+}
+
+// heldAttempt is the attempt of message that holds the most of a card of it, and what it holds
+// (cardHoldOf). The attempts it looks at are each handover the journal holds of the message, each
+// queued line of it, and claude-envoy 7.3.0's own line of it, whose id is the message's and whose
+// UUID is the message's tag (heldTag), wherever the bridge holds that UUID.
+func (b *bridge) heldAttempt(message string) (delivery, cardHold) {
+	var line delivery
+	hold := cardFree
+	consider := func(attempt delivery, s *attemptState) {
+		if h := b.cardHoldOf(attempt.uuid, s); h > hold {
+			line, hold = attempt, h
+		}
+	}
+	for a, s := range b.attempts {
+		if h := s.handover; h != nil && h.Message == message {
+			consider(delivery{id: a.ID, uuid: a.UUID, legacy: h.LegacyUUID, message: message}, s)
+		}
+	}
+	for _, q := range b.queue {
+		if q.message == message && q.uuid != "" {
+			consider(delivery{id: q.id, uuid: q.uuid, legacy: q.legacy, message: message}, nil)
+		}
+	}
+	own := JournalAttempt{ID: message, UUID: heldTag(message)}
+	consider(delivery{id: own.ID, uuid: own.UUID, message: message}, b.attempts[own])
+	return line, hold
+}
+
+// answeredAsCard answers d where it is claude-envoy 7.3.0's card of a person's Send, and answers
+// whether it did. That client records a Send's attempt as handled before the bridge takes it, so
+// Envoy's redelivery of the Send's event after the bridge or the plugin restarts, or after the
+// bridge refused the Send's own line, reaches the inbox as the card it renders, which names the
+// Send only in its envelope (legacyCardMessage). Handed to Claude Code, it would be the Send a
+// second time. Where the bridge holds an attempt of the Send (heldAttempt) the card is answered as
+// a line of that attempt is instead, by its own id (serveInbox): taken once the attempt's take is
+// durable; refused as that attempt's line is where no read decided it (unread) or its client gave
+// it up; refused plainly where the attempt is undecided, owed, handed over once more or saved
+// behind undecided input, which leaves the attempt as it is (refuseHeld), since an unanswered card
+// would hold back every later delivery of that client; and otherwise no answer until the attempt
+// is decided, at most its bound, which answers the card with it (settleWaiting). A card of a Send a
+// stop withdrew is answered withdrawn again. Any other card is answered from Dispatch's record of
+// its Send's withdrawal (readCardWithdrawal), where the pane names a Dispatch, and handed over as
+// any card is where nothing withdrew it.
+func (b *bridge) answeredAsCard(d delivery) bool {
+	if !d.derived || d.message != "" {
+		return false
+	}
+	message, ok := legacyCardMessage(d.id, d.content)
+	if !ok {
+		return false
+	}
+	line, hold := b.heldAttempt(message)
+	if hold == cardFree {
+		if reason, withdrawn := b.withdrawnSends[message]; withdrawn {
+			b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which a stop withdrew: it is answered withdrawn, and never handed to Claude Code", d.id, message)
+			b.retireHeld(d)
+			b.refusedLine(delivery{id: d.id, uuid: d.uuid, message: message}, false)
+			d.refuse("withdrawn", reason)
+			return true
+		}
+		if b.cfg.Held == nil || d.dispatchRead {
+			return false
+		}
+		b.readCardWithdrawal(d, message)
+		return true
+	}
+	b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, whose attempt %s the bridge holds: it is answered as that attempt is, and never handed to Claude Code", d.id, message, line.uuid)
+	// A card that waited in the queue may count as held under its own identity (holdUnrecorded,
+	// holdBehind); from now on it is held, if at all, as its Send's attempt.
+	b.retireHeld(d)
+	line.content, line.answer, line.card = d.content, d.answer, d.id
+	switch hold {
+	case cardGivenUp:
+		b.retireHeld(line)
+		b.refusedLine(line, false)
+		line.respond(errGivenUp)
+	case cardUnread:
+		b.refuseUnread(line)
+	case cardOwed, cardReplayed, cardBehind, cardUndecided:
+		b.refuseHeld(line)
+	case cardHeld, cardDeciding:
+		b.pending = append(b.pending, line)
+	case cardWritten:
+		b.answerTaken(line, JournalEvidenceRow)
+	case cardTaken:
+		line.respond(nil)
+	}
+	return true
+}
+
+// cardHoldOf is what the attempt of uuid holds of a card of its message, s being what the journal
+// holds of it where it holds a handover of it, in the order answeredFromJournal and then
+// answeredNatively decide a line of that attempt.
+func (b *bridge) cardHoldOf(uuid string, s *attemptState) cardHold {
+	same := func(d delivery) bool { return d.uuid == uuid }
+	handed := b.handed[uuid]
+	_, written := b.native[uuid]
+	_, unread := b.unread[uuid]
+	switch {
+	case s != nil && s.refused >= 3:
+		return cardGivenUp
+	case s != nil && s.outcome == recoveredTaken && !s.decided:
+		return cardDeciding
+	case s != nil && s.taken:
+		return cardTaken
+	case s != nil && s.outcome == recoveredUndecided, handed != nil && handed.undecided, slices.ContainsFunc(b.undecided, same):
+		return cardUndecided
+	case s != nil && s.outcome == recoveredOwed:
+		return cardOwed
+	case written:
+		return cardWritten
+	case s != nil && s.outcome == recoveredReplayed:
+		return cardReplayed
+	case s != nil && s.held != nil && slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == uuid && q.owned }):
+		return cardBehind
+	case slices.ContainsFunc(b.pending, same):
+		return cardHeld
+	case unread:
+		return cardUnread
+	case handed != nil, b.recordingUUID == uuid, slices.ContainsFunc(b.queue, same), slices.ContainsFunc(b.taking, same),
+		slices.ContainsFunc(b.unechoed, same), b.withholds(uuid),
+		slices.ContainsFunc(b.settling, func(p *turnStop) bool { return slices.ContainsFunc(p.taking, same) }):
+		return cardHeld
+	}
+	return cardFree
+}
+
+// cardRead is the claude-envoy 7.3.0 card of message, a Send the bridge holds no attempt of, held
+// while Dispatch's record of that Send's withdrawal is read (readCardWithdrawal): each line of
+// the card that came meanwhile, and how many reads have failed.
+type cardRead struct {
+	message string
+	cards   []delivery
+	failed  int
+}
+
+// cardReadEnd is the end of a read of Dispatch's record for the held card of wire id id, or, with
+// retry, of the wait before it is read again.
+type cardReadEnd struct {
+	id    string
+	read  WithdrawalRead
+	retry bool
+}
+
+// readCardWithdrawal holds d, claude-envoy 7.3.0's card of message, a Send the bridge holds no
+// attempt of, unanswered and unwritten, while it reads Dispatch's own record of that Send
+// (HeldReporter.Withdrawal): the withdrawal a stop's answer, or that client's refusal of a Send
+// the bridge withdrew, leaves there, whatever the journal lost. Once the record is read the card
+// is answered withdrawn where it shows the attempt the card's envelope names withdrawn, and
+// handed over as any card is where it does not (cardReadEnded). While it cannot be read the card
+// stays held and is read again on the clock: refused, the card would be lost, since that client's
+// relay gives a frame up at its third refusal. A stop never waits on the read.
+func (b *bridge) readCardWithdrawal(d delivery, message string) {
+	b.retireHeld(d)
+	if c := b.cardReads[d.id]; c != nil {
+		c.cards = append(c.cards, d)
+		return
+	}
+	if b.cardReads == nil {
+		b.cardReads = make(map[string]*cardRead)
+	}
+	b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, of which the bridge holds no attempt: it waits for Dispatch's record of whether a stop withdrew that Send", d.id, message)
+	b.cardReads[d.id] = &cardRead{message: message, cards: []delivery{d}}
+	b.startCardRead(d.id, message)
+}
+
+// startCardRead reads Dispatch's record for the held card of wire id id, of message, apart from
+// the loop, which takes its end from withdrawals.
+func (b *bridge) startCardRead(id, message string) {
+	reading, ends, stop := b.cfg.Held.Withdrawal(message, id), b.withdrawals, b.stop
+	go func() {
+		var read WithdrawalRead
+		select {
+		case read = <-reading:
+		case <-stop:
+			return
+		}
+		select {
+		case ends <- cardReadEnd{id: id, read: read}:
+		case <-stop:
+		}
+	}()
+}
+
+// cardReadEnded takes the end of a read of Dispatch's record for a held card, or of the wait
+// before it is read again: a record that cannot be read holds the card on, read again rereadDelay
+// later, doubling to unreadBound; one that shows the card's attempt withdrawn answers the card
+// withdrawn, and keeps the withdrawal as a stop's is kept (recordWithdrawal); and one that does
+// not hands the card over.
+func (b *bridge) cardReadEnded(end cardReadEnd) {
+	c := b.cardReads[end.id]
+	if c == nil {
+		return
+	}
+	switch {
+	case end.retry:
+		b.startCardRead(end.id, c.message)
+	case end.read.Err != nil:
+		c.failed++
+		wait := readBackoff(c.failed)
+		b.log.Printf("Envoy delivery %s is held: Dispatch's record of Dispatch message %s cannot be read, so whether a stop withdrew it is unknown: %v; it is read again in %v", end.id, c.message, end.read.Err, wait)
+		sendAfter(b.cfg.clock(), b.stop, wait, b.withdrawals, cardReadEnd{id: end.id, retry: true})
+	case end.read.Withdrawn:
+		delete(b.cardReads, end.id)
+		reason := "Dispatch records that a stop withdrew Dispatch message " + c.message
+		b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which Dispatch records withdrawn: it is answered withdrawn, and never handed to Claude Code", end.id, c.message)
+		b.recordWithdrawal(delivery{id: end.id, uuid: c.cards[0].uuid, message: c.message}, reason)
+		for _, card := range c.cards {
+			b.refusedLine(delivery{id: card.id, uuid: card.uuid, message: c.message}, false)
+			card.refuse("withdrawn", reason)
+		}
+	default:
+		delete(b.cardReads, end.id)
+		b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which Dispatch records no stop withdrew: it is handed over as any card is", end.id, c.message)
+		for _, card := range c.cards {
+			card.dispatchRead = true
+			b.deliver(card)
+		}
+	}
+}
+
+// readBackoff is how long after its failed-th failure in a row a read or post of Dispatch's is
+// made again: rereadDelay, doubling to unreadBound.
+func readBackoff(failed int) time.Duration {
+	return min(rereadDelay<<min(failed-1, 5), unreadBound)
+}
+
+// sendAfter hands v to the loop on ch once wait has passed on clock, unless stop closes first.
+func sendAfter[T any](clock Clock, stop <-chan struct{}, wait time.Duration, ch chan<- T, v T) {
+	after := clock.After(wait)
+	go func() {
+		select {
+		case <-after:
+			send(ch, stop, v)
+		case <-stop:
+		}
+	}()
+}
+
+// replyEnd is the end of a reply to Dispatch of the withdrawal of message, or, with retry, of the
+// wait before it is made again.
+type replyEnd struct {
+	message string
+	replied WithdrawalReplied
+	retry   bool
+}
+
+// replyWithdrawals has Dispatch, for each Send that records, the opened journal, hold withdrawn,
+// hear of the withdrawal where it has not (HeldReporter.WithdrawalReply). A bridge that died once
+// the withdrawal was durable, before the stop's answer or claude-envoy 7.3.0's reply reached
+// Dispatch, left the Send there accepted with no word, though no line or card of it is handed over
+// again (answeredWithdrawn). A read or post that fails is made again on the clock (readBackoff);
+// nothing waits for it.
+func (b *bridge) replyWithdrawals(records []JournalRecord) {
+	if b.cfg.Held == nil {
+		return
+	}
+	for _, r := range records {
+		if _, replying := b.replies[r.Message]; r.Kind != JournalWithdrawn || replying {
+			continue
+		}
+		if b.replies == nil {
+			b.replies = make(map[string]int)
+		}
+		b.replies[r.Message] = 0
+		b.startReply(r.Message)
+	}
+}
+
+// startReply makes the reply of message's withdrawal apart from the loop, which takes its end from
+// replied.
+func (b *bridge) startReply(message string) {
+	replying, ends, stop := b.cfg.Held.WithdrawalReply(message, b.withdrawnSends[message]), b.replied, b.stop
+	go func() {
+		select {
+		case replied := <-replying:
+			send(ends, stop, replyEnd{message: message, replied: replied})
+		case <-stop:
+		}
+	}()
+}
+
+// replyEnded takes the end of a reply of a withdrawal, or of the wait before it is made again.
+func (b *bridge) replyEnded(end replyEnd) {
+	failed, replying := b.replies[end.message]
+	switch {
+	case !replying:
+	case end.retry:
+		b.startReply(end.message)
+	case end.replied.Err != nil:
+		failed++
+		b.replies[end.message] = failed
+		wait := readBackoff(failed)
+		b.log.Printf("could not post the withdrawal of Dispatch message %s to Dispatch: %v; it is tried again in %v", end.message, end.replied.Err, wait)
+		sendAfter(b.cfg.clock(), b.stop, wait, b.replied, replyEnd{message: end.message, retry: true})
+	case end.replied.Attempt > 0:
+		delete(b.replies, end.message)
+		b.log.Printf("posted to Dispatch that the bridge withdrew attempt %d of Dispatch message %s", end.replied.Attempt, end.message)
+	default:
+		delete(b.replies, end.message)
+		b.log.Printf("Dispatch's record of Dispatch message %s shows its withdrawal, or no one attempt of this session to post it to: nothing is posted", end.message)
+	}
+}
+
+// recheckQueue answers from the journal each queued delivery the restart has just decided.
+func (b *bridge) recheckQueue() {
+	b.queue = slices.DeleteFunc(b.queue, func(d delivery) bool {
+		return d.line == nil && b.answeredFromJournal(&d)
+	})
+}
+
+// processLives answers whether the process pid still runs with the start identity start
+// (processStart). It is gone only where /proc has no process pid, or has one of another identity:
+// the pid reused later in this boot, or a boot other than the one start names. Any other failure
+// to read it, and a handover that recorded no start, leaves that unknown (err).
+func (cfg Config) processLives(pid int, start string) (bool, error) {
+	boot, err := cfg.bootID()
+	if err != nil {
+		return false, err
+	}
+	stat, err := cfg.procFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	ticks, err := startTicks(pid, stat)
+	if err != nil {
+		return false, err
+	}
+	if start == "" {
+		return false, fmt.Errorf("the handover recorded no start of process %d, which runs", pid)
+	}
+	return boot+":"+ticks == start, nil
+}
+
+// processStart is the start identity of process pid: the boot's id and the process's start time
+// in clock ticks since boot (/proc/<pid>/stat field 22). Two processes of one boot can start at
+// the same tick, but not with the same pid, so the pid and this identity name one process.
+func (cfg Config) processStart(pid int) (string, error) {
+	boot, err := cfg.bootID()
+	if err != nil {
+		return "", err
+	}
+	stat, err := cfg.procFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return "", err
+	}
+	ticks, err := startTicks(pid, stat)
+	if err != nil {
+		return "", err
+	}
+	return boot + ":" + ticks, nil
+}
+
+func (cfg Config) bootID() (string, error) {
+	boot, err := cfg.procFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(boot))
+	if id == "" {
+		return "", errors.New("/proc/sys/kernel/random/boot_id is empty")
+	}
+	return id, nil
+}
+
+func (cfg Config) procFile(path string) ([]byte, error) {
+	if cfg.readProc != nil {
+		return cfg.readProc(path)
+	}
+	return os.ReadFile(path)
+}
+
+// startTicks is field 22 of stat, process pid's /proc/<pid>/stat. The command name, field 2, is
+// in parentheses and may hold spaces; the fields after the last ')' are space-separated, the
+// state (field 3) first.
+func startTicks(pid int, stat []byte) (string, error) {
+	end := bytes.LastIndexByte(stat, ')')
+	if end < 0 {
+		return "", fmt.Errorf("/proc/%d/stat has no command name", pid)
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) < 20 {
+		return "", fmt.Errorf("/proc/%d/stat has %d fields after its command name", pid, len(fields))
+	}
+	if _, err := strconv.ParseUint(fields[19], 10, 64); err != nil {
+		return "", fmt.Errorf("/proc/%d/stat has start time %q: %w", pid, fields[19], err)
+	}
+	return fields[19], nil
+}

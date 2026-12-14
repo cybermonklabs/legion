@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -137,15 +138,18 @@ func closeSessions(conn *ompsessions.Conn) {
 // (claudelaunch.SessionVariable). Two files are kept, each a row keyed by its absolute path: the
 // transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`, and the phase-reminder record,
 // `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json` (packages/claude-envoy,
-// src/legion-phase-hook.ts). It holds one connection to the session database for the generation's
-// life, the one a resume's lookup made or one reached as that lookup reaches it (sessionDial): the
-// generation's proxy socket under cloudsql-iam, the URL file the child is pointed at otherwise. A
-// connection that breaks is opened again at the next save.
+// src/legion-phase-hook.ts). A third row, the bridge's journal (claudebridge.JournalPath), the
+// bridge writes itself as each record becomes durable (ompsessions.JournalStore); the keeper only
+// restores it on a resume, and never saves it. It holds one connection to the session database
+// for the generation's life, the one a resume's lookup made or one reached as that lookup reaches
+// it (sessionDial): the generation's proxy socket under cloudsql-iam, the URL file the child is
+// pointed at otherwise. A connection that breaks is opened again at the next save.
 type claudeKeeper struct {
 	log       io.Writer
 	sessions  sessionDial
 	configDir string
 	session   string
+	journal   string
 	conn      *ompsessions.Conn
 	// transcript and record are the two kept files: the transcript and the phase-reminder record.
 	transcript, record *keptFile
@@ -234,7 +238,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
-	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session,
+	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session, journal: claudebridge.JournalPath(configDir, session),
 		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
 		transcript: &keptFile{lines: true, marker: resume == "", keptState: keptState{saved: ompsessions.Absent}},
 		record:     &keptFile{path: filepath.Join(configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}}}
@@ -255,10 +259,11 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 // open readies the keeper before the child starts, on conn, the connection a resume's lookup made
 // (resumable), or on one it dials as that lookup does (sessionDial.dial) when it has none or conn
 // cannot make Oh My Pi's tables, which open makes where the database has none. A resume, whose
-// transcript the keeper names from the start, then restores each file from its row (restore), so
-// the child starts on the session the table holds, and the transcript's marker is written: the
-// table already holds what the claim records. parent's end (the container's stop) ends the wait as
-// the timeout does. A nil keeper, a generation that keeps nothing, closes conn.
+// transcript the keeper names from the start, then restores each file and the bridge's journal
+// from its row (restoreRow), so the child starts on the session the table holds, and the
+// transcript's marker is written: the table already holds what the claim records. parent's end
+// (the container's stop) ends the wait as the timeout does. A nil keeper, a generation that keeps
+// nothing, closes conn.
 func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) error {
 	if k == nil {
 		closeSessions(conn)
@@ -285,6 +290,13 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 			return fmt.Errorf("keep Claude Code session %s: restore %s: %v", k.session, f.path, err)
 		}
 	}
+	row, ok, err := ompsessions.Read(ctx, k.conn, k.journal)
+	if err == nil && ok {
+		_, err = restoreRow(k.journal, row)
+	}
+	if err != nil {
+		return fmt.Errorf("keep Claude Code session %s: restore %s: %v", k.session, k.journal, err)
+	}
 	return writeMarker(k.transcript.path)
 }
 
@@ -305,32 +317,16 @@ func (k *claudeKeeper) connect(ctx context.Context) error {
 	return nil
 }
 
-// restore writes f's row to f's path, making its directories, when the file there is missing or a
-// strict prefix of the row. It never shortens a longer file: a relaunch into the same pod keeps
-// what the last save missed, which the first save then appends. A file that is neither a prefix
-// nor an extension of the row is left as it is, and the first save rewrites the row from it.
-// The file there is something the role wrote and the launcher is its container's PID 1, so it is
-// read only as a regular file and only up to one byte past the row (readHead): a link, a fifo or
-// anything else that is no regular file is refused at once in words naming it, never followed or
-// waited on, and a file of any size is read no further than one byte past the row.
+// restore writes f's row to f's path (restoreRow), and takes the row as what f last saved.
 func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	row, ok, err := ompsessions.Read(ctx, k.conn, f.path)
 	if err != nil || !ok {
 		return err
 	}
 	f.saved, f.tail = int64(len(row)), lastWindow(row)
-	// One byte past the row is all the comparisons below need: a file no longer than the row is
-	// read whole, and a longer one begins with the row exactly when what was read of it does.
-	local, err := readHead(f.path, len(row)+1)
-	switch {
-	case errors.Is(err, os.ErrNotExist) || err == nil && len(local) < len(row) && bytes.HasPrefix(row, local):
-		if err := writeRestored(f.path, row); err != nil {
-			return err
-		}
-	case err != nil:
+	extends, err := restoreRow(f.path, row)
+	if err != nil || !extends {
 		return err
-	case !bytes.HasPrefix(local, row):
-		return nil
 	}
 	info, err := os.Lstat(f.path)
 	if err != nil {
@@ -339,6 +335,29 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	f.extends = true
 	f.dev, f.ino = fileID(info)
 	return nil
+}
+
+// restoreRow writes row to path, making its directories, when the file there is missing or a
+// strict prefix of row, and answers whether the file then begins with row. It never shortens a
+// longer file: a relaunch into the same pod keeps what the last save missed, which the first save
+// then appends, and a journal keeps the lines its store has not confirmed, which its bridge sends
+// the store again. A file that is neither a prefix nor an extension of row is left as it is: the
+// first save rewrites a kept file's row from it, and a bridge joins its journal with the row by
+// seq. The file there is something the role wrote and the launcher is its container's PID 1, so
+// it is read only as a regular file and only up to one byte past the row (readHead): a link, a
+// fifo or anything else that is no regular file is refused at once in words naming it, never
+// followed or waited on, and a file of any size is read no further than one byte past the row.
+func restoreRow(path string, row []byte) (extends bool, err error) {
+	// One byte past the row is all the comparisons below need: a file no longer than the row is
+	// read whole, and a longer one begins with the row exactly when what was read of it does.
+	local, err := readHead(path, len(row)+1)
+	switch {
+	case errors.Is(err, os.ErrNotExist) || err == nil && len(local) < len(row) && bytes.HasPrefix(row, local):
+		return true, writeRestored(path, row)
+	case err != nil:
+		return false, err
+	}
+	return bytes.HasPrefix(local, row), nil
 }
 
 // run saves the session's files every saveInterval until finish. A nil keeper saves nothing.

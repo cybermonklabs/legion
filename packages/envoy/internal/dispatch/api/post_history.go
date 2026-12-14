@@ -299,8 +299,12 @@ func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
 // the route answers as it is (409 DELETE_CONTENDED, Retry-After: 1), and the receipts never land
 // beside rows they do not describe.
 func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pendingAttemptsRead) {
+	clearHold := ""
+	if read.table == "message_deliveries" {
+		clearHold = ", held_reason = null, held_at = null"
+	}
 	b.Queue("", `
-		update `+read.table+` d set state = 'failed', error = $2, claimed_at = now()
+		update `+read.table+` d set state = 'failed', error = $2, claimed_at = now()`+clearHold+`
 		where d.`+read.owner+` = $1 and d.state = 'pending'
 		returning `+read.matches,
 		append([]any{itemID, deletedPostDeliveryError}, read.args...)...,
