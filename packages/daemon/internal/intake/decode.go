@@ -956,24 +956,30 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 	dispatch.PassStandsReasonPassAndFail, dispatch.PassStandsReasonReadFailed}
 
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
-// model.CheckStateChangedEventPayload) into the fact the workflow keeps as the newest state of a
-// check at a head, and moves nothing by. A payload of another issue, with no repository, a head
-// that is no full commit id, a state outside `yes`, `no` and `unknown`, a reason outside the
-// closed list (checkStateReasons), a CI case outside the closed list (cicase.Known), a check with
-// no state or a state of no check cannot be kept as a state, so each is an error and the consumer
-// terminates the event as poison: a fact the workflow cannot read must not pass in silence, as a
-// nil fact would.
+// model.CheckStateChangedEventPayload) into the fact that carries each field of its payload, which
+// the workflow keeps as the newest state of a check at a head, and moves nothing by. A null check
+// artifact and check version are "" and 0, and an absent serial is 0. A payload of another issue,
+// with no repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`,
+// a reason outside the closed list (checkStateReasons), a CI case outside the closed list
+// (cicase.Known), a field of another JSON type, a check with no state or a state of no check
+// cannot be kept as a state, so each is an error and the consumer terminates the event as poison:
+// a fact the workflow cannot read must not pass in silence, as a nil fact would.
 func decodeCheckState(event dispatchEvent) (Fact, error) {
 	var payload struct {
-		Issue  string   `json:"issue"`
-		Repo   string   `json:"repo"`
-		Head   string   `json:"head"`
-		Checks []string `json:"checks"`
-		Check  *string  `json:"check"`
-		State  *string  `json:"state"`
-		Reason string   `json:"reason"`
-		Roles  []string `json:"roles"`
-		CICase string   `json:"ci_case"`
+		Issue           string   `json:"issue"`
+		CheckArtifactID *string  `json:"check_artifact_id"`
+		Repo            string   `json:"repo"`
+		Head            string   `json:"head"`
+		PullRequests    []int    `json:"pull_requests"`
+		Checks          []string `json:"checks"`
+		Check           *string  `json:"check"`
+		CheckVersion    *int     `json:"check_version"`
+		State           *string  `json:"state"`
+		Reason          string   `json:"reason"`
+		Roles           []string `json:"roles"`
+		Results         []string `json:"results"`
+		CICase          string   `json:"ci_case"`
+		Serial          int64    `json:"serial"`
 	}
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
 		return nil, fmt.Errorf("decode Dispatch check.state_changed payload: %w", err)
@@ -991,7 +997,14 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("Dispatch check.state_changed payload ci_case %q is no case the event's schema accepts", payload.CICase)
 	}
 	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
-		Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles, CICase: payload.CICase}
+		PullRequests: payload.PullRequests, Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles,
+		Results: payload.Results, CICase: payload.CICase, Serial: payload.Serial}
+	if payload.CheckArtifactID != nil {
+		fact.CheckArtifactID = *payload.CheckArtifactID
+	}
+	if payload.CheckVersion != nil {
+		fact.CheckVersion = *payload.CheckVersion
+	}
 	if payload.Check == nil {
 		if payload.State != nil {
 			return nil, fmt.Errorf("Dispatch check.state_changed payload has state %q of no check", *payload.State)

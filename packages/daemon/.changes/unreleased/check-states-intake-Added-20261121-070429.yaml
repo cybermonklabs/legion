@@ -2,13 +2,16 @@ kind: Added
 body: |-
     The daemon's intake decodes Dispatch's `check.state_changed`, from the live consumer, into the
     new fact `intake.DispatchCheckState`: the state of one `before_merge` check at one head of the
-    check's issue (or, in the set form, the head's set of checks alone), with its reason, roles,
-    CI case and the event's sequence. It does not read the payload's check artifact id, pull
-    requests, check version, results or serial. A payload of another issue, with no `repo`, a
+    check's issue (or, in the set form, the head's set of checks alone), with each field of the
+    payload (the check artifact id, repository, head, pull requests, checks, check, check version,
+    state, reason, roles, results, CI case and serial) and the event's sequence. A null check
+    artifact id or check version is empty or 0, and an event with no serial, as Dispatch wrote
+    before it counted them, decodes with serial 0. A payload of another issue, with no `repo`, a
     `head` that is not 40 lowercase hex digits, a `state` other than `yes`, `no` or `unknown`, a
     `reason` other than empty, `fail`, `no_result`, `pass_and_fail` or `read_failed`, a `ci_case`
-    outside the closed list, a check with no state or a state of no check is an error, so the
-    consumer terminates it as poison. Migration `20261207134402_check_states` adds the
+    outside the closed list, a field of another JSON type, a check with no state or a state of no
+    check is an error, so the consumer terminates it as poison. Migration
+    `20261207134402_check_states` adds the
     tables `check_states` and `check_state_sets`. The store keeps the newest state of each check
     at each head and each head's set of checks, a write at a lower Dispatch sequence changing
     nothing (`record.Store.PutCheckState`, `PutCheckSet`, `HeadStates`); nothing deletes their
