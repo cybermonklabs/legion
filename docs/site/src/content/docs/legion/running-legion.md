@@ -2519,6 +2519,35 @@ legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its wo
 without it the record names `operator`. `--source` is the reference to that word, such as the
 answered ask.
 
+## Save the pods' unpushed work before a project moves
+
+Before a project moves to another database or another release, pause it and push what only its
+issue pods hold. The project must be paused, and its pause must wait on no claim, or an agent can
+still change a working copy while it is read:
+
+```sh
+kubectl -n legion port-forward deploy/legion-widgets-daemon 13370:13370 &
+legion project pause --reason 'the move to the new engine' --port 13370 --operator-token-file operator-token
+legion state --port 13370 --operator-token-file operator-token
+legion project save-workspaces --work-dir ~/legion-cutover --port 13370
+```
+
+`save-workspaces` reads the pause from the daemon's state route, which takes no bearer, so it takes
+no `--operator-token-file`; it finds the daemon through `--port`, `--config` or `LEGION_DAEMON_URL`
+as `legion state` does.
+
+For each working copy of each issue pod, the commits that no branch, tag or pull request on GitHub
+holds go to `legion/<KEY>.cutover-<YYYYMMDD>`, with a task's own part after it for a task's copy.
+Each tracked file a role edited and committed nowhere, each local branch no saved copy holds, and
+each commit that changes a file under `.github/workflows/`, are listed and not pushed. The run
+changes nothing in the pods, and it exits 1 when it could not read something or did not push a
+commit that origin lacks.
+
+The machine it runs on needs `kubectl` with an operator's context, `docker`, and a `git` whose
+credential may push the project's repositories.
+[Saving every issue pod's unpushed work before a project moves](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#saving-every-issue-pods-unpushed-work-before-a-project-moves)
+says what it runs in a pod and why, and what `--work-dir` holds.
+
 ## Replay or discard a message the intake gave up
 
 The daemon gives up on a message whose handling keeps failing, keeps it whole and tells the

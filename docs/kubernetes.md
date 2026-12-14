@@ -7196,6 +7196,38 @@ Git makes that check of a bundle's objects from 2.46.0 on (`VERIFY_BUNDLE_FSCK`,
 The pod's agents run while you copy, so finish steps 1 and 2 while it is still there, and repeat step 1 when step 2 refuses an archive or exits on a git error;
 step 2 starts in a fresh directory of the container each run.
 
+### Saving every issue pod's unpushed work before a project moves
+
+`legion project save-workspaces` is the section above for every issue pod of a project at once, run from an operator's shell before the project moves to another database or another release.
+It reads each working copy the daemon gave an issue or one of its tasks, pushes the commits that no branch, tag or pull request on GitHub holds to a branch of its own, and lists what it cannot save.
+
+```sh
+kubectl -n legion port-forward deploy/legion-<project>-daemon 13370:13370 &
+legion project pause --reason 'the move to the new engine' --port 13370 --operator-token-file operator-token
+legion state --port 13370 --operator-token-file operator-token   # its paused line must wait on no claim
+legion project save-workspaces --work-dir ~/legion-cutover --port 13370
+```
+
+The command refuses a project that is not paused, and one whose pause still waits on a role to stop, and reads no pod then:
+those agents can still change a working copy while it is read.
+It finds the daemon as `legion state` does, through `--port`, `--config` or `LEGION_DAEMON_URL`, and reads the pause from the state route, which takes no bearer; it writes nothing to the daemon and so takes no `--operator-token-file`.
+`--kube-context` names the cluster's kubectl context, and kubectl's current context is the default.
+`--date` names the date the branches carry, today's in UTC by default.
+
+The commits of the issue's own working copy go to `legion/<KEY>.cutover-<YYYYMMDD>`, and a task's copy adds its own part: `legion/<KEY>.cutover-<YYYYMMDD>.<task>`.
+Each push is a fast-forward of that branch or a new branch, never a force, so a second run of the same day adds what the first did not have.
+A branch the pushes left behind is listed, not pushed: the commits of a local branch that no saved working copy holds, and each tracked file a role edited and committed nowhere.
+Commits that change a file under `.github/workflows/` are listed and not pushed, because your own credential may push a workflow that the agents' App could not.
+
+The run changes nothing on a pod's disk, and brings no credential into a pod.
+In the pod it runs `tar`, `find` and `python3 -I` alone, which read no git or jj configuration, so no program a role wrote into the clone's configuration runs ([Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) says why that matters).
+Every git command that reads a pod's objects runs in a container of the daemon's worker image with no network and no credential, which makes a bundle of what the pod holds and origin lacks; the clone in `--work-dir` fetches that bundle with `fetch.fsckObjects`, so a malformed object refuses the fetch.
+So the machine that runs it needs `kubectl` with an operator's context, `docker`, and a `git` whose credential may push the project's repositories.
+
+`--work-dir` holds one bare clone of each repository the pods hold, fetched from GitHub at the run's start, and the archives and bundles of each pod.
+A later run reuses those clones, so it fetches and copies less; the directory holds the project's source and no credential, and you delete it when the move is done.
+The command exits 1 when a pod or a working copy could not be read, or a commit origin lacks was not pushed, and its last line counts both.
+
 ### Running a workload in the cluster from a role
 
 A role sometimes needs something *running* rather than installed — a database for a test, a broker, a second copy of an application under test.

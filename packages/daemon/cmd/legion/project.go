@@ -15,18 +15,21 @@ import (
 )
 
 // newProjectCommand is the operator's hand on the daemon's project as a whole, one command per
-// operator project route (internal/api/pause.go and internal/api/p0_bound.go). pause stops every
-// role of the project but the controller and holds every launch, task and admission until resume
-// lets the held work out through the wake pacing (dispatch://INFRA-3759); set-p0-bound and
-// clear-p0-bound change how many P0 issues may hold a slot outside the admission cap while the
-// daemon runs (dispatch://INFRA-5636). The daemon acts on its own project, so none names one.
+// operator project route (internal/api/pause.go and internal/api/p0_bound.go), and
+// save-workspaces. pause stops every role of the project but the controller and holds every
+// launch, task and admission until resume lets the held work out through the wake pacing
+// (dispatch://INFRA-3759); set-p0-bound and clear-p0-bound change how many P0 issues may hold a
+// slot outside the admission cap while the daemon runs (dispatch://INFRA-5636); save-workspaces
+// pushes what only the paused project's issue pods hold before the project moves
+// (newProjectSaveWorkspacesCommand). The daemon acts on its own project, so none names one.
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
-	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, or change its P0 bound"},
+	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, change its P0 bound, or save its paused issue pods' work"},
 		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),
 		projectCommand("resume", "end the project's pause and let the held work out through the wake pacing", projectResume, stdout, stderr),
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",
 			projectSetP0Bound, stdout, stderr),
 		projectCommand("clear-p0-bound", "return the P0 bound to legion.yaml's admission_p0_bound", projectClearP0Bound, stdout, stderr),
+		newProjectSaveWorkspacesCommand(stdout, stderr),
 	)
 }
 
