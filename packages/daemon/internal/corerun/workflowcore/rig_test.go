@@ -41,6 +41,8 @@ type rig struct {
 	t     *testing.T
 	pool  *pgxpool.Pool
 	clock *clocktest.Fake
+	// reads is each pull request whose merge state the rig's engines asked GitHub for.
+	reads chan engine.PullRequestKey
 }
 
 // newRig seeds the issue standing at at, held by hold where at is held, on a migrated database of
@@ -50,7 +52,7 @@ func newRig(t *testing.T, at phase.Phase, hold *record.Hold) *rig {
 	pool := testpg.ClonePool(t, "legion_workflowcore_test")
 	recordtest.Seed(t, pool, record.Issue{Key: issueKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issueKey, Project: "LEGION", Title: "root", Phase: at, Hold: hold, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, at)
-	return &rig{t: t, pool: pool, clock: clocktest.New(epoch)}
+	return &rig{t: t, pool: pool, clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
 }
 
 // seedEntry raises entry as role's on the issue, on the run of role's step (recordtest.SeedEntry).
@@ -97,8 +99,8 @@ func (r *rig) write(write func(ctx context.Context, tx pgx.Tx) error) {
 // adapter is a new adapter over a new store and engine, as a daemon started again builds them.
 func (r *rig) adapter() workflowcore.Core {
 	records := record.NewStore()
-	return workflowcore.New(records, engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }},
-		slog.New(slog.DiscardHandler)))
+	return workflowcore.New(records, engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch },
+		ReadMergeState: func(pr engine.PullRequestKey) { r.reads <- pr }}, slog.New(slog.DiscardHandler)))
 }
 
 // runner is a new runner of a new adapter on the rig's clock.
