@@ -85,6 +85,9 @@ func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 		t.Errorf("open runs of step 2 at entry 1 holding the start's task under the owed claim = %d, want 1", n)
 	}
 	want.Applied = nil
+	// The record's highest entries are its own (State.Entries), which a raise leaves to the run it
+	// opens: the planner's 1 and the implementer's 1 the start raised.
+	want.Entries = []workflow.RoleEntry{{Role: "implementer", Entry: 1}, {Role: "planner", Entry: 1}}
 	// The record keeps the phase each run's start recorded (record.Run.Phase), which the core's own
 	// raise leaves to the record: the phase of the run's place on its task's line.
 	for i, run := range want.Runs {
@@ -98,11 +101,10 @@ func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 	}
 }
 
-// Where the engine's start raises another entry than the one the core owes, here above an entry a
-// phases row of an earlier release holds, which the core does not read, the apply fails and leaves
-// nothing: no start, no run, no kept effect and the key unspent, so no wait names a run the record
-// does not hold.
-func TestAStartAtAnotherEntryThanTheCoreOwesLeavesNothing(t *testing.T) {
+// The core numbers an entry as the engine raises it, above an entry a phases row of an earlier
+// release holds (State.Entries): the planner's report owes the implementer entry 4 over that row's
+// 3, and the engine's start raises the same.
+func TestAnEntryGoesOnFromAnEarlierReleasesRow(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -112,9 +114,29 @@ func TestAStartAtAnotherEntryThanTheCoreOwesLeavesNothing(t *testing.T) {
 		_, err := tx.Exec(ctx, `update phases set entry = 3 where issue = $1 and role = 'implementer'`, issueKey)
 		return err
 	})
-	_, err := r.runner().Apply(r.t.Context(), issueKey, report.Key, workflow.NewReport(0, report))
-	if err == nil || !strings.Contains(err.Error(), "the core owes entry 1, and the engine's start left that place's run at entry 4") {
-		t.Fatalf("the apply answered %v, want its failure naming entry 1 owed and entry 4 raised", err)
+	got := r.apply(report.Key, workflow.NewReport(0, report))
+	if len(got.Effects) == 0 || got.Effects[0].Kind != workflow.EffectOweTask || got.Effects[0].Owe.Entry != 4 {
+		t.Fatalf("the planner's report emitted %+v, want the implementer owed entry 4", got.Effects)
+	}
+	if starts := r.starts(); len(starts) != 1 || starts[0].Entry != 4 {
+		t.Fatalf("the outbox holds the starts %+v, want the implementer's at entry 4", starts)
+	}
+}
+
+// Where the engine's start raises another entry than the one the core owes, the apply fails and
+// leaves nothing: no start, no run, no kept effect and the key unspent, so no wait names a run the
+// record does not hold.
+func TestAStartAtAnotherEntryThanTheCoreOwesLeavesNothing(t *testing.T) {
+	t.Parallel()
+	r, planned := plannedRig(t)
+	implementer := r.load(workflow.NewRestart(0)).Tasks[0].Line[1].Claim
+	_, err := r.scripted(func(s *workflow.State) { s.Tasks[0].At = 2 },
+		workflow.Effect{Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2,
+			Phase: workflow.Implementing, Entry: 9, Report: planned}},
+		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,
+			Result: workflow.ResultPassed, Record: "rec-plan", Commit: "c1"}}).Apply(r.t.Context(), issueKey, "move", workflow.NewRestart(0))
+	if err == nil || !strings.Contains(err.Error(), "the core owes entry 9, and the engine's start left that place's run at entry 1") {
+		t.Fatalf("the apply answered %v, want its failure naming entry 9 owed and entry 1 raised", err)
 	}
 	if starts := r.starts(); len(starts) != 0 {
 		t.Fatalf("the outbox holds the starts %+v, want none", starts)

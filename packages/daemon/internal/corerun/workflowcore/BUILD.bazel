@@ -36,6 +36,7 @@ go_test(
         "carriers_test.go",
         "completion_test.go",
         "enter_test.go",
+        "entries_test.go",
         "fact_test.go",
         "groups_test.go",
         "moves_test.go",

@@ -12,8 +12,7 @@ const (
 )
 
 // StaleEntryInstruction is what a HANDOFF_STALE_ENTRY refusal tells the worker after the clause that
-// names the entries: the one text intake.StaleEntryInstruction and the plugins' STALE_ENTRY_INSTRUCTION
-// hold.
+// names the entries: the one text the plugins' STALE_ENTRY_INSTRUCTION holds.
 const StaleEntryInstruction = "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"
 
 func retryChangedWords(issue string) string {
@@ -98,15 +97,6 @@ func stoppedSentence(issue, task, reason string) string {
 func lateReportWords(issue, task, reason string, place int64, role string) string {
 	return fmt.Sprintf("%s. Step %d (%s) has ended. This report moved nothing. dispatch steps --issue %s shows how that run ended.",
 		stoppedSentence(issue, task, reason), place, role, issue)
-}
-
-func lateReportNoticeWords(issue, task, reason string, place int64, role, record string, version int64) string {
-	words := fmt.Sprintf("the %s reported step %d of task %s of %s after the stop that ended its run: %s. Its report moved nothing.",
-		role, place, task, issue, stoppedSentence(issue, task, reason))
-	if record != "" {
-		words += fmt.Sprintf(" Read it as handoff record %s version %d.", record, version)
-	}
-	return words
 }
 
 func returnNoStepWords(n int64, task, issue string, reported Phase, roles string) string {
