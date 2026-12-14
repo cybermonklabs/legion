@@ -13,6 +13,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -85,10 +86,9 @@ func newSweepRigVia(t *testing.T, url, deliveryURL string, ttl time.Duration, no
 		session.WithSessionLiveWindow(sweepSessionWindow),
 		session.WithSessionGoneHorizon(sweepSessionWindow),
 	)
-	// A pass runs only on the task holding its machine's durable binding (sessionRelays.owned).
-	// The rig starts no relay - nothing here pulls a consumer - so the binding is held on a relay
-	// set of its own, which the pass reads and nothing else touches; a row that needs the relays'
-	// own list of the binding starts them (startRelays).
+	// A pass runs only on the pod serving its receive term (sessionRelays.owned). The rig
+	// starts no relay, so ownership is held on a relay set of its own; a row that needs
+	// the relays' startup list starts them (startRelays).
 	relays := &sessionRelays{}
 	relays.owned.Store(true)
 	return &sweepRig{
@@ -180,11 +180,11 @@ func TestTheSweepKeepsTheConsumerOfASessionOnAnotherMachine(t *testing.T) {
 	rig.requireConsumer(t, sessionID)
 }
 
-// A task that does not hold its machine's durable binding serves no session consumer of that
-// machine (sessionRelays.owned, the same binding the relays follow), so it sweeps none: its
-// pass does nothing, however plainly its copy of the bucket says the session has ended. Every
-// other row of this file holds the binding, so without this one the whole cmd/listener suite
-// passes with that gate taken out of sessionConsumerSweep.trusted (measured at 726f91df8).
+// A pod that serves no receive term of its machine serves no session consumer of that machine
+// (sessionRelays.owned, the same ownership the relays follow), so it sweeps none: its pass does
+// nothing, however plainly its copy of the bucket says the session has ended. Every other row
+// of this file holds that ownership, so without this one the whole cmd/listener suite passes
+// with that gate taken out of sessionConsumerSweep.trusted (measured).
 func TestTheSweepDeletesNothingWhileAnotherTaskHoldsTheDurableBinding(t *testing.T) {
 	t.Parallel()
 	rig := newSweepRig(t)
@@ -552,6 +552,116 @@ func TestTheSweepsFirstPassUsesTheListOfTheDurableBinding(t *testing.T) {
 	}
 }
 
+type sweepConsumerListPage struct {
+	Total     int                       `json:"total"`
+	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+	Missing   []string                  `json:"missing,omitempty"`
+	Offline   map[string]string         `json:"offline,omitempty"`
+}
+
+type sweepConsumerListServer struct {
+	page atomic.Pointer[sweepConsumerListPage]
+	sent atomic.Int32
+}
+
+// newSweepConsumerListServer keeps real JetStream consumers and selection records, but maps the
+// list request to a handler whose page the test controls, so an offline listing cannot race the
+// real server's complete answer.
+func newSweepConsumerListServer(t *testing.T) (string, *sweepConsumerListServer) {
+	t.Helper()
+	_, uri := testnats.StartConfig(t, `mappings {
+		"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS": "test.sweep.consumer.list"
+	}`, []string{"-js"}, true)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	server := &sweepConsumerListServer{}
+	server.page.Store(&sweepConsumerListPage{})
+	if _, err := conn.Subscribe("test.sweep.consumer.list", func(msg *natsgo.Msg) {
+		server.sent.Add(1)
+		data, err := json.Marshal(server.page.Load())
+		if err != nil {
+			t.Errorf("encode the consumer list page: %v", err)
+			return
+		}
+		if err := msg.Respond(data); err != nil {
+			t.Errorf("answer the consumer list: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	return uri, server
+}
+
+func TestTheSweepKeepsItsCauseAfterIncompleteStartupAndPassLists(t *testing.T) {
+	t.Parallel()
+	uri, server := newSweepConsumerListServer(t)
+	rig := newSweepRigVia(t, uri, uri, time.Hour, heldSweepClock())
+	ctx := testwait.Context(t)
+	const answered, offline = "ses_sweep_partial_answered", "ses_sweep_partial_offline"
+	var infos []*jetstream.ConsumerInfo
+	for _, sessionID := range []string{answered, offline} {
+		rig.register(t, sessionID)
+		info, err := rig.consumers.Info(ctx, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		infos = append(infos, info)
+		if err := rig.harness.sessions.Delete(ctx, sessionID); err != nil {
+			t.Fatal(err)
+		}
+		rig.requireState(t, sessionID, session.Gone)
+	}
+	server.page.Store(&sweepConsumerListPage{
+		Total: 2, Consumers: infos, Missing: []string{infos[1].Name},
+		Offline: map[string]string{infos[1].Name: "consumer peers offline"},
+	})
+	relays := rig.startRelays(t, "test-machine")
+	relays.setOwned(true)
+	testwait.Eventually(t, "the relays to hand over their partial startup list", func() bool {
+		rig.sweep.mu.Lock()
+		defer rig.sweep.mu.Unlock()
+		return !rig.sweep.owed
+	})
+	rig.sweep.mu.Lock()
+	pending := rig.sweep.pendingLocked()
+	rig.sweep.mu.Unlock()
+	if !pending {
+		t.Fatal("the partial startup list settled the sweep's cause")
+	}
+
+	rig.sweep.pass(ctx)
+	rig.requireNoConsumer(t, answered)
+	rig.requireConsumer(t, offline)
+	rig.sweep.mu.Lock()
+	pending = rig.sweep.pendingLocked()
+	rig.sweep.mu.Unlock()
+	if !pending {
+		t.Fatal("the incomplete pass settled its cause while the offline consumer still stands")
+	}
+
+	server.page.Store(&sweepConsumerListPage{Total: 1, Consumers: infos[1:]})
+	rig.sweep.pass(ctx)
+	rig.requireNoConsumer(t, offline)
+	before := server.sent.Load()
+	rig.sweep.pass(ctx)
+	if got := server.sent.Load(); got != before {
+		t.Fatalf("a pass after complete cleanup sent %d new list requests, want none", got-before)
+	}
+
+	rig.sweep.lapsed("")
+	server.page.Store(&sweepConsumerListPage{})
+	rig.sweep.pass(ctx)
+	rig.sweep.mu.Lock()
+	pending = rig.sweep.pendingLocked()
+	rig.sweep.mu.Unlock()
+	if pending {
+		t.Fatal("a complete empty scan kept the sweep's cause")
+	}
+}
+
 // A session record the bucket's maximum age drops, with no delete, took no consumer with it: the
 // session cache's own lapse of that record arms the sweep, which lists at its next pass and
 // deletes the consumer, and lists nothing at once nor after.
@@ -701,7 +811,7 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 			t.Fatalf("the first pass sent %s, want one list", sent)
 		}
 
-		listed, err := rig.consumers.ListSessionConsumers(testwait.Context(t))
+		listed, _, err := rig.consumers.ListSessionConsumers(testwait.Context(t))
 		if err != nil {
 			t.Fatalf("list the consumers the pass left: %v", err)
 		}

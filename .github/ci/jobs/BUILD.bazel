@@ -1067,6 +1067,19 @@ job_steps_test(
     ],
 )
 
+# listener-multiprocess: .github/workflows/ci-job-broker-multiprocess.yaml.
+job_steps_test(
+    name = "listener-multiprocess_steps",
+    data = [
+        ":action_bazel_test",
+        ":action_ci_ok_report",
+        ":action_go_test_events_upload",
+        ":action_setup_bazel",
+        "//:.github/workflows/ci-job-broker-multiprocess.yaml",
+        "//packages/envoy:go.mod",
+    ],
+)
+
 # listener-server-change: .github/workflows/ci-job-listener-server-change.yaml.
 job_steps_test(
     name = "listener-server-change_steps",

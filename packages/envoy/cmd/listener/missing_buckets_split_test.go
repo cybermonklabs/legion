@@ -28,10 +28,12 @@ import (
 // the role bucket is missing: /healthz answers 200 degraded despite the dead watcher, no rewatch
 // reaches it, and after a reconnect the interest copy stops following.
 func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	client := setupTestNATS(t)
-	const consumer = "listener-split-caches"
-	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	rig := startReceiverRig(t, client.Conn.ConnectedUrl(), "split-caches", "pod-a",
+		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	subscribeRoleLane(t, client)
 	registry, conn := openInterestRegistryAlone(t, client)
 	// Closing the registry's own connection ends both watchers. The role watcher's end does
 	// not count: deleting its bucket below leaves the role cache out of every check.
@@ -55,7 +57,7 @@ func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
 	caches := listenerCaches(registry, nil, nil, missing)
 	caches = caches[:len(caches)-1] // no session store in this test
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, consumer: consumer, caches: caches})
+	state.Store(&listenerDeps{client: client, roleLane: client, receiver: rig.receiver, caches: caches})
 	recorder := httptest.NewRecorder()
 	healthzHandler(&state, missing, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var body map[string]any

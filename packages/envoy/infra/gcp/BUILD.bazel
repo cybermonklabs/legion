@@ -80,7 +80,6 @@ go_test(
         "clusteredhub_listener_live_test.go",
         "clusteredhub_listener_livez_live_test.go",
         "clusteredhub_listener_livez_test.go",
-        "clusteredhub_listener_startup_test.go",
         "clusteredhub_listener_test.go",
         "clusteredhub_listener_token_test.go",
         "clusteredhub_live_test.go",

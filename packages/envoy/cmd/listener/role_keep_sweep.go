@@ -246,8 +246,8 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			<-sweep.slots
 			continue
 		}
-		// The handover runs under the sweep's context, which the listener's stop ends with the
-		// sweep's loop (listenerLoops.stop); run counts it for the stop's join too.
+		// The handover runs under the sweep's context, which the listener's receive stop ends with
+		// the sweep's loop (durableReceiver.Stop); run counts it for the stop's join too.
 		admitted := cfg.roleKeepDrains.run(func(context.Context) {
 			waiting := handOverSweptRole(ctx, cfg, role, records, left)
 			release()

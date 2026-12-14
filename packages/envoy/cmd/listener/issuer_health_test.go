@@ -1,18 +1,21 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -20,12 +23,12 @@ import (
 // added to as it was: a pair that is not configured is null, a configured one is false until its
 // issuer is read, and the status code and every other field are the answer's own, a 503 included,
 // so the fields never decide the status. The test reads five answers, each as writeHealth writes
-// it: the handler's starting, waiting (a copied bucket missing at the start) and degraded (a bucket
-// deleted while it runs) answers, a dependency's unhealthy one (dependencyHealth), and a
-// dependency's degraded one with extra fields (dependencyHealthWith), as the cutover marker's
-// stall answer carries.
+// it: the handler's starting (503 until the listener is ready), waiting (a copied bucket missing
+// at the start) and degraded (a bucket deleted while it runs) answers, a dependency's unhealthy
+// one (dependencyHealth), and a dependency's degraded one with extra fields
+// (dependencyHealthWith), as the cutover marker's stall answer carries.
 func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	auth := listenerAPIAuth{verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
 	issuers := func(health *listenerwire.Health) { issuerHealthFields(auth, health) }
 	var starting atomic.Pointer[listenerDeps]
@@ -38,11 +41,18 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	// The server answers, the durable is bound, and the self-health monitor's read found the
 	// deleted role bucket missing, so /healthz answers 200 "degraded".
 	client := setupTestNATS(t)
-	const consumer = "listener-healthz-issuers-with-a-bucket-missing"
-	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	rig := startReceiverRig(t, client.Conn.ConnectedUrl(), "healthz-issuers-with-a-bucket-missing", "pod-a",
+		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	subscribeRoleLane(t, client)
 	if err := bustest.Provision(client.Conn, 1); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
 	if err := client.JS().DeleteKeyValue(bus.RoleClaimBucket); err != nil {
 		t.Fatalf("delete the role bucket: %v", err)
 	}
@@ -52,7 +62,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 		t.Fatalf("control: a read of the deleted role bucket did not find it missing")
 	}
 	var running atomic.Pointer[listenerDeps]
-	running.Store(&listenerDeps{client: client, consumer: consumer, caches: []listenerCache{
+	running.Store(&listenerDeps{client: client, roleLane: client, receiver: rig.receiver, sessions: sessions, caches: []listenerCache{
 		{name: "role claim", cache: pingStreamGone{}, buckets: []string{bus.RoleClaimBucket}, missing: gone},
 	}})
 	degradedError, err := json.Marshal((&bucketsMissingError{buckets: []string{bus.RoleClaimBucket}}).Error())
@@ -70,7 +80,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 			answer: func(w http.ResponseWriter) {
 				healthzHandler(&starting, nil, nil, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			},
-			status: http.StatusOK,
+			status: http.StatusServiceUnavailable,
 			fields: map[string]string{"status": `"starting"`},
 		},
 		{

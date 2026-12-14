@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // freshSessionConsumersOnStream is the shared server's stream in the test's own account, the
@@ -70,6 +71,73 @@ func selectionRecord(t *testing.T, store *consumernames.KVStore, sessionID strin
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}
 	return record
+}
+
+func TestSessionConsumerListingsKeepUsableRecordsFromAnIncompleteScan(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			shapes := loadConsumerListShapes(t)
+			positions := make([]listPosition, 258)
+			for i := range positions {
+				p := shapes.session(t, i)
+				if mode == consumernames.ModeFresh {
+					var info jetstream.ConsumerInfo
+					if err := json.Unmarshal(p.record, &info); err != nil {
+						t.Fatal(err)
+					}
+					info.Name = consumernames.FreshName(consumernames.SessionPrefix)
+					info.Config.Metadata = map[string]string{SessionIDMetadataKey: p.listed}
+					var err error
+					p.record, err = json.Marshal(info)
+					if err != nil {
+						t.Fatal(err)
+					}
+					p.name, p.recordName = info.Name, info.Name
+				}
+				switch i {
+				case 100:
+					p.missing, p.listed = true, ""
+				case 101:
+					p.offline, p.listed = true, ""
+				}
+				positions[i] = p
+			}
+			_, uri := testnats.StartConfig(t, "", nil, true)
+			asked := serveConsumerList(t, uri, shapes, len(positions), positions)
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, append(answered(t), WithConsumerNames(mode))...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(consumers.Close)
+			ctx := testwait.Context(t)
+			sets, complete, err := consumers.SessionConsumerSets(ctx)
+			if err != nil || complete {
+				t.Fatalf("SessionConsumerSets = complete %t, %v; want usable partial results", complete, err)
+			}
+			listed, complete, err := consumers.ListSessionConsumers(ctx)
+			if err != nil || complete {
+				t.Fatalf("ListSessionConsumers = complete %t, %v; want usable partial results", complete, err)
+			}
+			if len(sets) != 256 || len(listed) != 256 {
+				t.Fatalf("the listings hold %d sets and %d consumers, want 256 usable sessions each", len(sets), len(listed))
+			}
+			for i, position := range positions {
+				sessionID := listedSessionID(i)
+				if position.listed == "" {
+					if len(sets[sessionID]) != 0 || listed[sessionID] != nil {
+						t.Errorf("the listings included %s, whose answered record is also missing or offline", sessionID)
+					}
+				} else if set := sets[sessionID]; len(set) != 1 || set[0].Name != position.name || listed[sessionID] == nil || listed[sessionID].Name != position.name {
+					t.Errorf("the listings lost the usable record of %s at position %d", sessionID, i)
+				}
+			}
+			if got, want := asked(), []int{0, 256, 0, 256}; !slices.Equal(got, want) {
+				t.Fatalf("the listings asked for offsets %v, want %v", got, want)
+			}
+		})
+	}
 }
 
 // The fixed mode is the default: it creates today's s-<session id> and reads no selection bucket,

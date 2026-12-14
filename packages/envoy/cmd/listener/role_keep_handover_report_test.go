@@ -113,7 +113,7 @@ func (c *releaseSignalClock) WithTimeout(ctx context.Context, d time.Duration) (
 	}
 }
 
-// mendRelay has relay take connections again after cut, so the client's reconnect completes.
+// mendRelay has relay take connections again after sever, so the client's reconnect completes.
 func mendRelay(relay *listenerRelay) { relay.severed.Store(false) }
 
 // reportRig is one listener whose connection to its server runs through a relay
@@ -230,12 +230,12 @@ func (r *reportRig) loseHeldLaneRead(t *testing.T) {
 	r.relay.drop()
 }
 
-// takeDown refuses the client every connection to its server (listenerRelay.cut) and returns once
+// takeDown refuses the client every connection to its server (listenerRelay.sever) and returns once
 // the client has found its connection gone, so each call it makes waits for a connection that does
 // not come back until the row mends the relay (mendRelay).
 func (r *reportRig) takeDown(t *testing.T) {
 	t.Helper()
-	r.relay.cut()
+	r.relay.sever()
 	testwait.Eventually(t, "the client to find its connection to its server gone", func() bool {
 		return r.harness.client.Connection().Status() == natsgo.RECONNECTING
 	})
