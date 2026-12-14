@@ -78,6 +78,9 @@ type WorkloadRuntimeOptions struct {
 	NATSController NATSClusterController
 	SampleInterval time.Duration
 	ReadyTimeout   time.Duration
+	// NodeLostAfter is how long a process sample waits for a server's node to answer its
+	// read-cgroup before it takes the server's container as lost (defaultNodeLostAfter where 0).
+	NodeLostAfter time.Duration
 	// AuditReads, AuditClock and AuditConnect replace the audit run's reads, its clock and its
 	// pinned connections. Nil reads each server's monitor and asks VARZ as harness-sys; nil
 	// clock is the wall clock; nil connect is ConnectPinnedAuditServer.
@@ -398,6 +401,14 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 // defaultSampleInterval is the cadence of the consumer reads and the process samples where the
 // runtime options name none.
 const defaultSampleInterval = 10 * time.Second
+
+// defaultNodeLostAfter is NodeLostAfter where the runtime options name none. A node answers at its
+// next 200 ms poll, and no kill or restart, which can keep it longer, runs beside a sample: both
+// hold sampleMu.
+const defaultNodeLostAfter = 30 * time.Second
+
+// errNodeSilent ends a read-cgroup request that its node did not answer within NodeLostAfter.
+var errNodeSilent = errors.New("the node answered no read-cgroup")
 
 // newLoadWorkload is a workload of oc under opts that has done no work: it observed no cluster,
 // and each of its collections is empty.
@@ -1673,6 +1684,7 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 		varz   []byte
 		answer nodeAnswer
 		err    error
+		lost   bool
 	}
 	reads := make([]serverRead, len(w.opts.Servers))
 	var asked sync.WaitGroup
@@ -1680,9 +1692,12 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 		asked.Go(func() {
 			if w.opts.StartCluster != nil {
 				reads[i].varz, reads[i].err = w.stepRead(ctx, StepServer{Name: server.Name}, "/varz")
-			} else {
-				reads[i].answer, reads[i].err = w.node(ctx, server.Name, "read-cgroup")
+				return
 			}
+			readCtx, cancel := context.WithTimeoutCause(ctx, cmp.Or(w.opts.NodeLostAfter, defaultNodeLostAfter), errNodeSilent)
+			defer cancel()
+			reads[i].answer, reads[i].err = w.node(readCtx, server.Name, "read-cgroup")
+			reads[i].lost = reads[i].err != nil && ctx.Err() == nil && errors.Is(context.Cause(readCtx), errNodeSilent)
 		})
 	}
 	asked.Wait()
@@ -1691,6 +1706,11 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			w.resources[server.Name] = &R3Process{Name: server.Name, Kind: "nats_server", MemorySource: "cgroup"}
 		}
 		read := reads[i]
+		if w.opts.StartCluster == nil {
+			if err := w.recordContainer(server.Name, read.answer, read.lost); err != nil {
+				return err
+			}
+		}
 		if read.err != nil {
 			return read.err
 		}
@@ -1718,6 +1738,47 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 		}
 	}
 	return w.emit(ctx, "process_sample", w.processSnapshot())
+}
+
+// recordContainer keeps server name's container (R3Process.Container) from its node's read-cgroup
+// answer, or, where lost says its node answered none within NodeLostAfter, keeps the last answer's
+// with the time it was lost. An OOM kill that the answer's memory.events counts, and a lost node,
+// each fail the sample as a dead server does, naming the container's state.
+func (w *loadWorkload) recordContainer(name string, answer nodeAnswer, lost bool) error {
+	resource := w.resources[name]
+	if lost {
+		var container NATSContainer
+		if resource.Container != nil {
+			container = *resource.Container
+		}
+		container.LostAt = new(time.Now().UTC())
+		resource.Container = &container
+		err := fmt.Errorf("load cluster: %s is lost: its node answered no read-cgroup within %s", name, cmp.Or(w.opts.NodeLostAfter, defaultNodeLostAfter))
+		if container.ReadAt == nil {
+			return fmt.Errorf("%w, and never answered one", err)
+		}
+		return fmt.Errorf("%w; its container's last %s", err, container.state())
+	}
+	if answer.At.IsZero() {
+		return nil
+	}
+	container := &NATSContainer{ReadAt: new(answer.At)}
+	if answer.Cgroup != nil {
+		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)
+		container.MemoryMax, container.MemoryEvents = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents
+	}
+	if answer.Proc != nil {
+		container.GoMemLimit = answer.Proc.GoMemLimit
+	}
+	resource.Container = container
+	if container.MemoryEvents["oom_kill"] == 0 {
+		return nil
+	}
+	err := fmt.Errorf("load cluster: %s was OOM-killed: its container's %s; server running %t, PID %d", name, container.state(), answer.Running, answer.PID)
+	if answer.Error != "" {
+		err = fmt.Errorf("%w; its node: %s", err, answer.Error)
+	}
+	return err
 }
 
 // serverProcessSample stitches sampled CPU across a harness-planted restart. The resource's
