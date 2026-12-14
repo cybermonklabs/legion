@@ -565,7 +565,11 @@ func (b *bridge) recordFirst(w *pendingWithdrawal) {
 }
 
 // withdrawRecorded makes w's withdrawal, whose records are durable, and answers its stop where it
-// waits for nothing else.
+// waits for nothing else. A withdrawal durable only once its stop's bound answered the stop
+// without it (expired) is in no stop's answer, so Dispatch hears of it as of one an open finds in
+// the journal (replyWithdrawals), whatever the line's client posts: the reply route takes an error
+// on an attempt already failed or withdrawn as the attempt's answer and writes nothing
+// (packages/envoy/internal/dispatch/api, route_api_v1_messages_{id}_reply+post.go).
 func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
 	b.dropPending(w)
 	for _, l := range w.lines {
@@ -573,6 +577,9 @@ func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
 	}
 	if p := w.p; p.outcome != "" && p.answer == nil && !b.awaitsWithdrawal(p) {
 		b.answerStop(p, p.outcome, p.withdrawn, nil)
+	}
+	if w.expired {
+		b.replyWithdrawals(w.op.records)
 	}
 	b.startQueued()
 }

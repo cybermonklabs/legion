@@ -1385,6 +1385,68 @@ func TestALegacySendWithdrawnBeforeDispatchHeardIsRepliedOnOpen(t *testing.T) {
 	}
 }
 
+// F's withdrawn record syncs only after the stop's bound answered the stop without F: the journal
+// holds F withdrawn, so the bridge answers F's line withdrawn then, and has Dispatch hear of it as
+// it does at an open (replyWithdrawals), never relying on claude-envoy 7.3.0 to post its own reply.
+// Where Dispatch still shows F accepted, which its card shows as delivered, the bridge posts 7.3.0's
+// reply for a Send it withdrew to F's attempt once, within the recovery bound on the bridge's
+// clock, and Dispatch then shows F failed with that reply. Where Dispatch shows that reply already,
+// as after 7.3.0's own post, the bridge reads it and posts nothing.
+func TestALegacySendWithdrawnAfterTheStopsBoundIsRepliedToDispatch(t *testing.T) {
+	for _, posted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "Dispatch shows F accepted", true: "Dispatch shows the reply already"}[posted], func(t *testing.T) {
+			files, clock := &journalFiles{}, &stopClock{}
+			dispatch := newMirrorDispatch(t, clock)
+			r, stop, chain, withdrawal, reason := stoppedLegacySend(t, files, clock, dispatch.reporting(clock))
+			clock.raise(turnStopTimeout)
+			stop.stopAnswer("stop", "stopped")
+			r.endPrompt("prompt", true)
+			chain.noAnswer()
+			refusal := withdrawalReply(reason)
+			if posted {
+				failed := fmt.Sprintf(`"state":"failed","error":%q`, refusal)
+				dispatch.fields.Store(&failed)
+			}
+			files.mu.Lock()
+			files.hold = false
+			files.mu.Unlock()
+			withdrawal.free()
+			if posted {
+				chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
+				r.logged("Dispatch's record of Dispatch message " + releasedCardMessage + " shows")
+				r.quiet()
+				if len(dispatch.replies) != 0 {
+					t.Fatalf("the bridge posted a reply Dispatch shows already: %+v", <-dispatch.replies)
+				}
+				return
+			}
+			var reply heldWire
+			select {
+			case reply = <-dispatch.replies:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("Dispatch never got the reply that the bridge withdrew F, and shows F {%s}; the bridge logged:\n%s", *dispatch.fields.Load(), r.log)
+			}
+			at := <-dispatch.repliedAt
+			t.Logf("the reply of F's late withdrawal reached Dispatch at %v on the bridge's clock, the stop's bound", at)
+			if at > unreadBound {
+				t.Fatalf("the reply came at %v on the bridge's clock, past %v", at, unreadBound)
+			}
+			requireHeldBody(t, reply, fmt.Sprintf(`{"actor":{"id":%q,"kind":"session"},"attempt":1,"error":%q}`, sessionID, refusal))
+			if fields, want := *dispatch.fields.Load(), fmt.Sprintf(`"state":"failed","error":%q`, refusal); fields != want {
+				t.Fatalf("Dispatch shows F {%s}, want {%s}", fields, want)
+			}
+			chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
+			r.quiet()
+			if len(dispatch.replies) != 0 {
+				t.Fatalf("the bridge posted the reply twice: %+v", <-dispatch.replies)
+			}
+			if n := r.writes(releasedCardMessage); n != 0 {
+				t.Fatalf("Claude Code read F %d times, which the journal holds withdrawn", n)
+			}
+		})
+	}
+}
+
 // The current plugin keeps a withdrawal record of its own, so its line keeps the path it has: the
 // stop names it, and the line is answered withdrawn, while the journal's sync of the record is
 // still held.

@@ -927,6 +927,8 @@ func TestASendItsCardWaitsOnIsHandedOverOnceTheFirstReadEnds(t *testing.T) {
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	inbox.writeLine(releasedSendLine(releasedCardMessage, sendScript))
+	// The card comes on a connection of its own, so only the Send's arrival orders the two.
+	r.logged("Envoy delivery " + releasedCardMessage + " waits")
 	cards := r.dialInbox()
 	cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody)))
 	r.logged("Envoy delivery " + releasedCardEvent + " is a card of Dispatch message " + releasedCardMessage)
