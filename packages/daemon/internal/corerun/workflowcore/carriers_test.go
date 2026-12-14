@@ -161,7 +161,9 @@ func TestAnAttestationReadIsQueuedOnce(t *testing.T) {
 func TestAJoinQueuesTheJoinAndKeepsItsStart(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)
-	r.carry("join", func(s *workflow.State) { s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = workflow.WaitJoin, s.Tasks[0].JoinAttempt+1 },
+	r.carry("join", func(s *workflow.State) {
+		s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = workflow.WaitJoin, s.Tasks[0].JoinAttempt+1
+	},
 		workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: 1, Role: "implementer", Place: 2,
 			Phase: workflow.Implementing, From: workflow.Testing, Reason: "input b failed"}})
 	if got := payloads[record.TaskBranch](r, record.TaskBranch{}.OutboxKind()); !reflect.DeepEqual(got, []record.TaskBranch{{Generation: 7, Task: "default", Attempt: 1}}) {
@@ -341,9 +343,9 @@ func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4", MergeState: workflow.MergeStateBlocked,
 		Mergeability: workflow.MergeabilityMergeable, HeadChecks: workflow.HeadChecksRunning, ReviewsRequested: &requested,
 		NullMergeableReads: 2, NullMergeableSince: read, StateReadAt: read, EvidenceReadAt: read.Add(time.Minute), ConflictingHead: "h3",
-		ConflictRead: &record.ConflictRead{Head: "h3", Base: "b1", At: read},
-		MergeForward: &record.MergeForward{Head: "h3", Base: "b1", Role: claim.RoleImplementer, Phase: phase.Reviewing, AskedAt: read},
-		Pushes:       []record.ClassifiedPush{{Before: "h3", SHA: "h4"}},
+		ConflictRead:   &record.ConflictRead{Head: "h3", Base: "b1", At: read},
+		MergeForward:   &record.MergeForward{Head: "h3", Base: "b1", Role: claim.RoleImplementer, Phase: phase.Reviewing, AskedAt: read},
+		Pushes:         []record.ClassifiedPush{{Before: "h3", SHA: "h4"}},
 		ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h4", Body: "fix it"}})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update issues set children_waited_at = $2 where key = $1`, issueKey, epoch)
