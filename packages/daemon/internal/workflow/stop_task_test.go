@@ -437,16 +437,16 @@ func TestAnOwnersStopOfOneTaskHoldsNothing(t *testing.T) {
 
 // A stopped task stands at its place and works there no more: no act of its owner moves it. Task a
 // of `implementer acceptance:owner reviewer` stands at its owner's acceptance, step 2, when its
-// owner stops it. The owner's sign_off naming a is refused 409 TASK_NOT_AT_PHASE; the sign_off
-// naming no task, and the owner's move back to implementing, find no task working at accepting and
-// are refused too. Each changes nothing: a stays stopped at step 2, and no start is queued. A
-// person's request for changes on a stopped task's pull request
+// owner stops it. The owner's sign_off, naming a or naming no task, is refused 409
+// TASK_NOT_AT_PHASE, and so is its move back to implementing, which finds no running step of the
+// task (backwardRefusal) and passed before this rule too. Each changes nothing: a stays stopped at
+// step 2, and no start is queued. A person's request for changes on a stopped task's pull request
 // (TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge) meets the same rule in
 // transition.
 //
 // The fault it catches is a stopped task read as working at its place's phase (its control:
-// actScopeWith without its test of the task's state, under which the sign-off is taken and a
-// moves on).
+// actScopeWith without its test of the task's state, under which both sign-offs are taken, their
+// mark written, and nothing refuses them).
 func TestAStoppedTaskWorksAtNoAct(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -459,7 +459,7 @@ func TestAStoppedTaskWorksAtNoAct(t *testing.T) {
 			signOff.Task = "a"
 			return signOff
 		}},
-		{"the owner's sign-off naming no task", "", func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Fact {
+		{"the owner's sign-off naming no task", "TASK_NOT_AT_PHASE", func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Fact {
 			return rootsSignOff(t, pool, engine, key)
 		}},
 		{"the owner's move back to implementing", "", func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Fact {

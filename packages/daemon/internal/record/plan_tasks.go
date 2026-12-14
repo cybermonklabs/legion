@@ -311,7 +311,7 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 
 // SetStartReadmission writes r as the person's re-admission the next start of task of the plan of
 // issue at generation names (PlanTask.WaitedStart.Readmission), where the task waits at no act for
-// that start: a later version of the plan that ends a stop and leaves the task waiting for its
+// that start: a person's todo on a held root that leaves a held task waiting at no act for its
 // first step, or for the tasks it needs, writes it (workflow's waitAtNoAct), so the start of that step, which
 // admission or a need's completion makes on a later fact (workflow's startReady), names it too.
 // The task's arrival at that step clears it (MoveTask), and a nil r
