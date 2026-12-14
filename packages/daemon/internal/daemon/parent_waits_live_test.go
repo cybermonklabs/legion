@@ -305,10 +305,11 @@ func (r *parentWaitsLive) releaseStopsNothing() {
 
 // Step 3. From the turn it kept, the implementer writes its implement record and reports its
 // completion of the phase. The daemon takes it, and the start that follows, testing, waits for the
-// open child: the root stands in awaiting_children, in admission.blocked naming the child, in
-// neither admission.active nor admission.waiting, with no slot, and its architect gets one
-// awaiting-children notice naming the start it holds and the child. The implementer ends its turn,
-// and over liveSettle nothing changes and nothing repeats.
+// open child: the root stands in awaiting_children, in admission.blocked naming the child, and once
+// the admission pass the completion owes has run, in neither admission.active nor
+// admission.waiting, with no slot; its architect gets one awaiting-children notice naming the start
+// it holds and the child. The implementer ends its turn, and over liveSettle nothing changes and
+// nothing repeats.
 func (r *parentWaitsLive) nextStartWaits() {
 	t := r.t
 	handoff := r.imp.handoff("implement")
@@ -320,14 +321,14 @@ func (r *parentWaitsLive) nextStartWaits() {
 	r.imp.endTurn()
 	r.note("drove the implementer's agent_end: its claim is idle")
 
-	state := r.waitForState(r.key+" in awaiting_children, blocked on "+r.child, func(state api.State) bool {
-		return state.Issues[r.key].Phase == phase.AwaitingChildren && slices.Contains(blockedBy(state, r.key), r.child)
+	// The completion's fact moves the root into awaiting_children; the slot goes back in the
+	// admission pass that fact owes, which runs after it (reason children_wait).
+	state := r.waitForState(r.key+" in awaiting_children with no slot, blocked on "+r.child, func(state api.State) bool {
+		root := state.Issues[r.key]
+		return root.Phase == phase.AwaitingChildren && slices.Contains(blockedBy(state, r.key), r.child) && root.Slot == nil &&
+			!slices.Contains(state.Admission.Active, r.key) && !slices.Contains(state.Admission.Waiting, r.key)
 	})
 	root := state.Issues[r.key]
-	if root.Slot != nil || slices.Contains(state.Admission.Active, r.key) || slices.Contains(state.Admission.Waiting, r.key) {
-		t.Fatalf("%s holds slot %s, admission.active %v, admission.waiting %v; want no slot and in neither list while it waits on %s",
-			r.key, slotOf(root), state.Admission.Active, state.Admission.Waiting, r.child)
-	}
 	r.note("read back: %s in %s, status %s, no slot, in admission.blocked waiting on %v, in neither admission.active %v nor admission.waiting %v",
 		r.key, root.Phase, root.Status, blockedBy(state, r.key), state.Admission.Active, state.Admission.Waiting)
 
@@ -345,8 +346,11 @@ func (r *parentWaitsLive) nextStartWaits() {
 	topic := r.implementerTopic()
 	deadline := time.Now().Add(liveSettle)
 	for time.Now().Before(deadline) {
-		if root := r.issue(r.key); root.Phase != phase.AwaitingChildren || root.Slot != nil {
-			t.Fatalf("%s is %s holding slot %s within %s of the wait, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
+		state := r.d.state()
+		root := state.Issues[r.key]
+		if root.Phase != phase.AwaitingChildren || root.Slot != nil || slices.Contains(state.Admission.Active, r.key) || slices.Contains(state.Admission.Waiting, r.key) {
+			t.Fatalf("%s is %s holding slot %s, admission.active %v, admission.waiting %v within %s of the wait, want awaiting_children with no slot and in neither list",
+				r.key, root.Phase, slotOf(root), state.Admission.Active, state.Admission.Waiting, liveSettle)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
