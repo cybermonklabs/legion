@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  In the controller's session, a side turn (`/btw`, a Dispatch BTW, the stop-time self-check), the
+  handoff, a request made while a compaction runs, and a compaction's conversion up to its cut now
+  carry each message of the controller's job and open records the session already sent, where it
+  went (dispatch://INFRA-6536). Each left them out before, so its request differed from the main
+  request before it from the first such message on, and the provider wrote everything after that
+  message to its cache again. These requests still read nothing from Dispatch and add no such
+  message of their own.
+time: 2026-12-14T02:25:31Z
+custom:
+  Issue: INFRA-6536

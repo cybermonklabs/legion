@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { userTextMessage } from "@legion/pi-shared/context-request";
+import { HANDOFF_PROMPT, userTextMessage } from "@legion/pi-shared/context-request";
 import {
   FIRST_READ_LOOKBACK_MS,
   REQUEST_LABEL,
@@ -458,7 +458,7 @@ describe("the re-read in a model request", () => {
     expect(s.memory.due).toBe(false);
   });
 
-  test("a side turn, a cut conversion and a request while compacting carry nothing and read nothing", async () => {
+  test("a side turn, a cut conversion and a request while compacting in a session that recorded no re-read carry nothing and read nothing", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const s = session(dispatch, { now: START }, [
       messageEntry(user(1)),
@@ -482,6 +482,46 @@ describe("the re-read in a model request", () => {
     ];
     expect(await s.reread(side)).toBeUndefined();
     expect(dispatch.calls).toEqual([]);
+  });
+
+  test("a side turn, the handoff, a cut conversion and a request while compacting carry each re-read message sent where it went, and read and record nothing", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const clock = { now: START };
+    const s = session(dispatch, clock, [messageEntry(user(1))]);
+    const reread = userTextMessage(lastReread(await s.reread([user(1)])));
+    s.branch.push(messageEntry(assistant(2)), messageEntry(user(3)), messageEntry(assistant(4)));
+    // A main-loop request now would read again and add a re-read of the new time.
+    s.memory.due = true;
+    clock.now = START + HOUR;
+    const calls = dispatch.calls.length;
+    const entries = s.branch.length;
+    const conversation = [user(1), assistant(2), user(3), assistant(4)];
+    const kept = [user(1), reread, assistant(2), user(3), assistant(4)];
+    const side = [
+      {
+        role: "developer",
+        attribution: "agent",
+        content: [
+          {
+            type: "text",
+            text: "Ephemeral side-channel turn; reuses current conversation context.",
+          },
+        ],
+      },
+      { role: "user", attribution: "agent", content: [{ type: "text", text: "a question" }] },
+    ];
+    const handoff = {
+      role: "user",
+      attribution: "agent",
+      timestamp: 5,
+      content: [{ type: "text", text: `${HANDOFF_PROMPT}\nKeep it short.` }],
+    };
+    expect(await s.reread([...conversation, ...side])).toEqual([...kept, ...side]);
+    expect(await s.reread([...conversation, handoff])).toEqual([...kept, handoff]);
+    expect(await s.reread([user(1), assistant(2)])).toEqual([user(1), reread, assistant(2)]);
+    expect(await s.reread(conversation, { compacting: true })).toEqual(kept);
+    expect(dispatch.calls).toHaveLength(calls);
+    expect(s.branch).toHaveLength(entries);
   });
 
   test("a message another handler added for the request alone anchors nothing, and the re-read is rebuilt after it", async () => {

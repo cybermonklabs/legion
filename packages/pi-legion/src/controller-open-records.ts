@@ -424,7 +424,8 @@ export interface RereadRequest {
   readonly messages: readonly unknown[];
   /** The session's branch (`sessionManager.getBranch`). */
   readonly branch: readonly unknown[];
-  /** Whether the host is compacting the session now: its conversions carry nothing of this. */
+  /** Whether the host is compacting the session now: a request then reads nothing and adds
+   *  nothing (`rereadRecords`). */
   readonly compacting: boolean;
   /** The read of the records closed since `since` and the open ones (`readOpenRecords` with its
    *  client and project bound), run only when the request reads them again. */
@@ -456,23 +457,24 @@ function anchorOf(messages: readonly unknown[]): unknown {
 }
 
 /**
- * The messages one main-loop provider request of the controller carries: every re-read message the
- * branch records whose anchor the request holds, rebuilt where it went (after its anchor and the
- * messages other handlers added right after it), and a new one after the last message when the
- * request holds none (the first request ever, or the first after a compaction) or `memory.due`
- * says so (the first request of a process or a session, or the one after a read that failed). The
- * read takes the records closed since the last read that answered: this process's, else the one
- * the branch records, else `FIRST_READ_LOOKBACK_MS` back. Undefined when the request carries no
- * such message, and for a request that is not the main loop's: a side turn, the handoff prompt, a
- * conversion up to a compaction's cut, or any request while the host compacts.
+ * The messages one provider request of the controller carries: every re-read message the branch
+ * records whose anchor the request holds, rebuilt where it went (after its anchor and the messages
+ * other handlers added right after it). A main-loop request also carries a new one after its last
+ * message when it holds none (the first request ever, or the first after a compaction) or
+ * `memory.due` says so (the first request of a process or a session, or the one after a read that
+ * failed). The read takes the records closed since the last read that answered: this process's,
+ * else the one the branch records, else `FIRST_READ_LOOKBACK_MS` back. A request that is not the
+ * main loop's (a side turn, the handoff prompt, a conversion up to a compaction's cut, or any
+ * request while the host compacts) reads nothing, records nothing and adds no message: it
+ * converts the conversation the main loop's requests sent, so with their re-read messages at the
+ * same places it repeats their bytes up to its own new messages, as the provider's prompt cache
+ * needs. Undefined when the request carries no re-read message.
  */
 export async function rereadRecords(
   request: RereadRequest,
   memory: RereadMemory
 ): Promise<unknown[] | undefined> {
   const { messages, branch } = request;
-  if (isSideTurn(messages) || isHandoffPrompt(messages) || request.compacting) return undefined;
-  if (branchPosition(messages, branch).at === "before") return undefined;
   // A copy of the message the request already carries, as another handler left it, is not added
   // twice.
   if (leadingText(messages.at(-1), "user")?.startsWith(REREAD_MARKER) === true) return undefined;
@@ -494,6 +496,14 @@ export async function rereadRecords(
   for (const [index, message] of messages.entries()) {
     rebuilt.push(message);
     for (const reread of after.get(index) ?? []) rebuilt.push(userTextMessage(reread.text));
+  }
+  if (
+    isSideTurn(messages) ||
+    isHandoffPrompt(messages) ||
+    request.compacting ||
+    branchPosition(messages, branch).at === "before"
+  ) {
+    return present.length === 0 ? undefined : rebuilt;
   }
   let text = memory.text;
   if (memory.due || text === undefined || present.length === 0) {

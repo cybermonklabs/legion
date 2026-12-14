@@ -611,8 +611,8 @@ export default function legionExtension(pi: PiApi): void {
    * Whether the host is compacting `sessionID` now, read off the live `AgentSession` in the host's
    * roster as pi-envoy reads it for people's answers (`liveSessionCompacting`). A host with no
    * roster, a session the roster does not list, and a read that throws read as not compacting; the
-   * re-read then still leaves a compaction's conversion alone by where the request ends on the
-   * branch (`branchPosition`).
+   * re-read still knows a compaction's conversion by where the request ends on the branch
+   * (`branchPosition`), and reads and adds nothing there.
    */
   const hostCompacting = async (sessionID: string): Promise<boolean> => {
     try {
