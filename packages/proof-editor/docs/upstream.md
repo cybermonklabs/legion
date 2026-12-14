@@ -116,6 +116,8 @@ The native parse guard and nesting refusals keep their own counts and precedence
 The latter counts, for each delimiter kind, the lesser of what can open and what can close: characters for `*` and `_`, one per tilde run, plus label openers and one for an inline code span or address.
 Its last run also counts toward possible closers, since the end of a cut prefix can let that run close where the character after it did not.
 The per-kind refusal rows and the long-run rows in `tests/element-stop.test.ts` keep nesting before a stop refused, including three levels from each six-character attention run.
+A stop at an attention match whose nesting may pass the bound needs the closing runs, so its nesting read is the whole Markdown: `src/element-stop.ts` lets the parse read on past that stop, counting nothing more, and `src/engine-host.ts` answers the stop from that parse rather than reading the Markdown a second time.
+`TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText`'s `*~a…~*…/Parse` leaf crosses such a stop between 13,104 and 26,208 units.
 
 `src/code-span-lines.ts` accepts a per-write preferred inline-code fence width so a source-preserving excerpt can keep its original fence.
 The handler accepts it only when it is a positive safe integer and no backtick run in the value has that width; otherwise it uses `fenceOf`.

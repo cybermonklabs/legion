@@ -134,8 +134,9 @@ type ReadPolicy struct {
 	// (ElementBudget.Limit), and otherwise answers its own count (ReadResult.GuardNodes). A stopped
 	// read answers an earlier block-nesting refusal from its parse; if typed or potentially nested
 	// inline syntax requires another read, it reads only the relevant prefix, except where a typed
-	// block or attention match needs the whole Markdown, and answers an earlier nesting refusal.
-	// Otherwise it answers a
+	// block needs the whole Markdown, and answers an earlier nesting refusal. A stop at an attention
+	// match whose nesting may pass the bound needs the whole Markdown too, so the parse reads on
+	// past it, counting nothing more, in place of that second read. Otherwise it answers a
 	// Refusal whose Message is {"at": the byte offset where the parse stopped, "stopped": true}.
 	// A read whose tables would pad their short rows with more empty cells than the write may
 	// still add (ElementBudget.Padding) is refused once it is weighed, before its document is built
