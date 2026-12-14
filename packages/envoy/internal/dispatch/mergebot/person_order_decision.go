@@ -39,19 +39,24 @@ func personOrderHeadCovered(ctx context.Context, repo, base, from, to string, wo
 	return answer.Answers[0].BaseMergesOnly || answer.Answers[0].ForwardMergeOnly, nil
 }
 
-// PersonOrderStore reads the answered order asks and keeps the order journal. A Bot whose Store
-// lacks it follows no order, so the window's hold stands; mergebotstore.Store implements it.
-type PersonOrderStore interface {
+// PersonOrderReader reads the answered order asks with Dispatch's judgement of who answered each
+// (asks.OrderAnswers, which cmd/dispatch's merge bot store wraps). A Bot whose Store lacks it
+// follows no order, so the window's hold stands.
+type PersonOrderReader interface {
 	PersonOrderCandidates(context.Context) ([]PersonOrderCandidate, error)
+}
+
+// PersonOrderStore keeps the order journal; mergebotstore.Store implements it.
+type PersonOrderStore interface {
 	RecordPersonOrder(context.Context, PersonOrderJournal) error
 }
 
 func (b *Bot) readPersonOrders(ctx context.Context, repo string, seen evaluated) (map[int]PersonOrderPlacement, []PersonOrderResult, error) {
-	store, ok := b.Store.(PersonOrderStore)
+	orders, ok := b.Store.(PersonOrderReader)
 	if b.Modes.Of(repo) != ModeLand || repo != "cybermonklabs/legion" || !ok {
 		return nil, nil, nil
 	}
-	candidates, err := store.PersonOrderCandidates(ctx)
+	candidates, err := orders.PersonOrderCandidates(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

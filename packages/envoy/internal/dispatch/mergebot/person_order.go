@@ -2,13 +2,10 @@ package mergebot
 
 import (
 	"fmt"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type PersonOrderDecision string
@@ -29,11 +26,20 @@ type PersonOrder struct {
 	AnswerEventID int64
 }
 
+// PersonOrderCandidate is one answered order ask as Dispatch's asks package reads it
+// (asks.OrderAnswers): the ask's words, the answer's choice, and Dispatch's own judgement of
+// whether the proven person the answer names gave it, under the approve scope.
 type PersonOrderCandidate struct {
-	Ask           model.Ask
-	AnswerActor   model.Actor
-	AnswerEventID int64
-	ReadError     string
+	AskID, IssueKey, Question string
+	Options                   []string
+	Answered                  bool
+	Selected                  []string
+	Text                      *string
+	AnsweredAt                time.Time
+	AnswerEventID             int64
+	ProvenPerson              bool
+	ApproveScope              bool
+	ReadError                 string
 }
 
 type PersonOrderResult struct {
@@ -55,24 +61,27 @@ type PersonOrderJournal struct {
 	CoveredHead   string
 }
 
-var personOrderLine = regexp.MustCompile(`^Merge bot order: cybermonklabs/legion#([0-9]+) at ([0-9a-fA-F]{40})$`)
+// PersonOrderQuestionPrefix starts the question of every order ask; its reader passes it to
+// asks.OrderAnswers.
+const PersonOrderQuestionPrefix = "Merge bot order: "
+
+var personOrderLine = regexp.MustCompile(`^` + regexp.QuoteMeta(PersonOrderQuestionPrefix) + `cybermonklabs/legion#([0-9]+) at ([0-9a-fA-F]{40})$`)
 
 func parsePersonOrder(candidate PersonOrderCandidate) (PersonOrder, string) {
-	ask := candidate.Ask
-	order := PersonOrder{AskID: ask.ID, AnswerEventID: candidate.AnswerEventID}
-	if ask.IssueKey != nil {
-		order.Link = "dispatch://" + *ask.IssueKey + "/ask/" + ask.ID
+	order := PersonOrder{AskID: candidate.AskID, AnswerEventID: candidate.AnswerEventID}
+	if candidate.IssueKey != "" {
+		order.Link = "dispatch://" + candidate.IssueKey + "/ask/" + candidate.AskID
 	}
-	if ask.Answer != nil {
-		order.AnsweredAt = ask.Answer.At
-		if len(ask.Answer.Selected) == 1 {
-			order.Decision = PersonOrderDecision(ask.Answer.Selected[0])
+	if candidate.Answered {
+		order.AnsweredAt = candidate.AnsweredAt
+		if len(candidate.Selected) == 1 {
+			order.Decision = PersonOrderDecision(candidate.Selected[0])
 		}
 	}
-	if ask.IssueKey == nil || *ask.IssueKey == "" {
+	if candidate.IssueKey == "" {
 		return order, "order ask is on no issue"
 	}
-	line, _, _ := strings.Cut(ask.Question, "\n")
+	line, _, _ := strings.Cut(candidate.Question, "\n")
 	parts := personOrderLine.FindStringSubmatch(line)
 	if parts == nil {
 		return order, "invalid order question"
@@ -85,32 +94,30 @@ func parsePersonOrder(candidate PersonOrderCandidate) (PersonOrder, string) {
 	if candidate.ReadError != "" {
 		return order, "unreadable ask: " + candidate.ReadError
 	}
-	if ask.Kind != "question" || ask.State != "answered" || ask.Answer == nil {
+	if !candidate.Answered {
 		return order, "not an answered question"
 	}
-	answer := ask.Answer
-	if len(ask.Options) != 3 {
+	if len(candidate.Options) != 3 {
 		return order, "order must offer exactly three options"
 	}
 	options := map[string]bool{string(PersonOrderNext): false, string(PersonOrderAtRank): false, string(PersonOrderKeepHold): false}
-	for _, option := range ask.Options {
-		seen, found := options[option.Label]
+	for _, label := range candidate.Options {
+		seen, found := options[label]
 		if !found || seen {
 			return order, "invalid order options"
 		}
-		options[option.Label] = true
+		options[label] = true
 	}
-	if answer.Text != nil && *answer.Text != "" {
+	if candidate.Text != nil && *candidate.Text != "" {
 		return order, "answer has text"
 	}
-	if len(answer.Selected) != 1 || !options[answer.Selected[0]] {
+	if len(candidate.Selected) != 1 || !options[candidate.Selected[0]] {
 		return order, "answer must select exactly one order option"
 	}
-	actor := candidate.AnswerActor
-	if answer.At.IsZero() || answer.User == "" || actor.Kind != "user" || !actor.Proven || model.CanonicalLogin(actor.ID) != model.CanonicalLogin(answer.User) {
+	if candidate.AnsweredAt.IsZero() || !candidate.ProvenPerson {
 		return order, "answering person is not proven"
 	}
-	if !reflect.DeepEqual(actor.Act, answer.Act) || !answer.Act.Holds(model.ScopeApprove) {
+	if !candidate.ApproveScope {
 		return order, "answer was not made with approve scope"
 	}
 	return order, ""

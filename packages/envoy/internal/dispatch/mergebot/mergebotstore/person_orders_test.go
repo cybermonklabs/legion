@@ -1,91 +1,12 @@
 package mergebotstore_test
 
 import (
-	"encoding/json"
-	"fmt"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-func TestPersonOrderCandidatesReadAnsweredQuestionsAndOriginalActor(t *testing.T) {
-	t.Parallel()
-	s, pool := openStore(t)
-	for _, statement := range []string{
-		`insert into projects(key,name,default_assignee) values('TEST','Test','alice')`,
-		`insert into issues(key,project_key,number,title,status,created_by,rank) values('TEST-1','TEST',1,'A change','todo','{"kind":"user","id":"alice"}','U')`,
-	} {
-		if _, err := pool.Exec(t.Context(), statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	answer := model.AskAnswer{User: "alice", Selected: []string{"Next, despite the hold"}, At: at}
-	options := []model.AskOption{{Label: "Next, despite the hold"}, {Label: "At its rank, despite the hold"}, {Label: "Keep the hold"}}
-	answerJSON, _ := json.Marshal(answer)
-	optionsJSON, _ := json.Marshal(options)
-	actor := `{"kind":"user","id":"alice","proven":true}`
-	seed := func(question, state string, withEvent bool) string {
-		t.Helper()
-		id := uuid.NewString()
-		var savedAnswer any = string(answerJSON)
-		if state == "open" {
-			savedAnswer = nil
-		}
-		_, err := pool.Exec(t.Context(), `insert into asks(id,issue_key,author,question,options,state,answer) values($1,'TEST-1','{"kind":"session","id":"agent"}',$2,$3::jsonb,$4,$5::jsonb)`, id, question, string(optionsJSON), state, savedAnswer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if withEvent {
-			payload := fmt.Sprintf(`{"id":%q,"answer":%s}`, id, answerJSON)
-			_, err = pool.Exec(t.Context(), `insert into events(issue_key,seq,type,actor,payload,notify) values('TEST-1',(select coalesce(max(seq),0)+1 from events where issue_key='TEST-1'),'ask.answered',$1::jsonb,$2::jsonb,false)`, actor, payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		return id
-	}
-	prefix := "Merge bot order: cybermonklabs/legion#7 at " + strings.Repeat("a", 40)
-	good := seed(prefix, "answered", true)
-	unproved := seed(prefix+"\nOther", "answered", false)
-	malformed := seed("Merge bot order: malformed", "answered", true)
-	badAnswer := seed(prefix+"\nBad answer", "answered", false)
-	if _, err := pool.Exec(t.Context(), `update asks set answer = '"not an answer"'::jsonb where id = $1`, badAnswer); err != nil {
-		t.Fatal(err)
-	}
-	seed(prefix, "open", false)
-	seed("Not an order\n"+prefix, "answered", true)
-	payload := fmt.Sprintf(`{"id":%q,"answer":%s,"restored":true}`, good, answerJSON)
-	if _, err := pool.Exec(t.Context(), `insert into events(issue_key,seq,type,actor,payload,notify) values('TEST-1',(select max(seq)+1 from events where issue_key='TEST-1'),'ask.answered','{"kind":"user","id":"bob","proven":true}',$1::jsonb,false)`, payload); err != nil {
-		t.Fatal(err)
-	}
-	restored := fmt.Sprintf(`{"id":%q,"answer":%s,"restored":true}`, unproved, answerJSON)
-	if _, err := pool.Exec(t.Context(), `insert into events(issue_key,seq,type,actor,payload,notify) values('TEST-1',(select max(seq)+1 from events where issue_key='TEST-1'),'ask.answered',$1::jsonb,$2::jsonb,false)`, actor, restored); err != nil {
-		t.Fatal(err)
-	}
-	candidates, err := s.PersonOrderCandidates(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(candidates) != 4 {
-		t.Fatalf("got %d candidates, want 4: %+v", len(candidates), candidates)
-	}
-	selected, results := mergebot.SelectPersonOrders(candidates)
-	if len(selected) != 1 || selected[7].AskID != good {
-		t.Fatalf("selected=%+v", selected)
-	}
-	reasons := map[string]string{}
-	for _, result := range results {
-		reasons[result.Candidate.Ask.ID] = result.Reason
-	}
-	if reasons[good] != "" || reasons[unproved] == "" || reasons[malformed] == "" || reasons[badAnswer] == "" {
-		t.Fatalf("reasons=%+v", reasons)
-	}
-}
 
 func TestPersonOrderJournalUpdatesTheSameAnswerWithoutLosingOtherAnswers(t *testing.T) {
 	t.Parallel()

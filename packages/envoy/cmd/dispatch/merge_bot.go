@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -55,7 +56,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		CIMode:          boot.MergeBotCI,
 		GroupSizes:      boot.MergeBotGroupSizes,
 		GateAbsentAllow: boot.MergeBotGateAbsentAllow,
-		Store:           records,
+		Store:           mergeBotRecords{Store: records, pool: pool},
 		GitHub:          &reads,
 		Stagings:        records,
 		StagingDispatch: mergebotgithub.NewLandWrites(gitHub, pool),
@@ -88,6 +89,31 @@ func (t mergeBotTokens) ContentsWriteToken(ctx context.Context, repo string) (st
 	}
 	token, _, err := t.client.RepositoryContentsWriteToken(githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name)
 	return token, err
+}
+
+// mergeBotRecords is the merge bot's store with the answered order asks it reads beside the
+// journal: the asks package reads them and judges who answered (asks.OrderAnswers), since the bot
+// may not import Dispatch's model.
+type mergeBotRecords struct {
+	*mergebotstore.Store
+	pool *store.Pool
+}
+
+func (r mergeBotRecords) PersonOrderCandidates(ctx context.Context) ([]mergebot.PersonOrderCandidate, error) {
+	answers, err := asks.OrderAnswers(ctx, r.pool, mergebot.PersonOrderQuestionPrefix)
+	if err != nil {
+		return nil, err
+	}
+	candidates := make([]mergebot.PersonOrderCandidate, len(answers))
+	for i, a := range answers {
+		candidates[i] = mergebot.PersonOrderCandidate{
+			AskID: a.AskID, IssueKey: a.IssueKey, Question: a.Question, Options: a.Options,
+			Answered: a.Answered, Selected: a.Selected, Text: a.Text, AnsweredAt: a.AnsweredAt,
+			AnswerEventID: a.AnswerEventID, ProvenPerson: a.ProvenPerson, ApproveScope: a.ApproveScope,
+			ReadError: a.ReadError,
+		}
+	}
+	return candidates, nil
 }
 
 // startMergeBotLoop launches the existing loop only for an enabled repository.
