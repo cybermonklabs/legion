@@ -788,6 +788,7 @@ func (e *r4NativeEphemeralStack) launch(t *testing.T) {
 		Env:           e.env,
 		Without:       e.without,
 	})
+	identifierObserveOutput(proc)
 	proc.waitHealthy(t)
 	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
 	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
