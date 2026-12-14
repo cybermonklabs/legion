@@ -226,3 +226,100 @@ func TestALeftReviewersCompletionIsRecordedWhileTheImplementersStartWaitsForAppr
 		t.Fatalf("facts after the implementer's completion at its waiting step = %#v, want none", got)
 	}
 }
+
+// Task c reads implementation tasks a and b, and its line is `reviewer tester`: its review step
+// attests both. Its tester's turn can outlast a move of c back to the review step, so the tester's
+// failing report of the testing it finished comes in while c stands at a step that attests two
+// inputs. That report is of a step c has left, which attests nothing (workflow's
+// completionAttestations): it names no failed input of the review step, and is recorded on the
+// tester's row as the workflow records a role that left its phase (workflow's leftItsPhase). The
+// same report naming failed inputs is refused FAILED_TASKS_UNEXPECTED, as the workflow refuses any
+// completion that is not current and names them, and nothing of it is recorded.
+func TestALeftTestersFailingReportNamesNoInputOfTheStepItsTaskMovedBackTo(t *testing.T) {
+	const key = "LEGION-208"
+	h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3})
+	records := record.NewStore()
+	ctx := context.Background()
+	step := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	// The plan's rows first: a plan of several tasks stands where the test puts it, and the issue is
+	// seeded at c's review over them (recordtest.SeedAt).
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: time.Now()}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, id := range []string{"a", "b"} {
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, State: record.TaskPassed, Place: step})
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: string(claim.RoleImplementer), Type: plan.TypeImplementation, Agent: claim.Agent("implementer-" + id)})
+		}
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a", "b"}, State: record.TaskRunning, Place: step})
+		steps = append(steps,
+			record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: string(claim.RoleReviewer), Type: plan.TypeReview, Agent: claim.Agent(claim.RoleReviewer)},
+			record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 2, Role: string(claim.RoleTester), Type: plan.TypeTesting, Agent: claim.Agent(claim.RoleTester)})
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MarkRunStarted(ctx, tx, key, 1, key, time.Now(), true); err != nil {
+			return err
+		}
+		for _, id := range []string{"a", "b"} {
+			if err := records.SetPassedHead(ctx, tx, key, 1, id, "source-"+id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedIssueAt(t, h, key, phase.Reviewing)
+	tester := newLiveClaim(t, h, key, claim.RoleTester)
+	// The tester's run of c's testing step, on the entry its start raised, which c's move back to
+	// the review step ended.
+	var run record.Run
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		started := time.Now()
+		var err error
+		run, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.RunStart{
+			Claim: tester.token, StartedAt: started, Entry: record.RunEntry{Entry: 1, Task: "Test the work of A and B."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
+					Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(claim.RoleTester),
+					Agent: string(tester.token), Generation: ref.Generation(), StartedAt: &started}
+			},
+		})
+		if err != nil {
+			return err
+		}
+		_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tester.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: phase.Testing,
+		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
+	report := HandoffCompleteRequest{Summary: "A fails its case", Verdict: "fail", Commit: "joined-head", HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}
+
+	naming := report
+	naming.FailedTasks, naming.GrantID = []string{"a"}, tester.grant(t)
+	refused(t, h.complete(naming), http.StatusConflict, "FAILED_TASKS_UNEXPECTED")
+	if keys := completionKeys(t, h, key); len(keys) != 0 {
+		t.Fatalf("the left report naming failed inputs spent completion keys %v, want none", keys)
+	}
+	if row := phaseRowOf(t, h, key, claim.RoleTester); row != nil && row.Completed() {
+		t.Fatalf("the tester's row after the refused report = %+v, want no completion recorded", *row)
+	}
+
+	before := len(facts.recorded())
+	report.GrantID = tester.grant(t)
+	completion(t, h.complete(report))
+	got := facts.recorded()[before:]
+	if len(got) != 1 {
+		t.Fatalf("facts after the tester's left report = %#v, want its one completion", got)
+	}
+	if done, ok := got[0].(intake.HandoffComplete); !ok || done.Role != claim.RoleTester || len(done.FailedTasks) != 0 {
+		t.Fatalf("the fact after the tester's left report = %#v, want the tester's completion naming no failed input", got[0])
+	}
+	if row := phaseRowOf(t, h, key, claim.RoleTester); row == nil || !row.Completed() {
+		t.Fatalf("the tester's row after its left report = %+v, want its completion recorded", row)
+	}
+}

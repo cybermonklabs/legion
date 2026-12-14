@@ -517,15 +517,21 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.completionAlreadyRecorded(w, r, role, position.task, stands, pass, received)
 		return
 	}
-	failedTasks, refusal := intake.AttestationReport(position.plan, position.task, position.at.Position, req.FailedTasks,
-		req.Verdict == "fail" || role == claim.RoleReviewer && (len(req.FailedTasks) > 0 || reportRow.Decision != nil && reportRow.Decision.State == "changes_requested"))
-	if refusal != nil {
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
-	}
-	if role == claim.RoleReviewer && len(req.FailedTasks) > 0 && reportRow.Decision != nil && reportRow.Decision.State == "approved" {
-		s.writeFailure(w, r, http.StatusConflict, "FAILED_TASKS_NEED_REJECTION", "the review approved this round but its completion names failed inputs; request changes before reporting failures; nothing was recorded")
-		return
+	// A completion of a step its task has left is the workflow's to judge: it attests nothing, and
+	// failed inputs it names are refused there (workflow's completionAttestations).
+	failedTasks := req.FailedTasks
+	if position.currentAtStep(role) {
+		var refusal *intake.Refusal
+		failedTasks, refusal = intake.AttestationReport(position.plan, position.task, position.at.Position, req.FailedTasks,
+			req.Verdict == "fail" || role == claim.RoleReviewer && (len(req.FailedTasks) > 0 || reportRow.Decision != nil && reportRow.Decision.State == "changes_requested"))
+		if refusal != nil {
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+			return
+		}
+		if role == claim.RoleReviewer && len(req.FailedTasks) > 0 && reportRow.Decision != nil && reportRow.Decision.State == "approved" {
+			s.writeFailure(w, r, http.StatusConflict, "FAILED_TASKS_NEED_REJECTION", "the review approved this round but its completion names failed inputs; request changes before reporting failures; nothing was recorded")
+			return
+		}
 	}
 	switch {
 	case recordBacked:

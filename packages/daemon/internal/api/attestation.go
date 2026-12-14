@@ -21,6 +21,19 @@ func failedTasksKey(tasks []string) string {
 	return ":failedTasks:" + string(encoded)
 }
 
+// currentAtStep says whether role's completion is current where its task stands, the one
+// completion the workflow attests and judges failed inputs of (workflow's completionAttestations):
+// of the phase the task stands at, where its claim ran a run of a known phase, and from the role of
+// the step there. Any other is of a step the task has left, so that step's wait, inputs and
+// failed inputs are not its own, and the workflow records or refuses it.
+func (p completionPosition) currentAtStep(role claim.Role) bool {
+	if p.ran && p.completion != p.phase {
+		return false
+	}
+	step, ok := record.StepAt(p.steps, p.at)
+	return !ok || step.Role == string(role)
+}
+
 // readAttestation does GitHub I/O before the fact lock. An unchanged joined read already has
 // ancestry evidence from the outbox. Every other read must contain each recorded source SHA;
 // a failed read is refused, so no completion can silently turn an outage into a passing proof.
@@ -29,13 +42,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		return nil, true
 	}
 	step, ok := record.StepAt(p.steps, p.at)
-	if !ok || !record.AttestingStep(step) && step.Type != plan.TypeImplementation {
-		return nil, true
-	}
-	// The workflow attests only a current completion (workflow's completionAttestations): one of
-	// the phase the task stands at, from the role of the step there. Any other is of a step the task
-	// has left, so this step's wait and inputs are not its own, and the workflow records or refuses it.
-	if p.ran && p.completion != p.phase || step.Role != string(role) {
+	if !ok || !record.AttestingStep(step) && step.Type != plan.TypeImplementation || !p.currentAtStep(role) {
 		return nil, true
 	}
 	task, _ := p.plan.TaskOf(p.task)
