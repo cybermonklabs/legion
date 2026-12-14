@@ -19,13 +19,13 @@ check and ShellCheck share one pooled command: the contract check runs only whil
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
 
-lint-fast queues its twenty-five commands the same way, in two groups.
-Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel:
+lint-fast queues its twenty-four commands the same way, in two groups.
+Twenty-three are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel:
 the install gives them node_modules, the bun.lock check rewrites bun.lock, which
 check-playwright-version.sh and the tree-wide scans read, and setup-bazel puts bazel on the PATH.
 The first of them runs the image trigger check and then `bazel/test-inventory.sh`, the job's only
 Bazel command, and fails when either failed; the test inventory's bound, 2 minutes, is a `timeout`
-from its own start. The ignored-directories case reads tracked paths and `REPO.bazel` without Bazel.
+from its own start.
 gofmt is queued after setup-go, since it takes the PATH setup-go leaves.
 Its wait comes before "Keep the bun test reports", since the worker tar test runs in its pool.
 
@@ -59,7 +59,7 @@ So the checks that end in seconds and read the checkout alone run in lint-fast, 
 Each check is in one of the two jobs, so a merge group runs each of them once.
 Two of them failed merge groups after the hold: the tree half of `.github/scripts/check-ci-images.sh` refused a Postgres image no row named (group 71, run 49239033676), and `.github/scripts/check-ci-tools.sh` refused release URLs no row named (group 72, run 49263173890).
 The image trigger check failed `lint` in merge-group runs 49038972667, 49142183603 and 49143973464, each time on a path the worker image reads that its trigger did not cover; it took 169 s at the median and 278 s at most in lint's pull-request runs of 2026-12-10, and the test inventory 10 s and 16 s, so lint-fast stays well under 10 minutes with them.
-The whole-tree Biome check and the ignored-directories case also run in lint-fast.
+The whole-tree Biome check also runs in lint-fast.
 
 These stay in `lint`: the daemon API contract check and ShellCheck, which compare with a base commit; the Gazelle diff and the other inventory cases, which load Bazel's graph and run go after the `go-notices` restore; the release notices and the release-path check, which read Go's module cache; and the boundary step.
 
