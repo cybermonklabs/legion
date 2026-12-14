@@ -993,7 +993,31 @@ for (const [before, after, runs, typed] of [
   ["- a|> y", "- a\n- |\\> y", plainItems("a", "> y"), plainItems("a", "Zed> y")],
   ["- a|```js", "- a\n- |\\```js", plainItems("a", "```js"), plainItems("a", "Zed```js")],
   ["- a|~~~ y", "- a\n- |\\~~~ y", plainItems("a", "~~~ y"), plainItems("a", "Zed~~~ y")],
-  ["- a|<div> y", "- a\n- |\\<div> y", plainItems("a", "<div> y"), plainItems("a", "Zed<div> y")],
+  [
+    "- a|<div> y",
+    "- a\n- |[]()<div> y",
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["<div>", "html"],
+          [" y", ""],
+        ],
+      ],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["<div>", "html"],
+          [" y", ""],
+        ],
+      ],
+    ],
+  ],
   [
     "- a|:::note y",
     "- a\n- |\\:::note y",

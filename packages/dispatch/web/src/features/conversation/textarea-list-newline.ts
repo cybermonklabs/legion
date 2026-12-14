@@ -212,6 +212,76 @@ function loneBackslashEnds(
   return backslashes % 2 === 1 && unitEdge(text, nodes, cut - 1) === cut - 1;
 }
 
+/** A split can make literal delimiters flank words, or expose a shortcut reference or an
+ *  autolink. The original text leaf distinguishes those characters from existing marks; a link's
+ *  own words are its mark's, and an autolink is already a unit, so neither is literal here. */
+function literalTextAt(
+  nodes: readonly Inline[],
+  at: number
+): Extract<Inline, { readonly type: "text" }> | undefined {
+  for (const node of nodes) {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start === undefined || end === undefined || at < start || at >= end) continue;
+    if (node.type === "text") return node;
+    if (node.type === "link" || node.type === "linkReference") return undefined;
+    if ("children" in node) {
+      const found = literalTextAt(node.children, at);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+/** Whether a delimiter run between `before` and `after` can open (`left`) or close (`right`), by
+ *  CommonMark's flanking rules; a line's start or end is whitespace. */
+function flanking(before: string, after: string) {
+  const space = (char: string) => char === "" || /\s/u.test(char);
+  const mark = (char: string) => /[\p{P}\p{S}]/u.test(char);
+  return {
+    left: !space(after) && (!mark(after) || space(before) || mark(before)),
+    right: !space(before) && (!mark(before) || space(after) || mark(after)),
+  };
+}
+
+/** A literal delimiter run that the split cuts, or one that the split leaves at the end of the
+ *  first item's words or at the start of the new item's words where that new edge lets it open or
+ *  close a mark it could not before. A run whose flanking the edge does not widen stays as it is,
+ *  for the block-syntax escapes of each side to judge. */
+function literalSplitRun(
+  text: string,
+  nodes: readonly Inline[],
+  at: number
+): readonly [number, number] | undefined {
+  const inside = literalDelimiterRun(text, nodes, at);
+  if (inside !== undefined) return inside;
+  const charAt = /[*_~]/.test(text[at] ?? "") ? at : at - 1;
+  const node = literalTextAt(nodes, charAt);
+  const char = text[charAt];
+  const from = node?.position?.start.offset;
+  const to = node?.position?.end.offset;
+  if (from === undefined || to === undefined || !/[*_~]/.test(char ?? "")) return undefined;
+  let start = charAt;
+  let end = charAt + 1;
+  while (start > from && text[start - 1] === char) start--;
+  while (end < to && text[end] === char) end++;
+  let escapes = 0;
+  while (start - escapes > from && text[start - escapes - 1] === "\\") escapes++;
+  if (escapes % 2 === 1) start++;
+  if (start >= end || (start !== at && end !== at)) return undefined;
+  const before = text[start - 1] ?? "";
+  const after = text[end] ?? "";
+  const was = flanking(before, after);
+  const now = start === at ? flanking("", after) : flanking(before, "");
+  return (now.left && !was.left) || (now.right && !was.right) ? [start, end] : undefined;
+}
+
+/** A parsed inline child can end at the next line's start, before that line's containers.
+ *  Those containers are not part of closing syntax relocated onto the split's earlier line. */
+function relocatedClose(text: string, wordsEnd: number, end: number): string {
+  return text.slice(Math.max(wordsEnd, sourceLine(text, wordsEnd).contentStart), end);
+}
+
 /** Where the words from `wordsStart` to `to` among the inline `nodes` end where the newline key
  *  ends an item's words or closes the marks it splits after them. Where `flanking`, as for
  *  strong, emphasis and strikethrough, which close after no Unicode whitespace, they end before
@@ -416,12 +486,14 @@ function emptyItemPlan(
     if (lift !== undefined) {
       const { edits, moved } = lift;
       const words = head.at + head.token.length + head.padding.length;
-      const rest = text.slice(words, head.end);
+      // A logical empty holder can share its line with child markers; they are not a task box
+      // or the caret's own paragraph.
+      const rest = head.empty ? text.slice(words, head.end) : "";
       const unchecked = rest === "" ? "" : `[ ]${rest.slice(3) || " "}`;
       if (rest !== unchecked) edits.push({ end: head.end, start: words, text: unchecked });
       edits.sort((a, b) => a.start - b.start);
       const intent: NewlineIntent = { item: head.at, kind: "lift", moved };
-      return { caret: placeAfter(edits)(head.end), edits, intent };
+      return { caret: placeAfter(edits)(head.empty ? head.end : words), edits, intent };
     }
   }
   const intent: NewlineIntent = { item: head.at, kind: "remove" };
@@ -574,7 +646,7 @@ function blockSyntaxEscape(words: string, marker = ""): number | undefined {
   // `:name` on a line that holds a `{` (`unsupportedDirectiveReason`).
   if (/^\[[ xX]\](?:[ \t]|$)|^:::.|^::[\w-]/.test(line)) return 0;
   if (/^:[\w-]/.test(line) && line.includes("{")) return 0;
-  if (!/^[-*_`~<\[]/.test(line)) return undefined;
+  if (!/^[-*_`~<[]/.test(line)) return undefined;
   return escapeChangesBlocks(`${marker}${words}`, marker.length) ? 0 : undefined;
 }
 
@@ -652,7 +724,7 @@ function leftLineEscape(
   closing: string
 ): number | undefined {
   const line = text.slice(words, cut);
-  if (!/^[-+*#=_>`~<|:\[\d]/.test(line)) return undefined;
+  if (!/^[-+*#=_>`~<|:[\d]/.test(line)) return undefined;
   const at = words + (/^\d+(?=[.)])/.exec(line)?.[0].length ?? 0);
   if (emptyItemChain(`${line}${closing}`)) return at;
   return escapeChangesBlocks(`${text.slice(0, cut)}${closing}`, at) ? at : undefined;
@@ -754,6 +826,26 @@ function newItemCodeSpan(
   return { edits: [{ end, start: codeStart, text: `${lead}${code}${pad}${fence}` }], fence };
 }
 
+/** The edits that keep the words opening at `at` from reading as block syntax, where
+ *  `blockSyntaxEscape` found it `syntaxAt` characters in: a code span there is rewritten
+ *  (`newItemCodeSpan`), and other syntax gets a backslash. An HTML tag right at `at` gets an empty
+ *  inline link before it instead, since a backslash would turn its real atom into text; the link
+ *  adds no text leaf or atom. */
+function openingSyntaxEdits(
+  text: string,
+  nodes: readonly Inline[],
+  at: number,
+  syntaxAt: number | undefined
+): readonly SourceEdit[] {
+  if (syntaxAt === undefined) return [];
+  const span = codeSpanAt(text, nodes, at);
+  if (span !== undefined) return newItemCodeSpan(text, span, at).edits;
+  const html =
+    syntaxAt === 0 &&
+    nodes.some((node) => node.type === "html" && node.position?.start.offset === at);
+  return [{ end: at + syntaxAt, start: at + syntaxAt, text: html ? "[]()" : "\\" }];
+}
+
 /** The escape of the line after the one that ends at `lineEnd`, where the newline key at the end
  *  of that line puts a new marker line with no words: `token`, at the indent of the item whose
  *  marker `head` reads inside `quotes` quotes. That later line goes on with the paragraph the key
@@ -787,13 +879,7 @@ function continuationEscape(
   const indent = lineView(source, quotes);
   const wordsAt = source.contentStart;
   const inWords = blockSyntaxEscape(text.slice(wordsAt, source.end));
-  const span = inWords === undefined ? undefined : codeSpanAt(text, nodes, wordsAt);
-  const escapeEdits =
-    span !== undefined
-      ? newItemCodeSpan(text, span, wordsAt).edits
-      : inWords === undefined
-        ? []
-        : [{ end: wordsAt + inWords, start: wordsAt + inWords, text: "\\" }];
+  const escapeEdits = openingSyntaxEdits(text, nodes, wordsAt, inWords);
   // The new item's content column, one past its marker on a line that holds no words.
   const itemColumn = head.indent + width;
   if (
@@ -931,7 +1017,7 @@ function paragraphOpeningWords(
       for (let at = lineStart(text, Math.max(start, from)); ; ) {
         const words = sourceLine(text, at).contentStart;
         const slice = text.slice(words, lineEndAt(text, at));
-        if (/^[-+*#=_>`~<|:\[\d]/.test(slice) && !/^\[[ xX]\](?:[ \t]|$)/.test(slice)) {
+        if (/^[-+*#=_>`~<|:[\d]/.test(slice) && !/^\[[ xX]\](?:[ \t]|$)/.test(slice)) {
           const literal = block.children.some(
             (node) =>
               node.type === "text" &&
@@ -1091,7 +1177,10 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  (`closingPlace`).
  *  Where a split cuts a run of literal emphasis or strikethrough delimiters, both halves are
  *  escaped: changing the run's length can make delimiters pair that GFM read as literal words
- *  before the split (`literalDelimiterRun`).
+ *  before the split (`literalDelimiterRun`). A whole literal run that the split leaves at an edge
+ *  of the words is escaped only where that edge lets it open or close a mark it could not before;
+ *  literal `][` and an exposed protocol or `www.` get a backslash for the same reason
+ *  (`literalSplitRun`, `literalTextAt`).
  *  Where the words the new item's content opens with, after the caret on its line or on the line
  *  after it that goes on with the paragraph the key splits at the line's end, would open a
  *  block there, a list, a heading, a quote, a reference definition, a thematic break, code, HTML,
@@ -1113,18 +1202,18 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  goes in place of the quotes and indent before the paragraph's first line, and the item keeps
  *  everything before the caret, its earlier paragraphs included. An empty item, one that holds
  *  nothing beyond its marker line, is `emptyItemPlan`'s, and so is the last item of a sublist that
- *  a line of markers alone right under an item's words supplies (difference (2) of R7), whose
- *  marker line holds nothing after its marker and that opens with a sublist: the editor has no
- *  item there. Any other empty item that holds blocks splits, with a new empty item before it,
- *  also where it is not the last of its sublist. The plan names its intent (`NewlineIntent`), and
- *  the one contract judges it and its other forms (`checkedNewline`). A list item
- *  line is a line of the item's own paragraph only: undefined on a line of a heading, a quote, a
- *  table or code inside the item, its marker line included where that block starts there, as
- *  `- # Title`, `- > a b`, `- ```js` or `- | a | b |` (`blockLines`): there the newline is the
- *  browser's own, as outside a list. Undefined too after item 999999999, the largest number
- *  CommonMark reads, and where the split of a mark, with more than spaces and tabs after the
- *  caret on its line, would leave the mark nothing but blanks on one side: there the newline is
- *  the browser's own, whose line break leaves no blank line in the mark. */
+ *  a line of markers alone right under an item's words supplies (difference (2) of R7) and whose
+ *  first block is a sublist. That sublist's markers may share the line without giving the holder
+ *  words of its own. Any other empty item that holds blocks splits, with a new empty item before
+ *  it, also where it is not the last of its sublist. The plan names its intent
+ *  (`NewlineIntent`), and the one contract judges it and its other forms (`checkedNewline`). A
+ *  list item line is a line of the item's own paragraph only: undefined on a line of a heading, a
+ *  quote, a table or code inside the item, its marker line included where that block starts
+ *  there, as `- # Title`, `- > a b`, `- ```js` or `- | a | b |` (`blockLines`): there the
+ *  newline is the browser's own, as outside a list. Undefined too after item 999999999, the
+ *  largest number CommonMark reads, and where the split of a mark, with more than spaces and
+ *  tabs after the caret on its line, would leave the mark nothing but blanks on one side: there
+ *  the newline is the browser's own, whose line break leaves no blank line in the mark. */
 function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | undefined {
   const located = newlineItem(text, caret);
   if (located === undefined) return undefined;
@@ -1132,12 +1221,11 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   const end = blockEnd(text, found.item);
   if (end === undefined) return undefined;
   if (
-    head.empty &&
-    (end <= head.end ||
-      (paragraph?.type === "list" &&
-        found.parent !== undefined &&
-        found.list.children.at(-1) === found.item &&
-        isEmptyItemChain(text, start)))
+    (head.empty && end <= head.end) ||
+    (paragraph?.type === "list" &&
+      found.parent !== undefined &&
+      found.list.children.at(-1) === found.item &&
+      isEmptyItemChain(text, start))
   ) {
     return emptyItemPlan(text, start, found, head);
   }
@@ -1200,10 +1288,10 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   // left is a plain empty item (`emptied`).
   const movesBox = box !== undefined && place === opening;
   const inner = marks.at(-1);
-  const closers = marks
-    .map((mark) => mark.close)
-    .reverse()
-    .join("");
+  const closing = marks
+    .map((mark) => (mark.code ? mark.close : relocatedClose(text, mark.wordsEnd, mark.end)))
+    .reverse();
+  const closers = closing.join("");
   const openers = marks.map((mark) => mark.open).join("");
   // The split stands on the line that holds its place: the caret's line, or, for a caret in the
   // closing delimiter of a mark that goes on past that line, as a link's title or destination on
@@ -1230,6 +1318,13 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   // where GFM would read a box alone as the item's words, and Dispatch's readers must read it as
   // that item, not as a thematic break (`emptiedLine`).
   const emptied = box === undefined ? !atEnd && place <= boxEnd : movesBox;
+  const atStart = blankMarkerLine || place <= (opening ?? boxEnd);
+  // CommonMark counts the kept item on from the new empty item; its source number need not
+  // gain a digit and move an otherwise untouched supplied line to another content column.
+  if (atStart && token.length > head.token.length) {
+    const after = text.indexOf("\n", paragraphEnd) + 1;
+    if (after > 0 && isEmptyItemChain(text, after)) token = head.token;
+  }
   const leftLine = emptied ? emptiedLine(text, start, found, head, lead) : NO_LINE_EDITS;
   if (leftLine.bullet !== undefined) token = leftLine.bullet;
   // A marker holding words keeps the reader's content column; an empty marker takes one space.
@@ -1239,7 +1334,6 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     paragraph?.type === "paragraph" &&
     paragraph !== found.item.children[0] &&
     place <= (paragraph.position?.start.offset ?? place);
-  const atStart = blankMarkerLine || place <= (opening ?? boxEnd);
   const intent: NewlineIntent = {
     bare: atEnd && !atStart,
     box: box !== undefined && !movesBox,
@@ -1327,7 +1421,7 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
         if (hardBreak || /^ {2,}$/.test(text.slice(cut, lineEnd))) {
           return endWordsAt(text, start, backslash, next);
         }
-        const close = `${text.slice(next, inner.end)}${closers.slice(inner.close.length)}`;
+        const close = `${text.slice(next, inner.end)}${closers.slice(closing[0].length)}`;
         const line = `${backslash}${close}${newMarker}${emptyBox}${openers} `;
         edits.push({ end: next, start, text: line });
         const shift = newWidth - oldWidth;
@@ -1465,9 +1559,7 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     lineCaret = lineFrom + opened.length + afterOpeners(text, nodes, place) - place;
     if (box === undefined) {
       const at = blockSyntaxEscape(text.slice(place, lineEnd), `${token}${padding}`);
-      const span = at === undefined ? undefined : codeSpanAt(text, nodes, place);
-      if (span !== undefined) escapes.push(...newItemCodeSpan(text, span, place).edits);
-      else if (at !== undefined) escapes.push({ end: place + at, start: place + at, text: "\\" });
+      escapes.push(...openingSyntaxEdits(text, nodes, place, at));
     }
   } else {
     // The editor's caret stands before the blanks after it, at the start of the new item's
@@ -1534,12 +1626,7 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
           : closingPlace(text, nodes, last.wordsStart, left.place, undefined, last.flanking);
       cut = closing?.end ?? left.place;
       const closed = left.marks
-        .map((mark) =>
-          text.slice(
-            Math.max(mark.wordsEnd, sourceLine(text, mark.wordsEnd).contentStart),
-            mark.end
-          )
-        )
+        .map((mark) => relocatedClose(text, mark.wordsEnd, mark.end))
         .reverse()
         .join("");
       const prefix = sourceLead(sourceLine(text, head.at), words);
@@ -1574,15 +1661,37 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     }
     const literal =
       completed === undefined && breakAt === undefined && !inner?.code
-        ? literalDelimiterRun(text, nodes, place)
+        ? literalSplitRun(text, nodes, place)
         : undefined;
     if (literal !== undefined) {
       cut = literal[0];
-      escapes.push({
-        end: literal[1],
-        start: place,
-        text: text.slice(place, literal[1]).replace(/[*_~]/g, "\\$&"),
-      });
+      if (place < literal[1]) {
+        escapes.push({
+          end: literal[1],
+          start: place,
+          text: text.slice(place, literal[1]).replace(/[*_~]/g, "\\$&"),
+        });
+      }
+    }
+    let literalShift = 0;
+    const bracket =
+      text[place - 1] === "]" && text[place] === "[" ? literalTextAt(nodes, place - 1) : undefined;
+    let bracketEscapes = 0;
+    while (text[place - 2 - bracketEscapes] === "\\") bracketEscapes++;
+    if (bracket !== undefined && bracketEscapes % 2 === 0) {
+      edits.push({ end: place - 1, start: place - 1, text: "\\" });
+      literalShift++;
+    }
+    const literalWords = literalTextAt(nodes, resume);
+    const literalEnd = literalWords?.position?.end.offset;
+    if (literalEnd !== undefined) {
+      const right = text.slice(resume, Math.min(lineEnd, literalEnd));
+      const protocol = /^https?:(?=\/\/)/i.exec(right);
+      const punctuation =
+        protocol === null ? (/^www\./i.test(right) ? 3 : undefined) : protocol[0].length - 1;
+      if (punctuation !== undefined) {
+        escapes.push({ end: resume + punctuation, start: resume + punctuation, text: "\\" });
+      }
     }
     const paddingEnd = /^[ \t]*/.exec(blanks)?.[0].length ?? 0;
     const padded =
@@ -1635,13 +1744,13 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
           : codeSpanAt(text, nodes, inner.start);
       if (span !== undefined) {
         const written = newItemCodeSpan(text, span, resume);
-        codeOpen = `${written.fence}${inner.open.slice(span.run)}`;
+        codeOpen = `${written.fence}${inner.open.slice(span.run).replace(/\r\n?|\n/g, " ")}`;
         escapes.push(...written.edits);
       }
     }
     const reopened = reopenLater ? "" : `${outerOpeners}${codeOpen}`;
     edits.push({ end: resume, start: cut, text: `${line}${kept}${reopened}` });
-    lineCaret = cut - lost + (escapeAt === undefined ? 0 : 1) + line.length;
+    lineCaret = cut - lost + (escapeAt === undefined ? 0 : 1) + line.length + literalShift;
     // With no blank first, the words typed there take the marks the new item's words open with,
     // but the editor's code mark does not reach words typed right before the code. Where the
     // marks open on a later line (`reopenLater`), the kept whitespace holds more than spaces and
@@ -1655,9 +1764,7 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     if (inner === undefined && box === undefined) {
       const at = blockSyntaxEscape(text.slice(resume, lineEnd), `${token}${padding}${kept}`);
       if (at !== undefined) {
-        const span = codeSpanAt(text, nodes, resume);
-        if (span === undefined) escapes.push({ end: resume + at, start: resume + at, text: "\\" });
-        else escapes.push(...newItemCodeSpan(text, span, resume).edits);
+        escapes.push(...openingSyntaxEdits(text, nodes, resume, at));
       }
     }
     // The run's next line goes on in the new item under its first line, the words after the

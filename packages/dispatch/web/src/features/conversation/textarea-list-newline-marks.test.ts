@@ -528,6 +528,69 @@ for (const [before, at, after, caret, items] of [
   });
 }
 
+for (const [before, at, items, typed] of [
+  [
+    "- Zed**[Bold text](https://x.y)**",
+    5,
+    [
+      [null, [["Zed", ""]]],
+      [
+        null,
+        [
+          ["**", ""],
+          ["Bold text", "link https://x.y"],
+          ["**", ""],
+        ],
+      ],
+    ],
+    [
+      [null, [["Zed", ""]]],
+      [
+        null,
+        [
+          ["Zed**", ""],
+          ["Bold text", "link https://x.y"],
+          ["**", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- **[Bold text](https://x.y)**Zed",
+    30,
+    [
+      [
+        null,
+        [
+          ["**", ""],
+          ["Bold text", "link https://x.y"],
+          ["**", ""],
+        ],
+      ],
+      [null, [["Zed", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["**", ""],
+          ["Bold text", "link https://x.y"],
+          ["**", ""],
+        ],
+      ],
+      [null, [["ZedZed", ""]]],
+    ],
+  ],
+] as const) {
+  test(`the newline key preserves a literal delimiter at a split edge: ${JSON.stringify(before)}`, () => {
+    const result = pressNewline(before, at);
+    expect(result).toBeDefined();
+    if (result === undefined) throw new Error("The list newline was not handled");
+    expect(itemRuns(result.text)).toEqual(items);
+    expect(itemRuns(typeZed(result.text, result.caret))).toEqual(typed);
+  });
+}
+
 // An unescaped backslash that ends the marked words before the caret would escape the closing
 // delimiter the key puts after it, and GFM would read the mark's delimiters as words. A
 // backslash of the words, one a space follows or one inside the line, gets a second one before

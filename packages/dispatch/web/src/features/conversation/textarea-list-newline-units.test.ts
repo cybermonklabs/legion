@@ -652,3 +652,109 @@ test("the newline key keeps real atoms before a completed hard-break run", () =>
   expect(firstParagraphLeaves(typeZed(result.text, result.caret))).toEqual([leaves, leaves]);
   expect(itemRuns(typeZed(result.text, result.caret)).at(-1)).toEqual([null, [["ZedMore", ""]]]);
 });
+
+test("the newline key keeps literal reference brackets at a split boundary", () => {
+  const result = pressedNewline("- a [r][missing]\n\n[r]: /u", 7);
+  expect(itemRuns(result.text)).toEqual([
+    [null, [["a [r]", ""]]],
+    [null, [["[missing]", ""]]],
+  ]);
+  expect(itemRuns(typeZed(result.text, result.caret))).toEqual([
+    [null, [["a [r]", ""]]],
+    [null, [["Zed[missing]", ""]]],
+  ]);
+});
+
+test("the newline key keeps a literal protocol and its following hard break", () => {
+  const result = pressedNewline("- Zedhttps://x.y/a\\\n  more", 5);
+  const leaves = [
+    { marks: [], type: "text", value: "https://x.y/a" },
+    { type: "break" },
+    { marks: [], type: "text", value: "more" },
+  ];
+  expect(firstParagraphLeaves(result.text, "https://x.y/amore")).toEqual([leaves, leaves]);
+  const typed = [
+    { marks: [], type: "text", value: "Zedhttps://x.y/a" },
+    { type: "break" },
+    { marks: [], type: "text", value: "more" },
+  ];
+  expect(firstParagraphLeaves(typeZed(result.text, result.caret), "Zedhttps://x.y/amore")).toEqual([
+    typed,
+    typed,
+  ]);
+  expect(gfmItems(result.text)).toEqual([
+    ["Zed", null, 1, null],
+    ["https://x.y/amore", null, 1, null],
+  ]);
+});
+
+for (const [name, before, caret, left, right] of [
+  ["quoted link", "> - [Bold|\n> ](https://x.y)", 6, "B", "old|\n"],
+  ["literal quote in a link", "> - [B>old|\n> ](https://x.y)", 8, "B>o", "ld|\n"],
+] as const) {
+  test(`the newline key relocates only inline closing syntax: ${name}`, () => {
+    const result = pressedNewline(before, caret);
+    expect(itemRuns(result.text)).toEqual([
+      [null, [[left, "link https://x.y"]]],
+      [null, [[right, "link https://x.y"]]],
+    ]);
+    expect(itemRuns(typeZed(result.text, result.caret))).toEqual([
+      [null, [[left, "link https://x.y"]]],
+      [null, [[`Zed${right}`, "link https://x.y"]]],
+    ]);
+    expect(gfmItems(result.text).map(([, holder, depth]) => [holder, depth])).toEqual([
+      [null, 1],
+      [null, 1],
+    ]);
+  });
+}
+
+test("the newline key does not reopen inline code with a source line break as padding", () => {
+  const result = pressedNewline("- x |```\n  a`b``c ```", 12);
+  expect(itemRuns(result.text)).toEqual([
+    [
+      null,
+      [
+        ["x |", ""],
+        ["a", "inlineCode"],
+      ],
+    ],
+    [null, [["`b``c", "inlineCode"]]],
+  ]);
+  expect(itemRuns(typeZed(result.text, result.caret))).toEqual([
+    [
+      null,
+      [
+        ["x |", ""],
+        ["a", "inlineCode"],
+      ],
+    ],
+    [
+      null,
+      [
+        ["Zed", ""],
+        ["`b``c", "inlineCode"],
+      ],
+    ],
+  ]);
+});
+
+test("the newline key preserves real HTML atoms at the new paragraph's start", () => {
+  const result = pressedNewline('- a<textarea class="a_b"></textarea>', 3);
+  const leaves = [
+    { type: "html", value: '<textarea class="a_b">' },
+    { type: "html", value: "</textarea>" },
+  ];
+  expect(firstParagraphLeaves(result.text, '<textarea class="a_b"></textarea>')).toEqual([
+    leaves,
+    leaves,
+  ]);
+  const typed = [{ marks: [], type: "text", value: "Zed" }, ...leaves];
+  expect(
+    firstParagraphLeaves(typeZed(result.text, result.caret), 'Zed<textarea class="a_b"></textarea>')
+  ).toEqual([typed, typed]);
+  expect(gfmItems(result.text)).toEqual([
+    ["a", null, 1, null],
+    ['<textarea class="a_b"></textarea>', null, 1, null],
+  ]);
+});

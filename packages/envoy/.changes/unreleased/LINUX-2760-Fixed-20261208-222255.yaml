@@ -122,6 +122,14 @@ body: |-
   A newline split inside an item's words escapes a line it leaves holding only list markers,
   such as `2. ` once the words after it move, and a later moved line that would start a list
   item in the new item, so both stay words of their item.
+  A split also keeps literal words literal on both sides: a run of `*`, `_` or `~` that the new
+  edge would let open or close formatting, a `][` that would join a reference, and an
+  `https://` or `www.` that would start an autolink each get a backslash, while a real link,
+  autolink or formatting stays as it was. An HTML tag that starts the new item's words stays an
+  HTML tag, with an empty inline link before it, where a backslash would turn it into text.
+  Where blank lines are needed to keep moved lines of only list markers apart from the
+  paragraphs between them, the key writes one before each such line, never right under the new
+  empty item's own marker line, where a blank line would end that item before the blocks it holds.
   Tab no longer inserts a blank line before a moved empty marker whose first block cannot join
   that marker line. It writes the plain move; the box reads the moved marker as an empty item
   holding the block, even where Markdown reads the words above as a heading. An existing blank

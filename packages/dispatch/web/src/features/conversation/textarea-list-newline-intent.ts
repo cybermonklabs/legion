@@ -437,9 +437,9 @@ function boxReadsIntent(
  *  its paragraph or setext heading where the box, reading `written` as `box`, reads the paragraph
  *  `own`, only what it absorbed before the key, as check 2 allows: both start at the same
  *  place, and `kept` goes on past `own` over a contiguous run of whole lines, from the start of the
- *  first to the line break that ends the last, trailing blanks included, that no edit touches or
- *  writes beside: the first a difference-(2) line right under `own`'s words, of an item `own`'s
- *  holder holds, and the lazy lines after it, a heading's underline among them. Before the key,
+ *  first to the line break that ends the last, trailing blanks included, that no edit rewrites:
+ *  the first a difference-(2) line right under `own`'s words, of an item `own`'s holder holds, and
+ *  the lazy lines after it, a heading's underline among them. Before the key,
  *  `before`'s Dispatch reading absorbed exactly those lines into a block of the same kind, which
  *  its box reading read as a paragraph ending right above them, so no paragraph becomes a heading
  *  and no heading a paragraph, and `kept`'s words are `own`'s, the intent's, then the words it
@@ -463,9 +463,22 @@ function absorbs(
       block.kind === "listItem" && block.holder === holder && lineStart(written, block.at) === line
   );
   const from = placeBefore(edits, line);
-  const to = placeBefore(edits, lineBreakAfter(written, kept.end));
-  if (!supplied || from === undefined || to === undefined) return false;
-  if (edits.some((edit) => edit.end >= from && edit.start <= to)) return false;
+  // A following marker can replace the paragraph's terminating line break with its own first
+  // newline. Map its last untouched character instead of treating that new boundary as content.
+  const last = placeBefore(edits, kept.end - 1);
+  if (!supplied || from === undefined || last === undefined) return false;
+  const to = lineBreakAfter(text, last + 1);
+  const end = lineEndAt(text, last + 1);
+  if (
+    edits.some(
+      (edit) =>
+        edit.end >= from &&
+        edit.start <= to &&
+        !(edit.start === end && edit.end === end && /^\r?\n/.test(edit.text))
+    )
+  ) {
+    return false;
+  }
   const kind = kept.kind;
   const was = before.raw.find(
     (block) => block.kind === kind && block.at < from && lineBreakAfter(text, block.end) === to
@@ -732,65 +745,95 @@ function blankBefore(text: string, tree: readonly Block[], line: number): Blank 
   return { at: line, text: quotedBlankLine(text, line, lineView(sourceLine(text, line), quotes)) };
 }
 
-/** A run reaches its seed through empty holders and through earlier empty siblings, down to an
- *  item with words. A lift leaves the run in the text before the key, so the walk reads that text
- *  and its box reading. */
-function runLine(
+/** The topmost line of the run that `seed` stands in or right after: the walk goes up through
+ *  empty holders and back through earlier empty siblings, down to an item with words. A lift
+ *  leaves the run in the text before the key, so the walk reads that text and its box reading. */
+function runTop(
   text: string,
   box: readonly ReadBlock[],
-  seeds: readonly (ReadBlock | undefined)[]
+  seed: ReadBlock | undefined
 ): number | undefined {
-  for (const seed of seeds) {
-    let top: number | undefined;
-    for (let block = seed; block !== undefined; ) {
-      if (block.kind === "blockquote") {
-        block = block.holder;
-        continue;
-      }
-      if (block.kind !== "listItem") break;
-      const line = lineStart(text, block.at);
-      if (isEmptyItemChain(text, line)) {
-        top = line;
-        block = block.holder;
-        continue;
-      }
-      if (top !== undefined) break;
-      const item = block;
-      if (box.find((each) => each.holder === item)?.kind === "paragraph") break;
-      const prior = previousSibling(box, block);
-      block = prior?.kind === "listItem" ? prior : block.holder;
+  let top: number | undefined;
+  for (let block = seed; block !== undefined; ) {
+    if (block.kind === "blockquote") {
+      block = block.holder;
+      continue;
     }
-    if (top !== undefined) return top;
+    if (block.kind !== "listItem") break;
+    const line = lineStart(text, block.at);
+    if (isEmptyItemChain(text, line)) {
+      top = line;
+      block = block.holder;
+      continue;
+    }
+    if (top !== undefined) break;
+    const item = block;
+    if (box.find((each) => each.holder === item)?.kind === "paragraph") break;
+    const prior = previousSibling(box, block);
+    block = prior?.kind === "listItem" ? prior : block.holder;
   }
-  return undefined;
+  return top;
 }
 
-/** Forms 2 to 4 add only their prescribed blank lines to the plain edit. The supplied run is
- *  found among the original affected blocks and their predecessors, then mapped through that
- *  edit; the plain reading alone cannot recover a lifted item's original holder or run. */
+/** Removals already have the row's separators, so only the supplied-run separators can add a
+ *  distinct form. Every separator is derived from the original affected/predecessor context;
+ *  the plain reading cannot recover a lifted item's original holder or run. Form 3 skips a run
+ *  whose topmost line becomes the empty marker's line, which is form 2's, and one whose topmost
+ *  line stands right under that line as the first block of the empty marker's item in `written`,
+ *  the box's reading of `plain`: a blank line there would end that item before its blocks. */
 function blankForms(
   text: string,
   plain: string,
   box: readonly ReadBlock[],
+  written: readonly ReadBlock[],
   names: Named,
   place: (offset: number) => number,
   empty: number | undefined
 ): readonly Form[] {
-  if (empty === undefined) return [];
+  if (empty === undefined && names.intent.kind !== "remove") return [];
   const affected = [names.item, ...names.into, ...names.moved.keys()];
-  const before = affected.map((block) => previousSibling(box, block));
-  const run = runLine(text, box, [names.item.holder, ...affected, ...before]);
+  // A lift's destination holder can supply the run that holds the lifted item's new place. A
+  // non-item predecessor, such as a later paragraph, leaves its previous item as the context.
+  const destinations = [...names.moved.values()].map((to) =>
+    to.kind === "beside"
+      ? box.find((block) => block.holds && block.at === to.item)?.holder
+      : undefined
+  );
+  const before = affected.map((block) =>
+    box
+      .filter(
+        (each) => each.holder === block.holder && each.kind === "listItem" && each.at < block.at
+      )
+      .at(-1)
+  );
   const tree = boxBlocks(plain);
-  const second = blankBefore(plain, tree, lineStart(plain, empty));
-  const third =
-    run === undefined ? undefined : blankBefore(plain, tree, lineStart(plain, place(run)));
+  const emptyLine = empty === undefined ? undefined : lineStart(plain, empty);
+  const second = emptyLine === undefined ? undefined : blankBefore(plain, tree, emptyLine);
+  const emptyItem = written.find((block) => block.kind === "listItem" && block.at === empty);
+  const held =
+    emptyItem === undefined ? undefined : written.find((block) => block.holder === emptyItem);
+  const heldLine = held === undefined ? undefined : lineStart(plain, held.at);
+  const heldUnder =
+    heldLine !== undefined && heldLine > 0 && lineStart(plain, heldLine - 1) === emptyLine
+      ? heldLine
+      : undefined;
+  const thirds = new Map<number, Blank>();
+  for (const seed of [...destinations, names.item.holder, ...affected, ...before]) {
+    const top = runTop(text, box, seed);
+    if (top === undefined) continue;
+    const line = lineStart(plain, place(top));
+    if (line === emptyLine || line === heldUnder) continue;
+    const blank = blankBefore(plain, tree, line);
+    if (blank !== undefined) thirds.set(blank.at, blank);
+  }
+  const third = [...thirds.values()];
   const forms: Form[] = [];
   if (second !== undefined) {
     forms.push({ blanks: [second], name: "a blank line before the empty marker's line" });
   }
-  if (third !== undefined && third.at !== second?.at) {
-    forms.push({ blanks: [third], name: "a blank line before the difference-(2) run" });
-    if (second !== undefined) forms.push({ blanks: [second, third], name: "both blank lines" });
+  if (third.length > 0) {
+    forms.push({ blanks: third, name: "a blank line before the difference-(2) run" });
+    if (second !== undefined) forms.push({ blanks: [second, ...third], name: "both blank lines" });
   }
   return forms;
 }
@@ -927,9 +970,11 @@ function unlisted(
 
 /** The newline key's result for `plan` on `text` with the caret at `caret`, or a result that
  *  changes nothing. Its forms are tried in order: the plain form, and for a split or a lift a blank
- *  line before the empty marker's line, before the topmost line of the difference-(2) run that
- *  holds it or an item the intent names, and before both (`blankForms`). Inside a quote, the blank
- *  line carries that quote's markers. The first form that passes all four checks is written: the
+ *  line before the empty marker's line, before the topmost line of each relevant difference-(2)
+ *  run, and at both places (`blankForms`). A removal already writes the row's empty-line
+ *  separators, and tries only the supplied-run separators next. Inside a quote each blank carries
+ *  the quote's markers.
+ *  The first form that passes all four checks is written: the
  *  box reads the intent and no line outside the affected items changes but by a blank line
  *  (`keepsOtherLines`, `boxReadsIntent`), Dispatch reads the items the intent names and the block
  *  right before each as the box does (`rawReadsNamed`), Dispatch keeps each block it read as the
@@ -978,7 +1023,7 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
     bytes === undefined
       ? [
           { blanks: [], name: "the plain form" },
-          ...blankForms(text, plain, before.box, names, placed, empty),
+          ...blankForms(text, plain, before.box, first.box, names, placed, empty),
         ]
       : [];
   for (const { blanks, name } of forms) {

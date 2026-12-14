@@ -5,10 +5,16 @@
 
 import { expect, test } from "bun:test";
 
-import { gfmItems } from "../../__tests__/markdown-list-items";
-import { applyNewlineEdit, pressedNewline, typeZed } from "./textarea-list-fixture";
+import {
+  blockWords,
+  firstItem,
+  type GfmItem,
+  gfmItems,
+  gfmTree,
+} from "../../__tests__/markdown-list-items";
+import { applyNewlineEdit, pressedNewline, typeMore, typeZed } from "./textarea-list-fixture";
 import { checkedNewline, type NewlinePlan } from "./textarea-list-newline-intent";
-import type { SourceEdit } from "./textarea-list-source";
+import { boxBlocks, type SourceEdit } from "./textarea-list-source";
 
 /** The text `marked` holds without its `‸`, and the caret where the `‸` stands. */
 function marked(text: string) {
@@ -146,6 +152,11 @@ for (const [row, before, after] of [
     "> * Alpha\n>   * \n>   * ‸",
     "> * Alpha\n>\n>   * \n> * ‸",
   ],
+  [
+    "the destination's supplied holder above a holder with words",
+    "- Z\n  - \n    1. A\n       1. ‸\n          1. C",
+    "- Z\n\n  - \n    1. A\n    1. ‸\n       1. C",
+  ],
 ] as const) {
   test(`the newline key lifts an empty item with the form both readings read: ${row}`, () => {
     const from = marked(before);
@@ -166,6 +177,115 @@ test("the newline contract discovers the supplied run the lifted item left", () 
     ["Alpha", null, 1, null],
     ["", "Alpha", 2, null],
     ["", null, 1, null],
+  ]);
+});
+
+test("the newline key finds the supplied run before a predecessor's own paragraph", () => {
+  const items: readonly GfmItem[] = [
+    ["", null, 1, null],
+    ["Maple", null, 1, null],
+    ["", "Maple", 2, null],
+    ["", "Maple", 2, null],
+    ["Child", "Maple", 2, null],
+  ];
+  const result = pressedNewline("- \n- Maple\n  *\n  extra\n    - Child", 23);
+  expect(result).toEqual({
+    caret: 38,
+    text: "- \n- Maple\n\n  *\n  extra\n\n    - \n    - Child",
+  });
+  expect(gfmItems(result.text)).toEqual(items);
+  expect(gfmItems(typeZed(result.text, result.caret))).toEqual([
+    ...items.slice(0, -1),
+    ["ZedChild", "Maple", 2, null],
+  ]);
+});
+
+test("the newline key removes a marker after a supplied predecessor with the run separator", () => {
+  const result = pressedNewline("- A\n  1.\n\n  2. \n  3. C", 15);
+  expect(result).toEqual({ caret: 13, text: "- A\n\n  1.\n\n  \n\n  3. C" });
+  const typed = typeZed(result.text, result.caret);
+  expect(gfmItems(typed)).toEqual([
+    ["A", null, 1, null],
+    ["", "A", 2, null],
+    ["C", "A", 2, null],
+  ]);
+  expect(blockWords(firstItem(gfmTree(typed)))).toEqual(["A", "list", "Zed", "list"]);
+});
+
+test("the newline key holds a logically empty outer chain whose parent has later blocks", () => {
+  const before = "- a\n  - - \n  b\n  - - \n  b";
+  for (const caret of [4, 5, 6, 7, 8, 15, 16, 17, 18, 19]) {
+    expect(pressedNewline(before, caret)).toEqual({ caret, text: before });
+  }
+});
+
+test("the newline key lifts a logically empty outer chain and keeps its child marker", () => {
+  const before = "- A\n  - - ";
+  for (const caret of [4, 5, 6, 7, 8]) {
+    const result = pressedNewline(before, caret);
+    expect(result).toEqual({ caret: 6, text: "- A\n- - " });
+    expect(gfmItems(result.text)).toEqual([
+      ["A", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+    ]);
+    expect(gfmItems(typeMore(result.text, result.caret))).toEqual([
+      ["A", null, 1, null],
+      ["More", null, 1, null],
+      ["", "More", 2, null],
+    ]);
+  }
+});
+
+test("the newline key still splits a nonlast logically empty outer chain", () => {
+  const result = pressedNewline("- A\n  - - \n  - Tail", 4);
+  expect(gfmItems(result.text)).toEqual([
+    ["A", null, 1, null],
+    ["", "A", 2, null],
+    ["", "A", 2, null],
+    ["", "", 3, null],
+    ["Tail", "A", 2, null],
+  ]);
+  expect(gfmItems(typeMore(result.text, result.caret))).toEqual([
+    ["A", null, 1, null],
+    ["", "A", 2, null],
+    ["More", "A", 2, null],
+    ["", "More", 3, null],
+    ["Tail", "A", 2, null],
+  ]);
+});
+
+test("the newline key preserves the supplied child's column across a counted number boundary", () => {
+  const result = pressedNewline("9. Parent\n   1. ", 0);
+  expect(result.text.slice(result.caret)).toMatch(/^Parent/);
+  expect(gfmItems(result.text)).toEqual([
+    ["", null, 1, null],
+    ["Parent\n1.", null, 1, null],
+  ]);
+  const kept = firstItem({ children: boxBlocks(result.text), type: "root" }, (item) =>
+    blockWords(item).includes("Parent")
+  );
+  expect(kept?.children).toMatchObject([
+    { children: [{ type: "text", value: "Parent" }], type: "paragraph" },
+    { children: [{ children: [], type: "listItem" }], type: "list" },
+  ]);
+  expect(gfmItems(typeZed(result.text, result.caret))).toEqual([
+    ["", null, 1, null],
+    ["ZedParent\n1.", null, 1, null],
+  ]);
+});
+
+test("the newline key keeps the complete absorbed footprint before a following marker", () => {
+  const before = "* Alpha\n  *\n  extra";
+  const result = pressedNewline(before, before.length);
+  expect(result.text.slice(0, before.length)).toBe(before);
+  expect(gfmItems(result.text)).toEqual([
+    ["Alpha\n*\nextra", null, 1, null],
+    ["", null, 1, null],
+  ]);
+  expect(gfmItems(typeZed(result.text, result.caret))).toEqual([
+    ["Alpha\n*\nextra", null, 1, null],
+    ["Zed", null, 1, null],
   ]);
 });
 
@@ -473,7 +593,7 @@ for (const [name, text, plan, outcome] of [
   });
 }
 
-for (const [boundary, text, plan, caret] of [
+for (const [boundary, text, plan, caret, written] of [
   [
     "the later item was not read alike before the key",
     "+ A\n  +\n  2. \n  3. C",
@@ -487,6 +607,7 @@ for (const [boundary, text, plan, caret] of [
       intent: { item: 10, kind: "remove" },
     },
     8,
+    { caret: 12, text: "+ A\n\n  +\n\n  \n\n  3. C" },
   ],
   [
     "the agreed later item keeps its words and holder",
@@ -500,10 +621,19 @@ for (const [boundary, text, plan, caret] of [
       intent: { item: 12, kind: "remove" },
     },
     15,
+    { caret: 13, text: "- A\n\n  1.\n\n  \n\n  3. C" },
   ],
 ] as const) {
-  test(`the newline contract does not infer X1 from an unread predecessor: ${boundary}`, () => {
-    expect(() => checkedNewline(text, plan, caret)).toThrow();
+  test(`the newline contract uses the removal's run form, not an unread-predecessor refusal: ${boundary}`, () => {
+    const result = applyNewlineEdit(text, checkedNewline(text, plan, caret));
+    expect(result).toEqual(written);
+    const typed = typeZed(result.text, result.caret);
+    expect(gfmItems(typed)).toEqual([
+      ["A", null, 1, null],
+      ["", "A", 2, null],
+      ["C", "A", 2, null],
+    ]);
+    expect(blockWords(firstItem(gfmTree(typed)))).toEqual(["A", "list", "Zed", "list"]);
   });
 }
 
@@ -705,3 +835,57 @@ for (const [name, text, edits, written] of [
     }
   });
 }
+
+test("X3: an inline removal refuses when typed words would absorb the following ordered item", () => {
+  const text = "- A\n  - 2. \n    3. C";
+  const form = "- A\n\n  - \n    3. C";
+  expect(gfmItems(form)).toEqual([
+    ["A", null, 1, null],
+    ["", "A", 2, null],
+    ["C", "", 3, null],
+  ]);
+  expect(gfmItems(typeZed(form, 9))).toEqual([
+    ["A", null, 1, null],
+    ["Zed\n3. C", "A", 2, null],
+  ]);
+  expect(pressedNewline(text, 10)).toEqual({ caret: 10, text });
+});
+
+test("the newline key separates every transferred run except the empty item's first block", () => {
+  const text = "- a\n  - - \n  b\n  - - \n  b\n  - - \n  b";
+  const result = pressedNewline(text, 3);
+  expect(result).toEqual({
+    caret: 6,
+    text: "- a\n- \n  - - \n  b\n\n  - - \n  b\n\n  - - \n  b",
+  });
+  const moved = firstItem(gfmTree(result.text), (item) => blockWords(item).includes("b"));
+  expect(blockWords(moved)).toEqual(["list", "b", "list", "b", "list", "b"]);
+  const typed = typeZed(result.text, result.caret);
+  const kept = firstItem({ children: boxBlocks(typed), type: "root" }, (item) =>
+    blockWords(item).includes("Zed")
+  );
+  expect(blockWords(kept)).toEqual(["Zed", "list", "b", "list", "b", "list", "b"]);
+  // Dispatch reads the first chain as the words `-\nb` after Zed, as it read that chain before
+  // the key; that chain is a difference-(2) item, which needs no equality.
+  const read = firstItem(gfmTree(typed), (item) => blockWords(item).includes("Zed"));
+  expect(blockWords(read)).toEqual(["Zed", "list", "b", "list", "b"]);
+  expect(blockWords(firstItem(read ?? gfmTree(""), (item) => item !== read))).toEqual(["-\nb"]);
+});
+
+test("the newline key's run separator keeps a removed inner marker from underlining its parent", () => {
+  const result = pressedNewline("- Alpha\n  - Bravo\n    - - \n      - Charlie\n- Delta\n", 25);
+  expect(gfmItems(result.text)).toEqual([
+    ["Alpha", null, 1, null],
+    ["Bravo", "Alpha", 2, null],
+    ["", "Bravo", 3, null],
+    ["Charlie", "", 4, null],
+    ["Delta", null, 1, null],
+  ]);
+  expect(gfmItems(typeZed(result.text, result.caret))).toEqual([
+    ["Alpha", null, 1, null],
+    ["Bravo", "Alpha", 2, null],
+    ["Zed", "Bravo", 3, null],
+    ["Charlie", "Zed", 4, null],
+    ["Delta", null, 1, null],
+  ]);
+});
