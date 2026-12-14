@@ -9,17 +9,15 @@
 // (`block`: the block's index, or "whole"), each side's writing (`base`, `head`: the Markdown written,
 // `markdown`, or the writer's refusal, `refused`, with that text's length in UTF-8 bytes,
 // `utf8_length`, and its SHA-256 in hex, `sha256`) and the `verdict`: `equal`, `refused at both`
-// (the same refusal at base and head), or `differs` with its `class`. An entry that differs also
-// holds the writings of each copy its class rests on: where it holds a span mark, its neutralized
-// copy's at base and head (`neutralized`); where it holds a shape, its copy's without its shapes
-// at base and head (`without_shapes`); and where it holds a mark whose edge whitespace Milkdown
-// moves, the head's of each copy without one such mark, with the whitespace moved from its start
-// and its end (`moved_spaces`). The report holds what the printed lines leave out: the units
-// written alike at both, and each whole document whose difference passes; the printed count of
-// refusals at both counts blocks alone. The printed lines, the counts and the exit status are the
-// same with --report as without it.
+// (the same refusal at base and head), or `differs` with its `class`. An entry that differs and
+// holds a span mark also holds the writings of its neutralized copy (`neutralized`), which its
+// class rests on. The report holds what the printed lines leave out: the units written alike at
+// both, and each whole document whose difference passes; the printed count of refusals at both
+// counts blocks alone. The printed lines, the counts and the exit status are the same with
+// --report as without it.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 /** A writer compare-writers.ts compares: pmdoc.Render (`go`), the Proof editor's headless engine
  *  (`headless`) or its live editor (`live`). */
@@ -29,25 +27,27 @@ export type Writer = "go" | "headless" | "live";
  *  for the document. */
 export type Rendering = { markdown: string } | { error: string };
 
-/** What the report reads of a document compare-writers.ts compares: an entry's whole document,
- *  or one of its blocks in a document of its own (`block`, its index), and, by their indexes in
- *  the list of documents written, the document itself (`doc`), its neutralized copy where it holds
- *  a span mark (`neutral`), its copy without its shapes where it holds one (`shapeless`), and its
- *  copies each without one mark whose edge whitespace Milkdown moves (`movedSpaces`). */
-export type ReportedUnit = {
+/** The class of a writing that differs between base and head: `span-content`, a change
+ *  compare-writers.ts lets the head make, or `other`, any other. */
+export type Class = "span-content" | "other";
+
+/** A document compare-writers.ts compares: an entry's whole document, or one of its blocks in a
+ *  document of its own (`block`, its index). One that holds a span mark also has, by their
+ *  indexes in the list of documents written, its neutralized copy (`neutral`) and its copies
+ *  without one span mark (`ownMarkOff`). */
+export type Unit = {
   entry: string;
   block: number | "whole";
-  doc: number;
+  doc: DocumentJSON;
   neutral?: number;
-  shapeless?: number;
-  movedSpaces: { leading: string; trailing: string; copy: number }[];
+  ownMarkOff: number[];
 };
 
 /** What one writer's writings of one unit at base and head came to: the same Markdown, the same
  *  refusal, or a difference and its class. The report holds it as it stands. */
 export type Verdict =
   | { verdict: "equal" | "refused at both" }
-  | { verdict: "differs"; class: string };
+  | { verdict: "differs"; class: Class };
 
 /** One side's writing as the report holds it: the Markdown written or the writer's refusal, with
  *  that text's length in UTF-8 bytes and its SHA-256 in hex. */
@@ -62,14 +62,13 @@ function reportedWriting(rendering: Rendering) {
 }
 
 /** Writes the report to `reportPath`: each writer's writings of each unit of `units` at base and
- *  head (`renderings`, by the index of the document written) and its verdict on them (`verdicts`,
- *  by the unit's index). */
+ *  head (`renderings`, by the unit's index) and its verdict on them (`verdicts`). */
 export function writeReport(
   reportPath: string,
   run: {
     checkouts: { base: string; head: string };
     fixtures: string[];
-    units: ReportedUnit[];
+    units: Unit[];
     writers: Writer[];
     renderings: Record<Writer, { base: Rendering[]; head: Rendering[] }>;
     verdicts: Record<Writer, Verdict[]>;
@@ -90,25 +89,17 @@ export function writeReport(
         head: reportedWriting(head[index]),
       });
       return indexes.map((index) => {
-        const { entry, block, doc, neutral, shapeless, movedSpaces } = units[index];
+        const { entry, block, neutral } = units[index];
         const verdict = verdicts[writer][index];
-        const differs = verdict.verdict === "differs";
         return {
           fixture: entry,
           writer,
           block,
-          ...writings(doc),
+          ...writings(index),
           ...verdict,
-          ...(differs && neutral !== undefined ? { neutralized: writings(neutral) } : {}),
-          ...(differs && shapeless !== undefined ? { without_shapes: writings(shapeless) } : {}),
-          ...(differs && movedSpaces.length > 0
-            ? {
-                moved_spaces: movedSpaces.map(({ leading, trailing, copy }) => ({
-                  leading,
-                  trailing,
-                  head: reportedWriting(head[copy]),
-                })),
-              }
+          // A unit that differs and holds a span mark was classified by its neutralized copy.
+          ...(verdict.verdict === "differs" && neutral !== undefined
+            ? { neutralized: writings(neutral) }
             : {}),
         };
       });
