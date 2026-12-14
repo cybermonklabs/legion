@@ -19,7 +19,7 @@ in your cluster, from one published worker image, and every agent of that issue 
 | Postgres | Two databases: one for the daemon's record (`postgres_dsn`, or `LEGION_POSTGRES_DSN` in its environment), and one for the agents' conversations, which every pod reaches directly (`runtime.kubernetes.session_store`, required, with its key: `postgres` with `session_dsn_secret`, or `cloudsql-iam` with `session_database`; an issue pod's disk is deleted with the pod, so a conversation kept on it would die with it). The second may be another database of the same server; its login needs `USAGE, CREATE ON SCHEMA public`, since Oh My Pi creates its own two tables there. |
 | [Dispatch](/legion/dispatch/) | Its URL and a bearer token for Legion's agents, and, for the issues that name no repository, the project's default repository, set in Dispatch ([below](#the-projects-repositories)). |
 | The Envoy listener and NATS | The listener's URL and API token, and the NATS URLs. The daemon reads Dispatch's issue events and each repository's GitHub events from Envoy's notification stream on NATS, and reaches agents through the listener. [Envoy](/legion/dispatch/envoy/) covers how a repository's webhooks reach the listener and the NATS subjects the daemon's user needs. |
-| Three GitHub Apps | An **implement** App (the identity of the implementer, the merger and each role of `roles` whose `github_app` is `implement`), a **review** App (every other role's) and an **Envoy** App (the webhook that feeds Envoy, and Dispatch's GitHub reads), each installed on the owner of every repository Legion works, with its private key ([below](#the-github-apps)). |
+| Three GitHub Apps | An **implement** App (the identity of the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of the type implementation that an issue's plan defines), a **review** App (every other role's) and an **Envoy** App (the webhook that feeds Envoy, and Dispatch's GitHub reads), each installed on the owner of every repository Legion works, with its private key ([below](#the-github-apps)). |
 | The worker image | `ghcr.io/cybermonklabs/legion-worker`, pinned by digest. |
 | A model route | An Oh My Pi provider file and settings overlay, and the credential they read ([below](#the-model-route)). |
 
@@ -160,8 +160,12 @@ decide what they may do there:
 
 | App | Write | Read |
 | --- | --- | --- |
-| **review** (planner, tester, reviewer, architect, and each role of `roles` whose `github_app` is `review` or unset) | contents, pull requests, checks, actions, issues, code scanning alerts, workflows | metadata, packages, statuses, attestations |
-| **implement** (implementer, merger, and each role of `roles` whose `github_app` is `implement`) | contents, pull requests, issues, actions, statuses, workflows | checks, metadata, packages, code scanning alerts, attestations |
+| **review** (planner, tester, reviewer, architect, each role of `roles` whose `github_app` is `review` or unset and that the issue's plan does not define, and each role of an issue's plan of another type or of none) | contents, pull requests, checks, actions, issues, code scanning alerts, workflows | metadata, packages, statuses, attestations |
+| **implement** (implementer, merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation) | contents, pull requests, issues, actions, statuses, workflows | checks, metadata, packages, code scanning alerts, attestations |
+
+A plan cannot define a name the deployment already defines; where the deployment defines that
+name later, the issue keeps its plan's role, and that role's App, until a version of its plan
+changes it.
 
 The implement App cannot create a check run, and a review never comes from the App that wrote the
 change. `gh api /apps/<app slug> --jq .permissions` shows what an App asks accounts for, and
@@ -435,7 +439,9 @@ installation that Dispatch searches.
 An install of a role App counts as every other installation of it does, because the daemon
 keeps no list of owners.
 An account that installs the implement App gets a directory with that App's write token in the
-gh bundle of every role that acts as that App, from the next bundle the daemon builds.
+gh bundle of every role that acts as that App, from the next bundle the daemon builds: the
+implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the
+issue's plan does not define, and each role of an issue's plan of the type implementation.
 An install of the review App gives every other role that App's token the same way, and the
 controller its read-only one.
 The account's name joins the owners that each later launch of that App's roles is told in the
@@ -688,9 +694,10 @@ What each part is for:
   opened before this release keeps the implementer.
 
   The checking agent names its own next look, with `wake_at` on each `pending` report but the
-  check's last, and nothing else wakes a check. `projects.<KEY>.deploys` is still accepted and
-  read for nothing: the loader warns once per project that sets it, `legion start` logs each
-  warning as it boots, and `legion config check` prints each after its `Config OK` line
+  check's last, and nothing else starts a look of a check. Between looks a message to the checking
+  role still reaches its saved session, and it starts no look. `projects.<KEY>.deploys` is still
+  accepted and read for nothing: the loader warns once per project that sets it, `legion start`
+  logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
@@ -1042,10 +1049,10 @@ What each part is for:
   refused: the daemon's own wake to an architect is a notice); and the words, as `prompt` in the
   key or as `prompt_file`, a path, never both and never neither. On `work_back` a hook may also
   name `moves`, the moves it counts, each written `<from>-<to>` of two workflow phases, which differ
-  but in `step-step` (`testing-implementing`, `reviewing-implementing`, `merging-implementing`, or
-  any other of the 41 moves back a task's line can make, such as `testing-reviewing` on a task
-  whose reviewer step comes before its tester step), or the word `any`,
-  which is also what a hook that leaves the key out takes.
+  but in `step-step` (`testing-implementing`, `reviewing-implementing`, `merging-implementing`,
+  `step-implementing`, `step-step`, or any other of the 41 moves back a task's line can make, such
+  as `testing-reviewing` on a task whose reviewer step comes before its tester step), or the word
+  `any`, which is also what a hook that leaves the key out takes.
   A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
   `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the
@@ -1579,7 +1586,9 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 
 ## The model route
 
-Legion names no provider, and no model but the `model` a role of `roles` names: how an agent reaches a model is yours. The repository's
+Legion names no provider, and a model only where your settings or an issue's plan name one for a
+role (`models`, `roles.<name>.model`, the `model` of a `plan_role` block): how an agent reaches a
+model is yours. The repository's
 `deploy/kubernetes/operator-route/` is a working example, rendered in the
 [configuration reference](/legion/legion/reference/config/):
 
@@ -1639,8 +1648,8 @@ idle release, when the issue's next pod mounts the file; the controller's pod al
 it, at the restart where the controller runs and otherwise at its next launch (the
 `role_config_files` item above, and `docs/kubernetes.md`, "Rolling it out").
 A role whose settings name no model runs on the `default` line.
-A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the
-`default` line.
+A role whose `roles.<name>.model` or whose plan's role block names a `model` runs on that model, in
+place of the `default` line.
 
 ## Check and start the daemon
 
@@ -1661,11 +1670,12 @@ legion start --config legion.yaml
 
 The daemon runs in the foreground and logs JSON lines to standard error. At every boot it checks
 that Agent Sandbox is installed and runs the worker image's plugin load probe and capability check
-in a probe Sandbox (`legion-probe-<project>-<digest prefix>`): the image's Legion plugin must
-speak this daemon's contract and load with its Envoy plugin,
-every agent's model must resolve, and every model key must work. Nothing restarts the daemon on its
-own, so run it under a process supervisor you trust. `legion stop --config legion.yaml` stops it,
-and `legion legions` lists the daemons registered on the machine.
+in a probe Sandbox (`legion-probe-<project>-<digest prefix>`). The image's Legion plugin must speak
+this daemon's contract and load with its Envoy plugin. Each subagent that Legion's role prompts
+dispatch and that names a model must resolve to it, with a key that works. A model only a role's
+settings or an issue's plan names is not resolved at boot. Nothing restarts the daemon on its own,
+so run it under a process supervisor you trust. `legion stop --config legion.yaml` stops it, and
+`legion legions` lists the daemons registered on the machine.
 
 The `legion` binary the daemon runs and the worker image must come from the same commit. The
 image carries that binary, which embeds Legion's role prompts, at `/opt/legion/bin/legion` and
@@ -1799,15 +1809,14 @@ Closing the terminal leaves the project without one, and the daemon logs
    daemon's boot alike, so the daemon does not come up on it: delete the key before or with the
    image pin (an empty list is refused too).
    A review bot's red is now CI like any other, and it moves no phase.
-   The daemon names it to the worker of the issue's phase, to the architect that owns the issue
-   and, before `merging`, to the implementer; in `awaiting_children`, or in a tree that lingers,
-   it tells nobody.
+   The daemon names it to the phase's worker, the owning architect and, before `merging`, the task's implementation-step agent.
+   In the default steps that agent is the implementer.
+   In `awaiting_children`, or in a tree that lingers, it tells nobody.
    Each decides whether to re-run it, wait for it or fix the code.
-   The implementer answers each bot thread and pushes, and the bot runs again.
-   Where the task has a review step, the implementer resolves the threads the reviewer names as
-   accepted; otherwise, each thread it fixed or declined.
-   Where the task has a review step, the reviewer also answers each bot thread, and a finding it
-   cannot accept becomes its own.
+   The implementation-step agent answers each bot thread and pushes, and the bot runs again.
+   Where the task has a review step, that agent resolves the threads its review agent accepts.
+   Without a review step, it resolves each thread it fixed or declined.
+   A review-step agent also answers each bot thread, and a finding it cannot accept becomes its own.
    Where the bot's threads must be closed before a merge, make that the repository's own rule (a
    ruleset's "Require conversation resolution before merging").
 

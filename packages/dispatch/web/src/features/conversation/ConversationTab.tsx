@@ -42,6 +42,7 @@ import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { addressNames } from "../refs/agent-registry";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
@@ -449,10 +450,23 @@ export function ConversationTab({
     onFirstPlacement,
     ownSendCount,
   });
+  // The parties the cards' deliveries are aimed at - each message's target and each comment's
+  // mention deliveries - whose states the tab reads to judge each delivery's capabilities
+  // (`TabAgents`), and no other session.
+  const deliveryTargets = useMemo(
+    () =>
+      addressNames([
+        ...(messages.data ?? []).map((read) => read.message.target),
+        ...commentRows.flatMap((comment) =>
+          (comment.deliveries ?? []).map((delivery) => delivery.target)
+        ),
+      ]),
+    [commentRows, messages.data]
+  );
   // One store for the tab's life, which the context below hands down unchanged: a change of the
-  // agent list (`TabAgents`, which reads it) or the boundary tells the components that read it,
-  // and draws neither the tab nor any card (`tab-values.ts`).
-  const tabValues = useTabValuesStore(unreadFrom);
+  // delivery targets' rows (`TabAgents`, which reads them) or the boundary tells the components
+  // that read it, and draws neither the tab nor any card (`tab-values.ts`).
+  const tabValues = useTabValuesStore(unreadFrom, deliveryTargets);
   const scrolledToFocus = useRef<string | undefined>(undefined);
   // `Jump to latest` is a float of the foot's top layer (`hooks/useFootInset.ts` lists the foot's
   // layers and the elements in each) while it shows, which is only once the reads have loaded and
@@ -663,7 +677,7 @@ export function ConversationTab({
   // a hidden tab or a covering phone thread disables it and gives native anchoring back.
   return (
     <TabValuesContext.Provider value={tabValues}>
-      <TabAgents store={tabValues} visible={visible} />
+      <TabAgents deliveryTargets={deliveryTargets} store={tabValues} visible={visible} />
       {loading ? (
         <p className={textMutedOnCanvas}>Loading conversation…</p>
       ) : (

@@ -1002,9 +1002,9 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     restore. A save's key is its own
     text, or the text of the restore step of its job whose computed key it names (saves_of says
     why a hashFiles() of its own is refused). A family is the key's text up to its first
-    expression, and it is what
-    pairs a save with the restores to hold it to; the keys are compared as text and the paths as
-    the ordered lists of lines they name. A family ci.yaml restores that no fill workflow saves is
+    expression and groups possible counterparts, not interchangeable key templates. Each save
+    must serve a reader of ci.yaml's run, and each restore needs a serving save. Keys are compared
+    as text and paths as ordered lists within those pairs. A family ci.yaml restores that no fill workflow saves is
     no fault when another workflow of the directory saves it: docs-site.yaml saves go-docs.
     A family no save writes is one: its restore misses on every run and nothing fails, as a
     restore whose family name is misspelled does (`go-envoy-tests-` for go-envoy-test), so every
@@ -1115,10 +1115,15 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                          f"family nothing restores is a fill nobody reads: restore it there, "
                                          f"or drop the save"))
             continue
+        has_reader = any(serves(key, restored) for _, restored in restores[family]) or any(
+            serves(key, call[3]) for call in read_by_actions.get(family, []))
+        family_keys = [saved_key for _, _, saved_family, saved_key, _ in saves if saved_family == family]
         for restore_where, restored in restores[family] + elsewhere.get(family, []):
             restored_key = str(restored.get("key", "")).rstrip()
             restored_paths = path_lines(restored.get("path", ""))
             expected = restored_key + COMMIT_SUFFIX if key.endswith(COMMIT_SUFFIX) else restored_key
+            if key != expected and has_reader and any(serves(saved_key, restored) for saved_key in family_keys):
+                continue
             if key != expected:
                 why = drift_why(key, restored_key)
                 problems.append(error(where, f"job {job_id} saves family {family} under key "
