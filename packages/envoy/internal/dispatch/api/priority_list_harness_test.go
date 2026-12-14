@@ -15,20 +15,62 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The harness the listing's tests of dispatch://INFRA-5609 share: the request that reads back
-// the listing statement it sent, a server whose one connection runs every statement under a
-// forced plan, and that statement's plan and counts on that connection. Its four readers are
-// TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
-// TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText.
+// The harness the listing's tests share: the request that reads back the listing statement it
+// sent, a server whose one connection runs every statement under a forced plan, and that
+// statement's plan and counts on that connection. Its readers are
+// TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
+// TestAPriorityListAnswersAsTheMergeBaseAnswers,
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill,
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
+// TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns,
+// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
+// TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
+// TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
 
-// listingStatements are the eight statement texts the issue listings send: the four listIssues
-// sends (issueSummaryQuery), and the four GET /api/v2/issues sends over the filters of /api/v2
-// (listIssuesV2Query and the three beside it), which issueListingQuery writes as it writes the four.
-var listingStatements = []string{
-	listIssuesQuery, listPinnedIssuesQuery, listIssuesPageQuery, listPinnedIssuesPageQuery,
-	listIssuesV2Query, listPinnedIssuesV2Query, listIssuesV2PageQuery, listPinnedIssuesV2PageQuery,
+// listingStatements are the statement texts the issue listings of the present send: each
+// version's twelve (listingTextsV1, listingTextsV2), the four shapes walked, as read from
+// priority_members (the stored texts, which the server sends once that fill is done, and only for
+// a request that names an `advances` key), and as read from priority_members and issue_resolved
+// (the resolved texts, which it sends in their place once the fill of issue_resolved is done too);
+// and the six of a listing of one priority's issues (priorityPageTexts): the complete listing
+// and the two page starts of each source, once the membership, fields and order fills are done.
+var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements(), priorityPageTexts.statements())
+
+// statements are texts' twelve texts, the four shapes of each source.
+func (texts listingTexts) statements() []string {
+	var all []string
+	for _, shapes := range []listingShapes{texts.walk, texts.stored, texts.resolved} {
+		all = append(all, shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged)
+	}
+	return all
+}
+
+// statements are sources' six texts, the complete listing and the two page starts of each source.
+func (sources priorityPageSources) statements() []string {
+	var all []string
+	for _, shapes := range []priorityPageShapes{sources.stored, sources.resolved} {
+		all = append(all, shapes.unpaged, shapes.atOffset, shapes.after)
+	}
+	return all
+}
+
+// isPriorityListingText answers whether statement is one of the indexed single-priority listing
+// texts (priorityPageTexts), complete or paged, which scanPriorityPage reads.
+func isPriorityListingText(statement string) bool {
+	return slices.Contains(priorityPageTexts.statements(), statement)
+}
+
+// isPriorityPageText answers whether statement is an offset or cursor page of one priority.
+func isPriorityPageText(statement string) bool {
+	for _, shapes := range []priorityPageShapes{priorityPageTexts.stored, priorityPageTexts.resolved} {
+		if statement == shapes.atOffset || statement == shapes.after {
+			return true
+		}
+	}
+	return false
 }
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,
@@ -52,6 +94,32 @@ func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, targe
 	return response, listings[0]
 }
 
+// newGeneralListingServer keeps every request on the general listing statement.
+func newGeneralListingServer(t *testing.T, database *store.Store) (http.Handler, *speedTrace) {
+	t.Helper()
+	trace := &speedTrace{}
+	handler, _, _, general := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	general.priorityPageOff = true
+	return handler, trace
+}
+
+// archivePriorityMembers gives three members a status outside the lifecycle.
+func archivePriorityMembers(t *testing.T, database *store.Store, priority string, openOnly bool) {
+	t.Helper()
+	open := ""
+	failure := "move three of %s's members outside the lifecycle: %d rows (%v)"
+	if openOnly {
+		open = " and m.closed_at is null"
+		failure = "move three open members of %s outside the lifecycle: %d rows (%v)"
+	}
+	if tag, err := database.Pool.Exec(context.Background(), `
+		update issues set status = 'archived'
+		where key in (select m.issue_key from priority_members m
+			where m.priority_id = $1`+open+` order by m.issue_key limit 3)`, priority); err != nil || tag.RowsAffected() != 3 {
+		t.Fatalf(failure, priority, tag.RowsAffected(), err)
+	}
+}
+
 // planCacheStore opens a pool of at most connections on database whose every connection runs
 // under plan_cache_mode = mode with JIT off, as production's Cloud SQL runs, closed when t ends.
 func planCacheStore(t *testing.T, database *store.Store, mode string, connections int32) *store.Store {
@@ -65,7 +133,7 @@ func planCacheStore(t *testing.T, database *store.Store, mode string, connection
 		t.Fatalf("open a pool under plan_cache_mode = %s: %v", mode, err)
 	}
 	planned := &store.Store{Pool: store.NewPool(opened)}
-	t.Cleanup(planned.Pool.Close)
+	testcleanup.Add(t, planned.Pool.Close)
 	return planned
 }
 
@@ -210,7 +278,8 @@ func (p forcedPlan) warm(t *testing.T, target string, began time.Time, budget ti
 }
 
 // statementPrefix is statement's text up to its first parameter or constant: a `$` before a digit,
-// a quote, or a digit that starts a number rather than continuing a name (`t1`).
+// a quote, a digit that starts a number rather than continuing a name (`t1`), or a standalone
+// `true` or `false`, which pg_stat_statements numbers as it numbers a parameter.
 func statementPrefix(statement string) string {
 	for at := range len(statement) {
 		switch c := statement[at]; {
@@ -218,15 +287,35 @@ func statementPrefix(statement string) string {
 			return statement[:at]
 		case c == '$' && at+1 < len(statement) && statement[at+1] >= '0' && statement[at+1] <= '9':
 			return statement[:at]
-		case c >= '0' && c <= '9' && at > 0:
-			before := statement[at-1]
-			if before != '_' && !(before >= '0' && before <= '9') &&
-				!(before >= 'a' && before <= 'z') && !(before >= 'A' && before <= 'Z') {
-				return statement[:at]
-			}
+		case c >= '0' && c <= '9' && at > 0 && !identifierByte(statement[at-1]):
+			return statement[:at]
+		case strings.HasPrefix(statement[at:], "true") && standalone(statement, at, at+len("true")),
+			strings.HasPrefix(statement[at:], "false") && standalone(statement, at, at+len("false")):
+			return statement[:at]
 		}
 	}
 	return statement
+}
+
+// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant holds statementPrefix to the
+// first thing pg_stat_statements numbers: a parameter, a quoted or a numeric constant, and a
+// standalone `true` or `false`, but not those letters inside a longer name.
+func TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant(t *testing.T) {
+	t.Parallel()
+	for _, check := range []struct{ statement, want string }{
+		{"select a from t1 where b = any($11::text[])", "select a from t1 where b = any("},
+		{"select a from t where b = 'x'", "select a from t where b = "},
+		{"select a from t limit 5", "select a from t limit "},
+		{"select true as named from t", "select "},
+		{"select m.key, false from m", "select m.key, "},
+		{"select (true)", "select ("},
+		{"select a from t where not b = true", "select a from t where not b = "},
+		{"select istrue, untrue, true_value, falsey, is_false from t", "select istrue, untrue, true_value, falsey, is_false from t"},
+	} {
+		if got := statementPrefix(check.statement); got != check.want {
+			t.Errorf("statementPrefix(%q) = %q, want %q", check.statement, got, check.want)
+		}
+	}
 }
 
 // listingStatementTime is statement's calls and total execution time in database, as

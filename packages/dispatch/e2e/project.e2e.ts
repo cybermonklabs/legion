@@ -1,3 +1,4 @@
+/** @stack real the reference closure is the server's graph walk */
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   createAsk,

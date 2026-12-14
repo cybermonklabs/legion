@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -62,7 +63,11 @@ type wireMetadata struct {
 // and answers the document and the transcript line a failure reads.
 func readMetadata(t *testing.T, addr string) wireMetadata {
 	t.Helper()
-	response, err := http.Get("http://" + addr + metadataPath)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+addr+metadataPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		t.Fatalf("GET %s: %v", metadataPath, err)
 	}
@@ -102,7 +107,12 @@ func startDeviceAuthorization(t *testing.T, addr string, key *ecdsa.PrivateKey) 
 		"client_id": {oauthwire.ClientID}, "scope": {oauthwire.Scope},
 		"dpop_jkt": {thumbprint}, "request": {request},
 	}
-	response, err := http.Post(base+"/v1/oauth/device_authorization", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/v1/oauth/device_authorization", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

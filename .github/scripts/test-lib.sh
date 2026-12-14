@@ -22,7 +22,6 @@ check() {
   fi
 }
 
-# is <actual> <expected>: true/false for check.
 is() { [ "$1" = "$2" ] && echo true || echo false; }
 
 # contains <text> <regex>: true/false for check; greps the whole text.

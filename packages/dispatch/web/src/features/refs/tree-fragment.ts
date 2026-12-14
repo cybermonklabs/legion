@@ -7,6 +7,8 @@
  * still makes, for a view that shows the head of a text it already holds whole.
  */
 
+import { cutText } from "@legion/contracts/text-cut";
+
 import type { DisplayTree } from "../../api/types";
 
 /** A node's own characters, or `undefined` for a node that holds children instead. */
@@ -158,12 +160,7 @@ export function textHead(text: string, max: number): string {
     return text;
   }
   const space = /\s\S*$/u.exec(text.slice(0, max + 1))?.index ?? -1;
-  let end = space >= max / 2 ? space : max;
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    end -= 1;
-  }
-  return text.slice(0, end).trimEnd();
+  return cutText(text, space >= max / 2 ? space : max).trimEnd();
 }
 
 /** One node cut to what is left of the budget: a text node whole where it fits and cut by

@@ -15,7 +15,6 @@ import { renderComparison, renderSummary } from "./render.ts";
 import { applyFixStates, compare, readRawRun, resolveWindow, summarise } from "./summary.ts";
 import { type FixSpec, type PullRequestRecord, type RawRun, UsageError } from "./types.ts";
 
-/** Where the run comes from: measured live over a window, or read from earlier raw records. */
 type Source = { kind: "live"; since: string; until?: string } | { kind: "json"; path: string };
 
 interface Options {
@@ -29,13 +28,11 @@ interface Options {
   compareWith?: string;
 }
 
-/** A run's raw records, and the clone and resolved specs its fix states need under `--fixed`. */
 interface Measured {
   run: RawRun;
   fixes: { git: GitRepo; specs: FixSpec[] } | null;
 }
 
-/** An RFC 3339 instant truncated to whole seconds. */
 const instant = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 function parseOptions(argv: string[]): Options {
@@ -83,7 +80,6 @@ function parseOptions(argv: string[]): Options {
   }
 }
 
-/** The run's source: `--from-json`'s file, or the window `--since` (required without it) opens. */
 function parseSource(
   fromJson: string | undefined,
   since: string | undefined,
@@ -101,7 +97,6 @@ function parseSource(
   return { kind: "json", path: fromJson };
 }
 
-/** An earlier run's raw records; an unreadable file is a usage error, as invalid records are. */
 async function readRun(path: string): Promise<RawRun> {
   let text: string;
   try {
@@ -112,7 +107,6 @@ async function readRun(path: string): Promise<RawRun> {
   return readRawRun(text);
 }
 
-/** The bare clone in the workdir, cloned when missing and fetched unless `--no-fetch`. */
 async function openRepo(options: Options): Promise<GitRepo> {
   const git = new GitRepo(
     join(options.workdir, "legion.git"),
@@ -123,8 +117,6 @@ async function openRepo(options: Options): Promise<GitRepo> {
   return git;
 }
 
-/** Reads and analyses every pull request updated at or after `sinceInstant`, any state, or open
- * now, whose head branch starts with the prefix; sorted by number. */
 async function readPullRequests(
   git: GitRepo,
   options: Options,
@@ -140,7 +132,6 @@ async function readPullRequests(
   return prs.sort((a, b) => a.number - b.number);
 }
 
-/** Earlier raw records; with `--fixed`, the clone is opened and the specs resolved after them. */
 async function readJsonRun(options: Options, path: string): Promise<Measured> {
   const run = await readRun(path);
   if (options.fixed.length === 0) return { run, fixes: null };
@@ -148,7 +139,6 @@ async function readJsonRun(options: Options, path: string): Promise<Measured> {
   return { run, fixes: { git, specs: await resolveFixes(git, options.fixed) } };
 }
 
-/** Measures the window live and writes its raw records to the workdir. */
 async function measureRun(
   options: Options,
   source: Extract<Source, { kind: "live" }>

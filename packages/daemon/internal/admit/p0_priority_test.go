@@ -21,6 +21,7 @@ func level(priority record.Priority) *int { return priority.Level() }
 // left the stored priority alone would read P2, and the list holds P2 itself only once, where the
 // path is read against another issue's P2 record.
 func TestEveryPathFromDispatchStoresEachPriority(t *testing.T) {
+	t.Parallel()
 	for _, priority := range p0Priorities {
 		start := record.P2
 		if priority == record.P2 {
@@ -68,6 +69,7 @@ func TestEveryPathFromDispatchStoresEachPriority(t *testing.T) {
 // route applies in the request. The holder is P0, so a path that kept the stored priority would
 // leave P0.
 func TestAMoveFromP0ToNoPriorityIsApplied(t *testing.T) {
+	t.Parallel()
 	t.Run("an issue event", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -82,7 +84,7 @@ func TestAMoveFromP0ToNoPriorityIsApplied(t *testing.T) {
 		admission := quiet(t, 1)
 		p0Holder(t, pool, "LEGION-1", "A", record.P0)
 		written := intake.OwnStatusWrite(dispatch.Issue{Key: "LEGION-1", Title: "LEGION-1", Status: "in_progress", Rank: "A", HandedOver: true,
-			LastSeq: 2, ResolvedRepo: "acme/widgets"})
+			LastSeq: 2, ResolvedRepo: "acme/widgets"}, "", "")
 		applyFact(t, pool, admission, "own-status-write", written)
 		if got := issue(t, pool, "LEGION-1").Priority; got != record.NoPriority {
 			t.Fatalf("LEGION-1 after its status write returned it with no priority stands at %s, want none", priorityName(got))
@@ -95,6 +97,7 @@ func TestAMoveFromP0ToNoPriorityIsApplied(t *testing.T) {
 // `admission.active`, every holder. One holder stands at each priority of the list, and one more P0
 // issue waits in the line, which holds no slot and so is no P0 holder.
 func TestTheStateGivesEachPriorityAndTheNumberOfP0Holders(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	want := map[string]any{}
 	for i, priority := range p0Priorities {

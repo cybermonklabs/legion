@@ -1,3 +1,6 @@
+/** @stack real each row signs in for real and turns the new page on through that login's stored
+ *  preference, and the view row's counts are the server's coverage, results and block reads of the
+ *  seeded issue */
 import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
 import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -9,6 +12,7 @@ import {
   createProject,
   createProjectDocument,
 } from "./api";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
   contentsPane,
@@ -36,9 +40,10 @@ import {
   viewportAt,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, type Route, test } from "./test";
-import { assertPageFits, assertWhole } from "./unclipped";
+import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
 /**
@@ -124,20 +129,6 @@ async function boxOf(
   const box = await locator.boundingBox();
   if (box === null) throw new Error(`${what} draws no box`);
   return box;
-}
-
-/** Fails the row where `locator`'s own box scrolls sideways: its content wider than its box. A
- *  box whose overflow scrolls is checked itself, which `assertWhole` does not do for an empty
- *  box or for a box under its first leaf. */
-async function assertNoSidewaysScroll(locator: Locator, what: string): Promise<void> {
-  const { client, scroll } = await locator.evaluate((element) => ({
-    client: element.clientWidth,
-    scroll: element.scrollWidth,
-  }));
-  expect(
-    scroll,
-    `${what} scrolls sideways: ${scroll} px of content in ${client} px`
-  ).toBeLessThanOrEqual(client);
 }
 
 // c-frame (1): the frame's half of the checkpoint's "one panel of properties holds no
@@ -866,8 +857,8 @@ async function scrollYInTwoFrames(page: Page): Promise<number> {
 // A pointer press on the view chooser's control while its menu is open closes the menu with the
 // focus back on the control, as the old chooser did. The menu holds the focus on its checked
 // choice, and the press closes it, so a close that does not give the focus back leaves it on the
-// body. It runs in Firefox and WebKit by the view chooser's clause above each of those projects
-// (e2e/playwright.config.ts).
+// body. It runs in Firefox and WebKit by the view chooser's clause of each of those projects
+// (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): a seeded frame, then the menu opened and pressed closed at two widths.
 test("below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit", async ({
   browser,
@@ -899,7 +890,7 @@ test("below 1280 px a second press on the view chooser's control closes its menu
 // choice held the focus, and opens the outline sheet. Safari focuses no button a pointer presses,
 // so the focus was on the body as the sheet opened, and the sheet's Escape left it there. The row
 // presses Outline as Safari does, its mousedown taking no focus, in each engine, and runs in WebKit
-// by the view chooser's clause above that project (e2e/playwright.config.ts).
+// by the view chooser's clause of that project (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): a seeded frame, then the menu and the sheet opened and closed at two widths.
 test("below 1024 px Outline pressed while the view chooser's menu is open opens the sheet, and Escape gives the focus back to Outline @webkit", async ({
   browser,
@@ -938,9 +929,9 @@ test("below 1024 px Outline pressed while the view chooser's menu is open opens 
 // Space as no change, for which Firefox sends the press's click and Chromium and WebKit send none.
 // The menu's own Space handler overrides that: it prevents the key's default and presses the
 // choice in every engine (`DisplayMenu.tsx`). The row runs in Firefox and WebKit, by the view
-// chooser's clause above each of those projects (e2e/playwright.config.ts), because the engines
-// differ in that click: Firefox sends one, which the handler must stop, and WebKit sends none, so
-// there the handler's own press must close the menu.
+// chooser's clause of each of those projects (e2e/README.md, "The Playwright configuration"),
+// because the engines differ in that click: Firefox sends one, which the handler must stop, and
+// WebKit sends none, so there the handler's own press must close the menu.
 test("below 1280 px Space on the view that is on closes the view chooser's menu with the focus on the control and changes nothing, as Enter does @firefox @webkit", async ({
   browser,
 }) => {
@@ -1376,5 +1367,67 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
       await arrival;
       await page.unroute("**/assets/IssuePage-*.js", hold);
     }
+  });
+});
+
+// @webkit: the focused-control removal clause of "The Playwright configuration": the stored
+// page choice removes the phone dialog holding focus without a focusout.
+// SLOW(>=2s): seeds sixty requirements, opens Details, and changes the page choice in another tab.
+test("another tab's issue.page choice closes phone Details on the body without scrolling @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedTallSpec, async (page, { key, requirements }) => {
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, presetPath(key, "spec"));
+    const spec = issuePage(page).locator("[data-spec-tree]");
+    await expect(spec, "the real Spec tree did not finish drawing").toBeVisible();
+    await expect(
+      spec.locator("[data-spec-statement]"),
+      "the Spec tree did not draw the seeded requirement rows"
+    ).toHaveCount(requirements.length);
+    const second = await page.context().newPage();
+    await second.goto("/settings");
+    const choice = second
+      .getByRole("region", { name: "Preview" })
+      .getByRole("checkbox", { exact: true, name: "New issue page" });
+    await expect(choice, "the second tab did not read the stored outline choice").toBeChecked();
+    await page.bringToFront();
+    // Main survives the host swap. The old cleanup would return to it, so a detached opener
+    // cannot make this row pass without the margin's veto.
+    const main = page.getByRole("main");
+    const opener = await main.evaluateHandle((element) => element);
+    const scroller = await page.locator(":root").evaluateHandle((element) => element);
+    await main.evaluate((element) => element.focus({ preventScroll: true }));
+    await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: 400 }));
+    await nextFrames(page);
+    await expect(main, "the persistent opener took no focus").toBeFocused();
+    await page.keyboard.press("Shift+M");
+    const dialog = page.getByRole("dialog", { exact: true, name: "Details" });
+    await expect(dialog, "the row opened no phone margin dialog").toBeVisible();
+    await expect(detailsClose(page), "the phone dialog took no focus").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    expect(
+      await scroller.evaluate((box) => box.scrollTop),
+      "the scroll comparison started at the top"
+    ).toBeGreaterThan(0);
+    await choice.uncheck();
+    await expect(choice, "the second tab kept the outline choice").not.toBeChecked();
+    await expect(
+      issuePage(page),
+      "the stored choice did not replace the first tab's host"
+    ).toHaveCount(0);
+    await expect(dialog, "the stored choice left the phone dialog open").toHaveCount(0);
+    await expect(main, "the host swap removed the persistent opener").toHaveCount(1);
+    expect(
+      await opener.evaluate((element) => element.isConnected),
+      "the host swap disconnected the saved opener"
+    ).toBe(true);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab replaced the open phone margin host"
+    );
   });
 });

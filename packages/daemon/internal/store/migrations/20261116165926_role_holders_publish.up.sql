@@ -12,6 +12,18 @@
 -- that migration's twenty-four kinds, which are the kinds the daemon writes, and this one. Its
 -- version stands above 20261114031356 on purpose: Migrate applies every unrecorded migration in
 -- version order, so the list with the higher version is the last word on any database.
+--
+-- A rollback may leave rows of the new kind in place. An earlier release puts the kind in no
+-- outbox lane and never runs such a row. At the roll forward, the row publishes the set it reads
+-- then. The kind check keeps the name, which refuses nothing the earlier release writes.
+-- To leave no row behind, the operator may run
+-- `delete from outbox where kind = 'role_holders_publish';`
+-- with the daemon stopped, before the earlier image is pinned. This is optional manual cleanup,
+-- not a required way back. It changes no check or version row.
+-- docs/rollbacks/20261116165926_role_holders_publish.md gives the Dispatch-first and status-scope
+-- requirements and the costs of the rollback.
+--
+-- It carries no way back: a rollback may leave the harmless publication rows in place.
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

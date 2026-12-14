@@ -34,11 +34,13 @@ func clusteredListenerPodSpec(t *testing.T, m *pulumitest.Mocks) map[string]any 
 	return deploymentPodTemplate(t, m, clusteredListenerName)["spec"].(map[string]any)
 }
 
-// The session listener's pod, whole: the listener container alone, as the uid its image's own
-// user has, with the NATS seed from the operator's Secret by reference and nothing of the tailnet
-// host beside it. It prints how many objects the hub rendered and how many containers that pod
-// holds, so a reader of the run knows the set the golden was compared over was not empty.
+// The session listener's pod, whole: the listener container, after the seed-stat init container,
+// as the uid its image's own user has, with the NATS seed from the operator's Secret by reference,
+// mode 0440 under the pod's fsGroup, and nothing of the tailnet host beside it. It prints how many
+// objects the hub rendered and how many containers that pod holds, so a reader of the run knows
+// the set the golden was compared over was not empty.
 func TestClusteredNatsHubListenerPodMatchesGolden(t *testing.T) {
+	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
 	requirePodGolden(t, m, clusteredListenerName, "clustered-hub-listener-pod.golden")
 	containers := clusteredListenerPodSpec(t, m)["containers"].([]any)
@@ -51,6 +53,7 @@ func TestClusteredNatsHubListenerPodMatchesGolden(t *testing.T) {
 // stop; and it waits on its own ServiceAccount, and on the priority class's read where there is
 // one.
 func TestClusteredNatsHubListenerDeployment(t *testing.T) {
+	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
 	r := m.Named(t, deploymentType, clusteredListenerName)
 	requireClusteredKubernetesChild(t, r)
@@ -84,6 +87,7 @@ func TestClusteredNatsHubListenerDeployment(t *testing.T) {
 // The listener's ServiceAccount mounts no token: the listener calls no Kubernetes API, so its pod
 // carries no credential for one.
 func TestClusteredNatsHubListenerServiceAccount(t *testing.T) {
+	t.Parallel()
 	r := runClusteredHub(t, clusteredArgs()).Named(t, serviceAccountType, clusteredListenerName)
 	requireClusteredKubernetesChild(t, r)
 	require.Equal(t, map[string]any{
@@ -97,6 +101,7 @@ func TestClusteredNatsHubListenerServiceAccount(t *testing.T) {
 // Tailscale Service's listener port to: one port, 9020 to the pod's 9020, selecting the
 // listener's pods alone.
 func TestClusteredNatsHubListenerService(t *testing.T) {
+	t.Parallel()
 	r := runClusteredHub(t, clusteredArgs()).Named(t, serviceType, clusteredListenerName)
 	requireClusteredKubernetesChild(t, r)
 	inputs := r.Inputs.Mappable()
@@ -114,6 +119,7 @@ func TestClusteredNatsHubListenerService(t *testing.T) {
 // it serve /v1 with no bearer; every other port of the pod is admitted to nobody. The rules are
 // counted before the absence of any other is asserted, since an empty list holds no rule either.
 func TestClusteredNatsHubListenerNetworkPolicy(t *testing.T) {
+	t.Parallel()
 	r := runClusteredHub(t, clusteredArgs()).Named(t, networkPolicyType, clusteredListenerName)
 	requireClusteredKubernetesChild(t, r)
 	inputs := r.Inputs.Mappable()
@@ -130,6 +136,7 @@ func TestClusteredNatsHubListenerNetworkPolicy(t *testing.T) {
 // The budget lets the one listener pod go at a time, so a node drain or an Autopilot upgrade
 // moves it rather than stalling on it, and selects exactly the Deployment's pods.
 func TestClusteredNatsHubListenerBudget(t *testing.T) {
+	t.Parallel()
 	r := runClusteredHub(t, clusteredArgs()).Named(t, podDisruptionBudgetType, clusteredListenerName)
 	requireClusteredKubernetesChild(t, r)
 	require.Equal(t, map[string]any{
@@ -142,9 +149,10 @@ func TestClusteredNatsHubListenerBudget(t *testing.T) {
 // The listener container's environment in its own pod: its machine id on every address of that
 // pod at port 9020, the Service's tailnet name first among the hosts it answers, the hub's client
 // Service as its NATS URL, marked remote, its seed as a file from the operator's Secret, mounted
-// read-only, and the flag that lets /v1 serve with no credential. No ENVOY_API_TOKEN: what keeps
-// /v1 to its callers is the listener's NetworkPolicy.
+// read-only with mode 0440, and the flag that lets /v1 serve with no credential. No
+// ENVOY_API_TOKEN: what keeps /v1 to its callers is the listener's NetworkPolicy.
 func TestClusteredNatsHubListenerEnvironment(t *testing.T) {
+	t.Parallel()
 	args := clusteredArgs()
 	args.Tailnet.Listener.AllowedHosts = []string{"envoy.example.com"}
 	template := deploymentPodTemplate(t, runClusteredHub(t, args), clusteredListenerName)
@@ -171,7 +179,7 @@ func TestClusteredNatsHubListenerEnvironment(t *testing.T) {
 		}
 	}
 	require.Equal(t, map[string]any{"name": "nats-seed", "secret": map[string]any{
-		"secretName": "envoy-hub-listener-seed", "items": []any{map[string]any{"key": "seed", "path": "nats-seed"}},
+		"secretName": "envoy-hub-listener-seed", "defaultMode": float64(0o440), "items": []any{map[string]any{"key": "seed", "path": "nats-seed"}},
 	}}, seed)
 }
 
@@ -187,6 +195,7 @@ func TestClusteredNatsHubListenerEnvironment(t *testing.T) {
 // minute (10 s × 6). TestClusteredNatsHubListenerStartupProbePassesOnlyOnTheSample runs the
 // startup script.
 func TestClusteredNatsHubListenerProbes(t *testing.T) {
+	t.Parallel()
 	template := deploymentPodTemplate(t, runClusteredHub(t, clusteredArgs()), clusteredListenerName)
 	listener := podContainer(t, template, "listener")
 
@@ -222,6 +231,7 @@ func TestClusteredNatsHubListenerProbes(t *testing.T) {
 // /v1 open, right after which its listener starts the bind, so what has to fit under it is the new
 // pod's startup probe's lag behind that open, at most one 10 s period, plus this grace.
 func TestClusteredNatsHubListenerStopFitsItsGrace(t *testing.T) {
+	t.Parallel()
 	template := deploymentPodTemplate(t, runClusteredHub(t, clusteredArgs()), clusteredListenerName)
 	grace := template["spec"].(map[string]any)["terminationGracePeriodSeconds"].(float64)
 	require.Equal(t, float64(gcp.ClusteredHubListenerGraceSeconds), grace, "the pod renders the grace the package holds its stop within")
@@ -238,6 +248,7 @@ func TestClusteredNatsHubListenerStopFitsItsGrace(t *testing.T) {
 // Service, a NetworkPolicy or a budget of one never selects a pod of another. Each ordered pair
 // is compared, and the pairs are counted.
 func TestClusteredNatsHubSelectorsSelectNoOtherWorkload(t *testing.T) {
+	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
 	hub := map[string]any{}
@@ -279,6 +290,7 @@ func TestClusteredNatsHubSelectorsSelectNoOtherWorkload(t *testing.T) {
 // since the hub's own NetworkPolicy shares the listener's type and a count of none would prove
 // nothing.
 func TestClusteredNatsHubWithoutTailnetRegistersNoListener(t *testing.T) {
+	t.Parallel()
 	m := runClusteredHub(t, withoutTailnet(clusteredArgs()))
 	registrations := m.Registrations()
 	require.NotEmpty(t, registrations, "the hub registers its own children")

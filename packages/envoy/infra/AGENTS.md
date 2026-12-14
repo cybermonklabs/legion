@@ -1,15 +1,16 @@
 # envoy-infra
 
-The Go module `github.com/sjawhar/envoy/infra`:
-the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command (`seed` writes a NATS user's nkey seed into a secret store, `render` prints what the AWS components register).
+The Go module `github.com/sjawhar/envoy/infra`, whose Pulumi components deploy Envoy.
+`packages/envoy/ARCHITECTURE.md`, "The infrastructure module", holds what the module holds and the packages it may import.
 Operators read `README.md`, which also has the commands and the tests; `docs/nats-hub.md` says how the NATS hubs run.
 
 ## Rules
 
-- The module is outside the root `go.work`: work on it from `packages/envoy/infra`, whose own `go.work` binds it and `packages/envoy`.
+- The module is in the root `go.work` with `packages/daemon`, `packages/envoy` and `tools`, which resolves one version of each dependency for every module, the versions Bazel builds and tests at.
+  Work on it from the repository root, or from `packages/envoy/infra`, which reads the same `go.work`; a `go.work` of the module's own would give go a version selection that Bazel cannot follow.
 
-- Change dependencies in this module's `go.mod` and `go.sum`.
-  Do not add the module to the root `go.work`: it would move the versions the Envoy binaries and the Legion daemon build with to whatever Pulumi needs.
+- Change dependencies in this module's `go.mod` and `go.sum`, then run `go work sync` at the repository root and commit what it writes: CI refuses a `go.mod` that does not hold the workspace's versions (`.github/scripts/check-go-work-sum.sh`).
+  Pulumi shares those versions with the Legion daemon, the Envoy binaries and `tools`: a Pulumi upgrade that needs a newer version of a shared dependency moves theirs too, and a newer version one of them needs moves Pulumi's.
 
 - Each Envoy package `core` imports makes every edit to that package cut a plugin release, so `core` copies small listener rules rather than import them.
 
@@ -17,8 +18,6 @@ Operators read `README.md`, which also has the commands and the tests; `docs/nat
 
 - Change the watchdog's create and delete texts, the hub's cloud-config text and the permission sets in `core/permissions.go` only with their goldens in `testdata/`:
   a change reruns create on every host, or replaces every VM hub and rewrites every clustered hub's `auth.conf`.
-
-- A NATS subject Envoy sends gets an exported name in `packages/envoy/internal/bus`, and the permission sets are built from those names, so a client and its grant share one spelling.
 
 ## Writing a component
 

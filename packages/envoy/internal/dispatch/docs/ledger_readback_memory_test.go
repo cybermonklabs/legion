@@ -88,3 +88,79 @@ func TestAnUploadsReadBackTreeGoesWhenItsRequestEnds(t *testing.T) {
 	}
 	runtime.KeepAlive(joined)
 }
+
+// A live write keeps the document as its transaction's read of it found it (liveWrite.readTree):
+// the transaction's versions compare that tree with the block index for the room's removals
+// (roomReadTree), and for an upload it is the whole document the upload replaces. The request's
+// context outlives the request in a pooled pgx connection, as above, and carries the ledger that
+// holds the write, so the write's end must let go of that tree whether its transaction committed
+// (publishLiveWrite) or not (Ledger.Discard), both through finishLiveWrite: kept, a whole copy of
+// the document as it stood before the request stays resident beside its room for as long as the
+// connection sits idle in the pool.
+func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
+	// Not parallel: it forces collections of the whole process (runtime.GC) and holds the tree the
+	// upload read of the document it replaced to going in them.
+	for _, ending := range []struct {
+		name   string
+		commit bool
+	}{
+		{name: "committed", commit: true},
+		{name: "rolled back", commit: false},
+	} {
+		t.Run(ending.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "# First\n\nSecond.\n")
+
+			ctx := context.Background()
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the upload's transaction: %v", err)
+			}
+			// The commit and the explicit rollback below report their errors; this one only ends a
+			// transaction a failure left open.
+			defer func() { _ = tx.Rollback(ctx) }()
+			joined, ledger := service.Join(ctx, tx)
+			if _, err := service.ReplaceText(joined, artifactID, uploadedReadBackText, model.Actor{Kind: "user", ID: "alice"}, liveDocumentToken(t, service, artifactID)); err != nil {
+				t.Fatalf("upload the document: %v", err)
+			}
+			write := ledger.live[artifactID]
+			if write == nil || write.readTree == nil {
+				t.Fatal("the upload kept no tree of the document it read, so this test guards nothing")
+			}
+			if len(write.readTree.Children) == 0 {
+				t.Fatal("the upload read an empty tree of the document it replaced, which proves nothing about what a write retains")
+			}
+			replaced := weak.Make(write.readTree)
+			if ending.commit {
+				if err := ledger.Commit(ctx); err != nil {
+					t.Fatalf("commit the upload: %v", err)
+				}
+			}
+			// The request ends here, as every caller of Join ends one: it discards the ledger, and
+			// then rolls back a transaction that did not commit.
+			ledger.Discard()
+			if !ending.commit {
+				if err := tx.Rollback(ctx); err != nil {
+					t.Fatalf("roll the upload back: %v", err)
+				}
+			}
+
+			// What production keeps is kept here: the context the request ran on, and through it
+			// the ledger and the write it holds. Nothing else holds the tree the upload read - the
+			// tree the write left is the one it parsed from the request's markdown - so the
+			// collector must take it.
+			for range 5 {
+				runtime.GC()
+				if replaced.Value() == nil {
+					break
+				}
+			}
+			if held := replaced.Value(); held != nil {
+				t.Fatalf("the tree the upload read of the document it replaced, %d blocks, is still reachable once its request ended: the write the request's ledger holds is keeping it",
+					len(held.Children))
+			}
+			runtime.KeepAlive(joined)
+		})
+	}
+}

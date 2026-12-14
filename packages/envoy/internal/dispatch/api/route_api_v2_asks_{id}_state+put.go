@@ -18,7 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: " +
 			"a reference inside code names nobody, a named person is not told, and nothing the text names refuses the " +
 			"answer; an approve-only token's answer names nobody. state: resolved " +
-			"or retracted closes it without an answer, for any caller, a bearer naming its session in actor. " +
+			"or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
+			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +
+			"and any other ask by any caller. " +
 			"state: declined declines it, which needs the person scope: the reason stands beside the words " +
 			"Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block " +
 			"records the state too. A body equal to the ask's present state and fields, from the caller who set them, " +
@@ -33,9 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and its rule; " +
 			"400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request " +
 			"changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its " +
-			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. " +
-			specWriterDocumentText("a retraction or a resolution of a block ask whose block, or a copy of it, is in its "+
-				"spec or Verification document,"),
+			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND.",
 		Handler:  s.putAskStateV2,
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
@@ -51,9 +51,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{askAnsweredAuthority, askDeclinedAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: v2AskIDs(),
-		// A block ask's state is written into its block (docs.KeepAskBlockInStep, docs.SettleCopiesOf).
+		// A block ask's state is written into its block (docs.KeepAskBlockInStep, docs.SettleCopiesOf),
+		// and an ask of a deleted document is refused for it (transitionAskTx).
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, askMissingRefusal, issueClosedRefusal, valuePastBoundRefusal, askBlockMissingRefusal,
+			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, issueClosedRefusal, documentDeletedRefusal,
+			valuePastBoundRefusal, askBlockMissingRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},
 			apicode.Refusal{Condition: apicode.AskResolvedBefore, Code: apicode.AskResolved},
@@ -66,7 +68,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ResolutionInvalid, Code: apicode.InvalidResolution},
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
 			reasonMissingRefusal,
-			specWriterNotArchitectRefusal,
 			specFormBrokenRefusal,
 		),
 	}

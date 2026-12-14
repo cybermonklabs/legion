@@ -11,6 +11,9 @@ import (
 // maxSentences is how many sentences a statement has at most (R49).
 const maxSentences = 2
 
+// MaxSentences returns the most sentences a statement may hold, including cited footnotes.
+func MaxSentences() int { return maxSentences }
+
 func holdsWords(notes []*Footnote) {
 	referrers := map[*Footnote][]*Footnote{}
 	for _, note := range notes {

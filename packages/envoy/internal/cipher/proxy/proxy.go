@@ -10,9 +10,11 @@
 // it is read: the decision and the swap are internal/cipher/proxyrules's Decide and Rewrite, which
 // a Lean model is proved against and a differential fuzz test ties to. Two checks outside the
 // model only refuse: before rewriting, the proxy holds an App's JSON Web Token to GET and HEAD
-// under /app on the GitHub API host; after rewriting, it holds a Limited name to posts to its
-// private project's Slack channels (slack.go). A CONNECT to any other host is a plain tunnel:
-// the proxy opens no TLS, reads nothing, and copies bytes.
+// under /app on the GitHub API host, or only the webhook-delivery list and bodyless redelivery
+// when the profile selects operations webhook-deliveries. After rewriting, it holds a Limited
+// name to posts to its private project's Slack channels (slack.go).
+// A CONNECT to any other host is a plain tunnel: the proxy opens no TLS, reads nothing, and copies
+// bytes.
 //
 // What this package adds to those two functions is everything around them: who the connection
 // is (the grant), where it may dial (address.go), what the request looks like as a
@@ -234,9 +236,9 @@ type Options struct {
 	// BROKER_AIRLOCK_TEST_AZURE_AUTHORITY is it in the broker's local stack, whose token
 	// authority is a stand-in.
 	AzureAuthority string
-	// GitHubAPIHost is the lower-case host name, with no port, to which the proxy may send
-	// the App's JSON Web Token. An empty value uses api.github.com; a local stack can name
-	// its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
+	// GitHubAPIHost is the lower-case host name, with no port, for conditional GET caching
+	// and the App's JSON Web Token. An empty value uses api.github.com. A local stack can
+	// name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
 	GitHubAPIHost string
 	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
 	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
@@ -304,6 +306,8 @@ type Server struct {
 	// forwards, a socket of its own for each (New).
 	upstream *http.Transport
 	forward  *http.Transport
+	// githubCache is shared by every connection and stream, after the credential swap.
+	githubCache githubConditionalCache
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
 	// serveBound) are: the lines net/http's servers and httputil write of their own go through
 	// log, so each is the airlock's own line, cut and with its peer bytes hidden (slogWriter), and

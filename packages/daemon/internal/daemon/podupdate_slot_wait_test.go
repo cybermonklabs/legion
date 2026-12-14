@@ -12,16 +12,16 @@ import (
 // Two persisted starts of one role, each naming a second agent of that role whose slot the pod was
 // built without (`…-implementer-2` and `…-implementer-3`), open the pod's update round through the
 // sweep, with a reason for each that names the slot it waits on: the sweep reads the waits by the
-// slot of each start's claim (startsWaitingForPod, waitingStartDrift over startPodLack), not by
+// slot of each start's claim (startsWaitingForPod, waitingStartDrift over waitReasons), not by
 // the role, so the two are two reasons rather than one the text dedupe folds. The round is dated
 // from the waits, so it opens whatever its rows' age.
 func TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep(t *testing.T) {
 	t.Parallel()
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
 	third := agentClaimToken(t, podUpdateIssue, "implementer-3")
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{podLacks: map[claim.Role]string{
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacks: map[claim.Role]string{
 		"implementer-2": podUpdatePod, "implementer-3": podUpdatePod,
-	}}, readyWorker(claim.RoleImplementer))
+	}}}, readyWorker(claim.RoleImplementer))
 	rig.startWaitsClaim(claim.RoleImplementer, second, "the start waits for its issue's pod: implementer of "+podUpdateIssue, true)
 	rig.startWaitsClaim(claim.RoleImplementer, third, "the start waits for its issue's pod: implementer of "+podUpdateIssue, true)
 	rig.tick()
@@ -42,19 +42,19 @@ func TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep(t *
 func TestThePlansSlotDriftOpensARoundThroughTheSweep(t *testing.T) {
 	t.Parallel()
 	reason := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}
-	opens := newPodUpdateRigWith(t, podUpdateRigOptions{
+	opens := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{
 		slotsDrift: func(string, string) (runtime.DriftReasons, error) { return runtime.DriftReasons{reason}, nil },
-	}, readyWorker(claim.RoleImplementer))
+	}}, readyWorker(claim.RoleImplementer))
 	opens.tick()
 	if c := opens.awaitRound(claim.RoleImplementer, podUpdateRound); !strings.Contains(c.UpdateReasons, reason.Text) {
 		t.Errorf("the round records reasons %q, want the plan's slot drift %q", c.UpdateReasons, reason.Text)
 	}
 
 	fail := errors.New("the database is not answering")
-	unread := newPodUpdateRigWith(t, podUpdateRigOptions{
-		podLacks:   map[claim.Role]string{checkerRole: podUpdatePod},
+	unread := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{
+		lacks:      map[claim.Role]string{checkerRole: podUpdatePod},
 		slotsDrift: func(string, string) (runtime.DriftReasons, error) { return nil, fail },
-	}, readyWorker(claim.RoleImplementer))
+	}}, readyWorker(claim.RoleImplementer))
 	unread.startWaits(checkerRole, checkerWaits, true)
 	unread.sweepsSettled(3)
 	unread.wantNoRound("three sweeps over a pod whose plan read fails, though a start of the checker waits on it: a failed plan read reads the pod as unread before the waiting start's own round can open")

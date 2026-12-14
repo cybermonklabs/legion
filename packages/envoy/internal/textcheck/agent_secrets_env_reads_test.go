@@ -1,8 +1,5 @@
 package textcheck
 
-//ci:reads packages/envoy/**/*.go !**/*_test.go TestTheAgentSecretsClientEnvironmentReadsAreListed parses the non-test Go files of the module packages that go list -deps ./cmd/cipher names
-//ci:reads packages/pi-legion/scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt TestTheAgentSecretsClientEnvironmentReadsAreListed compares exactly the names listed in this fixture
-
 import (
 	"errors"
 	"os"

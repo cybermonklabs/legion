@@ -23,7 +23,7 @@ import { flexRender } from "./DataTable";
  * radio group of the page's own (`menuitemradio`, `menuitemcheckbox`, `radiogroup`), and a value
  * import of the table library (`SHARED_MARKS`, `tableImportRefusals`). Every feature also builds
  * query parameters through `URLSearchParams` or `URL`, not by joining strings
- * (`HAND_JOINED_QUERY`); exact API request URLs are outside that rule. In the seven features
+ * (`HAND_JOINED_QUERY`); exact API request URLs are outside that rule. In the eight features
  * whose address that module owns (`ADDRESS_FEATURES`) it refuses every read and write of the
  * address that goes round it - the router's hooks, a hand-built query, a `navigate` or a
  * `<Link>` to a query of the page's own, the browser's own location and history - and the
@@ -203,6 +203,7 @@ function handJoinedQueryRefusals(relativePath: string, code: string): string[] {
  *  moved onto it. A feature outside this list still owns its own route reading. */
 const ADDRESS_FEATURES = [
   "agents",
+  "architecture",
   "artifacts",
   "delivery",
   "inbox",
@@ -211,7 +212,7 @@ const ADDRESS_FEATURES = [
   "search",
 ];
 
-/** The marks only those seven carry: a direct read or write of the page address, by the names
+/** The marks only those eight carry: a direct read or write of the page address, by the names
  *  the pages used before one module owned it, and the hooks and the redirect the router offers. */
 const ADDRESS_MARKS: readonly Mark[] = [
   {
@@ -470,7 +471,7 @@ describe("no page builds a control or an address of its own", () => {
     expect(missing).toEqual([]);
   });
 
-  test("a page of the seven that redirects with `<Navigate>` is sent to `AddressRedirect`", () => {
+  test("a page of the eight that redirects with `<Navigate>` is sent to `AddressRedirect`", () => {
     const source = [
       'import { Navigate } from "react-router-dom";',
       "",
@@ -479,9 +480,9 @@ describe("no page builds a control or an address of its own", () => {
     expect(refusals("features/project/Gone.tsx", source)).toEqual([
       "features/project/Gone.tsx:3 redirects with the router's own `<Navigate>` — `lib/page-address.ts`'s `AddressRedirect`",
     ]);
-    // The redirect the seven draw instead, and a feature outside them, are both left alone.
+    // The redirect the eight draw instead, and a feature outside them, are both left alone.
     expect(refusals("features/project/Gone.tsx", '<AddressRedirect to="/x" />')).toEqual([]);
-    expect(refusals("features/architecture/Gone.tsx", source)).toEqual([]);
+    expect(refusals("features/refs/Gone.tsx", source)).toEqual([]);
   });
 
   // Each form below is one the formatter or an ordinary page writes, and the guard has to read
@@ -704,7 +705,7 @@ describe("no page builds a control or an address of its own", () => {
     ]);
   });
 
-  test("a page of the seven that reads `self`, `top` or `parent` `.location` is refused", () => {
+  test("a page of the eight that reads `self`, `top` or `parent` `.location` is refused", () => {
     const what =
       "reads or writes the address through the browser's own location (`window.location`) — `lib/page-address.ts`'s `usePageAddress` to read it, `useAddressUpdate` or `useAddressNavigate` to write it";
     for (const name of ["self", "top", "parent"]) {
@@ -718,7 +719,7 @@ describe("no page builds a control or an address of its own", () => {
     ).toEqual([]);
   });
 
-  test("a page of the seven that takes the bare global `location` whole is refused", () => {
+  test("a page of the eight that takes the bare global `location` whole is refused", () => {
     const what =
       "takes the browser's own location whole (`const { search } = location`) — `lib/page-address.ts`'s `usePageAddress`, under a name of its own, since a bare `location` is the browser's";
     expect(
@@ -728,7 +729,7 @@ describe("no page builds a control or an address of its own", () => {
       `features/inbox/probe-query.ts:1 ${what}`,
     ]);
     // A read through the global is the other mark's, reported once; the page address under a
-    // name of its own, a comparison against the global and a feature outside the seven are
+    // name of its own, a comparison against the global and a feature outside the eight are
     // left alone.
     expect(refusals("features/inbox/probe-query.ts", "export const q = location.search;")).toEqual([
       "features/inbox/probe-query.ts:1 reads the browser's own location through the bare global (`location.search`) — `lib/page-address.ts`'s `usePageAddress`, under a name of its own, since a bare `location` is the browser's",
@@ -736,9 +737,7 @@ describe("no page builds a control or an address of its own", () => {
     expect(
       refusals("features/inbox/probe-query.ts", "const { search } = usePageAddress();")
     ).toEqual([]);
-    expect(
-      refusals("features/architecture/probe-query.ts", "export const here = location;")
-    ).toEqual([]);
+    expect(refusals("features/refs/probe-query.ts", "export const here = location;")).toEqual([]);
   });
 
   test('a search box spelled `type={"search"}` is refused', () => {
@@ -748,7 +747,7 @@ describe("no page builds a control or an address of its own", () => {
     ]);
   });
 
-  test("a page of the seven that reads the bare global `location.search` is refused", () => {
+  test("a page of the eight that reads the bare global `location.search` is refused", () => {
     const source = [
       "export function probeQuery(): string {",
       "  return location.search;",
@@ -757,10 +756,10 @@ describe("no page builds a control or an address of its own", () => {
     expect(refusals("features/inbox/probe-query.ts", source)).toEqual([
       "features/inbox/probe-query.ts:2 reads the browser's own location through the bare global (`location.search`) — `lib/page-address.ts`'s `usePageAddress`, under a name of its own, since a bare `location` is the browser's",
     ]);
-    // The page address under a name of its own, and a feature outside the seven, are left alone.
+    // The page address under a name of its own, and a feature outside the eight, are left alone.
     const named = ["const address = usePageAddress();", "export const search = address.search;"];
     expect(refusals("features/inbox/probe-query.ts", named.join("\n"))).toEqual([]);
-    expect(refusals("features/architecture/probe-query.ts", source)).toEqual([]);
+    expect(refusals("features/refs/probe-query.ts", source)).toEqual([]);
   });
 
   test("a value re-export of the table library after an `import type` is refused", () => {
@@ -830,13 +829,24 @@ describe("no page builds a control or an address of its own", () => {
         `features/inbox/Links.tsx:1 ${what}`,
       ]);
     }
-    // A plain path, and a link outside the seven, are left alone.
+    // A plain path, and a link outside the eight, are left alone.
     expect(refusals("features/inbox/Links.tsx", '<Link to="/issues/CORE-1">Open</Link>')).toEqual(
       []
     );
-    expect(refusals("features/architecture/Links.tsx", "<Link to={{ search: query }} />")).toEqual(
-      []
-    );
+    expect(refusals("features/refs/Links.tsx", "<Link to={{ search: query }} />")).toEqual([]);
+  });
+
+  test("an Architecture page that reads `useSearchParams` or links to a query of its own is refused", () => {
+    const source = [
+      "export function Links() {",
+      "  const [params] = useSearchParams();",
+      "  return <Link to={{ search: query }} />;",
+      "}",
+    ].join("\n");
+    expect(refusals("features/architecture/Links.tsx", source)).toEqual([
+      "features/architecture/Links.tsx:2 reads the address directly (`useSearchParams`) — read it through `lib/page-address.ts`",
+      "features/architecture/Links.tsx:3 builds a link's query by hand (a `<Link>` to a query) — `lib/page-address.ts`'s `copyAddress` and `addressPath`",
+    ]);
   });
 
   test("the `new URLSearchParams` mark catches the window and globalThis globals", () => {

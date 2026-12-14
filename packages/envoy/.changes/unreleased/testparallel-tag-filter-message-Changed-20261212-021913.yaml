@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `testparallel.RequireTag` now names the configured planner's tag filter
+  (`configurations.TaggedFilter` in `tools/bazelci`) when it refuses a test file whose
+  `//go:build` line names the tag in a shape other than the bare tag. Before, it named
+  `.github/scripts/go-tagged-tests.sh`, which this change deletes: no CI step ran it since CI
+  started taking each tag's `--test_filter` from the configured plan. The files it selects and
+  the files it refuses are unchanged.
+time: 2026-12-12T02:19:13Z
+custom:
+    Issue: testparallel-tag-filter-message

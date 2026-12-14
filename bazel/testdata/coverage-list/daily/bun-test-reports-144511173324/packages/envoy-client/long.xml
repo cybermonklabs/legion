@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="73" assertions="325" failures="0" skipped="0" time="26.241064712">
+  <testsuite name="src/__tests__/broker-credential-signins.test.ts" file="src/__tests__/broker-credential-signins.test.ts" tests="15" assertions="73" failures="0" skipped="0" time="17.529626769" hostname="runnervm8zzg9">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/47174138196" />
+      <property name="commit" value="27e1d7d46385609815ad105be1fdf5466c481393" />
+    </properties>
+    <testcase name="a person&apos;s trade asks under the caller&apos;s own session, else the sign-in&apos;s name, never AGENT_SECRETS_SESSION" classname="" time="0.041547" file="src/__tests__/broker-credential-signins.test.ts" line="182" assertions="2" />
+    <testcase name="a caller acting as no session and one acting as AGENT_SECRETS_SESSION&apos;s session trade apart, whichever calls first" classname="" time="0.033478" file="src/__tests__/broker-credential-signins.test.ts" line="210" assertions="2" />
+    <testcase name="with nobody signed in, a caller acting as no session and one acting as AGENT_SECRETS_SESSION&apos;s session both trade the machine under it" classname="" time="0.022195" file="src/__tests__/broker-credential-signins.test.ts" line="253" assertions="10" />
+    <testcase name="a client the factory failed to make is not kept: a store the person corrected is read with no restart" classname="" time="0.019422" file="src/__tests__/broker-credential-signins.test.ts" line="283" assertions="4" />
+    <testcase name="a sign-in the broker refused for good fails every later call in its words, asking nothing and never trading the machine" classname="" time="0.022117" file="src/__tests__/broker-credential-signins.test.ts" line="305" assertions="6" />
+    <testcase name="after a refusal, a new sign-in with a new box key gets a client of its own, which trades with that key" classname="" time="0.021483" file="src/__tests__/broker-credential-signins.test.ts" line="340" assertions="3" />
+    <testcase name="a write whose person signs out between two attempts ends unsettled, presenting nothing as the machine" classname="" time="1.027556" file="src/__tests__/broker-credential-signins.test.ts" line="370" assertions="7" />
+    <testcase name="a new sign-in closes the client it replaces, so a client whose trades were failing trades no more" classname="" time="16.02677" file="src/__tests__/broker-credential-signins.test.ts" line="435" assertions="5" />
+    <testcase name="a sign-in the issuer has ended is remembered too: no trade at the broker, and no second refresh" classname="" time="0.018755" file="src/__tests__/broker-credential-signins.test.ts" line="471" assertions="6" />
+    <testcase name="a process that turns the person trade off writes Dispatch as the machine where a person signed in, and the same process without it as the person" classname="" time="0.022688" file="src/__tests__/broker-credential-signins.test.ts" line="494" assertions="5" />
+    <testcase name="a sign-in whose token holds approve has no approve route and trades no placeholder" classname="" time="0.020076" file="src/__tests__/broker-credential-signins.test.ts" line="589" assertions="2" />
+    <testcase name="a review and an ask&apos;s answer by a sign-in holding approve reach Dispatch with the session&apos;s own DPoP headers" classname="" time="0.023811" file="src/__tests__/broker-credential-signins.test.ts" line="602" assertions="9" />
+    <testcase name="a sign-in whose token lacks approve trades the placeholder" classname="" time="0.021509" file="src/__tests__/broker-credential-signins.test.ts" line="655" assertions="5" />
+    <testcase name="against a broker that refuses the placeholder, a review fails, names agent-secrets login --approve, and sends Dispatch nothing" classname="" time="0.019497" file="src/__tests__/broker-credential-signins.test.ts" line="688" assertions="5" />
+    <testcase name="with nobody signed in there is no approve route, and nothing is traded for one" classname="" time="0.013173" file="src/__tests__/broker-credential-signins.test.ts" line="707" assertions="2" />
+  </testsuite>
+</testsuites>

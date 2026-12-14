@@ -23,17 +23,13 @@
 import { writeFileSync } from "node:fs"
 import type { Subprocess, SyncSubprocess } from "bun"
 
-/** One timed wait or process start of the hook. */
 export interface TimedWait {
-  /** `setTimeout`, `setInterval`, `Bun.sleep`, `Bun.sleepSync`, `AbortSignal.timeout`,
-   *  `Bun.spawn`, `Bun.spawnSync` or `Bun.$`. */
   readonly kind: string
   /** Its declared bound, in milliseconds: a timer's delay, a start's `timeout`, or -1 for a start
    *  with none. */
   readonly ms: number
   /** For a start, the name of the program it started (`Bun.$`: its command's first word). */
   readonly command?: string
-  /** When it was made, on the hook's `performance.now()`. */
   readonly armedAt: number
   /** "fired": it ran to its bound; "cleared" or "ended": it ended sooner; "armed": the hook exited
    *  first; "repeating": a `setInterval`, which fired at least once. */
@@ -41,17 +37,14 @@ export interface TimedWait {
   /** When it took its outcome, on the hook's `performance.now()` (a `setInterval`: when it first
    *  fired, or was cleared); undefined while it is armed. */
   endedAt?: number
-  /** The frame of the hook's code that made it: the first one outside this file and Bun's own. */
   readonly at: string
 }
 
-/** What the census file holds. */
 export interface Census {
   readonly waits: TimedWait[]
   /** `setTimeout` or `setInterval` with no delay above zero, and `setImmediate`. */
   readonly zeroLengthTimers: number
   readonly clockReads: number
-  /** When the process exited, on the hook's `performance.now()`. */
   readonly exitedAt: number
   /** The CPU time the hook's process had used at its exit, over all its threads, user and system
    *  together (`process.cpuUsage()`), in milliseconds. */
@@ -93,8 +86,6 @@ if (record !== undefined && record !== "") {
     waits.push(wait)
     return wait
   }
-  /** The program and the `timeout` of a `Bun.spawn` or `Bun.spawnSync` call, in either form:
-   *  `(argv, options)` or `({ cmd, …options })`. */
   const startOf = (args: unknown[]): { command: string; timeout: number } => {
     const [first, second] = args
     const isObject = (value: unknown): value is object =>
@@ -268,7 +259,6 @@ if (record !== undefined && record !== "") {
     return signal
   }
 
-  // A thread's block on shared memory: a timed wait of its own, -1 where it has no timeout.
   const realAtomicsWait = Atomics.wait
   Atomics.wait = ((...args: unknown[]) => {
     const timeout = args[3]

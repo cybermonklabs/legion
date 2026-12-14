@@ -32,7 +32,9 @@
       A reload fires beforeunload itself, so that handler does not spend the budget again for the
       same failure. Storage that cannot be read or written reloads nothing, since nothing would
       bound the reloads.
-      Dispatch sends no Content-Security-Policy; one would have to allow this script by its hash.
+      Dispatch's Content-Security-Policy allows this script by its sha256 hash, which the server
+      reads from this page as it serves it (packages/envoy/internal/dispatch/routes/page_headers.go),
+      so a change to the script needs no change to the server.
     -->
     <script>
       (() => {

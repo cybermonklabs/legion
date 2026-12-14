@@ -9,16 +9,257 @@ import {
   versionControlEnvironment,
   versionControlIdentity,
 } from "@legion/test-fixtures/version-control-environment";
-import {
-  type CensusGroup,
-  type CensusHit,
-  type CensusResult,
-  runCensus,
-} from "../../web/scripts/census/census";
+
+import { type CensusHit, type CensusResult, runCensus } from "../../web/scripts/census/census";
 import { rowLimit, runBounded } from "./bounded-subprocess";
+import { committed } from "./committed-tree";
+
+// The runner of `web/scripts/census/census.ts`, run in this process over a directory of group
+// files each row writes, each of which answers a fixed result: the rows hold what the runner does
+// with the groups it finds and the results they give. CS7 runs the command over its own groups,
+// for what it does with its arguments before any group runs, and the `names` group's own rows
+// (`census-names.test.ts`) hold the command as CI runs it.
 
 const script = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-structure");
+
+/** A group file named `name` whose run answers `result`, with the repository it was handed as
+ *  the name of one more count, so a row reads that the runner hands each group the root. */
+function group(name: string, result: CensusResult): string {
+  return (
+    `export default {\n  name: ${JSON.stringify(name)},\n  async run(root) {\n` +
+    `    const result = ${JSON.stringify(result)};\n` +
+    '    return { ...result, counts: { ...result.counts, ["root " + root]: 1 } };\n  },\n};\n'
+  );
+}
+
+/** A directory of the group files `groups`, by name, and the repository the rows hand the runner,
+ *  which no group reads. */
+function directory(groups: Readonly<Record<string, CensusResult>>): {
+  groups: string;
+  root: string;
+} {
+  const dir = scratch();
+  const groupsDirectory = join(dir, "groups");
+  mkdirSync(groupsDirectory);
+  for (const [name, result] of Object.entries(groups)) {
+    writeFileSync(join(groupsDirectory, `${name}.ts`), group(name, result));
+  }
+  return { groups: groupsDirectory, root: join(dir, "repo") };
+}
+
+/** The runner over `groups` with the flags `names`: its exit status and the lines it printed, the
+ *  repository's path in them written `<repo>`. */
+async function census(
+  { groups, root }: { groups: string; root: string },
+  names: readonly string[]
+): Promise<{ code: number; lines: string[] }> {
+  const lines: string[] = [];
+  const code = await runCensus(groups, root, names, (line) => lines.push(line));
+  return { code, lines: lines.map((line) => line.replaceAll(root, "<repo>")) };
+}
+
+const clean = (filesRead: number, kind: string): CensusResult => ({
+  filesRead,
+  hits: [],
+  counts: { [kind]: filesRead },
+});
+
+/** What the runner prints of a group made by `clean`. */
+const cleanLines = (name: string, filesRead: number, kind: string): string[] => [
+  `group ${name}`,
+  `files read: ${filesRead}`,
+  `count ${kind}: ${filesRead}`,
+  "count root <repo>: 1",
+];
+
+// Two group files, written in the other order than their names', each run in the order of the
+// names.
+test("CS1: with no --group the runner runs every group file of the directory", async () => {
+  const groups = directory({ beta: clean(2, "bees"), alpha: clean(1, "apples") });
+  expect(await census(groups, [])).toEqual({
+    code: 0,
+    lines: [...cleanLines("alpha", 1, "apples"), ...cleanLines("beta", 2, "bees")],
+  });
+});
+
+test("CS2: --group runs only the named groups, in the order of the flags", async () => {
+  const groups = directory({
+    alpha: clean(1, "apples"),
+    beta: clean(2, "bees"),
+    gamma: clean(3, "grapes"),
+  });
+  expect(await census(groups, ["gamma", "alpha"])).toEqual({
+    code: 0,
+    lines: [...cleanLines("gamma", 3, "grapes"), ...cleanLines("alpha", 1, "apples")],
+  });
+});
+
+// The name it knows is not run either: a run that names a group with no file runs nothing.
+test("CS3: a --group name with no group file fails and prints the name", async () => {
+  const groups = directory({ alpha: clean(1, "apples"), beta: clean(2, "bees") });
+  expect(await census(groups, ["alpha", "nope"])).toEqual({
+    code: 1,
+    lines: ["UNKNOWN: no census group named nope; the groups are: alpha, beta"],
+  });
+});
+
+test("CS4: a group that reads 0 files prints UNKNOWN and fails", async () => {
+  const groups = directory({ alpha: clean(1, "apples"), empty: clean(0, "nothing") });
+  expect(await census(groups, [])).toEqual({
+    code: 1,
+    lines: [
+      ...cleanLines("alpha", 1, "apples"),
+      "group empty",
+      "files read: 0",
+      "UNKNOWN: group empty read 0 files",
+      "count nothing: 0",
+      "count root <repo>: 1",
+    ],
+  });
+});
+
+test("CS5: a group that reports a hit fails", async () => {
+  const groups = directory({
+    alpha: clean(1, "apples"),
+    hits: {
+      filesRead: 2,
+      hits: [{ path: "web/src/app.ts", detail: "a planted hit" }],
+      counts: { "planted hits": 1 },
+    },
+  });
+  expect(await census(groups, [])).toEqual({
+    code: 1,
+    lines: [
+      ...cleanLines("alpha", 1, "apples"),
+      "group hits",
+      "files read: 2",
+      "hit web/src/app.ts: a planted hit",
+      "count planted hits: 1",
+      "count root <repo>: 1",
+    ],
+  });
+});
+
+// `CensusHit` is the type the groups build their hits in, so a result whose hits are written in
+// it is a group's result. Two hits, so the order is read too.
+test("CS6: a group's hits, each a CensusHit, print their path and detail in their order", async () => {
+  const hits: CensusHit[] = [
+    { path: "web/src/b.ts", detail: "the first hit" },
+    { path: "web/src/a.ts", detail: "the second hit" },
+  ];
+  const typed: CensusResult = { filesRead: 2, hits, counts: {} };
+  expect(await census(directory({ typed }), [])).toEqual({
+    code: 1,
+    lines: [
+      "group typed",
+      "files read: 2",
+      "hit web/src/b.ts: the first hit",
+      "hit web/src/a.ts: the second hit",
+      "count root <repo>: 1",
+    ],
+  });
+});
+
+/** The census command with the arguments `args`, run in the repository `repo`: its exit status
+ *  and the lines it printed. It prints nothing on stderr. */
+async function command(
+  repo: string,
+  args: readonly string[]
+): Promise<{ code: number; lines: string[] }> {
+  const { code, stderr, stdout } = await runBounded({
+    argv: [process.execPath, script, ...args],
+    bound: "short",
+    cwd: repo,
+    from: import.meta.url,
+  });
+  expect(stderr).toBe("");
+  return { code, lines: stdout.trimEnd().split("\n") };
+}
+
+// The repository holds no group directory, so the groups each run lists are those beside
+// `census.ts`, whichever groups are there. The name with no group file lists them through the
+// runner, and each malformed flag through the command's own listing, so the two lists agree where
+// the command hands the runner the directory it lists. The `--group` with no name follows one
+// that names a group, which does not run.
+test(
+  "CS7: a --group with no name after it or an empty one, and an unknown flag, exit 2 naming the argument and the groups; a --group name with no group file exits 1",
+  async () => {
+    const repo = committed(scratch, { "README.md": "A repository with no census groups.\n" });
+    const unknown = await command(repo, ["--group", "nope"]);
+    const groups = /^UNKNOWN: no census group named nope; the groups are: (.+)$/.exec(
+      unknown.lines.join("\n")
+    )?.[1];
+    expect(unknown).toEqual({
+      code: 1,
+      lines: [`UNKNOWN: no census group named nope; the groups are: ${groups}`],
+    });
+    expect(groups?.split(", ")).toContain("names");
+    const malformed = (fault: string) => ({
+      code: 2,
+      lines: [`UNKNOWN: ${fault}; each argument is --group <name>, and the groups are: ${groups}`],
+    });
+    expect(await command(repo, ["--group", "names", "--group"])).toEqual(
+      malformed("Option '--group <value>' argument missing")
+    );
+    expect(await command(repo, ["--group="])).toEqual(
+      malformed("Option '--group <value>' argument is empty")
+    );
+    expect(await command(repo, ["--bogus"])).toEqual(malformed("Unknown option '--bogus'"));
+  },
+  rowLimit("short", "short", "short", "short")
+);
+
+test("CS8: a group file added after a run runs in the next run, in the order of the names", async () => {
+  const groups = directory({ gamma: clean(3, "grapes"), beta: clean(2, "bees") });
+  const before = [...cleanLines("beta", 2, "bees"), ...cleanLines("gamma", 3, "grapes")];
+  expect(await census(groups, [])).toEqual({ code: 0, lines: before });
+  writeFileSync(join(groups.groups, "alpha.ts"), group("alpha", clean(1, "apples")));
+  expect(await census(groups, [])).toEqual({
+    code: 0,
+    lines: [...cleanLines("alpha", 1, "apples"), ...before],
+  });
+});
+
+test("CS9: each --group name with no group file prints its line, and no group runs", async () => {
+  const groups = directory({ alpha: clean(1, "apples") });
+  expect(await census(groups, ["alpha", "nope", "also-nope"])).toEqual({
+    code: 1,
+    lines: [
+      "UNKNOWN: no census group named nope; the groups are: alpha",
+      "UNKNOWN: no census group named also-nope; the groups are: alpha",
+    ],
+  });
+});
+
+test("CS10: a group file whose default export names another group fails as UNKNOWN", async () => {
+  const groups = directory({});
+  writeFileSync(join(groups.groups, "alpha.ts"), group("beta", clean(1, "apples")));
+  expect(await census(groups, [])).toEqual({
+    code: 1,
+    lines: [
+      "group alpha",
+      "UNKNOWN: group alpha: groups/alpha.ts exports no census group named alpha",
+    ],
+  });
+});
+
+test(
+  "CS11: a --group whose value is an empty argument exits 2 as --group= does",
+  async () => {
+    const repo = committed(scratch, { "README.md": "A repository with no census groups.\n" });
+    const equals = await command(repo, ["--group="]);
+    expect(equals.code).toBe(2);
+    expect(await command(repo, ["--group", ""])).toEqual(equals);
+  },
+  rowLimit("short", "short")
+);
+
+// The `shims` group, run as "Check module rules" runs it (`bun run census:structure --group shims`
+// in `packages/dispatch`), over a repository each row writes and stages: the group reads the
+// tracked TypeScript files of the two packages, so a row can stage a file, or leave one
+// untracked, between two runs.
+
 const git = hostTool("git");
 const dispatch = "packages/dispatch";
 const proof = "packages/proof-editor";
@@ -132,111 +373,6 @@ test(
   rowLimit("short", "short", "short")
 );
 
-function groupSource(name: string, result: CensusResult): string {
-  return `export default { name: ${JSON.stringify(name)}, async run(root) {
-    const result = ${JSON.stringify(result)};
-    return { ...result, counts: { ...result.counts, ["repo " + root]: 1 } };
-  } };`;
-}
-
-const result = (filesRead: number, counts: CensusResult["counts"] = {}): CensusResult => ({
-  filesRead,
-  hits: [],
-  counts,
-});
-
-function runner(groups: Readonly<Record<string, CensusResult>>) {
-  const groupDirectory = scratch("groups");
-  const root = scratch("runner-repo");
-  for (const [name, value] of Object.entries(groups)) {
-    writeFileSync(join(groupDirectory, `${name}.ts`), groupSource(name, value));
-  }
-  return {
-    groupDirectory,
-    run: async (...names: string[]) => {
-      const lines: string[] = [];
-      const code = await runCensus(groupDirectory, root, names, (line) =>
-        lines.push(line.replaceAll(root, "<repo>"))
-      );
-      return { code, lines };
-    },
-  };
-}
-
-const groupLines = (name: string, files: number, ...counts: string[]) => [
-  `group ${name}`,
-  `files read: ${files}`,
-  ...counts,
-  "count repo <repo>: 1",
-];
-
-test("the runner accepts groups, results and hits through its shared contract", async () => {
-  const hit: CensusHit = { path: "web/src/api.ts", detail: "planted hit" };
-  const group: CensusGroup = {
-    name: "probe",
-    async run(): Promise<CensusResult> {
-      return { filesRead: 2, hits: [hit], counts: { hits: 1, other: 0 } };
-    },
-  };
-  const probe = await group.run("<repo>");
-  expect(await runner({ [group.name]: probe }).run()).toEqual({
-    code: 1,
-    lines: groupLines(
-      "probe",
-      2,
-      "hit web/src/api.ts: planted hit",
-      "count hits: 1",
-      "count other: 0"
-    ),
-  });
-});
-
-test("no flags discovers a newly added group and runs every group in name order", async () => {
-  const repo = runner({ c: result(3), b: result(2, { birds: 2 }) });
-  const previous = [...groupLines("b", 2, "count birds: 2"), ...groupLines("c", 3)];
-  expect(await repo.run()).toEqual({ code: 0, lines: previous });
-  writeFileSync(join(repo.groupDirectory, "a.ts"), groupSource("a", result(1)));
-  expect(await repo.run()).toEqual({
-    code: 0,
-    lines: [...groupLines("a", 1), ...previous],
-  });
-});
-
-test("the runner runs only the selected groups, in either flag order", async () => {
-  const repo = runner({ a: result(1), b: result(2), unselected: result(0) });
-  const a = groupLines("a", 1);
-  const b = groupLines("b", 2);
-  expect(await repo.run("b", "a")).toEqual({ code: 0, lines: [...b, ...a] });
-  expect(await repo.run("a", "b")).toEqual({ code: 0, lines: [...a, ...b] });
-});
-
-test("the runner reports every unknown name before running any group", async () => {
-  const repo = runner({ a: result(1) });
-  const unknown = "UNKNOWN: no census group named nope; the groups are: a";
-  expect(await repo.run("nope")).toEqual({ code: 1, lines: [unknown] });
-  expect(await repo.run("a", "nope", "also-nope")).toEqual({
-    code: 1,
-    lines: [unknown, "UNKNOWN: no census group named also-nope; the groups are: a"],
-  });
-});
-
-test("a group that reads nothing fails even where another group passes", async () => {
-  const repo = runner({ a: result(1), empty: result(0) });
-  expect(await repo.run()).toEqual({
-    code: 1,
-    lines: [...groupLines("a", 1), ...groupLines("empty", 0, "UNKNOWN: group empty read 0 files")],
-  });
-});
-
-test("the runner refuses a group whose name differs from its file name", async () => {
-  const repo = runner({});
-  writeFileSync(join(repo.groupDirectory, "a.ts"), groupSource("b", result(1)));
-  expect(await repo.run()).toEqual({
-    code: 1,
-    lines: ["group a", "UNKNOWN: group a: groups/a.ts exports no census group named a"],
-  });
-});
-
 test(
   "the command finds its groups beside the script and reads the repository at cwd",
   async () => {
@@ -247,30 +383,6 @@ test(
     });
   },
   rowLimit("short", "short", "short")
-);
-
-test(
-  "malformed flags name the fault and list groups without running them",
-  async () => {
-    const repo = await fixture({ "README.md": "No census group directory here.\n" });
-    const unknown = await repo.command("--group", "nope");
-    const prefix = "UNKNOWN: no census group named nope; the groups are: ";
-    const names = unknown.lines[0]?.slice(prefix.length);
-    expect(names?.split(", ")).toContain("shims");
-    expect(unknown).toEqual({ code: 1, lines: [`${prefix}${names}`] });
-    for (const [args, fault] of [
-      [["--group", "names", "--group"], "Option '--group <value>' argument missing"],
-      [["--group="], "Option '--group <value>' argument is empty"],
-      [["--group", ""], "Option '--group <value>' argument is empty"],
-      [["--bogus"], "Unknown option '--bogus'"],
-    ] as const) {
-      expect(await repo.command(...args), JSON.stringify(args)).toEqual({
-        code: 2,
-        lines: [`UNKNOWN: ${fault}; each argument is --group <name>, and the groups are: ${names}`],
-      });
-    }
-  },
-  rowLimit("short", "short", "short", "short", "short", "short", "short")
 );
 
 test(

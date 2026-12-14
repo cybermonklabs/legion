@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
+import { SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
 import {
   type Block,
   type Cleanup,
@@ -17,11 +18,12 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
 import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
 import { z } from "zod";
-import { SHELL_OUTPUT_MAX, SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
+import { SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
 import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 
 // What the live view's three session-side surfaces do on the real Oh My Pi (dispatch://INFRA-812,
@@ -1263,7 +1265,7 @@ test.skipIf(skip)(
   async () => {
     const session = await startSession({
       prepare: async ({ home }) => {
-        const profile = `printf 'a banner\\n'\ncd ${home}\n`;
+        const profile = `printf 'a banner\\n'\ncd ${shellQuote(home)}\n`;
         for (const name of [".profile", ".bash_profile", ".zprofile"]) {
           await Bun.write(path.join(home, name), profile);
         }

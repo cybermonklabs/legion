@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "constraints": {
+      "items": {
+        "$ref": "#/components/schemas/ConstraintRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "constraints"
+  ],
+  "type": "object"
+}
