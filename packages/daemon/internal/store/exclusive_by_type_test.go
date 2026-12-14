@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -57,5 +58,35 @@ func TestAFactCountsByItsTypeOnceWhenItCommitsExclusive(t *testing.T) {
 	}
 	if got := treelock.Minute(time.Now()).ExclusiveByType; got == nil || len(got) != 0 {
 		t.Fatalf("exclusiveByType of a minute with no exclusive fact = %#v, want an empty map", got)
+	}
+}
+
+// Under fact_scope serial a fact's census line names the scope its first attempt asked for
+// (intake.ScopeOf), as Verification's census counts it, not the exclusive scope serial runs it
+// under: a fact scoped to tree A writes `shared` with no fallback and no start reason, and an
+// exclusive fact writes `exclusive`. The census judges which types may begin exclusive by what they
+// ask for; a serial run (TestConcurrentFactsEndWhereSerialFactsEnd's serial arm) asks for the same
+// scopes as a tree run. Control: the line naming the scope serial runs the write under: every line
+// reads `exclusive`, and the census judge fails each shared type of a serial run as beginning
+// exclusive.
+func TestUnderSerialACensusLineNamesTheScopeTheFactAskedFor(t *testing.T) {
+	// Not parallel: treelock.UseSerial and store.UseCensusLines are the process's.
+	pool := migratedStore(t).Pool()
+	pool.UseProject("project")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var lines []string
+	t.Cleanup(UseCensusLines(func(line string) { lines = append(lines, line) }))
+	treelock.UseSerial(true)
+	t.Cleanup(func() { treelock.UseSerial(false) })
+	nothing := func(context.Context, pgx.Tx) error { return nil }
+	if err := TransactScoped(treelock.WithFact(ctx, "ClaimReady", true), pool, "ready", treelock.ForTrees("A"), nothing); err != nil {
+		t.Fatal(err)
+	}
+	if err := TransactScoped(treelock.WithFact(ctx, "OwedPass", true), pool, "owed pass", treelock.Exclusive(), nothing); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ClaimReady\tshared\t-\t-", "OwedPass\texclusive\t-\t-"}; !slices.Equal(lines, want) {
+		t.Fatalf("census lines under serial = %q, want %q", lines, want)
 	}
 }
