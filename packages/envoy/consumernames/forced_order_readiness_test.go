@@ -6,9 +6,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/forcedorder"
@@ -67,13 +69,13 @@ func TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription(t *testing.T) 
 		natsserver.VERSION, cluster.Name(host), cluster.Name(client), pull)
 
 	infoSubject := fmt.Sprintf("$JS.API.CONSUMER.INFO.%s.%s", testStream, name)
-	reads := 0
+	ledReads := &ledReadCounter{JetStream: r.live.js, conn: r.live.conn}
+	r.live.js = ledReads
 	decision := r.Hooks.Hold(testnats.ClientPublish, testnats.OnServer(cluster.Servers[client]),
-		testnats.Where("the first pull or the next readiness read after a led answer", func(e testnats.Event) bool {
+		testnats.Where("the first pull or the first readiness read after a led answer", func(e testnats.Event) bool {
 			switch e.Subject {
 			case infoSubject:
-				reads++
-				return reads == 2
+				return ledReads.answered.Load() > 0
 			case pull:
 				return true
 			default:
@@ -108,10 +110,29 @@ func TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription(t *testing.T) 
 	t.Logf("after release, heldConsumer delivered all %d messages and applied its held acknowledgement", protocolMessages)
 }
 
+// ledReadCounter counts the consumer reads answered with a leader. The withheld-subscription row
+// holds the first read sent after one: a read the server leaves unanswered is sent again
+// (readConsumer), so a count of reads sent would take that second send for the wait's next
+// attempt and release the subscription before the wait had read the consumer led without it.
+type ledReadCounter struct {
+	jetstream.JetStream
+	conn     *natsgo.Conn
+	answered atomic.Int32
+}
+
+func (c *ledReadCounter) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	consumer, err := c.JetStream.Consumer(ctx, stream, name)
+	if err == nil && led(c.conn, consumer.CachedInfo()) {
+		c.answered.Add(1)
+	}
+	return consumer, err
+}
+
 // awaitLed's first read of the consumer is dropped before it reaches the server, as nats-server
 // v2.15.1 answers a CONSUMER.INFO from no member while a new consumer's group elects its leader
 // (testnats.ReadWithin). The wait sends the read again rather than wait for its answer until the
-// test binary's deadline. The control: the relay counted the dropped read and a read after it.
+// test binary's deadline less its margin. The control: the relay counted the dropped read and a
+// read after it.
 func TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers(t *testing.T) {
 	r := newProtocolRig(t, forcedorder.Topologies[0])
 	const name = "unanswered-read"
