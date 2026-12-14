@@ -324,8 +324,8 @@ test("a page that loads the document on A while A holds a room that outlived its
   await open.alice.close();
 });
 
-// SLOW(>=2s): the live editor mounts twice around a stop of Dispatch A, and the row waits for A's
-// hold of its appends to end and its outlived room to close.
+// SLOW(>=2s): the live editor mounts three times around a stop of Dispatch A, and the row waits for
+// A's hold of its appends to end and its outlived room to close.
 test("a live write on A while A holds a room that outlived its delete and restore stores none of what was typed into that room", async ({
   browser,
 }) => {
@@ -350,6 +350,13 @@ test("a live write on A while A holds a room that outlived its delete and restor
   expect(Date.now(), "A answered the write while its room held").toBeLessThan(stale.heldUntil);
 
   await staleRoomClosed(open, stale);
+  // Where B's settlement of the restore read the document before the answer, the answer is owed a
+  // settlement that only the next load of the room arms: A's own settlement of it met the outlived
+  // room and ended on its refusal, and the resumption arms only a pending row a minute old. Alice's
+  // provider makes that load at its next try, which its backoff after the sockets A refused while
+  // the room was open can put more than a poll's wait past the close, so her page loads it now.
+  await open.page.reload();
+  await expect(connectedDot(open.page)).toBeVisible();
   // B holds no room of the document, so what it reads is what the store holds.
   await expect.poll(() => storedText(open.page, open.textUrl, "b")).toContain('state="answered"');
   expect(
