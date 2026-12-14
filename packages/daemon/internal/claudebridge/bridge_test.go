@@ -818,7 +818,7 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
-	env := append(os.Environ(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
+	env := append(rigEnviron(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
 		fakeClaudeGateDeadlineEnv+"="+time.Now().Add(deadlineWait(t)).Format(time.RFC3339Nano),
 		"CLAUDE_CONFIG_DIR="+dir, "LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7")
 	env = append(env, extra...)
@@ -864,6 +864,16 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 		}
 	})
 	return r
+}
+
+// rigEnviron is the test process's environment without the variables that name a daemon to report
+// turns to: in a Legion pod they name the live daemon and the role's boot token, and a test must
+// never post a turn there. A rig that reports passes its own (newReportingRig).
+func rigEnviron() []string {
+	return slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		name, _, _ := strings.Cut(variable, "=")
+		return name == "LEGION_DAEMON_URL" || name == "LEGION_BOOT_TOKEN_FILE" || name == "LEGION_GENERATION"
+	})
 }
 
 func (r *rig) send(frame shimwire.Frame) {

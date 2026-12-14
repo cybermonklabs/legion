@@ -178,6 +178,35 @@ func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	}
 }
 
+// A rig that reports to nobody posts no turn to a daemon the test process names: in a Legion pod
+// the process carries the live daemon's URL, the role's boot token file and its generation, and a
+// plain bridge test must never report a turn there.
+func TestAPlainRigReportsNoTurnToTheDaemonTheTestProcessNames(t *testing.T) {
+	posted := make(chan string, 4)
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		posted <- request.URL.Path
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(daemon.Close)
+	tokenFile := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(tokenFile, []byte("the role's boot token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEGION_DAEMON_URL", daemon.URL)
+	t.Setenv("LEGION_BOOT_TOKEN_FILE", tokenFile)
+	t.Setenv("LEGION_GENERATION", "4")
+	r := newRig(t, "-p", "--resume", sessionID)
+	r.prompt("p1", "say hello")
+	r.expect("agent_start", nil)
+	r.untilTurnEnds()
+	select {
+	case path := <-posted:
+		t.Fatalf("a plain rig posted %s to the daemon the test process names", path)
+	case <-time.After(time.Second):
+	}
+	r.logged("reporting no turn outcomes: this pane names no LEGION_DAEMON_URL")
+}
+
 // What the daemon counts is the provider refusing a turn, keyed on the result's own terminal
 // reason as the pinned Claude Code writes it (providerFailed): a step
 // Claude Code ended with its own cap on the steps of one turn (error_max_turns) is the worker

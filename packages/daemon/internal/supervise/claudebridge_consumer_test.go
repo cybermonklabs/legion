@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -34,6 +36,9 @@ type bridgeConsumerRig struct {
 	reports  chan claim.TurnOutcomeRequest
 	native   net.Conn
 	inputs   *json.Decoder
+	// holdClean, while it names a channel, keeps each unprompted clean report from the machine
+	// until that channel closes, so a case can choose the order its reports reach the daemon in.
+	holdClean *atomic.Pointer[chan struct{}]
 }
 
 func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
@@ -50,11 +55,15 @@ func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
 		t.Fatal(err)
 	}
 	reports := make(chan claim.TurnOutcomeRequest, 8)
+	holdClean := &atomic.Pointer[chan struct{}]{}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var report claim.TurnOutcomeRequest
 		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+		if gate := holdClean.Load(); gate != nil && report.Unprompted && report.Outcome == claim.TurnClean {
+			<-*gate
 		}
 		answer, err := h.m.HandleTurnOutcome(r.Context(), RequestTurnOutcome{Claim: h.token,
 			Generation: report.Generation, Sequence: report.Sequence, Refused: report.Outcome == claim.TurnRefused,
@@ -136,7 +145,7 @@ func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
 	if err := native.SetDeadline(time.Now().Add(helperWait(t))); err != nil {
 		t.Fatal(err)
 	}
-	return &bridgeConsumerRig{h: h, listener: listener, reports: reports, native: native, inputs: json.NewDecoder(native)}
+	return &bridgeConsumerRig{h: h, listener: listener, reports: reports, native: native, inputs: json.NewDecoder(native), holdClean: holdClean}
 }
 
 func (r *bridgeConsumerRig) release(t *testing.T) {
@@ -714,6 +723,60 @@ func TestClaudeBridgeAnUnusedReservationLeavesTheReportsInOrder(t *testing.T) {
 	wantRun(t, h, "after the third turn", 0)
 	if answer := readInboxAnswer(t, thirdReader); answer.ID != "third" || !answer.OK {
 		t.Fatalf("the third Send's answer: %+v, want taken", answer)
+	}
+	quietReports(t, r, 0)
+	h.wantBudgets(Budgets{})
+}
+
+// Through the real bridge, stream and Machine, the other arrival order of own_529_foreign_clean:
+// the prompt's own 529 ended before another turn's clean result, and the prompt's error result
+// and its turn report reach the daemon before that clean report, which the rig holds. The error
+// counts (run 1) until the newer clean report arrives and ends the run, and the task is kept with
+// one send counted.
+func TestClaudeBridgeAnOlderPromptErrorCountsUntilTheNewerCleanReportArrives(t *testing.T) {
+	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-clean", "LEGION_BRIDGE_CONSUMER_OWN=529")
+	gate := make(chan struct{})
+	releaseClean := sync.OnceFunc(func() { close(gate) })
+	// The server's close waits for the held handler, so a case that fails first still lets it go.
+	t.Cleanup(releaseClean)
+	r.holdClean.Store(&gate)
+	h := r.h
+	h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
+		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
+	var input bridgeConsumerInput
+	if err := r.inputs.Decode(&input); err != nil || input.Inbox == "" {
+		t.Fatalf("first native input: %+v, %v", input, err)
+	}
+	personConn, personReader := dialBridgeInbox(t, input.Inbox)
+	writeInboxJSON(t, personConn, claudebridge.InboxDelivery{ID: "next", Message: "dispatch-next", Content: "say next"})
+	r.waitLogged(t, "Envoy delivery next waits")
+	r.release(t)
+	var queued bridgeConsumerInput
+	if err := r.inputs.Decode(&queued); err != nil {
+		t.Fatal(err)
+	}
+	r.release(t)
+	seen := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
+	if seen.lateRefusal || seen.promptResults != 1 || seen.promptStatus != "error" || seen.promptError == "" {
+		t.Fatalf("the prompt that ran: %+v, want one error prompt_result", seen)
+	}
+	wantRun(t, h, "after the prompt's error result", 1)
+	turnReport := testwait.ReceiveWithin(t, helperWait(t), "the prompt's turn report", "no report for the prompt's turn", r.reports)
+	if turnReport.Unprompted || turnReport.Outcome != claim.TurnRefused || turnReport.HTTPStatus != 529 || turnReport.Sequence != 1 {
+		t.Fatalf("the prompt's turn report: %+v, want prompted refused 529 at sequence 1", turnReport)
+	}
+	wantRun(t, h, "after the prompt's turn report", 1)
+	releaseClean()
+	foreign := testwait.ReceiveWithin(t, helperWait(t), "the held clean report", "no report for the foreign turn", r.reports)
+	if !foreign.Unprompted || foreign.Outcome != claim.TurnClean || foreign.Sequence != 2 {
+		t.Fatalf("the held clean report: %+v, want unprompted clean at sequence 2", foreign)
+	}
+	wantRun(t, h, "after the newer clean report", 0)
+	if answer := readInboxAnswer(t, personReader); answer.ID != "next" || answer.OK || answer.Error == "" {
+		t.Fatalf("person delivery answer: %+v, want not taken", answer)
+	}
+	if c := h.claim(); c.Pending == nil || c.Pending.ProviderErrorRetries != 1 || c.CompletedPhase != (PhaseCompletion{}) {
+		t.Fatalf("the failed prompt's task: pending=%+v completion=%+v, want it kept with one send counted", c.Pending, c.CompletedPhase)
 	}
 	quietReports(t, r, 0)
 	h.wantBudgets(Budgets{})
