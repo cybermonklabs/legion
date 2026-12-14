@@ -1823,7 +1823,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // reset), and where they raised none above it,
 // the highest its phases rows hold, which a release before this one raised there
 // (record.PhaseRowsEntry). So the numbering stays one count for each issue and role, which deployed
-// clients compare (a claim's given and served entries, a review's footer, a start's payload). A
+// clients compare (a claim's given and served entries, a submitted review's record, a start's payload). A
 // raise whose task stands at no step a start runs — its task held, its step waiting for its agent,
 // a phase no step runs, a record key that is no issue key — would leave the entry on no run, so it
 // is refused, naming why, and writes nothing.
