@@ -6,4 +6,4 @@ body: |-
   attempt reports and attempt answers retain only record_unsaved and behind_undecided.
 time: 2026-12-13T22:05:36Z
 custom:
-  Issue: delivery-held-reports
+  Issue: pr7226

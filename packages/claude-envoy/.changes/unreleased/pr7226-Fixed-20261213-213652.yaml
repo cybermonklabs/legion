@@ -2,4 +2,4 @@ kind: Fixed
 body: Claude Code's live view keeps assistant answers whose message has no ID, or an empty ID, visible after a reload and in history. Rows of one streamed step keep that step's identity; separate id-less answers stay separate.
 time: 2026-12-13T21:36:52.000000000Z
 custom:
-    Issue: LINUX-2471
+    Issue: pr7226

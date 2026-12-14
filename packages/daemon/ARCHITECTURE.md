@@ -181,7 +181,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - `OMP_SESSION_SQL_DSN_FILE` names the live Oh My Pi SQL sessions database shared by the pods, not a database for tests or migrations (`internal/ompsessions`).
 
-- Claude Code's bridge owns its delivery journal (`internal/claudebridge`), separate from Claude Code's transcript: writing a frame to stdin proves no native take, and a missing transcript row proves no non-take.
+- Claude Code's bridge owns its delivery journal (`internal/claudebridge`), separate from Claude Code's transcript: writing a frame to stdin proves no native take, and, once Claude Code has reported a `command_lifecycle` state of an input the bridge wrote, a missing transcript row proves no non-take (`internal/claudebridge/evidence.go`).
   The journal keeps exact attempt identities and frame bytes, positive take evidence and outstanding receipt obligations so another bridge can continue the protocol without repeating an uncertain delivery.
   Replay additionally needs positive producer-side coverage; absence of an output record after a crash is not coverage.
   The coverage is the bridge's capture, a loopback proxy that Claude Code's model calls go through (`ANTHROPIC_BASE_URL`) and that records each answer in the journal before Claude Code reads it.
@@ -189,6 +189,10 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   The capture also stays off where a provider switch, a gateway login or a settings source Claude Code applies to its environment could send a model call past `ANTHROPIC_BASE_URL`, since it witnesses nothing it cannot see.
   `internal/ompsessions` implements the journal's durable store beside its local file, and `cmd/legion` connects them because the launcher and the bridge run in separate processes.
   The launcher restores the stored journal before starting the child; store compaction preserves the unsettled records and the sequence high-water mark.
+
+- Claude Code's bridge is the one writer of held state to Dispatch (`internal/claudebridge/heldreport.go`): as its own Claude Code session, it reports each person's Send it holds and the session's held count to Dispatch's held-reports routes, through the HTTP client `cmd/legion` makes with the pane's Dispatch credential (`claudeBridgeHeldClient`).
+  A report decides nothing about a delivery, and the bridge clears an attempt's hold only once that attempt's take is durable; Dispatch clears every other hold in the transaction that settles the attempt.
+  A plugin that marks its inbox lines `take_receipts` gets answers that hold a delivery rather than refuse it (`undecided`, `take_unrecorded`, `frame_unrecorded`) and a receipts connection on the inbox, on which the bridge sends each settled or refused line once its journal holds that line durable (`internal/claudebridge/receipts.go`).
 
 ## Credentials and controller
 

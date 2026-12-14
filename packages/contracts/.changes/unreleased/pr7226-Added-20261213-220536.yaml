@@ -15,4 +15,4 @@ body: |-
   removes only that contribution and leaves unresolved attempt holds visible.
 time: 2026-12-13T22:05:36Z
 custom:
-  Issue: delivery-held-reports
+  Issue: pr7226

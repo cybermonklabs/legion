@@ -59,10 +59,12 @@
 // Claude Code writes some user messages to its transcript without echoing them: those that hold
 // `<local-command-stdout>` or `<bash-stdout>`. So a step that ends without the echo of a delivery
 // with a UUID leaves it unanswered, and the bridge reads the transcript again, each file on from
-// where the last read of it ended, so the read costs what was written since. The first read that
-// starts after the step's end and succeeds decides the delivery: taken where the loaded snapshot
-// records its user row, which that read, a read before it or an echo since put there, and not
-// taken where it does not, which has Envoy deliver it again once. A read that fails adds nothing
+// where the last read of it ended, so the read costs what was written since. Until this Claude
+// Code has reported a command_lifecycle state, the first read that starts after the step's end and
+// succeeds decides the delivery: taken where the loaded snapshot records its user row, which that
+// read, a read before it or an echo since put there, and not taken where it does not, which has
+// Envoy deliver it again once; after that, a read that finds no row decides nothing, and the
+// evidence rule (evidence.go) decides the delivery. A read that fails adds nothing
 // to the snapshot and takes nothing from it: it answers taken a delivery the snapshot records and
 // leaves every other waiting, and the bridge reads again a second later on its clock
 // (rereadDelay). Where no read has decided the delivery 30 s after its step ended (unreadBound),

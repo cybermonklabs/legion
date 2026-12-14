@@ -10,4 +10,4 @@ body: |-
   session's backlog count and output reason.
 time: 2026-12-13T22:05:36Z
 custom:
-  Issue: delivery-held-reports
+  Issue: pr7226

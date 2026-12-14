@@ -79,6 +79,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - A check carrying `ci_check` is proved by CI, not by an agent's result; Dispatch refuses such a result with `CHECK_PROVED_BY_CI` (`internal/dispatch/api/results.go`).
 
+- A held report is a session's account of the deliveries it holds, and decides no delivery (`internal/dispatch/api/delivery_held.go`): an attempt's reason goes on its `message_deliveries` row and a session's count in `session_holds`, and neither changes an outcome, a receipt or recovery.
+  Only the attempt's own session writes the attempt's report, and only a session its own count, with a credential that proves the session where its project records proven sessions.
+  The transaction that records an attempt's reply, host refusal, withdrawal, terminal delivery refusal or positive write receipt clears its hold; receipt expiry and a gone session leave it.
+
 ## The infrastructure module
 
 - `infra/` is the Go module `github.com/sjawhar/envoy/infra`: the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command (`seed` writes a NATS user's nkey seed into a secret store, `render` prints what the AWS components register, `routes` records a clustered hub's pods and checks its routes over its route authorization's rollout).

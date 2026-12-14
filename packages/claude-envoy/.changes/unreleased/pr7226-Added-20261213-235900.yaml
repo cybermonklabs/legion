@@ -5,4 +5,4 @@ body: |-
   With a receipt-capable bridge, a Send's write receipt is posted only once both the Send's own row in Claude Code's transcript and the bridge's durable take of its line (its taken answer, or the settled line of its hold) are in, across a plugin restart too: the turn state keeps the pending take (take_pending, which older readers ignore), and a refused or withdrawn line never gets a write receipt.
 time: 2026-12-13T23:59:00Z
 custom:
-    Issue: LINUX-2471
+    Issue: pr7226
