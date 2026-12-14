@@ -1258,12 +1258,12 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // of the two the controller runs its prioritization pass and its deployment's intake. A tick is
 // the daemon's periodic wake, whose issue is the project key. An update-stalled notice names an
 // issue whose update round has passed its bound (`pod_update_grace_minutes` after it opened)
-// while something still holds it: a holding suspension of a role the round asks, a pod
+// while something still holds it: a pod
 // replacement the runtime refused (ReplacePod, or ReplaceIssuePod for a pod with no role process
 // in it), no claim recording a process in the round's pod (or in any pod), claims recording two
 // pods, or a pod the runtime cannot read. No process in the round's pod holds the round past its
-// bound only where a suspension that holds (an operator's or the controller's) holds a role of
-// it, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement
+// bound only where the runtime cannot say which pod the issue's Sandbox holds, or where the
+// replacement
 // by issue is refused or not offered (runtime.IssuePodReplacer): otherwise the daemon replaces
 // that pod by issue at the bound. It is told once per round (the daemon's reconcilePodUpdates).
 // A provider-errors notice names an issue whose role has ended six turns in a row in a provider

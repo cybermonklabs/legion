@@ -12,10 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// suspendTool is the stop a forget's refusal names for the controller (mayForget), beside the
-// operator's `legion claims suspend`: the controller holds no operator's token, and its `legion`
-// tool's suspend stops the holder's process through the daemon.
-const suspendTool = "the `suspend` of the controller's `legion` tool"
+// stopTool is the stop a forget's refusal names for the controller (mayForget), beside the
+// operator's `legion claims stop`: the controller holds no operator's token, and its `legion`
+// tool's stop ends the holder's process through the daemon.
+const stopTool = "the `stop` of the controller's `legion` tool"
 
 // A session a claim records but does not hold is cleared only once the Envoy listener no longer
 // names it as the claim's role holder (mayForget, review rounds 16 and 17 of #4220). The outbox
@@ -73,10 +73,10 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 		}
 	}
 	// The bound and the remedy are spelled here rather than read from the code, so a wrong bound
-	// or a remedy that sends the operator to suspend a claim that runs nothing fails the rows
-	// (review round 16 of #4220, #60 and #61). The remedy names the controller's suspend beside
+	// or a remedy that sends the operator to stop a claim that runs nothing fails the rows
+	// (review round 16 of #4220, #60 and #61). The remedy names the controller's stop beside
 	// the operator's, since the controller holds no operator's token.
-	const suspendHolder, theBound, holderRunsNothing = "legion claims suspend --claim " + string(holder),
+	const stopHolder, theBound, holderRunsNothing = "legion claims stop --claim " + string(holder),
 		"max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZON), ENVOY_SESSION_LIVE_WINDOW) + ENVOY_ROLE_CLAIM_REAP_INTERVAL",
 		"if " + string(holder) + " is suspended, retired or failed, no process of it runs"
 	clears := []struct {
@@ -97,10 +97,10 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 			unnamed   bool
 			wait      bool
 		}{
-			{"refused while the listener names the session as the role's live holder", every, answer{session, "live", nil}, []string{suspendHolder, suspendTool, holderRunsNothing, theBound}, false, true},
-			{"refused while that holder is unresponsive", every, answer{session, "unresponsive", nil}, []string{suspendHolder, suspendTool}, false, true},
-			{"refused while that holder is gone but its claim stands", every, answer{session, "gone", nil}, []string{suspendHolder, suspendTool, theBound}, false, true},
-			{"refused while an older listener names that holder lapsed", every, answer{session, "lapsed", nil}, []string{suspendHolder, suspendTool}, false, true},
+			{"refused while the listener names the session as the role's live holder", every, answer{session, "live", nil}, []string{stopHolder, stopTool, holderRunsNothing, theBound}, false, true},
+			{"refused while that holder is unresponsive", every, answer{session, "unresponsive", nil}, []string{stopHolder, stopTool}, false, true},
+			{"refused while that holder is gone but its claim stands", every, answer{session, "gone", nil}, []string{stopHolder, stopTool, theBound}, false, true},
+			{"refused while an older listener names that holder lapsed", every, answer{session, "lapsed", nil}, []string{stopHolder, stopTool}, false, true},
 			{"refused while the listener does not answer", every, answer{"", "", errors.New("the listener is unreachable")}, []string{"did not say which session holds its role"}, false, true},
 			{"refused while the listener refuses the lookup, a fault", every, answer{"", "", fmt.Errorf("look up: %w", &notify.RoleLookupRefused{Status: 401, Reason: "unauthorized"})}, []string{"refuses the lookup", "until an operator fixes"}, false, false},
 			{"refused naming no claim when the refused name is a file name another claim holds", fileNameOnly, answer{session, "live", nil}, []string{"the process registered under it", theBound}, true, true},
@@ -237,7 +237,7 @@ func TestAControllersForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testi
 	if !errors.As(err, &refused) || !errors.Is(err, ErrForgetWaitsForRole) {
 		t.Fatalf("the controller's forget while the listener names %s as the role's live holder = %v, want mayForget's wait", session, err)
 	}
-	for _, want := range []string{"legion claims suspend --claim " + string(holder), suspendTool} {
+	for _, want := range []string{"legion claims stop --claim " + string(holder), stopTool} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal = %v, want it to name %q", err, want)
 		}

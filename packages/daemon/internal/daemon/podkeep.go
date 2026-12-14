@@ -527,7 +527,7 @@ func podWaitPauseHeldWords(issue, pod string, roles []claim.Role, made string) s
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, so only the update round of the pod lets %s start. "+
 		"The pause of the project ended, but its hold of the pod stands, because no role runs in the pod now. "+
 		"While the hold stands, the daemon does not open or continue the update round of the pod. "+
-		"The hold ends when a role that the pod has becomes ready in the pod, for example after `legion claims resume`, or when the pod is deleted. "+
+		"The hold ends when a role that the pod has becomes ready in the pod, for example after `legion claims retry` (after `legion claims stop` for a suspended role), or when the pod is deleted. "+
 		"Then the daemon opens or continues the update round. The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
 		"You are told this once.",
 		who, issue, pod, issue, made, who)
@@ -800,7 +800,7 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"The project's controller can also ask for a round. "+
 			"Each round, the daemon's or the controller's, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
 			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
-		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims resume` or `legion claims retry`. "+
+		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims retry` (after `legion claims stop` for a suspended role). "+
 			"You are told this once for this pod.", issue, issue, issue))
 }
 

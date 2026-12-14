@@ -1806,7 +1806,7 @@ func fillTable(t *builder) {
 	t.ignore(onAskedRetry, "an agent whose claim is queued is spawned, not retried", StateQueued)
 	t.ignore(onAskedRetry, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onAskedRetry, "the claim has not failed", live...)
-	t.ignore(onAskedRetry, "a suspended agent is resumed, not retried", StateSuspended)
+	t.ignore(onAskedRetry, "the daemon resumes a suspended agent by its own rule; stop it first to retry it", StateSuspended)
 
 	t.row(onForgetSession, "drop the session so the next launch is fresh", forgetSession, nil,
 		StateQueued, StateSuspended, StateFailed, StateRetired)
@@ -2222,7 +2222,7 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // lock's path and its age (INFRA-1480: unbounded re-sends of a refused adoption held two planning
 // tasks 31 and 33 hours, logged at warning level and charged nothing). With the shipped budgets
 // (prompt_failure_limit 3, prompt_retire_limit 2) the sixth consecutive charge fails the claim,
-// which workflow.Stranded and `legion state` report.
+// which `legion state` and `legion claims list` show failed with its cause.
 //
 // A send lost to the transport is not charged and waits for the shim's next hello — which may
 // already have come while the send was out. So does an identity the daemon could not mint

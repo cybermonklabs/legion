@@ -34,9 +34,9 @@ import (
 // that the daemon or its own exit suspended (supervise's ByRule) is started again. Nothing else
 // would start it: the phase's start ran before the restart, a re-admission's starts are queued
 // only when a tree is re-admitted, and the next start is the next phase's. This is the one trigger
-// main did not have, so it acts on no other source: a suspension that holds stays until a resume
-// lifts it, and a suspension recorded before the source existed (unknown) may be
-// a drain made before the upgrade, so both are left as they are. A released claim is the one ByRule
+// main did not have, so it acts on no other source: a suspension recorded before the source
+// existed (unknown) may be a drain made before the upgrade, so it is left as it is. A released
+// claim is the one ByRule
 // source the boot leaves too: the daemon released its idle pod, which held no unpushed work, and
 // what brings the pod back is the next wake for its role, not a daemon restart, so a boot that
 // started it would raise a pod nothing asked for. Two other boot steps can start a released claim.

@@ -1226,7 +1226,7 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 // plan rows of its generation as a running step is read (pods.StoppedColumn, stepOfRow): the step
 // task stands stopped at, since a stopped task keeps its place, whatever the issue's other tasks
 // do. For task "", the read of a reader that holds the issue and names no task of it (a start that
-// names no plan task, admission's stalled-tree notice, the stranded claims), it is the step of the
+// names no plan task, admission's stalled-tree notice), it is the step of the
 // first stopped task, in task id order, whose phase is the one the issue's hold is from, while a
 // task-stopped hold holds the issue (HoldTaskStopped, on the copy of its standing issue was read
 // with, which the workflow's one function wrote: a stop holds the issue only while no task of it
@@ -7712,9 +7712,8 @@ type roleRunIdentity struct {
 // safe to judge together under a READ COMMITTED transaction, which every fact handler's is
 // (intake.ApplyFact opens it with the default options): there the two statements share no
 // snapshot, each takes one of its own, and a writer may commit between them. A caller that reads
-// under REPEATABLE READ has one snapshot for both statements and no such gap at all, as the
-// boot's report of the claims nothing will wake does (internal/daemon's reportStranded, then
-// workflow.Stranded). Every writer that turns a queued start into claim state commits the claim
+// under REPEATABLE READ has one snapshot for both statements and no such gap at all. Every writer
+// that turns a queued start into claim state commits the claim
 // before it deletes the row — the outbox runs the row through the claim's machine, which
 // persists the claim's new state, and finishes the row in a transaction after that
 // (internal/daemon's outbox: supervise, then settle, then finish) — so a row the first statement
