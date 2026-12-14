@@ -275,6 +275,10 @@
 //   - judge_close: the close of the issue is judged again (the engine's judgeClose), since a next
 //     change waits for the merger's completion of the generation that merged (changeDue). It
 //     carries nothing and opens no wait.
+//   - tell_close_holds: Merge names the pull request (Repo, Number) merged as the issue's own at a
+//     move into merging that owes the merger because CloseHeld: the runner tells the owner each link
+//     of the set that holds the close and no notice named yet (the engine's tellHolds), or nothing
+//     while this process's boot has not taken the links. It opens no wait.
 //   - take_merge: the runner takes, at T's move into merging, the merge GitHub already made of
 //     Merge, the pull request (Repo, Number), as the issue's own: the merge step's record written
 //     whole on Step (Task, Place, Role and Claim of the merge), and what the engine's take of the
@@ -531,8 +535,10 @@
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
 // hands the architect the acceptance. A merging place takes a merge already made where PullRequest
 // merged as the issue's own (not MergedIntoIssueBase) and CloseHeld is false (the engine's
-// mergeClosesAtMove; where a link holds the close, the merger is owed as at any place): its role's
-// row there loses its completion; no entry rises and no task is owed; every task still owed for that
+// mergeClosesAtMove; where CloseHeld, the merger is owed as at any place, and after the move's
+// phase-finished notice tell_close_holds has the runner tell the owner what holds the close, as the
+// engine's closeMerged does through tellHolds): its role's row there loses its completion; no
+// entry rises and no task is owed; every task still owed for that
 // place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
 // whether a run of the merger given its task stands there, the highest entry (the engine's
 // mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
@@ -542,13 +548,15 @@
 // owed, and the move's phase-finished notice follows.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
 // phase T stood at:
-//   - The place is T's retro and one of the three holds on the issue's acceptance holds it, the
-//     first in this order: Beneath (SIGNOFF_CHILD_IN_WORKFLOW), Resting
-//     (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), OpenChildren (SIGNOFF_CHILD_OPEN). T is held_for_children
-//     there; notice (phase-finished) tells Owner; and where RetroHeldTold lacks the hold's code, it
-//     gains it and notice (retro-held) tells Owner. A sign-off is refused while a hold holds, which
-//     exempts a task whose last step is the owner's acceptance; no report moves a task out of that
-//     step.
+//   - The place is T's retro, or its merge on the line of the retro beside the merge, which holds
+//     no retro place (the engine's retroHeld at Walk.afterSteps), and one of the three holds on the
+//     issue's acceptance holds it, the first in this order: Beneath (SIGNOFF_CHILD_IN_WORKFLOW),
+//     Resting (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), OpenChildren (SIGNOFF_CHILD_OPEN). T is
+//     held_for_children there; notice (phase-finished) tells Owner; and where RetroHeldTold lacks
+//     the hold's code, it gains it and notice (retro-held) tells Owner, naming what the hold holds
+//     T before: its retro, or its merge and its retro. A sign-off is refused while a hold holds,
+//     which exempts a task whose last step is the owner's acceptance; no report moves a task out of
+//     that step.
 //   - from and the place's phase are each one of planning, implementing, testing, reviewing, step
 //     and accepting, PullRequest has not merged as the issue's own (merged, not
 //     MergedIntoIssueBase), ChildrenWait holds no start, Tasks holds one task, and OpenChildren is

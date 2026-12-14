@@ -435,7 +435,16 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
 		MovedBack: movedBack, Report: carried, Reason: reason})
 	st.tellEnded(ended)
+	if pr := st.s.PullRequest; step.Phase == Merging && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase {
+		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
+	}
 }
+
+// EffectTellCloseHolds has the runner tell the owner what holds the close of a merge already made
+// as the issue's own, at the move into merging that owes the merger for it (the engine's
+// closeMerged at startMove): each link of the issue's set that holds the close and no notice named
+// yet (tellHolds), or nothing while this process's boot has not taken the links.
+const EffectTellCloseHolds EffectKind = "tell_close_holds"
 
 // EffectAwaitAgent names the start a step's busy agent holds in place of owing it: Owe as owe_task's,
 // Entry 0, since no entry is raised (the engine's waitForAgent and KeepWaitedStart).
