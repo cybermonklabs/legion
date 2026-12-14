@@ -1189,9 +1189,9 @@ func handoffLine(key, word string, version int) string {
 	return fmt.Sprintf("dispatch handoff-read --issue %s --phase %s --version %d", key, word, version)
 }
 
-// complete posts a completion for this claim with a grant minted for it now, as the `legion`
-// tool's handoff_complete does, and returns the status and the refusal, if any.
-func (c *handoffClaimant) complete(req api.HandoffCompleteRequest) (int, api.Failure) {
+// grant is a capability grant minted for this claim now, as its `legion` tool mints one per
+// operation.
+func (c *handoffClaimant) grant() string {
 	t := c.r.t
 	t.Helper()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/grants",
@@ -1203,8 +1203,16 @@ func (c *handoffClaimant) complete(req api.HandoffCompleteRequest) (int, api.Fai
 	if err := json.Unmarshal(body, &granted); err != nil {
 		t.Fatalf("decode the grant of %s: %v", c.token, err)
 	}
-	req.GrantID = granted.GrantID
-	status, body = c.r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false)
+	return granted.GrantID
+}
+
+// complete posts a completion for this claim with a grant minted for it now, as the `legion`
+// tool's handoff_complete does, and returns the status and the refusal, if any.
+func (c *handoffClaimant) complete(req api.HandoffCompleteRequest) (int, api.Failure) {
+	t := c.r.t
+	t.Helper()
+	req.GrantID = c.grant()
+	status, body := c.r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false)
 	var failure api.Failure
 	if status != http.StatusOK {
 		if err := json.Unmarshal(body, &failure); err != nil {

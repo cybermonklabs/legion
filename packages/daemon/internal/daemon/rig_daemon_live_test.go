@@ -43,6 +43,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -103,9 +104,7 @@ func TestRigDaemonLive(t *testing.T) {
 	}
 	l.replaced = l.rigDaemon.transfer(world, l.routes.switchMoment)
 	if world.MergeForward {
-		if reviewer := l.claims[l.token(claim.RoleReviewer)]; reviewer != nil {
-			l.reviewer = reviewer.session
-		}
+		l.reviewer = l.claims[l.token(claim.RoleReviewer)]
 	}
 	l.awaitReady(stop)
 	l.writeReady(files.ready)
@@ -147,11 +146,12 @@ type rigDaemonLive struct {
 	pushOffset    int64
 	reviewBarrier chan chan struct{}
 	// origin is the run's bare Git repository, and git runs commands under the request's HOME.
-	// pushes records the heads synchronized from origin. reviewer is the fake reviewer's session.
+	// pushes records the heads synchronized from origin. reviewer is the fake reviewer, which
+	// approves each mergeable head of a merge forward, nil in every other world.
 	origin   string
 	git      fixturegit.Runner
 	pushes   []rigDaemonPush
-	reviewer string
+	reviewer *stepClaimant
 }
 
 // newRigDaemonLive readies the run before its first fake step: the `legion` the pane's shim is,
@@ -446,9 +446,12 @@ func (l *rigDaemonLive) recordPush(key, head string) {
 	push := readRigPush(l.t, l.git, l.origin, l.world.head, head, l.world.base)
 	_, err := l.git.Try(l.origin, "git", "--git-dir", l.origin, "merge-base", "--is-ancestor", push.Main, head)
 	mergeable := err == nil
-	l.standIn.synchronizeRigPull(l.number, push, mergeable, l.reviewer, 1000+int64(len(l.pushes)))
+	l.standIn.synchronizeRigPull(l.number, push, mergeable)
 	event := l.publishPullAs(l.number, "synchronize", fmt.Sprintf("pr-%d-synchronize-%d", l.number, len(l.pushes)+1))
 	l.awaitProcessed("github", event)
+	if mergeable && l.reviewer != nil {
+		l.d.submitReview(api.ReviewSubmitRequest{GrantID: l.reviewer.grant(), Event: record.ReviewApprove, Body: "Approved the merge forward."})
+	}
 	l.pushes = append(l.pushes, push)
 	writeRigFile(l.t, filepath.Join(l.req.RunDir, "pushed-head.json"), struct {
 		Head      string `json:"head"`
@@ -713,9 +716,10 @@ func (l *rigDaemonLive) paneAlive() bool {
 	}
 }
 
-// watchGitHub replays successful gh review and merge commands as GitHub events.
+// watchGitHub replays successful gh merge commands as GitHub events. A review needs no replay:
+// the pane submits it through the daemon (submit_review), which posts it to the stand-in.
 func (l *rigDaemonLive) watchGitHub() {
-	if l.merged && l.file.Moment != "reviewing" {
+	if l.merged {
 		return
 	}
 	data, err := readRigLog(l.req.GHLog, l.ghLogOffset)
@@ -728,16 +732,12 @@ func (l *rigDaemonLive) watchGitHub() {
 	l.ghLogOffset += int64(len(data))
 	for line := range bytes.Lines(data) {
 		var call struct {
-			Argv       []string       `json:"argv"`
-			Exit       *int           `json:"exit"`
-			MergedHead string         `json:"mergedHead"`
-			Review     *rigPaneReview `json:"review"`
+			Argv       []string `json:"argv"`
+			Exit       *int     `json:"exit"`
+			MergedHead string   `json:"mergedHead"`
 		}
 		if json.Unmarshal(line, &call) != nil || call.Exit == nil || *call.Exit != 0 {
 			continue
-		}
-		if l.file.Moment == "reviewing" && call.Review != nil {
-			l.relayMomentReview(*call.Review, l.session)
 		}
 		argv := call.Argv
 		if len(argv) > 0 && argv[0] == "gh" {

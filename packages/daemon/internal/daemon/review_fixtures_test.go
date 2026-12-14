@@ -2,9 +2,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -76,7 +81,7 @@ func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session
 // handoff, no review recorded as deciding it. Its row names the claim its completion carried, the
 // claim the daemon starts the reviewer under (captureReviewClaim).
 func completedReviewer(handoff string) record.PhaseRow {
-	return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: captureReviewClaim, HandoffRecord: handoff, HandoffVersion: 1, LastHandoff: handoff,
+	return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: captureReviewClaim, HandoffRecord: handoff, HandoffVersion: 1,
 		Summary: "reviewed", CompletedAt: time.Date(2026, 10, 8, 22, 16, 6, 0, time.UTC)}
 }
 
@@ -97,4 +102,82 @@ func reviewerDecision(t *testing.T, pool *store.Pool) (string, int) {
 // as the review submission route applies it (intake.PullRequestReview.Submitted).
 func submittedFor(by claim.Token, head string, entry int64) *record.SubmittedReview {
 	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
+}
+
+// submitReview is a role submitting req through the daemon's route (`POST /legion/v1/reviews/submit`),
+// as its submit_review does: the daemon posts the review as the review App on the pull request of
+// the role's task, or the one req names, at the head the record holds, and applies it with its
+// record. It answers the route's answer, and fails the test on any other.
+func (d *daemon) submitReview(req api.ReviewSubmitRequest) api.ReviewSubmitResponse {
+	d.t.Helper()
+	status, answer := d.request(http.MethodPost, "/legion/v1/reviews/submit", req, false)
+	var submitted api.ReviewSubmitResponse
+	if status != http.StatusOK || json.Unmarshal(answer, &submitted) != nil || submitted.ReviewID == 0 {
+		d.t.Fatalf("submit_review %s = %d %s, want 200 with GitHub's review id", req.Event, status, answer)
+	}
+	return submitted
+}
+
+// githubReviews is GitHub's reviews of the pull requests a stand-in serves, as the daemon's review
+// submission route lists and creates them: a create (`POST /repos/{owner}/{repo}/pulls/{number}/reviews`)
+// is taken as the review App's, which is the one identity the route posts as, at the commit it
+// names, and a list of a pull request's reviews answers each one taken there.
+type githubReviews struct {
+	mu    sync.Mutex
+	last  int64
+	taken map[string][]githubReviewAnswer
+}
+
+// githubReviewAnswer is a review as GitHub answers its create and its list.
+type githubReviewAnswer struct {
+	ID   int64 `json:"id"`
+	User struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Body        string    `json:"body"`
+	State       string    `json:"state"`
+	CommitID    string    `json:"commit_id"`
+	SubmittedAt time.Time `json:"submitted_at"`
+}
+
+// githubReviewStates is the state GitHub gives a review created with each event.
+var githubReviewStates = map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}
+
+// serve answers r where it lists or creates the reviews of a pull request, and says whether it did.
+func (g *githubReviews) serve(w http.ResponseWriter, r *http.Request) bool {
+	pull, ok := strings.CutSuffix(r.URL.Path, "/reviews")
+	if !ok || !strings.HasPrefix(pull, "/repos/") || !strings.Contains(pull, "/pulls/") ||
+		r.Method != http.MethodGet && r.Method != http.MethodPost {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	answer := any(append([]githubReviewAnswer{}, g.taken[pull]...))
+	if r.Method == http.MethodPost {
+		var create struct {
+			CommitID string `json:"commit_id"`
+			Event    string `json:"event"`
+			Body     string `json:"body"`
+		}
+		state, known := "", false
+		if json.NewDecoder(r.Body).Decode(&create) == nil {
+			state, known = githubReviewStates[create.Event]
+		}
+		if !known || create.CommitID == "" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"message":"Unprocessable Entity"}`))
+			return true
+		}
+		g.last++
+		review := githubReviewAnswer{ID: 7000 + g.last, Body: create.Body, State: state, CommitID: create.CommitID, SubmittedAt: time.Now().UTC().Truncate(time.Second)}
+		review.User.Login = reviewAppLogin
+		if g.taken == nil {
+			g.taken = map[string][]githubReviewAnswer{}
+		}
+		g.taken[pull] = append(g.taken[pull], review)
+		answer = review
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(answer)
+	return true
 }

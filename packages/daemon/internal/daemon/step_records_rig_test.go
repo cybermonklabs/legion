@@ -740,24 +740,27 @@ func (r *stepRecordsRig) approve(reviewer *stepClaimant, number int) {
 }
 
 // approveAt is reviewer, the walk's reviewer, approving pull request number at head with a review
-// of its own: the review App's, whose Legion footer names the session the reviewer's claim
-// registered and that head (workflow's byReviewer). It ends the round with no completion, where a
-// person's approval waits for one.
+// of its own, submitted through the daemon as its submit_review does (daemon.submitReview): the
+// daemon posts it as the review App and records it under the reviewer's claim (workflow's
+// byReviewer). It ends the round with no completion, where a person's approval waits for one. The
+// daemon posts at the head its record holds for the pull request, which must be head.
 func (r *stepRecordsRig) approveAt(reviewer *stepClaimant, number int, head string) {
 	r.t.Helper()
-	r.publishReviewBy(number, head, "APPROVED", reviewAppLogin, legionFooter(reviewer.session, head))
+	repository := r.githubRepository
+	if repository == "" {
+		repository = liveRepo
+	}
+	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved.",
+		PullRequest: &api.ReviewPullRequest{Repo: repository, Number: number}})
+	if submitted.Head != head {
+		r.t.Fatalf("the daemon posted the reviewer's approval of %s#%d at %s, want %s", repository, number, submitted.Head, head)
+	}
 }
 
 // publishReview is a person with write access submitting state on pull request number at
-// stepRecordsHead, the head every walk of the rig works at, as Envoy relays GitHub's review.
+// stepRecordsHead, the head every walk of the rig works at, as Envoy relays GitHub's review, its
+// body naming the review's number.
 func (r *stepRecordsRig) publishReview(number int, state string) {
-	r.t.Helper()
-	r.publishReviewBy(number, stepRecordsHead, state, stepRecordsPerson, "")
-}
-
-// publishReviewBy is author submitting state on pull request number at head, the body naming the
-// review's number and ending with footer, as Envoy relays GitHub's review.
-func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer string) string {
 	t := r.t
 	t.Helper()
 	r.reviews++
@@ -767,14 +770,14 @@ func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer
 	}
 	payload, err := json.Marshal(map[string]string{
 		"action": "submitted", "kind": "review", "repo": repository, "number": strconv.Itoa(number), "state": state,
-		"commit_id": head, "head_sha": head, "author": author, "body": "round " + strconv.Itoa(r.reviews) + footer,
+		"commit_id": stepRecordsHead, "head_sha": stepRecordsHead, "author": stepRecordsPerson, "body": "round " + strconv.Itoa(r.reviews),
 		"review_id": strconv.Itoa(number*10 + r.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	subject := fmt.Sprintf("%s.pr.%d.review", intake.GitHubRepositoryPrefix(ghrepo.MustParse(repository)), number)
-	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
+	r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
 // accept is the tree architect answering and signing off the walk's issue (signOff), which moves it
@@ -2100,7 +2103,8 @@ func countingHello(bootToken string) shimwire.Hello2 {
 // stepRecordsGitHub is GitHub's REST API as the walk's daemon reads it: every repository with
 // default branch main, the pull request of each issue's branch at its head (stepRecordsHead where
 // the walk names none), clean until it merges, whose list of state open leaves the merged ones
-// out, the person of the reviews with write access, and a GraphQL root that knows no pull request.
+// out, the reviews of each pull request the daemon lists and submits (githubReviews), the person
+// of the reviews with write access, and a GraphQL root that knows no pull request.
 // Every other route is a 404, so nothing reaches github.com. Where the walk serves liveRepo as a
 // real bare repository (serveRepository), that repository's githubtest.GitRepo.Handler answers
 // first each call it serves (the repository's read, the read and create of a branch's ref, a merge,
@@ -2110,9 +2114,10 @@ func countingHello(bootToken string) shimwire.Hello2 {
 // answers as above.
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
-	t   *testing.T
-	url string
-	mu  sync.Mutex
+	t       *testing.T
+	url     string
+	reviews githubReviews
+	mu      sync.Mutex
 	// pulls is each pull request opened, in the order they were opened.
 	pulls []stepRecordsPull
 	// repository is liveRepo as a real bare repository, nil where the walk serves none
@@ -2148,30 +2153,28 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
 	g := &stepRecordsGitHub{t: t}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if g.reviews.serve(w, r) {
+			return
+		}
 		if repository := g.servedRepository(); repository != nil && (g.servedPullRead(w, r, repository) || repository.Handler(w, r)) {
 			return
 		}
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
-		pull, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews")
 		answer, known := "", false
-		if number, err := strconv.Atoi(pull); err == nil && strings.HasPrefix(rest, "/pulls/") {
+		if number, err := strconv.Atoi(strings.TrimPrefix(rest, "/pulls/")); err == nil && strings.HasPrefix(rest, "/pulls/") {
 			answer, known = g.pullRequest(number)
 		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"):
 			// A pull request of the second repository, which only a link of the walk's issue names.
-			number, linkedReviews := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"), "/reviews")
-			n, err := strconv.Atoi(number)
+			n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"))
 			linked, known := g.pullRequest(n)
-			switch {
-			case err != nil || !known || !g.inRepository(n, linkedDeploy):
+			if err != nil || !known || !g.inRepository(n, linkedDeploy) {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-			case linkedReviews:
-				_, _ = io.WriteString(w, `[]`)
-			default:
-				_, _ = io.WriteString(w, linked)
+				return
 			}
+			_, _ = io.WriteString(w, linked)
 		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && strings.Count(r.URL.Path, "/") == 3:
@@ -2194,10 +2197,8 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/pulls":
 			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.pullRequests(r.URL.Query().Get("state") == "open"), ","))
-		case r.Method == http.MethodGet && isRepository && known && !reviews:
+		case r.Method == http.MethodGet && isRepository && known:
 			_, _ = io.WriteString(w, answer)
-		case r.Method == http.MethodGet && isRepository && known && reviews:
-			_, _ = io.WriteString(w, `[]`)
 		case r.Method == http.MethodGet && isRepository && rest == "/compare/"+stepRecordsHead+"..."+stepCommitsTested:
 			// The step-commits fixture reports stepCommitsTested after stepRecordsHead; every
 			// other compare pair still falls through to 404.
@@ -2229,23 +2230,14 @@ func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
 
 // servedPullRead answers a read of the pull requests repository opened as stepRecordsPull.answer
 // answers the walk's own: each at the commits its branches stand at in repository, mergeable,
-// clean while open and unknown once closed, last updated at stepRecordsPullUpdated, with no
-// review, and, once the walk merged it (mergedServed), closed and merged at the commit that merge
-// left, which the list of state open leaves out. It answers whether r was such a read; a read of a
-// number repository never gave is repository's own 404, and the reviews of such a number are left
-// to newStepRecordsGitHub's routes.
+// clean while open and unknown once closed, last updated at stepRecordsPullUpdated, and, once the
+// walk merged it (mergedServed), closed and merged at the commit that merge left, which the list
+// of state open leaves out. It answers whether r was such a read; a read of a number repository
+// never gave is repository's own 404. Their reviews are githubReviews', which answer first.
 func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Request, repository *githubtest.GitRepo) bool {
 	rest, ok := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo+"/pulls")
 	if !ok || r.Method != http.MethodGet || rest != "" && !strings.HasPrefix(rest, "/") {
 		return false
-	}
-	if number, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/"), "/reviews"); reviews {
-		n, err := strconv.Atoi(number)
-		if err != nil || !slices.ContainsFunc(repository.PullRequests(), func(pull githubtest.PullRequest) bool { return pull.Number == n }) {
-			return false
-		}
-		_, _ = io.WriteString(w, `[]`)
-		return true
 	}
 	if _, err := strconv.Atoi(strings.TrimPrefix(rest, "/")); rest != "" && err != nil {
 		return false
