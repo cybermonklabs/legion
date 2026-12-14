@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -369,6 +370,69 @@ func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]depend
 // its parent), so the two answers cannot drift.
 func parentNotFound(parent string) error {
 	return errorf(apicode.ParentInput, "parent issue %s not found", parent)
+}
+
+// detachAuthorityClause ends every DETACH_NOT_PERMITTED message: the command prints the message
+// as it is, so it says who can make the write and how to have it made.
+const detachAuthorityClause = " A person makes this write, at a browser or with a credential that holds the person scope, " +
+	"and so does the project's controller with its own broker credential. Nothing was written: to have it made, " +
+	"ask a person with an ask on the issue, or ask the project's controller."
+
+// detachNeedsController reports whether writer may detach work only as the project's controller.
+// A browser's person and Dispatch's own fix write as no session, and a credential that holds person
+// acts for a person, who keeps the right to give work away.
+func detachNeedsController(writer issueWriter) bool {
+	return writer.actor.Kind == "session" && !writer.credential.Holds(model.ScopePerson)
+}
+
+// detachAuthorized reports whether writer is the controller of each of projects as
+// controllerP0Role proves one, statement reading the binding.
+func detachAuthorized(ctx context.Context, q queryer, writer issueWriter, statement string, projects ...string) (bool, error) {
+	for _, project := range projects {
+		if !canUseControllerRole(writer, project) {
+			return false, nil
+		}
+		role, err := queryControllerP0Role(ctx, q, statement, project, writer.actor.ID)
+		if err != nil {
+			return false, fmt.Errorf("read the controller of %s: %w", project, err)
+		}
+		if role == "" {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// detachRefusal is the 403 DETACH_NOT_PERMITTED of the detach refused names, under a challenge for
+// person, the scope that would make the write.
+func detachRefusal(refused string) error {
+	refusal := missingScopeError(model.ScopePerson, refused+": an agent session does not detach work from its parent."+detachAuthorityClause)
+	refusal.code = apicode.DetachNotPermitted
+	return refusal
+}
+
+// refuseDetachBeforeSettlement is the detach rule of a close that names no parent, read on the
+// pool before the close settles the issue's documents, so a refused close settles nothing. The
+// check under the owner lock decides each close this read lets through.
+func (s *server) refuseDetachBeforeSettlement(ctx context.Context, writer issueWriter, key string) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	var project string
+	var parent *string
+	err = pool.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && parent == nil) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	authorized, err := detachAuthorized(ctx, pool, writer, controllerP0Select, project)
+	if err != nil || authorized {
+		return err
+	}
+	return detachRefusal(fmt.Sprintf("%s stays under %s", key, *parent))
 }
 
 // lockIssueOwners takes the owner locks of key and of the issues in others in one statement, in the

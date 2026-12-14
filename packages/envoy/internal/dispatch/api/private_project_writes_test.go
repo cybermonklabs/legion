@@ -662,12 +662,19 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 //     hears the issue's child.status event, as the parent of every child whose status moves does.
 //   - include_children into work over a private child: the parent moves and the child stays in
 //     triage.
-//   - unlink_children over a private child: the parent moves and the child stays under it.
+//   - unlink_children over a private child: the parent moves and the child stays under it. The
+//     token's session is its project's controller, since unlink_children needs that authority
+//     from an agent session (TestOnlyAPersonOrTheProjectsControllerDetachesWork).
 //
-// The token that names the private project moves or unlinks that issue in the same call.
+// The token that names the private project moves that issue in the same call. It is not the
+// controller of the parent's project, so a person, who sees every project, unlinks it instead.
 func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
+	const daemonToken = "the-daemon-token"
+	rig.broker.Says(daemonToken, liveDaemonToken(rig.caller.jkt))
+	requireTaken(t, "the daemon binds the scoped token's session as its project's controller", rig.send(t, daemonToken, http.MethodPut,
+		controllerAPIPath(brokerTestProject), map[string]any{"session": brokerTestSession, "revision": 1}), http.StatusOK)
 	type family struct{ own, private, privateTitle string }
 	// above files a private parent and an issue of the token's own project under it.
 	above := func(title string) family {
@@ -690,8 +697,10 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 		dryRun int
 		// own and private are the status and the parent ("" for none) of the own issue and of the
 		// private issue after the scoped token's call; moved is the private issue's after the
-		// naming token's.
+		// naming call.
 		own, private, moved [2]string
+		// namedByPerson is that a person, not the naming token, makes the naming call.
+		namedByPerson bool
 	}{
 		{
 			name: "include_parent over a private parent", body: map[string]any{"status": "in_progress", "include_parent": true},
@@ -705,8 +714,8 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 		},
 		{
 			name: "unlink_children over a private child", body: map[string]any{"status": "backlog", "unlink_children": true},
-			scoped: below("Put back over a private child"), named: below("Put back by the naming token"),
-			dryRun: http.StatusOK,
+			scoped: below("Put back over a private child"), named: below("Put back by a person"),
+			dryRun: http.StatusOK, namedByPerson: true,
 		},
 	}
 	rig.makePrivate(t)
@@ -783,8 +792,13 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			}
 
 			named := test.named
-			requireTaken(t, "the status change of the token that names the private project",
-				rig.send(t, namingToken, http.MethodPost, "/api/v1/issues/"+named.own+"/status-change", test.body), http.StatusOK)
+			namedPath := "/api/v1/issues/" + named.own + "/status-change"
+			if test.namedByPerson {
+				requireTaken(t, "a person's status change", rig.asPerson(t, http.MethodPost, namedPath, test.body), http.StatusOK)
+			} else {
+				requireTaken(t, "the status change of the token that names the private project",
+					rig.send(t, namingToken, http.MethodPost, namedPath, test.body), http.StatusOK)
+			}
 			checker.requireIssue(t, named.private, test.moved[0], test.moved[1])
 		})
 	}

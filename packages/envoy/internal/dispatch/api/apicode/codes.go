@@ -218,10 +218,14 @@ var (
 	DeployCommitUnknown    = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
 	DeployInput            = both("DEPLOY_INPUT", http.StatusBadRequest)
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
-	DocNewerContent        = both("DOC_NEWER_CONTENT", http.StatusConflict)
-	DocServiceUnavailable  = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DocumentLive           = both("DOCUMENT_LIVE", http.StatusConflict)
-	DocumentLoads          = both("DOCUMENT_LOADS", http.StatusConflict)
+	// DetachNotPermitted refuses an agent session's write that detaches work from its parent, a
+	// status change with unlink_children or a parent of null, unless the session is the project's
+	// controller or its credential holds person; its challenge names person.
+	DetachNotPermitted    = both("DETACH_NOT_PERMITTED", http.StatusForbidden)
+	DocNewerContent       = both("DOC_NEWER_CONTENT", http.StatusConflict)
+	DocServiceUnavailable = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
+	DocumentLive          = both("DOCUMENT_LIVE", http.StatusConflict)
+	DocumentLoads         = both("DOCUMENT_LOADS", http.StatusConflict)
 	// DocumentRetired refuses a write of new text to a retired document that is no decisions
 	// document (api's documentRetiredRefusal).
 	DocumentRetired            = both("DOCUMENT_RETIRED", http.StatusConflict)

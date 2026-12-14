@@ -86,6 +86,12 @@ Each choice lists the changes it makes before you choose it. Dispatch leaves a c
 other issue a choice changes. When a choice changed at least one other issue, the issue you moved
 gets one more comment that lists those changes.
 
+**Unlink them**, and a move of an issue to no parent, give work away. You make either in the
+browser, and so does an agent that acts for you with the person scope, or the project's Legion
+controller. Dispatch refuses any other agent, an issue's architect among them, with
+`403 DETACH_NOT_PERMITTED` and changes nothing; such an agent asks you, or the controller, to make
+the change. **Move them with it** takes work in, and any agent that may write the project makes it.
+
 ## The List and the Board
 
 The **List** and **Board** buttons switch between two views of the same issues. Press `v` to

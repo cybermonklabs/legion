@@ -559,6 +559,23 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
+	if change.unlinkChildren && detachNeedsController(writer) {
+		// The option itself is refused, whether or not a child is open, and the project of every
+		// issue the call writes with it must be the writer's to control.
+		projects := []string{named.Project}
+		for _, step := range steps {
+			if step.reparent && !slices.Contains(projects, step.project) {
+				projects = append(projects, step.project)
+			}
+		}
+		authorized, err := detachAuthorized(ctx, tx, writer, controllerP0Select, projects...)
+		if err != nil {
+			return statusChangePlan{}, nil, err
+		}
+		if !authorized {
+			return statusChangePlan{}, nil, detachRefusal(fmt.Sprintf("the status change of %s with unlink_children was not made", key))
+		}
+	}
 	conflict, err := parentStatusConflictOf(ctx, tx, writes, writer.callerProject)
 	if err != nil {
 		return statusChangePlan{}, nil, err
