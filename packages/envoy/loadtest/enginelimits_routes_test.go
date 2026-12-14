@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -304,6 +305,66 @@ func TestARouteDocumentAtTheLimitFitsEveryJSONBody(t *testing.T) {
 		if !strings.HasPrefix(row.Route, "GET ") && (row.First.Status != http.StatusOK || row.Statuses["200"] != row.N*row.Repeats) {
 			t.Errorf("%s answered first %d and %v, want every write taken", row.Route, row.First.Status, row.Statuses)
 		}
+	}
+}
+
+// TestARouteEditAtTheLimitKeepsTheSpecWithinIt: Dispatch refuses an edit that takes a document past
+// its limit (413 CAP_EXCEEDED), and then every later edit finds no token (404 TARGET_NOT_FOUND).
+// The route drive's agent edits of a spec at the limit are each taken, through three batches of
+// five, past the edit that took r9 to r10, and leave the spec exactly at the limit.
+func TestARouteEditAtTheLimitKeepsTheSpecWithinIt(t *testing.T) {
+	var mu sync.Mutex
+	var spec string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		var uploaded struct {
+			Name    string `json:"name"`
+			Content string `json:"content"`
+		}
+		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/artifacts") &&
+			json.Unmarshal(body, &uploaded) == nil && uploaded.Name == specName {
+			spec = uploaded.Content
+		}
+		if req.Method == http.MethodPost && req.URL.Path == "/api/v1/artifacts/spec-id/edits" {
+			var edit struct {
+				Ops []struct {
+					Find string `json:"find"`
+					With string `json:"with"`
+				} `json:"ops"`
+			}
+			if json.Unmarshal(body, &edit) != nil || len(edit.Ops) != 1 || !strings.Contains(spec, edit.Ops[0].Find) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"code":"TARGET_NOT_FOUND"}`)
+				return
+			}
+			edited := strings.Replace(spec, edit.Ops[0].Find, edit.Ops[0].With, 1)
+			if len(edited) > elDocumentLimit {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = io.WriteString(w, `{"code":"CAP_EXCEEDED"}`)
+				return
+			}
+			spec = edited
+		}
+		elRouteFake(w, req, body)
+	}))
+	defer server.Close()
+	r := &elRun{base: server.URL, client: server.Client(), project: "ELM", lg: log.New(io.Discard, "", 0)}
+	err := r.routeDocument(context.Background(), elDocumentLimit, 1, 5, 3)
+	var edits *elRouteCost
+	for i := range r.file.Routes {
+		if r.file.Routes[i].Route == "POST /api/v1/artifacts/{id}/edits" {
+			edits = &r.file.Routes[i]
+		}
+	}
+	if err != nil || edits == nil || edits.First.Status != http.StatusOK || edits.Statuses["200"] != 15 {
+		t.Fatalf("the route drive answered %v and the edits row %+v, want the first edit and all 15 of its batches taken", err, edits)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(spec) != elDocumentLimit {
+		t.Fatalf("the edits left the spec at %d bytes, want %d", len(spec), elDocumentLimit)
 	}
 }
 

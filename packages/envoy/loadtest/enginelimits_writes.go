@@ -16,6 +16,17 @@ func elRouteRecordID(kind, size, i int) string {
 	return fmt.Sprintf("%08x-%04x-4000-8000-%012x", size, kind, i)
 }
 
+// elRouteEditTokens is the revision token the i-th route edit finds and the one it writes in its
+// place. The seeding edit leaves the spec at r1, and the edits swap r1 and r2: each changes the
+// spec and keeps its length, which a spec at the document limit needs, since r10 for r9 would add
+// a byte past it.
+func elRouteEditTokens(i int) (find, with string) {
+	if i%2 == 0 {
+		return revisionToken(1), revisionToken(2)
+	}
+	return revisionToken(2), revisionToken(1)
+}
+
 // routeWrites measures each write of production's busiest hour on doc's issue. text is the
 // generated document an upload, a project document and a file round trip send whole, and
 // childSpec the longest of it a new issue's JSON body carries.
@@ -82,7 +93,8 @@ func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, childSpec
 			return map[string]any{"name": fmt.Sprintf("route-%d.md", i), "content": text, "actor": actor}
 		})},
 		{"POST /api/v1/artifacts/{id}/edits", "replace revision token", post(http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/edits", "", func(i int) any {
-			return map[string]any{"ops": []map[string]any{{"op": "replace", "find": revisionToken(i + 1), "with": revisionToken(i + 2)}}, "actor": actor}
+			find, with := elRouteEditTokens(i)
+			return map[string]any{"ops": []map[string]any{{"op": "replace", "find": find, "with": with}}, "actor": actor}
 		})},
 		{"PUT /api/v1/issues/{key}/steps/{id}", "new record", func(ctx context.Context, i int) elAnswer {
 			return r.request(ctx, http.MethodPut, issuePath+"/steps/"+elRouteRecordID(1, doc.Bytes, i), "", map[string]any{
