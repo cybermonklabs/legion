@@ -226,3 +226,56 @@ func TestEachVersionOfAnOwedHistoryIsReadOnceForEveryBlock(t *testing.T) {
 		t.Fatalf("the reads after version 6's write and the carry through version 2 parsed %d versions in all, want the first read's 4", cache.Parses())
 	}
 }
+
+// cancellingVersions is storedVersions whose reads after its after-th stop the read's context, as
+// a client that stops waiting does, and which refuses every read once the context is done.
+type cancellingVersions struct {
+	storedVersions
+	cancel context.CancelFunc
+	after  int
+}
+
+func (s cancellingVersions) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := ctx.Err(); err != nil {
+		return errRow{err}
+	}
+	row := s.storedVersions.QueryRow(ctx, sql, args...)
+	if *s.reads == s.after {
+		s.cancel()
+	}
+	return row
+}
+
+// errRow is the row of a refused read.
+type errRow struct{ err error }
+
+func (r errRow) Scan(...any) error { return r.err }
+
+// A read whose client stops waiting part way through an owed history keeps every version it read:
+// the read answers the context's error, and the next read of any block of the document reads and
+// parses only the versions the first did not reach, so a history longer than a client waits is
+// still answered after enough tries.
+func TestAStoppedReadKeepsTheVersionsItRead(t *testing.T) {
+	t.Parallel()
+	const document = "00000000-0000-4000-8000-000000000003"
+	same := ":::decision{#a}\nKept.\n:::\n\n"
+	reads := 0
+	stored := storedVersions{reads: &reads, markdown: map[int]string{2: same, 3: same + "Two.\n", 4: same + "Three.\n", 5: same + "Four.\n"}}
+	sum := BlockTextSum(versionTextsOf(same).texts["a"])
+	var cache VersionTexts
+	stopped, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := unchangedSince(stopped, cancellingVersions{storedVersions: stored, cancel: cancel, after: 2}, &cache, document, "a", sum, 1, 5, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the read its client stopped answers error %v, want %v", err, context.Canceled)
+	}
+	if reads != 2 || cache.Parses() != 2 {
+		t.Fatalf("the stopped read read %d versions and parsed %d, want the 2 before its client stopped", reads, cache.Parses())
+	}
+	unchanged, err := unchangedSince(context.Background(), stored, &cache, document, "a", sum, 1, 5, nil)
+	if err != nil || !unchanged {
+		t.Fatalf("the next read answers unchanged %t, error %v, want true", unchanged, err)
+	}
+	if reads != 4 || cache.Parses() != 4 {
+		t.Fatalf("the two reads read %d versions and parsed %d in all, want each of the 4 once", reads, cache.Parses())
+	}
+}
