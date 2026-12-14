@@ -22,6 +22,7 @@ go_library(
         "person_order_decision.go",
         "person_order_placement.go",
         "queue.go",
+        "queue_timeline.go",
         "queue_write.go",
         "ready.go",
         "retry_provenance.go",

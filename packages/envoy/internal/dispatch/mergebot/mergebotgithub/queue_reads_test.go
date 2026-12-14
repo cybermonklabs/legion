@@ -61,7 +61,7 @@ func TestQueueHistoryRefusesUnattributedOrIncompleteEvidence(t *testing.T) {
 		{"added", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests[bot]"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false},
 		{"removed", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests[bot]"}},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-01-02T00:00:03Z"}]`, `{"hasNextPage":false,"endCursor":null}`, "removed", false},
 		{"foreign", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"User","login":"other"}}]`, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false},
-		{"same-second", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:00Z","actor":{"__typename":"Bot","login":"merge-bot-tests[bot]"}}]`, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false},
+		{"same-second", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:00Z","actor":{"__typename":"Bot","login":"merge-bot-tests[bot]"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false},
 		{"incomplete", `[]`, `{"hasNextPage":true,"endCursor":null}`, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +72,7 @@ func TestQueueHistoryRefusesUnattributedOrIncompleteEvidence(t *testing.T) {
 			if !ok {
 				t.Fatal("queue reads are unavailable")
 			}
-			state, _, err := r.QueueHistory(t.Context(), repo, 7, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+			state, _, err := r.QueueHistory(t.Context(), repo, 7, time.Date(2026, 1, 2, 0, 0, 0, 5e8, time.UTC))
 			if (err != nil) != tc.wantErr || state != tc.want {
 				t.Fatalf("history = %q, %v; want %q err=%t", state, err, tc.want, tc.wantErr)
 			}
@@ -81,10 +81,32 @@ func TestQueueHistoryRefusesUnattributedOrIncompleteEvidence(t *testing.T) {
 }
 
 func TestQueueRemovalHistoryRequiresTheSameApp(t *testing.T) {
-	for _, tc := range []struct{ login, want string }{{"merge-bot-tests[bot]", "removed"}, {"other", "ambiguous"}} {
-		t.Run(tc.login, func(t *testing.T) {
+	const app, otherBot, person = `{"__typename":"Bot","login":"merge-bot-tests[bot]"}`, `{"__typename":"Bot","login":"other"}`, `{"__typename":"User","login":"octocat"}`
+	added := func(at, actor string) string {
+		return fmt.Sprintf(`{"__typename":"AddedToMergeQueueEvent","createdAt":%q,"actor":%s}`, at, actor)
+	}
+	removed := func(at, actor string) string {
+		return fmt.Sprintf(`{"__typename":"RemovedFromMergeQueueEvent","createdAt":%q,"actor":%s}`, at, actor)
+	}
+	intent := time.Date(2026, 1, 2, 0, 1, 0, 5e8, time.UTC)
+	for _, tc := range []struct {
+		name, want, at string
+		events         []string
+	}{
+		{"app removal", "removed", "2026-01-02T00:01:01Z", []string{removed("2026-01-02T00:01:01Z", app)}},
+		{"another bot's removal", "ambiguous", "", []string{removed("2026-01-02T00:01:01Z", otherBot)}},
+		{"app add then app removal", "removed", "2026-01-02T00:01:01Z", []string{added("2026-01-02T00:00:55Z", app), removed("2026-01-02T00:01:01Z", app)}},
+		{"app add alone", "none", "", []string{added("2026-01-02T00:00:55Z", app)}},
+		{"another actor's add", "ambiguous", "", []string{added("2026-01-02T00:00:55Z", person), removed("2026-01-02T00:01:01Z", app)}},
+		{"app add after the removal", "ambiguous", "", []string{added("2026-01-02T00:00:55Z", app), removed("2026-01-02T00:01:01Z", app), added("2026-01-02T00:01:02Z", app)}},
+		{"second removal", "ambiguous", "", []string{removed("2026-01-02T00:01:01Z", app), removed("2026-01-02T00:01:02Z", app)}},
+		{"app add in the boundary second", "removed", "2026-01-02T00:01:01Z", []string{added("2026-01-02T00:00:00Z", app), removed("2026-01-02T00:01:01Z", app)}},
+		{"app removal in the boundary second", "removed", "2026-01-02T00:00:00Z", []string{removed("2026-01-02T00:00:00Z", app)}},
+		{"another actor's add before the window", "removed", "2026-01-02T00:01:01Z", []string{added("2026-01-01T23:59:59Z", person), removed("2026-01-02T00:01:01Z", app)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-				_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":%q}}]}}}}}`, tc.login)
+				_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[%s]}}}}}`, strings.Join(tc.events, ","))
 			})
 			reader, ok := any(mergebotgithub.New(client)).(interface {
 				QueueRemovalHistory(context.Context, string, int, time.Time) (string, time.Time, error)
@@ -92,9 +114,16 @@ func TestQueueRemovalHistoryRequiresTheSameApp(t *testing.T) {
 			if !ok {
 				t.Fatal("queue removal history is unavailable")
 			}
-			state, _, err := reader.QueueRemovalHistory(t.Context(), repo, 7, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
-			if err != nil || state != tc.want {
-				t.Fatalf("removal history = %q %v, want %q", state, err, tc.want)
+			var want time.Time
+			if tc.at != "" {
+				var err error
+				if want, err = time.Parse(time.RFC3339, tc.at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state, at, err := reader.QueueRemovalHistory(t.Context(), repo, 7, intent.Add(-time.Minute))
+			if err != nil || state != tc.want || !at.Equal(want) {
+				t.Fatalf("removal history = %q at %v, %v; want %q at %v", state, at, err, tc.want, want)
 			}
 		})
 	}
