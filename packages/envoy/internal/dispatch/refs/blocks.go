@@ -959,17 +959,19 @@ func (b BlockIndexing) Cited(ctx context.Context, q store.Queryer) ([]Target, er
 	return citedBlocks(ctx, q, b.artifactID, b.textIDs)
 }
 
-// Held is what the document's block index holds once the indexing is written.
-// VersionRead is the whole read of the version b indexed (pmdoc.ReadVersion), where its plan
-// compared a block in place and so read it, else nil. The next indexing of the document can take it
-// as VersionBlocks.Earlier.
+// VersionRead is the whole read of the version b indexed, where its plan compared a block in place
+// and parsed that version itself to do so (pmdoc.ReadVersion), else nil. The next indexing of the
+// document can take it as VersionBlocks.Earlier, from another request. A read the write supplied
+// (VersionBlocks.Read) is not answered: its tree is the write's read-back, which the write's
+// caller holds too.
 func (b BlockIndexing) VersionRead() *pmdoc.VersionRead {
-	if b.held.source == nil {
+	if b.held.source == nil || !b.held.source.parsed {
 		return nil
 	}
 	return b.held.source.read
 }
 
+// Held is what the document's block index holds once the indexing is written.
 func (b BlockIndexing) Held() BlockIndex {
 	return b.held
 }
