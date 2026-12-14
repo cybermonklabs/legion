@@ -405,6 +405,7 @@ go_test(
         "cutover_merger_repair_test.go",
         "cyber_policy_retry_test.go",
         "daemon_test.go",
+        "declared_wait_resume_test.go",
         "declared_wait_test.go",
         "defaultbranch_test.go",
         "delivery_rank_base_live_test.go",
