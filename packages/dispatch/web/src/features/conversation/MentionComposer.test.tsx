@@ -2606,7 +2606,8 @@ test("an edit opened on a body that differs from the comment's only between its 
 // The build before this one saved an edit trimmed, and its kept refusal comes back after a reload
 // with that rule (`trimsBody`). While the editor holds it, another writer saves the reader's text
 // as the build before would have saved it, without the whitespace at its ends: the field takes
-// the comment and offers nothing beside it, as a remount over that comment does (`mountDraft`).
+// the comment and offers nothing beside it. A remount over that comment offers nothing beside it
+// either (`mountDraft`), and keeps the reader's text in the field.
 test("an open edit holding a refusal the build before kept takes a comment that reads as its text trimmed", async () => {
   const user = userEvent.setup();
   const mutationKey: MutationKey = ["comment-edit", "comment-1"];
