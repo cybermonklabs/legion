@@ -1481,3 +1481,112 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	}
 	t.Logf("the /api/v1 list of %s: %d bytes, %d an issue", corpus.LargestProject, res.bytes, res.bytes/int64(len(items)))
 }
+
+// TestTheV2TotalsCompareEachPagesTotalWithItsFormsCount holds the totals after c-v2-tenfold's
+// window (loadgen issue-list-totals over the pages that job/issue-list-run.sh's v2_totals read): a
+// page is equal where it answered 200 with a total that is its form's count by SQL, null for a
+// changed_after form, whose count is null; a form passes when it read a page and every page it read
+// is equal. The control, a form of 1,234 issues whose three pages each answered 1,234 and a
+// changed_after form whose pages each answered a null total, passes. A form one of whose pages
+// answered 1,000 (the count-cap build's total), a page answered 500, a page that gave no total, a
+// changed_after page that answered a number and a form that read no page each fail, and the table
+// names the totals and statuses each form answered.
+func TestTheV2TotalsCompareEachPagesTotalWithItsFormsCount(t *testing.T) {
+	page := func(form string, k, status int, count string, total string) string {
+		line := fmt.Sprintf(`{"form": %q, "page": %d, "position": "%d", "path": "/api/v2/issues?limit=250&offset=%d", "status": %d, "count": %s, "items": 250, "changed_through": null, "changed_complete": null, "error_code": null`,
+			form, k, k*250, k*250, status, count)
+		if total != "" {
+			line += `, "has_total": true, "total": ` + total
+		} else {
+			line += `, "has_total": false, "total": null`
+		}
+		return line + "}"
+	}
+	control := []string{
+		page("v2-plain", 0, 200, "1234", "1234"), page("v2-plain", 1, 200, "1234", "1234"), page("v2-plain", 2, 200, "1234", "1234"),
+		page("v2-changed-after", 0, 200, "null", "null"), page("v2-changed-after", 1, 200, "null", "null"),
+	}
+	forms := []string{"v2-plain", "v2-changed-after"}
+	totalsOf := func(t *testing.T, forms []string, pages []string) ([]formTotals, string) {
+		t.Helper()
+		dir := t.TempDir()
+		var formLines []string
+		for _, f := range forms {
+			formLines = append(formLines, fmt.Sprintf(`{"form": %q, "rate": 1, "path": "/api/v2/issues?limit=250"}`, f))
+		}
+		formsPath, pagesPath := filepath.Join(dir, "forms.jsonl"), filepath.Join(dir, "pages.jsonl")
+		for path, lines := range map[string][]string{formsPath: formLines, pagesPath: pages} {
+			if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		totals, err := issueListTotals(formsPath, pagesPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var md markdown
+		writeIssueListTotals(&md, totals)
+		return totals, md.String()
+	}
+	t.Run("the control: every page's total its form's count", func(t *testing.T) {
+		totals, table := totalsOf(t, forms, control)
+		if len(totals) != 2 || totals[0].Form != "v2-plain" || totals[1].Form != "v2-changed-after" {
+			t.Fatalf("the totals are %+v, want v2-plain and v2-changed-after in the mix's order", totals)
+		}
+		for _, f := range totals {
+			if !f.Pass || f.PagesRead != f.PagesEqual || f.PagesRead == 0 {
+				t.Errorf("the form %s read %d pages, %d equal, pass %v, want every page equal and a pass", f.Form, f.PagesRead, f.PagesEqual, f.Pass)
+			}
+		}
+		for _, want := range []string{"| v2-plain | 1234 | 3 | 3 | 1234 | 200 | pass |", "| v2-changed-after | null | 2 | 2 | null | 200 | pass |"} {
+			if !strings.Contains(table, want) {
+				t.Errorf("the table lacks %q:\n%s", want, table)
+			}
+		}
+	})
+	for _, c := range []struct {
+		name, form string
+		pages      []string
+		row        string
+	}{
+		{"a page whose total is capped at 1,000", "v2-plain", []string{page("v2-plain", 1, 200, "1234", "1000")}, "| v2-plain | 1234 | 3 | 2 | 1000, 1234 | 200 | FAIL |"},
+		{"a page answered 500", "v2-plain", []string{page("v2-plain", 1, 500, "1234", "")}, "| v2-plain | 1234 | 3 | 2 | null, 1234 | 200, 500 | FAIL |"},
+		{"a page with no total", "v2-plain", []string{page("v2-plain", 1, 200, "1234", "")}, "| v2-plain | 1234 | 3 | 2 | null, 1234 | 200 | FAIL |"},
+		{"a changed_after page with a total", "v2-changed-after", []string{page("v2-changed-after", 1, 200, "null", "17")}, "| v2-changed-after | null | 2 | 1 | null, 17 | 200 | FAIL |"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var pages []string
+			for _, p := range control {
+				var k struct {
+					Form string `json:"form"`
+					Page int    `json:"page"`
+				}
+				if err := json.Unmarshal([]byte(p), &k); err != nil {
+					t.Fatal(err)
+				}
+				if k.Form == c.form && k.Page == 1 {
+					p = c.pages[0]
+				}
+				pages = append(pages, p)
+			}
+			totals, table := totalsOf(t, forms, pages)
+			for _, f := range totals {
+				if f.Pass == (f.Form == c.form) {
+					t.Errorf("the form %s passes %v, want only %s failing", f.Form, f.Pass, c.form)
+				}
+			}
+			if !strings.Contains(table, c.row) {
+				t.Errorf("the table lacks %q:\n%s", c.row, table)
+			}
+		})
+	}
+	t.Run("a form that read no page", func(t *testing.T) {
+		totals, table := totalsOf(t, append(slices.Clone(forms), "v2-status"), control)
+		if f := totals[2]; f.Form != "v2-status" || f.Pass || f.PagesRead != 0 {
+			t.Errorf("the form v2-status is %+v, want no page read and no pass", f)
+		}
+		if want := "| v2-status | null | 0 | 0 |  |  | FAIL |"; !strings.Contains(table, want) {
+			t.Errorf("the table lacks %q:\n%s", want, table)
+		}
+	})
+}

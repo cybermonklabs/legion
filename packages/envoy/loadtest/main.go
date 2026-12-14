@@ -44,6 +44,9 @@ commands:
                    -judge holds each to the read limits and exits 1 on a route that fails
   issue-list-forms each form of a route mix as the load client sends it over the issue list's
                    corpus, one JSON line a form: rate, rendered path, identity, encoding and trees
+  issue-list-totals
+                   c-v2-tenfold's totals after the window: each page's total beside its form's
+                   count by SQL, each form's verdict into -json and their table on stdout
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -146,6 +149,8 @@ func main() {
 		err = runAccessLog(os.Args[2:])
 	case "issue-list-forms":
 		err = runIssueListForms(os.Args[2:])
+	case "issue-list-totals":
+		err = runIssueListTotals(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":

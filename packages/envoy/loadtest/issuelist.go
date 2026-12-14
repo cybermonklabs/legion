@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -466,6 +467,176 @@ func runIssueListForms(args []string) error {
 		}
 	}
 	return nil
+}
+
+// totalsPage is one page that the totals after c-v2-tenfold's window read (job/issue-list-run.sh,
+// v2_total_page): its form, its place among the form's pages (page, its offset or cursor, path),
+// the answer's status, the form's count by SQL (null for a changed_after form), whether the answer
+// held a total and that total, and its items, changed_through, changed_complete and error code.
+// Equal is issueListTotals' verdict of the page.
+type totalsPage struct {
+	Form            string  `json:"form"`
+	Page            int     `json:"page"`
+	Position        string  `json:"position"`
+	Path            string  `json:"path"`
+	Status          int     `json:"status"`
+	Count           *int64  `json:"count"`
+	HasTotal        bool    `json:"has_total"`
+	Total           *int64  `json:"total"`
+	Items           *int    `json:"items"`
+	ChangedThrough  *int64  `json:"changed_through"`
+	ChangedComplete *bool   `json:"changed_complete"`
+	ErrorCode       *string `json:"error_code"`
+	Equal           bool    `json:"equal"`
+}
+
+// formTotals is one form's totals: its count by SQL, how many pages it read and how many of them
+// were equal, the totals and the statuses they answered (each once, a null total first), its pages,
+// and Pass: it read a page and every page it read was equal.
+type formTotals struct {
+	Form       string       `json:"form"`
+	Count      *int64       `json:"count"`
+	PagesRead  int          `json:"pages_read"`
+	PagesEqual int          `json:"pages_equal"`
+	Totals     []*int64     `json:"totals"`
+	Statuses   []int        `json:"statuses"`
+	Pass       bool         `json:"pass"`
+	Pages      []totalsPage `json:"pages"`
+}
+
+// jsonLines decodes each JSON value of the file at path into a T.
+func jsonLines[T any](path string) ([]T, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	var out []T
+	dec := json.NewDecoder(f)
+	for {
+		var v T
+		if err := dec.Decode(&v); errors.Is(err, io.EOF) {
+			return out, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		out = append(out, v)
+	}
+}
+
+// issueListTotals compares each page's total with its form's count by SQL, for each form of the
+// file at formsPath (issue-list-forms' lines) in its order, over the pages of the file at
+// pagesPath. A page is equal where it answered 200 with a total that is its form's count, a null
+// total for a changed_after form, whose count is null, so a page that answered no total, or a
+// changed_after page that answered a number, is not.
+func issueListTotals(formsPath, pagesPath string) ([]formTotals, error) {
+	forms, err := jsonLines[issueListFormLine](formsPath)
+	if err != nil {
+		return nil, err
+	}
+	pages, err := jsonLines[totalsPage](pagesPath)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]formTotals, 0, len(forms))
+	for _, f := range forms {
+		t := formTotals{Form: f.Form}
+		for _, p := range pages {
+			if p.Form != f.Form {
+				continue
+			}
+			p.Equal = p.Status == http.StatusOK && p.HasTotal && (p.Total == nil) == (p.Count == nil) && (p.Total == nil || *p.Total == *p.Count)
+			if t.PagesRead == 0 {
+				t.Count = p.Count
+			}
+			t.PagesRead++
+			if p.Equal {
+				t.PagesEqual++
+			}
+			if !slices.ContainsFunc(t.Totals, func(v *int64) bool { return (v == nil) == (p.Total == nil) && (v == nil || *v == *p.Total) }) {
+				t.Totals = append(t.Totals, p.Total)
+			}
+			if !slices.Contains(t.Statuses, p.Status) {
+				t.Statuses = append(t.Statuses, p.Status)
+			}
+			t.Pages = append(t.Pages, p)
+		}
+		slices.SortFunc(t.Totals, func(a, b *int64) int {
+			switch {
+			case a == nil:
+				return -1
+			case b == nil:
+				return 1
+			}
+			return cmp.Compare(*a, *b)
+		})
+		slices.Sort(t.Statuses)
+		t.Pass = t.PagesRead > 0 && t.PagesEqual == t.PagesRead
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// writeIssueListTotals writes the totals as a table: each form's count by SQL, its pages read and
+// equal, the totals and statuses they answered, and its verdict.
+func writeIssueListTotals(md *markdown, totals []formTotals) {
+	md.line("| Form | Count by SQL | Pages read | Pages equal | Totals answered | Statuses | Verdict |")
+	md.line("| --- | ---: | ---: | ---: | --- | --- | --- |")
+	for _, t := range totals {
+		count, answered, statuses := "null", make([]string, len(t.Totals)), make([]string, len(t.Statuses))
+		if t.Count != nil {
+			count = strconv.FormatInt(*t.Count, 10)
+		}
+		for i, v := range t.Totals {
+			answered[i] = "null"
+			if v != nil {
+				answered[i] = strconv.FormatInt(*v, 10)
+			}
+		}
+		for i, s := range t.Statuses {
+			statuses[i] = strconv.Itoa(s)
+		}
+		verdict := "FAIL"
+		if t.Pass {
+			verdict = "pass"
+		}
+		md.row(t.Form, count, strconv.Itoa(t.PagesRead), strconv.Itoa(t.PagesEqual), strings.Join(answered, ", "), strings.Join(statuses, ", "), verdict)
+	}
+}
+
+// runIssueListTotals is `loadgen issue-list-totals`: the totals after c-v2-tenfold's window
+// (issueListTotals), which job/issue-list-run.sh's v2_totals runs over the pages it read: each
+// form's totals as one JSON array into -json, and their table on stdout. The verdict is each form's
+// pass in the array; it exits non-zero only when it cannot read its files or write the array.
+func runIssueListTotals(args []string) error {
+	fs := flag.NewFlagSet("issue-list-totals", flag.ExitOnError)
+	formsPath := fs.String("forms", "", "the forms, as loadgen issue-list-forms prints them, whose totals are given in their order (required)")
+	pagesPath := fs.String("pages", "", "the pages the totals read, one JSON line a page, as v2_total_page writes them (required)")
+	jsonPath := fs.String("json", "", "the file each form's totals are written to, with its pages and each page's verdict (required)")
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *formsPath == "" || *pagesPath == "" || *jsonPath == "" {
+		return errors.New("-forms, -pages and -json are required")
+	}
+	totals, err := issueListTotals(*formsPath, *pagesPath)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(totals)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(*jsonPath, append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	var md markdown
+	writeIssueListTotals(&md, totals)
+	_, err = io.WriteString(os.Stdout, md.String())
+	return err
 }
 
 // changedAfterLine is the cursor one changed_after line of the mix pages with, as a caller that

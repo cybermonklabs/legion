@@ -3,9 +3,9 @@
 #
 # Proves, without a real stack, what run-step.sh, run-series.sh, restart-step.sh and stack.sh
 # refuse and do on a LOADTEST_ROOT: one step or series at a time per root, each step's refusals
-# before its build, the quiet-box gate, --before-window, and stack.sh's refusal of an old Postgres
-# root and its stop of that root's own postgres alone. It fakes `go` on PATH and supplies
-# PostgreSQL 18 prerequisite metadata in a fake bin directory.
+# before its build, the quiet-box gate, --before-window, the order of the steps before the window,
+# and stack.sh's refusal of an old Postgres root and its stop of that root's own postgres alone. It
+# fakes `go` on PATH and supplies PostgreSQL 18 prerequisite metadata in a fake bin directory.
 # The fake `go` records each call with the name of the run that made it, and the
 # first run's call blocks on a FIFO, so the first run stays inside `stack.sh setup` while the test
 # starts a second run on the same root.
@@ -57,7 +57,11 @@
 # stop postgres` on a root whose pidfile names another root's postgres (the recorded executable,
 # with another -D) exits 0 and leaves that process running; (v) `stack.sh stop` on a root whose
 # pidfile names its own postgres (the recorded executable, with -D the root's pg/data) exits 0, and
-# that process is gone.
+# that process is gone; and back on the faked stack, (w) a step with LOADTEST_STATS_SNAPSHOT=1,
+# --before-window and --probe runs the reset, the --before-window script on the database as the
+# reset left it, the probe, the vacuum (analyze), the replication slot that keeps the WAL where
+# pg_walinspect is there, and the first stats snapshot, in that order, before loadgen run, and
+# after it the second snapshot, the records by record type between the two and the slot's drop.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -815,3 +819,68 @@ if ((rc != 0)); then
   exit 1
 fi
 printf 'PASS: stop stops this root'"'"'s own postgres\n'
+
+# (w) The order before the window, on the faked stack, of a step with LOADTEST_STATS_SNAPSHOT=1,
+# --before-window and --probe: the reset, then the --before-window script on the database as the
+# reset left it, then the probe, then the vacuum (analyze), then, where the stack's PostgreSQL has
+# pg_walinspect, the extension and the replication slot that keeps the WAL, then the first stats
+# snapshot, and only then loadgen run; after it, Dispatch stopped, the second snapshot, the records
+# by record type between the two (stats-wal.json) and the slot dropped. A fake psql in the
+# PostgreSQL that stack.json names records each statement in stack-calls and answers that
+# pg_walinspect is there, each snapshot with its LSN and pg_get_wal_stats with no record.
+readonly fake_stats_bin="${temporary_dir}/stats-bin"
+mkdir -p "$fake_stats_bin"
+cat >"${fake_stats_bin}/psql" <<'EOF'
+#!/usr/bin/env bash
+sql=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = -c ]; then
+    sql+="${sql:+; }$2"
+    shift 2
+  else
+    shift
+  fi
+done
+printf 'psql %s\n' "$(printf '%s' "$sql" | tr '\n' ' ' | tr -s ' ')" >>"${LOADTEST_ROOT}/stack-calls"
+case $sql in
+  *pg_available_extensions*) echo 1 ;;
+  *pg_get_wal_stats*) echo '{"from_lsn": "0/10", "to_lsn": "0/10", "by_record_type": []}' ;;
+  *"'wal_lsn'"*) echo '{"at": "2026-12-14T00:00:00Z", "wal_lsn": "0/10"}' ;;
+esac
+EOF
+chmod +x "${fake_stats_bin}/psql"
+jq -n --arg b "$fake_stats_bin" '{pg_bindir: $b, ports: {postgres: 15432}}' >"${relay_root}/stack.json"
+rm -f "${relay_root}/stack-calls"
+: >"${relay_root}/end-window"
+rc=0
+"${relay_env[@]}" LOADTEST_TEST_LOADGEN=window LOADTEST_STATS_SNAPSHOT=1 bash "${relay_dir}/run-step.sh" stats-step --events 1 \
+  --sessions 1 --requests 1 --event-mix comment=1,edit=1 --probe --before-window "$bw_ok" >"${temporary_dir}/stats-output" 2>&1 || rc=$?
+rm -f "${relay_root}/stack.json"
+stats_calls=$(grep -E '^(reset|before-window|loadgen probe|loadgen run|stop dispatch|psql)' "${relay_root}/stack-calls" || true)
+# line_of PATTERN: the number of the first line of stats_calls that PATTERN matches, 0 for none.
+line_of() { grep -n -m 1 -E -- "$1" <<<"$stats_calls" | cut -d: -f1 | grep . || echo 0; }
+order=(
+  "$(line_of '^reset ')"
+  "$(line_of '^before-window ')"
+  "$(line_of '^loadgen probe ')"
+  "$(line_of '^psql vacuum \(analyze\)$')"
+  "$(line_of "pg_create_physical_replication_slot\('loadtest_stats_window', true\)")"
+  "$(line_of "^psql select json_build_object\( 'at'")"
+  "$(line_of '^loadgen run ')"
+  "$(line_of '^stop dispatch envoy_proxy$')"
+  "$(grep -n -E "^psql select json_build_object\( 'at'" <<<"$stats_calls" | sed -n 2p | cut -d: -f1 | grep . || echo 0)"
+  "$(line_of 'pg_get_wal_stats')"
+  "$(line_of "^psql select pg_drop_replication_slot\('loadtest_stats_window'\)$")"
+)
+in_order=true
+for ((i = 1; i < ${#order[@]}; i++)); do
+  ((order[i - 1] > 0 && order[i - 1] < order[i])) || in_order=false
+done
+if ((rc != 0)) || ! $in_order || [[ ! -s "${relay_root}/runs/stats-step/stats-before.json" || ! -s "${relay_root}/runs/stats-step/stats-after.json" ||
+  ! -s "${relay_root}/runs/stats-step/stats-wal.json" ]]; then
+  cat "${temporary_dir}/stats-output" >&2
+  printf 'calls:\n%s\nlines of each, in the order wanted: %s\n' "$stats_calls" "${order[*]}" >&2
+  printf 'FAIL: a step with LOADTEST_STATS_SNAPSHOT=1, --before-window and --probe did not run the reset, the script, the probe, the vacuum, the slot and the first snapshot before loadgen run, and the second snapshot, the WAL records and the drop of the slot after it, in that order (exit %d)\n' "$rc" >&2
+  exit 1
+fi
+printf 'PASS: a step with stats snapshots, --before-window and --probe runs the script on the reset database, then the probe, the vacuum, the slot and the first snapshot before loadgen run, and reads the WAL between the snapshots after it\n'

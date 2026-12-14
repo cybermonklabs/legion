@@ -29,8 +29,8 @@ same step before and after its change, and compares the two rows.
 | `probe.go` | `loadgen probe`: a step's writes and identities tried once on the clone the step measures (The probe, below) |
 | `rosterfront.go` | `loadgen roster-front`: the front of the listener that pads its session list (The roster front, below) |
 | `accesslog.go` | `loadgen accesslog`: Dispatch's access lines read, reported by route and judged on the read limits, each line to its `first_byte_ms` where it carries one (The access-log report, below) |
-| `accesslog_issuelist.go` | The issue list's report of `loadgen accesslog`: its routes, the list of one priority, the `/api/v2` filters, the size classes beside production's shares, the forms and the streams' cost, and under `-v2-forms` the `/api/v2` forms' report, which judges each form on the read limits (The access-log report, below) |
-| `issuelist.go` | The issue list's load: a route line's form (its encoding, `trees` and the User-Agent `loadgen-issue-list/<form>`), the forms' own client, the `{il_*}` placeholders from `issue-list-corpus.json`, each `changed_after` line's cursor, and each paging line's pager, which pages a form through its whole answer (Route mix, below) |
+| `accesslog_issuelist.go` | The issue list's report of `loadgen accesslog`: its routes, the list of one priority, the `/api/v2` filters, the size classes beside production's shares, the forms and the streams' cost, and under `-v2-forms` the `/api/v2` forms' report, which judges each form on the read limits over the whole window and over its last 5 minutes, with the all-visible share of `issues` at the window's start and end under `-visibility` (The access-log report, below) |
+| `issuelist.go` | The issue list's load: a route line's form (its encoding, `trees` and the User-Agent `loadgen-issue-list/<form>`), the forms' own client, the `{il_*}` placeholders from `issue-list-corpus.json`, each `changed_after` line's cursor, and each paging line's pager, which pages a form through its whole answer (Route mix, below); and `loadgen issue-list-totals`, c-v2-tenfold's comparison of each page's total with its form's count by SQL (The issue list's checks in a Job, below) |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
 | `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json` (The polls run, below) |
 | `seed_polls_write.go` | Its writes: each fixture class through Dispatch's API under an idempotency key, and the id of a write that landed with no answer to give, read back from its route's own list |
@@ -126,6 +126,7 @@ same step before and after its change, and compares the two rows.
 | `routes-INFRA-7548-v2-tenfold.counts.sql` | The count by SQL of the issues each form of that mix keeps, with which the Job's `v2-tenfold` mode compares each page's `total` (The INFRA-7548 mix, below) |
 | `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
 | `testdata/changedafter/` | The `/api/v2` issue list's `changed_after` pages as a built server answered them, which `TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_LIST_CAPTURE_DIR`, and the base's refusal of the filter, `base-refused.json`: the load client's cursor is tested on them |
+| `testdata/heaponly/` | Two made-up `heap-only.json` in `heap_only_summary`'s shape, a base run and a head run, over which `heaponly_test.go` runs `job/issue-list-run.sh heap-only-judge` (The issue list's checks in a Job, below) |
 | `testdata/rosterfront/sessions.json` | The stack's own listener's answer to `GET /v1/sessions?include=unresponsive` with three sessions, which `loadgen roster-front` clones its synthetic sessions from (The roster front, below) |
 | `job/lists-run.sh`, `job/lists-job.yaml` | One run of INFRA-7293's read limits in a Kubernetes Job, and its manifest (The lists run in a Job, below) |
 | `job/issue-list-run.sh`, `job/issue-list-job.yaml` | Every heavy check of INFRA-7548's issue list in a Kubernetes Job, one mode a run (`load`, `heap-only`, `v2-explain`, `v2-tenfold`, `check-stream`, `v1-same`, `lint-counts`), the render of that Job, the submitter's `heap-only-judge` of c-heap-only's four runs, and its manifest (The issue list's checks in a Job, below) |
@@ -142,9 +143,9 @@ same step before and after its change, and compares the two rows.
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
 | `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). The seed's writes in their order (`seed_writes`, with `run_dispatch_seed` and `dispatch_seed_tree` for `--corpus dispatch-seed`, and the corpora `--corpus` takes, `SEED_CORPORA`: `dispatch-seed` and `issue-lists`; The seed, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
 | `cmd/webhook-corpus/` | The signed webhook input generator and its `mix` subcommand. It writes 10,000 mixed GitHub/Slack deliveries plus check-run minute templates and a 604,604,194-byte CI-lane volume. Its [README](cmd/webhook-corpus/README.md) gives fixture paths, flags, phase selection and 61-minute replay rules, schema inventory and exclusions, named tests, staging and read-back verification. The committed mix is provisional. An action-labelled session-listener capture is committed, and the production reading remains to be taken. |
-| `*_test.go` | Unit tests. They need no NATS, and no Postgres but `TestTheListSeedWritesTheSizesItIsAsked`'s and `TestTheIssueListSeedWritesProductionsShape`'s, each of which takes a database of the server `DISPATCH_TEST_DATABASE_URL` names (`storetest.Open`) and skips without it: `cd packages/envoy && go test ./loadtest/` |
+| `*_test.go` | Unit tests. They need no NATS, and no Postgres but `TestTheListSeedWritesTheSizesItIsAsked`'s and `TestTheIssueListSeedWritesProductionsShape`'s, each of which takes a database of the server `DISPATCH_TEST_DATABASE_URL` names (`storetest.Open`) and skips without it; `heaponly_test.go` runs `job/issue-list-run.sh` with `bash` and `jq`: `cd packages/envoy && go test ./loadtest/` |
 | `testdata/opendocs/` | The captured, scrubbed fixtures of the open-documents commands' tests: Cloud Logging and Cloud Monitoring pages, Dispatch's own stderr text and an artifact answer. Its `README.md` gives the command that captured each file and what the scrub replaced. |
-| `run-step.test.sh` | Tests the run lock, step refusals, CPU limits, quiet-box gate, `--before-window` and `--probe` (run with the step's `--event-mix` after its reset and before its `loadgen run`; a failed probe refuses the step before `loadgen run`, with its lines in the not-run record); it also checks that an old Postgres data directory is left unchanged, that stop does not signal another root's process, and that stop does stop the root's own postgres. It fakes `go` and PostgreSQL 18 prerequisite metadata and needs no stack: `cd packages/envoy && bash loadtest/run-step.test.sh` |
+| `run-step.test.sh` | Tests the run lock, step refusals, CPU limits, quiet-box gate, `--before-window` and `--probe` (run with the step's `--event-mix` after its reset and before its `loadgen run`; a failed probe refuses the step before `loadgen run`, with its lines in the not-run record), and the order before the window of a step with `LOADTEST_STATS_SNAPSHOT=1` (the reset, the `--before-window` script, the probe, the vacuum, the slot that keeps the WAL and the first snapshot); it also checks that an old Postgres data directory is left unchanged, that stop does not signal another root's process, and that stop does stop the root's own postgres. It fakes `go` and PostgreSQL 18 prerequisite metadata and needs no stack: `cd packages/envoy && bash loadtest/run-step.test.sh` |
 | `cluster/cluster.sh` | The load test on a full-size copy in a Kubernetes namespace (Running on a cluster copy, below) |
 | `cluster/manifests/` | The copy's templates: `postgres.yaml`, `dispatch.yaml`, `listener.yaml`, `oidc-issuer.yaml` (the copy's own token issuer, Dispatch's identity at the copy's listener, below), `runner.yaml`, `secrets.yaml.tmpl`, and `nats.yaml`, the committed render of chart `nats/nats` 2.15.1 |
 | `cluster/manifests/drive.yaml` | The Job the open-documents drive runs in on the cluster copy: one pod of 4 CPUs and 8Gi, apart from the runner (Open documents, below) |
@@ -428,7 +429,7 @@ value but `--heap-samples` and `--replay`, which take none.
 | `--editors` | `0` | Browser editors on document websockets (Editors, below). `0` starts none. `--schedule`'s factors do not scale them. |
 | `--editor-rate` | `2` | Updates per second per editor. More than 0. |
 | `--editor-docs` | `10` | The documents the editors share: the first N seeded specs in key order. With fewer editors than documents, the editors edit only as many documents as there are editors. |
-| `--before-window` | none | An executable script, run with the step's directory once the reset has started Dispatch and before `loadgen run`. Where it exits non-zero, Dispatch and the listener's latency proxy stop and the step is refused before its window. `polls-check.sh` is the polls steps' (The polls run, below). |
+| `--before-window` | none | An executable script, run with the step's directory once the reset has started Dispatch, before `--probe`'s probe, so that it reads the database as the reset left it, and before `loadgen run` (and before `LOADTEST_STATS_SNAPSHOT`'s first snapshot). Where it exits non-zero, Dispatch and the listener's latency proxy stop and the step is refused before its window. `polls-check.sh` is the polls steps' (The polls run, below). |
 | `--probe` | off (no value) | Between the reset and `loadgen run`, `loadgen probe` tries once, on the clone the step measures, each write of the step's `--event-mix` and a read with each identity, and refuses the step before its window when one fails (The probe, below). Not a replay flag. |
 
 Rates are used as given. `0` is a real zero. The event, request and editor schedules are open-loop
@@ -4179,7 +4180,7 @@ unresponsive session.
 ```bash
 packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <RFC 3339>] [-to <RFC 3339>] \
   [-mix <route-mix file>] [-summary <summary.json>] [-samples <samples.json>] [-issue-list] \
-  [-expect-head] [-v2-forms] [-judge]
+  [-expect-head] [-v2-forms [-visibility <readings.jsonl>]] [-judge]
 ```
 
 - `-from` and `-to` bound the lines by their `time`, both bounds included: a step's window is its
@@ -4244,6 +4245,13 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
      longest `stream_hold_ms`; and, with `-samples`, the stack's Postgres cores over the window,
      their mean and their highest mean over a whole minute, from the step's `samples.json`.
 
+  The request-line fields these rows read are Dispatch's access-log fields (`internal/dispatch/accesslog/accesslog.go`).
+  `query_keys` names a request's distinct query keys, sorted, and no value.
+  `advances_form` is `one`, `keyword` or `several` on an issue-list line whose `advances` filter names something.
+  A streamed answer's line names `stream_fetches`, the blocks it fetched; `stream_hold_start_ms` and `stream_hold_ms`, when it took a pooled connection and how long it held it; and `first_byte_ms`, where a fetch after its first written issue returned a row.
+  An early end names `aborted=true` and, on a streamed answer, `stream_end`: `database`, `timeout` or `write`.
+  On every route, a final write that fails after a flush also names `aborted=true`, and the judge counts it as a 5xx.
+
   Each row has a route's figures, and beside them the p50, p95 and p99 of its lines'
   `first_byte_ms`, `elapsed_ms` and `db_ms`, and how many of its lines were judged to their
   first byte and how many to their last.
@@ -4271,10 +4279,22 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
   each form of the mix, with no size class, no share and no list of one priority, and under
   `-judge` it judges each form on the read limits as it judges a route: p95 at most 300 ms and
   p99 at most 1,000 ms of its judged time, at most one 5xx in 1,000, no 4xx, and at least 95% of
-  what it was offered served. It exits 1 naming `N of M rows of the /api/v2 issue list fail the
-  read limits`, and prints `PASS: every one of N rows of the /api/v2 issue list meets the read
-  limits (...)` otherwise. A mix with a line of `GET /api/v1/issues`, and no mix, are refused.
-  `TestTheV2FormsJudgeHoldsEachFormToTheReadLimits` holds it to its rule on a fixture of lines.
+  what it was offered served. Each row is given over the whole window and, beside it on its line,
+  over the window's last 5 minutes alone (to `-to`, or to the log's last line), when the window's
+  writes have dirtied the pages of `issues`, and is judged over both, but for the served share over
+  the last 5 minutes, whose offers `summary.json` does not count; a row with no line in the last 5
+  minutes fails there as unmeasured. It exits 1 naming `N of M rows of the /api/v2 issue list fail
+  the read limits over` the whole window, the window's last 5 minutes, or each, and prints
+  `PASS: every one of N rows of the /api/v2 issue list meets the read limits over the whole
+  window, and over the window's last 5 minutes, ..., judged alone (...)` otherwise. With
+  `-visibility`, the readings of the all-visible share of `issues` that the Job takes at the
+  window's start and at its end (one JSON line each: `reading`, `at`, `relpages`,
+  `relallvisible` and `autovacuum_count`), the report also gives each reading's share of the heap
+  pages of `issues` that are all-visible and the autovacuum runs on `issues` between the two; it
+  refuses readings without one of the two moments, or with another. A mix with a line of
+  `GET /api/v1/issues`, and no mix, are refused. `TestTheV2FormsJudgeHoldsEachFormToTheReadLimits`,
+  `TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone` and
+  `TestTheV2FormsReportGivesTheAllVisibleShareAtTheWindowsStartAndEnd` hold it to its rule.
 
 `testdata/accesslog/production.txt` holds one production line of each shape (200, 304, 499, the
 agents list's 503 with `roster_wait_ms`, a session's write with `credential=`, a search with
@@ -4396,10 +4416,15 @@ mode, which the script's header describes in full:
   and `LOADTEST_STATS_SNAPSHOT=1`,
   with which `run-step.sh` runs `vacuum (analyze)` after its reset and the probe and writes `stats-before.json`,
   and writes `stats-after.json` once the load is over and Dispatch has stopped:
-  `pg_stat_user_tables` and `pg_relation_size` of `issues` and of `issue_last_event`,
+  `pg_stat_user_tables` (with `autovacuum_count`, `autoanalyze_count`, `total_autovacuum_time` and
+  `total_autoanalyze_time`) and `pg_relation_size` of `issues` and of `issue_last_event`,
   `pg_stat_user_indexes` of each of their indexes with its `pg_get_indexdef`, `pg_stat_wal` and `pg_current_wal_lsn()`,
-  with nulls for a table the build has not, as the base has no `issue_last_event`
-  (`step.tgz` carries both files).
+  with nulls for a table the build has not, as the base has no `issue_last_event`.
+  Where the image's PostgreSQL has `pg_walinspect`, the step creates it in the database before the first snapshot,
+  holds the WAL from the first snapshot to the second with a physical replication slot,
+  so that no checkpoint recycles it, and writes `stats-wal.json`,
+  the two snapshots' LSNs and `pg_get_wal_stats`' counts between them by resource manager and by record type, workload and background writes alike, then drops the slot
+  (`step.tgz` carries the three files).
 
   - Then the kinds phase, which tells the kinds of write apart:
     `stack.sh start-dispatch` starts Dispatch again, which the step stopped, on the step's database as the load left it,
@@ -4412,26 +4437,41 @@ mode, which the script's header describes in full:
     `create`, an issue;
     `status`, an open issue's status back and forth between `todo` and `backlog`;
     and `rank`, an issue's rank after and then before another's, the move the web app's board sends.
-    First the quiet gate: it reads `pg_stat_wal`'s `wal_records` every 10 s
+    Without `pg_walinspect` it first turns autovacuum off on `issues` and on `issue_last_event` (where the build has it),
+    so that no autovacuum or analyze writes in a kind's WAL.
+    Then the quiet gate: it reads `pg_stat_wal`'s `wal_records` every 10 s
     and goes on once a 30 s span holds at most 5 records a second
     (the smallest kind of the four runs at 37796d38 wrote about 490 a second; the script's comment gives the reason),
     for at most 10 minutes, past which the run fails (exit 4), naming the rate it read, rather than measure on noise.
-    Then it reads `pg_stat_wal` (`wal_records`, `wal_fpi`, `wal_bytes`) and `pg_current_wal_lsn()`
+    Then it reads `pg_stat_wal` (`wal_records`, `wal_fpi`, `wal_bytes`), `pg_current_wal_lsn()`
+    and the autovacuum and autoanalyze runs of `issues`
     around a quiet window of 60 s with no request (Dispatch's own loops),
     and around each kind, just before its first write and 12 s after its last,
     once every backend has reported its WAL to `pg_stat_wal`.
-    A kind's records, full-page images and bytes for each write are its own, raw,
-    and corrected: less the quiet window's rate over the kind's span, divided by its writes.
+    Each kind reports its exact LSN range and its operation count.
+    A kind's records, full-page images and bytes for each operation are raw,
+    and corrected: less the quiet window's rate over the kind's span, divided by its operations.
+    With `pg_walinspect`, a physical replication slot keeps the phase's WAL,
+    and `pg_get_wal_stats` reads the records of the quiet window and of each kind by resource manager,
+    and of the separate append phase by record type too.
+    The autovacuum and autoanalyze counts and time of `issues` and of `issue_last_event` are read before each kind
+    and after it, once its requests have stopped and the flush pause has passed.
+    No resource manager or record type names the operation or the process that wrote a record:
+    each range holds any background write in it too.
     A write not answered 2xx fails the run, naming its kind.
 
   From the snapshots, the step's `dispatch.log` and the kinds phase it writes `heap-only.json` and, as tables, `heap-only.md`:
   the run, the side, the commits, the PostgreSQL version, the container's CPUs and kernel,
   the write requests (`POST`, `PUT`, `PATCH` and `DELETE`) and the read requests
   of the access log's `msg="dispatch: request"` lines between the two snapshots,
-  the WAL bytes (the LSN difference) and records, each per write request too, and its full-page images,
-  for each table its updates, its heap-only (HOT) updates and their share,
+  the mixed window's exact LSN range, its WAL bytes (the LSN difference) and records, each per write request too, its full-page images,
+  and all its records by resource manager and by record type, workload and background writes alike (null without `pg_walinspect`),
+  for each table its updates, its heap-only (HOT) updates and their share, its measured autovacuum and autoanalyze runs and their time,
   and its heap's, its indexes' and each index's size at both snapshots and each index's definition,
-  and `kinds`, the kinds phase's object (`kinds.json`: the quiet gate, the quiet window, and each kind's request, issues, writes, answers, span and WAL).
+  and `kinds`, the kinds phase's object (`kinds.json`: the quiet gate, whether `pg_walinspect` read the phase,
+  the tables it turned autovacuum off on, the quiet window, and each kind's request, issues, operations, answers, span, LSN range and WAL,
+  with the records by resource manager and the measured autovacuum and autoanalyze counts and time of `issues` and of `issue_last_event`,
+  and for the append phase its records by record type and the updates and HOT updates of `issues` per append in its range).
   It passes once both files are in the bucket; `heap-only-judge`, below, gives the check's verdict.
 - `v2-explain`, R7's measurement of the `/api/v2` list at ten times the data,
   before c-v2-tenfold's run, at the base or at the head (`ISSUE_LIST_SIDE`, as for `load`):
@@ -4465,11 +4505,19 @@ mode, which the script's header describes in full:
   the mix at its 33 requests a second, each form at 1 a second (the plain forms too, as the mix's header says),
   each form paging through its whole answer at `limit=250` and then from its first page again,
   by offset and the `changed_after` forms by `changed_through` (The INFRA-7548 mix, above).
-  Then `loadgen accesslog -judge -v2-forms` over the window with the step's `summary.json` and `samples.json`,
+  Beside the step, a reader in the background takes two readings, at the window's start and at its end,
+  as common.sh's `wait_for_window` gives them (Acting at a moment of the window, above):
+  the share of the heap pages of `issues` that are all-visible, `relallvisible` over `relpages` of `pg_class`,
+  each read just after an `analyze (skip_locked)` of `issues`, asked again every 2 s while an autovacuum holds the table
+  (so that a reading never cancels an autovacuum), with its `autovacuum_count` of `pg_stat_user_tables`
+  (`visibility/readings.jsonl`).
+  Then `loadgen accesslog -judge -v2-forms -visibility <those readings>` over the window with the step's `summary.json` and `samples.json`,
   and `-expect-head` on the head side (The access-log report, above):
   for each `/api/v2` route, filter and form, its offered and completed counts,
   the p50, p95 and p99 of its server time and of its `db_ms`, and its 5xx count,
-  each form judged on the read limits.
+  over the whole window and over its last 5 minutes alone,
+  each form judged on the read limits over both,
+  with the all-visible share at the window's start and end and the autovacuum runs on `issues` between them.
   Then the totals after the window:
   `stack.sh start-dispatch` starts Dispatch again, which the step stopped, on the step's database as the window's writes left it,
   with no write, so the totals read the rows the window's writes left and no total moves while it is read;
@@ -4483,12 +4531,15 @@ mode, which the script's header describes in full:
   Each form is read one request at a time as the load client sends it:
   by offset at up to 20 pages spread evenly over the pages of its count, the first and the last among them,
   and a `changed_after` form along its whole chain from the corpus's cursor;
-  each page's `total` must equal its form's count, null for `changed_after`.
+  each page's `total` must equal its form's count, null for `changed_after`,
+  which `loadgen issue-list-totals -forms <the forms> -pages <the pages read> -json <totals.json>` judges,
+  printing the totals' table (`TestTheV2TotalsCompareEachPagesTotalWithItsFormsCount` holds it to that rule).
   It writes `report.md`, the judge's report and then the totals' table,
-  and `v2-tenfold.json`: the run, the commits, the corpus, the window,
-  the judge's command, rows and verdict, and each form's count, pages and totals,
+  and `v2-tenfold.json`: the run, the commits, the corpus, the window, the all-visible readings,
+  the judge's command, rows and verdict (each row over the whole window and its last 5 minutes),
+  and each form's count, pages, each page's verdict, and totals,
   beside `totals-pages.jsonl`, `totals-counts.tsv` and the totals' `totals-dispatch.log`.
-  It passes only when every row meets the read limits and every page's `total` is its form's count.
+  It passes only when every row meets the read limits over both spans and every page's `total` is its form's count.
   Its two negative controls run the same Job at `ISSUE_LIST_SIDE=base`,
   whose `load_setup` builds the base commit's Dispatch with the head's harness, as `load`'s base side does.
   With `ISSUE_LIST_BASE_COMMIT=aefc0ed54a9338aef5fd6de168e4e93dbca59c5d`, the head of #6938 when R7 was written,
@@ -4521,11 +4572,26 @@ mode, which the script's header describes in full:
 - `v1-same`, c-v1-same: the base server built from a `git archive` of the base's `packages/envoy`,
   and `TestEveryChangedV1IssueListFormAnswersTheBaseBytes` and
   `TestTheV1CompareMatrixCoversEveryIssueListQueryKey` of `cmd/dispatch` run at the head with
-  `DISPATCH_BASE_SERVER` at that server and `ISSUE_LIST_V1_SCALE=1` (`cmd/dispatch/README.md`,
-  "Tests"),
+  `DISPATCH_BASE_SERVER` at that server and `ISSUE_LIST_V1_SCALE=1`,
   under `go test -timeout` of 3 h 20 min where `ISSUE_LIST_TEST_TIMEOUT` is unset (2 h for the other modes' test runs),
   which one pod's run fits under, inside the mode's deadline,
   so a test that hangs prints its panic and its log reaches the bucket.
+
+  The issue list's tests that read these variables skip, or read less, without them, and CI sets none of them.
+  `TestEveryChangedV1IssueListFormAnswersTheBaseBytes` boots this tree's `envoy-dispatch` and then the one `DISPATCH_BASE_SERVER` names on one seeded database.
+  It holds each changed form of `GET /api/v1/issues` to the same status and bytes from both, without and with `Dispatch-Trees: 1`, in identity and gzip, at the present and at a cut.
+  It skips, naming how to build the base, where `DISPATCH_BASE_SERVER` is unset.
+  `ISSUE_LIST_V1_CORPUS` chooses `production`, the default, or `access-tree`, the small corpus an issue pod can seed; any other value fails the test.
+  `ISSUE_LIST_V1_SCALE=1` adds the unpaged listings of 7,558 and 75,580 issues, each on a database of its own.
+  `TestTheV2IssueFiltersAnswerOnABuiltServer` reads the same `DISPATCH_BASE_SERVER`, where it is set, for the base's refusal of each new filter.
+  With `ISSUE_LIST_CAPTURE_DIR`, it writes each `changed_after` page it reads there, as the load client's fixtures in `testdata/changedafter`.
+
+  ```sh
+  b=$(mktemp -d "$TMPDIR/base.XXXXXX") && git -C ../.. archive <base commit> packages/envoy | tar -x -C "$b" &&
+    GOWORK=off go -C "$b/packages/envoy" build -o "$b/envoy-dispatch" ./cmd/dispatch
+  DISPATCH_BASE_SERVER="$b/envoy-dispatch" ISSUE_LIST_V1_CORPUS=access-tree \
+    go test -count=1 -run '^TestEveryChangedV1IssueListFormAnswersTheBaseBytes$' ./cmd/dispatch
+  ```
 - `lint-counts`, c-quality's counts: golangci-lint at the quality adapter's pin, with the base's
   `.golangci.yml`, over `./internal/dispatch/...` and `./cmd/dispatch/...` at the base and at the
   head, each count by linter, and each head finding that the base has fewer of; with
@@ -4537,11 +4603,13 @@ mode, which the script's header describes in full:
   whose `heap-only.json` it reads with `gcloud storage cat`.
   It prints the four runs' tables and c-heap-only's verdict term by term, for each head run on its own:
   its HOT share of `issues` updates at least the lower base share;
-  the WAL records of each append of the kinds phase, less the quiet window, at most the higher base value
+  the WAL records of each append of the kinds phase, less the quiet window's, at most the higher base value
   plus one for the row of the issue in `issue_last_event` and one for each index of `issue_last_event`,
   counted from the head run's own snapshots (none for a run without that table, as a base run is),
   its line giving the base values, that allowance with the count of indexes, the bound and each head run's value
-  (the WAL records per write request of the step's window stay in the tables, unjudged);
+  (the WAL records per write request of the mixed window stay in the tables, unjudged,
+  beside its exact LSN range and every resource manager's and record type's records, workload and background writes alike,
+  and the measured autovacuum and autoanalyze runs and time on `issues`, which the tables give without attributing any record to them);
   the heap of `issues` and each index of `issues` that the base has at its first snapshot
   at most the larger base value plus the larger of the two base runs' difference of it and one 8 KiB page (8,192 bytes),
   its line giving the base values, which allowance it took and each head run's value
@@ -4549,15 +4617,30 @@ mode, which the script's header describes in full:
   each index of `issues` that the base lacks reported at both snapshots, not judged on its size,
   and failed when its definition names a column the append writes
   (`last_seq`, `last_event_at`, `last_event_at_seq` or `updated_at`, which `QueueAppendWithLogins` in `internal/dispatch/events/broker.go` writes);
-  and the WAL records of each create, status change and rank change of the kinds phase, less the quiet window,
+  and the WAL records of each create, status change and rank change of the kinds phase, less the quiet window's,
   at most the larger base value plus one for each index of `issues` that the head run has and the base lacks.
+  With `pg_walinspect` the terms on the kinds count the records of the resource managers Heap, Btree and Transaction over the kind's range,
+  less the same population over the quiet window at its rate over the kind's span;
+  the tables give beside them, unjudged, the kind's records of the other resource managers
+  (Heap2 among them, which also holds on-access pruning and multi-insert)
+  and the measured autovacuum and autoanalyze counts and time of `issues` and `issue_last_event` in the kind's range,
+  without attributing any record to those processes.
+  Where no run's PostgreSQL had `pg_walinspect`, so that each kinds phase ran with autovacuum off,
+  the terms judge the kind's whole records less the quiet window's.
   Its last line is `heap-only-judge: pass` (exit 0) or `heap-only-judge: fail: <the terms that fail>` (exit 1).
   It refuses (exit 2) four runs it cannot read, a run with no write request or no update of `issues` to judge,
   a run without the kinds phase's object (any run before the phase),
-  a kind of any run whose quiet window's records over the kind's span are more than a fifth of the kind's raw records,
+  runs of which `pg_walinspect` read the kinds phase of some and not of the others,
+  a run without it whose phase left autovacuum on `issues` or on an `issue_last_event` it has,
+  a run with it that holds no records by resource manager of a phase,
+  a kind of any run whose quiet window's judged records over the kind's span are more than a fifth of the kind's raw ones,
   naming the run and the kind, so that a noisy run can neither pass nor fail a term,
   and a head run whose snapshots hold no definition of an index the base lacks.
   It touches no cluster.
+  `heaponly_test.go` runs it with a `gcloud` that reads each run from a directory,
+  over `testdata/heaponly/heap-only-base.json` and `heap-only-head.json`, made-up runs in `heap_only_summary`'s shape:
+  a base without `issue_last_event`, and a head with it and two indexes of `issues` in the list's order,
+  whose kinds phase holds more Heap2 and XLOG records over its append and its create than the base's.
 
 Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
