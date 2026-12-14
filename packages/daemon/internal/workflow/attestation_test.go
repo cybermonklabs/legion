@@ -321,8 +321,9 @@ func taskRoleRun(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task str
 	return run
 }
 
-// proveTaskHead delivers the read-only outbox's verified fact. Real-Git tests exercise the
-// producer; these workflow tests keep its entry, attempt, source-head and current-PR fences.
+// proveTaskHead delivers the read-only outbox's verified fact, at the head the task's last pass
+// stands at (PassStandsAt) as the outbox reads it. Real-Git tests exercise the producer; these
+// workflow tests keep its entry, attempt, source-head and current-PR fences.
 func proveTaskHead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id string) {
 	t.Helper()
 	var fact intake.TaskJoined
@@ -341,10 +342,15 @@ func proveTaskHead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id str
 		if err != nil {
 			return err
 		}
+		pr, err := engine.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		head := PassStandsAt(task, pr)
 		fact = intake.TaskJoined{Issue: key, Generation: s.issue.Generation, Task: id, Branch: task.BranchOf(key),
-			Needs: task.Needs, Attempt: task.JoinAttempt, Head: task.JoinedHead, Inputs: maps.Clone(inputs), SourceHeads: inputs,
+			Needs: task.Needs, Attempt: task.JoinAttempt, Head: head, Inputs: maps.Clone(inputs), SourceHeads: inputs,
 			ReadAttestations: true, AttestationPosition: task.Place.Position, AttestationEntry: run.Entry.Entry}
-		fact.Inputs["head:"+id] = task.JoinedHead
+		fact.Inputs["head:"+id] = head
 		return nil
 	})
 	mustTake(t, "verified final head of "+id, applyFactsRaw(t, pool, engine)("verified-head-"+id, fact))
@@ -923,6 +929,63 @@ func TestACarriedReviewApprovalPassesTheTaskAtTheHeadTheMergesOfTheBaseLeft(t *t
 			})
 			if got := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"].JoinedHead; got != tc.want {
 				t.Fatalf("task d's last step passed at %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A merge of the base into a task's work after its last pass makes no pass stale and runs no step
+// again (R13): the read of the commits since the head of that pass, which the move to the new head
+// queues, carries the pass to that head, and the task finishes there once its attestation comes.
+// Task a, `implementer`, passed at head-a and waits for c, `tester` after it, to attest it; a's
+// pull request then moves to merged-a by a merge of main. The move queues the read from head-a to
+// merged-a; its answer that the commits only merge the base makes merged-a the head a's pass
+// stands at (PassStandsAt), while the head c joined stays head-a; c's pass attests a, and the
+// ancestry read of a at merged-a finishes it. An answer that the commits do more leaves a's pass at
+// head-a, and a unfinished.
+func TestAMergeOfTheBaseAfterATasksLastPassLetsItFinishAtTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		carries bool
+	}{
+		{name: "a read that carries the pass to the merge", carries: true},
+		{name: "control: commits that do more than merge the base", carries: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			pr := f.pulls["a"]
+			mustTake(t, "the merge of main into a", apply("merged-a", intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number,
+				Branch: pr.Branch, Base: "main", Before: "head-a", HeadSHA: "merged-a", Sender: "legion-implementer[bot]"}))
+			read := storedPullRequest(t, f.pool, pr.Repo, pr.Number).ForwardRead
+			if read == nil || read.From != "head-a" || read.Head != "merged-a" || read.Answer != nil {
+				t.Fatalf("after the merge of main into a its forward read is %+v, want one pending from head-a to merged-a", read)
+			}
+			mustTake(t, "the read's answer", apply("answer-a", intake.ForwardMergeComputed{Issue: f.issue.Key, Read: read.ForwardMergeRead,
+				Answer: dispatch.ForwardMergeAnswer{Read: true, Base: "b1", From: "head-a", To: "merged-a", ForwardMergeOnly: tc.carries,
+					BaseMergesOnly: tc.carries, ConflictMerges: []string{}}}))
+			want := "head-a"
+			if tc.carries {
+				want = "merged-a"
+			}
+			a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+			if at := PassStandsAt(a, storedPullRequest(t, f.pool, pr.Repo, pr.Number)); a.State != record.TaskPassed || at != want || a.JoinedHead != "head-a" {
+				t.Fatalf("after the answer task a is %s, its pass recorded at %q standing at %q, want passed, recorded at head-a, standing at %q", a.State, a.JoinedHead, at, want)
+			}
+			mustTake(t, "c's attestation of a", f.complete("c", claim.RoleTester, "test-c", "pass", "c-passed"))
+			if !tc.carries {
+				if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.State == record.TaskDone {
+					t.Fatalf("task a finished at %q though the commits since its pass do more than merge the base", a.JoinedHead)
+				}
+				return
+			}
+			proveTaskHead(t, f.pool, f.engine, f.issue.Key, "a")
+			if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.State != record.TaskDone {
+				t.Fatalf("after c's attestation and the ancestry read at the merge task a is %s at %q, want done", a.State, a.JoinedHead)
 			}
 		})
 	}
