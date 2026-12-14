@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // Two processes that read one over-bound attempt as due again both run the retake, and the one
@@ -51,7 +52,7 @@ func TestTwoProcessesRetakeAnOverBoundAttemptOnce(t *testing.T) {
 		var waiting bool
 		if err := db.Pool.QueryRow(ctx, `
 			select exists (select 1 from pg_stat_activity
-				where wait_event_type = 'Lock' and datname = current_database())`).Scan(&waiting); err != nil {
+				where datname = current_database() and `+lockwaittest.Waiting+`)`).Scan(&waiting); err != nil {
 			t.Fatalf("read the lock waits: %v", err)
 		}
 		return waiting
