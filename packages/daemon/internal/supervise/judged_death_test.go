@@ -880,7 +880,7 @@ func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *te
 // not invoked, after the read or before it.
 //
 // Where the store refuses the death's take-back, the result takes the task back with its marks,
-// and takes back what the task's confirmation told (takeBackPending, moveTelling), G-1's record
+// and takes back what the task's confirmation told (takeBackPending, untellBy), G-1's record
 // among them where the death keeps it, so G-1's record tells again; the turn's end sends the task
 // again, behind that record's sentence, once the retry's wait has passed. Every prompt the two
 // claims were sent after the restart is compared whole: the one retry, behind G-1's interruption
@@ -906,7 +906,7 @@ func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *te
 // the end that interrupted the task (interruptedTask); where it comes before, the read takes the
 // result's take-back for the death's, and the retry goes behind the sentence of a task sent again
 // with no word of G-1's end; and where the take-back landed, the read takes G-1's marks off the
-// task, which fails the row at its check of the task after the read. moveTelling leaving the
+// task, which fails the row at its check of the task after the read. untellBy leaving the
 // telling of the record a death keeps as it stood fails the refused rows whose result comes
 // before the read: the read puts G-1's record back told, and the retry names no subagent and says
 // the daemon has no report of that turn. The take-back leaving G-1's record told by the
@@ -949,7 +949,7 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 				Detail: "a false death"}})
 			h.store.fail("PutDelivery", nil)
 			store.failing = false
-			if p := h.pending(); landed && (p.ID == ran || !p.ConfirmedAt.IsZero()) || !landed && (err == nil || p.ID != ran) {
+			if p := h.pending(); landed && (p.ID != ran || !p.ConfirmedAt.IsZero()) || !landed && (err == nil || p.ID != ran) {
 				t.Fatalf("premise: the false death answered %v and left the task %+v, want its take-back landed=%v", err, p, landed)
 			}
 			if resultFirst {
@@ -1046,12 +1046,48 @@ func landsAFalseDeath(t *testing.T, h *harness, ran string) string {
 		Detail: "a false death"}})
 	store.failing = false
 	c := h.claim()
-	if p, e := c.Pending, c.EndedWork; p == nil || p.ID == ran || !p.ConfirmedAt.IsZero() || !e.Died || e.Generation != c.Generation {
+	if p, e := c.Pending, c.EndedWork; p == nil || p.ID != ran || !p.ConfirmedAt.IsZero() || !e.Died || e.Generation != c.Generation {
 		t.Fatalf("premise: the false death answered %v and left the task %+v under the record %+v, want its record and its take-back landed",
 			err, p, e)
 	}
 	readRunning(t, h)
 	return c.EndedWork.Cause
+}
+
+// A death's take-back replaces the prompt the agent was running, and the task keeps its one id
+// (Delivery), so the result of that prompt still names the task. Read before the task goes out
+// again, it is the replaced prompt's, and stale (fence, Machine.replaced): after a read finds the
+// process running, the turn's end sends the task again behind the sentence of a task sent again,
+// with no provider-error note and no retry's wait. A result read after that send is the send's:
+// the shim answers the send from its record where it still holds the prompt, the result of a turn
+// that ran included, so that result settles the task, and nothing runs twice.
+func TestAResultOfThePromptADeathReplacedIsStaleUntilTheTaskGoesAgain(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateWorking)
+	ran := h.pending().ID
+	landsAFalseDeath(t, h, ran)
+	sent := len(h.prompts())
+
+	h.must(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
+	if lines := h.logs.lines("dropped a stale event", ran); len(lines) != 1 {
+		t.Fatalf("the replaced prompt's result was dropped %d times, want once: %v", len(lines), lines)
+	}
+	if p := h.pending(); p.ID != ran || p.ProviderErrorNote != "" || h.armed(TimerPromptRetry) {
+		t.Fatalf("after the replaced prompt's result the task is %+v (retry armed %v), want %s with no provider error taken from it",
+			p, h.armed(TimerPromptRetry), ran)
+	}
+
+	h.must(StreamTurnEnd{Claim: h.token})
+	resent := h.wantPrompts(sent + 1)[sent]
+	if resent.DeliveryID != ran || !strings.HasSuffix(resent.Message, sentAgainTask+owedTask) {
+		t.Fatalf("the turn's end sent %+v, want the task %s again behind the sentence of a task sent again", resent, ran)
+	}
+
+	h.must(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true, Status: "completed"})
+	if c := h.claim(); c.Pending != nil {
+		t.Fatalf("after the result of the send the claim holds %+v, want the task settled", c.Pending)
+	}
+	h.wantPrompts(sent + 1)
 }
 
 // The task sent again after a false death says nothing of an interruption where the turn of the

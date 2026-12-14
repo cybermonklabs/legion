@@ -3913,7 +3913,7 @@ A release that breaks a pod with no record raises the floor above the first floo
 A release that raises no floor reaches each running issue pod at its idle release, when the issue's next pod is made on the configured image ([Idle release](#idle-release)).
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ("Pinning a release that drops what a running pod still uses" above).
 
-The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
+The contract floor is the `stable-delivery-id` entry (id 20261214145907): a pod an earlier release made runs a worker shim that forgets a delivery only at a refusal and keeps no result, so it would answer a provider error's retry, or a send after a turn that ran none, from its record under the task's one delivery id.
 The reviewer starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
 Fresh and resumed reviewers use the ordinary workspace launch and backend session-resume paths.
 The reviewer can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
