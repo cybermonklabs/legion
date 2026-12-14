@@ -15,8 +15,11 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient } from "../../api/client";
 import { agentMessageReadOrder } from "../../api/queries";
+import { queryRetry } from "../../api/query-client";
 import type { Artifact, Comment, InboxRow, Message, MyReplyRow } from "../../api/types";
+import type { ElementPaint } from "../../lib/browser-timing-draws";
 import * as timings from "../../lib/browser-timings";
+import { PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
@@ -563,11 +566,12 @@ function serveApproval(rows: readonly InboxRow[] = approvalRows) {
   return {
     artifacts,
     versions,
-    answer: (id: RequestDocumentId) => act(async () => held.get(id)?.resolve(requestDocuments[id])),
-    refuse: (id: RequestDocumentId) =>
-      act(async () =>
-        held.get(id)?.reject(new ApiError(403, { code: "FORBIDDEN", error: "Not yours." }))
-      ),
+    answer: (id: RequestDocumentId, artifact = requestDocuments[id]) =>
+      act(async () => held.get(id)?.resolve(artifact)),
+    refuse: (
+      id: RequestDocumentId,
+      error = new ApiError(403, { code: "FORBIDDEN", error: "Not yours." })
+    ) => act(async () => held.get(id)?.reject(error)),
   };
 }
 
@@ -798,53 +802,142 @@ test("an approval request reached by j reads its documents at the key, and one p
   }
 });
 
-test("a pressed approval request whose document read is refused falls back to its card, and reads it no second time once the selection settles", async () => {
-  restores.push(movableReadingPaneWidth(1440).restore);
-  const reads = serveApproval();
-  const visit = timedVisit();
-  const drawing = spyOn(timings, "drawInboxOpenResult");
-  restores.push(() => drawing.mockRestore());
-  const { unmount, queryClient } = renderInbox("/?item=ask-first", { main: true });
-  try {
-    await waitFor(() => expect(rowIds()).toContain(approvalId));
-    jest.useFakeTimers();
-    try {
-      press(shortRow(approvalId));
-      expect(reads.artifacts).toEqual(sentAtTheOpen);
-      await reads.answer("artifact-v");
-      await reads.refuse("artifact-1");
-      const pane = screen.getByTestId("inbox-pane");
-      await onRealTurns(
-        () => within(pane).queryByTestId(`ask-${approvalId}`) !== null,
-        "the request's card"
-      );
-      const card = within(pane).getByTestId(`ask-${approvalId}`);
-      await onRealTurns(
-        () => card.querySelector("[elementtiming]") !== null,
-        "the fallback card's painted question"
-      );
-      const targets = [...card.querySelectorAll<HTMLElement>("[elementtiming]")];
-      screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
-        new DOMRect(0, 0, 400, 600);
-      for (const element of [
-        ...targets,
-        ...card.querySelectorAll<HTMLElement>("[data-inbox-open-body]"),
-      ]) {
-        element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
-      }
-      const paintedAt = performance.now();
-      act(() => visit.paint(targets.map((target) => elementPaint(target, paintedAt))));
-      expect(visit.mark).not.toHaveBeenCalled();
-      expect(drawing).not.toHaveBeenCalled();
-      await tick(DOCUMENT_SETTLE_MS * 2);
-      expect(reads.artifacts.filter(({ id }) => id === "artifact-1")).toHaveLength(1);
-      expect(within(pane).getByTestId(`ask-${approvalId}`)).toBe(card);
-      expect(within(pane).queryByRole("button", { name: "Request changes" })).toBeNull();
-    } finally {
-      realClock();
-    }
-  } finally {
-    unmount();
-    queryClient.clear();
+async function paintApprovalResult(
+  pane: HTMLElement,
+  paint: (entries: readonly Partial<ElementPaint>[]) => void
+) {
+  const result =
+    within(pane).queryByTestId(`ask-${approvalId}`) ??
+    within(pane).getByTestId("pane-approval-question");
+  await onRealTurns(
+    () => result.querySelector("[elementtiming]") !== null,
+    "the applicable approval result's paint target"
+  );
+  await tick(1);
+  const targets = [...result.querySelectorAll<HTMLElement>("[elementtiming]")];
+  screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
+    new DOMRect(0, 0, 400, 600);
+  for (const element of [
+    result,
+    ...targets,
+    ...result.querySelectorAll<HTMLElement>("[data-inbox-open-body]"),
+  ]) {
+    element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
   }
-});
+  const paintedAt = performance.now();
+  act(() => paint(targets.map((target) => elementPaint(target, paintedAt))));
+  return result;
+}
+
+for (const failure of ["lead", "nonlead"] as const) {
+  test(`an approval's ${failure} failure waits through pending reads and retries, then completes its terminal base result without resetting the press or bound`, async () => {
+    restores.push(movableReadingPaneWidth(1440).restore);
+    for (const [attempts, afterBound] of [
+      [1, false],
+      [2, false],
+      [3, false],
+      [2, true],
+    ] as const) {
+      const restoreFrom = restores.length;
+      const reads = serveApproval();
+      const visit = timedVisit();
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: queryRetry, retryDelay: 100, staleTime: 30_000 } },
+      });
+      const { unmount } = renderInbox("/?item=ask-first", { client, main: true });
+      try {
+        await waitFor(() => expect(rowIds()).toContain(approvalId));
+        jest.useFakeTimers();
+        try {
+          press(shortRow(approvalId));
+          const original = visit.lastPress();
+          if (original?.name !== "dispatch.inbox.open") throw new Error("No approval open.");
+          expect(reads.artifacts).toEqual(sentAtTheOpen);
+          const failedId = failure === "lead" ? "artifact-1" : "artifact-v";
+          if (failure === "nonlead") {
+            await reads.answer("artifact-1", {
+              ...requestDocuments["artifact-1"],
+              approval: {
+                carries_version: null,
+                latest_version: 4,
+                state: "approved",
+                version: 4,
+              },
+            });
+          }
+          const pane = screen.getByTestId("inbox-pane");
+          await paintApprovalResult(pane, visit.paint);
+          expect(visit.mark).not.toHaveBeenCalled();
+          for (let attempt = 1; attempt < attempts; attempt++) {
+            await reads.refuse(
+              failedId,
+              new ApiError(500, { code: "INTERNAL", error: "Try again." })
+            );
+            expect(client.getQueryState(["artifact", failedId])?.fetchStatus).toBe("fetching");
+            await paintApprovalResult(pane, visit.paint);
+            expect(visit.mark).not.toHaveBeenCalled();
+            await tick(100);
+            expect(reads.artifacts.filter(({ id }) => id === failedId)).toHaveLength(attempt + 1);
+            await paintApprovalResult(pane, visit.paint);
+            expect(visit.mark).not.toHaveBeenCalled();
+          }
+          if (afterBound) {
+            await tick(PRESS_LIMIT_MS);
+            expect(visit.mark).toHaveBeenCalledTimes(1);
+            expect(visit.mark).toHaveBeenCalledWith(
+              "dispatch.inbox.open",
+              expect.objectContaining({ over_bound_ms: PRESS_LIMIT_MS })
+            );
+          }
+
+          await reads.refuse(
+            failedId,
+            attempts === 3
+              ? new ApiError(500, { code: "INTERNAL", error: "Still unavailable." })
+              : new ApiError(410, { code: "ARTIFACT_DELETED", error: "Document removed." })
+          );
+          await onRealTurns(
+            () => client.getQueryState(["artifact", failedId])?.status === "error",
+            "the terminal document refusal"
+          );
+          expect(client.getQueryState(["artifact", failedId])?.fetchStatus).toBe("idle");
+          if (failure === "lead") {
+            await onRealTurns(
+              () => within(pane).queryByTestId(`ask-${approvalId}`) !== null,
+              "the lead failure's question card"
+            );
+            expect(within(pane).queryByRole("button", { name: "Request changes" })).toBeNull();
+          } else {
+            expect(documentLines(pane)).toEqual(["spec.md v4 · Approved", "verification.md v2"]);
+            expect(within(pane).getByRole("button", { name: "Approve" })).toBeVisible();
+            expect(within(pane).queryByTestId(`ask-${approvalId}`)).toBeNull();
+          }
+          const result = await paintApprovalResult(pane, visit.paint);
+          expect(visit.mark).toHaveBeenCalledTimes(1);
+          if (!afterBound) {
+            expect(visit.mark).toHaveBeenCalledWith(
+              "dispatch.inbox.open",
+              expect.objectContaining({ render_source: "element" })
+            );
+            if (attempts < 3) expect(reads.versions).toEqual([]);
+          }
+          expect(visit.lastPress()).toBe(original);
+          await tick(DOCUMENT_SETTLE_MS * 2);
+          expect(reads.artifacts.filter(({ id }) => id === failedId)).toHaveLength(attempts);
+          expect(
+            within(pane).queryByTestId(`ask-${approvalId}`) ??
+              within(pane).getByTestId("pane-approval-question")
+          ).toBe(result);
+          await tick(PRESS_LIMIT_MS);
+          expect(visit.mark).toHaveBeenCalledTimes(1);
+        } finally {
+          realClock();
+        }
+      } finally {
+        unmount();
+        client.clear();
+        for (const restore of restores.splice(restoreFrom).reverse()) restore();
+      }
+    }
+  });
+}

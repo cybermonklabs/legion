@@ -236,7 +236,7 @@ export function ReadingPaneHead({
   const page = openPagePath(ask, sectionBlockId);
   const reference = itemRoute("ask", ask, ask.document);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
-  const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
+  const { documents: requestDocuments } = useRequestDocuments(approval, artifact !== undefined);
   const allApproved = requestDocumentsApproved(requestDocuments);
   // Only Request changes tells the Inbox through this context that the row is leaving.
   const reviews = useContext(HeadReviewsContext);

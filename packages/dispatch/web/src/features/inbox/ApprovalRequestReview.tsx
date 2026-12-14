@@ -70,7 +70,8 @@ interface RequestDocument {
 /**
  * Each requested document's approval state and read failure. Reads use the document page's
  * own key (`artifactQueryOptions`), which the column's lead document shares. `enabled` holds
- * these reads until the column has read the lead document.
+ * these reads until the column has read the lead document. A cached success already supplies
+ * the controls during a background refresh; a failed branch is terminal only after retries end.
  *
  * A request's first document alone does not say whether the request still waits on the reader:
  * a request of a spec and its Verification document, whose spec was approved before the request
@@ -79,7 +80,7 @@ interface RequestDocument {
 export function useRequestDocuments(
   approval: AskApproval | undefined,
   enabled: boolean
-): readonly RequestDocument[] {
+): { readonly documents: readonly RequestDocument[]; readonly terminal: boolean } {
   const documents = approvalDocuments(approval);
   const reads = useQueries({
     queries: documents.map((document) => ({
@@ -87,19 +88,24 @@ export function useRequestDocuments(
       enabled,
     })),
   });
-  return documents.map((document, index): RequestDocument => {
-    const read = reads[index];
-    if (read?.isError) return { document, state: "failed" };
-    if (read?.data === undefined) return { document, state: "pending" };
-    const approval = read.data.approval;
-    return {
-      document,
-      state:
-        approval?.state === "approved" && approval.version === document.version
-          ? "approved"
-          : "awaiting",
-    };
-  });
+  return {
+    documents: documents.map((document, index): RequestDocument => {
+      const read = reads[index];
+      if (read?.isError) return { document, state: "failed" };
+      if (read?.data === undefined) return { document, state: "pending" };
+      const approval = read.data.approval;
+      return {
+        document,
+        state:
+          approval?.state === "approved" && approval.version === document.version
+            ? "approved"
+            : "awaiting",
+      };
+    }),
+    terminal: reads.every(
+      (read) => !read.isPending && (!read.isError || read.fetchStatus === "idle")
+    ),
+  };
 }
 
 /** Sends, at the press that opens the request, the read of its lead document that the column

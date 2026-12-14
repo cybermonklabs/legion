@@ -42,7 +42,12 @@ import {
 import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
-import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
+import {
+  InboxOpenContext,
+  type InboxOpenTiming,
+  inboxOpenResultSelector,
+  useInboxOpenResult,
+} from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   artifactQueryOptions,
@@ -304,7 +309,6 @@ function ApprovalBody({
 }): ReactNode {
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const questionContent = useRef<HTMLDivElement>(null);
   /** Where "Next change" stands in the marked blocks, and the question it stands in: another
    *  question is read from its first marked block, not from where the last one was left. */
   const nextChangeAt = useRef({ askId: ask.id, at: 0 });
@@ -340,21 +344,28 @@ function ApprovalBody({
   });
 
   const artifact = artifactQuery.data;
-  const documents = useRequestDocuments(approval, artifact !== undefined);
-  // The request's completed result includes its documents' approval facts. A failed read keeps
-  // the base's fallback or Approve, but cannot report those facts as complete.
-  const controlsRead =
-    artifactQuery.isSuccess &&
-    documents.every(({ state }) => state === "approved" || state === "awaiting");
+  const { documents, terminal: documentsTerminal } = useRequestDocuments(
+    approval,
+    artifact !== undefined
+  );
+  // With no lead data, a terminal refusal decides the card fallback by itself. Otherwise the
+  // head still draws document-dependent controls, even if a cached lead read failed, so every
+  // read deciding those controls must settle. Failed facts keep their existing unknown state.
+  const outcomeSettled =
+    !artifactQuery.isPending &&
+    (!artifactQuery.isError || artifactQuery.fetchStatus === "idle") &&
+    (artifact === undefined ? artifactQuery.isError : documentsTerminal);
   useLayoutEffect(() => {
-    if (!controlsRead || questionContent.current === null) return;
-    // Its early paint predates the controls. Renew renderer-owned targets, not the question's
-    // React tree, so the completed-stage paint keeps the reader's selection and focus.
-    renewInboxOpenBodies([
-      ...questionContent.current.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`),
-    ]);
-  }, [ask.id, controlsRead]);
-  useInboxOpenResult(open, controlsRead ? ask : undefined, ask.id, "ask");
+    if (!outcomeSettled || content.current === null) return;
+    // A terminal outcome needs a new paint, not a remount that discards selection or focus.
+    const selector = inboxOpenResultSelector(ask.id, "ask");
+    renewInboxOpenBodies(
+      [...content.current.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)].filter(
+        (body) => body.closest(selector) !== null
+      )
+    );
+  }, [ask.id, outcomeSettled]);
+  useInboxOpenResult(open, outcomeSettled ? ask : undefined, ask.id, "ask");
   // The baseline the version is marked against, as the answer carried it: Go's reading where it
   // sent one, and the stored text itself where it did not - a pod of the build before this one,
   // or a version whose text is empty, for which the server builds no tree. The marks are drawn
@@ -487,7 +498,6 @@ function ApprovalBody({
         className={`mb-3 border-b pb-3 ${borderDefault}`}
         data-inbox-approval-question={ask.id}
         data-testid="pane-approval-question"
-        ref={questionContent}
       >
         <MarkdownBody
           markdown={ask.question}
