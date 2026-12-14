@@ -3057,7 +3057,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		testcleanup.Add(t, func() {
 			unlink(t, open.issue)
 			seed(t, `delete from pull_request_link_reads where repo = 'acme/veiled' and number = 98`)
-			seed(t, `delete from pull_request_heads where repo = 'acme/veiled' and number in (98, 99)`)
+			seed(t, `delete from pull_request_heads where repo = 'acme/veiled' and number in (98, 99) or repo = 'acme/gadgets' and number = 96`)
 			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsVeil+"/default-repository", map[string]any{"repo": nil}, http.StatusOK)
 			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": nil}, http.StatusOK)
 		})
@@ -3164,20 +3164,32 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			Repo: "acme/veiled", Number: 99, HeadSHA: sha, HeadRef: "feature/99", BaseRef: "veiled-secret",
 			State: "open", AttributionComplete: true,
 		}}, AtHead: true})
+		// VEIL-1's pull request in OPEN's own repository is hidden from bob by its issue. An answer
+		// whose attribution is incomplete keeps that issue when stored, so laying it must not show bob
+		// the row that row security hides from him.
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('acme/gadgets', 96, $1, 'feature/96', 'main', 'open', $2)`, sha, veil.issue)
+		var incomplete delivery.HeadAnswers
+		incomplete.Add(delivery.CommitPulls{Heads: []delivery.PullRequestHead{{
+			Repo: "acme/gadgets", Number: 96, HeadSHA: sha, HeadRef: "feature/96", BaseRef: "main", State: "open",
+		}}, AtHead: true})
 		for _, read := range []struct {
-			who     string
-			ctx     context.Context
-			answers delivery.HeadAnswers
-			want    bool
+			who, repo string
+			ctx       context.Context
+			answers   delivery.HeadAnswers
+			want      bool
 		}{
-			{"bob over the stored row", bobCtx, delivery.HeadAnswers{}, true},
-			{"bob with an uncredited answer laid", bobCtx, uncredited, false},
-			{"alice with an uncredited answer laid", aliceCtx, uncredited, true},
+			{"bob over the stored row", "acme/veiled", bobCtx, delivery.HeadAnswers{}, true},
+			{"bob with an uncredited answer laid", "acme/veiled", bobCtx, uncredited, false},
+			{"alice with an uncredited answer laid", "acme/veiled", aliceCtx, uncredited, true},
+			{"bob with a hidden row's incomplete answer laid", "acme/gadgets", bobCtx, incomplete, false},
+			{"alice with a hidden row's incomplete answer laid", "acme/gadgets", aliceCtx, incomplete, true},
 		} {
-			if stored, _, err := delivery.HeadStoredAt(read.ctx, srv.deps.Store.Pool, "acme/veiled", sha, open.issue, read.answers); err != nil || stored != read.want {
-				t.Errorf("HeadStoredAt of acme/veiled@%s for %s = (%t, %v), want %t", sha, read.who, stored, err, read.want)
+			if stored, _, err := delivery.HeadStoredAt(read.ctx, srv.deps.Store.Pool, read.repo, sha, open.issue, read.answers); err != nil || stored != read.want {
+				t.Errorf("HeadStoredAt of %s@%s for %s = (%t, %v), want %t", read.repo, sha, read.who, stored, err, read.want)
 			}
 		}
+		seed(t, `delete from pull_request_heads where repo = 'acme/gadgets' and number = 96`)
 		seed(t, `delete from pull_request_heads where repo = 'acme/veiled' and number = 99`)
 		if states, commits, pulls := stateReads.Load(), commitReads.Load(), pullReads.Load()-beforePulls; states != 0 || commits != 0 || pulls != 0 {
 			t.Errorf("bob's attributed repository discovery read hidden PR states %d times, commits %d times and commit pulls %d times, want none", states, commits, pulls)
