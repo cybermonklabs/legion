@@ -126,9 +126,11 @@ func (r ForwardMergeRequest) fetchToken() string { return r.FetchToken }
 
 // ForwardMergeAnswer says whether From is an ancestor of To and every commit of From..To that
 // Base does not hold merges Base into the branch. ForwardMergeOnly requires a two-parent merge,
-// one parent held by Base in either position, whose tree is the tree a clean re-merge writes.
-// BaseMergesOnly also accepts a two-parent merge whose re-merge conflicts, but neither a merge
-// whose parents merge cleanly to another tree nor one with three or more parents.
+// one parent held by Base in either position that adds ancestry the other parent lacks, whose
+// tree is the tree a clean re-merge writes. A merge whose base parent the other parent already
+// holds merges nothing and carries under neither rule. BaseMergesOnly also accepts a two-parent
+// merge whose re-merge conflicts, but neither a merge whose parents merge cleanly to another tree
+// nor one with three or more parents.
 // ForwardMergeOnly implies BaseMergesOnly. A reader can use either for approval carry while a
 // worker built before BaseMergesOnly was added still serves clean-merge proofs.
 // ConflictMerges lists every merge among From..To that Base lacks, of whose parents Base holds at
