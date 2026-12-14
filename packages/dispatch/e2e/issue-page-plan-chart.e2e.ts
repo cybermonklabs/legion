@@ -286,6 +286,37 @@ function chartArrows(page: Page): Promise<ArrowMarks[]> {
   );
 }
 
+/** The computed colour of `key`'s overrun and of the arrow `link`, beside the computed colour of a
+ *  probe painted with the page's `--color-page-waiting`, so each reads as the browser resolves it. */
+function warningColours(
+  page: Page,
+  key: string,
+  link: string
+): Promise<{ arrow: string | null; overrun: string | null; waiting: string }> {
+  return page.evaluate(
+    ({ key, link }) => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(--color-page-waiting)";
+      document.body.append(probe);
+      const waiting = getComputedStyle(probe).color;
+      probe.remove();
+      const chart = "[data-issue-page] [data-plan-chart]";
+      const overrun = document.querySelector(
+        `${chart} [data-plan-bar-row="${key}"] [data-plan-overrun]`
+      );
+      const arrow = document.querySelector(
+        `${chart} svg[data-plan-links] path[data-plan-link="${link}"]`
+      );
+      return {
+        arrow: arrow === null ? null : getComputedStyle(arrow).stroke,
+        overrun: overrun === null ? null : getComputedStyle(overrun).backgroundColor,
+        waiting,
+      };
+    },
+    { key, link }
+  );
+}
+
 /** One of the head row's marks at an instant, "Due" and its date or "Now": its instant and its
  *  words. */
 interface HeadMark {
@@ -599,6 +630,7 @@ interface LegionRunsSeed {
   readonly defaultPlan: { readonly key: string; readonly tasks: Readonly<Record<string, string>> };
   readonly ownersPlan: { readonly key: string; readonly tasks: Readonly<Record<string, string>> };
   readonly replaced: { readonly key: string; readonly tasks: Readonly<Record<string, string>> };
+  readonly warned: { readonly key: string; readonly tasks: Readonly<Record<string, string>> };
 }
 
 /**
@@ -609,7 +641,9 @@ interface LegionRunsSeed {
  * 2 h, still running; an issue that runs an owner's plan of one task `t` of an hour, with a step
  * record of `t` from less 4 h to less 3 h and its merge from less 3 h to less 2 h 50 min; and an
  * issue that runs an owner's plan of one task `t2` of an hour, whose `default` ran from less 5 h
- * to less 4 h and stopped, and whose `t2` has run from less 3 h, an hour after that stop.
+ * to less 4 h and stopped, and whose `t2` has run from less 3 h, an hour after that stop; and an
+ * issue that runs an owner's plan of P of 30 minutes, running from less 2 h 30 min, two hours
+ * before now, and Q with no size, which needs P and has run from less 1 h 30 min.
  */
 async function seedLegionRuns(): Promise<LegionRunsSeed> {
   await createProject({ key: CHART_PROJECT, name: "Plan chart" });
@@ -663,10 +697,27 @@ async function seedLegionRuns(): Promise<LegionRunsSeed> {
   );
   await putStep(replaced.key, crypto.randomUUID(), stepRun("t2", IMPLEMENTING, fromRuns(-180)));
 
+  const warned = await createIssue({
+    force: true,
+    project: CHART_PROJECT,
+    title: "A plan whose second task started before its first ended",
+  });
+  const warnedTasks = await writePlan(warned.key, [
+    { attributes: ['size="30m"'], id: "tp", words: "Pour the platform." },
+    {
+      attributes: [`needs="${taskAddress(warned.key, "tp")}"`],
+      id: "tq",
+      words: "Paint the platform.",
+    },
+  ]);
+  await putStep(warned.key, crypto.randomUUID(), stepRun("tp", IMPLEMENTING, fromRuns(-150)));
+  await putStep(warned.key, crypto.randomUUID(), stepRun("tq", IMPLEMENTING, fromRuns(-90)));
+
   return {
     defaultPlan: { key: runs.key, tasks: defaultTasks },
     ownersPlan: { key: owned.key, tasks: ownersTasks },
     replaced: { key: replaced.key, tasks: replacedTasks },
+    warned: { key: warned.key, tasks: warnedTasks },
   };
 }
 
@@ -680,9 +731,11 @@ async function seedLegionRuns(): Promise<LegionRunsSeed> {
 // beside its planned bar, and no other row stands for its Legion task. On the third issue, whose
 // `default` stopped and whose owner's task started an hour later, "Legion's run" ends at the end
 // of its stopped record, and T2's actual bar runs from its record's start to now; it draws those
-// two rows alone.
-// SLOW(>=2s): three issues seeded with their plans and records, and three Plan views read.
-test("the Plan view's chart plans the default plan's tasks from Legion's run, draws an owner's task from its records, and ends a stopped run a later task replaced", async ({
+// two rows alone. On the fourth issue, P runs past its planned end, so it draws an overrun to now,
+// and Q started while P was open, so the arrow from P to Q warns; both are drawn in the page's
+// waiting colour, as the browser computes it.
+// SLOW(>=2s): four issues seeded with their plans and records, and four Plan views read.
+test("the Plan view's chart plans the default plan's tasks from Legion's run, draws an owner's task from its records, ends a stopped run a later task replaced, and draws an overrun and a warning arrow in the page's waiting colour", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -751,6 +804,32 @@ test("the Plan view's chart plans the default plan's tasks from Legion's run, dr
       await keysOf(page),
       "the third issue draws a row other than T2's and Legion's run"
     ).toEqual([DEFAULT_TASK, t2 ?? ""].sort());
+
+    const { tp, tq } = seeded.warned.tasks;
+    const link = `${tp ?? ""} ${tq ?? ""}`;
+    await openPlan(page, seeded.warned.key, now);
+    await expect
+      .poll(() => marksByKey(page), {
+        message:
+          "P does not draw its overrun from its planned end to now, or Q does not draw its actual bar from its start to now",
+      })
+      .toMatchObject({
+        [tp ?? ""]: {
+          actual: span(-150, -30),
+          overrun: span(-120, -30),
+          planned: span(-150, -120),
+        },
+        [tq ?? ""]: { actual: span(-90, -30), reason: "no-estimate" },
+      });
+    expect(
+      (await chartArrows(page)).map((arrow) => [arrow.link, arrow.warning]),
+      "the arrow from P to Q, which started while P was open, does not warn"
+    ).toEqual([[link, true]]);
+    const colours = await warningColours(page, tp ?? "", link);
+    expect(
+      { arrow: colours.arrow, overrun: colours.overrun },
+      "P's overrun or the arrow from P to Q is not in the page's waiting colour"
+    ).toEqual({ arrow: colours.waiting, overrun: colours.waiting });
   });
 });
 

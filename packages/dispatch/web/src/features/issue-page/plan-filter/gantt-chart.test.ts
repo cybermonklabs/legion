@@ -1420,10 +1420,14 @@ test("a stopped last record with no task started after it: the task is open", ()
     tasks: [],
   });
   expect(rows.map((row) => [row.key, row.end])).toEqual([["default", undefined]]);
-  // A task that started before the stop replaces nothing.
+  // A task started before the stop replaces nothing, though a later record of it starts after:
+  // a task starts at its first record.
   const earlier = {
     needs: null,
-    steps: [record("t9", "step", "2026-11-30T09:00:00Z", null, "")],
+    steps: [
+      record("t9", "step", "2026-11-30T09:00:00Z", "2026-11-30T09:30:00Z", "passed"),
+      record("t9", "step", "2026-11-30T11:00:00Z", null, ""),
+    ],
     task: "t9",
   };
   const both = planTaskRows({
@@ -1439,31 +1443,37 @@ test("a stopped last record with no task started after it: the task is open", ()
 });
 
 // R6: a task is open while it waits or is held. Only a stopped newest record is ended by a later
-// task's start; a `default` whose one record passed stays open after `chart` starts.
-test("a newest record that passed is not ended by a later task's start: the task is open", () => {
+// task's start; a `default` whose one step record passed or failed stays open after `chart` starts.
+test("a newest record that passed or failed is not ended by a later task's start: the task is open", () => {
   const captured = capturedSteps("INFRA-5519");
   const stopped = capturedTask(captured, "default");
-  const held = {
-    ...stopped,
-    steps: (stopped.steps ?? []).map((one) => ({ ...one, result: "passed" as const })),
-  };
-  const rows = planTaskRows({
-    issue: theIssue(),
-    blocks: blocks({ chart: "600m" }),
-    steps: steps(held, capturedTask(captured, "chart")),
-    tasks: [task("chart", { text: "Chart" })],
-  });
-  const row = rows.find((one) => one.key === "default");
-  expect([row?.start, row?.end]).toEqual([Date.parse("2026-11-30T08:28:32.993262Z"), undefined]);
+  for (const result of ["passed", "failed"] as const) {
+    const held = {
+      ...stopped,
+      steps: (stopped.steps ?? []).map((one) => ({ ...one, result })),
+    };
+    const rows = planTaskRows({
+      issue: theIssue(),
+      blocks: blocks({ chart: "600m" }),
+      steps: steps(held, capturedTask(captured, "chart")),
+      tasks: [task("chart", { text: "Chart" })],
+    });
+    const row = rows.find((one) => one.key === "default");
+    expect([row?.start, row?.end], `a newest record that ${result}`).toEqual([
+      Date.parse("2026-11-30T08:28:32.993262Z"),
+      undefined,
+    ]);
+  }
 });
 
 // A failed or stopped merge, or a step after a passed merge, means the work goes on; a retro, before
-// or after a passed merge, changes nothing, and a second passed merge after a step ends the task
-// again. No failed or stopped merge record was found among the issues read on 2026-11-30, so the
-// case is built from INFRA-3863's passed merge record with its result changed, the retro after the
-// merge from its retro record moved past the merge's end, and the second merge from its merge
-// record moved past the step that follows it.
-test("a task's merge records: its newest passed merge ends it, with a retro before or after it; a failed, stopped or running merge, or a step after a passed merge, does not", () => {
+// or after a passed merge, changes nothing; a failed merge after a passed one leaves the task ended
+// at the passed one; and a second passed merge after a step ends the task again. No failed or
+// stopped merge record was found among the issues read on 2026-11-30, so the case is built from
+// INFRA-3863's passed merge record with its result changed, the retro after the merge from its
+// retro record moved past the merge's end, and the later merges from its merge record moved past
+// it.
+test("a task's merge records: its newest passed merge ends it, with a retro before or after it or a failed merge after it; a failed, stopped or running merge, or a step after a passed merge, does not", () => {
   const captured = capturedTask(capturedSteps("INFRA-3863"), "a");
   const [step, retro, merge] = captured.steps ?? [];
   if (step === undefined || retro === undefined || merge === undefined) {
@@ -1487,6 +1497,12 @@ test("a task's merge records: its newest passed merge ends it, with a retro befo
     started_at: "2026-11-30T10:50:00Z",
   };
   const doneAgain: StepRecord = { ...again, ended_at: "2026-11-30T10:50:00Z", result: "passed" };
+  const failedAfter: StepRecord = {
+    ...merge,
+    ended_at: "2026-11-30T10:45:00Z",
+    result: "failed",
+    started_at: "2026-11-30T10:40:00Z",
+  };
   const endOf = (records: readonly StepRecord[]) =>
     planTaskRows({
       issue: theIssue(),
@@ -1508,6 +1524,9 @@ test("a task's merge records: its newest passed merge ends it, with a retro befo
   const merged = Date.parse("2026-11-30T10:35:09.068040274Z");
   expect(endOf([step, retro, merge]), "a retro, then a passed merge").toBe(merged);
   expect(endOf([step, merge, retroAfter]), "a passed merge, then a retro").toBe(merged);
+  expect(endOf([step, retro, merge, failedAfter]), "a passed merge, then a failed merge").toBe(
+    merged
+  );
   expect(
     endOf([step, retro, merge, doneAgain, mergedAgain]),
     "a passed merge, a step, then a second passed merge"

@@ -2697,6 +2697,41 @@ test("a refused steps read draws its own line over the chart with no actual bar,
   }
 });
 
+// R6: a refused steps read's line stands beside the failed lines of the plan's and the spec's
+// reads. The plan's blocks read and the steps read refused together draw both lines, each with its
+// own Retry; the view draws the plan's first.
+test("a refused steps read draws its line after a refused plan read's line, each with its own Retry", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockRejectedValue(new Error("refused"));
+  const blocks = spyOn(api, "getArtifactBlocks").mockRejectedValue(new Error("refused"));
+  const names = spyNames();
+  const view = renderSlot(slotClient({ planHeld: false, steps: null }), issueRead());
+  const reads: PlanRead[] = ["plan", "steps"];
+  try {
+    await waitFor(() =>
+      expect(
+        [...view.container.querySelectorAll("[data-plan-unreadable]")].map((line) =>
+          line.getAttribute("data-plan-unreadable")
+        )
+      ).toEqual(reads)
+    );
+    expect(
+      reads.map((read) => [
+        view.container.querySelector(`[data-plan-unreadable="${read}"] p`)?.textContent,
+        retryOf(view, read).textContent,
+      ])
+    ).toEqual([
+      [STATE_LINES.plan_unreadable, CONTROL_LABELS.retry],
+      [STATE_LINES.steps_unreadable, CONTROL_LABELS.retry],
+    ]);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
 // Check v-reads: an issue that runs the default plan, with no plan task and a steps read that
 // holds Legion's task `default` alone, draws the switch and one row, Legion's run.
 test("an issue whose steps read holds only the task default draws the switch and one row, Legion's run", async () => {
