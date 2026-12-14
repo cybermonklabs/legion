@@ -254,9 +254,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     not merged owes the merge, since the merger merges.
 //   - The claim is neither behind nor above the entry its role's phases row stands on
 //     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
-//     route's entry fence (intake.EntryFence) compares them the same way (record.EntriesDiffer).
-//     A claim behind its entry owes nothing: the route refuses its completion
-//     HANDOFF_STALE_ENTRY wherever intake.BehindEntryClause gives a clause, and the daemon sends
+//     workflow core's entry rule compares the entry a completion names with its run's the same
+//     way. A claim behind its entry owes nothing: the core refuses its completion
+//     HANDOFF_STALE_ENTRY wherever its behind-entry clause gives one, and the daemon sends
 //     that entry's task itself (the delivery it already queued, the owed-entry repair, the
 //     silence sweep), so the claim stands level once a turn confirms that task. The entry read is
 //     the one the claim serves, not the one it was given (supervise.Claim.GivenEntry): a task

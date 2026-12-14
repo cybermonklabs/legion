@@ -136,8 +136,8 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 }
 
 // Within the role's own phase the answer reads the entry the claim serves against the entry the
-// role stands on, its run's, as the completion route's entry fence reads the two (claimServes,
-// intake.EntryFence), so it never tells a claim it owes a completion that fence refuses
+// role stands on, its run's, as the workflow core's entry rule reads the entry the completion
+// route names (claimServes), so it never tells a claim it owes a completion that rule refuses
 // (dispatch://INFRA-2746 R1). A reviewer level with its entry whose row records its completion
 // owes nothing: its round waits for a review, and the daemon sends a level claim no entry's work.
 // The same reviewer raised to an entry the claim does not serve leaves the claim behind it, and it
@@ -487,7 +487,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	// The reviewer's own move back to testing raises the tester's entry to a second one on the run
 	// it starts, marked as raised by a move back, while the tester's claim still serves the first:
 	// the work is to be done again at the same head, so the route refuses the first entry's
-	// completion whatever its commit reads (intake.BehindEntryClause), and the daemon sends the
+	// completion whatever its commit reads (the workflow core's behind-entry clause), and the daemon sends the
 	// second entry's task itself.
 	t.Run("behind the entry", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
@@ -503,7 +503,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			t.Fatalf("the tester serves entry %d, want 1: the case's own premise", serving)
 		}
 		tester.owesNothing(t)
-		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, intake.StaleEntryCode)
+		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, "HANDOFF_STALE_ENTRY")
 	})
 
 	t.Run("an open entry with no completion", func(t *testing.T) {

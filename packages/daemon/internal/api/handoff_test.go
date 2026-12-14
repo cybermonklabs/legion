@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -2416,8 +2417,8 @@ func TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry(t *testing.T) {
 			t.Fatalf("the refusal = %q, want it to say %q", message, want)
 		}
 	}
-	if !strings.HasSuffix(message, ". "+intake.StaleEntryInstruction) {
-		t.Fatalf("the refusal = %q, want it to end with %q", message, intake.StaleEntryInstruction)
+	if !strings.HasSuffix(message, ". "+coreworkflow.StaleEntryInstruction) {
+		t.Fatalf("the refusal = %q, want it to end with %q", message, coreworkflow.StaleEntryInstruction)
 	}
 	if got := recordedCompletions(t, h, claim.RoleTester); got != 0 {
 		t.Fatalf("%d tester completions are recorded after the refusal, want none", got)
