@@ -414,11 +414,9 @@ The job `.github/workflows/release.yaml#worker_image_attest` passes `needs.worke
 
 ## Why a kind proof dispatches the build of its own head first
 
-Eight hosted proofs run the worker image of their checkout's own commit, ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
-They are automatic-upgrade-kind.sh, cache-remake-kind.sh, gateway-class-kind.sh, issue-pod-start-kind.sh, issue-pod-start-small-kind.sh, role-profile-kind.sh, shared-clone-kind.sh and shared-review-kind.sh.
-issue-pod-start-small-kind.sh runs issue-pod-start-kind.sh with --small.
+Hosted proofs that read their checkout's own worker image use ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
 Their rows in .github/e2e-scripts.json carry `"head_worker_image": true`.
-The last case of .github/scripts/select-e2e-proofs.test.sh holds that list to what scripts/e2e calls: it fails for a script that calls kind_sandbox_worker_image, or execs one that does, and is not on it.
+The script scan in .github/scripts/select-e2e-proofs.test.sh finds those calls and wrapper scripts, requires the flag on their hosted rows, and checks the real selector's output for every hosted row.
 
 No pull request builds that image now.
 The router's job runs on merge groups and the daily full run ([its section](#why-the-job-runs-on-merge-groups-and-the-daily-full-run)), and neither call pushes an image ([its section](#why-a-merge-group-pushes-and-attests-nothing)).

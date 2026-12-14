@@ -106,6 +106,7 @@ func brokerArgsFromValues(t *testing.T) (*envoyaws.SecretsBrokerArgs, *oracleVal
 		}},
 		ClusterArn:                        pulumi.String(v.str(t, "refs.get.ecs_cluster_arn")),
 		BootstrapSql:                      v.str(t, "literals.broker.bootstrapSql"),
+		DatabaseClientImage:               "postgres:17.11-alpine",
 		CertificateArn:                    pulumi.String(v.get(t, "kept.agent-secrets-broker-certificate").(map[string]any)["arn"].(string)),
 		Hostname:                          v.str(t, "config.agentSecretsHostname"),
 		RulePriority:                      priority,
