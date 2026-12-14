@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -111,8 +112,8 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	// implementer's fix pushed, so this turn's verdict on the head before it is no answer for it.
 	// The worker does that task's work and writes a handoff of its own, and the refusal never
 	// sends this completion's record again.
-	if !strings.HasSuffix(message, ". "+intake.StaleEntryInstruction) {
-		t.Fatalf("the refusal is %q, want it to end with the instruction the legion tool's description carries, %q", message, intake.StaleEntryInstruction)
+	if !strings.HasSuffix(message, ". "+coreworkflow.StaleEntryInstruction) {
+		t.Fatalf("the refusal is %q, want it to end with the instruction the legion tool's description carries, %q", message, coreworkflow.StaleEntryInstruction)
 	}
 	if !strings.Contains(message, "a report of its own") {
 		t.Fatalf("the refusal is %q, want it to tell the worker to complete the new task with a report of its own", message)
@@ -178,8 +179,8 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 			t.Fatalf("the refusal = %q, want it to say %q", message, want)
 		}
 	}
-	if !strings.HasSuffix(message, ". "+intake.StaleEntryInstruction) {
-		t.Fatalf("the refusal = %q, want it to end with the instruction the legion tool's description carries, %q", message, intake.StaleEntryInstruction)
+	if !strings.HasSuffix(message, ". "+coreworkflow.StaleEntryInstruction) {
+		t.Fatalf("the refusal = %q, want it to end with the instruction the legion tool's description carries, %q", message, coreworkflow.StaleEntryInstruction)
 	}
 	if got := recordedCompletions(t, h, claim.RoleTester); got != 0 {
 		t.Fatalf("%d tester completions are recorded after the refusal, want none", got)
@@ -206,8 +207,8 @@ func TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *testing.T) {
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Commit: pushedSHA}),
 		http.StatusConflict, "HANDOFF_STALE_ENTRY")
-	if !strings.HasSuffix(message, ". "+intake.StaleEntryInstruction) {
-		t.Fatalf("the refusal is %q, want it to end with %q", message, intake.StaleEntryInstruction)
+	if !strings.HasSuffix(message, ". "+coreworkflow.StaleEntryInstruction) {
+		t.Fatalf("the refusal is %q, want it to end with %q", message, coreworkflow.StaleEntryInstruction)
 	}
 	if _, start := queuedStart(t, h, "LEGION-208", claim.RoleTester); start.Entry != 2 || start.Task != "work this phase entry" {
 		t.Fatalf("the tester's queued start is %+v, want the task of entry 2", start)
@@ -215,32 +216,15 @@ func TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *testing.T) {
 }
 
 // What a worker refused HANDOFF_STALE_ENTRY is told to do is one text in two languages: the
-// daemon ends every intake.StaleEntry refusal with intake.StaleEntryInstruction, and the legion
-// tool's description (STALE_ENTRY_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`)
-// carries it after the code. This golden is where the two meet, as released-contracts.json is for
-// the numbered contracts: `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description
-// to the file, so a word changed on the Go side fails here until the fixture is written again
+// workflow core ends every such refusal with its StaleEntryInstruction, and the legion tool's
+// description (STALE_ENTRY_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`) carries it
+// after the code. This golden is where the two meet, as released-contracts.json is for the
+// numbered contracts: `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description to
+// the file, so a word changed on the Go side fails here until the fixture is written again
 // (`go test ./internal/api/ -update`), and then fails there until the plugin's text says it too.
-//
-// The code is written out here beside it, so a rename of the constant's value — which would
-// otherwise rewrite the fixture with nobody reading the diff — fails here by its own name.
+// The route's refusals end with it (TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases).
 func TestStaleEntryInstructionGolden(t *testing.T) {
-	if intake.StaleEntryCode != "HANDOFF_STALE_ENTRY" {
-		t.Fatalf("intake.StaleEntryCode = %q, want the wire code HANDOFF_STALE_ENTRY", intake.StaleEntryCode)
-	}
-	// What decided the refusal stands in the middle of it (intake.BehindEntryClause), so the
-	// instruction is still the text the refusal ends with, whichever clause it carries.
-	decided := intake.BehindEntryClause(true, "", &record.PullRequest{HeadSHA: headSHA}, false)
-	for clause, pending := range map[string]*supervise.Delivery{
-		"the entry 2 the phase is on, and " + decided + "; nothing was recorded":                nil,
-		"your turn began before the daemon's task for entry 2 (outbox:78) reached this session": {ID: "outbox:78", Entry: 2},
-	} {
-		refusal := intake.StaleEntry("LEGION-208", claim.RoleTester, phase.Testing, 2, 1, pending, decided)
-		if refusal.Code != intake.StaleEntryCode || !strings.HasSuffix(refusal.Message, clause+". "+intake.StaleEntryInstruction) {
-			t.Fatalf("intake.StaleEntry with pending %+v = %+v, want code %s, %q and then exactly %q", pending, refusal, intake.StaleEntryCode, clause, intake.StaleEntryInstruction)
-		}
-	}
-	golden(t, "stale-entry.json", map[string]string{"code": intake.StaleEntryCode, "instruction": intake.StaleEntryInstruction})
+	golden(t, "stale-entry.json", map[string]string{"code": "HANDOFF_STALE_ENTRY", "instruction": coreworkflow.StaleEntryInstruction})
 }
 
 // The comparison is made only when both sides name an entry, which is what carries a daemon
