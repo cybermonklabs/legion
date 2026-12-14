@@ -237,7 +237,7 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
  * place once its snapshot comes, until the caller replaces the form (`useHoldUntilDrawn`). Once
  * the save lands, its own answer is written into the cache as the record and the fields draw what
  * it changed at once, so no hold waits on the read that follows. Save is held as every held
- * control is (`held-press.ts`): by `aria-disabled`, never `disabled`, so it keeps its Tab stop and
+ * control is (`packages/design/src/components/held-press.ts`): by `aria-disabled`, never `disabled`, so it keeps its Tab stop and
  * the reader's focus through the whole hold. Each field is held by `aria-disabled` and read-only,
  * never `disabled`, so the field the reader submitted from with Enter keeps the focus too. A press
  * of Save still submits the form, by a click or by Enter, and so does Enter in a field: the form's

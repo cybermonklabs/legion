@@ -37,7 +37,7 @@ const CHILD_DEADLINE_MS = 30_000;
 
 /**
  * Runs one fixture of this directory in a child `bun test` built from the `test` script: the
- * real `setup.ts` against the messages React really prints. Bun runs a file whose name matches no
+ * real `tests/preload/setup.ts` against the messages React really prints. Bun runs a file whose name matches no
  * test pattern only when its path starts with `./`. The child's output is read, not printed, so
  * this file's own log holds none of React's act text.
  */

@@ -24,7 +24,7 @@ import {
 } from "@legion/design/testing/readers-place-harness";
 
 // The reader's own scroll, the table of their inputs and the window the keepers stand down in
-// are `readers-scroll.ts`'s, and so are their rows (`readers-scroll.test.ts`); the page and the
+// are `shell/readers-scroll.ts`'s, and so are their rows (`readers-scroll.test.ts`); the page and the
 // browser both files' rows stand in are the harness's.
 holdThePagePortForEachRow();
 afterEach(restoreTheBrowser);

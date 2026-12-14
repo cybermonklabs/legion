@@ -27,7 +27,7 @@ export const settingsMonoInput = `rounded-md px-3 py-2 font-mono text-ellipsis $
 export const settingsListTrigger = `rounded-md px-3 py-[9px] text-left leading-[normal] disabled:cursor-not-allowed disabled:opacity-50 ${inputClasses(false)} ${textPrimaryOnSurface}`;
 export const settingsListText = "[text-box:trim-both_text]";
 /** A Settings form's submit button. The `refused:` variant (`styles.css`) paints it the same
- *  whether it is `disabled` or held by `aria-disabled` (`held-press.ts`). */
+ *  whether it is `disabled` or held by `aria-disabled` (`packages/design/src/components/held-press.ts`). */
 export const settingsSubmitButton = `min-h-11 rounded-md px-4 py-2 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-9 ${primaryButtonBg} ${primaryButtonHoverBg}`;
 
 /** What a repository box says about a value it refuses before it sends it: one that is not an

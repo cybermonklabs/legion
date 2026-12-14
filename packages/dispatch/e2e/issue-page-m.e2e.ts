@@ -4785,7 +4785,7 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
 });
 
 // The history's anchor keeps the place of the entry the reader's pointer rests on in Details' box
-// (`ViewportAnchor.tsx`), with the browser's own scroll anchoring off there while it does, and the
+// (`packages/design/src/shell/ViewportAnchor.tsx`), with the browser's own scroll anchoring off there while it does, and the
 // hold of the place `t o` landed the focus at keeps the Collaborators control's place in the same
 // box by scrolling it in its own resize observer (`details-more.tsx`). Blocks grows above the
 // control when the issues waiting on this one are read, and the hold scrolls the box by as much
@@ -5302,7 +5302,7 @@ test("the address of a long agents' turn lands on its head", async ({ browser })
 // the middle of its view, the turn above it drawn whole. A change of that turn's height after the
 // landing's scroll - its words finishing their drawing - moves the reply and leaves the top of the
 // thread's entry where it was. The anchor
-// keeps the landed turn's own place inside its entry (`ViewportAnchor.tsx`'s `keepRow`).
+// keeps the landed turn's own place inside its entry (`packages/design/src/shell/ViewportAnchor.tsx`'s `keepRow`).
 test("the address of a short reply under a long agents' turn keeps the reply in Details' view, the turn above it drawn whole", async ({
   browser,
 }) => {
@@ -6627,7 +6627,7 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
 });
 
 // The history's anchor keeps the place of the entry the reader's pointer rests on in Details' box
-// (`ViewportAnchor.tsx`), as the browser's own scroll anchoring would, with that anchoring off
+// (`packages/design/src/shell/ViewportAnchor.tsx`), as the browser's own scroll anchoring would, with that anchoring off
 // there while it does, and only an act of the reader's records another place. A hand that comes
 // to rest moves a few pixels on inside the entry it reached, which raises a pointer move and no
 // boundary event. Blocked by, wholly above Details' view, then grows as the titles of the issues

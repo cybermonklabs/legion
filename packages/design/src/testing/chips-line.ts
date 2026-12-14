@@ -1,7 +1,7 @@
 /**
  * The control bar laid out as a browser would lay it out, which happy-dom does not: a case that
  * reads which chips the line holds and which go behind `+N more`, or which layout the bar's own
- * width gives, lays it out here (`ControlRow.test.tsx`, `packages/dispatch/web/src/components/focus-hand-off-inventory.test.tsx`).
+ * width gives, lays it out here (`tests/components/ControlRow.test.tsx`, `packages/dispatch/web/src/components/focus-hand-off-inventory.test.tsx`).
  * And the bar itself, as a page's case finds it (`controlBar`).
  */
 

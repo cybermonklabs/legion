@@ -2729,7 +2729,7 @@ async function travelOverList(): Promise<() => Promise<void>> {
  *  lets go, so the returned call lets go with the window's `pointerup` and no click, waits for
  *  the hold's task and for the reads to settle (`queryClient`), and then leaves the list. Like any
  *  press of the reader's off the control of a press still armed, it ends that press
- *  (`focus-place.ts`); a press on that control, an own Send that holds the focus, keeps it live. */
+ *  (`packages/design/src/components/focus-place.ts`); a press on that control, an own Send that holds the focus, keeps it live. */
 async function pressOverList(queryClient: QueryClient): Promise<() => Promise<void>> {
   const leave = await travelOverList();
   const root = rowsRoot();
@@ -4653,7 +4653,7 @@ function drawnChanges(commits: readonly { readonly drawn: string }[]): string[] 
 }
 
 /** What the row of `askId` draws of its Assign to me for `issueKey`: the button, held
- *  (`aria-disabled`, `held-press.ts`) or free, and its words; `(no button)`, or `(no row)` while
+ *  (`aria-disabled`, `packages/design/src/components/held-press.ts`) or free, and its words; `(no button)`, or `(no row)` while
  *  the list draws no such row. */
 function drawnAssign(askId: string, issueKey: string): string {
   const row = document.querySelector(`[data-inbox-row="${askId}"]`);
@@ -14583,7 +14583,7 @@ for (const [host, column] of LIST_WIDTHS) {
       await waitFor(() => expect(rowIds()).toHaveLength(12));
       if (column) {
         // Beside the reading column the list keeps the row the column shows in sight as the
-        // column picks it (`pane-selection.ts`, through readers-place.ts's `placeInView`), which
+        // column picks it (`pane-selection.ts`, through packages/design/src/shell/readers-place.ts's `placeInView`), which
         // reads this rig's boxes and moves its window up to that row. The case starts with the
         // reader scrolled `scrollY` down the rows, as they scroll on from that pick.
         await waitFor(() => expect(document.querySelector("[data-inbox-selected]")).not.toBeNull());

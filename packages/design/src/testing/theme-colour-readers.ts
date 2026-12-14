@@ -70,7 +70,7 @@ const NON_COLOUR_VALUES: Readonly<Record<string, RegExp>> = {
 };
 
 /** A bracketed value that names a colour: a hex value, a colour function or Tailwind's `color:`
- *  hint (`raw-color-pattern.ts`'s rule). */
+ *  hint (`checks/raw-color-pattern.ts`'s rule). */
 const ARBITRARY_COLOUR =
   /^\[(?:#|color:|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|device-cmyk|contrast-color)\()/i;
 
@@ -99,7 +99,7 @@ const SYSTEM_COLOURS: ReadonlySet<string> = new Set([
   "visitedtext",
 ]);
 
-/** How a colour value resolves: through a table of `classes.ts`, `token` naming its `THEME_COLORS`
+/** How a colour value resolves: through a table of `theme/classes.ts`, `token` naming its `THEME_COLORS`
  *  or `THEME_TINTS` key, or as a colour keyword the theme allows; or not, as a palette shade or a
  *  literal does. */
 interface Resolution extends SwatchNames {

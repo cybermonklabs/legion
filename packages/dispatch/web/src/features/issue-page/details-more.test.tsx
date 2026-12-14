@@ -2923,7 +2923,7 @@ test("an agents' turn's address draws the history down to it, and each following
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue(log);
   const { client, getIssueCoverage, names } = agentsThreadClient();
   const id = AGENTS_THREAD.message.id;
-  // Each landing on the turn. The landing goes through readers-place.ts's placeInView, which
+  // Each landing on the turn. The landing goes through packages/design/src/shell/readers-place.ts's placeInView, which
   // measures the browser's own `scrollIntoView({ block: "center" })` and scrolls the page by
   // (0, dy). happy-dom lays nothing out, so the turn is laid out 2,000 px down the page and
   // 100 px tall, the page's placing port is the window (`document.documentElement.clientHeight`,
@@ -3418,7 +3418,7 @@ async function nextFrames(count: number): Promise<void> {
  * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), and a point of
  * the page names what is drawn there (`elementFromPoint` and `elementsFromPoint`). The drawer is
  * fixed, so a placing in view scrolls the box and stops there, never the page
- * (`readers-place.ts`'s `placeInView`).
+ * (`packages/design/src/shell/readers-place.ts`'s `placeInView`).
  * happy-dom lays nothing out, never calls a resize observer back and raises no scroll event, so
  * `grow` sets a row's height, by its `data-testid` or its `data-details-row`, or an entry's by
  * its `data-history-entry`, and `resized` calls every observer back, as the browser does once a

@@ -956,7 +956,7 @@ test("Details open with Development closed reads no GitHub link, title or Blocks
 });
 
 // Escape in the blocked-by box is the editor's: it closes it and is taken there, so the phone's
-// Details sheet, which closes on an Escape no control took (`useDialog.ts`), stays open.
+// Details sheet, which closes on an Escape no control took (`packages/design/src/shell/useDialog.ts`), stays open.
 test("Escape in the blocked-by box closes its editor and goes no further", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -1038,7 +1038,7 @@ test("an Escape that ends an IME composition leaves the blocked-by editor open w
  *  editor's, as Escape in its box is: the editor (its box named `box`) is closed, the row's
  *  control holds the focus again, and the press reached the window, where the page's own Escape
  *  that closes Details and the phone's Details sheet listens
- *  (`packages/design/src/shell/keymap.ts`, `useDialog.ts`), only marked taken, which that Escape
+ *  (`packages/design/src/shell/keymap.ts`, `packages/design/src/shell/useDialog.ts`), only marked taken, which that Escape
  *  passes over, or not at all, where the editor stopped it. */
 async function expectEscapeLeavesEditor(
   user: UserEvent,

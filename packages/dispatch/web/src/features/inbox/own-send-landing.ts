@@ -466,7 +466,7 @@ export function landWhereRowStood(
  *  A Reply keeps its row, but its record is armed for the same time, so a row that another write
  *  takes away while it is armed counts as the reader's too. A loss with nothing of the reader's
  *  armed, as a live read that takes the last row away once the own Send's read is in, leaves the
- *  focus on the body and scrolls nothing (`focus-place.ts`). Its hand-offs: a form an own Send
+ *  focus on the body and scrolls nothing (`packages/design/src/components/focus-place.ts`). Its hand-offs: a form an own Send
  *  took away with no row around it (`landAfterOwnSend`), the reading column's or view's own
  *  hand-off, and the hand-off of a focused list row (both in `Inbox.tsx`). */
 export function focusEmptyList(

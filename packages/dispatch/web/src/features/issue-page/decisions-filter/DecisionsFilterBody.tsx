@@ -532,7 +532,7 @@ export function DecisionsFilterBody({
   // that control, as Left goes to a row's parent in the outline. The outline's keys read every
   // row at the list's one level (`rows`), where Left says there is no level above, so the key is
   // taken here, before they read it: the key table passes over a press already taken
-  // (`keymap.ts`). It is taken on three of the keys' terms: with no modifier, not already taken,
+  // (`packages/design/src/shell/keymap.ts`). It is taken on three of the keys' terms: with no modifier, not already taken,
   // and not on a block that scrolls its own content, which the browser scrolls by the key
   // (`useTreeKeymap.ts`); such a block carries `KEPT_SCROLLER`, the mark
   // `components/scroll-box-names.ts` owns. The key table's other two terms, no composition and

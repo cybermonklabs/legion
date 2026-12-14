@@ -161,7 +161,7 @@ let thePageLeftTheWindowAt: number | undefined;
 /** Forgets where the page's own place-keeping left every box and the page itself: the unit-test
  *  preload, between tests. The record outlives the render that wrote it, and a test whose own
  *  scroll puts the window where an earlier test's correction left it would read that scroll as
- *  the page's (`ViewportAnchor.test.tsx`'s "the compensation in the page itself is the page's
+ *  the page's (`tests/shell/ViewportAnchor.test.tsx`'s "the compensation in the page itself is the page's
  *  own move"). */
 export function resetWhereThePageLeftIt(): void {
   thePageLeftBoxesAt = new WeakMap();
@@ -204,7 +204,7 @@ export function thePageLeftIt(scroller: HTMLElement | null): void {
  *  written for an approval request - so that writing is the page holding the reader's place,
  *  and every landing correction watching the same column reads it as such rather than as the
  *  reader taking the column over (`packages/dispatch/web/src/features/doc/refocus-when-settled.ts`). It can also move the box `across`
- *  pixels, where a landing brings a control the box's side cuts into view (`focus-place.ts`'s
+ *  pixels, where a landing brings a control the box's side cuts into view (`components/focus-place.ts`'s
  *  `scrollAcross`). A move across moves no place a watch reads - a reader's place is how far
  *  down the box they are, which is what is recorded - so it is recorded as the block axis
  *  stands, and the scroll it makes is told as the page's own like any other here. */

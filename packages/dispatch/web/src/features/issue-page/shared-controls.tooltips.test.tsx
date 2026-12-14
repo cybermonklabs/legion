@@ -1492,7 +1492,7 @@ const EVERY_MOUNT: readonly Mount[] = [
   subscribersAtHeartbeat,
 ];
 
-/** These two states belong to the inside title and colour cases. `SearchBox.test.tsx` checks
+/** These two states belong to the inside title and colour cases. `packages/design/tests/components/SearchBox.test.tsx` checks
  *  the titles outside `NoTooltips`. */
 const searchBoxes: Mount = {
   name: "SearchBox, empty and holding a query",
@@ -3569,7 +3569,7 @@ test("the colour judge passes a system colour under forced colours, and refuses 
   ]);
 });
 
-// The page's typeface holds only the characters of the package's `subset.sh`'s UNICODES, which the face's
+// The page's typeface holds only the characters of `packages/design/fonts/inter/subset.sh`'s UNICODES, which the face's
 // `unicode-range` in `@legion/design/css/base.css` repeats (`packages/design/tests/fonts/subset.test.ts` holds the two equal). A
 // character outside them is drawn in a face of the reader's own machine, at that face's width,
 // so the page draws such a glyph as an inline svg. A value the reader or a fixture wrote is no

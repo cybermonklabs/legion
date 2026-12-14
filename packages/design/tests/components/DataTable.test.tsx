@@ -1283,7 +1283,7 @@ test("a nearest-edge hand-off waits for an undrawn row and places its measured c
   });
   const drawRow = spyOn(box, "scrollTo").mockImplementation(() => {});
   // The box's own moves, in order: the hand-off's correction writes the box's `scrollTop`
-  // through the call that records it as the page's own move (`moveTheBox`, `readers-place.ts`).
+  // through the call that records it as the page's own move (`moveTheBox`, `shell/readers-place.ts`).
   const moves: number[] = [];
   const stopWatching = watchScrolls(({ element, how, with: args }) => {
     if (element === box && how === "scrollTop") moves.push(Number(args[0]));

@@ -642,7 +642,7 @@ function StageBox({
  * The box carries `hidden` while kept, so the slot is not drawn, is in no accessibility tree and
  * takes no focus, and every reader of the page that passes over what stands under `[hidden]`
  * passes over it: the chord's search for the view's tree (`reachPart`, `useIssueKeymap.ts`), the
- * focus hand-offs (`focus-place.ts`) and the browser rows. A Suspense boundary holds the slot:
+ * focus hand-offs (`packages/design/src/components/focus-place.ts`) and the browser rows. A Suspense boundary holds the slot:
  * its child suspends while kept (`HeldWhileKept`), and React then hides what the boundary drew
  * and renders none of it again, so no row of the kept slot reads the new address, and the answer
  * of a read it watches draws nothing, until it goes. Hiding it runs its layout effects' cleanups

@@ -71,7 +71,7 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
   );
   // Each element the page brings into view: through the call that records it as the page's own
-  // move (`placeInView`, `readers-place.ts`), or as the browser would scroll to it; happy-dom lays
+  // move (`placeInView`, `packages/design/src/shell/readers-place.ts`), or as the browser would scroll to it; happy-dom lays
   // nothing out, so each is only noted.
   const landed: Element[] = [];
   const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (

@@ -34,7 +34,7 @@ export function layRowsOut(rowSelector: string, first: number): () => void {
 }
 
 /** Lays rows out as `layRowsOut` does, and moves them by each vertical `window.scrollBy`, which
- *  the page asks for as (0, dy) through readers-place.ts's `moveTheBox`. `scrolls` gives each
+ *  the page asks for as (0, dy) through shell/readers-place.ts's `moveTheBox`. `scrolls` gives each
  *  call's arguments as a plain array; `restore` restores the scroll method, then the row boxes. */
 export function layRowsOutWithScroll(
   rowSelector: string,

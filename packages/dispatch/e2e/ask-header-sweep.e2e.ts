@@ -1270,7 +1270,7 @@ test("at a 20 px default font the cards' and records' headers hold their layout 
     const widths = headerWidths(LARGE_FONT);
     const card = atRem(CARD_HEADER, LARGE_FONT);
     // The shell switches to its compact bar under `xl` at the default font in force
-    // (`useDialog.ts`'s `COMPACT_VIEWPORT_QUERY`, `(width < 80rem)`), as the touch floor does:
+    // (`packages/design/src/shell/useDialog.ts`'s `COMPACT_VIEWPORT_QUERY`, `(width < 80rem)`), as the touch floor does:
     // here under `XL * LARGE_FONT`.
     for (const viewport of XL_SIDES) {
       const compact = viewport < XL * LARGE_FONT;
@@ -1357,7 +1357,7 @@ test("at a 20 px default font a closed issue's answered block's header holds its
   try {
     await setDefaultFont(page, LARGE_FONT);
     // The shell switches to its compact bar under `xl` at the default font in force
-    // (`useDialog.ts`'s `COMPACT_VIEWPORT_QUERY`, `(width < 80rem)`), as the touch floor does:
+    // (`packages/design/src/shell/useDialog.ts`'s `COMPACT_VIEWPORT_QUERY`, `(width < 80rem)`), as the touch floor does:
     // here under `XL * LARGE_FONT`.
     for (const viewport of XL_SIDES) {
       const compact = viewport < XL * LARGE_FONT;

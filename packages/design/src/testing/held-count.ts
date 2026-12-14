@@ -1,8 +1,8 @@
 /**
- * The count the act fixtures' components show, which `act-warnings.test.ts` runs in child
+ * The count the act fixtures' components show, which `tests/testing/act-warnings.test.ts` runs in child
  * `bun test`s. A fixture cannot import another fixture, which would register that file's rows, so
  * they share these from here. Each fixture keeps its own named components, since React's act
- * messages name the component and `act-warnings.test.ts` asserts that name.
+ * messages name the component and `tests/testing/act-warnings.test.ts` asserts that name.
  */
 
 import { useState } from "react";

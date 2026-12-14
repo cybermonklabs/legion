@@ -132,7 +132,7 @@ function FilterRow({ names }: { readonly names: readonly string[] }): ReactNode 
   );
 }
 
-/** Four chips of 100 px, by the words each draws, laid out as `ControlRow.test.tsx` lays them out
+/** Four chips of 100 px, by the words each draws, laid out as `packages/design/tests/components/ControlRow.test.tsx` lays them out
  *  (`layOutLine`): a 300 px line holds two of them beside `+2 more`. */
 const FOUR_CHIPS = { Alpha: 100, Beta: 100, Delta: 100, Gamma: 100 };
 

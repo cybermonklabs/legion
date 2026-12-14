@@ -127,7 +127,7 @@ const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
   "dot-success",
 ]);
 
-/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 55 read
+/** Each exported `ColorPair` constant of `theme/classes.ts` and the class-role token it renders: 55 read
  *  from `THEME_COLORS` and the 2 aliases `BADGE_LOW_BG` and `BADGE_LOW_TEXT`. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   BADGE_BLOCKING_BG: "badge-danger",
@@ -196,7 +196,7 @@ const TINT_TOKENS: readonly TokenRow[] = [["split-button-rule", "rgb(255 255 255
 // The baseline exports of the two modules of classes.
 // ------------------------------------------------------------------------------------------
 
-/** The baseline export names of the shared `shell-classes.ts`. */
+/** The baseline export names of the shared `theme/shell-classes.ts`. */
 const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "surfaceBg",
   "surfaceMutedBg",
@@ -254,7 +254,7 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "canvasText",
 ];
 
-/** The baseline export names of the shared `classes.ts`, including its interfaces. */
+/** The baseline export names of the shared `theme/classes.ts`, including its interfaces. */
 const BASE_CLASSES_EXPORTS: readonly string[] = [
   "ColorPair",
   "ContrastCheck",
@@ -588,10 +588,10 @@ function themeTokenProblems([token, light, dark]: TokenRow): string[] {
 }
 
 // ------------------------------------------------------------------------------------------
-// Reading `classes.ts`'s colour tables.
+// Reading `theme/classes.ts`'s colour tables.
 // ------------------------------------------------------------------------------------------
 
-/** `THEME_COLORS` of `classes.ts`: each class-role token's swatch names in each scheme. */
+/** `THEME_COLORS` of `theme/classes.ts`: each class-role token's swatch names in each scheme. */
 const THEME_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
   Object.entries(classes.THEME_COLORS).map(([token, pair]) => [
     token,
@@ -599,7 +599,7 @@ const THEME_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
   ])
 );
 
-/** `THEME_TINTS` of `classes.ts`: the tint tokens a class names, which no swatch renders. */
+/** `THEME_TINTS` of `theme/classes.ts`: the tint tokens a class names, which no swatch renders. */
 const THEME_TINT_NAMES: ReadonlySet<string> = new Set<string>(classes.THEME_TINTS);
 
 const PAGE_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map();

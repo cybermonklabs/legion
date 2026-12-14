@@ -100,7 +100,7 @@ async function focusToggle(page: Page, key: string, width: number): Promise<Loca
 }
 
 /** The choices of the view row's menu, which the row's one control opens below 1280 px: the
- *  shared display menu's rows, each a label around its radio (`DisplayMenu.tsx`). */
+ *  shared display menu's rows, each a label around its radio (`packages/design/src/components/DisplayMenu.tsx`). */
 async function menuItems(page: Page): Promise<Locator> {
   await presetChooser(page).click();
   const items = presetMenu(page).locator("label:has(input[type='radio'])");

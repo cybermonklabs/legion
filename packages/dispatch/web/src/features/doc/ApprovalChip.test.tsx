@@ -244,7 +244,7 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
 });
 
 // While a review the reader sent is out, the controls that would send another are held
-// (`held-press.ts`), never `disabled`, on every surface: a `disabled` control drops the focus the
+// (`packages/design/src/components/held-press.ts`), never `disabled`, on every surface: a `disabled` control drops the focus the
 // reader's press left on it to the page's body, and the Inbox's reading column then loses the
 // place it hands that focus on from. Approve keeps the focus and sends nothing more, and Request
 // changes is held beside it. In the Request changes dialog, the reason box, Cancel and the

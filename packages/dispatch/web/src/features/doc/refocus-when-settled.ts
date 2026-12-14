@@ -104,7 +104,7 @@ function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): bo
  * It runs only while nobody but the page itself has moved the page since this was called, so a
  * reader who moved on is never pulled back. Five things end it, and the first four are all "the
  * reader has the page now": an input that moves them, by the table of the reader's inputs the
- * page's keepers read too (`THE_READERS_INPUTS`, `readers-scroll.ts`) - a wheel, a finger that
+ * page's keepers read too (`THE_READERS_INPUTS`, `packages/design/src/shell/readers-scroll.ts`) - a wheel, a finger that
  * moves, a key whose own action scrolls or moves the focus, a shortcut of the page's that moves
  * them, such as one that focuses a header control or switches a tab; a scroll of the box
  * carrying the document that neither this watch's own corrections nor the page's own
@@ -139,7 +139,7 @@ function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): bo
  * What is not the reader is the page holding the reader still while it draws, in either of the
  * two ways it does that. The page's own place-keeping - `keepTheReadersPlace`, which scrolls
  * through `moveTheScroll` and is known by what it records there (`thePageLeftItThere`,
- * `readers-place.ts`) - and the browser's own scroll anchoring, which answers a growth above the
+ * `packages/design/src/shell/readers-place.ts`) - and the browser's own scroll anchoring, which answers a growth above the
  * document by scrolling the box by exactly what grew and so leaves the document standing on the
  * line of the box it was already on, moving nothing on the reader's screen. A growth either of
  * them answers moves this watch's target too, so it goes on watching from where they left the
@@ -152,7 +152,7 @@ function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): bo
  * only a scroll none of them made is the press's own movement - a drag on the scroll bar, which
  * ends this at once. Each correction's own scroll is recorded as the page's own, where the
  * keepers read it too (`thePageLeftIt`): the editor's focus scrolls the box through no call of
- * `readers-place.ts`, and read as the press's movement, a press held across a correction ended
+ * `packages/design/src/shell/readers-place.ts`, and read as the press's movement, a press held across a correction ended
  * this at that correction and opened the keepers' window on it, which took whatever grew
  * meanwhile as the reader's place.
  *
@@ -179,7 +179,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   /** The box carrying the document - a column in a reading pane, the page itself (`null`)
    *  where no column carries it. How far down it the reader is, and where its top stands, are
    *  the readers' own readings of a reader's place (`whereTheReaderIs` and `scrollportTop`,
-   *  `readers-place.ts`): a scroll of any other box, such as the margin landing on its own
+   *  `packages/design/src/shell/readers-place.ts`): a scroll of any other box, such as the margin landing on its own
    *  card, leaves that number where it was and is none of this watch's business. */
   const carryingBox = (): HTMLElement | null => (drawn === undefined ? null : whatScrolls(drawn));
   /** Which line of the box the drawn document stands on: the top of the document in the box's
@@ -272,7 +272,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     // or some other box's, which moved the document by nothing.
     if (at === left) return;
     // The page's own place-keeping put it there - the document's keeper (`keepTheReadersPlace`,
-    // through `moveTheScroll`), or another scroll the page made through `readers-place.ts`,
+    // through `moveTheScroll`), or another scroll the page made through `packages/design/src/shell/readers-place.ts`,
     // each of which records where it left the box (`thePageLeftItThere`). That is the page
     // moving what it draws, not the reader moving themselves, and the growth it answers is one
     // that moves this watch's target as well, so it goes on watching from where the page left
@@ -345,7 +345,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       refocus();
       const at = whereTheReaderIs(box);
       // The editor's own focus scroll (`focusBlock`, `focusMark`) moves the box through no call
-      // of `readers-place.ts`, so where it left the box is recorded there as the page's own:
+      // of `packages/design/src/shell/readers-place.ts`, so where it left the box is recorded there as the page's own:
       // the table of the reader's inputs reads the scroll by that record, and read as a held
       // press's movement it opened the keepers' window on this very correction.
       if (drawn !== undefined && at !== from) thePageLeftIt(box);

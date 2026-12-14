@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * subset.sh's values as the checks read them: the font file's SHA-256 and the characters it keeps
+ * fonts/inter/subset.sh's values as the checks read them: the font file's SHA-256 and the characters it keeps
  * (UNICODES), which `tests/fonts/subset.test.ts` holds the shipped file and the face's
  * `unicode-range` to. Applications use `subsetRanges` to check their text against those same
  * shipped characters.
@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 const subsetSh = readFileSync(join(import.meta.dir, "../../fonts/inter/subset.sh"), "utf8");
 
-/** The value of subset.sh's `name=` line. */
+/** The value of fonts/inter/subset.sh's `name=` line. */
 export function subsetScriptValue(name: string): string {
   const match = new RegExp(`^${name}=(\\S+)$`, "m").exec(subsetSh);
   if (match === null) {

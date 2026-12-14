@@ -451,7 +451,7 @@ test("Details opens on the properties and holds no conversation @phone", async (
       });
       await editLabels.click();
       await expect(page.getByRole("combobox", { name: "Search or create label" })).toBeVisible();
-      // The popover is drawn over the page, outside the drawer (`AnchoredPanel.tsx`), with no
+      // The popover is drawn over the page, outside the drawer (`packages/design/src/components/AnchoredPanel.tsx`), with no
       // role of its own: it is read as the box that holds the labels' listbox.
       const labelsPopover = page
         .getByRole("listbox", { name: "Labels options" })

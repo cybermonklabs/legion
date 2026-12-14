@@ -114,7 +114,7 @@ function copyBeside(elsewhere: boolean): ReactNode {
 }
 
 test("CopyButton writes its value, confirms briefly, and returns to idle", async () => {
-  // The confirmation clears itself on the product's own 1.5 s timer (`CopyButton.tsx`), which the
+  // The confirmation clears itself on the product's own 1.5 s timer (`components/CopyButton.tsx`), which the
   // wait below crosses on the fake clock rather than in real time.
   jest.useFakeTimers();
   const user = userOnFakeClock();

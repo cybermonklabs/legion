@@ -143,7 +143,7 @@ export function FormActions({
  *  and help (`children`). Escape in it, from the box, Save or Cancel, is the editor's: it closes
  *  the editor (`cancel`) and nothing around it. On a phone the editor sits in Details, a sheet that
  *  closes on Escape through the key registry's dialog binding (`useDialog`), which takes a press
- *  inside a field and passes over one already `defaultPrevented` (`keymap.ts`); unmarked, one
+ *  inside a field and passes over one already `defaultPrevented` (`packages/design/src/shell/keymap.ts`); unmarked, one
  *  Escape would close the editor and the whole sheet with it. A press stopped here reaches no
  *  listener above the form either. A press that ends an IME composition gives up what the reader
  *  was composing, not the editor: the form leaves it alone, unmarked, as the registry does. */

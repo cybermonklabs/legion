@@ -3858,7 +3858,7 @@ function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom
 // reader's scroll out of their sight, and the hand-off moved nothing. The rule: an element the
 // press watches counts as scrolled out of the reader's sight only where the window's scroll
 // position, or that of a box that clips it, differs from what it was at the last read that found
-// it in sight (`focus-place.ts`'s `readSight`), so a move of the page's own draw is handed on.
+// it in sight (`packages/design/src/components/focus-place.ts`'s `readSight`), so a move of the page's own draw is handed on.
 // Its engines: a focused control taken away with a parent, for which WebKit fires no `focusout`:
 // the clause of the `webkit` project that names the page-own focus row (e2e/README.md, "The
 // Playwright configuration").
@@ -4104,7 +4104,7 @@ test("no list of options on R2's pages lacks a text box: no page draws a native 
 // INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z;
 // measured in builds Job infra-3135-s-h-z2mdn at 3fce6150): at 390x664, with more narrowings on
 // than one line of chips holds, the chips stand in one strip that scrolls sideways
-// (`ControlRow.tsx`, the strip's `flex-nowrap ... overflow-x-auto`). On the Inbox, with the 17
+// (`packages/design/src/components/ControlRow.tsx`, the strip's `flex-nowrap ... overflow-x-auto`). On the Inbox, with the 17
 // chips this row puts on, the strip is 253 px wide with a scrollWidth of 2342 px, a scrollLeft
 // set to 120 reads back 120, and 14 chips stand right of the row's 24..366 px; the row grows from
 // 96 to 148 px and the first row moves 52 px, from 305 to 357 px. On the project List, with six
@@ -5210,7 +5210,7 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
           `390x664: "${name}" holds the focus with ${out.join(" and ")} the panel's visible box (the chip at ${chip}, the box at ${box}, the panel scrolled ${scrolled} px)`,
         ];
   });
-  // R1, R8 and the keyboard's own promise in ControlRow.tsx: below 640 px every chip is one the
+  // R1, R8 and the keyboard's own promise in packages/design/src/components/ControlRow.tsx: below 640 px every chip is one the
   // Filter panel lists at its top and the Tab key reaches whole, so a keyboard reader sees which
   // narrowing Enter takes off.
   expect(cut, cut.join("; ")).toEqual([]);
@@ -6894,7 +6894,7 @@ test("with rows of the project List marked, the Inbox drawer opened over the Lis
 // INFRA-3135, round 32 (the tester's), on the goal red team's O1 of 2026-11-30 13:40Z
 // (dispatch://INFRA-3135/comment/7a4bcdf4-2b2a-4f94-930f-b074948b4693): a landing of the Inbox
 // drawer's selection bar counts the project List's bar, which the drawer covers, as a cover at the
-// drawer's foot, since `barAtFoot()` (SelectionBar.tsx) takes the first selection bar in the
+// drawer's foot, since `barAtFoot()` (packages/design/src/components/SelectionBar.tsx) takes the first selection bar in the
 // document, the List's while List rows are marked. Measured on f3962b93 merged with main 8d354c25
 // in builds Job infra-3135-r32o1-fm25s, in Chromium, Firefox and WebKit at 1440x900 and 1280x800:
 // with two rows of the drawer marked and the mark of the row marked last 30 px above the drawer's
