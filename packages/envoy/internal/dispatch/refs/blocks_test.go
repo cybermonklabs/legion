@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -1111,6 +1112,220 @@ func TestAPassOverAnUnindexedVersionKeepsNoVersionByReading(t *testing.T) {
 				body, version, changedAt, sum, texts, at)
 		}
 	})
+}
+
+// The block-index reconciliation takes each version a write left to it in its own step, in order:
+// a version whose write listed its blocks is planned against the version before it, and over one
+// with no listing the index's rows are carried first (CarryRows) and the next version is planned
+// against where they stand. Each row runs those steps through the calls docs' planBlockIndex
+// makes, on a quoted list that a comment cites. A version that only respells the list, then an
+// edit of another block, keep the list's changed version, its time and its citation, and record no
+// text of it. A change and then its restore take the restoring version, with its time, its text
+// recorded there and the citation moved, whether this build or an older renderer wrote version 1.
+// A version 2 that is missing, that the parser refuses, or that holds the list twice shows no
+// continuity: every row it does not carry reads as different, none as the same, so the list takes
+// the version its text stands since and its citation moves.
+func TestEachOrderedStepDecidesAQuotedListsVersionAndCitation(t *testing.T) {
+	t.Parallel()
+	const unreadable = ":::unknown{#b1}\nBody.\n:::\n"
+	if _, err := pmdoc.ReadVersion(unreadable); err == nil {
+		t.Fatalf("the parser reads %q whole; the test needs a version it refuses", unreadable)
+	}
+	if _, err := pmdoc.ParseRendering(unreadable); err == nil {
+		t.Fatalf("the renderer reads %q back; the test needs a version it refuses", unreadable)
+	}
+	type history int
+	const (
+		respelled history = iota
+		changed
+		missing
+		refused
+		listedTwice
+	)
+	for _, row := range []struct {
+		name string
+		// legacy has an older renderer write version 1 in the other bullet's spelling.
+		legacy  bool
+		history history
+		// want is the version the list ends at: 1 keeps it, and its citation.
+		want int
+	}{
+		{name: "a respelling and then an unrelated edit keep the list's version", legacy: true, history: respelled, want: 1},
+		{name: "a change and then its restore take the restoring version", history: changed, want: 3},
+		{name: "an older renderer's list changed and then restored takes the restoring version", legacy: true, history: changed, want: 3},
+		{name: "a missing version 2 shows no continuity", legacy: true, history: missing, want: 3},
+		{name: "a version 2 the parser refuses shows no continuity", legacy: true, history: refused, want: 3},
+		{name: "a version 2 holding the list twice shows no continuity", legacy: true, history: listedTwice, want: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			tx := windowFixture(t)
+			artifact, refKey := createReferenceArtifact(t, tx, "WIND-1", "WIND", "ordered-steps-md")
+			spell := bulletSpeller(t)
+			var tree *pmdoc.Node
+			if row.legacy {
+				tree, _ = indexOtherRendererVersionOne(t, tx, artifact, spell("> {o} alpha\n> {o} bravo\n\nClosing paragraph.\n"),
+					[]struct{ nodeType, text string }{
+						{"blockquote", spell("> {o} alpha\n> {o} bravo")}, {"bullet_list", spell("{o} alpha\n> {o} bravo")},
+						{"paragraph", "alpha"}, {"paragraph", "bravo"}, {"paragraph", "Closing paragraph."},
+					})
+			} else {
+				var err error
+				if tree, err = pmdoc.ParseRendering(spell("> {w} alpha\n> {w} bravo\n\nClosing paragraph.\n")); err != nil {
+					t.Fatal(err)
+				}
+				markdown, blocks := renderedBlocks(t, tree)
+				indexVersion(t, tx, artifact, 1, pmdoc.RendererVersion, versionOneAt, markdown, blocks)
+			}
+			_, first := renderedBlocks(t, tree)
+			if len(first) != 5 || first[1].Type != "bullet_list" {
+				t.Fatalf("version 1 holds the blocks %+v, want a quote, its list, two items' paragraphs and a closing paragraph", first)
+			}
+			list := first[1].ID
+			citation := Target{Kind: "block", ID: refKey + "#" + list}
+			insertReference(t, tx, "comment", createReferenceComment(t, tx, "WIND-1"), citation.Kind, citation.ID)
+
+			item := tree.Children[0].Children[0].Children[1].Children[0].Children[0]
+			closing := tree.Children[1].Children[0]
+			atTwo, atThree := versionOneAt.Add(time.Hour), versionOneAt.Add(2*time.Hour)
+			var carried *CarriedRows
+			var secondCounts ReadingCounts
+			var secondCited []Target
+			switch row.history {
+			case respelled, changed:
+				if row.history == changed {
+					item.Text = "brava"
+				}
+				markdown, blocks := renderedBlocks(t, tree)
+				secondCounts, secondCited = orderedStep(t, tx, artifact, 2, atTwo, markdown, blocks, nil)
+				item.Text = "bravo"
+			case missing:
+				carried = carryStep(t, tx, artifact, 2, "")
+			case refused:
+				insertRenderedVersion(t, tx, artifact, 2, unreadable, pmdoc.RendererVersion, atTwo)
+				carried = carryStep(t, tx, artifact, 2, unreadable)
+			case listedTwice:
+				markdown, _ := renderedBlocks(t, tree)
+				twice := markdown[:strings.Index(markdown, "\n\nClosing paragraph.")] + "\n\n" + markdown
+				insertRenderedVersion(t, tx, artifact, 2, twice, pmdoc.RendererVersion, atTwo)
+				carried = carryStep(t, tx, artifact, 2, twice)
+			}
+			if row.history != changed {
+				closing.Text = "Closing paragraph, reworded."
+			}
+			markdown, blocks := renderedBlocks(t, tree)
+			thirdCounts, thirdCited := orderedStep(t, tx, artifact, 3, atThree, markdown, blocks, carried)
+
+			body := markdown[blocks[1].From:blocks[1].To]
+			switch row.history {
+			case respelled:
+				if secondCounts != (ReadingCounts{Same: 2}) || thirdCounts != (ReadingCounts{Different: 1}) {
+					t.Errorf("the steps count %+v and %+v, want the quote and its list the same, then the closing paragraph different",
+						secondCounts, thirdCounts)
+				}
+			case changed:
+				if secondCounts != (ReadingCounts{Different: 3}) || thirdCounts != (ReadingCounts{Different: 3}) {
+					t.Errorf("the steps count %+v and %+v, want the quote, its list and the item's paragraph different at each",
+						secondCounts, thirdCounts)
+				}
+				if !slices.Contains(secondCited, citation) {
+					t.Errorf("the change at version 2 left the list's citation unmoved: %+v", secondCited)
+				}
+			default:
+				if thirdCounts != (ReadingCounts{Different: 5}) {
+					t.Errorf("version 3 counts %+v, want each of its five blocks different and none the same", thirdCounts)
+				}
+			}
+			if row.want == 1 {
+				if slices.Contains(secondCited, citation) || slices.Contains(thirdCited, citation) {
+					t.Errorf("the respelled list's citation moved: %+v at version 2, %+v at version 3", secondCited, thirdCited)
+				}
+				var later int
+				if err := tx.QueryRow(ctx, `
+					select count(*) from document_block_texts where artifact_id = $1 and block_id = $2 and version > 1
+				`, artifact, list).Scan(&later); err != nil {
+					t.Fatal(err)
+				}
+				if version, at, sum, _ := indexedChange(t, tx, artifact, list, 3); version != 1 || !at.Equal(versionOneAt) ||
+					sum != BlockTextSum(body) || later != 0 {
+					t.Errorf("the respelled list stands at version %d (%s), sum %s, with %d later texts; want version 1 (%s), its sum now and no later text",
+						version, at, sum, later, versionOneAt)
+				}
+				return
+			}
+			if !slices.Contains(thirdCited, citation) {
+				t.Errorf("version 3 left the list's citation unmoved: %+v", thirdCited)
+			}
+			wantAt := atThree
+			if row.want == 2 {
+				wantAt = atTwo
+			}
+			if version, at, sum, texts := indexedChange(t, tx, artifact, list, row.want); version != row.want || !at.Equal(wantAt) ||
+				sum != BlockTextSum(body) || !slices.Equal(texts, []string{body}) {
+				t.Errorf("the list stands at version %d (%s), sum %s, texts at version %d %q; want version %d (%s), its sum and its text %q",
+					version, at, sum, row.want, texts, row.want, wantAt, body)
+			}
+		})
+	}
+}
+
+// orderedStep stores markdown as version number of document artifact, as this build writes it at
+// at, and indexes blocks for it as the reconciliation's step does (docs' planBlockIndex): planned
+// against carried where the index does not hold the version before it, kept across another
+// renderer's spelling where that applies (KeepRespelled), and written. It answers the readings the
+// plan counted and the cited blocks it moved.
+func orderedStep(t *testing.T, tx pgx.Tx, artifact string, number int, at time.Time, markdown string, blocks []model.ArtifactBlock, carried *CarriedRows) (ReadingCounts, []Target) {
+	t.Helper()
+	ctx := context.Background()
+	insertRenderedVersion(t, tx, artifact, number, markdown, pmdoc.RendererVersion, at)
+	index, err := ReadBlockIndex(ctx, tx, artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := ReadIndexedVersion(ctx, tx, artifact, number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := VersionBlocks{ArtifactID: artifact, Record: record, Number: number, At: at, Markdown: markdown, Blocks: blocks}
+	if !index.IndexedThrough(number) {
+		version.Carried = carried
+	}
+	indexing, err := PlanBlocks(ctx, tx, index, BlockIndexMarkingRule, at, version)
+	if err != nil || !indexing.Won() {
+		t.Fatalf("plan version %d: won %t, %v", number, indexing.Won(), err)
+	}
+	if err := indexing.KeepRespelled(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	cited, err := indexing.Cited(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		indexing.Queue(batch)
+		return nil
+	}); err != nil {
+		t.Fatalf("write version %d: %v", number, err)
+	}
+	return indexing.Readings(), cited
+}
+
+// carryStep carries the index's rows of document artifact through version number, whose stored
+// text is markdown, "" where the version holds none, as the reconciliation does over a version
+// whose write listed no blocks (docs' advanceIndexTo).
+func carryStep(t *testing.T, tx pgx.Tx, artifact string, number int, markdown string) *CarriedRows {
+	t.Helper()
+	ctx := context.Background()
+	index, err := ReadBlockIndex(ctx, tx, artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carried, err := CarryRows(ctx, tx, index, artifact, number, markdown, nil)
+	if err != nil {
+		t.Fatalf("carry the rows through version %d: %v", number, err)
+	}
+	return &carried
 }
 
 // A version that changes a block's text, a mark, an attribute, the id of a typed block it holds,
