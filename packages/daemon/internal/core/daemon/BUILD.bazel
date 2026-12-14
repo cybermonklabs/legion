@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "daemon",
     srcs = [
+        "route_workflow_delivery.go",
         "table.go",
         "workflow.go",
     ],
@@ -10,6 +11,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/delivery",
         "//packages/daemon/internal/core/workflow",
     ],
 )
@@ -19,6 +21,7 @@ go_test(
     srcs = [
         "generate_test.go",
         "lean_test.go",
+        "route_workflow_delivery_test.go",
         "table_test.go",
         "workflow_lean_test.go",
         "workflow_test.go",
@@ -27,6 +30,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon/leancopy",
+        "//packages/daemon/internal/core/delivery",
         "//packages/daemon/internal/core/leancodec",
         "//packages/daemon/internal/core/leanlink",
         "//packages/daemon/internal/core/workflow",
