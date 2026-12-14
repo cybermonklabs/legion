@@ -303,7 +303,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			}
 			wait := checks.storedWait(r.key)
 			if wait.NextChange == nil || len(wait.NextChange.Reasons) != 1 ||
-				wait.NextChange.Reasons[0].Kind != record.DefectKindProduction {
+				wait.NextChange.Reasons[0].Kind != record.DefectKindProduction || wait.NextChange.Reasons[0].Text == "" {
 				t.Fatalf("the change names no carried production failure: %+v", wait.NextChange)
 			}
 			failure := wait.NextChange.Reasons[0]
@@ -322,6 +322,9 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 					!slices.ContainsFunc(current.ReassessmentReasons(checks.issueRow(r.key)), func(d record.WaitReason) bool { return d.ID == failure.ID }) {
 					t.Fatalf("%s: task does not identify its current assessment and carried failure: %s; check %+v; errors %v, %v",
 						assertion, prompt.Message, current, openingErr, idErr)
+				}
+				if !strings.Contains(prompt.Message, failure.Text) {
+					t.Fatalf("%s: task does not name carried failure %d's text %q: %s", assertion, failure.ID, failure.Text, prompt.Message)
 				}
 				if take {
 					tester.answer()
@@ -597,14 +600,14 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			// The operator's view of the claim withholds the look id (api's withheldTask), so the
 			// claim's stored task is where it is read.
 			current := readProductionCheck(t, r.st.Pool(), r.records, r.key).CurrentLookID()
-			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the claim's stored task to name the current look", func() bool {
+			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the claim's stored task to name the current look and carried failure's text", func() bool {
 				var task string
 				if err := r.st.Pool().QueryRow(t.Context(), `select task from pending_task_deliveries where claim_token = $1`,
 					string(tester.token)).Scan(&task); err != nil {
 					return false
 				}
 				id, err := lookIDOf(task)
-				return err == nil && id == current
+				return err == nil && id == current && strings.Contains(task, failure.Text)
 			})
 			session := tester.session
 			if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(tester.token)+"/retry",

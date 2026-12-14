@@ -2648,7 +2648,7 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 				!reflect.DeepEqual(assessment.ReassessmentReasons(current), carried.Reasons) {
 				t.Fatalf("the containing-merge reassessment lost its current retained-merge/failure binding: %+v", assessment)
 			}
-			assertTarget := func() {
+			assertTarget := func(task string) {
 				t.Helper()
 				var got string
 				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
@@ -2659,6 +2659,12 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 				if got != target || lookResultBasis(after, recorded.SHA, got) != target || lookResultBasis(branch, recorded.SHA, got) != recorded.SHA {
 					t.Fatalf("the reassessment's production target = %s, after_merge basis %s, default_branch basis %s; want %s, %s and the recorded %s",
 						got, lookResultBasis(after, recorded.SHA, got), lookResultBasis(branch, recorded.SHA, got), target, target, recorded.SHA)
+				}
+				if line := newsLine(t, task, "Check c-after, "); !strings.Contains(line, target) {
+					t.Fatalf("the reassessment's task line of c-after = %q, want it to name the production target %s", line, target)
+				}
+				if line := newsLine(t, task, "Check c-default, "); !strings.Contains(line, recorded.SHA) {
+					t.Fatalf("the reassessment's task line of c-default = %q, want it to name the recorded merge %s", line, recorded.SHA)
 				}
 			}
 			starts := rig.lookStarts(waitRoot)
@@ -2672,7 +2678,7 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 				!record.LookHolds(&current, &assessment, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 				t.Fatalf("the reassessment's delivered look lost its current identity: %+v", start)
 			}
-			assertTarget()
+			assertTarget(start.Task)
 			assertActive()
 
 			// Reuse the normal-look boot fixture: only the current look's ID is missing.
@@ -2699,7 +2705,7 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 				!reflect.DeepEqual(assessment.ReassessmentReasons(current), carried.Reasons) {
 				t.Fatalf("boot did not preserve the reassessment's current generation, failure binding and new look fence: %+v", start)
 			}
-			assertTarget()
+			assertTarget(starts[2].Task)
 			assertActive()
 
 			// Passing results alone cannot replace the current production assessment.

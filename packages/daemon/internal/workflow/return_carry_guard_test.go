@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -44,8 +45,14 @@ func TestANextChangeNamesADefectAnEarlierReturnCarriedOnce(t *testing.T) {
 	if err := rig.pool.QueryRow(t.Context(), `select carried_task from defects where id = $1`, id).Scan(&task); err != nil || task != "" {
 		t.Fatalf("defect %d's carried task once the change carries it = %q, %v; want none, since a change's carry names no task", id, task, err)
 	}
-	named := bulleted(reasonLines([]record.Defect{{ID: id, Kind: record.DefectKindDefect, Text: text}}))
+	named := fmt.Sprintf("- %d (defect) %s", id, text)
 	if got := strings.Count(starts[0].Task, named); got != 1 {
 		t.Fatalf("a's first start of the change names defect %d's reason line %d times, want once: %q", id, got, starts[0].Task)
+	}
+	if _, listed, found := strings.Cut(starts[0].Task, "This next change carries these reasons, which its work takes:"); !found || !strings.Contains(listed, named) {
+		t.Fatalf("a's first start of the change names defect %d's reason line outside the change's list of its reasons: %q", id, starts[0].Task)
+	}
+	if strings.Contains(starts[0].Task, "This return carries these defects of the change, which your work takes:") {
+		t.Fatalf("a's first start of the change lists defects a return carries: %q", starts[0].Task)
 	}
 }

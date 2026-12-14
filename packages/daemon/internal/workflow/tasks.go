@@ -171,12 +171,12 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			if err != nil {
 				return err
 			}
-			open, err := e.childrenHoldingStart(ctx, tx, s.issue, steps[0], pr)
+			holding, err := e.childrenHoldingStart(ctx, tx, s.issue, steps[0], pr)
 			if err != nil {
 				return err
 			}
-			if len(open) > 0 {
-				if err := e.holdFirstStep(ctx, tx, s, steps[0], cause, startReason, open, readmission); err != nil {
+			if len(holding) > 0 {
+				if err := e.holdFirstStep(ctx, tx, s, steps[0], cause, startReason, holding, readmission); err != nil {
 					return err
 				}
 				if err := readAgain(); err != nil {

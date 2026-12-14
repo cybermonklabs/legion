@@ -238,7 +238,9 @@ func statusRow(key string, write record.StatusWrite) string {
 }
 
 // noticeRow names notice by its kind, its role and each line its reason lists (reasonLines'
-// bullets: a reason's id, its kind and what it says), never by the words the notice tells its role.
+// bullets: a reason's id, its kind and what it says), not by the words around that list. A reason
+// that lists no line is named whole: it is then the one fact the notice carries, such as a child's
+// status.
 func noticeRow(key string, notice record.Notice) string {
 	var listed []string
 	for line := range strings.SplitSeq(notice.Reason, "\n") {
@@ -246,7 +248,11 @@ func noticeRow(key string, notice record.Notice) string {
 			listed = append(listed, line)
 		}
 	}
-	return fmt.Sprintf("%s notice %s to %s: %s", key, notice.Kind, notice.Role, strings.Join(listed, "\n"))
+	named := notice.Reason
+	if len(listed) > 0 {
+		named = strings.Join(listed, "\n")
+	}
+	return fmt.Sprintf("%s notice %s to %s: %s", key, notice.Kind, notice.Role, named)
 }
 
 func superviseRow(key string, op record.SuperviseOp, role claim.Role, at phase.Phase, generation uint64, tasked bool) string {
