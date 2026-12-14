@@ -964,7 +964,8 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 // forwardMergeOnly returns both carry rules as a ForwardMergeAnswer for pair: only clean base
 // merges, and base merges that may also resolve conflicts. From must be an ancestor, and every
 // added commit that base lacks must have exactly two parents, at least one of which base holds,
-// in either order.
+// in either order, and that parent must add ancestry the other lacks (addsBaseAncestry): a commit
+// whose base parent the other parent already holds merges nothing, whatever tree it records.
 // A clean re-merge must write the recorded tree; a conflict counts only for the second rule.
 // It also lists every conflict merge among From..To that base lacks, even when From is not an
 // ancestor or another new commit prevents carry: a merge of the base that has more than two
@@ -1031,6 +1032,13 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 			merges = append(merges, commit[0])
 			continue
 		}
+		adds, err := g.addsBaseAncestry(ctx, added, commit[2], commit[3])
+		if err != nil {
+			return ForwardMergeAnswer{}, err
+		}
+		if !adds {
+			baseOnly = false
+		}
 		verdict, err := r.conflictMerges.get(ctx, commit[0], func() (remergeVerdict, error) {
 			if pause := remergePause; pause != nil {
 				pause(commit[0])
@@ -1062,6 +1070,25 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 		}
 	}
 	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: baseOnly && len(merges) == 0, BaseMergesOnly: baseOnly, ConflictMerges: merges}, nil
+}
+
+// addsBaseAncestry says whether a merge of first and second merges the base forward: a parent the
+// base holds, one that added lacks (what the merge's head adds to the base), is not an ancestor of
+// the other parent.
+func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool, first, second string) (bool, error) {
+	for _, parents := range [][2]string{{first, second}, {second, first}} {
+		if added[parents[0]] {
+			continue
+		}
+		held, err := g.isAncestor(ctx, parents[0], parents[1])
+		if err != nil {
+			return false, err
+		}
+		if !held {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // maintain rolls the clone's small promisor packs into one, keeps keepFetchedRefs fetched refs,

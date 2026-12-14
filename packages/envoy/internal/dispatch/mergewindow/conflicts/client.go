@@ -130,11 +130,11 @@ func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 // ForwardMergeOnly accepts only clean base merges whose re-merge writes the recorded tree;
 // BaseMergesOnly also accepts base merges whose re-merge conflicts. Both require From to be an
 // ancestor of To and each commit From..To adds that Base lacks to have two parents, at least one
-// held by Base in either position. It also lists the conflict merges of each range, even when
-// From is not an ancestor of To. The worker answers at most 64 pairs a request and refuses more,
-// so ForwardMerges sends any number of pairs 64 at a time, one request after another, each under
-// ctx and, where ctx has a deadline, carrying it as the request's Deadline, by which the worker
-// answers what it has.
+// held by Base in either position and adding ancestry the other lacks. It also lists the conflict
+// merges of each range, even when From is not an ancestor of To. The worker answers at most 64
+// pairs a request and refuses more, so ForwardMerges sends any number of pairs 64 at a time, one
+// request after another, each under ctx and, where ctx has a deadline, carrying it as the
+// request's Deadline, by which the worker answers what it has.
 // The response holds one answer per pair, in the pairs' order: the answers of each request that
 // completed, and, for each pair of a request that failed or answered the wrong number of pairs,
 // or that was never sent because ctx had ended, an error answer saying which. A request that
