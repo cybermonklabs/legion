@@ -25,9 +25,9 @@ theorem SR.trans {c d e : Ctx} (h₁ : SR c d) (h₂ : SR d e) : SR c e :=
     Rel2.trans (R := IR) (fun _ _ _ h h' => IR.trans h h') h₁.is h₂.is, h₂.paused.trans h₁.paused⟩
 
 theorem SR.wanted {c d : Ctx} (h : SR c d) {a : Agent} (ha : a ∈ c.s.agents) (hw : c.s.wanted a = true) :
-    ∃ a' ∈ d.s.agents, a'.key = a.key ∧ d.s.wanted a' = true := by
+    ∃ a' ∈ d.s.agents, a'.key = a.key ∧ a'.issue = a.issue ∧ d.s.wanted a' = true := by
   obtain ⟨a', ha', hr⟩ := h.ag.mem_left ha
-  exact ⟨a', ha', hr.1, wanted_mono hr h.paused (issueOf_IR h.is hr.2.2.1) hw⟩
+  exact ⟨a', ha', hr.1, hr.2.2.1, wanted_mono hr h.paused (issueOf_IR h.is hr.2.2.1) hw⟩
 
 theorem rel2_map_if {α : Type} {R : α → α → Prop} (hR : ∀ a, R a a) (p : α → Bool) (f : α → α)
     (hf : ∀ a, R a (f a)) (l : List α) : Rel2 R l (l.map fun a => if p a then f a else a) :=
