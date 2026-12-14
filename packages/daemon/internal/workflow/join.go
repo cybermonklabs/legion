@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -29,19 +30,22 @@ import (
 // it would return the task before the others reported.
 
 // joinAt is the place of each step that stands at place on w's task: the step at place and each
-// step after it that the plan joins to it (record.PlanStep.Together), in place order. It is place
-// alone where none is joined to it, and none where place holds no step of the task (its retro, its
-// merge, no act) or the run has no plan rows, which joins nothing. A move into the phase of a later
-// step of a join stands at that step's own place, where it runs alone.
+// step after it that the plan joins to it (record.PlanStep.Together), up to the place plan.JoinEnd
+// names, in place order. It is place alone where none is joined to it, and none where place holds
+// no step of the task (its retro, its merge, no act) or the run has no plan rows, which joins
+// nothing. A move into the phase of a later step of a join stands at that step's own place, where
+// it runs alone.
 func (w Walk) joinAt(place record.TaskPlace) []int {
 	if !w.Stored || place.Kind != record.PlaceStep || place.Position < 1 || place.Position > len(w.Steps) {
 		return nil
 	}
-	at := []int{place.Position}
-	for next := place.Position + 1; next <= len(w.Steps) && w.Steps[next-1].Together; next++ {
-		at = append(at, next)
+	steps := w.Steps
+	last := plan.JoinEnd(len(steps), place.Position, func(at int) bool { return steps[at-1].Together })
+	places := make([]int, 0, last-place.Position+1)
+	for at := place.Position; at <= last; at++ {
+		places = append(places, at)
 	}
-	return at
+	return places
 }
 
 // joins says whether w's task stands at the first step of a join, where its steps run together.
@@ -84,20 +88,20 @@ func (w Walk) agentsAt() []claim.Agent {
 }
 
 // joinedTable is StoredTableOf(line) for a task on steps, by place: row for row StoredTableOf's
-// where steps join none. For each join, the rows of the triggers of its steps (stepRows) are rows
-// of the phase and the place of its first step too, where the join stands, beside the rows of each
-// step's own phase and place, where a move into a later step of it runs that step alone; and each
-// pass out of a step of the join moves to the step after its last (done at that last step where the
-// join ends a line with no retro), while each fail returns as stepRows and StoredTableOf say. The
-// report of one step of a join moves nothing by itself: the join moves once each of its steps has
-// reported (settleJoin), on the trigger of what they came to.
+// where steps join none. A join reaches from its first step to its last, the place plan.JoinEnd
+// names from the first, and the next join is looked for from the step after that last. For each
+// join, the rows of the triggers of its steps (stepRows) are rows of the phase and the place of its
+// first step too, where the join stands, beside the rows of each step's own phase and place, where
+// a move into a later step of it runs that step alone; and each pass out of a step of the join
+// moves to the step after its last (done at that last step where the join ends a line with no
+// retro), while each fail returns as stepRows and StoredTableOf say. The report of one step of a
+// join moves nothing by itself: the join moves once each of its steps has reported (settleJoin),
+// on the trigger of what they came to.
 func joinedTable(line []phase.Phase, steps []record.PlanStep) []Row {
 	rows := StoredTableOf(line)
+	together := func(at int) bool { return steps[at-1].Together }
 	for first := 1; first <= len(steps); first++ {
-		last := first
-		for last < len(steps) && steps[last].Together {
-			last++
-		}
+		last := plan.JoinEnd(len(steps), first, together)
 		if last > first {
 			rows = joinRows(rows, line, first, last)
 		}

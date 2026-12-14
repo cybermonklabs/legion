@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -234,9 +235,10 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // merge ({merge 0}). That phase's Dispatch status is queued through Engine.status, since the hold
 // wrote none and the record still holds the status of the last step (PhaseStatus(held) is empty).
 // The phase's worker is started with the task the pass of the last step would have started it with
-// (transition): the reports of the task's final step or join, each its handoff, or the verdict of
-// a role of the deployment, which writes none, as the hold kept them on their own phases rows, and
-// the pull request. Its start raises its entry and the count of starts of its place (start, which
+// (transition): the reports of the task's final step or of the join it ends, from the place
+// plan.JoinStart names back from the last step, each its handoff, or the verdict of a role of the
+// deployment, which writes none, as the hold kept them on their own phases rows, and the pull
+// request. Its start raises its entry and the count of starts of its place (start, which
 // writes its step), not restart, which raises neither, since this act never ran. On the line of
 // the retro beside the merge the merger starts so, or, on a pull request GitHub has already
 // merged, the merge step alone, whose merge the move then takes where it merged into no other
@@ -298,14 +300,11 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, err
 	}
 	last, _ := record.StepRowOf(rows, claim.Role(w.Steps[len(steps)-1].Role), w.Task, len(steps))
-	// Together links each step to its predecessor, so the final join begins where that link
-	// stops. Keep only that group's rows, in place order; a serial last step leaves reports nil
-	// (moveReport).
+	// The final join begins at the place plan.JoinStart names back from the last step, where the
+	// link of each step to the one before it (Together) stops. Keep only that join's rows, in place
+	// order; a last step that runs alone leaves reports nil (moveReport).
 	var reports []record.PhaseRow
-	first := len(steps)
-	for first > 1 && w.Steps[first-1].Together {
-		first--
-	}
+	first := plan.JoinStart(len(steps), func(at int) bool { return w.Steps[at-1].Together })
 	if first < len(steps) {
 		reports = make([]record.PhaseRow, len(steps)-first+1)
 		for place := first; place < len(steps); place++ {

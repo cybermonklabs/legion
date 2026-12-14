@@ -35,20 +35,45 @@ func Written(steps []Step) []string {
 	return words
 }
 
+// JoinEnd is the place (from 1) of the last step that runs together with the step at place at, in
+// a task of n steps where together(p) says whether the step at place p runs together with the step
+// before it (Step.Together): at itself where the step after it runs alone. It asks 1 ≤ at ≤ n,
+// and asks together only of the places after at, up to n, so never together(1). It and JoinStart
+// are the one Go rule of a join's reach: each caller keeps its own guards before it asks, and the
+// SQL readers of a join keep their own rule, since SQL cannot call Go.
+func JoinEnd(n, at int, together func(place int) bool) int {
+	end := at
+	for end < n && together(end+1) {
+		end++
+	}
+	return end
+}
+
+// JoinStart is the place (from 1) of the first step of the join that holds the step at place at,
+// where together(p) says whether the step at place p runs together with the step before it
+// (Step.Together): at itself where the step at at runs together with no step before it. It asks
+// 1 ≤ at ≤ n, n the task's count of steps, and asks together only of at and the places before it
+// down to 2, never together(1): the step at place 1 has no step before it, whatever its flag says.
+func JoinStart(at int, together func(place int) bool) int {
+	start := at
+	for start > 1 && together(start) {
+		start--
+	}
+	return start
+}
+
 // joins is each join of steps, a run of two or more steps each but the first of which runs
 // together with the step before it (Step.Together), in step order: the part of steps it is and the
-// place (from 1) of its first step.
+// place (from 1) of its first step. Each join reaches as JoinEnd says.
 func joins(steps []Step) []join {
 	var found []join
-	for first := 0; first < len(steps); {
-		end := first + 1
-		for end < len(steps) && steps[end].Together {
-			end++
+	together := func(place int) bool { return steps[place-1].Together }
+	for first := 1; first <= len(steps); {
+		last := JoinEnd(len(steps), first, together)
+		if last > first {
+			found = append(found, join{steps: steps[first-1 : last], at: first})
 		}
-		if end-first > 1 {
-			found = append(found, join{steps: steps[first:end], at: first + 1})
-		}
-		first = end
+		first = last + 1
 	}
 	return found
 }
