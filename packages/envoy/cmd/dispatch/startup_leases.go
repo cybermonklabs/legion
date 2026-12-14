@@ -20,8 +20,8 @@ func (startup *startupState) openLeasePool() {
 	// on. A boot that cannot open it is a boot whose loops would each run everywhere, so it ends
 	// here.
 	//
-	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
+	// Most loops sleep on a database nobody writes. The check states settler still sweeps each
+	// second, and the periodic loops described below retain their own timers.
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
