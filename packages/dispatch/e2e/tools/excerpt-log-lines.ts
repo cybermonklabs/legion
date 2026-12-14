@@ -4,13 +4,13 @@
  *  events the server owes for an excerpt, the events it must not log (`absent`) and the nodes of
  *  the reads that drew it; those values are made by the row, not read. This tool reads the run's
  *  output, where the server's `log/slog` lines go, and writes, for each owed event, every line the
- *  server logged of that event for one of those nodes, and for each absent event every line it
- *  logged of it for a node that no read of the report owes that event for. Body reads marked
- *  `per_read` require exactly one agreeing event per distinct observed read, counted per row
- *  and node from its first observed request onward; repeated evidence references count once.
- *  Other owed events require at least one agreeing line. It exits 1 for a missing event, a body
- *  count or attribute mismatch, or an absent event with a line. With `--require-events`, a report
- *  whose rows owe no event fails too. */
+ *  server logged of that event for one of those nodes. Absence checks use each captured request
+ *  interval, or, for legacy evidence, nodes no read owes that event for. Body reads marked
+ *  `per_read` require one unambiguously attributable event inside each captured request interval.
+ *  Copied request identities count once, and no physical log record can satisfy two obligations.
+ *  Other owed events require at least one agreeing line. It exits 1 for missing, ambiguous or
+ *  conflicting evidence, wrong body attributes or counts, or an absent event with a line.
+ *  With `--require-events`, a report whose rows owe no event fails too. */
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -46,6 +46,9 @@ interface OwedRead {
   readonly to?: string;
   readonly startedAt?: string;
   readonly startedAtMs?: number;
+  readonly endedAt?: string;
+  readonly endedAtMs?: number;
+  readonly requestId?: string;
 }
 
 /** An `owed_log` a row's evidence holds: the excerpt, the nodes of its reads, the events it owes
@@ -128,120 +131,237 @@ function attachedEvidence(report: unknown): { row: string; evidence: unknown }[]
   return found;
 }
 
+export interface MatchedRecord {
+  readonly lineNumber: number;
+  readonly line: string;
+  readonly time: string;
+  readonly timestampStartNs: string | null;
+  readonly timestampEndNs: string | null;
+}
+
+interface AmbiguousRecord extends MatchedRecord {
+  readonly reason: string;
+  readonly candidates: {
+    readonly row: string;
+    readonly excerpt: string;
+    readonly requestId?: string;
+  }[];
+}
+
 export interface MatchedEvent {
   readonly row: string;
   readonly excerpt: string;
   readonly nodes: readonly string[];
   readonly owed: OwedEvent;
-  /** Every line the server logged of the event for one of the nodes, with agreeing fields. */
   readonly lines: readonly string[];
+  readonly records: readonly MatchedRecord[];
   readonly expected?: number;
   readonly reads?: readonly OwedRead[];
   readonly unexpected?: readonly string[];
+  readonly ambiguous?: readonly AmbiguousRecord[];
+  readonly problems?: readonly string[];
 }
 
-/** The server lines of `log`, each a `log/slog` record. */
-function serverLines(log: string): ServerLine[] {
-  return log.split("\n").flatMap((line) => {
+interface EventMatch extends MatchedEvent {
+  lines: string[];
+  records: MatchedRecord[];
+  unexpected: string[];
+  ambiguous: AmbiguousRecord[];
+  problems: string[];
+}
+
+interface Interval {
+  readonly start: bigint;
+  readonly end: bigint;
+}
+
+function serverLines(log: string): (ServerLine & { lineNumber: number })[] {
+  return log.split("\n").flatMap((line, index) => {
     const parsed = parseServerLine(line);
-    return parsed === undefined ? [] : [parsed];
+    return parsed === undefined ? [] : [{ ...parsed, lineNumber: index + 1 }];
   });
 }
 
-/** Matches owed events to server lines. Body reads are grouped by row, node and expected fields:
- *  their request identities prevent copied evidence from multiplying the expected count, and
- *  their first request excludes earlier seed reads. Lines with wrong fields remain unexpected
- *  even when enough agreeing lines exist. */
+function timestampInterval(time: string): Interval | undefined {
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$/.exec(time);
+  if (match === null) return undefined;
+  const [, seconds, fraction = "", zone] = match;
+  const epoch = Date.parse(`${seconds}${zone}`);
+  if (!Number.isFinite(epoch)) return undefined;
+  // slog truncates its timestamp: a millisecond label is a bucket, not an exact instant.
+  const start = BigInt(epoch) * 1_000_000n + BigInt(fraction.padEnd(9, "0"));
+  return { end: start + 10n ** BigInt(9 - fraction.length), start };
+}
+
+function requestInterval(read: OwedRead): Interval | undefined {
+  const start = read.startedAtMs;
+  const end = read.endedAtMs;
+  if (
+    typeof start !== "number" ||
+    !Number.isFinite(start) ||
+    typeof end !== "number" ||
+    !Number.isFinite(end) ||
+    end < start
+  ) {
+    return undefined;
+  }
+  // Rounding inward must not turn a boundary-straddling record into a proven in-request event.
+  const nanos = (ms: number, round: (value: number) => number): bigint => {
+    const whole = Math.floor(ms);
+    return BigInt(whole) * 1_000_000n + BigInt(round((ms - whole) * 1_000_000));
+  };
+  return { end: nanos(end, Math.floor), start: nanos(start, Math.ceil) };
+}
+
+function requestIdentity(read: OwedRead): string {
+  return read.requestId ?? JSON.stringify([read.kind, read.to, read.startedAtMs, read.startedAt]);
+}
+
+function conflictingRequests(owed: readonly Owed[]): Set<string> {
+  const captured = new Map<string, string>();
+  const conflicts = new Set<string>();
+  for (const read of owed.filter(({ perRead }) => perRead).flatMap(({ reads }) => reads)) {
+    const id = requestIdentity(read);
+    const metadata = JSON.stringify([read.kind, read.to, read.startedAtMs, read.endedAtMs]);
+    const previous = captured.get(id);
+    if (previous !== undefined && previous !== metadata) conflicts.add(id);
+    captured.set(id, metadata);
+  }
+  return conflicts;
+}
+
+function requestProblems(read: OwedRead, conflicts: ReadonlySet<string>): string[] {
+  const problems: string[] = [];
+  if (typeof read.requestId !== "string" || read.requestId.length === 0) {
+    problems.push("no captured request identity");
+  }
+  if (typeof read.node_kind !== "string") problems.push("no captured node kind");
+  if (requestInterval(read) === undefined) problems.push("no valid observed request start/end");
+  if (conflicts.has(requestIdentity(read))) problems.push("conflicting captured request metadata");
+  return problems;
+}
+
+function overlaps(time: Interval, request: Interval): boolean {
+  // A log bucket beginning exactly at a request's end could still be that request's event.
+  return time.start <= request.end && time.end > request.start;
+}
+
+function attributesKey(attrs: OwedEvent["attrs"]): string {
+  return JSON.stringify(Object.entries(attrs).sort(([one], [other]) => one.localeCompare(other)));
+}
+
 export function matchOwedLines(report: unknown, log: string): MatchedEvent[] {
-  const lines = serverLines(log);
-  const matched: MatchedEvent[] = [];
-  const perRead = new Map<
-    string,
-    {
-      row: string;
-      excerpt: string;
-      node: string;
-      event: OwedEvent;
-      reads: Map<string, OwedRead>;
-    }
-  >();
-  for (const { row, evidence } of attachedEvidence(report)) {
-    for (const owed of owedLogs(evidence)) {
+  const rows = attachedEvidence(report).map(({ row, evidence }) => ({
+    row,
+    owed: owedLogs(evidence),
+  }));
+  const conflicts = conflictingRequests(rows.flatMap(({ owed }) => owed));
+  const pending = new Map<string, { result: EventMatch; read?: OwedRead; interval?: Interval }>();
+  for (const { row, owed: obligations } of rows) {
+    for (const owed of obligations) {
       for (const event of owed.events) {
-        if (owed.perRead) {
-          for (const read of owed.reads) {
-            const attrs = { ...event.attrs, node: read.node, node_kind: read.node_kind };
-            const key = JSON.stringify([
-              row,
-              event.message,
-              Object.entries(attrs).sort(([one], [other]) => one.localeCompare(other)),
-            ]);
-            let group = perRead.get(key);
-            if (group === undefined) {
-              group = {
-                event: { attrs, message: event.message },
-                excerpt: owed.excerpt,
-                node: read.node,
-                reads: new Map(),
-                row,
-              };
-              perRead.set(key, group);
+        const reads = owed.perRead && owed.reads.length > 0 ? owed.reads : [undefined];
+        for (const read of reads) {
+          const attrs =
+            read === undefined
+              ? event.attrs
+              : { ...event.attrs, node: read.node, node_kind: read.node_kind };
+          const key = owed.perRead
+            ? JSON.stringify(["request", read && requestIdentity(read), read?.node, event.message])
+            : JSON.stringify([
+                "legacy",
+                event.message,
+                attributesKey(attrs),
+                [...new Set(owed.nodes)].sort(),
+              ]);
+          const previous = pending.get(key);
+          if (previous !== undefined) {
+            if (attributesKey(previous.result.owed.attrs) !== attributesKey(attrs)) {
+              previous.result.problems.push("conflicting expected attributes for one request/node");
             }
-            const identity = JSON.stringify([
-              read.kind,
-              read.to,
-              read.startedAtMs ?? read.startedAt,
-            ]);
-            group.reads.set(identity, read);
+            continue;
           }
-          continue;
+          pending.set(key, {
+            interval: read === undefined ? undefined : requestInterval(read),
+            read,
+            result: {
+              ambiguous: [],
+              excerpt: owed.excerpt,
+              expected: owed.perRead ? 1 : undefined,
+              lines: [],
+              nodes: read === undefined ? owed.nodes : [read.node],
+              owed: { attrs, message: event.message },
+              problems: owed.perRead
+                ? read === undefined
+                  ? ["no captured requests"]
+                  : requestProblems(read, conflicts)
+                : [],
+              reads: read === undefined ? undefined : [read],
+              records: [],
+              row,
+              unexpected: [],
+            },
+          });
         }
-        const agreeing = lines.filter(
-          ({ fields, msg }) =>
-            msg === event.message &&
-            owed.nodes.includes(fields.node) &&
-            Object.entries(event.attrs).every(([key, value]) => fields[key] === String(value))
+      }
+    }
+  }
+  const obligations = [...pending.values()];
+  for (const line of serverLines(log)) {
+    const time = timestampInterval(line.fields.time);
+    const record: MatchedRecord = {
+      line: line.line,
+      lineNumber: line.lineNumber,
+      time: line.fields.time,
+      timestampEndNs: time?.end.toString() ?? null,
+      timestampStartNs: time?.start.toString() ?? null,
+    };
+    const candidates = obligations.filter(({ interval, result }) => {
+      if (line.msg !== result.owed.message || !result.nodes.includes(line.fields.node))
+        return false;
+      if (result.expected === undefined) {
+        return Object.entries(result.owed.attrs).every(
+          ([key, value]) => line.fields[key] === String(value)
         );
-        matched.push({
-          excerpt: owed.excerpt,
-          lines: agreeing.map(({ line }) => line),
-          nodes: owed.nodes,
-          owed: event,
-          row,
-        });
       }
-    }
-  }
-  for (const { row, excerpt, node, event, reads: observed } of perRead.values()) {
-    const reads = [...observed.values()];
-    const since = Math.min(
-      ...reads.map((read) => Math.floor(read.startedAtMs ?? Date.parse(read.startedAt ?? "")))
-    );
-    const candidates = lines.filter(
-      ({ fields, msg }) =>
-        msg === event.message && fields.node === node && Date.parse(fields.time) >= since
-    );
-    const agreeing: string[] = [];
-    const unexpected: string[] = [];
-    for (const { fields, line } of candidates) {
-      if (Object.entries(event.attrs).every(([key, value]) => fields[key] === String(value))) {
-        agreeing.push(line);
-      } else {
-        unexpected.push(line);
-      }
-    }
-    matched.push({
-      excerpt,
-      expected: reads.length,
-      lines: agreeing,
-      nodes: [node],
-      owed: event,
-      reads,
-      row,
-      unexpected,
+      return interval !== undefined && (time === undefined || overlaps(time, interval));
     });
+    if (candidates.length === 0) continue;
+    const uncertain = candidates.some(
+      ({ interval, result }) =>
+        result.expected !== undefined &&
+        (time === undefined ||
+          interval === undefined ||
+          time.start < interval.start ||
+          time.end > interval.end)
+    );
+    if (candidates.length > 1 || uncertain) {
+      const ambiguous: AmbiguousRecord = {
+        ...record,
+        candidates: candidates.map(({ read, result }) => ({
+          excerpt: result.excerpt,
+          requestId: read?.requestId,
+          row: result.row,
+        })),
+        reason:
+          candidates.length > 1
+            ? "record could belong to more than one obligation"
+            : "timestamp cannot place the whole record bucket inside the request",
+      };
+      for (const { result } of candidates) result.ambiguous.push(ambiguous);
+      continue;
+    }
+    const { result } = candidates[0];
+    if (
+      Object.entries(result.owed.attrs).every(([key, value]) => line.fields[key] === String(value))
+    ) {
+      result.lines.push(line.line);
+      result.records.push(record);
+    } else {
+      result.unexpected.push(line.line);
+    }
   }
-  return matched;
+  return [...pending.values()].map(({ result }) => result);
 }
 
 export interface AbsentEvent {
@@ -252,17 +372,17 @@ export interface AbsentEvent {
   readonly nodes: readonly string[];
   /** Every line the server logged of the event for one of the nodes: none, where it kept to it. */
   readonly lines: readonly string[];
+  readonly reads?: readonly OwedRead[];
+  readonly problems?: readonly string[];
 }
 
-/** For each event a read of `report`'s rows must not log, the server lines of `log` that log it
- *  for one of the read's nodes. A node some read of the report owes the event for is left out,
- *  since a line of it cannot be told from the owed one's. */
 export function matchAbsentLines(report: unknown, log: string): AbsentEvent[] {
   const lines = serverLines(log);
   const rows = attachedEvidence(report).map(({ row, evidence }) => ({
     owed: owedLogs(evidence),
     row,
   }));
+  const conflicts = conflictingRequests(rows.flatMap(({ owed }) => owed));
   const owing = new Set(
     rows.flatMap(({ owed }) =>
       owed.flatMap(({ events, nodes }) =>
@@ -270,17 +390,50 @@ export function matchAbsentLines(report: unknown, log: string): AbsentEvent[] {
       )
     )
   );
-  return rows.flatMap(({ owed, row }) =>
-    owed.flatMap(({ absent, excerpt, nodes }) =>
-      absent.map((message) => {
-        const kept = nodes.filter((node) => !owing.has(`${message}\n${node}`));
-        const logged = lines.filter(
-          ({ fields, msg }) => msg === message && kept.includes(fields.node)
-        );
-        return { excerpt, lines: logged.map(({ line }) => line), message, nodes: kept, row };
-      })
-    )
-  );
+  const absent: AbsentEvent[] = [];
+  const captured = new Set<string>();
+  for (const { owed: obligations, row } of rows) {
+    for (const owed of obligations) {
+      for (const message of owed.absent) {
+        if (!owed.perRead) {
+          const nodes = owed.nodes.filter((node) => !owing.has(`${message}\n${node}`));
+          const logged = lines.filter(
+            ({ fields, msg }) => msg === message && nodes.includes(fields.node)
+          );
+          absent.push({
+            excerpt: owed.excerpt,
+            lines: logged.map(({ line }) => line),
+            message,
+            nodes,
+            row,
+          });
+          continue;
+        }
+        for (const read of owed.reads.length > 0 ? owed.reads : [undefined]) {
+          const identity = JSON.stringify([read && requestIdentity(read), read?.node, message]);
+          if (captured.has(identity)) continue;
+          captured.add(identity);
+          const interval = read === undefined ? undefined : requestInterval(read);
+          const logged = lines.filter(({ fields, msg }) => {
+            if (msg !== message || fields.node !== read?.node) return false;
+            const time = timestampInterval(fields.time);
+            return interval === undefined || time === undefined || overlaps(time, interval);
+          });
+          absent.push({
+            excerpt: owed.excerpt,
+            lines: logged.map(({ line }) => line),
+            message,
+            nodes: read === undefined ? [] : [read.node],
+            problems:
+              read === undefined ? ["no captured requests"] : requestProblems(read, conflicts),
+            reads: read === undefined ? [] : [read],
+            row,
+          });
+        }
+      }
+    }
+  }
+  return absent;
 }
 
 if (import.meta.main) {
@@ -310,17 +463,32 @@ if (import.meta.main) {
     );
   }
   const wrongCounts = matched.filter(
-    ({ expected, lines, unexpected }) =>
-      expected !== undefined && (lines.length !== expected || (unexpected?.length ?? 0) > 0)
+    ({ expected, lines, unexpected, ambiguous, problems }) =>
+      (problems?.length ?? 0) > 0 ||
+      (ambiguous?.length ?? 0) > 0 ||
+      (expected !== undefined && (lines.length !== expected || (unexpected?.length ?? 0) > 0))
   );
-  for (const { excerpt, expected, lines, nodes, row, unexpected } of wrongCounts) {
+  for (const {
+    excerpt,
+    expected,
+    lines,
+    nodes,
+    row,
+    unexpected,
+    ambiguous,
+    problems,
+  } of wrongCounts) {
     console.log(
-      `body event count: ${row}: ${excerpt}: expected ${expected}, got ${lines.length} agreeing and ${unexpected?.length ?? 0} disagreeing lines for ${nodes.join(", ")}`
+      `body event count: ${row}: ${excerpt}: expected ${expected}, got ${lines.length} agreeing, ${unexpected?.length ?? 0} disagreeing and ${ambiguous?.length ?? 0} ambiguous lines for ${nodes.join(", ")}; ${(problems ?? []).join("; ")}`
     );
   }
-  const logged = absent.filter(({ lines }) => lines.length > 0);
-  for (const { excerpt, lines, message, row } of logged) {
-    console.log(`a line it owes none of: ${row}: ${excerpt}: ${message}: ${lines.join(" | ")}`);
+  const logged = absent.filter(
+    ({ lines, problems }) => lines.length > 0 || (problems?.length ?? 0) > 0
+  );
+  for (const { excerpt, lines, message, row, problems } of logged) {
+    console.log(
+      `a line it owes none of: ${row}: ${excerpt}: ${message}: ${lines.join(" | ")}; ${(problems ?? []).join("; ")}`
+    );
   }
   const checked = absent.filter(({ nodes }) => nodes.length > 0).length;
   console.log(

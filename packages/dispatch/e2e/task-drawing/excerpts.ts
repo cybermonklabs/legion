@@ -160,15 +160,15 @@ export function expectMentionExcerpt(
   }
 }
 
-/** One excerpt as a read of the graph answered it: its text, its tree, its node, what the read
- *  asked and when it started. */
 export interface FoundExcerpt {
   readonly text: string;
   readonly tree: DocumentJSON;
   readonly node: ReadNode;
   readonly to: string;
   readonly kind: string | null;
+  readonly requestId: string;
   readonly startedAt: number;
+  readonly endedAt: number;
 }
 
 /** Which graph reads a surface makes: the Referenced by list's of its node (no `kind`), and the
@@ -216,7 +216,16 @@ export async function foundExcerpts(
       const tree = drawn?.text_tree;
       expect(isTree(tree), `${excerpt.name}: the read carried the excerpt's tree`).toBe(true);
       if (!isTree(tree)) continue;
-      found.push({ kind, node, startedAt: answer.startedAt, text: String(drawn?.text), to, tree });
+      found.push({
+        endedAt: answer.endedAt,
+        kind,
+        node,
+        requestId: answer.requestId,
+        startedAt: answer.startedAt,
+        text: String(drawn?.text),
+        to,
+        tree,
+      });
     }
   }
   expect(found.length, `${excerpt.name}: a read of the graph listed its excerpt`).toBeGreaterThan(
@@ -292,17 +301,20 @@ export function expectExcerptTree(
  *  here from the seed and the read, never read from the server: one comment event naming the
  *  node, how many comments its cut holds and how many task-form comments classification hides,
  *  and one miss event of its cause where it misses; nothing for a cut holding no `<!-- -->`.
- *  Body reads owe one event per read with no classification hides or miss, since their renderer
- *  already drops HTML comments. `absent` names the events a read must not log. The server's own
- *  lines and body reads' per-node cardinality are checked by `e2e/tools/excerpt-log-lines.ts`. */
+ *  Body drawing already drops HTML comments, so its event owes no classification hides or miss.
+ *  Request identities and browser timing let the log reader attribute events without treating
+ *  a duplicate event in an earlier read as evidence of a later read. */
 export function owedExcerptLog(
   excerpt: SeededExcerpt,
   found: readonly FoundExcerpt[]
 ): Record<string, unknown> {
   const reads = found.map((read) => ({
+    endedAt: new Date(read.endedAt).toISOString(),
+    endedAtMs: read.endedAt,
     kind: read.kind,
     node: read.node.id ?? null,
     node_kind: read.node.kind ?? null,
+    requestId: read.requestId,
     startedAt: new Date(read.startedAt).toISOString(),
     startedAtMs: read.startedAt,
     to: read.to,

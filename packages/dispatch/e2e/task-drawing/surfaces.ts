@@ -4,6 +4,8 @@
  *  production mount the row names, never `body.textContent`: a page holds other drawings, and the
  *  source panes and negative fixtures hold the comment's characters on purpose. */
 
+import { randomUUID } from "node:crypto";
+
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { settledValue } from "../settled";
@@ -424,20 +426,22 @@ export function formOf(fixture: DrawingFixture): FormInput {
   return formInputOf(fixture.tree, fixture.name);
 }
 
-/** The JSON answers a page read, each with its path, its query and when its request started
- *  (milliseconds since the epoch, `Request.timing`), in arrival order (`watchAnswers`). A body
- *  is read once its request has finished, so a reader waits on `settled` first; `dispose` stops
- *  the watch, as a row moves on to its next fixture. */
+/** Request timing comes from the browser, not the response observer's later JSON parsing.
+ *  The same Request keeps its identity across watches and copied evidence. */
 export interface WatchedAnswers {
   readonly answers: {
     readonly path: string;
     readonly query: string;
+    readonly requestId: string;
     readonly startedAt: number;
+    readonly endedAt: number;
     readonly body: unknown;
   }[];
   settled(): Promise<void>;
   dispose(): void;
 }
+
+const requestIds = new WeakMap<Request, string>();
 
 /** Every JSON answer `page` reads with a GET from a path `wanted` takes, from now on. Each body
  *  is read on `requestfinished`, once the browser holds all of it: a response whose body never
@@ -445,18 +449,23 @@ export interface WatchedAnswers {
  *  page drew from, and reading it at `response` would leave `settled` waiting until the page
  *  closes, which only the row's own teardown, after `settled`, does. */
 export function watchAnswers(page: Page, wanted: (path: string) => boolean): WatchedAnswers {
-  const answers: { path: string; query: string; startedAt: number; body: unknown }[] = [];
+  const answers: WatchedAnswers["answers"] = [];
   const reading = new Set<Promise<void>>();
   const listener = (request: Request): void => {
     const url = new URL(request.url());
     const path = url.pathname;
     if (!wanted(path) || request.method() !== "GET") return;
-    const startedAt = request.timing().startTime;
+    const { startTime: startedAt, responseEnd } = request.timing();
+    const endedAt = startedAt + responseEnd;
+    const requestId = requestIds.get(request) ?? randomUUID();
+    requestIds.set(request, requestId);
     const read = request
       .response()
       .then((response) => response?.json())
       .then((body: unknown) => {
-        if (body !== undefined) answers.push({ body, path, query: url.search, startedAt });
+        if (body !== undefined) {
+          answers.push({ body, endedAt, path, query: url.search, requestId, startedAt });
+        }
       })
       .catch(() => undefined)
       .finally(() => reading.delete(read));
