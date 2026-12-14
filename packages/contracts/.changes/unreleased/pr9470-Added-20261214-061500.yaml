@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch_project_update` takes an optional nullable `default_repository`: a string sets the
+  project's default repository and null clears it. `proven_sessions` is optional, and the shared
+  validation refuses a call that names no setting or both settings.
+time: 2026-12-14T06:15:00Z
+custom:
+  Issue: pr9470
