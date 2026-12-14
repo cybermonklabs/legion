@@ -9,7 +9,7 @@ export function answerAskInput(
 ): AnswerAskInput {
   return {
     selected: [...selected],
-    ...(text.trim() === "" ? {} : { text }),
+    ...(text === "" ? {} : { text }),
     expected_edited_at: ask.edited_at,
     ...(replacing === undefined ? {} : { expected_answer_at: replacing.at }),
   };
