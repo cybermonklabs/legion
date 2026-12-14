@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The airlock can limit each grant's GitHub REST calls per UTC hour for configured
+  profile sources. The limit is shared across broker replicas and refunds a 304.
+  Its refusal names the renewal time and can include deployment-provided guidance.
+  Set the limit to zero to disable it; raw tokens are outside the airlock budget.
+time: 2026-12-14T23:56:01Z
+custom:
+  Issue: github-grant-budget
