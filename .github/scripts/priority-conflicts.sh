@@ -597,10 +597,10 @@ for candidate in "${candidates[@]}"; do
     them=$(listed_pulls "${culprits[@]}")
     if [ "${#culprits[@]}" -eq 1 ]; then
       [ -n "$through" ] || [ "${culprits[0]}" = "$number" ] || through=", through the commit of $them"
-      remedy="merge ${target:-its base branch} into $them's branch, resolve the conflict and queue $them again"
+      remedy="merge ${target:-its base branch} into $them's branch and resolve the conflict"
     else
       [ -n "$through" ] || through=", through the commits of $them"
-      remedy="merge ${target:-its base branch} into the branch of each of $them, resolve the conflict and queue each again"
+      remedy="merge ${target:-its base branch} into the branch of each of $them and resolve the conflict"
     fi
   fi
   conflicts=$((conflicts + 1))

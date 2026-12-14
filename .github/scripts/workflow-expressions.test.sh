@@ -707,6 +707,17 @@ class StagingDispatch(unittest.TestCase):
         ordinary = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref)
         self.assertFalse(ordinary["refused"])
 
+    def test_scope_refuses_non_canonical_staging_values(self):
+        ref = "refs/heads/automation/merge-bot/example"
+        for bad in ("True", "TRUE", "yes", "1", "foo"):
+            result = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
+                                        inputs={"merge-bot-staging": bad, "migration-base": NAMED_BASE})
+            self.assertTrue(result["refused"], f"expected refusal for merge-bot-staging={bad!r}")
+        for good in ("true", "false", ""):
+            result = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
+                                        inputs={"merge-bot-staging": good, "migration-base": NAMED_BASE})
+            self.assertFalse(result["refused"], f"expected acceptance for merge-bot-staging={good!r}")
+
     def test_staging_base_requires_ancestry(self):
         step = next(s for s in CI_DOC["jobs"]["changes"]["steps"] if s.get("id") == "base")
         with tempfile.TemporaryDirectory() as tmp:
