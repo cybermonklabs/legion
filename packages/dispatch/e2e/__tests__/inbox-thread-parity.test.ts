@@ -933,7 +933,7 @@ const retiredStage = (turns: { id: string; text: string }[]): RetiredQuestionSta
       },
     },
     expected,
-    drawn: { ...structuredClone(expected), retiredNotice: true, roomFree: true },
+    drawn: { ...structuredClone(expected), retiredNotice: true, retiredContextDrawn: true },
   };
 };
 

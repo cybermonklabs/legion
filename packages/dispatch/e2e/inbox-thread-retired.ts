@@ -196,7 +196,7 @@ export async function captureRetiredQuestion(
             : null,
         replyComposer: selected?.querySelector("[data-ask-thread] textarea") != null,
         retiredNotice: pane !== null && words(pane).includes("This document is retired."),
-        roomFree:
+        retiredContextDrawn:
           context !== null && context !== undefined && selected !== null && selected !== undefined,
       };
     },

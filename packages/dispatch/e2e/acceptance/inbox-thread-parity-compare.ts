@@ -338,7 +338,7 @@ export interface RetiredQuestionStage {
   drawn: Omit<RetiredQuestionState, "menu"> & {
     menu: RetiredQuestionState["menu"] | null;
     retiredNotice: boolean;
-    roomFree: boolean;
+    retiredContextDrawn: boolean;
   };
 }
 
@@ -1017,9 +1017,10 @@ export function retiredQuestionDifferences(stage: RetiredQuestionStage, at: stri
     )
       out.push(`${at}: readiness does not describe the independently validated selected block`);
   }
-  const { retiredNotice, roomFree, menu, ...drawn } = stage.drawn;
+  const { retiredNotice, retiredContextDrawn, menu, ...drawn } = stage.drawn;
   const { menu: expectedMenu, ...expected } = stage.expected;
-  if (!retiredNotice || !roomFree) out.push(`${at}: the real retired context was not drawn`);
+  if (!retiredNotice || !retiredContextDrawn)
+    out.push(`${at}: the real retired context was not drawn`);
   differences(expected, drawn, `${at}.content-and-actions`, out);
   if (menu !== null) differences(expectedMenu, menu, `${at}.menu`, out);
   return out;
