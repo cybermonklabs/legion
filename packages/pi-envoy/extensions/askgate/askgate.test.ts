@@ -2484,6 +2484,19 @@ console.log(JSON.stringify(args, null, 2));
     expect(g.calls).toHaveLength(0);
     expect(g.entries).toHaveLength(0);
   });
+  test("dispatch project-update is not reviewed", async () => {
+    enterRow();
+    const g = bind({ env: STUB, cwd: work });
+    for (const [id, command] of [
+      ["b1", "dispatch project-update --project DSP --default-repository example/widgets"],
+      ["b2", "dispatch project-update --project DSP --clear-default-repository"],
+    ]) {
+      expect(await g.bash(id, command), command).toBeUndefined();
+    }
+    expect(g.dryRuns).toHaveLength(0);
+    expect(g.calls).toHaveLength(0);
+    expect(g.entries).toHaveLength(0);
+  });
   /**
    * What a literal call whose file the gate cannot read gives back, by mode: block refuses it
    * before it sends, warn runs it and hands the same explanation back as context.

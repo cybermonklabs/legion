@@ -45,10 +45,11 @@ var goingMutatingRoutesWithNoTool = []string{
 	// propose that. Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
 	"DELETE /api/v1/projects/{key}/legion/daemon",
-	// The proven-sessions setting's two routes, which dispatch_project_update performs.
-	// goingToolRoutes gives neither a row on purpose: each turns a check of a project on or off,
-	// and the loop that proposes operations on Dispatch's graph must never propose that. Keep
-	// both here; never give either a row.
+	// The proven-sessions setting's two routes, which dispatch_project_update performs beside the
+	// default-repository write below. goingToolRoutes gives none of the three a row on purpose:
+	// each turns a check of a project on or off or chooses the repository of every issue of a
+	// project that names none, and the loop that proposes operations on Dispatch's graph must
+	// never propose that. Keep all three here; never give any of them a row.
 	"DELETE /api/v1/projects/{key}/proven-sessions",
 	// The spec sources setting's two writes, which dispatch_spec_source performs. goingToolRoutes
 	// gives neither a row on purpose: each names which repositories' approved spec a project
@@ -161,6 +162,8 @@ var goingMutatingRoutesWithNoTool = []string{
 	// Publishing requires the project's proven daemon. The bar must not propose a clear either.
 	"PUT /api/v1/projects/{key}/controller",
 	"PUT /api/v1/projects/{key}/default-assignee",
+	// dispatch_project_update's default-repository write, kept here for the reason the
+	// proven-sessions DELETE above is.
 	"PUT /api/v1/projects/{key}/default-repository",
 	"PUT /api/v1/projects/{key}/gated-steps",
 	"PUT /api/v1/projects/{key}/legion/daemon",

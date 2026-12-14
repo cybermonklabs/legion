@@ -190,10 +190,7 @@ describe.skipIf(!dispatchStackEnabled)(
             ...flags,
             ...mode,
           ]);
-          const output = expectRefusal(run, 2);
-          expect(output).toMatch(/proven[-_ ]sessions/);
-          expect(output).toMatch(/default[-_ ]repository/);
-          expect(output).toMatch(/clear|null/);
+          expectRefusal(run, 2, "Name exactly one setting");
           expect(await snapshot()).toEqual(before);
         }
       },

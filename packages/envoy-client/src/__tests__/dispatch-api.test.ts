@@ -1022,10 +1022,12 @@ describe("the session's ledger", () => {
 });
 
 describe("AskGate", () => {
-  /** A write route of each method, each one a named `dispatch` command also sends. */
+  /** Write routes a named `dispatch` command also sends: one of each method, and the default
+   *  repository's PUT, which `dispatch project-update` sends outside AskGate's review. */
   const WRITES = [
     ["POST", "/api/v1/issues/ACME-1/comments"],
     ["PUT", `/api/v1/asks/01234567-0000-4000-8000-000000000001/followers/${SESSION}`],
+    ["PUT", "/api/v1/projects/ACME/default-repository"],
     ["PATCH", "/api/v1/issues/ACME-1"],
     ["DELETE", "/api/v1/issues/ACME-1/claim"],
   ] as const;

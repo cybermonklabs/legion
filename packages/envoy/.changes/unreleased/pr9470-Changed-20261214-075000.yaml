@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The generated `dispatch_project_update` tool takes an optional nullable `default_repository`
+  beside an optional `proven_sessions`, exactly one per call. `GET /api/v1/going/catalogue` and
+  `GET /api/v2/going-actions` give it, among the tools they leave out, as the tool that turns the
+  proven-sessions check on or off or chooses the project's default repository.
+time: 2026-12-14T07:50:00Z
+custom:
+  Issue: pr9470

@@ -650,6 +650,8 @@ describe("AskGate at the dispatch CLI", () => {
       ["issue", "--project", "DSP", "--title", "No spec"],
       ["artifact", "--issue", "DSP-1", "--name", "shot.png", "--path", "shot.png"],
       ["artifact", "--issue", "DSP-1", "--name", "cases.txt", "--path", "cases.md"],
+      ["project-update", "--project", "DSP", "--default-repository", "example/widgets"],
+      ["project-update", "--project", "DSP", "--clear-default-repository"],
     ]) {
       posts.length = 0;
       const { stdout } = await run(argv);
