@@ -1546,6 +1546,8 @@ func (n workloadNodes) KillServer(ctx context.Context, name string) error {
 	return nil
 }
 
+// RestartServer records the restart in the consumer sampler's kill window once the node has
+// completed it (restartedInKillWindow).
 func (n workloadNodes) RestartServer(ctx context.Context, name string) error {
 	w := n.work
 	w.sampleMu.Lock()
@@ -1553,8 +1555,11 @@ func (n workloadNodes) RestartServer(ctx context.Context, name string) error {
 	if !w.serverSample(name).restartExpected {
 		return fmt.Errorf("load cluster: %s has no planned kill to restart", name)
 	}
-	_, err := w.node(ctx, name, "restart")
-	return err
+	if _, err := w.node(ctx, name, "restart"); err != nil {
+		return err
+	}
+	w.restartedInKillWindow(name)
+	return nil
 }
 
 // WaitStreamAccepts publishes a recovery probe until JetStream acknowledges one. Each probe is a
@@ -1942,21 +1947,41 @@ func (w *loadWorkload) processSnapshot() []R3Process {
 // alone, so a jsz sample has no requests, pages or direct reads, and an api sample no jsz reads.
 type consumerSampleRecord struct {
 	ConsumerReadRecord
-	Source      string                     `json:"source"`
-	Pages       []consumerPageRecord       `json:"pages"`
-	DirectReads []consumerDirectReadRecord `json:"direct_reads"`
-	JszReads    []consumerJszRead          `json:"jsz_reads,omitempty"`
-	KillWindow  *consumerKillWindow        `json:"kill_window,omitempty"`
+	Source       string                     `json:"source"`
+	Pages        []consumerPageRecord       `json:"pages"`
+	DirectReads  []consumerDirectReadRecord `json:"direct_reads"`
+	JszReads     []consumerJszRead          `json:"jsz_reads,omitempty"`
+	RestartReads []consumerRestartRead      `json:"restart_reads,omitempty"`
+	KillWindow   *consumerKillWindow        `json:"kill_window,omitempty"`
 }
 
 // consumerKillWindow is the window of a planted server kill: from when the harness asked the
 // node for the kill until the first sample whose /jsz answers name, for every consumer, one
-// leader on a server the kill left running. EndedAt is when that sample's last answer came, null
-// while the window is open. Killed is each server the window's kills took down.
+// leader on a live server. EndedAt is when that sample's last answer came, null while the window
+// is open. Killed is each server the window's kills took down, and Restarted each of them whose
+// restart by the harness has completed.
 type consumerKillWindow struct {
-	Killed    []string   `json:"killed"`
-	StartedAt time.Time  `json:"started_at"`
-	EndedAt   *time.Time `json:"ended_at"`
+	Killed    []string        `json:"killed"`
+	StartedAt time.Time       `json:"started_at"`
+	EndedAt   *time.Time      `json:"ended_at"`
+	Restarted []killedRestart `json:"restarted,omitempty"`
+}
+
+// killedRestart is a killed server whose restart by the harness completed at RestartedAt, and when
+// it first answered a read of its own since then, null until it has. A follower's cluster.leader
+// can still name the killed server during an election, so a leader on it is live only once both
+// have happened.
+type killedRestart struct {
+	Server      string     `json:"server"`
+	RestartedAt time.Time  `json:"restarted_at"`
+	AnsweredAt  *time.Time `json:"answered_at"`
+}
+
+// consumerRestartRead is a kill window sample's /varz read of a restarted server that had not
+// answered one since its restart, timed as a step read, its answer stored after the timed sample.
+type consumerRestartRead struct {
+	Server string    `json:"server"`
+	Read   TimedRead `json:"read"`
 }
 
 // consumerJszRead is a kill window sample's /jsz read of one server the kill left running: each
@@ -2039,7 +2064,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 	}
 	if window != nil {
 		read = consumerRead{}
-		survivors, err = w.readKillWindow(ctx, readCtx, *window)
+		survivors, err = w.readKillWindow(ctx, readCtx, window)
 	}
 	ended := time.Now()
 	duration := ended.Sub(start)
@@ -2111,6 +2136,15 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 			}
 			record.JszReads = append(record.JszReads, evidence)
 		}
+		for _, restart := range survivors.restarts {
+			if restart.raw != nil {
+				var failure string
+				if restart.read.Object, failure = store(restart.server, restart.server+" /varz", "/varz", restart.raw); failure != "" {
+					restart.read.Error = &failure
+				}
+			}
+			record.RestartReads = append(record.RestartReads, consumerRestartRead{Server: restart.server, Read: restart.read})
+		}
 	}
 	if err != nil {
 		record.Error = err.Error()
@@ -2147,7 +2181,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 }
 
 // openKillWindow opens the consumer sampler's kill window for a kill of server, or adds server to
-// the window already open.
+// the window already open; a server killed again has no completed restart.
 func (w *loadWorkload) openKillWindow(server string) {
 	w.killMu.Lock()
 	defer w.killMu.Unlock()
@@ -2155,6 +2189,7 @@ func (w *loadWorkload) openKillWindow(server string) {
 		w.killWindow = &consumerKillWindow{StartedAt: time.Now().UTC()}
 	}
 	w.killWindow.Killed = append(w.killWindow.Killed, server)
+	w.killWindow.Restarted = slices.DeleteFunc(w.killWindow.Restarted, func(r killedRestart) bool { return r.Server == server })
 	if w.windowOpens != nil {
 		close(w.windowOpens)
 	}
@@ -2173,7 +2208,7 @@ func (w *loadWorkload) currentKillWindow() (*consumerKillWindow, <-chan struct{}
 		return nil, w.windowOpens
 	}
 	window := *w.killWindow
-	window.Killed = slices.Clone(window.Killed)
+	window.Killed, window.Restarted = slices.Clone(window.Killed), slices.Clone(window.Restarted)
 	return &window, w.windowOpens
 }
 
@@ -2183,11 +2218,39 @@ func (w *loadWorkload) closeKillWindow() {
 	w.killWindow = nil
 }
 
+// restartedInKillWindow records that the harness's restart of server, which the open window's kills
+// took down, has completed.
+func (w *loadWorkload) restartedInKillWindow(server string) {
+	w.killMu.Lock()
+	defer w.killMu.Unlock()
+	if w.killWindow == nil || !slices.Contains(w.killWindow.Killed, server) {
+		return
+	}
+	w.killWindow.Restarted = append(w.killWindow.Restarted, killedRestart{Server: server, RestartedAt: time.Now().UTC()})
+}
+
+// restartAnswered records that server, restarted in the open window, answered a read of its own at
+// at, unless it already had.
+func (w *loadWorkload) restartAnswered(server string, at time.Time) {
+	w.killMu.Lock()
+	defer w.killMu.Unlock()
+	if w.killWindow == nil {
+		return
+	}
+	for i := range w.killWindow.Restarted {
+		if restart := &w.killWindow.Restarted[i]; restart.Server == server && restart.AnsweredAt == nil {
+			restart.AnsweredAt = &at
+		}
+	}
+}
+
 // killWindowRead is what one sample in a kill window read: each answer, one for each server the
-// kill left running, or for each of them still serving an earlier read; whether the answers name
-// one leader on such a server for every consumer they name; and when the last answer came.
+// kill left running, or for each of them still serving an earlier read; each /varz read of a
+// restarted server; whether the answers name one leader on a live server for every consumer they
+// name; and when the last /jsz answer came.
 type killWindowRead struct {
 	answers  []jszServerAnswer
+	restarts []restartReply
 	led      bool
 	answered time.Time
 }
@@ -2215,6 +2278,20 @@ type jszServerRead struct {
 	answer jszServerAnswer
 }
 
+// restartReply is a sample's /varz read of a restarted server (server), with its raw answer where
+// that server answered it.
+type restartReply struct {
+	server string
+	read   TimedRead
+	raw    []byte
+}
+
+// restartRead is a /varz read's reply, which its goroutine fills under mu while the sample waits.
+type restartRead struct {
+	mu    sync.Mutex
+	reply restartReply
+}
+
 // readKillWindow reads within ctx's sample bound the /jsz of each server the window's kills left
 // running, paged as the step collector pages it (CollectJszPages, jszPagePath). A server serves one
 // of the sampler's reads at a time: a read lives until its server answers or caller ends, past the
@@ -2225,8 +2302,13 @@ type jszServerRead struct {
 // The sample is complete once every read answered and the answers together name as many consumers
 // of the stream as any answer counts in the stream's consumer_count. The answers name a live
 // leader for every consumer where each answer that names a consumer names the same leader, and that
-// leader is a server the kill left running.
-func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window consumerKillWindow) (killWindowRead, error) {
+// leader is live: a server the kill left running, or a killed server whose restart by the harness
+// has completed and which has answered a read of its own since then (window.Restarted). Beside the
+// /jsz reads, the sample reads /varz of each restarted server that has not answered one, within
+// its bound; an answer from that server (its server_name) before the /jsz reads ended makes it live
+// from this sample on. That read's failure fails nothing, and no /jsz read is made of a killed
+// server.
+func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window *consumerKillWindow) (killWindowRead, error) {
 	var result killWindowRead
 	var survivors []string
 	for _, server := range w.opts.Servers {
@@ -2257,6 +2339,32 @@ func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window consum
 		w.jszReading[name] = time.Now()
 	}
 	w.killMu.Unlock()
+	restartCtx, stopRestarts := context.WithCancel(ctx)
+	defer stopRestarts()
+	var restarts []*restartRead
+	for _, restart := range window.Restarted {
+		if restart.AnsweredAt != nil {
+			continue
+		}
+		r := &restartRead{reply: restartReply{server: restart.Server, read: TimedRead{StartedAt: time.Now().UTC(), Path: "/varz"}}}
+		restarts = append(restarts, r)
+		go func() {
+			raw, err := w.stepRead(restartCtx, w.opts.HTTP, StepServer{Name: restart.Server}, "/varz")
+			if err == nil {
+				var varz VarzSnapshot
+				if varz, err = ParseVarz(raw); err == nil && varz.ServerName != restart.Server {
+					err = fmt.Errorf("/varz of %s was answered by %s", restart.Server, varz.ServerName)
+				}
+			}
+			at := time.Now().UTC()
+			r.mu.Lock()
+			r.reply.read.finish(at, err)
+			if err == nil {
+				r.reply.raw = raw
+			}
+			r.mu.Unlock()
+		}()
+	}
 	reads := make([]*jszServerRead, len(survivors))
 	ended := make(chan int, len(survivors))
 	for i, name := range survivors {
@@ -2321,6 +2429,31 @@ func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window consum
 		}
 		result.answers = append(result.answers, answer)
 	}
+	live := slices.Clone(survivors)
+	for _, restart := range window.Restarted {
+		if restart.AnsweredAt != nil {
+			live = append(live, restart.Server)
+		}
+	}
+	for _, r := range restarts {
+		r.mu.Lock()
+		reply := r.reply
+		r.mu.Unlock()
+		switch {
+		case reply.read.FinishedAt.IsZero():
+			reply.read.finish(result.answered, errRestartReadUnanswered)
+		case reply.read.CompletedAt != nil:
+			at := *reply.read.CompletedAt
+			w.restartAnswered(reply.server, at)
+			for i := range window.Restarted {
+				if window.Restarted[i].Server == reply.server {
+					window.Restarted[i].AnsweredAt = &at
+				}
+			}
+			live = append(live, reply.server)
+		}
+		result.restarts = append(result.restarts, reply)
+	}
 	switch {
 	case failed != nil:
 		return result, failed
@@ -2359,7 +2492,7 @@ func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window consum
 	}
 	result.led = true
 	for _, leader := range leaders {
-		result.led = result.led && slices.Contains(survivors, leader)
+		result.led = result.led && slices.Contains(live, leader)
 	}
 	return result, nil
 }
@@ -2367,6 +2500,10 @@ func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window consum
 // jszNull is the value a /jsz sample records for a consumer's num_pending, num_waiting and
 // cluster.leader: a follower's are not the leader's, and no answer can tell a leader's own.
 var jszNull = json.RawMessage("null")
+
+// errRestartReadUnanswered ends a restarted server's /varz read that had not answered when the
+// sample's /jsz reads ended.
+var errRestartReadUnanswered = errors.New("no answer when the sample's /jsz reads ended")
 
 // errOtherJszReadFailed ends the reads of a kill window sample that another read's failure ended.
 var errOtherJszReadFailed = errors.New("another /jsz read of the sample failed")
