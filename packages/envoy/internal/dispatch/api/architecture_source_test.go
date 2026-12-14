@@ -17,11 +17,14 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -663,6 +666,176 @@ func TestArchitectureSourceWithoutAppKeyAnswers409(t *testing.T) {
 	body := decodeBody[map[string]string](t, response)
 	if response.Code != http.StatusConflict || body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "private key") {
 		t.Fatalf("no app key: status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+// The two repositories of the source sight world (newSourceSightWorld): sourceSightHidden is
+// HUSH's default repository, which an issue of HUSH resolves to, and the App reads it;
+// sourceSightUninstalled is OPEN's, and the App is not installed on it.
+const (
+	sourceSightHidden      = "acme/veiled"
+	sourceSightUninstalled = "acme/nowhere"
+)
+
+// sourceSightWorld is the actor sight world with Dispatch's App reading a fake GitHub, once HUSH is
+// private: bob, a full member HUSH does not list, and liam, a limited member OPEN lists, each see
+// sourceSightUninstalled and not sourceSightHidden, and alice sees both. asked counts the requests
+// GitHub was sent about each repository.
+type sourceSightWorld struct {
+	*actorSightWorld
+	mu    sync.Mutex
+	asked map[string]int
+}
+
+func newSourceSightWorld(t *testing.T) *sourceSightWorld {
+	t.Helper()
+	w := &sourceSightWorld{asked: map[string]int{}}
+	fake := &fakeGitHubApp{
+		installations: map[string]string{sourceSightHidden: "read"},
+		repos:         map[string]*fakeArchitectureRepo{sourceSightHidden: {commit: shaOne, files: archFiles()}},
+	}
+	upstream := githubtest.Server(t, githubtest.Spec{
+		Record: func(r *http.Request) {
+			rest, found := strings.CutPrefix(r.URL.Path, "/repos/")
+			if parts := strings.Split(rest, "/"); found && len(parts) >= 2 {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				w.asked[parts[0]+"/"+parts[1]]++
+			}
+		},
+		Handle: fake.handler(t).ServeHTTP,
+	})
+	w.actorSightWorld = newActorSightWorldWith(t, rlsServerConfig{app: &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream})
+	for project, repo := range map[string]string{rlsOpen: sourceSightUninstalled, rlsHush: sourceSightHidden} {
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": repo}, http.StatusOK)
+	}
+	// A repository only a project's default names, with no issue resolving to it, is read by
+	// every open viewer (dispatch_repo_visible), so HUSH's own issue is what hides it from bob.
+	createdIssue(t, "file "+rlsHush+"'s issue", w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": rlsHush, "title": "The hushed repository's issue", "force": true,
+	}))
+	w.hush(t)
+	if _, err := w.database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'restricted')`, rlsListed); err != nil {
+		t.Fatalf("seed %s, a limited member: %v", rlsListed, err)
+	}
+	listOnProject(t, w.database, rlsOpen, "person", rlsListed)
+	for _, sight := range []struct {
+		login, repo string
+		sees        bool
+	}{
+		{rlsOwner, sourceSightHidden, true}, {rlsOwner, sourceSightUninstalled, true},
+		{rlsMember, sourceSightHidden, false}, {rlsMember, sourceSightUninstalled, true},
+		{rlsListed, sourceSightHidden, false}, {rlsListed, sourceSightUninstalled, true},
+	} {
+		if got := repositoryVisibleTo(t, w.rlsServer, sight.login, sight.repo); got != sight.sees {
+			t.Fatalf("dispatch_repo_visible(%s) under %s's viewer = %t, want %t: the rows prove nothing", sight.repo, sight.login, got, sight.sees)
+		}
+	}
+	return w
+}
+
+// repositoryVisibleTo reports whether login's viewer reads repo by the repository rule.
+func repositoryVisibleTo(t *testing.T, server *rlsServer, login, repo string) bool {
+	t.Helper()
+	var visible bool
+	ctx := store.WithViewer(context.Background(), personViewer(t, server.database, login))
+	if err := server.deps.Store.Pool.QueryRow(ctx, `select dispatch_repo_visible($1)`, repo).Scan(&visible); err != nil {
+		t.Fatalf("read whether %s's viewer reads %s: %v", login, repo, err)
+	}
+	return visible
+}
+
+// askedAbout is how many requests GitHub has been sent about repo.
+func (w *sourceSightWorld) askedAbout(repo string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.asked[repo]
+}
+
+// sourceSightRequest is one route's request of login naming repo, and the status and a part of
+// the body it answers sourceSightUninstalled while no limit holds the App.
+type sourceSightRequest struct {
+	name                string
+	send                func(t *testing.T, login, repo string) *httptest.ResponseRecorder
+	uninstalledStatus   int
+	uninstalledAnswered string
+}
+
+// requireHiddenAnswersAsUninstalled sends each request as bob and as liam naming
+// sourceSightHidden and naming sourceSightUninstalled, first while no limit holds the App and then
+// while one GitHub recorded does (an App-scope limit, which holds every installation lookup before
+// it is sent). Each time GitHub is asked nothing about the hidden repository, and its answer is
+// the uninstalled repository's, that name read as the hidden one's. The uninstalled answer is the
+// request's own with no limit and another under it, so each phase proves its own case.
+func (w *sourceSightWorld) requireHiddenAnswersAsUninstalled(t *testing.T, requests ...sourceSightRequest) {
+	t.Helper()
+	unlimited := map[string]string{}
+	for _, held := range []bool{false, true} {
+		if held {
+			if err := ratelimit.New(w.database.Pool).Record(t.Context(), githubapp.AppScope, pastTheRun); err != nil {
+				t.Fatalf("record a limit on the App: %v", err)
+			}
+		}
+		for _, request := range requests {
+			for _, login := range []string{rlsMember, rlsListed} {
+				what := fmt.Sprintf("%s's %s naming hidden %s (an App limit held: %t)", login, request.name, sourceSightHidden, held)
+				before := w.askedAbout(sourceSightHidden)
+				hidden := request.send(t, login, sourceSightHidden)
+				if asked := w.askedAbout(sourceSightHidden) - before; asked != 0 {
+					t.Errorf("%s asked GitHub about %s %d times, want none", what, sourceSightHidden, asked)
+				}
+				missing := request.send(t, login, sourceSightUninstalled)
+				answeredAsMissing(t, what, hidden, missing, sourceSightHidden, sourceSightUninstalled)
+				answer, key := fmt.Sprintf("%d %s", missing.Code, missing.Body.String()), login+" "+request.name
+				switch {
+				case !held && (missing.Code != request.uninstalledStatus || !strings.Contains(missing.Body.String(), request.uninstalledAnswered)):
+					t.Fatalf("%s: %s answered %s, want %d holding %s: the row proves nothing", what, sourceSightUninstalled, cutBody(answer), request.uninstalledStatus, request.uninstalledAnswered)
+				case !held:
+					unlimited[key] = answer
+				case answer == unlimited[key]:
+					t.Fatalf("%s: %s answered %s under the App's limit as with none: the row proves nothing", what, sourceSightUninstalled, cutBody(answer))
+				}
+			}
+		}
+	}
+}
+
+// TestASourceSaveAsksGitHubNothingAboutARepositoryItsCallerCannotSee: a source save proves the App
+// reads the path's repository and its branch (checkSourceAccess), which tells whether a repository
+// exists and which branches it has, so a repository its caller may not read answers as one the App
+// is not installed on, 409 SOURCE_ACCESS, or what that answers while a limit holds the App, and
+// GitHub is asked nothing about it. alice's saves of acme/veiled, which she sees, still ask
+// GitHub, on each version of the architecture-source save and on the spec-source save, which share
+// the check. No refused save writes a source.
+func TestASourceSaveAsksGitHubNothingAboutARepositoryItsCallerCannotSee(t *testing.T) {
+	t.Parallel()
+	world := newSourceSightWorld(t)
+	branch := map[string]string{"branch": "main"}
+	saves := []struct{ name, path string }{
+		// /api/v2 answers a save of the branch a source already has without asking GitHub, so it
+		// saves before /api/v1 saves that branch.
+		{"v2 architecture-source save", "/api/v2/projects/%s/architecture-sources/%s"},
+		{"v1 architecture-source save", "/api/v1/projects/%s/architecture-sources/%s"},
+		{"v1 spec-source save", "/api/v1/projects/%s/spec-sources/%s"},
+	}
+	var requests []sourceSightRequest
+	for _, save := range saves {
+		before := world.askedAbout(sourceSightHidden)
+		world.asOK(t, rlsOwner, http.MethodPut, fmt.Sprintf(save.path, rlsHush, sourceSightHidden), branch, http.StatusOK)
+		if world.askedAbout(sourceSightHidden) == before {
+			t.Fatalf("alice's %s of %s, which she sees, asked GitHub nothing about it", save.name, sourceSightHidden)
+		}
+		requests = append(requests, sourceSightRequest{
+			name: save.name, uninstalledStatus: http.StatusConflict, uninstalledAnswered: `"SOURCE_ACCESS"`,
+			send: func(t *testing.T, login, repo string) *httptest.ResponseRecorder {
+				return world.as(t, login, http.MethodPut, fmt.Sprintf(save.path, rlsOpen, repo), branch)
+			},
+		})
+	}
+	world.requireHiddenAnswersAsUninstalled(t, requests...)
+	if saved := world.text(t, `select coalesce(string_agg(repo, ','), '') from (
+		select repo from architecture_sources where project_key = $1 union all select repo from spec_sources where project_key = $1) saved`, rlsOpen); saved != "" {
+		t.Errorf("the refused saves stored sources of %s on %s, want none", saved, rlsOpen)
 	}
 }
 

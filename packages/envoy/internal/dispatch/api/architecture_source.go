@@ -220,8 +220,17 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 // resolves: GitHub's commits read takes any commit-ish, so a SHA or main~1 would pass it and be
 // stored as the source's branch. A failure the caller must act on - no App key, no installation,
 // no Contents: read, no such branch - is 409 SOURCE_ACCESS naming it; any other is returned as it
-// is.
+// is. A repository the caller may not read (repositoryHidden) answers as one the App is not
+// installed on, and GitHub is asked nothing about it: the answer would tell whether the
+// repository exists and which branches it has.
 func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
+	hidden, err := s.repositoryHidden(ctx, owner+"/"+name)
+	if err != nil {
+		return 0, err
+	}
+	if hidden {
+		return 0, sourceAccessError(s.hiddenRepositoryErr(ctx, owner+"/"+name))
+	}
 	check, err := s.deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
 		return 0, sourceAccessError(err)
@@ -234,6 +243,22 @@ func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch stri
 		return 0, sourceAccessError(err)
 	}
 	return check.InstallationID, nil
+}
+
+// repositoryHidden is whether repo is a repository the request's caller may not read
+// (repositoryVisible). A route that asks GitHub about a repository its request names answers such
+// a repository as one the App is not installed on (hiddenRepositoryErr) and asks GitHub nothing.
+// A deployment with no App key answers every repository alike, so none is hidden there. A
+// visibility read that failed is its error, never a pass.
+func (s *server) repositoryHidden(ctx context.Context, repo string) (bool, error) {
+	if s.deps.GitHub == nil {
+		return false, nil
+	}
+	visible, err := s.repositoryVisible(ctx, repo)
+	if err != nil {
+		return false, err
+	}
+	return !visible, nil
 }
 
 // sourceAccessError is err as checkSourceAccess answers it: 409 SOURCE_ACCESS for a failure the

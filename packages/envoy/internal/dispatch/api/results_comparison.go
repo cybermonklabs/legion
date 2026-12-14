@@ -1570,8 +1570,12 @@ func (s *server) repositoryVisible(ctx context.Context, repo string) (bool, erro
 	if viewer, ok := store.ViewerFrom(ctx); ok && viewer.ReadsEveryRow() {
 		return true, nil
 	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return false, err
+	}
 	var visible bool
-	err := s.deps.Store.Pool.QueryRow(ctx,
+	err = pool.QueryRow(ctx,
 		`select public.dispatch_caller_reads_every_row() or public.dispatch_repo_visible($1)`, repo).Scan(&visible)
 	return visible, err
 }

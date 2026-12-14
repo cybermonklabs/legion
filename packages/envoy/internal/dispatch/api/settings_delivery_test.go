@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -262,5 +263,44 @@ func TestAgentPutsDeliverySettingsWithItsActor(t *testing.T) {
 	}
 	if actorID != "agent-delivery-put" {
 		t.Fatalf("delivery settings actor = %q, want agent-delivery-put", actorID)
+	}
+}
+
+// TestADeliverySettingsSaveAsksGitHubNothingAboutADeployRepositoryItsCallerCannotSee: the save
+// proves the App reads the body's deploy repository (putDeliverySettings), so a deploy repository
+// its caller may not read answers as one the App is not installed on, 409
+// DELIVERY_SETTINGS_ACCESS, or what that answers while a limit holds the App, and GitHub is asked
+// nothing about it. alice's saves of acme/veiled, which she sees, still ask GitHub, on each
+// version. No refused save replaces her settings.
+func TestADeliverySettingsSaveAsksGitHubNothingAboutADeployRepositoryItsCallerCannotSee(t *testing.T) {
+	t.Parallel()
+	world := newSourceSightWorld(t)
+	settings := func(repo string) map[string]any {
+		return map[string]any{
+			"deploy_repo":             repo,
+			"deploy_workflow_path":    ".github/workflows/deploy.yml",
+			"production_job_names":    []string{"widgets-release / widgets-release"},
+			"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
+			"population_authors":      []string{"octocat"},
+		}
+	}
+	var requests []sourceSightRequest
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/settings/delivery"
+		before := world.askedAbout(sourceSightHidden)
+		world.asOK(t, rlsOwner, http.MethodPut, path, settings(sourceSightHidden), http.StatusOK)
+		if world.askedAbout(sourceSightHidden) == before {
+			t.Fatalf("alice's %s delivery-settings save of %s, which she sees, asked GitHub nothing about it", version, sourceSightHidden)
+		}
+		requests = append(requests, sourceSightRequest{
+			name: version + " delivery-settings save", uninstalledStatus: http.StatusConflict, uninstalledAnswered: `"DELIVERY_SETTINGS_ACCESS"`,
+			send: func(t *testing.T, login, repo string) *httptest.ResponseRecorder {
+				return world.as(t, login, http.MethodPut, path, settings(repo))
+			},
+		})
+	}
+	world.requireHiddenAnswersAsUninstalled(t, requests...)
+	if writer := world.text(t, `select updated_by->>'id' from delivery_settings where singleton`); writer != rlsOwner {
+		t.Errorf("the delivery settings were last saved by %s, want alice: a refused save replaced them", writer)
 	}
 }

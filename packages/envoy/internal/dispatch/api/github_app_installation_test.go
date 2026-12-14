@@ -7,11 +7,13 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -170,4 +172,48 @@ func TestAppInstallationPathIsHeldToTheNamesGitHubAllows(t *testing.T) {
 	if requests := asked.Load(); requests != 0 {
 		t.Fatalf("the refused paths sent GitHub %d requests, want none", requests)
 	}
+}
+
+// TestTheAppInstallationReadAsksGitHubNothingAboutARepositoryItsCallerCannotSee: the read's
+// installed answers whether the repository exists, so a repository its caller may not read answers
+// as one the App is not installed on, installed false, or the 502 that answers while a limit holds
+// the App, and GitHub is asked nothing about it; else the read would undo every other path's
+// masking. alice, who sees acme/veiled, and a credential that lists HUSH alone, as the Legion
+// daemon's lists the projects it serves, still read installed true from GitHub, on each version.
+func TestTheAppInstallationReadAsksGitHubNothingAboutARepositoryItsCallerCannotSee(t *testing.T) {
+	t.Parallel()
+	world := newSourceSightWorld(t)
+	bound := personalTokenOwnedBy(t, world.database, rlsOwner, model.ScopePerson)
+	if _, err := world.database.Pool.Exec(t.Context(), `update agent_tokens set projects = $2 where id = $1::uuid`,
+		personalTokenID(t, world.database, bound), []string{rlsHush}); err != nil {
+		t.Fatalf("list %s alone on the personal token: %v", rlsHush, err)
+	}
+	var requests []sourceSightRequest
+	for _, read := range []struct{ name, path string }{
+		{"v1 App installation read", "/api/v1/github/app-installation/%s"},
+		{"v2 App installation read", "/api/v2/repositories/%s/app-installation"},
+	} {
+		target := fmt.Sprintf(read.path, sourceSightHidden)
+		for _, reader := range []struct {
+			name string
+			send func() *httptest.ResponseRecorder
+		}{
+			{"alice's", func() *httptest.ResponseRecorder { return world.as(t, rlsOwner, http.MethodGet, target, nil) }},
+			{"the " + rlsHush + "-bound credential's", func() *httptest.ResponseRecorder { return world.bearer(t, bound, http.MethodGet, target, nil) }},
+		} {
+			before := world.askedAbout(sourceSightHidden)
+			response := reader.send()
+			if response.Code != http.StatusOK || !decodeBody[appInstallationResponse](t, response).Installed || world.askedAbout(sourceSightHidden) == before {
+				t.Fatalf("%s %s of %s answered %d %s after asking GitHub about it %d times, want installed true from GitHub",
+					reader.name, read.name, sourceSightHidden, response.Code, response.Body.String(), world.askedAbout(sourceSightHidden)-before)
+			}
+		}
+		requests = append(requests, sourceSightRequest{
+			name: read.name, uninstalledStatus: http.StatusOK, uninstalledAnswered: `"installed":false`,
+			send: func(t *testing.T, login, repo string) *httptest.ResponseRecorder {
+				return world.as(t, login, http.MethodGet, fmt.Sprintf(read.path, repo), nil)
+			},
+		})
+	}
+	world.requireHiddenAnswersAsUninstalled(t, requests...)
 }
