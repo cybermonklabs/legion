@@ -73,7 +73,7 @@ func Build(in Input) Group {
 	byHeadRef := headRefs(in.Snapshot.PullRequests)
 	admissions := in.Evaluation.Admissions
 	if in.Mode == ModeLand {
-		admissions = heldAdmissions(in.Evaluation, in.PersonOrders)
+		admissions = liftedAdmissions(in.Evaluation, heldAdmissions(in.Evaluation, in.PersonOrders), in.PersonOrders, prs)
 	}
 	ordered := Order(admissions, in.Snapshot.PullRequests)
 	if in.Mode == ModeLand {

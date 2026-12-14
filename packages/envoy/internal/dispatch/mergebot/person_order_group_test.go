@@ -84,6 +84,31 @@ func TestPersonOrderAtRankKeepsUnrelatedHigherRankAhead(t *testing.T) {
 	}
 }
 
+// "At its rank" places the lifted pull request where its own delivery rank puts it among the free
+// ones, also when its holder is not on the admission list (the window holds the holder too), so
+// it never sits behind lower-ranked pull requests or falls beyond the group's size for them.
+func TestPersonOrderAtRankRanksByItsOwnRankWhenItsHolderIsNotListed(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		priority int
+		size     int
+		want     []int
+	}{
+		{"above the free ones", 0, 2, []int{3, 1}},
+		{"below the free ones", 3, 4, []int{1, 2, 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := withoutAdmission(botInput([]mergewindow.PullRequest{readyPull(1, 1), readyPull(2, 1), readyPull(3, tc.priority)}, tc.size), 3)
+			in.Mode = mergebot.ModeLand
+			in.Evaluation.Heads = []mergewindow.HeadVerdict{heldAt(3, 9)}
+			in.PersonOrders = map[int]mergebot.PersonOrderPlacement{3: {Head: botHead(3)}}
+			if got := botMembers(mergebot.Build(in)); !slices.Equal(got, tc.want) {
+				t.Fatalf("members = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPersonOrderDoesNotLiftOtherReadiness(t *testing.T) {
 	p := readyPull(3, 1)
 	p.SuccessfulChecks = []string{mergebot.CIOKCheck, "private-names", "legion-verdict"}

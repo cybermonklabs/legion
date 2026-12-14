@@ -46,6 +46,19 @@ func heldAdmissions(e mergewindow.Evaluation, orders map[int]PersonOrderPlacemen
 	return admissions
 }
 
+// liftedAdmissions is admissions with each hold a person's order lifts at the pull request's
+// current head set free, so Order ranks the lifted pull request by its own delivery rank among
+// the free ones, also where its holder is not on the list.
+func liftedAdmissions(e mergewindow.Evaluation, admissions []mergewindow.Admission, orders map[int]PersonOrderPlacement, prs map[int]mergewindow.PullRequest) []mergewindow.Admission {
+	lifted := slices.Clone(admissions)
+	for i, a := range lifted {
+		if order, ok := orders[a.Number]; ok && prs[a.Number].Head == order.Head && liftsHold(e, a, order) {
+			lifted[i].Kind = mergewindow.Free
+		}
+	}
+	return lifted
+}
+
 // memberAdmission is the window's admission of pull request number at head, or the window's hold
 // of it there, which a person's order may lift (personOrderAdmission).
 func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {

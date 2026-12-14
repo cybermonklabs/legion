@@ -89,7 +89,7 @@ var runtimeControls = map[string]runtimeControl{
 	"order-kept-hold":        {"person-order", "withdrawn", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "if o.Decision == PersonOrderKeepHold {", "if false && o.Decision == PersonOrderKeepHold {"}}},
 	"order-in-stage": {"person-order", "stage-mode", "server", []runtimeMutation{
 		{runtimeBot + "person_order_decision.go", `if b.Modes.Of(repo) != ModeLand || repo != "cybermonklabs/legion" || !ok {`, `if repo != "cybermonklabs/legion" || !ok {`},
-		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\tadmissions = heldAdmissions(", "if true {\n\t\tadmissions = heldAdmissions("},
+		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\tadmissions = liftedAdmissions(", "if true {\n\t\tadmissions = liftedAdmissions("},
 		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\tordered = placePersonOrders(", "if true {\n\t\tordered = placePersonOrders("},
 		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\t\tif order, ok := in.PersonOrders[admission.Number]", "if true {\n\t\t\tif order, ok := in.PersonOrders[admission.Number]"},
 		{runtimeBot + "group.go", "ok && order.Head == pr.Head && in.Mode == ModeLand {", "ok && order.Head == pr.Head {"},
