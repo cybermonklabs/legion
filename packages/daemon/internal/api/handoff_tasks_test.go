@@ -504,7 +504,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedByThatTask(t *testing.T) {
 	}
 	request.GrantID = tester.grant(t)
 	refusedSaying(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
-		"the tester completion of phase held of task b (pass 2 through it) with its test report was already received; this call changed nothing")
+		"the tester completion of phase testing of task b (pass 2 through it) with its test report was already received; this call changed nothing")
 }
 
 // A completion of a task that is done, while its issue still runs another task, is refused
