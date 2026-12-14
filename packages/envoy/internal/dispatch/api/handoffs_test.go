@@ -65,7 +65,8 @@ func fortyKilobyteHandoff() string {
 }
 
 // A session's writes to one phase are versions 1 and 2, another phase counts from 1 on its own,
-// and each write answers its metadata with no body, under the session that wrote it.
+// and each write answers its metadata with no body, under the session that wrote it, and the
+// write's recipients beside it (write_recipients).
 func TestHandoffWritesNumberVersionsPerIssueAndPhase(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -93,7 +94,7 @@ func TestHandoffWritesNumberVersionsPerIssueAndPhase(t *testing.T) {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	if want := []string{"author", "created_at", "id", "issue_key", "phase", "version"}; !reflect.DeepEqual(keys, want) {
+	if want := []string{"author", "created_at", "id", "issue_key", "phase", "version", "write_recipients"}; !reflect.DeepEqual(keys, want) {
 		t.Fatalf("write answer keys = %v, want %v", keys, want)
 	}
 }

@@ -90,9 +90,9 @@ const movedParents = "block_parent_moved"
 //     parent moved, the retraction of the old parent and the assertion of the new; and a block
 //     reference, the pair's assertion and, at most, the retraction that ends it, which no table
 //     records once the pair is gone;
-//   - the node and three base attributes of an issue, an artifact, an ask and a message, and the
-//     gone state a document's removal states of its node, each written by this build's own create
-//     or removal;
+//   - the node and three base attributes of an issue, an artifact, an ask and a message, each
+//     written by this build's own create, and the gone state of the node of a document a removal
+//     took away, which the build that removed it or this build's block-index tick states;
 //   - the blocks child's text value and rank value of each block whose text a version wrote;
 //   - the inbox child's delivered_to of a message, and one tuple for each read mark, clear,
 //     dismissal and snooze. Each of the tables those four are written to keeps the newest mark of
@@ -335,10 +335,13 @@ func storeKinds() []StoreKind {
 		count:  `(select count(*) from artifacts where created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "artifact_removed", MovedBy: movedHere, Tuples: 1,
-		Driver: "artifact.removed and " + model.DocumentRetiredEventType + " events in the window: the removed or retired" +
-			" document's node stated gone (api's removeArtifact, docs' RetireDocument)",
-		count: `(select count(*) from events where type in ('artifact.removed', '` + model.DocumentRetiredEventType + `')
-			and created_at > ` + sizingWindow + `)`,
+		Driver: "artifact.removed events in the window whose document's row is gone, and " + model.DocumentRetiredEventType +
+			" events: the removed or retired document's node stated gone, by the release that removed it, by the" +
+			" block-index tick's orphan sweep (StateOrphanedGone), or by docs' RetireDocument; a delete that keeps" +
+			" the row and marks it states nothing of the node",
+		count: `(select count(*) from events e where e.created_at > ` + sizingWindow + `
+			and (e.type = '` + model.DocumentRetiredEventType + `' or (e.type = 'artifact.removed'
+				and not exists (select 1 from artifacts a where a.id::text = e.payload->'artifact'->>'id'))))`,
 	}, {
 		Name: "document_version", MovedBy: movedWithBlocks, Nodes: 1, Tuples: 2,
 		Driver: "artifact_versions.created_at: the document version node each accepted write appends, and its visibility" +

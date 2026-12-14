@@ -15,9 +15,11 @@ const (
 	backlinkFindingLens  = "11111111-1111-4111-8111-111111111113"
 	backlinkBlockLens    = "11111111-1111-4111-8111-111111111114"
 	backlinkGoneLens     = "11111111-1111-4111-8111-111111111115"
+	backlinkResultLens   = "11111111-1111-4111-8111-111111111116"
 	backlinkFinding      = "lens/" + backlinkLens + "#f1"
 	backlinkRisk         = "33333333-3333-4333-8333-333333333331"
 	backlinkConstraint   = "44444444-4444-4444-8444-444444444441"
+	backlinkResult       = "55555555-5555-4555-8555-555555555551"
 )
 
 // writeBacklinkReasoning writes what stands on the fixture's nodes and under its lens, as rows of
@@ -35,6 +37,7 @@ func writeBacklinkReasoning(t *testing.T, tx pgx.Tx, spec, specBlock, commentBlo
 		{"lens", backlinkFindingLens, "lens", "live"},
 		{"lens", backlinkBlockLens, "lens", "live"},
 		{"lens", backlinkGoneLens, "lens", "gone"},
+		{"lens", backlinkResultLens, "lens", "live"},
 		{"block", backlinkFinding, "block", "live"},
 		{"risk", backlinkRisk, "risk", "live"},
 		{"constraint", backlinkConstraint, "constraint", "live"},
@@ -58,6 +61,7 @@ func writeBacklinkReasoning(t *testing.T, tx pgx.Tx, spec, specBlock, commentBlo
 		{"lens", backlinkFindingLens, "part_of", "lens_block", backlinkFinding, true},
 		{"lens", backlinkBlockLens, "part_of", "comment_block", commentBlock, true},
 		{"constraint", backlinkConstraint, "part_of", "issue", "CORE-1", true},
+		{"lens", backlinkResultLens, "part_of", ResultNodeKind, backlinkResult, true},
 		{"lens", backlinkGoneLens, "part_of", "issue", "CORE-1", true},
 		{"constraint", backlinkConstraint, "part_of", "issue", "CORE-2", true},
 		{"constraint", backlinkConstraint, "part_of", "issue", "CORE-2", false},

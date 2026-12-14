@@ -26,14 +26,15 @@ Three legs, from the measured times: each models 444 s, and the longest test's 4
 floor of the leg that holds it. A fourth leg would move nothing.
 
 The native groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`.
-Each of the three static legs asks `.github/scripts/go_legs.py` for its group's test arguments.
+Each admitted leg asks `.github/scripts/go_legs.py` for its group's test arguments.
 Prepared `test_groups.bzl` and Bazel targets remain available, but do not select or execute this job.
 
 Each leg pipes those arguments through `xargs -r` to `.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m`.
 `set -o pipefail` preserves a failed listing, `GODEBUG=checkfinalizers=1` enables the cleanup detector,
 and `RACE_MEM_LIMIT_KB=8388608` gives the sampler its 8 GiB bound.
 The native JSON events are uploaded even on failure.
-The caller retains the existing draft, event and lane-label rules without a graph-reach prerequisite.
+The caller retains the existing draft and event rules without a graph-reach prerequisite.
+Pull requests admit only leg 3; merge groups and the daily full run admit all three legs.
 
 ## How the native test groups are validated
 

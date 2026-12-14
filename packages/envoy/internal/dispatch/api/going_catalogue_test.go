@@ -27,13 +27,12 @@ import (
 
 // goingMutatingRoutesWithNoTool is every write of the served table no action of the catalogue
 // performs. Nearly all of them are the catalogue's gap and this tree's follow-up work: an
-// operation the bar cannot yet propose. The writes of the tools goingToolsLeftOut names are not,
-// nor are the document header's review route and the command bar's own report of an opened hit,
-// and their rows say why.
+// operation the bar cannot yet propose. The writes of the tools goingToolsLeftOut names,
+// dispatch_api aside, are not, nor are the document header's review route and the command bar's
+// own report of an opened hit, and their rows say why.
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
-	"DELETE /api/v1/artifacts/{id}",
 	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
 	"DELETE /api/v1/delivery/session-groups/{id}",
 	"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
@@ -56,6 +55,8 @@ var goingMutatingRoutesWithNoTool = []string{
 	// holds, and the loop that proposes operations on Dispatch's graph must never propose that.
 	// Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+	// dispatch_artifact_rename's rename. goingToolRoutes gives it no row on purpose, for the reason
+	// goingToolsLeftOut gives. Keep it here; never give it a row.
 	"PATCH /api/v1/artifacts/{id}",
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",
@@ -79,9 +80,12 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/asks/{id}/decline",
 	"POST /api/v1/asks/{id}/rewrites",
 	"POST /api/v1/broadcasts",
+	// dispatch_accept_suggestion's accept, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/accept",
 	"POST /api/v1/comments/{id}/deliveries",
+	// dispatch_reject_suggestion's reject, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/reject",
+	// dispatch_reopen_comment's reopen, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/reopen",
 	"POST /api/v1/comments/{id}/reply",
 	"POST /api/v1/credential-grants/{id}/revoke",
@@ -119,7 +123,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/markdown/round-trip",
 	"POST /api/v1/me/agent-tokens",
 	"POST /api/v1/me/inbox/dismiss",
+	"POST /api/v1/me/inbox/dismiss-by-type",
 	"POST /api/v1/me/inbox/read",
+	"POST /api/v1/me/inbox/read-by-type",
 	"POST /api/v1/messages/{id}/deliveries",
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
 	"POST /api/v1/priorities",
@@ -722,6 +728,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
 // row that names no Successor has
 // no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
+// a row one /api/v2 row file serves at both versions, as the restore of a document is, is a /api/v1
+// row whose successor is its own /api/v2 mount;
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
 // fixing a body member the tool takes as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
@@ -736,6 +744,13 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 		declared[name] = true
 		if row.Successor.Method != "" {
 			successors[name] = row.Successor.Method + " /api/v2" + row.Successor.Pattern
+		}
+	}
+	for _, row := range served.routeRows() {
+		if row.Versions == bothVersions {
+			name := row.Method + " /api/v1" + row.Pattern
+			declared[name] = true
+			successors[name] = row.Method + " /api/v2" + row.Pattern
 		}
 	}
 	awaiting := readAwaitingV2Routes(t)
@@ -875,6 +890,56 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	}
 	if kind != "retracted" {
 		t.Fatalf("the ask's resolution is %q, want retracted by the resolve sent with kind retracted", kind)
+	}
+}
+
+// TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay: remove_external_link is CLI-only.
+// Through either catalogue, GoingCaller answers 400 GOING_INPUT naming the command before any
+// request, so no PATCH is sent and the issue keeps every link it had.
+func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	issue := tour.issue(t)
+	links := []map[string]string{{"url": "https://ci.example/run/1"}, {"url": "https://docs.example/guide"}}
+	if linked := dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		map[string]any{"external_links": links}, "alice"); linked.Code != http.StatusOK {
+		t.Fatalf("link the issue: %d %s", linked.Code, linked.Body.String())
+	}
+	read := func() []model.ExternalLink {
+		t.Helper()
+		answer := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("read the issue: %d %s", answer.Code, answer.Body.String())
+		}
+		return decodeBody[model.Issue](t, answer).ExternalLinks
+	}
+	before := read()
+	if len(before) != len(links) {
+		t.Fatalf("the issue links %v, want the %d links written", before, len(links))
+	}
+	for name, catalogue := range map[string]GoingCatalogue{"v1": tour.served.going, "v2": tour.served.goingV2} {
+		doer := &handlerDoer{handler: tour.handler, login: "alice"}
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		response, err := caller.Do(t.Context(), "dispatch_issue_update", map[string]any{
+			"issue": issue.Key, "remove_external_link": links[0]["url"],
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var refusal errorBody
+		if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
+			t.Fatalf("%s: read the refusal: %v", name, err)
+		}
+		if response.StatusCode != http.StatusBadRequest || refusal.Code != "GOING_INPUT" ||
+			!strings.Contains(refusal.Error, "dispatch issue-update --remove-external-link") {
+			t.Fatalf("%s: answered %d %+v, want 400 GOING_INPUT naming the command", name, response.StatusCode, refusal)
+		}
+		if len(doer.sent) != 0 {
+			t.Fatalf("%s: the caller sent %d request(s), want none", name, len(doer.sent))
+		}
+	}
+	if after := read(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the issue links %v after the refusals, want %v", after, before)
 	}
 }
 

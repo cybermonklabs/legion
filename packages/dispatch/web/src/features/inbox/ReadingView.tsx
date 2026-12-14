@@ -11,6 +11,10 @@ import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";
 /** The reading column's own scroller: `l` hands it focus and Escape takes it back to the list. */
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
 
+/** The box in that scroller holding what the column draws, beneath its section bar
+ *  (`PaneFrame`). The question card's answer keeper reads its bottom (`answer-place.ts`). */
+export const PANE_CONTENT_SELECTOR = "[data-inbox-pane-content]";
+
 /** Where the reading view below 1280 px takes the reader once it has drawn the row they opened:
  *  its scroller, where the next Enter reaches the answer box; its head's Snooze (`h`); its head's
  *  Copy reference (`y`); or the question's option at `index` (`1`-`9`), which is pressed, and the

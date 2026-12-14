@@ -49,6 +49,12 @@ Four negative controls, `NATS_CALLOUT_SESSIONS_CONTROL`:
 `manifest-drops-nats-auth` installs the Codex plugin with `NATS_AUTH` taken out of its manifest's `env_vars`, so Codex hands `codex-env`'s server no `NATS_AUTH` and it dials with no credential: `codex-env`'s receives FAIL `not admitted`, naming the manifest, its probe row FAILs, presenting none, and the others pass.
 Each exits 1.
 
+In plugins mode, Claude startup normally waits for a successful `envoy_whoami` response before the driver emits `ready:true`.
+The `seedless` control instead requests `--startup-stage transport-initialized` and waits for the separate `transportInitialized:true` signal after the MCP handshake succeeds.
+That signal never includes `ready:true` and does not assert an admitted identity.
+The driver still handles local `clear`, `deliveries` and inbox operations, so all control rows execute and retain their documented failures.
+A failed MCP handshake still refuses startup.
+
 | input | default | meaning |
 | :--- | :--- | :--- |
 | `LEGION_TEST_PG_DSN`, else `DATABASE_URL` | none: refused | the Postgres server dev-stack.sh creates its two databases on and drops on exit |

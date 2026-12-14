@@ -16,14 +16,13 @@ import (
 
 // relayParkedDecision hands a person's answer, resolution or reply on ask of key to the one rule
 // for a decision nobody in its tree hears (record.RelayParkedDecision), and logs one line for what
-// became of it: relayed to the project's controller, which decides whether the tree runs again
-// (skill://legion-controller/references/parked-decisions.md); kept alone for the next architect
-// start of a root that waits for its slot, whose tree already runs again; not relayed, for a
-// session's write on a parked tree or on a root waiting for its slot, or for a lingering root
-// someone moved back into the workflow. A decision on a tree that runs, which hears it itself, and
-// an ask of an issue Legion does not record log nothing: that is every ordinary ask. The writes are
-// in the event's own transaction, which ApplyFact keys by the Dispatch event's id, so a replay
-// writes none of them again.
+// became of it: relayed to the project's controller, which decides whether the tree runs again;
+// kept alone for the next architect start of a root that waits for its slot, whose tree already
+// runs again; not relayed, for a session's write on a parked tree or on a root waiting for its
+// slot, or for a lingering root someone moved back into the workflow. A decision on a tree that
+// runs, which hears it itself, and an ask of an issue Legion does not record log nothing: that is
+// every ordinary ask. The writes are in the event's own transaction, which ApplyFact keys by the
+// Dispatch event's id, so a replay writes none of them again.
 func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
 	root, err := e.treeRoot(ctx, tx, key)
 	if err != nil || root == nil {
@@ -296,8 +295,8 @@ func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, 
 			latest = max(latest, gate.LatestVersion)
 		}
 		parts = append(parts, fmt.Sprintf("A person approved version %d of the %s, and the %s is now at version %d. "+
-			"Request approval of version %d, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. "+
-			"The other way is to write %s as a view on an approved ancestor and register the step on that ancestor's approval, as the same page says.",
+			"Request approval of version %d with `dispatch request-approval`. "+
+			"The other way is to write %s as a view on an approved ancestor and register the step on that ancestor's approval.",
 			kept.Approved, document, document, latest, latest, tree))
 	}
 	return strings.Join(parts, " "), kept
