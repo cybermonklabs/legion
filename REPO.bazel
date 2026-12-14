@@ -18,4 +18,7 @@ ignore_directories([
     # airlock`, and //packages/envoy/internal/cipher/proxyrules:airlock_model, from the checkout), so a build
     # leaves the package's files as they were.
     "packages/envoy/internal/cipher/proxyrules/lean/.lake",
+    # What lake build writes beside the daemon cores' Lean copies (internal/core/lean, from the
+    # checkout in ci-job-lean-cores) and beside leanlink's axioms fixture, for every core at once.
+    "packages/daemon/internal/core/**/.lake",
 ])
