@@ -78,12 +78,24 @@ func callerName(by supervise.Asker) string {
 	}
 }
 
-// stopAgent is the agent door's `legion claims stop` (stopEvent): the agent is stopped and
-// retired, a turn it is in cut off with it.
+// stopAgent is the agent door's `legion claims stop` (stopEvent): the agent is named by its issue
+// and role and the caller authenticated as the project's controller (agentDoor), and is stopped
+// and retired, a turn it is in cut off with it; the claim is answered as it then stands.
 func (s *server) stopAgent(w http.ResponseWriter, r *http.Request) {
-	s.agentEventAction(w, r, stopOp, func(_ http.ResponseWriter, _ *http.Request, target claimTarget) (supervise.Event, bool) {
-		return supervise.RequestStop{Claim: target.token, By: target.by, Asked: true}, true
-	})
+	target, ok := s.agentDoor(w, r, stopOp)
+	if !ok {
+		return
+	}
+	ev := supervise.RequestStop{Claim: target.token, By: target.by, Asked: true}
+	posted, err := s.postClaimEvent(w, r, target.machine, target.token, stopOp.request, ev)
+	if !posted {
+		return
+	}
+	if err != nil {
+		s.operationFailure(w, r, target.by, stopOp.request, target.token, err)
+		return
+	}
+	s.answerAgentAction(w, r, target, stopOp.did, http.StatusOK, "")
 }
 
 // retryAgent is the agent door's plain `legion claims retry` (retryStart), with no fresh
@@ -113,33 +125,6 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.answerAgentAction(w, r, target, retryOp.did, status, notRestarted)
-}
-
-// agentEventAction is the agent door's one operator request a single event to the claim's
-// machine makes (claimRequest), op.request: the agent is named by its issue and role and the
-// caller authenticated as the project's controller (agentDoor), the event is built and posted,
-// and the claim is answered as it then stands, the log line saying the caller op.did it. The
-// event builder has the operator's door's shape: it answers the request itself and reports false
-// where it refuses it, and nothing is posted then.
-func (s *server) agentEventAction(w http.ResponseWriter, r *http.Request, op agentAction,
-	event func(http.ResponseWriter, *http.Request, claimTarget) (supervise.Event, bool)) {
-	target, ok := s.agentDoor(w, r, op)
-	if !ok {
-		return
-	}
-	ev, ok := event(w, r, target)
-	if !ok {
-		return
-	}
-	posted, err := s.postClaimEvent(w, r, target.machine, target.token, op.request, ev)
-	if !posted {
-		return
-	}
-	if err != nil {
-		s.operationFailure(w, r, target.by, op.request, target.token, err)
-		return
-	}
-	s.answerAgentAction(w, r, target, op.did, http.StatusOK, "")
 }
 
 // refuseClaimInATurn is the retry's refusal of a claim stored working (claimInATurn): it reaches
