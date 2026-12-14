@@ -185,16 +185,13 @@ func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 // reached the subject. The listener refuses a client publish on its own wake subject
 // (packages/envoy/cmd/listener/api.go), but a publisher that reaches the stream another way
 // chooses every field of the envelope and the payload, the envelope's source among them, so the
-// daemon bounds the time it reads to its own: a `listener_ready` dated in the year 9999 would
-// otherwise hold R7's release gate open for ever, since the stamp keeps the greatest time it is
-// given (store.PodRecords.RecordListenerReady), and released pods would then miss every role
-// and agent message while the listener itself said nothing.
+// daemon bounds the time it reads to its own: a report dated in the year 9999 is read as now.
 func TestAListenerReportDatedInTheFutureIsReadAsNow(t *testing.T) {
 	t.Parallel()
 	const year9999 = 253370764800000
 	before := time.Now().UTC()
 	decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", capturedRepositories, nil,
-		envelopeJSON(t, "wake-forged", "envoy", `{"kind":"listener_ready","at":`+strconv.FormatInt(year9999, 10)+`}`), nil)
+		envelopeJSON(t, "wake-forged", "envoy", `{"kind":"agent_message","session":"session-1","at":`+strconv.FormatInt(year9999, 10)+`}`), nil)
 	if err != nil {
 		t.Fatalf("decode the forged report: %v", err)
 	}
