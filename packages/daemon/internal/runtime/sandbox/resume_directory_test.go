@@ -1,14 +1,15 @@
 package sandbox
 
 // Every Oh My Pi resume carries --resume-in-cwd (agentArgv), so the session runs in the issue
-// workspace and not in the directory it was saved in. The task-branch-adoption entry's image
-// already pins an Oh My Pi with the flag (Contracts.BelowResumeInCWD), and the floor (the
-// one-call-completion entry) stands above that entry: a pod recorded below the floor, recording
-// no maker or recording what is no number is updated (Contracts.Below), never kept, so every pod a
-// launch keeps takes the flag. A Spawn in place of a resume the runtime refused installs the
-// current plugin pair into the kept pod (runtime.SpawnSpec.InPlaceOfResume).
+// workspace and not in the directory it was saved in. A launch keeps a live pod that may run an
+// Oh My Pi without the flag only where that pod is on another image than the configured one and
+// its record of its maker is below the task-branch-adoption entry, whose image already pins an
+// Oh My Pi with the flag (Contracts.BelowResumeInCWD). Such a resume is refused before anything is
+// touched (resumeDirectoryUnknown), and the claim's machine starts a fresh agent in its place,
+// whose Spawn installs the current plugin pair into the kept pod (runtime.SpawnSpec.InPlaceOfResume).
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,10 +66,65 @@ func resumedFromFile(spec runtime.SpawnSpec) runtime.SpawnSpec {
 	return spec
 }
 
-// A kept pod is resumed with --resume-in-cwd after the session it names, on another image: a pod
-// recorded at the floor, the oldest a launch keeps, and pods recorded at and above the task-branch
-// entry, below this daemon's contract. A Claude Code resume carries no Oh My Pi flag. A regression
-// that refused these would drop the conversation of a role whose pod could resume it.
+// An Oh My Pi resume into a kept pod on another image whose Sandbox records its maker below the
+// task-branch-adoption entry, records no maker, or records what is no number, is refused with
+// runtime.ErrResumeDirectoryUnknown, by the file and by the id alike, for the tester and reviewer:
+// the refusal names the pod, nothing of the pod is written, and
+// no start reaches the launcher, so neither the flag nor a resume without it is sent. Each such pod
+// is below the floor, which stands above the task-branch entry, and a launch keeps it until its
+// update round replaces it (the round's opening waits on its limits and a project's pause), so a
+// resume reaches it in that window. A regression that resumed without the flag would run the
+// session in its saved directory; one that sent the flag would stop an Oh My Pi that lacks it.
+func TestAnOhMyPiResumeIntoAPodThatCannotShowResumeInCWDStartsNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, recorded string
+		spec           func(*testing.T) runtime.SpawnSpec
+		token          claim.Token
+	}{
+		{"recorded below the task-branch entry, by the file", strconv.Itoa(resumeInCWDContracts.ResumeInCWD - 1), func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, workerToken},
+		{"recorded below the task-branch entry, by the id", strconv.Itoa(resumeInCWDContracts.ResumeInCWD - 1), byIDSpec, workerToken},
+		{"recording no maker, by the file", "", func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, workerToken},
+		{"recording no maker, by the id", "", byIDSpec, workerToken},
+		{"a record that is no number, by the file", "not-a-number", func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, workerToken},
+		{"a reviewer in a pod below the task-branch entry", strconv.Itoa(resumeInCWDContracts.ResumeInCWD - 1), func(t *testing.T) runtime.SpawnSpec {
+			return resumedFromFile(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+		}, otherToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g, r2, loc := keptPodRecordedAt(t, tc.recorded, nextImage)
+			var prev *runtime.Locator
+			if tc.token == workerToken {
+				prev = &loc
+			} else {
+				g.launcher(tc.token)
+			}
+			before := startsTo(g, tc.token)
+			g.clearActions()
+
+			_, err := r2.Resume(g.ctx, prev, tc.spec(t))
+
+			if !errors.Is(err, runtime.ErrResumeDirectoryUnknown) || !strings.Contains(err.Error(), loc.Sandbox.PodUID) {
+				t.Fatalf("Resume into pod %s recorded at %q on another image = %v, want runtime.ErrResumeDirectoryUnknown naming the pod", loc.Sandbox.PodUID, tc.recorded, err)
+			}
+			if writes := g.writes(); len(writes) > 0 {
+				t.Errorf("the refused resume wrote %+v, want nothing of the pod touched", writes)
+			}
+			if after := startsTo(g, tc.token); after != before {
+				t.Errorf("the refused resume sent %d start commands, want none", after-before)
+			}
+		})
+	}
+}
+
+// A kept pod that shows its Oh My Pi takes --resume-in-cwd is resumed with the flag after the
+// session it names: a pod recorded at the floor, the oldest the daemon keeps past its update round,
+// and pods recorded at or above the task-branch entry on another image, including one alive at
+// rollout below this daemon's contract, and a pod recorded below it on the configured image, which
+// this daemon's probe held to the flag. A Claude Code resume into a pod that cannot show it is
+// never refused, and its command carries no Oh My Pi flag. A regression that refused these would
+// drop the conversation of a role whose pod could resume it.
 func TestAResumeIntoAPodThatShowsResumeInCWDOrOfClaudeCodeStarts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -79,7 +135,8 @@ func TestAResumeIntoAPodThatShowsResumeInCWDOrOfClaudeCodeStarts(t *testing.T) {
 		{"recorded at the task-branch entry, on another image", strconv.Itoa(resumeInCWDContracts.ResumeInCWD), nextImage, func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, true},
 		{"recorded above the task-branch entry, below this release, on another image", strconv.Itoa(resumeInCWDContracts.ResumeInCWD + 1), nextImage, func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, true},
 		{"recorded at the floor, on another image", strconv.Itoa(resumeInCWDContracts.Floor), nextImage, func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, true},
-		{"a Claude Code resume at the floor, on another image", strconv.Itoa(resumeInCWDContracts.Floor), nextImage, claudeResumeSpec, false},
+		{"recorded below the task-branch entry, on the configured image", strconv.Itoa(resumeInCWDContracts.ResumeInCWD - 1), "", func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, true},
+		{"a Claude Code resume below the task-branch entry, on another image", strconv.Itoa(resumeInCWDContracts.ResumeInCWD - 1), nextImage, claudeResumeSpec, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -119,7 +176,7 @@ func TestASpawnInPlaceOfARefusedResumeInstallsThePairIntoTheKeptPod(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			g, r2, loc := keptPodRecordedAt(t, strconv.Itoa(resumeInCWDContracts.Floor), nextImage)
+			g, r2, loc := keptPodRecordedAt(t, strconv.Itoa(resumeInCWDContracts.ResumeInCWD-1), nextImage)
 			spec := workerSpec(t)
 			spec.Generation, spec.BootToken = 2, "boot-tester-g2"
 			spec.Plugins, spec.InPlaceOfResume = testPlugins(), tc.inPlace
