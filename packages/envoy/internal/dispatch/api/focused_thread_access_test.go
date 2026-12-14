@@ -11,6 +11,7 @@ import (
 // focused read what the owner's list answers them, so opening a thread shows nobody more, or less,
 // than the list would.
 func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
+	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	created := func(what string, response *httptest.ResponseRecorder) string {
 		t.Helper()

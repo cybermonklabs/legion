@@ -9,7 +9,8 @@ body: |-
     `otherwise` is writable or read-only by the same issue, fleet, page and document rule with
     retirement lifted; its absence is unknown, not a permission. The room still refuses retirement.
     The query carries the page's `schema_version` and `schema_creatable`, read by the same schema
-    admission rule the socket uses.
+    admission rule the socket uses. A deleted document answers `410 ARTIFACT_DELETED`, as
+    `GET /api/v2/artifacts/{id}/blocks/{block_id}` does.
 time: 2026-12-13T09:29:57Z
 custom:
     Issue: LINUX-3826
