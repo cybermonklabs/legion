@@ -605,14 +605,6 @@ jobs:
           if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
           exit "$status"
 
-      # Refuses a time.Sleep the change adds to an in-scope Envoy test file; the change that widens
-      # the shared testsleep analyzer to these packages removes them from the script in that change.
-      - name: Check the change adds no time.Sleep to an in-scope Envoy test file
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base != '') && (inputs.changes-result != 'success' || inputs.go_notices == 'true') }}
-        env:
-          BASE: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || steps.base.outputs.sha }}
-        run: .github/scripts/check-test-sleeps-since-base.sh
-
       # A plain step after the go-notices restore, which runs while the pool works: it writes only
       # the binary, which git ignores and the report step below alone runs, and Go's caches.
       - id: quality-build
