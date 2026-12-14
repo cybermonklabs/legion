@@ -22,6 +22,7 @@ go_library(
         "predecessors.go",
         "queue.go",
         "read.go",
+        "record_index.go",
         "reader.go",
         "replay.go",
         "retirements.go",

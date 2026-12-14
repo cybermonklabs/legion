@@ -118,6 +118,9 @@ type Service struct {
 	// scope (originVisibility): visibilityFreshness, or a test's window
 	// (hooks.visibilityFreshness).
 	visibilityFreshness time.Duration
+	// recordIndex makes each search for a change id read only the head records stored since the
+	// subject's previous search.
+	recordIndex *recordIndex
 	// readers holds one token for each request this replica runs, and for the one pull that waits
 	// for a request while a reader is free: at most maxReaders. The queue's consumption puts one in
 	// before each pull (bus.WithSlots) and takes it back once that request's outcome is sent, and a
@@ -207,6 +210,7 @@ func New(cfg Config) (*Service, error) {
 		retentionTTL:        retentionTTL,
 		visibilityFreshness: cmp.Or(cfg.hooks.visibilityFreshness, visibilityFreshness),
 		readers:             make(chan struct{}, maxReaders),
+		recordIndex:         newRecordIndex(),
 		health:              listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 	}
 	s.registry.NewGaugeFunc("envoy_catchup_requests_in_flight", "Catch-up requests whose handler runs now.", s.inFlight.Load)

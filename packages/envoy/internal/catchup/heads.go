@@ -231,16 +231,39 @@ func (s *Service) nextRecord(ctx context.Context, subject string, from uint64) (
 // firstRecordOf is the first record of the change change on subject at or after from: the record at
 // which that change took effect, since every later record that names it repeats it.
 func (s *Service) firstRecordOf(ctx context.Context, subject, change string, from uint64) (headRecord, bool, error) {
-	for {
-		r, ok, err := s.nextRecord(ctx, subject, from)
-		if err != nil || !ok {
+	status, err := s.store.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return headRecord{}, false, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
+	}
+	records := s.recordIndex.subject(status.ID, subject)
+	records.mu.Lock()
+	defer records.mu.Unlock()
+	records.prune(status.FirstSequence)
+	if err := s.indexRecords(ctx, subject, records); err != nil {
+		return headRecord{}, false, err
+	}
+	for _, seq := range records.changes[change] {
+		if seq < from {
+			continue
+		}
+		msg, err := s.store.MessageAt(ctx, bus.Stream, seq)
+		if errors.Is(err, bus.ErrNoMessage) {
+			continue
+		}
+		if err != nil {
+			return headRecord{}, false, fmt.Errorf("read the record %d of %s: %w", seq, subject, err)
+		}
+		r, ok, err := headRecordOf(msg)
+		if err != nil {
 			return headRecord{}, false, err
 		}
-		if r.change() == change {
-			return r, true, nil
+		if !ok || msg.Subject != subject || r.change() != change {
+			s.recordIndex.drop(subject)
+			return headRecord{}, false, fmt.Errorf("the record %d of %s no longer holds the change %s its index named", seq, subject, change)
 		}
-		from = r.seq + 1
+		return r, true, nil
 	}
+	return headRecord{}, false, nil
 }
 
 // recordSearchStart is where a search of h's head subject for a change begins: the registration in
