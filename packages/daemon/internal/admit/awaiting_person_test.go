@@ -172,7 +172,7 @@ func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
 // took at its admission and kept through the wait, so its promotion takes no second row and
 // the cap holds it back for nothing. The resume is a handout: what it handed back before is
 // cleared, so only its next hand-back starts the next wait.
-func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
+func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	// Two rows and two holders: the waiting root's own, and another issue's that fills the cap,

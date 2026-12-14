@@ -421,14 +421,10 @@ func (s *seeding) published(project string, at time.Time) {
 // fixtures' returned issues stand in one band, so the bands give them in the line's own order.
 func (s *seeding) ranked(project string, readAt time.Time, first string, waiting []string, holders []record.RankHolder, bands ...record.RankBand) {
 	s.t.Helper()
-	var returned []string
-	for _, band := range bands {
-		returned = append(returned, band.Returned...)
-	}
 	s.in("the delivery rank decision", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.PutRankState(ctx, tx, project, record.RankState{Decision: &record.RankDecision{
 			Project: project, Setting: record.PriorityFirst, ReadAt: readAt, Bands: bands, First: first, Holders: holders,
-			Waiting: waiting, Returned: returned,
+			Waiting: waiting,
 		}})
 	})
 }

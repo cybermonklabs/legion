@@ -268,6 +268,72 @@ func rankRuleLine(t *testing.T, revisions bool) {
 	assertSlots(t, pool, []record.Slot{{Issue: newer, Index: 0, AdmittedAt: fixedNow}})
 }
 
+// An unchanged answer asks for no further read when returned work stands in two bands against the
+// line's own order. LEGION-31 came back first at P2 and LEGION-32 after it at P1, both behind a
+// full cap, so the line holds them oldest first and Dispatch ranks LEGION-32 first; then a new
+// root joins, which the decision does not rank, and the pass asks. The control puts both in one
+// band.
+func TestAnUnchangedAnswerAsksNoFurtherReadForReturnedWorkInTwoBands(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		older, newer record.Priority
+	}{
+		{"returned work in two bands, against the line's own order", record.P2, record.P1},
+		{"control: returned work in one band", record.P2, record.P2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const older, newer, holder, joiner = "LEGION-31", "LEGION-32", "LEGION-9", "LEGION-40"
+			pool, a := migratedPool(t), quiet(t, 1)
+			seedSlotted(t, pool, holder, "A")
+			for key, priority := range map[string]record.Priority{older: tc.older, newer: tc.newer} {
+				issue := quietRootRecord(key, "A", phase.Implementing)
+				issue.Resolved = record.Resolved{Priority: priority, Known: true}
+				putIssue(t, pool, issue)
+				seedLifecycle(t, pool, key)
+				oweStart(t, pool, key, key, phase.Implementing)
+			}
+			for key, at := range map[string]time.Time{older: fixedNow.Add(-2 * time.Hour), newer: fixedNow.Add(-time.Hour)} {
+				if _, err := pool.Exec(t.Context(), `update outbox set created_at = $2 where kind = $3 and issue = $1`,
+					key, at, string(record.OutboxKindSupervise)); err != nil {
+					t.Fatalf("date the owed start of %s: %v", key, err)
+				}
+			}
+			rankBoot(t, pool, a)
+			answerUnchanged := func(ask intake.RankAsk) (intake.RankAsk, bool) {
+				t.Helper()
+				answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+				applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+				if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread != nil {
+					t.Fatalf("rank state after answering %+v = %+v, unread %+v; want the answer taken with no unread state", ask, got, got.Unread)
+				}
+				return a.TakeRankAsk()
+			}
+			if further, asked := answerUnchanged(rankAsk(t, a)); asked {
+				t.Fatalf("the boot's answer asked again: %+v", further)
+			}
+			seedWaiting(t, pool, joiner, "B")
+			applyUnsettled(t, pool, "controller", "join", intake.ControllerTick{}, engineStub{}, a)
+			settleOwedPasses(t, pool, a)
+			ask, further := rankAsk(t, a), 0
+			for range 6 {
+				next, asked := answerUnchanged(ask)
+				if !asked {
+					break
+				}
+				further, ask = further+1, next
+			}
+			if further != 0 {
+				t.Fatalf("%d further asks over unchanged answers, the last %+v; want none", further, ask)
+			}
+			if holdsSlot(t, pool, older) || holdsSlot(t, pool, newer) || holdsSlot(t, pool, joiner) {
+				t.Fatalf("an issue behind the full cap took a slot: %+v", slots(t, pool))
+			}
+		})
+	}
+}
+
 func TestRankUnreadIsProjectLocalAndCanBeRetried(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)

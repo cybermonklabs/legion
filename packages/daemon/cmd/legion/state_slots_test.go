@@ -269,7 +269,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		d := &record.RankDecision{
 			Project: slotsProject, Setting: record.PriorityFirst, ReadAt: now,
 			Bands: []record.RankBand{{Band: "none", Returned: []string{"ACME-7", "ACME-6"}, Starting: []string{"ACME-5"}}},
-			First: "ACME-6", Waiting: []string{"ACME-5", "ACME-6"}, Returned: []string{"ACME-7", "ACME-6"},
+			First: "ACME-6", Waiting: []string{"ACME-5", "ACME-6"},
 			Holders: []record.RankHolder{
 				{Issue: "ACME-1"},
 				{Issue: "ACME-2", BelowFirst: true},

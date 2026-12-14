@@ -327,10 +327,10 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 	case answer.Project != ask.Project:
 		refused = "Dispatch returned a delivery rank decision for a different project."
 	default:
-		// The decision keeps the issues it was read for, which the slots reading holds it to
-		// (blockers.JudgeLine, record.LineFacts.RankRefresh).
+		// The decision keeps the issues it was read for as waiting for a slot alone, which the slots
+		// reading holds it to (blockers.JudgeLine, record.LineFacts.RankRefresh).
 		decision := *answer
-		decision.Waiting, decision.Returned = ask.Waiting, ask.Returned
+		decision.Waiting = ask.Waiting
 		answer = &decision
 		if _, _, ok := record.RankLine(nil, *answer); !ok {
 			refused = "Dispatch's delivery rank decision orders no line: its setting, its bands or its keys are not ones the daemon reads."

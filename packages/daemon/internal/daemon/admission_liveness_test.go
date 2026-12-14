@@ -732,7 +732,9 @@ func TestAdmissionStartsWhileRankMovesOutpaceDispatchsAnswers(t *testing.T) {
 				arrive()
 			}
 			end := r.clock.Now().Add(10 * time.Minute)
-			due := func() time.Time { return r.clock.Now().Add(20*time.Second + time.Duration(draw.Int64N(int64(20*time.Second)))) }
+			due := func() time.Time {
+				return r.clock.Now().Add(20*time.Second + time.Duration(draw.Int64N(int64(20*time.Second))))
+			}
 			finishAt, arriveAt, finished := due(), due(), 0
 			for r.clock.Now().Before(end) {
 				r.runFor(2*time.Second + time.Duration(draw.Int64N(int64(4*time.Second))))

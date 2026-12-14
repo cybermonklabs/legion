@@ -516,7 +516,7 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 		facts.RankReason = record.RankReasonExpired
 	default:
 		facts.RankCurrent = true
-		facts.RankRefresh = !decision.CoversHolders(slots) || !decision.CoversReturned(line) ||
+		facts.RankRefresh = !decision.CoversHolders(slots) || !decision.CoversReturned(ordered) ||
 			!decision.CoversWaiting(SlotWaiters(line, Blocked(rows, issues, line, facts)))
 	}
 	if ok {

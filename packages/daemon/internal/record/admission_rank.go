@@ -34,11 +34,8 @@ type RankDecision struct {
 	ReadAt       time.Time    `json:"read_at"`
 	RequestedAt  time.Time    `json:"requested_at"` // The daemon's clock at the start of the request.
 	// Waiting is the keys the request named as waiting for a slot alone, sorted
-	// (blockers.SlotWaiters), and Returned the line's returned keys in the order the request sent
-	// them, the line's own order, which Dispatch keeps in each band and First depends on. Dispatch's
-	// answer repeats neither, so the daemon keeps them.
-	Waiting  []string `json:"waiting"`
-	Returned []string `json:"returned"`
+	// (blockers.SlotWaiters). Dispatch's answer does not repeat it, so the daemon keeps it.
+	Waiting []string `json:"waiting"`
 }
 
 // CoversHolders reports whether the decision lists each of the project's current holders once.
@@ -65,20 +62,30 @@ func (d RankDecision) CoversWaiting(waiting []string) bool {
 	return slices.Equal(d.Waiting, waiting)
 }
 
-// CoversReturned reports whether the decision was read for line's returned keys in line's own
-// order. line is the line before RankLine places it (Waiting's order).
+// CoversReturned reports whether the decision's bands rank line's returned keys, and no other,
+// each band's in the order line holds them. line is the line as RankLine orders it, whose returned
+// entries keep the line's own order within each band; Dispatch keeps the order an ask sends within
+// each band, and First depends on it. The order across bands is Dispatch's on both sides.
 func (d RankDecision) CoversReturned(line []LineEntry) bool {
-	next := 0
+	band, next := 0, 0
 	for _, entry := range line {
 		if entry.Part != PartReturned {
 			continue
 		}
-		if next == len(d.Returned) || d.Returned[next] != entry.Issue.Key {
+		for band < len(d.Bands) && next == len(d.Bands[band].Returned) {
+			band, next = band+1, 0
+		}
+		if band == len(d.Bands) || d.Bands[band].Returned[next] != entry.Issue.Key {
 			return false
 		}
 		next++
 	}
-	return next == len(d.Returned)
+	for ; band < len(d.Bands); band, next = band+1, 0 {
+		if next < len(d.Bands[band].Returned) {
+			return false
+		}
+	}
+	return true
 }
 
 // Deadline returns the request start time plus HiddenRankTTL for a decision

@@ -8,28 +8,33 @@ import (
 	"time"
 )
 
-func TestCoversReturnedReadsTheReturnedKeysInTheLinesOwnOrder(t *testing.T) {
+func TestCoversReturnedReadsEachBandsReturnedKeysInTheLinesOrder(t *testing.T) {
+	// The line as RankLine orders it: A-3 in the decision's first band, A-1 in a later one.
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
 		{Issue: Issue{Key: "A-5"}, Part: PartStarting},
 		{Issue: Issue{Key: "A-1"}, Part: PartReturned},
 	}
+	band := func(label string, returned ...string) RankBand { return RankBand{Band: label, Returned: returned} }
 	for _, tc := range []struct {
-		name     string
-		returned []string
-		want     bool
+		name  string
+		bands []RankBand
+		want  bool
 	}{
-		{"the line's own order", []string{"A-3", "A-1"}, true},
-		{"the two swapped", []string{"A-1", "A-3"}, false},
-		{"one missing", []string{"A-3"}, false},
-		{"one more", []string{"A-3", "A-1", "A-2"}, false},
+		{"two bands in the line's order", []RankBand{band("P1", "A-3"), band("P2", "A-1")}, true},
+		{"one band in the line's order", []RankBand{band("none", "A-3", "A-1")}, true},
+		{"empty bands between", []RankBand{band("P0"), band("P1", "A-3"), band("P2"), band("P3", "A-1"), band("none")}, true},
+		{"one band, the two swapped", []RankBand{band("none", "A-1", "A-3")}, false},
+		{"two bands, the two swapped", []RankBand{band("P1", "A-1"), band("P2", "A-3")}, false},
+		{"one missing", []RankBand{band("P1", "A-3")}, false},
+		{"one more", []RankBand{band("P1", "A-3"), band("P2", "A-1", "A-2")}, false},
 		{"none", nil, false},
 	} {
-		if got := (RankDecision{Returned: tc.returned}).CoversReturned(line); got != tc.want {
-			t.Errorf("%s: CoversReturned(%v) = %t, want %t", tc.name, tc.returned, got, tc.want)
+		if got := (RankDecision{Bands: tc.bands}).CoversReturned(line); got != tc.want {
+			t.Errorf("%s: CoversReturned with bands %+v = %t, want %t", tc.name, tc.bands, got, tc.want)
 		}
 	}
-	if !(RankDecision{}).CoversReturned(line[1:2]) {
+	if !(RankDecision{Bands: []RankBand{band("P1")}}).CoversReturned(line[1:2]) {
 		t.Error("a decision with no returned keys does not cover a line with none")
 	}
 }

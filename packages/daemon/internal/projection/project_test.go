@@ -913,7 +913,6 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 			Bands: []record.RankBand{{Band: "none", Returned: []string{"LEGION-10", "LEGION-12"},
 				Starting: []string{"LEGION-20", "LEGION-11", "LEGION-30"}}},
 			First: "LEGION-10", Waiting: []string{"LEGION-10", "LEGION-11", "LEGION-12", "LEGION-20", "LEGION-30"},
-			Returned: []string{"LEGION-10", "LEGION-12"},
 		}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
@@ -950,7 +949,7 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 
 	// The decision read for the new order orders the line, and counts the holders below its first.
 	store.rank.Decision.Bands[0].Returned = []string{"LEGION-12", "LEGION-10"}
-	store.rank.Decision.First, store.rank.Decision.Returned = "LEGION-12", []string{"LEGION-12", "LEGION-10"}
+	store.rank.Decision.First = "LEGION-12"
 	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project with the decision read for the new order: %v", err)

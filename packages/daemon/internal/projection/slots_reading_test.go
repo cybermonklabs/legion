@@ -613,9 +613,6 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 			}
 			d := f.store.rank.Decision
 			d.First, d.Waiting = tc.first, tc.waiting
-			for _, band := range d.Bands {
-				d.Returned = append(d.Returned, band.Returned...)
-			}
 			for _, slot := range f.store.slots {
 				d.Holders = append(d.Holders, record.RankHolder{Issue: slot.Issue, BelowFirst: slices.Contains(tc.below, slot.Issue)})
 			}
