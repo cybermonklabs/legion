@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The package exports `./frame-json`, whose `parseFrameJSON` reads a frame's JSON the way every
+  reader of the bus must: it drops each `__proto__` key and reads a lone surrogate half as U+FFFD.
+  pi-envoy's Legion controller filter reads each frame through it.
+time: 2026-12-12T21:20:12Z
+custom:
+  Issue: pr9295

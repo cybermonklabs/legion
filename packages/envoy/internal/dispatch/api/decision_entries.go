@@ -53,7 +53,8 @@ import (
 // changed, and changed_since_tie, true when the node's text changed after the tuple
 // (model.DecisionLink). readings are the `reading` nodes, at any state but gone, whose part_of
 // reaches this node, each with its node state and the far end of its authored_by tuple, null where
-// it holds none.
+// it holds none; a reading whose own document a delete marked is left out, its node and tuples
+// kept, so the restore lists it again.
 type decisionEntry struct {
 	Node     decisionEntryNode      `json:"node"`
 	Ref      string                 `json:"ref"`
@@ -158,9 +159,14 @@ var entryFactKinds = []string{
 // decisionEntriesRead is the statement decisionEntries reads an issue's entries with, bound to
 // the issue $1, the acting credential $2 (refs.VisibilityArg) and entryFactKinds $3. It reads no
 // node of another issue: the asks by asks.issue_key, and the decisions from the issue's own
-// documents (artifacts.issue_key), each document through its own rows. A document the block
-// index has indexed lists its decisions in its document_blocks rows (type `decision`); one that
-// owes that index (document_block_versions.version null) lists them as well in the nodes the
+// documents (artifacts.issue_key) that no delete has marked (artifact_deletions), each document through
+// its own rows, so a deleted document's decisions, and the readings inside them, are listed again
+// only once it is restored. A reading of any entry whose own document is deleted - one in a copy
+// of an answered ask on another document - is left out the same way (reading_document), the
+// document found by its ref_key, which opens the reading's address, as decisionread's nodesRead
+// finds a block node's. A document the block index has indexed lists its decisions in its
+// document_blocks rows (type `decision`); one that owes that index
+// (document_block_versions.version null) lists them as well in the nodes the
 // typed-node pass placed in it in the write's own transaction (refs.PlanDecisionNodes, written
 // by refs.DecisionIndexing.Queue): the current part_of tuples into the document's own node,
 // through graph_tuples_as_of_in, and the nodes its block_refs rows name (a decision's
@@ -174,6 +180,7 @@ func decisionEntriesRead() string {
 			select a.id, a.ref_key,
 			       not exists (select 1 from document_block_versions v where v.artifact_id = a.id and v.version is not null) as owed
 			from artifacts a where a.issue_key = $1 and a.kind = 'doc'
+			  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 		),
 		decision_nodes as (
 			select held.id from documents doc
@@ -246,7 +253,10 @@ func decisionEntriesRead() string {
 		`t.from_kind = r.kind and t.from_id = r.id and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `) held
 		        	where held.asserted order by held.seq desc limit 1
 		        ) author on true
-		        where part.asserted)
+		        where part.asserted
+		          and not exists (select 1 from artifacts reading_document
+		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
+		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null))
 		from members m
 		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
 		left join lateral (
@@ -270,8 +280,8 @@ func decisionEntriesRead() string {
 //     document opens no row of its own (its block's copied_from names the source), so it is no
 //     entry; a reading in it reads the source's ask and is answered under the source's entry.
 //   - each block node of the `decision` supertag, at any state but gone, in any document of the
-//     issue, found from that document alone (decisionEntriesRead), so a decision of a document that
-//     still owes its block index is listed.
+//     issue that no delete has marked, found from that document alone (decisionEntriesRead), so a
+//     decision of a document that still owes its block index is listed.
 //
 // An entry names the document that holds its node's block where a document_blocks row holds that
 // block - for an ask, a row of type ask at the ask's block id - or where the document owes its block

@@ -1,0 +1,5 @@
+ESC="a\$b\`c\"d\\e"; export ESC;
+unset GONE;
+MULTI="l1_l2"; export MULTI;
+PLAIN="v"; export PLAIN;
+PWD="/"; export PWD;

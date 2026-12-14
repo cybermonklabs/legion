@@ -5,8 +5,9 @@
 # active-sessions sample, while it cannot stand behind that copy (INFRA-261).
 #
 # Builds and starts a NATS server of its own (internal/testnats/cmd/natsd, its file store under the
-# output directory, on a loopback address claimed for the run, 127.0.0.1 off Linux) and the
-# listener, as e2e-local.sh does, and drives them with refillrig
+# output directory, on a loopback address claimed for the run, 127.0.0.1 off Linux), gives each
+# new store the buckets a listener copies with fixturebuckets (internal/testnats/cmd/fixturebuckets),
+# since no listener creates one, and starts the listener, as e2e-local.sh does, and drives them with refillrig
 # (internal/testnats/cmd/refillrig): it seeds the session and interest buckets, through the
 # listener's registration route and straight into the buckets, deletes and recreates a bucket,
 # polls GET /v1/sessions, GET /v1/interests/ and /metrics as fast as they answer, and judges each
@@ -156,8 +157,8 @@ readonly interrupt_side_count=1000
 readonly boot_count=40000
 # recreate-live: same and chg sessions of this many each in the old bucket, which is created with
 # this MaxAge (the listener adopts a bucket's, so the renewed session's old record expires within a
-# minute rather than the 2 hours of a bucket the listener creates, session.BucketMaxAge); that
-# record expires this long after the recreate; NATS is stopped this long from the watcher's
+# minute rather than the 2 hours of a bucket envoy-infra buckets creates, session.BucketMaxAge);
+# that record expires this long after the recreate; NATS is stopped this long from the watcher's
 # finding, well under the 10 s the listener's JetStream requests wait, so the read of the new
 # bucket comes after that expiry; the longer shape writes same and chg this many times more.
 readonly live_count=1000
@@ -168,8 +169,8 @@ readonly live_pads=2
 readonly outage_count=300
 readonly outage_api_count=3
 # The listener's stale bound: 2 minutes, or half a bucket's MaxAge when that is shorter (a session
-# bucket the listener creates keeps 2 hours, session.BucketMaxAge). The listener has no setting
-# for it.
+# bucket envoy-infra buckets creates keeps 2 hours, session.BucketMaxAge). The listener has no
+# setting for it.
 readonly stale_bound_seconds=120
 readonly refill_role="refill-rig"
 readonly refill_holder="ses_refill_api_0"
@@ -181,6 +182,7 @@ readonly bin_dir="${out_dir}/bin"
 readonly nats_store_dir="${out_dir}/nats-store"
 readonly lock_file="${out_dir}/run.lock"
 readonly rig="${bin_dir}/refillrig"
+readonly fixturebuckets="${bin_dir}/fixturebuckets"
 
 nats_pid=""
 listener_pid=""
@@ -227,10 +229,11 @@ mkdir -p "$bin_dir"
 claim_nats_host "$bin_dir"
 say "NATS address: ${nats_host}"
 
-say "building refillrig, and the listener and natsd unless given"
+say "building refillrig and fixturebuckets, and the listener and natsd unless given"
 (
   cd "$envoy_dir"
   go build -o "$rig" ./internal/testnats/cmd/refillrig
+  go build -o "$fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   if [[ -z "$listener_bin" ]]; then
     go build -o "${bin_dir}/listener" ./cmd/listener
   fi
@@ -243,6 +246,17 @@ natsd_binary="${natsd_bin:-${bin_dir}/natsd}"
 readonly listener_binary natsd_binary
 say "listener: ${listener_binary}"
 say "natsd: ${natsd_binary}"
+
+# provision gives this run's NATS the buckets a listener copies and the fixture's marker stream
+# (fixturebuckets): no listener creates one of those buckets, and refillrig's
+# seed -create and recreate act only on a server a fixture provisioned. Every start on an emptied
+# store runs it before the listener starts.
+provision() {
+  if ! "$fixturebuckets" -url "$nats_url" >>"${run_dir}/fixturebuckets.log" 2>&1; then
+    say "ERR: fixturebuckets could not provision ${nats_url}; see ${run_dir}/fixturebuckets.log"
+    return 1
+  fi
+}
 
 # await_line waits for the listener log line the arguments name (refillrig await) and prints its
 # time, the time of the signal it sent (0 for none), and the offset past it.
@@ -277,7 +291,8 @@ wait_ready() {
   ready_ns="${line%% *}"
 }
 
-# fresh stops whatever runs, empties the store, and starts NATS for the scenario directory name.
+# fresh stops whatever runs, empties the store, and starts NATS for the scenario directory name,
+# provisioned.
 fresh() {
   stop_listener
   stop_nats
@@ -286,6 +301,7 @@ fresh() {
   mkdir -p "$run_dir"
   nats_starts=0
   start_nats
+  provision
 }
 
 # poll_start polls one list (sessions, interests or metrics) into <run_dir>/<name>-<list>.jsonl
@@ -682,6 +698,7 @@ run_refuse() {
   stop_nats
   rm -rf "$nats_store_dir"
   start_nats
+  provision
   start_listener
   wait_ready
   sets="bulk=${outage_count},api=${outage_api_count}"
@@ -723,6 +740,7 @@ run_refuse() {
   stop_nats
   rm -rf "$nats_store_dir"
   start_nats
+  provision
   start_listener
   wait_ready
   if ! wait_whole sessions 0 60 || ! wait_whole interests 0 60; then

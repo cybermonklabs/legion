@@ -76,7 +76,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy: the listener and natsd e2e-local.sh builds.
+      # go-envoy: the listener, natsd and fixturebuckets e2e-local.sh builds.
       # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -127,8 +127,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy: the listener and natsd e2e-refill.sh builds, as envoy-e2e-local's e2e-local.sh
-      # does.
+      # go-envoy: the listener, natsd and fixturebuckets e2e-refill.sh builds, as
+      # envoy-e2e-local's e2e-local.sh does.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -139,7 +139,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-refill
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}

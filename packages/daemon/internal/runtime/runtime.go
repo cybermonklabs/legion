@@ -566,11 +566,12 @@ func (l PodLack) Names(slot claim.Agent, role claim.Role) string {
 // claim's agent (claim.Token.Slot) and the role of its step. An empty slot, a token that names no
 // agent, asks the role alone. It is the one decision of what a pod lacks: the outbox's start waits
 // on it before it creates a claim, and the Sandbox runtime refuses a launch into a kept pod on it,
-// each naming what it answers.
+// each naming what it answers. Each asks it of the role JudgedRole answers, so a role the issue's
+// plan defines is judged by its slot.
 func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) PodLack {
 	l := PodLack{Role: lacks(role)}
-	if claim.Role(slot) != role {
-		l.Slot = slot != "" && lacks(claim.Role(slot))
+	if OtherSlot(slot, role) {
+		l.Slot = lacks(claim.Role(slot))
 	}
 	return l
 }
@@ -608,13 +609,38 @@ type IssuePodTaskBranches interface {
 }
 
 // IssuePodMergedHeads answers whether the issue's Sandbox holds a live pod whose shim and launcher
-// ignore the merged heads of a workspace read (WorkspaceWork.MergedHeads), since the pod records a
-// maker below the first contract whose shim and launcher leave them out, or records none, and that
-// pod's uid; the image the pod runs decides nothing. The daemon gives such a pod a reason of
-// DriftMergedHeads where the issue's record names a merged head. A runtime with no pods (tmux)
-// does not implement it.
+// ignore merged heads of a workspace read, and that pod's uid.
+// The daemon gives such a pod DriftMergedHeads when the issue's record names a merged head.
 type IssuePodMergedHeads interface {
 	PodLacksMergedHeads(issue string) (pod string, lacks bool)
+}
+
+// JudgedRole is the role a pod is judged by (PodLacks) for a launch in slot on a step of role.
+// A plan role uses only its effective slot, including its own name or a numbered own-role name:
+// it takes no deployment overlays keyed by the role. A legacy or injected alias also judges
+// only the slot it actually names. Other roles additionally need their role's pod resources.
+// The outbox, pod-update walk and Sandbox launch share this rule.
+func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
+	if planned && OtherSlot(slot, role) {
+		return claim.Role(slot)
+	}
+	return role
+}
+
+// JudgedLack names a plan role's missing numbered or alias slot as the slot, not as the step's role.
+func JudgedLack(lack PodLack, judged, role claim.Role) PodLack {
+	if judged != role {
+		return PodLack{Slot: lack.Role}
+	}
+	return lack
+}
+
+// OtherSlot says whether a claim's slot has another name than its step's role, such as a
+// numbered own-role agent (`implementer-2`) or a legacy/injected cross-role alias.
+// New keyed steps on another role use that role's own claim (record.PlanStep.RunsAsAgent).
+// A role-named claim or an absent slot returns false.
+func OtherSlot(slot claim.Agent, role claim.Role) bool {
+	return slot != "" && claim.Role(slot) != role
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
@@ -666,6 +692,36 @@ type IssuePodReplacer interface {
 // session implements nothing here.
 type LaunchSessionNamer interface {
 	LaunchSession(loc Locator) (session string, named bool)
+}
+
+// PaneDataDirsNamer names the directories under which the claim token's own agent, running on
+// backend, keeps the data of its harness, where the deployment runs its agents as a Unix user of
+// their own: that user's HOME, the XDG_DATA_HOME its processes are given, and, for a Claude Code
+// claim, that claim's own Claude Code directory and no other claim's (tmux.Runtime.PaneDataDirs).
+// Each is an absolute path.
+//
+// It is what lets the supervisor refuse a registration whose session file stands under none of
+// them, and one that names no file at all (supervise's checkSessionNames,
+// claim.SessionFileOutsideThePanesData): the file a claim records is the path its own agent
+// registered, and under such a user that agent is that user, so a file anywhere else is one the
+// agent named and did not write. It answers nothing — no directory — for a deployment whose
+// agents run as the daemon's own user, where a claim may record a file anywhere that user keeps
+// its sessions and nothing is refused; a runtime that runs its agents as no user of their own
+// (the Sandbox runtime, whose agents run in pods) implements nothing here.
+type PaneDataDirsNamer interface {
+	PaneDataDirs(token claim.Token, backend Backend) []string
+}
+
+// PaneUserHelloChecker is a runtime that runs its agents as a Unix user of their own and can
+// hold a claim's shim out of the worker stream until it knows the claim's process runs as that
+// user: the tmux runtime under runtime.tmux.pane_user (tmux.Runtime.CheckPaneUserHello), whose
+// orphan reconciliation reads the user of each pane an earlier daemon left and replaces one that
+// runs as another user. CheckPaneUserHello answers nil for a claim whose hello may be accepted, and
+// otherwise why it waits; the daemon answers the hello with that error, which the worker stream
+// answers by closing the connection unacked, so the shim redials (stream.HelloResolver). A runtime
+// whose agents run as no user of their own implements nothing here.
+type PaneUserHelloChecker interface {
+	CheckPaneUserHello(token claim.Token) error
 }
 
 // LaunchConfirmer is a runtime that keeps, on a cluster object of its own, the record of what each
@@ -1093,10 +1149,12 @@ func (k Known) Validate() error {
 // names the transcript the same agent continues from. ResumeSessionID is set with it, to the
 // session id the claim recorded beside that file ("" for a claim that recorded none): the id the
 // Sandbox runtime resumes an Oh My Pi role by (`--resume <id>`) where its pod trades an exchange
-// identity (its launch's ompInputs). The tmux runtime, and a Sandbox launch whose pod trades
-// nothing, resume by the file and read no id. ResumeSession is the session id a `Resume`
-// continues when the claim records no file of it: it is set only by supervise's Machine.start, in
-// its branch that resumes a session by its id, and only when ResumeSessionFile (and so
+// identity (its launch's ompInputs). A Sandbox launch whose pod trades nothing resumes by the
+// file and reads no id; the tmux runtime resumes by the file and reads the id to hold a carry
+// under a pane user to the session the claim recorded (tmux's theDaemonsOwnPaneSession).
+// ResumeSession is the session id a `Resume` continues when the claim records no file of it: it
+// is set only by supervise's Machine.start, in its branch that resumes a session by its id, and
+// only when ResumeSessionFile (and so
 // ResumeSessionID) is empty; a Sandbox launch that trades resumes under that id too. ResumeByAgent
 // is read only with ResumeSession: the agent's own command resolves the id
 // (`--resume=<ResumeSession>`), and the runtime names no session and no file to the pod's
@@ -1124,26 +1182,28 @@ func (k Known) Validate() error {
 // which each runtime sets itself): the claim's own issue when the project names its repository in
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
-// neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the commits a reviewer's launch
-// is given: the head of the issue's pull request the daemon records and the pull request's base
-// tip read from the forge (internal/daemon's specs reads them, reviewCommits); "" for every other
-// role and for a launch with no repository. The Sandbox runtime tells a pod's reviewer them as
-// workspace.ReviewHeadEnv and workspace.ReviewBaseEnv, and its role-init fills any of them the
-// shared object store lacks before its shim starts (internal/launcher's prepareReviewObjects).
-// The tmux runtime ignores them: the daemon fills them itself and puts the variables in Env before
-// the launch (internal/daemon's reviewerEnvironment). Neither moves the issue workspace's
-// checkout. They are the commits of this launch alone: a reviewer whose record's head has moved
-// since is started again, on its session, at the new head (supervise's ReviewHeadMoved). Model
-// is the model the harness runs, the `model` the settings give a role of the deployment
-// (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
-// no model named to Claude Code. MergedHeads are the final heads of the issue's merged pull
-// requests that the issue's record names at the launch (internal/daemon's specs reads them from
-// internal/store's MergedHeads): the read a launch makes before its own replacement of the issue's
-// pod sends them (internal/runtime/sandbox's launchTaken, PodWorkspaceReader), so the
-// workspace-taken notice names no merged head as work the replacement took; nil where the record
-// names none. The daemon reads them only for a runtime that makes that read (PodWorkspaceReader),
-// so under any other, tmux's among them, which replaces no pod, a launch carries none.
+// neither. Backend is the harness the process runs (`worker_backends`, or Oh My Pi for a role
+// the plan of Issue defines; Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the
+// commits a reviewer's launch is given: the head of the issue's pull request the daemon records
+// and the pull request's base tip read from the forge (internal/daemon's specs reads them,
+// reviewCommits); "" for every other role and for a launch with no repository. The Sandbox runtime
+// tells a pod's reviewer them as workspace.ReviewHeadEnv and workspace.ReviewBaseEnv, and its
+// role-init fills any of them the shared object store lacks before its shim starts
+// (internal/launcher's prepareReviewObjects). The tmux runtime ignores them: the daemon fills them
+// itself and puts the variables in Env before the launch (internal/daemon's reviewerEnvironment).
+// Neither moves the issue workspace's checkout. They are the commits of this launch alone: a
+// reviewer whose record's head has moved since is started again, on its session, at the new head
+// (supervise's ReviewHeadMoved). Model is the model the harness runs, the `model` the settings
+// give a role of the deployment (`roles.<name>.model`), or the `model` a role of the plan of Issue
+// names; "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and no model named to
+// Claude Code. PlanRole is whether Role is a role the plan in force of Issue defines, which the
+// plan's definition decides even where the deployment defines a role of that name: such a launch
+// takes none of the settings the deployment keys by the role's name, so a runtime names none of
+// the overlays `role_config_files` names for it.
+// MergedHeads are the final heads of the issue's merged pull requests at launch.
+// A runtime.PodWorkspaceReader receives them before replacing the issue pod, so its
+// workspace-taken notice does not count merged heads as work taken by the replacement.
+// Other runtimes carry none.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1170,6 +1230,7 @@ type SpawnSpec struct {
 	ReviewBase        string
 	Model             string
 	MergedHeads       []string
+	PlanRole          bool
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an
@@ -1194,6 +1255,17 @@ func (s SpawnSpec) OhMyPiModel() string {
 		return s.Model
 	}
 	return OhMyPiDefaultModel
+}
+
+// OwnConfigFiles is the overlays `role_config_files` names for the launch's role (byRole, a
+// runtime's copy of that setting): none for a role the plan in force of Issue defines (PlanRole),
+// which takes none of the settings the deployment keys by its name. Each runtime takes a launch's
+// own entries of PI_CONFIG_FILES from it.
+func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
+	if s.PlanRole {
+		return nil
+	}
+	return byRole[s.Role]
 }
 
 // RoleProfileVariable records the catalog a launch runs. The daemon always supplies rebuilt.

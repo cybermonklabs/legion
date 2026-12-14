@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -140,10 +141,10 @@ func TestAHeldLineWhoseRevisionALaterWriteReplacedIsLoggedOnceFromTheLaterRecord
 
 // A verify answer whose record the stream leader holds without the claim waited on, while the
 // cache's row still carries it, publishes nothing: the settlement is the leader's record, and only
-// under the claim waited on, its generation and hash. The wait goes on, its claim untouched. Two
-// rows: the leader's record has no claim, and the leader's record carries another generation's
-// claim, as another listener's claim after a reclaim does, whose own claim and answer would
-// authorize it: only the waited claim's generation and hash refuse that one.
+// under the claim waited on, its ID, generation and hash. The wait goes on, its claim untouched.
+// The leader's record has no claim, another generation's claim, another incarnation's claim with
+// the same generation, hash and clock, or a claim whose ID an older writer dropped. An answer on
+// any of those records cannot authorize the cached claim.
 func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothing(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -155,7 +156,13 @@ func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothin
 		}},
 		{"another generation's claim", func(st *State, now int64) {
 			st.Generation++
-			st.Claim = &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: now, Verify: true}
+			st.Claim = &SettlementClaim{ID: id.New(), Hash: st.Hash(), Generation: st.Generation, ClaimedAt: now, Verify: true}
+		}},
+		{"another incarnation's claim", func(st *State, _ int64) {
+			st.Claim.ID = id.New()
+		}},
+		{"the claim ID was dropped", func(st *State, _ int64) {
+			st.Claim.ID = ""
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -165,6 +172,7 @@ func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothin
 			// loses.
 			s.StopWatch()
 			st, revision := recordRunsStored(t, s)
+			original := waitFor(st, fake.Now().UnixMilli())
 			row.claim(&st, fake.Now().UnixMilli())
 			raw, err := json.Marshal(st)
 			if err != nil {
@@ -173,7 +181,7 @@ func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothin
 			if _, err := writer.kv().Update(verifyRecordKey, raw, revision); err != nil {
 				t.Fatalf("write the leader's record: %v", err)
 			}
-			if cached, ok := s.cached(verifyRecordKey); !ok || cached.Claim == nil || cached.Generation == st.Generation {
+			if cached, ok := s.cached(verifyRecordKey); !ok || !claimHeldFor(cached, original) {
 				t.Fatalf("the row followed the leader's record with the watcher stopped: %+v", cached)
 			}
 
@@ -184,6 +192,45 @@ func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothin
 			wait, ok := waiting(z)
 			if !ok || wait.retryAt != 0 {
 				t.Fatalf("the wait is %+v (held %t), want it kept as for no answer, with no authorization retry", wait, ok)
+			}
+		})
+	}
+}
+
+// A requested publication gets its immutable claim ID only from the matching local wait. It
+// cannot substitute the leader's own ID or authorize a call whose wait is gone or replaced.
+func TestAVerifyPublicationRequiresItsMatchingWait(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		change func(*verifyWait)
+	}{
+		{"no wait", nil},
+		{"another request", func(wait *verifyWait) { wait.requested++ }},
+		{"another generation", func(wait *verifyWait) { wait.generation++ }},
+		{"another snapshot", func(wait *verifyWait) { wait.hash = "another snapshot" }},
+		{"another claim ID", func(wait *verifyWait) { wait.claimID = id.New() }},
+		{"no claim ID", func(wait *verifyWait) { wait.claimID = "" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := verifyFake()
+			_, _, z, pub, _ := answeredVerifyWait(t, fake)
+			wait, held := waiting(z)
+			if !held {
+				t.Fatal("the answered request has no local wait")
+			}
+			if row.change == nil {
+				z.mu.Lock()
+				delete(z.verifying, verifyRecordKey)
+				z.mu.Unlock()
+			} else {
+				replaced := wait
+				row.change(&replaced)
+				z.keepWait(verifyRecordKey, replaced)
+			}
+			outcome := z.publish(pub, logging.New("test"), verifyRecordKey, recordRunsSHA,
+				wait.generation, wait.hash, wait.claimedAt, wait.requested, fake.Now().UnixMilli())
+			if outcome != publishRefused || pub.count() != 0 {
+				t.Fatalf("the publication without its matching wait ended %v and published %d settlements; want refused and none", outcome, pub.count())
 			}
 		})
 	}

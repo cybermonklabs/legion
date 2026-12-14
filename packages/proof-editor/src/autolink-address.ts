@@ -24,8 +24,8 @@
  * text to the writer's own `text` handler, which doubles a backslash before `>`, and those rows
  * fail.
  * Writer only: a parse runs no handler.
- * `./lib` and `./lib-headless` spread `autolinkHandlers`, which holds the `link` handler, in their
- * markdown writer's `handlers`.
+ * `./markdown-writer-options` spreads `autolinkHandlers`, which holds the `link` handler, in the
+ * handlers both markdown writers (`./lib` and `./lib-headless`) give remark-stringify.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";

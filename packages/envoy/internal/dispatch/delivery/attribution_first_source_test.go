@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -162,7 +161,7 @@ func serveFirstSourcePullWith(t *testing.T, fake *fakeGitHub, number int, pull *
 // reaches every test that stores one.
 func storeFirstSourceDelivery(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull, issue *string) {
 	t.Helper()
-	inputs := unrenamed().attributionInputsFrom(attributionFacts{
+	inputs := NewAttributor().attributionInputsFrom(attributionFacts{
 		Repo: "acme/gadgets", URL: firstSourceURL(number), Title: pull.title, Body: pull.body, HeadRef: pull.branch,
 		CommitMessages: pull.commits,
 	})
@@ -215,7 +214,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 
 	fake := newFakeGitHub(t)
 	commitReads := serveFirstSourcePull(t, fake, number, &pull)
-	if err := unrenamed().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", number, time.Now()); err != nil {
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", number, time.Now()); err != nil {
 		t.Fatalf("refresh #%d: %v", number, err)
 	}
 	head := readHead(t, ctx, pool, "acme/gadgets", number)
@@ -230,7 +229,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	picks.stored = firstSourcePick{key: key, source: source}
 
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, nil)
-	if _, err := unrenamed().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
 	var batch *string
@@ -246,7 +245,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 // a before_merge check with) holds pull request number of acme/gadgets.
 func headSetHolds(t *testing.T, ctx context.Context, pool *store.Pool, issue string, number int) bool {
 	t.Helper()
-	heads, err := unrenamed().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
 	if err != nil {
 		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}
@@ -297,7 +296,7 @@ func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, 
 			tc.number, picks.commitReads, tc.readsCommits)
 	}
 	pull := PullRequestKey{Repo: "acme/gadgets", Number: tc.number}
-	resolved, err := unrenamed().ResolvedCandidates(ctx, pool, []PullRequestKey{pull})
+	resolved, err := NewAttributor().ResolvedCandidates(ctx, pool, []PullRequestKey{pull})
 	if err != nil {
 		t.Fatalf("resolve bulk candidates: %v", err)
 	}
@@ -524,7 +523,7 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 			client := fake.newTestClient()
 			credited := ""
 			if tc.earlier != "" {
-				if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
+				if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
 					t.Fatalf("read #%d before its edit: %v", tc.number, err)
 				}
 				credited = issues.bystander
@@ -534,7 +533,7 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 			}
 
 			pull.body = tc.body
-			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, unrenamed())
+			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
 			settings := DeliverySettings{DeployRepo: "acme/widgets", PopulationAuthors: []string{"octocat"}}
 			for minute, action := range tc.actions {
 				pull.merged, pull.updated = action == "closed", fmt.Sprintf("2026-11-28T12:%02d:00Z", 58+minute)
@@ -553,7 +552,7 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 					tc.number, creditedTo(fromEnvelopes.IssueKey), fromEnvelopes.CheckedAt, credited)
 			}
 
-			NewReconcile(pool, client, events.NewBroker(), unrenamed()).runOnce(ctx)
+			NewReconcile(pool, client, events.NewBroker(), NewAttributor()).runOnce(ctx)
 			after := readHead(t, ctx, pool, "acme/gadgets", tc.number)
 			if creditedTo(after.IssueKey) != issues.own || after.AttributionSource != string(sourceTitleBody) {
 				t.Fatalf("after a reconcile pass #%d is credited to %q from %q, want %s from the whole body's trailer",
@@ -610,7 +609,7 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 				t.Fatalf("stamp the row with rule 8: %v", err)
 			}
 
-			NewReconcile(pool, fake.newTestClient(), broker, unrenamed()).runOnce(ctx)
+			NewReconcile(pool, fake.newTestClient(), broker, NewAttributor()).runOnce(ctx)
 
 			head := readHead(t, ctx, pool, "acme/gadgets", number)
 			if head.IssueKey != nil || head.AttributionSource != string(sourceNone) || head.attributionRule != AttributionRuleVersion {
@@ -652,13 +651,13 @@ func TestAReadThroughTakesCommitTrailersAboveBodyMentions(t *testing.T) {
 				mustEncode(t, w, []any{firstSourcePullJSON(number, pull)})
 			})
 			client := fake.newTestClient()
-			if _, _, err := unrenamed().ReadThroughCommitPulls(ctx, pool, client, nil, "acme/gadgets", firstSourceHead(number), time.Now()); err != nil {
+			if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, "acme/gadgets", firstSourceHead(number), time.Now()); err != nil {
 				t.Fatalf("read through the commit: %v", err)
 			}
 			if got := readHead(t, ctx, pool, "acme/gadgets", number); creditedTo(got.IssueKey) != want {
 				t.Errorf("read-through credits %q, want %q", creditedTo(got.IssueKey), want)
 			}
-			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, unrenamed())
+			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
 			if _, err := intake.recordPullRequestHead(ctx, firstSourceEnvelope(t, number, "opened", pull), number); err != nil {
 				t.Fatalf("write the live head: %v", err)
 			}
@@ -685,7 +684,7 @@ func TestACommitReadFailureDoesNotCreditAProvisionalMention(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return true
 	})
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, unrenamed())
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
 	if _, err := intake.recordPullRequestHead(ctx, firstSourceEnvelope(t, number, "opened", pull), number); err != nil {
 		t.Fatalf("write the incomplete head: %v", err)
 	}
@@ -729,8 +728,8 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 				fmt.Fprint(w, "{")
 				return true
 			})
-			attributor := NewAttributor(refs.Renames{}).WithMergeWindow([]string{"acme/gadgets"})
-			if err := attributor.RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), "acme/gadgets", tc.number, time.Now()); err != nil {
+			attributor := NewAttributor().WithMergeWindow([]string{"acme/gadgets"})
+			if err := attributor.RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), nil, "acme/gadgets", tc.number, time.Now()); err != nil {
 				t.Fatalf("refresh #%d: %v", tc.number, err)
 			}
 			got := readHead(t, ctx, pool, "acme/gadgets", tc.number)
@@ -842,7 +841,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 				t.Fatalf("#%d under rule %d is not offered before any refresh, want it offered by the rule arm", number, AttributionRuleVersion-1)
 			}
 
-			if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, "acme/gadgets", number, time.Now()); err != nil {
 				t.Fatalf("the refresh whose commit read GitHub failed to answer with %s: %v", tc.name, err)
 			}
 			if got := reads.Load(); got < 1 {
@@ -863,7 +862,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			}
 
 			failing.Store(false)
-			if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, "acme/gadgets", number, time.Now()); err != nil {
 				t.Fatalf("the refresh after GitHub answers: %v", err)
 			}
 			head := readHead(t, ctx, pool, "acme/gadgets", number)

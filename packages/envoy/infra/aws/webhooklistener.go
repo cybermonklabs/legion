@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
+	awssdk "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/servicediscovery"
@@ -93,7 +95,14 @@ type WebhookListenerArgs struct {
 	SenderMessagesPerMinute *int `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int `pulumi:"senderMessageBurst,optional"`
 
-	AlarmTopicArn   pulumi.StringInput `pulumi:"alarmTopicArn,optional"`   // the SNS topic the alarms page and clear on; unset: <N>-alarms
+	AlarmTopicArn pulumi.StringInput `pulumi:"alarmTopicArn,optional"` // the SNS topic the alarms page and clear on; unset: <N>-alarms
+	// AlarmTopicEncryption is how the topic the component makes is encrypted: key (unset) under
+	// <N>-alarms-key, which the component makes and lets CloudWatch alarms of the account publish
+	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
+	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
+	// Administrators are aws:PrincipalArn patterns for administrators of keys the listener makes.
+	// Unset, the identity applying the stack administers them. Refused when no alarm key is made.
+	Administrators  []string           `pulumi:"administrators,optional"`
 	BaseTags        map[string]string  `pulumi:"baseTags,optional"`        // the component adds `service`
 	MetricNamespace string             `pulumi:"metricNamespace,optional"` // unset: Envoy/<N>
 	NatsServiceArn  pulumi.StringInput `pulumi:"natsServiceArn,optional"`  // NatsService's serviceArn; orders this service after it
@@ -320,6 +329,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			ApiTokenSecretArn: tokenArn,
 			LogGroup:          logGroupName,
 			Region:            region,
+			EcsExec:           args.EcsExec,
 		}
 		if args.SeedSecretArn != nil {
 			c.SeedSecretArn = &seed
@@ -375,7 +385,6 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		ServiceRegistries: ecs.ServiceServiceRegistriesArgs{RegistryArn: cloudMap.Arn},
 		Tags:              tags,
 	}
-	disableExec(serviceArgs, args.EcsExec)
 	if args.TargetGroupArn != nil {
 		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(120)
 		serviceArgs.LoadBalancers = ecs.ServiceLoadBalancerArray{
@@ -401,10 +410,14 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		return nil, err
 	}
 
-	var alarmTopic pulumi.StringOutput
-	if args.AlarmTopicArn != nil {
-		alarmTopic = args.AlarmTopicArn.ToStringOutput()
-	} else if alarmTopic, err = newAlarmTopic(ctx, name, tags, child); err != nil {
+	topic := alarmTopicSettings{name: name, tags: tags}
+	if s.encryptAlarmTopic {
+		// The listener has neither deletionProtection nor disposable: it protects and keeps its key.
+		caller := awssdk.GetCallerIdentityOutput(ctx, awssdk.GetCallerIdentityOutputArgs{}, invoke)
+		topic.key = &alarmTopicKey{ids: callerIDs(caller, region, args.Administrators), protect: true}
+	}
+	alarmTopic, err := resolveAlarmTopic(ctx, args.AlarmTopicArn, topic, child)
+	if err != nil {
 		return nil, err
 	}
 	for _, signal := range rendering.ListenerLogSignals {
@@ -458,12 +471,16 @@ type listenerSettings struct {
 	cloudMapServiceName, cloudMapLogicalName, family, logGroupName string
 	cpu, memory, metricNamespace                                   string
 	logRetentionDays                                               int
+	encryptAlarmTopic                                              bool // makes its alarm topic encrypted under a key it makes
 }
 
 // resolve refuses what validate refuses and returns the settings NewWebhookListener builds from,
-// each name left out derived from name.
+// each name left out derived from name. It also refuses a name whose default log group,
+// /ecs/<name>, is longer than rendering.MaxListenerLogGroupName, the bound validate holds a given
+// logGroupName to.
 func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) {
-	if err := args.validate(); err != nil {
+	encryptAlarmTopic, err := args.validate()
+	if err != nil {
 		return listenerSettings{}, err
 	}
 	if err := checkRoleNames(name, madeRoles(args.ExecutionRoleArn == nil, args.TaskRoleArn == nil), args.NamePrefix); err != nil {
@@ -472,34 +489,47 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 	if err := checkCloudMapNames(name, args.CloudMapServiceName != "", args.CloudMapNamespaceId == nil); err != nil {
 		return listenerSettings{}, err
 	}
+	defaultLogGroup := "/ecs/" + name
+	if args.LogGroupName == "" && len(defaultLogGroup) > rendering.MaxListenerLogGroupName {
+		return listenerSettings{}, core.InputErrorf("logGroupName", "the log group /ecs/<name> the component's name gives is %d characters, over the %d-character bound each alarm's description fits CloudWatch's %d with: set logGroupName, or shorten the component's name from %d characters to %d",
+			len(defaultLogGroup), rendering.MaxListenerLogGroupName, rendering.MaxAlarmDescription, len(name), rendering.MaxListenerLogGroupName-len("/ecs/"))
+	}
 	return listenerSettings{
 		cloudMapServiceName: cmp.Or(args.CloudMapServiceName, name),
 		cloudMapLogicalName: cmp.Or(args.CloudMapServiceLogicalName, name+"-cloudmap"),
 		family:              cmp.Or(args.Family, name),
-		logGroupName:        cmp.Or(args.LogGroupName, "/ecs/"+name),
+		logGroupName:        cmp.Or(args.LogGroupName, defaultLogGroup),
 		cpu:                 cmp.Or(args.Cpu, "256"),
 		memory:              cmp.Or(args.Memory, "512"),
 		metricNamespace:     cmp.Or(args.MetricNamespace, "Envoy/"+name),
 		logRetentionDays:    orInt(args.LogRetentionDays, defaultLogRetentionDays),
+		encryptAlarmTopic:   encryptAlarmTopic,
 	}, nil
 }
 
 // validate refuses the inputs NewWebhookListener cannot build a working listener from, each a
-// core.InputError naming its input: a plain input holding a seed (seededPlainInput), an omitted
-// webhooks, then each webhook's secret ARN against webhooks, then the environment's plain inputs
+// core.InputError naming its input: a plain input holding a seed (seededPlainInput), a
+// logGroupName longer than rendering.MaxListenerLogGroupName, an omitted webhooks, then each
+// webhook's secret ARN against webhooks, then the environment's plain inputs
 // (rendering.ListenerEnv.Check), the sender limit among them, then a log group name that would
 // make an alarm's description longer than CloudWatch takes (rendering.CheckListenerLogGroup), then
 // a listed webhook without a target group, the network, the token, the execution role, the
-// namespace, the role settings and the tags.
-func (args *WebhookListenerArgs) validate() error {
+// namespace, the alarm topic's encryption and administrators, the role settings and the tags. It
+// returns whether the listener makes its alarm topic encrypted under a key it makes.
+func (args *WebhookListenerArgs) validate() (bool, error) {
 	if err := seededPlainInput(*args); err != nil {
-		return err
+		return false, err
+	}
+	if n := len(args.LogGroupName); n > rendering.MaxListenerLogGroupName {
+		return false, core.InputErrorf("logGroupName", "logGroupName is %d characters, over the %d-character bound: each alarm's description "+
+			"names the log group, and CloudWatch takes at most %d characters for one",
+			n, rendering.MaxListenerLogGroupName, rendering.MaxAlarmDescription)
 	}
 	// ListenerEnv.Check reads a nil list as [], which `render webhook-listener-env` relies on for no
 	// --webhook. Which webhooks a listener serves is a choice of what it does, not of what it runs
 	// on, so the component takes no default and refuses a list never given.
 	if args.Webhooks == nil {
-		return core.InputErrorf("webhooks", "webhooks is required: give [] for a listener with no webhook")
+		return false, core.InputErrorf("webhooks", "webhooks is required: give [] for a listener with no webhook")
 	}
 	arns := args.webhookSecretArns()
 	inputs := make([]rendering.OwnedInput, len(rendering.Webhooks))
@@ -508,31 +538,31 @@ func (args *WebhookListenerArgs) validate() error {
 		inputs[i] = rendering.OwnedInput{Owner: rendering.WebhookOwner(args.Webhooks, w.Name), Field: w.SecretInput, Given: given, Set: given}
 	}
 	if err := rendering.CheckOwnedInputs(inputs); err != nil {
-		return err
+		return false, err
 	}
 	// natsUrls may be known only later; the container definitions' apply refuses a bad one.
 	if err := args.environment(nil).Check(); err != nil {
-		return err
+		return false, err
 	}
 	if err := rendering.CheckListenerLogGroup(args.LogGroupName); err != nil {
-		return core.InputErrorf("logGroupName", "logGroupName: %w", err)
+		return false, core.InputErrorf("logGroupName", "logGroupName: %w", err)
 	}
 	if len(args.Webhooks) > 0 && args.TargetGroupArn == nil {
-		return core.InputErrorf("targetGroupArn", "targetGroupArn is required while webhooks lists one: a webhook's sender reaches the listener only through your load balancer's target group")
+		return false, core.InputErrorf("targetGroupArn", "targetGroupArn is required while webhooks lists one: a webhook's sender reaches the listener only through your load balancer's target group")
 	}
 	if len(args.SubnetIds) == 0 && args.VpcId != nil {
-		return core.InputErrorf("vpcId", "vpcId is given without subnetIds, the subnets the task runs in: give subnetIds, with or without vpcId, or neither for the component's own network")
+		return false, core.InputErrorf("vpcId", "vpcId is given without subnetIds, the subnets the task runs in: give subnetIds, with or without vpcId, or neither for the component's own network")
 	}
 	if len(args.SubnetIds) == 0 && args.SecurityGroupId != nil {
-		return core.InputErrorf("subnetIds", "subnetIds names no subnet: the service has nowhere to place its task in the network securityGroupId is in")
+		return false, core.InputErrorf("subnetIds", "subnetIds names no subnet: the service has nowhere to place its task in the network securityGroupId is in")
 	}
 	if err := validateTaskIngress(len(args.SubnetIds), args.SecurityGroupId, args.Clients, args.IngressCidrBlocks, args.IngressFromVpcCidr); err != nil {
-		return err
+		return false, err
 	}
 	// A target group takes targets in its own VPC alone, which the consumer made before the
 	// component could make one.
 	if len(args.SubnetIds) == 0 && args.TargetGroupArn != nil {
-		return core.InputErrorf("subnetIds", "subnetIds names no subnet: targetGroupArn's target group takes tasks only in its own VPC, so the listener runs in your subnets of that VPC, not a network it makes")
+		return false, core.InputErrorf("subnetIds", "subnetIds names no subnet: targetGroupArn's target group takes tasks only in its own VPC, so the listener runs in your subnets of that VPC, not a network it makes")
 	}
 	for _, pair := range [][2]struct {
 		input string
@@ -543,13 +573,25 @@ func (args *WebhookListenerArgs) validate() error {
 		{{"cloudMapNamespaceId", args.CloudMapNamespaceId != nil}, {"cloudMapNamespaceName", args.CloudMapNamespaceName != nil}},
 	} {
 		if err := checkBothOrNeither(pair[0].input, pair[0].given, pair[1].input, pair[1].given); err != nil {
-			return err
+			return false, err
+		}
+	}
+	encryptAlarmTopic, err := alarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil)
+	if err != nil {
+		return false, err
+	}
+	if args.Administrators != nil && !encryptAlarmTopic {
+		return false, core.InputErrorf("administrators", "administrators configures a key, but alarmTopicArn or alarmTopicEncryption none makes no key: unset administrators, or leave the component to make its alarm topic and key")
+	}
+	for i, principal := range args.Administrators {
+		if !strings.HasPrefix(principal, "arn:") {
+			return false, core.InputErrorf(fmt.Sprintf("administrators[%d]", i), "administrators[%d] must be a principal ARN pattern", i)
 		}
 	}
 	if err := checkRoleSettings(args.ExecutionRoleArn == nil || args.TaskRoleArn == nil, args.PermissionsBoundaryArn, args.IamPath, args.NamePrefix); err != nil {
-		return err
+		return false, err
 	}
-	return refuseServiceTag(args.BaseTags)
+	return encryptAlarmTopic, refuseServiceTag(args.BaseTags)
 }
 
 // defaultListenHost is ENVOY_LISTEN_HOST when listenHost is unset: every address of the task, so

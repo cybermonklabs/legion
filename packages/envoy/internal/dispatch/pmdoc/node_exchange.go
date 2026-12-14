@@ -49,13 +49,14 @@ import (
 // a null apart from an attribute left out, and code and front matter byte for byte, a lone carriage
 // return among them, but a paragraph's or a heading's inline content only as its canonical inline
 // projection: what the canonical rendering writes of it (asWritten), which is all ParseExchange
-// reads back. Five distinctions inside such a block do not survive it: a hard break marked
+// reads back. Six distinctions inside such a block do not survive it: a hard break marked
 // isInline, written as a space; a line feed inside a text node, written as a hard break, or as
-// nothing where only white space follows it in its block; a lone carriage return in a code span or
-// raw HTML, written as a line feed (literalLineFeeds); adjacent text runs under the same marks,
-// written as one run; and the anchor and record marks, which the rendering does not write
-// (renderedMarkTypes). A tree holding any of them reads back as its projection, which is then
-// written again to the same bytes.
+// nothing where only white space follows it in its block; a paragraph's or a heading's final run
+// of hard breaks, written as nothing; a lone carriage return in a code span or raw HTML, written
+// as a line feed (literalLineFeeds); adjacent text runs under the same marks, written as one run;
+// and the anchor and record marks, which the rendering does not write (renderedMarkTypes). A tree
+// holding any of them reads back as its projection, which is then written again to the same
+// bytes.
 //
 // Canonical JSON writes object keys in byte order and escapes a string as encoding/json does with
 // HTML escaping off. A reader takes a header only in that spelling, so one exchange has one
@@ -156,8 +157,9 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 	// lone carriage return in code is kept, and one in a code language is refused below
 	// (fenceLanguageReadsBack) rather than split into the code as the rendering splits it
 	// (codeBlockLineFeeds).
-	written := charactersWrittenTree(writtenTree(doc, true, true), false)
-	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision}
+	var ends runEnds
+	written := charactersWrittenTree(writtenTreeRecording(doc, true, true, &ends), false, &ends)
+	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision, runEnds: ends}
 	for _, block := range written.Children {
 		if err := writer.collect(block, 1); err != nil {
 			return "", err
@@ -196,6 +198,10 @@ type exchangeWriter struct {
 	longest  int
 	deepest  int
 	size     int
+
+	// runEnds is the written tree's, recorded as asWrittenWithRunEnds records the rendering's
+	// (RenderExchange), so that each inline body is written as the document's rendering writes it.
+	runEnds runEnds
 }
 
 type exchangeBlock struct {
@@ -263,7 +269,7 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		// nodes (RenderExchange), where a line feed in text is a hard break, so the HTML after it
 		// is written so too.
 		paragraph := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: block.Children}}}
-		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false)
+		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), w.runEnds, false, 0, false)
 		if r.err != nil {
 			return "", r.err
 		}

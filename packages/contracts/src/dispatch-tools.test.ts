@@ -111,6 +111,8 @@ const BODY_WRITING_TOOLS = [
 const validCalls = {
   dispatch_issue: { project: "DSP", title: "Native workspace" },
   dispatch_issue_update: { issue: "DSP-1", status: "in_progress" },
+  dispatch_issue_blocker_add: specFor("dispatch_issue_blocker_add").example,
+  dispatch_issue_blocker_remove: specFor("dispatch_issue_blocker_remove").example,
   dispatch_claim: { issue: "DSP-1" },
   dispatch_ask: specFor("dispatch_ask").example,
   dispatch_edit_ask: { ...specFor("dispatch_edit_ask").example, multiple: false, urgency: "high" },
@@ -121,6 +123,7 @@ const validCalls = {
   },
   dispatch_answer: specFor("dispatch_answer").example,
   dispatch_resolve_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
+  dispatch_reopen_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
   dispatch_follow: { ask: "ask-1" },
   dispatch_unfollow: { comment: "comment-1" },
   dispatch_followers: { comment: "comment-1" },
@@ -131,6 +134,8 @@ const validCalls = {
     quote: "old wording",
     replace_with: "new wording",
   },
+  dispatch_accept_suggestion: { comment: "dispatch://DSP-1/comment/comment-1" },
+  dispatch_reject_suggestion: { comment: "comment-1" },
   dispatch_edit_comment: {
     comment: "dispatch://DSP-1/comment/comment-1",
     body: "Corrected: the retry window is 72 hours.",
@@ -167,6 +172,9 @@ const validCalls = {
   dispatch_merge_bot_shadow: specFor("dispatch_merge_bot_shadow").example,
   dispatch_results: { issue: "DSP-1" },
   dispatch_artifact: { issue: "DSP-1", name: "design.pdf", path: "design.pdf" },
+  dispatch_artifact_delete: { project: "CORE", artifact: "runbook-md" },
+  dispatch_artifact_restore: { issue: "DSP-1", artifact: "design.md" },
+  dispatch_artifact_rename: { project: "CORE", artifact: "runbook.md", name: "Release runbook.md" },
   dispatch_read: { issue: "DSP-1" },
   dispatch_search: { query: "astrolabe" },
   dispatch_related: { project: "CORE", title: "Retry failed webhook deliveries" },
@@ -279,17 +287,22 @@ describe("dispatchToolSpecs", () => {
     expect(dispatchToolSpecs.map((spec) => spec.name)).toEqual([
       "dispatch_issue",
       "dispatch_issue_update",
+      "dispatch_issue_blocker_add",
+      "dispatch_issue_blocker_remove",
       "dispatch_claim",
       "dispatch_ask",
       "dispatch_edit_ask",
       "dispatch_resolve_ask",
       "dispatch_answer",
       "dispatch_resolve_comment",
+      "dispatch_reopen_comment",
       "dispatch_follow",
       "dispatch_unfollow",
       "dispatch_followers",
       "dispatch_comment",
       "dispatch_suggest",
+      "dispatch_accept_suggestion",
+      "dispatch_reject_suggestion",
       "dispatch_edit_comment",
       "dispatch_delete_comment",
       "dispatch_message",
@@ -308,6 +321,9 @@ describe("dispatchToolSpecs", () => {
       "dispatch_merge_bot_shadow",
       "dispatch_results",
       "dispatch_artifact",
+      "dispatch_artifact_delete",
+      "dispatch_artifact_restore",
+      "dispatch_artifact_rename",
       "dispatch_read",
       "dispatch_search",
       "dispatch_related",
@@ -1162,8 +1178,6 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", parent: "DSP-2" },
       { issue: "DSP-1", parent: null },
       { issue: "DSP-1", parent: "" },
-      { issue: "DSP-1", blocked_by: ["DSP-2"] },
-      { issue: "DSP-1", blocked_by: [] },
       { issue: "DSP-1", advances: ["ship-the-daemon"] },
       { issue: "DSP-1", advances: [] },
       { issue: "DSP-1", components: { mode: "inherit" } },
@@ -1195,6 +1209,31 @@ describe("dispatchToolSpecs", () => {
     }
     expect(schema.safeParse({ issue: "DSP-1", repo: 42 }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", before: 42 }).success).toBe(false);
+  });
+
+  test("dispatch_issue_update takes no blocked_by, and the blocker tools take one key to the bound", () => {
+    const update = schemaFor("dispatch_issue_update");
+    for (const blocked_by of [["DSP-2"], []]) {
+      const args = { issue: "DSP-1", blocked_by };
+      expect(update.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
+    const keys = Array.from({ length: MAX_ISSUE_BLOCKERS }, (_, index) => `DSP-${index + 2}`);
+    for (const name of ["dispatch_issue_blocker_add", "dispatch_issue_blocker_remove"] as const) {
+      const schema = schemaFor(name);
+      expect(schema.safeParse({ issue: "DSP-1", blocked_by: keys }).success, name).toBe(true);
+      for (const args of [
+        { issue: "DSP-1", blocked_by: [] },
+        { issue: "DSP-1", blocked_by: [...keys, "DSP-99"] },
+        { issue: "DSP-1", blocked_by: [""] },
+        { blocked_by: ["DSP-2"] },
+        { issue: "DSP-1", blocked_by: ["DSP-2"], status: "todo" },
+      ]) {
+        expect(schema.safeParse(args).success, `${name} ${JSON.stringify(args)}`).toBe(false);
+      }
+    }
+    const commands = ["dispatch issue blocker add", "dispatch issue blocker remove"];
+    expect(namesMissing(specFor("dispatch_issue_update").description, commands)).toEqual([]);
+    expect(namesMissing(argumentDescription("dispatch_issue", "blocked_by"), commands)).toEqual([]);
   });
 
   test("dispatch_issue_update takes one non-empty remove_external_link without additions or a close", () => {
@@ -1429,6 +1468,48 @@ describe("dispatchToolSpecs", () => {
     expect(beside.error?.issues.map((issue) => issue.message)).toEqual([
       expect.stringContaining("This call also names labels_add."),
     ]);
+  });
+
+  // A close with include_children closes the open issues under the issue together with it, and
+  // Dispatch takes it from every credential that may write the project, so the tool sends it. The
+  // rest of the options' rule stays: include_children beside unlink_children, an option with no
+  // status, and an option beside a field the status change does not take.
+  test("dispatch_issue_update takes include_children with status done, and keeps the options' other refusals", () => {
+    const schema = schemaFor("dispatch_issue_update");
+
+    expect(
+      schema.safeParse({
+        issue: "DSP-1",
+        status: "done",
+        reason: "Shipped with its tree.",
+        include_children: true,
+      }).success
+    ).toBe(true);
+    for (const [args, refusal] of [
+      [
+        { issue: "DSP-1", status: "backlog", include_children: true, unlink_children: true },
+        "include_children does not go with unlink_children. The open children move with the issue or leave it, so name one of the two.",
+      ],
+      [
+        { issue: "DSP-1", include_children: true },
+        "status is required with include_children. Add status, or drop include_children.",
+      ],
+      [
+        { issue: "DSP-1", status: "backlog", include_children: true, title: "Renamed" },
+        "With include_children, give status alone, with reason when the status is done or expected_sequence when it is not. This call also names title. Send those fields in a call of their own.",
+      ],
+    ] as const) {
+      const result = schema.safeParse(args);
+      expect(result.success, JSON.stringify(args)).toBe(false);
+      expect(
+        result.error?.issues.map((issue) => issue.message),
+        JSON.stringify(args)
+      ).toEqual([refusal]);
+    }
+    const update: DispatchToolSpec = specFor("dispatch_issue_update");
+    expect(update.validation?.message).toEndWith(
+      "include_children does not go with unlink_children."
+    );
   });
 
   // The server owns the bound on an ask's question too, and names it in its refusal.
@@ -2014,14 +2095,46 @@ describe("dispatchToolSpecs", () => {
     ).toBe(false);
   });
 
-  test("dispatch_resolve_comment takes only the comment reference", () => {
-    const schema = schemaFor("dispatch_resolve_comment");
+  test("dispatch_resolve_comment, reopen_comment, accept_suggestion and reject_suggestion take only the comment reference", () => {
+    for (const name of [
+      "dispatch_resolve_comment",
+      "dispatch_reopen_comment",
+      "dispatch_accept_suggestion",
+      "dispatch_reject_suggestion",
+    ] as const) {
+      const schema = schemaFor(name);
 
-    expect(schema.safeParse({ comment: "5a660655-04ad-4ce0-8a9b-93dd03c412b7" }).success).toBe(
-      true
-    );
-    expect(schema.safeParse({}).success).toBe(false);
-    expect(schema.safeParse({ comment: "comment-1", reason: "done" }).success).toBe(false);
+      expect(
+        schema.safeParse({ comment: "5a660655-04ad-4ce0-8a9b-93dd03c412b7" }).success,
+        name
+      ).toBe(true);
+      expect(schema.safeParse({}).success, name).toBe(false);
+      expect(schema.safeParse({ comment: "comment-1", reason: "done" }).success, name).toBe(false);
+    }
+  });
+
+  // The rename addresses the document as the other document tools do, and always names it: an
+  // issue's spec, the document an issue alone names, is the one document whose name does not
+  // change.
+  test("dispatch_artifact_rename names one owner, the document and its new name", () => {
+    const schema = schemaFor("dispatch_artifact_rename");
+
+    for (const args of [
+      { issue: "DSP-1", artifact: "plan.md", name: "Rollout plan.md" },
+      { project: "CORE", artifact: "runbook-md", name: "Release runbook.md" },
+    ]) {
+      expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(true);
+    }
+    for (const args of [
+      { issue: "DSP-1", name: "Rollout plan.md" },
+      { issue: "DSP-1", artifact: "plan.md" },
+      { issue: "DSP-1", artifact: "plan.md", name: "" },
+      { artifact: "plan.md", name: "Rollout plan.md" },
+      { issue: "DSP-1", project: "CORE", artifact: "plan.md", name: "Rollout plan.md" },
+      { issue: "DSP-1", artifact: "plan.md", name: "Rollout plan.md", ref: "dispatch://DSP-1" },
+    ]) {
+      expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
   });
   test("dispatch_request_approval refuses a call with no summary, or an empty one", () => {
     const schema = schemaFor("dispatch_request_approval");
@@ -2505,7 +2618,13 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
     ["dispatch_issue", "advances", [`Max:${MAX_ISSUE_ADVANCES}`], ["Min:1"]],
     ["dispatch_issue_update", "advances", [`Max:${MAX_ISSUE_ADVANCES}`], ["Min:1"]],
     ["dispatch_issue", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
-    ["dispatch_issue_update", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
+    ["dispatch_issue_blocker_add", "blocked_by", ["Min:1", `Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
+    [
+      "dispatch_issue_blocker_remove",
+      "blocked_by",
+      ["Min:1", `Max:${MAX_ISSUE_BLOCKERS}`],
+      ["Min:1"],
+    ],
     ["dispatch_issue", "labels", [`Max:${MAX_ISSUE_LABELS}`], ["Min:1", `Max:${ISSUE_LABEL_MAX}`]],
     [
       "dispatch_issue_update",

@@ -72,8 +72,9 @@ func (c catalogTrigger) writes() string {
 	return fmt.Sprintf("%s tgtype=%d columns=[%s] when=%s", c.table, c.timing, c.columns, c.when)
 }
 
-// TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin reads the functions and
-// triggers of a database with every migration applied. A deferred trigger whose function takes
+// TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin reads the functions, by
+// their text bodies (prosrc) and their stored ones (pg_get_function_sqlbody), and the triggers of a
+// database with every migration applied. A deferred trigger whose function takes
 // priority_members_lock exclusive (exclusiveLockFunctions) must have an immediate twin, a trigger
 // that runs priority_members_mark_exclusive, on the same table, with the same timing and events, the
 // same columns and the same WHEN condition: the twin marks the transaction on the very writes that
@@ -95,7 +96,7 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 	db := openMigratedTestStore(t, latestVersion)
 
 	rows, err := db.Pool.Query(ctx, `
-		select p.proname, p.prosrc
+		select p.proname, p.prosrc || coalesce(pg_get_function_sqlbody(p.oid), '')
 		from pg_proc p
 		join pg_language l on l.oid = p.prolang
 		where p.pronamespace = current_schema()::regnamespace and l.lanname in ('plpgsql', 'sql')`)

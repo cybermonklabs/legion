@@ -342,7 +342,6 @@ jobs:
       - timeout-minutes: 11
         uses: ./.github/actions/setup-bazel
         with:
-          job: tool-fallback-arm
           bazel-diff: "true"
           restore-cache: "false"
       - name: Read the bazelisk, Bazel and bazel-diff the release assets served
@@ -380,7 +379,6 @@ jobs:
       - timeout-minutes: 11
         uses: ./.github/actions/setup-bazel
         with:
-          job: tool-fallback-arm
           bazel-diff: "true"
           restore-cache: "false"
       - name: Read the bazelisk, Bazel and bazel-diff the copies served

@@ -220,20 +220,6 @@ function controlInside(row: SpanCase, control: string): string {
   return backslashes % 2 === 1 ? `${bytes}\\` : bytes;
 }
 
-// The whitespace that starts a row's paragraph when the row's marked text starts it with
-// whitespace: Milkdown's SerializerState moves whitespace at the edges of a mark's text out of the
-// mark before the writer runs, so it is no content of the span and keeps the bytes it has at
-// main, before the opening tag. The live editor's text handler (@milkdown/core's
-// remarkHandlers.text) writes a text of whitespace alone raw, where the headless writer encodes its
-// first character, and both readers drop raw whitespace at a paragraph's start: the live editor
-// writes it raw and reads back without it. A live text handler that writes it as the unmarked
-// control does makes the row read back as its control, and this row's live assertions change
-// with it.
-function whitespaceMovedBeforeSpan(row: SpanCase): string | undefined {
-  const [first] = row.reading;
-  return row.before === "" && !first.marked && first.text.trim() === "" ? first.text : undefined;
-}
-
 function shapeParagraph(shape: Shape, mark?: SpanMark): DocumentJSON {
   const span = mark ? [{ type: mark.mark, attrs: mark.attrs }] : [];
   return {
@@ -437,7 +423,6 @@ test("live: each input under each mark keeps its escapes and reads back literall
       for (const row of [...fixture.cases, ...fixture.contexts]) {
         handle.setDocumentJSON(document(paragraph(row)));
         const control = handle.getMarkdown();
-        const moved = whitespaceMovedBeforeSpan(row);
         for (const marked of row.rows) {
           const mark = markNamed(marked.mark);
           handle.setDocumentJSON(document(paragraph(row, mark)));
@@ -446,17 +431,13 @@ test("live: each input under each mark keeps its escapes and reads back literall
           const cut = cutAtSpan(written, mark);
           // Compare live's own control: its remarkHandlers.text leaves tab-end's tab raw too.
           expect(cut.inside, label).toBe(controlInside(row, control));
-          // Outside the span live writes the headless writer's bytes, but for whitespace moved out
-          // of the mark to the paragraph's start, which it writes raw and reads back without
-          // (whitespaceMovedBeforeSpan).
+          // Outside the span live writes the headless writer's bytes. Milkdown moves whitespace at
+          // the edges of a mark's text out of the mark, and the shared text handler
+          // (src/markdown-writer-options.ts) writes a text of whitespace alone at the paragraph's
+          // start as the headless writer does, so it reads back.
           const headless = cutAtSpan(marked.markdown, mark);
-          expect([cut.before, cut.after], label).toEqual([
-            moved ?? headless.before,
-            headless.after,
-          ]);
-          expect(runs(engine.parseMarkdown(written)), label).toEqual(
-            expected(moved === undefined ? row.reading : row.reading.slice(1), [mark])
-          );
+          expect([cut.before, cut.after], label).toEqual([headless.before, headless.after]);
+          expect(runs(engine.parseMarkdown(written)), label).toEqual(expected(row.reading, [mark]));
         }
       }
     },
@@ -712,6 +693,52 @@ test("the comparison fixtures hold every case's, shape's and context's control a
           });
         }
       }
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
+
+// The comparison fixture span-escape-space-start is one document: the paragraph `  Zed` unmarked,
+// then under each span mark in the fixture's order. Both writers write the whole document, and the
+// engine reads each paragraph back as the case space-start gives it: the unmarked one as `  Zed`,
+// and each marked one as both spaces unmarked, which Milkdown moved out of the span, then `Zed`
+// under the span's mark with every attribute.
+test("span-space whole document: headless and live keep each paragraph's two spaces and each span's mark on Zed", async () => {
+  const row = fixture.cases.find((item) => item.name === "space-start");
+  const entry = fixture.comparisonFixtures.find((item) => item.name === "span-escape-space-start");
+  if (row === undefined || entry === undefined) {
+    throw new Error("no case space-start or comparison fixture span-escape-space-start");
+  }
+  const paragraphs = [paragraph(row), ...fixture.marks.map((mark) => paragraph(row, mark))];
+  const labels = ["unmarked", ...fixture.marks.map((mark) => mark.mark)];
+  expect(entry.pm_json.content).toHaveLength(paragraphs.length);
+  entry.pm_json.content?.forEach((block, index) => {
+    expect(runs(documentFromJSON(engine.schema, document(block))), labels[index]).toEqual(
+      runs(documentFromJSON(engine.schema, document(paragraphs[index])))
+    );
+  });
+  const want = [
+    expected(row.unmarkedReading),
+    ...fixture.marks.map((mark) => expected(row.reading, [mark])),
+  ];
+  // The engine reads back each paragraph that writer wrote as want gives it; runs reads a
+  // document of one paragraph, so each paragraph is compared as a document of its own.
+  const readsBack = (writer: string, written: string) => {
+    const back = engine.parseMarkdown(written);
+    expect(back.childCount, writer).toBe(want.length);
+    back.forEach((block, _offset, index) => {
+      const label = `${writer}/${labels[index]}`;
+      expect(runs(back.type.create(null, block)), label).toEqual(want[index]);
+    });
+  };
+  const headless = engine.serializeMarkdown(documentFromJSON(engine.schema, entry.pm_json));
+  expect(headless).toBe(entry.rendered_by_milkdown);
+  readsBack("headless", headless);
+  await withMarksEditor(
+    "",
+    ({ handle }) => {
+      handle.setDocumentJSON(entry.pm_json);
+      readsBack("live", handle.getMarkdown());
     },
     { blockSchema: serverBlockSchema }
   );

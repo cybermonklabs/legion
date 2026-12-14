@@ -274,9 +274,9 @@ type resultRole struct {
 // session that holds none and for a person, whose actor names no session. It reads the by-session
 // table, so a result a second session of a role records stores that role. While the issue's project
 // records proven sessions, a session's role is taken only from a credential that proves that
-// session (model.Actor.Proven), as refuseNewChildP0WithoutScope and judgeSpecWriter take an
-// architect's, so a credential that proves no session, such as the shared token, records with no
-// role whatever session it names. It is the recording issue's role, not the check's issue's: a
+// session (model.Actor.Proven), as refuseNewChildP0WithoutScope takes an architect's, so a
+// credential that proves no session, such as the shared token, records with no role whatever
+// session it names. It is the recording issue's role, not the check's issue's: a
 // Legion session holds its role on the issue it works, and a child's run of a parent's check is
 // recorded on the child. The request's own role never enters it (dispatch://INFRA-3994).
 func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.Actor) (resultRole, error) {
@@ -442,10 +442,8 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// reads the links of the check's issue too: the results read resolves check_issue_key, and a
 	// refusal keyed on the recording issue would disagree with the read about which repository
 	// the commit belongs to. It is resolved through the one helper the results read resolves
-	// through (issue_repo.go, server.checkIssueRepository), under the canonical name the
-	// repository is called today: a refusal asking under a name the repository was renamed away
-	// from reads the 404 GitHub answers for that name's installation, where the read reads the
-	// commit — so it would store every result of such an issue.
+	// through (issue_repo.go, checkIssueRepository), so the refusal asks GitHub about the
+	// repository the read reads the commit from.
 	//
 	// The App key is checked here and not in the helper: every use of the answer below is a
 	// GitHub round trip, while the results read needs the repository even with no App key, for
@@ -462,7 +460,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// repository do.
 	var checkRepo *string
 	if s.deps.GitHub != nil {
-		checkRepo, _ = s.checkIssueRepository(r.Context(), pool, check.IssueKey)
+		checkRepo, _ = checkIssueRepository(r.Context(), pool, check.IssueKey)
 	}
 
 	// Asked here for the reason resolveCheck is asked here, before the transaction opens: it is
@@ -970,7 +968,7 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 // request's second document.
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
 	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+` from artifacts
+		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
 		where issue_key = $1 and `+verificationRolePredicate+` and ($2 = '' or slug = $2)
 		limit 1
 	`, issueKey, slug))

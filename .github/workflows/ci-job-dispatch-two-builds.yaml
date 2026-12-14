@@ -101,6 +101,8 @@ jobs:
       # firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same
       # commit.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
+      # A newer previous release cannot exercise the deployed rollback reader.
+      RETRY_ROLLBACK_COMMIT: 6cece6d2631cdcae657df24b08c873a9acc6e08d
       CONFIGURED_GROUP: dispatch-two-builds/dispatch-two-builds
       CONFIGURED_GROUP_2: dispatch-two-builds/dispatch-two-builds-go
       CONFIGURED_GROUP_3: dispatch-two-builds/browser
@@ -191,7 +193,9 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - uses: ./.github/actions/setup-bun
-      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
+      # The current build's CLI is the bundle the two-build tests make from the tree with
+      # packages/envoy-client/scripts/build-dispatch-cli.sh, whose bun build resolves the CLI's
+      # imports from this install.
       - run: bun install --frozen-lockfile --ignore-scripts
       # A named commit is held to the script's refusals as a release is: in the history of HEAD,
       # and no older than its floor release. The line after it names the release tags that commit
@@ -208,6 +212,18 @@ jobs:
             commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      # The cache version includes its path, so stage the fixed reader at the previous-build path.
+      - name: Restore the keyed-write rollback build
+        id: retry-rollback
+        if: inputs.dispatch_two_builds_go == 'true' && steps.previous.outputs.commit != env.RETRY_ROLLBACK_COMMIT
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ env.RETRY_ROLLBACK_COMMIT }}
+      - name: Keep the restored rollback build apart from the previous release
+        if: steps.retry-rollback.outputs.cache-hit == 'true'
+        run: mv "$RUNNER_TEMP/dispatch-previous" "$RUNNER_TEMP/dispatch-retry-rollback"
       # Restored only: .github/workflows/ci-caches.yaml's dispatch-builds job builds this release on
       # a push to main and saves it in main's scope, which every pull request and merge group reads.
       # A save here would land in the run's own ref: a merge group's ref is read by no later run,
@@ -225,7 +241,6 @@ jobs:
         name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: dispatch-two-builds
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
@@ -304,6 +319,9 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      - name: Build the keyed-write rollback build
+        if: inputs.dispatch_two_builds_go == 'true' && steps.previous.outputs.commit != env.RETRY_ROLLBACK_COMMIT
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RETRY_ROLLBACK_COMMIT" --out "$RUNNER_TEMP/dispatch-retry-rollback"
       # Only what the twobuild tag adds: envoy-go's unit step runs ./cmd/dispatch's untagged tests,
       # so the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Two-build tests of the Dispatch server
@@ -311,6 +329,7 @@ jobs:
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
+          DISPATCH_RETRY_ROLLBACK_BUILD: ${{ steps.previous.outputs.commit == env.RETRY_ROLLBACK_COMMIT && format('{0}/dispatch-previous', runner.temp) || format('{0}/dispatch-retry-rollback', runner.temp) }}
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -522,7 +541,9 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - uses: ./.github/actions/setup-bun
-      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
+      # The current build's CLI is the bundle the two-build tests make from the tree with
+      # packages/envoy-client/scripts/build-dispatch-cli.sh, whose bun build resolves the CLI's
+      # imports from this install.
       - run: bun install --frozen-lockfile --ignore-scripts
       - *setup_bazel
       # No cache: the head is a new commit in every run. The target's data are the script alone, as

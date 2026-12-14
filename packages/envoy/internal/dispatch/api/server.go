@@ -155,16 +155,12 @@ type Deps struct {
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
 	// writes (architecture.Importer).
 	Architecture *architecture.Importer
-	// Renames is the rename pairs the boot read (store.ReadRepoRenames). The results routes name
-	// a check's repository by its canonical name under them, and GET /api/v1/issues/resolve finds
-	// a link stored under either name of a pair. The zero value holds no pairs.
-	Renames refs.Renames
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
 	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
 	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
-	// builds it of Renames and MergeWindowRepos, so it attributes by the same pairs renamedRepo and
-	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
+	// builds it of MergeWindowRepos, so it owes the merge window the reads the process's own
+	// Attributor does.
 	Attributor *delivery.Attributor
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
@@ -199,13 +195,6 @@ type Deps struct {
 	// is unconfigured) means the feature is off: the pending list answers null, and every other
 	// handler that needs it answers 404 FEATURE_OFF.
 	AgentSecrets *cipher.Client
-	// LegionStatusScope turns on the refusal of three writes of a Legion issue (cmd/dispatch:
-	// DISPATCH_LEGION_STATUS_SCOPE): a write of its status, the removal of its legion label, and
-	// a move that leaves it under no labelled issue. With it on, Dispatch refuses each of them to
-	// a credential that holds neither model.ScopePerson nor model.ScopeLegionStatus, but for the
-	// status write of the architect of an issue above (legion_status_scope.go). False refuses none
-	// of them, which is every deployment that has not turned it on.
-	LegionStatusScope bool
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
@@ -459,9 +448,6 @@ type DepsInput struct {
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
-	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
-	// NewDeps builds Deps.Attributor of them.
-	Renames refs.Renames
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
 	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
@@ -496,8 +482,6 @@ type DepsInput struct {
 	// projected Kubernetes ServiceAccount token, which the client presents on every broker call.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
-	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
-	LegionStatusScope bool
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
@@ -633,8 +617,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GitHub:                   github,
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
-		Renames:                  input.Renames,
-		Attributor:               delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
+		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:         input.MergeWindowRepos,
 		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
 		ConflictWorker:           input.ConflictWorker,
@@ -643,7 +626,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentStream:              input.AgentStream,
 		AgentPublisher:           input.AgentPublisher,
 		AgentSecrets:             agentSecretsClient,
-		LegionStatusScope:        input.LegionStatusScope,
 		IssueCreateScope:         input.IssueCreateScope,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
@@ -1333,9 +1315,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// than the path (withMountedRoute).
 	served := compressAnswers(handler)
 	if route.tagsItsAnswers() {
-		// Just outside compression, so the ETag of a /api/v2 read's JSON answer is the hash of the
-		// bytes sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the
-		// access-log line, so the line records the 304 a reader holding that tag is answered
+		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
+		// read's, and each /api/v1 read's whose row names TaggedAtV1 - is the hash of the bytes
+		// sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the access-log
+		// line, so the line records the 304 a reader holding that tag is answered
 		// (conditional_reads.go).
 		served = tagAnswers(served)
 	}
@@ -1569,14 +1552,15 @@ func parseQueryInt(query url.Values, field string, min, max int) (value int, pre
 // parseQueryBool reads one query parameter as true or false, as parseQueryInt reads one as an
 // integer: present is false when the request carried no value the route reads, and a value that
 // is neither "true" nor "false" is present with valid false, so each route writes its own code
-// and message around it. Three handlers read such a parameter, in two ways: search's
+// and message around it. Four handlers read such a parameter, in three ways: search's
 // ?keywords_only= (GET /api/v1/search and GET /api/v1/search/results), the ?keywords_only= of GET
-// /api/v1/projects/{key}/related, and the ?planned_or_rated= of GET /api/v1/projects/{key}/plans.
-// Both readings are carried here rather than either being changed: trim cuts the value's
-// surrounding whitespace before it is read, which search does and the related and plans routes do
-// not, and readFirst reads the parameter as url.Values.Get does - the first value, however many
+// /api/v1/projects/{key}/related, the ?planned_or_rated= of GET /api/v1/projects/{key}/plans, and
+// the /api/v1 document lists' ?include_deleted= (includeDeletedQuery). Every reading is carried
+// here rather than one being changed to match another: trim cuts the value's surrounding
+// whitespace before it is read, which search does and the related, plans and document-list routes
+// do not; readFirst reads the parameter as url.Values.Get does - the first value, however many
 // were sent, and a blank one as no value at all - which the related and plans routes do where
-// search refuses a repeated or a blank one.
+// search and the document-list routes refuse a repeated or a blank one.
 func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value, present, valid bool) {
 	values, ok := query[field]
 	if !ok {
@@ -1820,9 +1804,10 @@ func actorNamesWriter(supplied *model.Actor) bool {
 // reader may ask about (ActorAct.Holds; DISPATCH_SCOPES and ActorActSchema in @legion/contracts).
 // An act records the credential's whole set, so the act of a personal token that holds p0 records
 // p0, though no reader of a recorded act asks for it: they ask for approve alone.
-// legion-status, which a Legion daemon's own broker token holds and holds alone, is the
-// credential's leave to write a Legion issue's status (legion_status_scope.go), not a grant an act
-// carries, so such a credential's act records no scope. No credential holds it beside another
+// legion-status, which a Legion daemon's own broker token holds and holds alone, proves that token
+// for the records a daemon writes of an issue, its step records, its plans and its role holders
+// (isIssueDaemon). It is not a grant an act carries, so such a credential's act records no scope.
+// No credential holds it beside another
 // scope (model.Credential), so every other credential's scopes are recorded whole, with no copy.
 func actScopes(credential *model.Credential) []string {
 	if credential.Holds(model.ScopeLegionStatus) {
@@ -2378,8 +2363,9 @@ func queryNamesAsOf(raw string) bool {
 // a handler that repeated them could drift from the row it serves. On a row the table gives the
 // `person` scope, the refusal below is a backstop the gate makes unreachable. On the calls whose
 // row declares no scope — `GET /api/v1/issues?pinned=true` (issue_queries.go), a reword of
-// another session's ask (asks.go) and a follow for another session (ask_followers.go) — it is
-// the only check of the scope, and those calls must not lose it.
+// another session's ask (asks.go), a follow for another session (ask_followers.go) and a removal
+// of another session's subscription (subscriptionRemover, subscribers.go) — it is the only check
+// of the scope, and those calls must not lose it.
 //
 // The actor it hands back is the person and not the agent beside them. Every route this opens
 // reads the person from actor.ID (inbox.go, agent_tokens.go, ask_transitions.go), and three
@@ -2450,15 +2436,15 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // actSessionFromBody records on actor's act the session the request body names, for the
 // person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
 // recordDecline), its reword (rewordAsk), document reviews (recordArtifactReview,
-// createArtifactReviewV2), the issue state (putUserState), an issue mark's write (planMarkWrite)
-// and the follower routes (askFollowerActor). A credential that proved no session of its own -
-// a personal token - names its agent nowhere else on a route whose body is
-// already read, so the body's actor is taken for it, exactly as `?session=` is taken on every
-// other route (actingPerson). A credential that did prove one - a broker-issued token - decides
-// it, and a body naming another session is the disagreement bearerSessionActor and actingPerson
-// both refuse, 403 ACTOR_SESSION_MISMATCH, rather than a write recorded as a session the caller
-// merely asked for. The act keeps SessionProven only when the body names the session the
-// credential proved; a session the body alone names is not proven.
+// createArtifactReviewV2), the issue state (putUserState), an issue mark's write (planMarkWrite),
+// the follower routes (askFollowerActor) and the subscriber removals (subscriptionRemover). A
+// credential that proved no session of its own - a personal token - names its agent nowhere else
+// on a route whose body is already read, so the body's actor is taken for it, exactly as
+// `?session=` is taken on every other route (actingPerson). A credential that did prove one - a
+// broker-issued token - decides it, and a body naming another session is the disagreement
+// bearerSessionActor and actingPerson both refuse, 403 ACTOR_SESSION_MISMATCH, rather than a
+// write recorded as a session the caller merely asked for. The act keeps SessionProven only when
+// the body names the session the credential proved; a session the body alone names is not proven.
 //
 // Only those routes read it: decodeJSON ignores a member the route's input struct does not
 // declare (it logs the member at debug and decodes the rest), so a body actor on any other route

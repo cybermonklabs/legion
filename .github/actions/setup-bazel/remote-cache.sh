@@ -150,7 +150,6 @@ start() {
   [ ! -e "$RUNNER_TEMP/bazel-remote.pid" ] ||
     fail "$RUNNER_TEMP/bazel-remote.pid already exists: an earlier start in this job left bazel-remote's process state"
   trap stop EXIT
-  # Match bazel-cache's namespaceOf(event, branch), using GitHub's ref name as daily does.
   if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [[ "${GITHUB_REF_NAME:-}" == scratch/* ]]; then
     prefix=scratch
   fi
