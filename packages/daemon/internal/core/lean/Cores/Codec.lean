@@ -205,11 +205,14 @@ theorem moot_get_put (v : Core.Moot) (rest : List UInt8) :
 
 /-! ## Marks
 
-The round trip a Go test runs over a core's types returns each value marked: each field changed by
-its place in its record, the first place 1. A string gains `#` and its place, an `Int64` its place,
-a `Bool` at an odd place is negated, a list's elements are marked at the list's place, and a record
-field is the record's own mark. Go marks its value the same way and compares, so a Go encoder and
-decoder that agree with each other and swap two fields of one type still disagree with the copy.
+The round trip a Go test runs over a core's types returns each value marked by place: a record at
+place `p` marks its field `j` (the first is 1) at `p + j`, a list at place `p` marks its element `k`
+(the first is 0) at `p + k`, a string gains `#` and its place, an `Int64` its place, and a `Bool`
+at an odd place is negated. The round trip marks the whole value at place 1. Go marks its value
+the same way and compares, so a Go writer and reader that agree with each other but swap two fields,
+reverse a list or reverse a number's bytes still disagree with the copy. A one-bit mark cannot tell
+apart two `Bool` fields whose places have the same parity; a swap of those is left to the step's
+comparison, where the copy reads each field by what it means.
 -/
 
 class Mark (α : Type) where
@@ -218,22 +221,27 @@ class Mark (α : Type) where
 instance : Mark String := ⟨fun i s => s ++ "#" ++ toString i⟩
 instance : Mark Int64 := ⟨fun i v => v + Int64.ofNat i⟩
 instance : Mark Bool := ⟨fun i b => if i % 2 = 1 then !b else b⟩
-instance [Mark α] : Mark (List α) := ⟨fun i l => l.map (Mark.mark i)⟩
+def markList [Mark α] : Nat → List α → List α
+  | _, [] => []
+  | p, a :: as => Mark.mark p a :: markList (p + 1) as
+
+instance [Mark α] : Mark (List α) := ⟨markList⟩
 
 instance : Mark Core.Open where
-  mark _ x := ⟨Mark.mark 1 x.kind, Mark.mark 2 x.subject, Mark.mark 3 x.episode, Mark.mark 4 x.owner,
-    Mark.mark 5 x.workLimit, Mark.mark 6 x.until⟩
+  mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode,
+    Mark.mark (p + 4) x.owner, Mark.mark (p + 5) x.workLimit, Mark.mark (p + 6) x.until⟩
 
 instance : Mark Core.Close where
-  mark _ x := ⟨Mark.mark 1 x.kind, Mark.mark 2 x.subject, Mark.mark 3 x.episode,
-    Mark.mark 4 x.outcome⟩
+  mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode,
+    Mark.mark (p + 4) x.outcome⟩
 
 instance : Mark Core.Moot where
-  mark _ x := ⟨Mark.mark 1 x.kind, Mark.mark 2 x.subject, Mark.mark 3 x.episode, Mark.mark 4 x.by_⟩
+  mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode,
+    Mark.mark (p + 4) x.by_⟩
 
-/-- What a round-trip export answers: the encoding of the decoded value, marked at place 0. -/
+/-- What a round-trip export answers: the encoding of the decoded value, marked at place 1. -/
 def marked (α : Type) [Wire α] [Mark α] (b : ByteArray) : Option ByteArray :=
-  (decode (α := α) b).map fun a => encode (Mark.mark 0 a)
+  (decode (α := α) b).map fun a => encode (Mark.mark 1 a)
 
 /-! ## The axioms check: `lake build` fails when a law rests on any other axiom -/
 

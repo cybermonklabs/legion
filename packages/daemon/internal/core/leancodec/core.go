@@ -38,18 +38,18 @@ func GetMoot(r *Reader) core.Moot {
 	return core.Moot{Kind: r.String(), Subject: r.String(), Episode: r.Int64(), By: r.String()}
 }
 
-func MarkOpen(_ int64, o core.Open) core.Open {
-	return core.Open{Kind: MarkString(1, o.Kind), Subject: MarkString(2, o.Subject), Episode: MarkInt64(3, o.Episode),
-		Owner: MarkString(4, o.Owner), WorkLimit: core.Bound(MarkString(5, string(o.WorkLimit))),
-		Until: core.Time(MarkInt64(6, int64(o.Until)))}
+func MarkOpen(p int64, o core.Open) core.Open {
+	return core.Open{Kind: MarkString(p+1, o.Kind), Subject: MarkString(p+2, o.Subject), Episode: MarkInt64(p+3, o.Episode),
+		Owner: MarkString(p+4, o.Owner), WorkLimit: core.Bound(MarkString(p+5, string(o.WorkLimit))),
+		Until: core.Time(MarkInt64(p+6, int64(o.Until)))}
 }
 
-func MarkClose(_ int64, c core.Close) core.Close {
-	return core.Close{Kind: MarkString(1, c.Kind), Subject: MarkString(2, c.Subject), Episode: MarkInt64(3, c.Episode),
-		Outcome: MarkString(4, c.Outcome)}
+func MarkClose(p int64, c core.Close) core.Close {
+	return core.Close{Kind: MarkString(p+1, c.Kind), Subject: MarkString(p+2, c.Subject), Episode: MarkInt64(p+3, c.Episode),
+		Outcome: MarkString(p+4, c.Outcome)}
 }
 
-func MarkMoot(_ int64, m core.Moot) core.Moot {
-	return core.Moot{Kind: MarkString(1, m.Kind), Subject: MarkString(2, m.Subject), Episode: MarkInt64(3, m.Episode),
-		By: MarkString(4, m.By)}
+func MarkMoot(p int64, m core.Moot) core.Moot {
+	return core.Moot{Kind: MarkString(p+1, m.Kind), Subject: MarkString(p+2, m.Subject), Episode: MarkInt64(p+3, m.Episode),
+		By: MarkString(p+4, m.By)}
 }
