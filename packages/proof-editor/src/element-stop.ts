@@ -26,6 +26,7 @@ export class EarlyElementStop extends Error {
 type GuardContext = TokenizeContext & { _elementGuardFrom?: number };
 /** The kinds of run a closer can close: a closing run matches only an open run of its own kind. */
 type RunKind = "*" | "_" | "~" | "~~";
+const RUN_KINDS = ["*", "_", "~", "~~"] as const;
 interface InlineCount {
   pending: number;
   nested: number;
@@ -37,6 +38,28 @@ interface InlineCount {
   /** The runs of each kind opened in the textblock, never lowered: a closer of a kind with none
    *  open closes nothing, so it nests nothing. */
   openRuns: Record<RunKind, number>;
+  /** What of each kind can open and can close, never lowered: characters of an attention run,
+   *  one for a run of tildes. A mark takes some of an opening run and some of a closing run of
+   *  its own kind, so a kind makes no more marks than the lesser of the two. */
+  opening: Record<RunKind, number>;
+  closing: Record<RunKind, number>;
+  /** The label openers read, each at most one link or image. */
+  labels: number;
+  /** The last run read, which the text read again past a stop can end with: there the end of the
+   *  text follows it, which can let it close where the character after it did not. */
+  lastRunKind: RunKind | undefined;
+  lastRunSize: number;
+}
+
+/** The most marks, links and images that nest in the textblock `count` holds, whatever closes
+ *  what: each needs an opener and a closer of its own kind. */
+function marksPossible(count: InlineCount): number {
+  let marks = count.labels;
+  for (const kind of RUN_KINDS) {
+    const boundary = count.lastRunKind === kind ? count.lastRunSize : 0;
+    marks += Math.min(count.opening[kind], count.closing[kind] + boundary);
+  }
+  return marks;
 }
 
 interface OpenTable {
@@ -77,19 +100,29 @@ interface WeighedRead {
 
 let weighed: WeighedRead | undefined;
 
-/** Runs `read` under `budget`, answering its result and the nodes its parse counted, which the
- *  write adds to the nodes its later reads start from. */
+/** Runs `read` under `budget`, answering its result, the nodes its parse counted, which the write
+ *  adds to the nodes its later reads start from, and the stop the read went on past, if any. */
 export function weighing<T>(
   budget: ElementBudget,
   from: number,
   early: boolean,
   read: () => T
-): { readonly result: T; readonly nodes: number } {
+): {
+  readonly result: T;
+  readonly nodes: number;
+  readonly stopped: EarlyElementStop | undefined;
+} {
   const outer = weighed;
   let blocks = 0;
   let inlines = 0;
   let directives = 0;
   let inlineNestingPossible = false;
+  // The most marks, links and images any textblock read so far can nest (`marksPossible`); a code
+  // span or an address inside them adds one. Both it and `inlineNestingPossible` must allow nesting
+  // past the bound before a stop reads its text again: the second counts every opened run toward
+  // the depth, even one that no closer of its kind follows, as the runs of two tildes in
+  // `~a [~~a …a~ …` are.
+  let marksBound = 0;
   let parser: ParseContext | undefined;
   const reached = new Map<string, number>();
   const inlineCounts = new WeakMap<GuardContext, InlineCount>();
@@ -101,21 +134,37 @@ export function weighing<T>(
   // twice its limit, so a read late in a write starts from the nodes its earlier reads made, not
   // from what its weight has left.
   const guard = 2 * budget.limit - budget.nodes;
+  // A stop at an attention match whose nesting may pass the bound can find that refusal only with
+  // the closing runs, which may stand anywhere after it, so its nesting read is the whole Markdown
+  // with no budget. The read goes on past such a stop, counting nothing more, and so is that
+  // nesting read itself: the engine host answers the stop from it rather than reading again.
+  let stopped: EarlyElementStop | undefined;
   const stop = (
     at: number,
     phase: "block" | "inline",
     linesPast = 0,
     reReadWhole = false
-  ): never => {
-    throw new EarlyElementStop(
+  ): void => {
+    if (stopped !== undefined) return;
+    const early = new EarlyElementStop(
       at,
       phase,
       parser === undefined ? undefined : blockNestingRefusal(parser),
       directives > 0,
-      phase === "inline" && inlineNestingPossible,
+      phase === "inline" && inlineNestingPossible && marksBound + 1 > INLINE_NESTING_BOUND,
       reReadWhole,
       linesPast
     );
+    if (
+      reReadWhole &&
+      early.inlineNesting &&
+      !early.typedBlocks &&
+      early.blockRefusalAt === undefined
+    ) {
+      stopped = early;
+      return;
+    }
+    throw early;
   };
   const charge = (
     phase: "block" | "inline",
@@ -123,7 +172,7 @@ export function weighing<T>(
     units: number,
     reReadWhole = false
   ): void => {
-    if (at < from || units === 0) return;
+    if (stopped !== undefined || at < from || units === 0) return;
     if (phase === "block") blocks += units;
     else inlines += units;
     if (blocks + inlines > guard) stop(at, phase, 0, reReadWhole);
@@ -210,11 +259,16 @@ export function weighing<T>(
         openLabels: 0,
         pureMarker: "",
         openRuns: { "*": 0, _: 0, "~": 0, "~~": 0 },
+        opening: { "*": 0, _: 0, "~": 0, "~~": 0 },
+        closing: { "*": 0, _: 0, "~": 0, "~~": 0 },
+        labels: 0,
+        lastRunKind: undefined,
+        lastRunSize: 0,
       };
       inlineCounts.set(context, state);
     }
     let { pending, nested, previousDataEnd, openMarks, openLabels, pureMarker } = state;
-    const { openRuns } = state;
+    const { openRuns, opening, closing } = state;
     // A trailing line ending at a streaming cut needs later events to know whether it is last.
     let end = events.length;
     if (streaming && end >= 2 && events[end - 1]?.[1].type === "lineEnding") end -= 2;
@@ -244,6 +298,8 @@ export function weighing<T>(
       } else if (token.type === "labelLink" || token.type === "labelImage") {
         openLabels += 1;
         pureMarker = "";
+        state.labels += 1;
+        marksBound = Math.max(marksBound, marksPossible(state));
       } else if (token.type === "labelEnd") {
         if (labelResolved && openLabels + openMarks > INLINE_NESTING_BOUND) {
           inlineNestingPossible = true;
@@ -252,6 +308,11 @@ export function weighing<T>(
         const length = token.end.offset - token.start.offset;
         const marker = context.sliceSerialize(token)[0] as "*" | "_";
         const closesARun = token._close === true && openRuns[marker] > 0;
+        if (token._open) opening[marker] += length;
+        if (token._close) closing[marker] += length;
+        state.lastRunKind = marker;
+        state.lastRunSize = length;
+        marksBound = Math.max(marksBound, marksPossible(state));
         if (length === 1 && openLabels === 0) {
           if (token._close && openMarks > 0 && pureMarker === marker) {
             if (openMarks > INLINE_NESTING_BOUND) inlineNestingPossible = true;
@@ -278,6 +339,11 @@ export function weighing<T>(
       } else if (token.type === "strikethroughSequenceTemporary") {
         const run = token.end.offset - token.start.offset === 1 ? "~" : "~~";
         pureMarker = "";
+        if (token._open) opening[run] += 1;
+        if (token._close) closing[run] += 1;
+        state.lastRunKind = run;
+        state.lastRunSize = 1;
+        marksBound = Math.max(marksBound, marksPossible(state));
         if (token._close && openRuns[run] > 0 && openMarks + openLabels > INLINE_NESTING_BOUND) {
           inlineNestingPossible = true;
         }
@@ -348,7 +414,7 @@ export function weighing<T>(
     padding: () => refused,
   };
   try {
-    return { result: read(), nodes: blocks + inlines };
+    return { result: read(), nodes: blocks + inlines, stopped };
   } finally {
     weighed = outer;
   }

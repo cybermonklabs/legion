@@ -1,11 +1,11 @@
 diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
+index dc4c18723c7beb47e819280f698c6718fdaaa15e..f914cd47128b6be33eff5e8e5f0e05c033bd2032 100644
 --- a/dev/lib/syntax.js
 +++ b/dev/lib/syntax.js
-@@ -8,6 +8,20 @@
- import {classifyCharacter} from 'micromark-util-classify-character'
+@@ -9,6 +9,20 @@ import {classifyCharacter} from 'micromark-util-classify-character'
  import {resolveAll} from 'micromark-util-resolve-all'
  import {codes, constants, types} from 'micromark-util-symbol'
-+
+ 
 +/**
 + * The type of the one event that stands for a resolved strikethrough span while the resolver
 + * that built it runs (`resolveStrikethrough`).
@@ -19,10 +19,11 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
 + * @type {WeakMap<TokenizeContext, number>}
 + */
 +const openCalls = new WeakMap()
- 
++
  /**
   * Create an extension for `micromark` to enable GFM strikethrough syntax.
-@@ -42,21 +56,74 @@
+  *
+@@ -42,21 +56,78 @@ export function gfmStrikethrough(options) {
     *
     * @type {Resolver}
     */
@@ -52,8 +53,11 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
 +   * @returns {Array<Event>}
 +   */
 +  function resolveStrikethrough(input, context, outermost) {
++    // The walk reads the input in place until its first match, and copies the events it walked
++    // only then, since a match rewrites them. A text whose runs close nothing is neither copied
++    // nor written back.
 +    /** @type {Array<Event>} */
-+    let events = []
++    let events = input
 +    // A walk back that finds no opener of a closer's size finds none for any later closer of that
 +    // size either, while the events it walked stay as they are: the matching test below reads a
 +    // closer's size and nothing else of it. So each size keeps the place below which no event
@@ -61,11 +65,10 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
 +    // kept place past that opener moves back before it.
 +    /** @type {Map<number, number>} */
 +    const noOpenerBelow = new Map()
-+    let cursor = 0
++    let cursor = input.length
      let index = -1
- 
--    // Walk through all events.
--    while (++index < events.length) {
++    let spans = false
++
 +    // Append input as the walk reaches it. A match then replaces only a tail of the events seen,
 +    // not a middle of the whole input: splicing that middle moves every later event for each
 +    // match.
@@ -82,7 +85,9 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
 +          events.push(input[cursor++])
 +        }
 +      }
-+
+ 
+-    // Walk through all events.
+-    while (++index < events.length) {
        // Find a token that can close.
        if (
          events[index][0] === 'enter' &&
@@ -101,12 +106,16 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
            // Find a token that can open the closer.
            if (
              events[open][0] === 'exit' &&
-@@ -112,12 +179,22 @@
+@@ -112,24 +183,84 @@ export function gfmStrikethrough(options) {
                ['exit', strikethrough, context]
              ])
  
 -            splice(events, open - 1, index - open + 3, nextEvents)
--
++            if (events === input) {
++              events = input.slice(0, Math.min(index + 2, input.length))
++              cursor = events.length
++            }
+ 
 -            index = open + nextEvents.length - 2
 +            splice(events, open - 1, index - open + 3, [
 +              ['enter', {...strikethrough, type: resolvedSpan, _events: nextEvents}, context]
@@ -127,10 +136,13 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
        }
      }
  
-@@ -125,11 +202,54 @@
+     index = -1
  
      while (++index < events.length) {
-       if (events[index][1].type === 'strikethroughSequenceTemporary') {
+-      if (events[index][1].type === 'strikethroughSequenceTemporary') {
++      if (events[index][1].type === resolvedSpan) {
++        spans = true
++      } else if (events[index][1].type === 'strikethroughSequenceTemporary') {
 +        const token = events[index][1]
 +        context.parser.constructs.inlineSourceFact?.null?.[0]?.('attention', {
 +          start: token.start.offset,
@@ -144,9 +156,9 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
      }
  
 -    return events
-+    if (outermost) events = withSpans(events)
++    if (outermost && spans) events = withSpans(events)
 +
-+    splice(input, 0, input.length, events)
++    if (events !== input) splice(input, 0, input.length, events)
 +    return input
 +  }
 +
@@ -184,6 +196,7 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
  
    /**
 diff --git a/lib/syntax.js b/lib/syntax.js
+index 715d5ba4cc0af432ddf7b7ad006398668cdce9ba..b0b1a98b2ff6704593901acfc44b65bca8e47f79 100644
 --- a/lib/syntax.js
 +++ b/lib/syntax.js
 @@ -6,6 +6,20 @@
@@ -207,7 +220,7 @@ diff --git a/lib/syntax.js b/lib/syntax.js
  /**
   * Create an extension for `micromark` to enable GFM strikethrough syntax.
   *
-@@ -43,17 +57,62 @@
+@@ -43,17 +57,66 @@ export function gfmStrikethrough(options) {
     *
     * @type {Resolver}
     */
@@ -236,8 +249,11 @@ diff --git a/lib/syntax.js b/lib/syntax.js
 +   * @returns {Array<Event>}
 +   */
 +  function resolveStrikethrough(input, context, outermost) {
++    // The walk reads the input in place until its first match, and copies the events it walked
++    // only then, since a match rewrites them. A text whose runs close nothing is neither copied
++    // nor written back.
 +    /** @type {Array<Event>} */
-+    let events = [];
++    let events = input;
 +    // A walk back that finds no opener of a closer's size finds none for any later closer of that
 +    // size either, while the events it walked stay as they are: the matching test below reads a
 +    // closer's size and nothing else of it. So each size keeps the place below which no event
@@ -245,8 +261,9 @@ diff --git a/lib/syntax.js b/lib/syntax.js
 +    // kept place past that opener moves back before it.
 +    /** @type {Map<number, number>} */
 +    const noOpenerBelow = new Map();
-+    let cursor = 0;
++    let cursor = input.length;
      let index = -1;
++    let spans = false;
  
 -    // Walk through all events.
 -    while (++index < events.length) {
@@ -274,12 +291,16 @@ diff --git a/lib/syntax.js b/lib/syntax.js
            // Find a token that can open the closer.
            if (events[open][0] === 'exit' && events[open][1].type === 'strikethroughSequenceTemporary' && events[open][1]._open &&
            // If the sizes are the same:
-@@ -86,20 +145,73 @@
+@@ -86,20 +149,79 @@ export function gfmStrikethrough(options) {
  
              // Closing.
              splice(nextEvents, nextEvents.length, 0, [['exit', text, context], ['enter', events[index][1], context], ['exit', events[index][1], context], ['exit', strikethrough, context]]);
 -            splice(events, open - 1, index - open + 3, nextEvents);
 -            index = open + nextEvents.length - 2;
++            if (events === input) {
++              events = input.slice(0, Math.min(index + 2, input.length));
++              cursor = events.length;
++            }
 +            splice(events, open - 1, index - open + 3, [['enter', {
 +              ...strikethrough,
 +              type: resolvedSpan,
@@ -298,7 +319,10 @@ diff --git a/lib/syntax.js b/lib/syntax.js
      }
      index = -1;
      while (++index < events.length) {
-       if (events[index][1].type === 'strikethroughSequenceTemporary') {
+-      if (events[index][1].type === 'strikethroughSequenceTemporary') {
++      if (events[index][1].type === resolvedSpan) {
++        spans = true;
++      } else if (events[index][1].type === 'strikethroughSequenceTemporary') {
 +        const token = events[index][1];
 +        context.parser.constructs.inlineSourceFact?.null?.[0]?.('attention', {
 +          start: token.start.offset,
@@ -311,8 +335,8 @@ diff --git a/lib/syntax.js b/lib/syntax.js
        }
      }
 -    return events;
-+    if (outermost) events = withSpans(events);
-+    splice(input, 0, input.length, events);
++    if (outermost && spans) events = withSpans(events);
++    if (events !== input) splice(input, 0, input.length, events);
 +    return input;
 +  }
 +

@@ -56,14 +56,26 @@ function restore(node: MdastNode): void {
   }
 }
 
+/** Whether the Markdown `file` holds can hold a span: every piece of HTML of its tree is the
+ *  Markdown's own text (mdast-util-from-markdown's HTML handlers), and no step before these makes
+ *  one, so where the Markdown holds no `<span` in any letter case no piece of HTML does, and
+ *  nothing is set aside. A file with no Markdown is read whole. */
+function mayHoldSpan(file: { value?: unknown }): boolean {
+  return typeof file.value !== "string" || /<span/i.test(file.value);
+}
+
 /** remark transformer: sets aside each piece of HTML that holds a span of an unmarked kind. It
  *  runs right before `remarkProofMarks`. */
 export function remarkSetAsideUnknownMarkSpans() {
-  return setAside;
+  return (tree: MdastNode, file: { value?: unknown }): void => {
+    if (mayHoldSpan(file)) setAside(tree);
+  };
 }
 
 /** remark transformer: makes each piece of HTML set aside HTML again, wherever a reader moved it.
  *  It runs right after `remarkDispatchMarks`. */
 export function remarkRestoreUnknownMarkSpans() {
-  return restore;
+  return (tree: MdastNode, file: { value?: unknown }): void => {
+    if (mayHoldSpan(file)) restore(tree);
+  };
 }

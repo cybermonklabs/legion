@@ -336,6 +336,44 @@ test("an inline stop still refuses deeply nested marks, images and single-star r
   }
 });
 
+test.each([
+  ["six-star runs", "******a ".repeat(34), " a******".repeat(34)],
+  ["six-underscore runs", "______a ".repeat(34), " a______".repeat(34)],
+  ["three-star and underscore runs", "***a _a ".repeat(34), " a_ a***".repeat(34)],
+] as const)("an inline stop counts every mark long %s can make", (_name, opening, closing) => {
+  const nesting = `${opening}x${closing}`;
+  expect(refusal(read(nesting)).kind).toBe("inlineNesting");
+  const filler = "a* ".repeat(70_000);
+  expect(JSON.parse(refusal(read(filler, 65_536)).message).stopped).toBe(true);
+  expect(refusal(read(`${nesting} ${filler}`, 65_536)).kind).toBe("inlineNesting");
+});
+
+test("an inline stop reads its text again only where runs of one kind can open and close past the bound", () => {
+  // The tilde before the label is open when each closing tilde inside it comes, so a closer could
+  // close it; but the label opens 40,000 runs of two tildes and nothing closes one, so nothing
+  // nests deeper than a few marks in the text read before the stop. The final read of a textblock
+  // calls the guard with neither a resolved label nor a streaming cut, so it counts the reads of
+  // the stopped text to its end.
+  const hooks = elementCountExtension.elementGuard.null;
+  const guard = hooks[0];
+  if (guard === undefined) throw new Error("the element guard has no hook");
+  let finalReads = 0;
+  hooks[0] = (events, context, labelResolved, streaming) => {
+    if (labelResolved !== true && streaming !== true) finalReads++;
+    return guard(events, context, labelResolved, streaming);
+  };
+  try {
+    const units = 40_000;
+    const markdown = `~a [${"~~a ".repeat(units)}${"a~ ".repeat(units)}](u)`;
+    const stopped = refusal(read(markdown, 65_536));
+    expect(stopped.kind).toBe("elements");
+    expect(JSON.parse(stopped.message).stopped).toBe(true);
+    expect(finalReads).toBe(0);
+  } finally {
+    hooks[0] = guard;
+  }
+});
+
 test("an inline stop stops tokenizing an over-limit paragraph before reading its tail", () => {
   const hooks = elementCountExtension.elementGuard.null;
   const guard = hooks[0];

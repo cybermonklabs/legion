@@ -1,15 +1,18 @@
 diff --git a/dev/lib/attention.js b/dev/lib/attention.js
-index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3411942ad33642dd992c79664e1ccaf35a691478 100644
+index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..46be847312bcf31c9336547aff74b725b9e3685d 100644
 --- a/dev/lib/attention.js
 +++ b/dev/lib/attention.js
-@@ -31,7 +31,17 @@ export const attention = {
+@@ -31,7 +31,20 @@ export const attention = {
   * @type {Resolver}
   */
  // eslint-disable-next-line complexity
 -function resolveAllAttention(events, context) {
 +function resolveAllAttention(input, context) {
++  // The walk reads the input in place until its first match, and copies the events it walked
++  // only then, since a match rewrites them. A text whose runs match nothing is neither copied
++  // nor written back.
 +  /** @type {Array<Event>} */
-+  const events = []
++  let events = input
 +  // A walk back that finds no opener finds none for any later closer of its kind either, while
 +  // the events it walked stay as they are: the matching test below reads a closer's marker,
 +  // whether it can open, and its length modulo three, and nothing else of it. So each kind
@@ -17,11 +20,11 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3411942ad33642dd992c79664e1ccaf3
 +  // events from its opener on, so every kept place past that opener moves back before it.
 +  /** @type {Map<number, number>} */
 +  const noOpenerBelow = new Map()
-+  let cursor = 0
++  let cursor = input.length
    let index = -1
    /** @type {number} */
    let open
-@@ -50,11 +60,21 @@ function resolveAllAttention(events, context) {
+@@ -50,11 +63,21 @@ function resolveAllAttention(events, context) {
    /** @type {number} */
    let offset
  
@@ -48,7 +51,7 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3411942ad33642dd992c79664e1ccaf3
      // Find a token that can close.
      if (
        events[index][0] === 'enter' &&
-@@ -62,17 +82,22 @@ function resolveAllAttention(events, context) {
+@@ -62,17 +85,22 @@ function resolveAllAttention(events, context) {
        events[index][1]._close
      ) {
        open = index
@@ -74,7 +77,7 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3411942ad33642dd992c79664e1ccaf3
          ) {
            // If the opening can close or the closing can open,
            // and the close size *is not* a multiple of three,
-@@ -92,101 +117,220 @@ function resolveAllAttention(events, context) {
+@@ -92,101 +120,225 @@ function resolveAllAttention(events, context) {
              continue
            }
  
@@ -312,6 +315,13 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3411942ad33642dd992c79664e1ccaf3
 -            )
 -          )
 +          nextEvents = push(nextEvents, inside)
++
++          if (closerData) {
++            nextEvents = push(nextEvents, [
++              ['enter', closerData, context],
++              ['exit', closerData, context]
++            ])
++          }
  
 -          // Closing.
 -          nextEvents = push(nextEvents, [
@@ -320,13 +330,6 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3411942ad33642dd992c79664e1ccaf3
 -            ['exit', closingSequence, context],
 -            ['exit', group, context]
 -          ])
-+          if (closerData) {
-+            nextEvents = push(nextEvents, [
-+              ['enter', closerData, context],
-+              ['exit', closerData, context]
-+            ])
-+          }
-+
 +          // Closing, innermost first.
 +          for (const closing of closings) {
 +            nextEvents = push(nextEvents, closing)
@@ -346,6 +349,11 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3411942ad33642dd992c79664e1ccaf3
              offset = 0
            }
  
++          if (events === input) {
++            events = input.slice(0, Math.min(index + 2, input.length))
++            cursor = events.length
++          }
++
            splice(events, open - 1, index - open + 3, nextEvents)
 +          for (const [each, below] of noOpenerBelow) {
 +            if (below > open - 1) noOpenerBelow.set(each, open - 1)
@@ -359,7 +367,7 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3411942ad33642dd992c79664e1ccaf3
      }
    }
  
-@@ -195,11 +339,19 @@ function resolveAllAttention(events, context) {
+@@ -195,11 +347,19 @@ function resolveAllAttention(events, context) {
  
    while (++index < events.length) {
      if (events[index][1].type === 'attentionSequence') {
@@ -376,7 +384,7 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3411942ad33642dd992c79664e1ccaf3
    }
 -
 -  return events
-+  splice(input, 0, input.length, events)
++  if (events !== input) splice(input, 0, input.length, events)
 +  return input
  }
  
@@ -1259,17 +1267,20 @@ index 355dd6a..87ad0d4 100644
 +  return false
 +}
 diff --git a/lib/attention.js b/lib/attention.js
-index 1040eb0498e88cae2a24997296689f56add69a0c..cbd7cfe49e107ea3af869ed2fea3edc4af518f5e 100644
+index 1040eb0498e88cae2a24997296689f56add69a0c..293e42557be68c76b85378fb9d691aa3a44c412c 100644
 --- a/lib/attention.js
 +++ b/lib/attention.js
-@@ -28,7 +28,17 @@ export const attention = {
+@@ -28,7 +28,20 @@ export const attention = {
   * @type {Resolver}
   */
  // eslint-disable-next-line complexity
 -function resolveAllAttention(events, context) {
 +function resolveAllAttention(input, context) {
++  // The walk reads the input in place until its first match, and copies the events it walked
++  // only then, since a match rewrites them. A text whose runs match nothing is neither copied
++  // nor written back.
 +  /** @type {Array<Event>} */
-+  const events = [];
++  let events = input;
 +  // A walk back that finds no opener finds none for any later closer of its kind either, while
 +  // the events it walked stay as they are: the matching test below reads a closer's marker,
 +  // whether it can open, and its length modulo three, and nothing else of it. So each kind
@@ -1277,11 +1288,11 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..cbd7cfe49e107ea3af869ed2fea3edc4
 +  // events from its opener on, so every kept place past that opener moves back before it.
 +  /** @type {Map<number, number>} */
 +  const noOpenerBelow = new Map();
-+  let cursor = 0;
++  let cursor = input.length;
    let index = -1;
    /** @type {number} */
    let open;
-@@ -47,21 +57,30 @@ function resolveAllAttention(events, context) {
+@@ -47,21 +60,30 @@ function resolveAllAttention(events, context) {
    /** @type {number} */
    let offset;
  
@@ -1319,7 +1330,7 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..cbd7cfe49e107ea3af869ed2fea3edc4
            // If the opening can close or the closing can open,
            // and the close size *is not* a multiple of three,
            // but the sum of the opening and closing size *is* multiple of three,
-@@ -70,84 +89,145 @@ function resolveAllAttention(events, context) {
+@@ -70,84 +92,149 @@ function resolveAllAttention(events, context) {
              continue;
            }
  
@@ -1514,6 +1525,10 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..cbd7cfe49e107ea3af869ed2fea3edc4
            } else {
              offset = 0;
            }
++          if (events === input) {
++            events = input.slice(0, Math.min(index + 2, input.length));
++            cursor = events.length;
++          }
            splice(events, open - 1, index - open + 3, nextEvents);
 +          for (const [each, below] of noOpenerBelow) {
 +            if (below > open - 1) noOpenerBelow.set(each, open - 1);
@@ -1526,7 +1541,7 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..cbd7cfe49e107ea3af869ed2fea3edc4
      }
    }
  
-@@ -155,10 +235,19 @@ function resolveAllAttention(events, context) {
+@@ -155,10 +242,19 @@ function resolveAllAttention(events, context) {
    index = -1;
    while (++index < events.length) {
      if (events[index][1].type === 'attentionSequence') {
@@ -1542,7 +1557,7 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..cbd7cfe49e107ea3af869ed2fea3edc4
      }
    }
 -  return events;
-+  splice(input, 0, input.length, events);
++  if (events !== input) splice(input, 0, input.length, events);
 +  return input;
  }
  

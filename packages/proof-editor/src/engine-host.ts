@@ -323,7 +323,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     const budget = policy.elements;
     const weighed =
       budget === undefined || policy.typedBlocks !== "strict"
-        ? { result: parse(), nodes: undefined }
+        ? { result: parse(), nodes: undefined, stopped: undefined }
         : weighing(
             budget,
             Math.max(utf16Offset(markdown, budget.server) - leadingMark(markdown), 0),
@@ -331,6 +331,20 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
             parse
           );
     const parsed = weighed.result;
+    const { stopped } = weighed;
+    if (stopped !== undefined) {
+      // The parse read on past its stop as the stop's nesting read would; only a misplaced typed
+      // block, which leaves that read to the display recovery, still needs the read itself.
+      if ("misplaced" in parsed) return pastTheStop(markdown, policy, stopped);
+      const refused = "answer" in parsed ? nestingRefusal(parsed.answer, stopped) : undefined;
+      return (
+        refused ??
+        stoppedAt(
+          markdown,
+          lineStartPast(markdown, stopped.at + leadingMark(markdown), stopped.linesPast)
+        )
+      );
+    }
     if ("answer" in parsed) return parsed.answer;
     if ("stop" in parsed) return pastTheStop(markdown, policy, parsed.stop);
     if ("misplaced" in parsed) {
@@ -369,6 +383,30 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
         };
   };
 
+  /** `answer` where it is the nesting refusal a read after `stop` gives in place of the stop's own
+   *  refusal: a block's, a typed block's, or for an inline stop, the inline nesting refusal. */
+  const nestingRefusal = (
+    answer: EngineAnswer,
+    stop: EarlyElementStop
+  ): EngineAnswer | undefined => {
+    if (!("refusal" in answer)) return undefined;
+    const { kind, message } = answer.refusal;
+    return kind === "nesting" ||
+      refusesTypedNesting(message) ||
+      (stop.phase === "inline" && kind === "inlineNesting")
+      ? answer
+      : undefined;
+  };
+
+  /** The refusal of a read stopped at its element guard, at `at`, that no nesting refusal comes
+   *  before. */
+  const stoppedAt = (markdown: string, at: number): EngineAnswer => ({
+    refusal: {
+      message: JSON.stringify({ at: utf8Offsets(markdown)(at), stopped: true }),
+      kind: "elements",
+    },
+  });
+
   /** The answer of a read whose parse stopped at its element guard. `stop` names its places as
    *  the parse counts them, past the byte order mark `markdown` may start with (`leadingMark`). */
   const pastTheStop = (
@@ -404,23 +442,13 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           : stop.typedBlocks || stop.reReadWhole
             ? markdown
             : markdown.slice(0, at);
-      const first = read(source, { ...policy, elements: undefined }, false, false);
-      if ("refusal" in first) {
-        const { kind, message } = first.refusal;
-        if (
-          kind === "nesting" ||
-          refusesTypedNesting(message) ||
-          (stop.phase === "inline" && kind === "inlineNesting")
-        )
-          return first;
-      }
+      const refused = nestingRefusal(
+        read(source, { ...policy, elements: undefined }, false, false),
+        stop
+      );
+      if (refused !== undefined) return refused;
     }
-    return {
-      refusal: {
-        message: JSON.stringify({ at: utf8Offsets(markdown)(at), stopped: true }),
-        kind: "elements",
-      },
-    };
+    return stoppedAt(markdown, at);
   };
 
   /** The construction ceiling bounds each writing in UTF-16 units. The byte cap excludes a second

@@ -95,8 +95,15 @@ interface RefusedTypedDefinition {
  * A definition must be checked inside its enclosing typed block before the content-rule step
  * can replace that block with its source lines for display. The walk keeps its ancestor state
  * and visits children in document order, so the first refusal has the same order as the tree.
+ * `tree` is the tree remark parsed from `markdown`.
  */
-export function firstRefusedTypedDefinition(tree: MdastNode): RefusedTypedDefinition | undefined {
+export function firstRefusedTypedDefinition(
+  tree: MdastNode,
+  markdown: string
+): RefusedTypedDefinition | undefined {
+  // A definition is refused only inside a container directive, whose node only the directive
+  // tokenizer's `:::` fence makes, so markdown with no `:` holds none.
+  if (!markdown.includes(":")) return undefined;
   const path: number[] = [];
   const visit = (node: MdastNode, typed: boolean, inItem: boolean): string | undefined => {
     if (typed && node.type === "footnoteDefinition") {
@@ -175,9 +182,13 @@ export function typedNestingBoundRefusal(
   tree: MdastNode,
   file: { toString(): string }
 ): string | undefined {
+  const source = markdownSource(file);
+  // The bound is a reason of unsupportedDirectiveReason, which refuses only a line that opens with
+  // `:`, so markdown with no `:` holds no opening past it.
+  if (!source.includes(":")) return undefined;
   return firstRefusedParagraphLine(
     tree,
-    markdownSource(file),
+    source,
     unsupportedDirectiveReason,
     (reason) => reason === TYPED_NESTING_BOUND
   );

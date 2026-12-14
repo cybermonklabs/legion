@@ -342,7 +342,11 @@ export function remarkServerRefusals(
     const bound = typedNestingBoundRefusal(tree, file);
     if (bound !== undefined) throw new Error(bound);
     afterElementWeight(() => {
-      const paragraph = firstRefusedParagraphLine(tree, source, unsupportedDirectiveReason);
+      // unsupportedDirectiveReason, the typed opening and the block parser's reading refuse only a
+      // line that opens with `:`, so markdown with no `:` has no paragraph line to refuse.
+      const paragraph = source.includes(":")
+        ? firstRefusedParagraphLine(tree, source, unsupportedDirectiveReason)
+        : undefined;
       let paragraphOffset = Infinity;
       if (paragraph !== undefined) {
         const target = Number(/^line (\d+):/.exec(paragraph)?.[1]);
@@ -355,7 +359,7 @@ export function remarkServerRefusals(
         }
       }
       const unclosed = unclosedTypedBlock(tree, file);
-      const definition = firstRefusedTypedDefinition(tree);
+      const definition = firstRefusedTypedDefinition(tree, source);
       let refusedDefinition = tree;
       for (const index of definition?.path ?? [])
         refusedDefinition = refusedDefinition.children![index]!;
