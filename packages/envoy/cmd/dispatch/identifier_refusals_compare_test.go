@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
 const wToBCompatibilityListV1Version = "w-to-b-compatibility-list-md@v1"
@@ -419,13 +422,14 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 	cfg = identifierWitnessedClockConfig(left, right, cfg, &res)
 	compareStatus(left, right, cfg, &res)
 	pairedGETEqual := false
+	var headFramings [2]identifierHeadFramings
 	if strings.EqualFold(left.Method, http.MethodHead) || strings.EqualFold(right.Method, http.MethodHead) {
-		pairedGETEqual = verifyPairedGETs(left, right, cfg, &res)
+		pairedGETEqual, headFramings = verifyPairedGETs(left, right, cfg, &res)
 	}
 	bodyDifferences := len(res.Differences)
 	compareBodies(left, right, cfg, &res)
 	bodyEqual := len(res.Differences) == bodyDifferences
-	compareHeaders(left, right, cfg, bodyEqual, pairedGETEqual, &res)
+	compareHeaders(left, right, cfg, bodyEqual, pairedGETEqual, headFramings, &res)
 	compareStorageSnapshots(left.Storage, right.Storage, cfg, &res)
 	compareEffectCounters(left.Effects, right.Effects, &res)
 	compareIdentifierRequestEffects(left.RequestEffects, right.RequestEffects, left.Window, right.Window, cfg, &res)
@@ -508,7 +512,7 @@ func compareStatus(left, right identifierObservedAnswer, cfg identifierCompariso
 	})
 }
 
-func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual, pairedGETEqual bool, res *identifierComparisonResult) {
+func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual, pairedGETEqual bool, headFramings [2]identifierHeadFramings, res *identifierComparisonResult) {
 	verifyContentLength("left", left, res)
 	verifyContentLength("right", right, res)
 	verifyHTTPDate("left", left, res)
@@ -624,6 +628,10 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			}
 			continue
 		case "Content-Length":
+			if headFramings[0] != nil && headFramings[1] != nil {
+				// verifyPairedGETs bound each side's Content-Length to one of its own candidates.
+				continue
+			}
 			if lPresent != rPresent {
 				res.differ(fmt.Sprintf("%s presence mismatch: left=%v right=%v", path, lPresent, rPresent), identifierHeaderFact(path, "presence mismatch", lVals, lPresent, rVals, rPresent))
 				continue
@@ -650,6 +658,12 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 				}
 			}
 			continue
+		case "Content-Encoding":
+			// Candidates on both sides of the compression threshold: verifyPairedGETs bound each
+			// side's encoding with its length.
+			if headFramings[0] != nil && headFramings[1] != nil && (headFramings[0].encodingVaries() || headFramings[1].encodingVaries()) {
+				continue
+			}
 		case "Etag":
 			if lPresent != rPresent {
 				res.differ(fmt.Sprintf("%s presence mismatch: left=%v right=%v", path, lPresent, rPresent), identifierHeaderFact(path, "presence mismatch", lVals, lPresent, rVals, rPresent))
@@ -771,8 +785,9 @@ func compareIdentifierHeaderTokens(path string, left, right []string, binder *id
 	return records, len(records) > 0
 }
 
-// A HEAD has no representation bytes to compare. Its paired GET supplies those bytes; only
-// declared, window-bound server timestamps may have different encoded widths within one side.
+// A HEAD has no representation bytes to compare. Its paired GET supplies those bytes; only a
+// declared as_of the HEAD generated for itself may frame it apart from its paired GET
+// (identifierHeadCandidateFramings).
 //
 // Go's net/http (*chunkWriter).writeHeader (net/http/server.go) sets an automatic Content-Length
 // only when w.handlerDone.Load() and bodyAllowedForStatus(w.status) (which (*response).bodyAllowed
@@ -794,7 +809,22 @@ func checkHEADContentLengthAgainstPairedGET(
 	headObs identifierObservedAnswer,
 	getObs identifierObservedAnswer,
 	cfg identifierComparisonConfig,
-) (diffs []string, bindings []identifierBindingRecord) {
+) (diffs []string, bindings []identifierBindingRecord, framings identifierHeadFramings) {
+	framings, source, err := identifierHeadCandidateFramings(headObs, getObs, cfg)
+	if err != nil {
+		return []string{fmt.Sprintf("%s HEAD answer: %v", side, err)}, nil, nil
+	}
+	if framings != nil {
+		framing, err := identifierHeadFramingOf(headObs.Header)
+		if err != nil {
+			return []string{fmt.Sprintf("%s HEAD answer: %v", side, err)}, nil, framings
+		}
+		if !framings[framing] {
+			return []string{fmt.Sprintf("%s HEAD Content-Encoding=%q Content-Length=%q is no candidate answer's framing (%s)",
+				side, framing.Encoding, framing.Length, source)}, nil, framings
+		}
+		return nil, []identifierBindingRecord{{Path: "header:Content-Length", Kind: "derived-head-content-length", Source: side + " " + source}}, framings
+	}
 	headVals, headPresent := headerValuesCanonical(headObs.Header, "Content-Length")
 	_, getPresent := headerValuesCanonical(getObs.Header, "Content-Length")
 	if headPresent != getPresent {
@@ -804,68 +834,60 @@ func checkHEADContentLengthAgainstPairedGET(
 			diffs = append(diffs, fmt.Sprintf("%s HEAD carries Content-Length=%v while paired GET omits Content-Length (body bytes=%d transfer-encoding=%s)",
 				side, headVals, len(getObs.Body), observedTransferEncoding(getObs)))
 		}
-		return diffs, bindings
+		return diffs, bindings, nil
 	}
 	if !headPresent {
-		if len(headObs.HeadVolatileTimestamps) > 0 {
-			if _, _, err := identifierHeadLengths(headObs, getObs, cfg); err != nil {
-				diffs = append(diffs, fmt.Sprintf("%s HEAD length oracle: %v", side, err))
-				return diffs, bindings
-			}
-		}
 		bindings = append(bindings, identifierBindingRecord{
 			Path:   "header:Content-Length",
 			Kind:   "head-content-length-absent",
 			Source: fmt.Sprintf("%s paired-get-bytes=%d transfer-encoding=%s", side, len(getObs.Body), observedTransferEncoding(getObs)),
 		})
-		return diffs, bindings
+		return diffs, bindings, nil
 	}
-	lengths, source, err := identifierHeadLengths(headObs, getObs, cfg)
-	if err != nil {
-		diffs = append(diffs, fmt.Sprintf("%s HEAD length oracle: %v", side, err))
-		return diffs, bindings
-	}
+	lengths, source := identifierHeadLengths(headObs, getObs)
 	if len(headVals) != 1 {
 		diffs = append(diffs, fmt.Sprintf("%s HEAD Content-Length has %d values, want 1", side, len(headVals)))
-		return diffs, bindings
+		return diffs, bindings, nil
 	}
 	parsed, err := strconv.Atoi(strings.TrimSpace(headVals[0]))
 	if err != nil || !slices.Contains(lengths, parsed) {
 		diffs = append(diffs, fmt.Sprintf("%s HEAD Content-Length=%q outside allowed lengths=%v (%s)", side, headVals[0], lengths, source))
-	} else if len(headObs.HeadVolatileTimestamps) > 0 || source == "not-found-method-name" {
+	} else if source == "not-found-method-name" {
 		bindings = append(bindings, identifierBindingRecord{
 			Path: "header:Content-Length", Kind: "derived-head-content-length", Source: side + " " + source,
 		})
 	}
-	return diffs, bindings
+	return diffs, bindings, nil
 }
 
-func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) bool {
+func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) (bool, [2]identifierHeadFramings) {
+	var framings [2]identifierHeadFramings
 	if left.PairedGET == nil && right.PairedGET == nil {
-		return false
+		return false, framings
 	}
 	if left.PairedGET == nil || right.PairedGET == nil {
 		res.differ("paired GET must be present on both sides of a HEAD comparison", identifierDifferenceFact{
 			Kind: "paired-get", Location: "paired-get", Detail: "paired GET must be present on both sides",
 			Left: identifierFactPresence(left.PairedGET != nil, http.MethodGet), Right: identifierFactPresence(right.PairedGET != nil, http.MethodGet),
 		})
-		return false
+		return false, framings
 	}
 	before := len(res.Differences)
-	checkSide := func(side string, headObs identifierObservedAnswer, getObs *identifierObservedAnswer) {
+	checkSide := func(side string, headObs identifierObservedAnswer, getObs *identifierObservedAnswer) identifierHeadFramings {
 		if headObs.Status != getObs.Status {
 			res.differ(fmt.Sprintf("%s HEAD status=%d does not equal paired GET status=%d", side, headObs.Status, getObs.Status),
 				identifierOneSidedFact(side, "paired-get", "paired-get:status", "HEAD status does not equal its paired GET status", headObs.Status))
 		}
-		diffs, bindings := checkHEADContentLengthAgainstPairedGET(side, headObs, *getObs, cfg)
+		diffs, bindings, sideFramings := checkHEADContentLengthAgainstPairedGET(side, headObs, *getObs, cfg)
 		for _, d := range diffs {
 			fact := identifierDifferenceFact{Kind: "paired-get", Location: "header:Content-Length", Detail: side + " HEAD Content-Length does not follow its paired GET"}
 			res.differ(d, fact)
 		}
 		res.Bindings = append(res.Bindings, bindings...)
+		return sideFramings
 	}
-	checkSide("left", left, left.PairedGET)
-	checkSide("right", right, right.PairedGET)
+	framings[0] = checkSide("left", left, left.PairedGET)
+	framings[1] = checkSide("right", right, right.PairedGET)
 
 	leftGET := *left.PairedGET
 	rightGET := *right.PairedGET
@@ -880,13 +902,13 @@ func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierCompar
 	getCmp := compareIdentifierAnswersUnrecorded(leftGET, rightGET, cfg)
 	if !getCmp.Equal {
 		res.absorb(getCmp, "paired GET: ", "paired-get:")
-		return false
+		return false, framings
 	}
 	for _, b := range getCmp.Bindings {
 		b.Path = "paired-get:" + b.Path
 		res.Bindings = append(res.Bindings, b)
 	}
-	return len(res.Differences) == before
+	return len(res.Differences) == before, framings
 }
 
 func isNoRouteGETBody(body []byte) bool {
@@ -905,19 +927,80 @@ func isNoRouteGETBody(body []byte) bool {
 	return (code == "NOT_FOUND" || code == "NO_ROUTE") && strings.HasPrefix(errMsg, "no route for GET ")
 }
 
-func identifierHeadLengths(head, get identifierObservedAnswer, cfg identifierComparisonConfig) ([]int, string, error) {
-	if len(head.HeadVolatileTimestamps) == 0 {
-		if head.Status == http.StatusNotFound && get.Status == http.StatusNotFound && isNoRouteGETBody(get.Body) {
-			return []int{len(get.Body) + 1}, "not-found-method-name", nil
+func identifierHeadLengths(head, get identifierObservedAnswer) ([]int, string) {
+	if head.Status == http.StatusNotFound && get.Status == http.StatusNotFound && isNoRouteGETBody(get.Body) {
+		return []int{len(get.Body) + 1}, "not-found-method-name"
+	}
+	return []int{len(get.Body)}, "exact-paired-get-bytes"
+}
+
+// The rules a HEAD of the three as_of reads is framed by, the same at W, B and this head:
+// compressAnswers gzips an answer of at least compressibleMinimum bytes for a caller that accepts
+// gzip, with a pooled gzip.BestSpeed writer, and drops any Content-Length it had
+// (api/response_compression.go); and Go 1.27.3's net/http sends a Content-Length only for an
+// answer whose bytes all fit its 2,048-byte buffer before the handler returns
+// (net/http/server.go's bufferBeforeChunkingSize and chunkWriter.writeHeader).
+const (
+	identifierHeadServerGo               = "go1.27.3"
+	identifierCompressibleMinimum        = 1024
+	identifierBufferBeforeChunkingLength = 2048
+)
+
+// identifierHeadFraming is how a HEAD frames its answer: its Content-Encoding and its
+// Content-Length, each "" where the server sends none.
+type identifierHeadFraming struct {
+	Encoding string
+	Length   string
+}
+
+func identifierHeadFramingOf(header http.Header) (identifierHeadFraming, error) {
+	var framing identifierHeadFraming
+	for _, field := range []struct {
+		name string
+		into *string
+	}{{"Content-Encoding", &framing.Encoding}, {"Content-Length", &framing.Length}} {
+		values, present := headerValuesCanonical(header, field.name)
+		if !present {
+			continue
 		}
-		return []int{len(get.Body)}, "exact-paired-get-bytes", nil
+		if len(values) != 1 || values[0] == "" {
+			return framing, fmt.Errorf("its %s is %q, not one value", field.name, values)
+		}
+		*field.into = values[0]
+	}
+	return framing, nil
+}
+
+// identifierHeadFramings is the set of framings a HEAD's candidate answers give it.
+type identifierHeadFramings map[identifierHeadFraming]bool
+
+func (framings identifierHeadFramings) encodingVaries() bool {
+	encoding, seen := "", false
+	for framing := range framings {
+		if seen && framing.Encoding != encoding {
+			return true
+		}
+		encoding, seen = framing.Encoding, true
+	}
+	return false
+}
+
+// identifierHeadCandidateFramings is every framing a declared HEAD's own as_of sample can give it,
+// or nil where its paired GET carries no such sample and the HEAD stays exact. Each instant inside
+// the HEAD's own witness, written by the route's encoder, gives one candidate answer: the paired
+// GET's uncompressed answer with that value as its as_of. A candidate is gzipped where the HEAD's
+// caller accepts gzip (api.AcceptsEncoding) and it is at least compressibleMinimum bytes, and its
+// Content-Length is the length of the bytes the server is given, where they fit net/http's buffer.
+func identifierHeadCandidateFramings(head, get identifierObservedAnswer, cfg identifierComparisonConfig) (identifierHeadFramings, string, error) {
+	if len(head.HeadVolatileTimestamps) == 0 {
+		return nil, "", nil
 	}
 	root, err := decodeStrictJSON(get.Body)
 	if err != nil {
 		return nil, "", fmt.Errorf("decode paired GET: %w", err)
 	}
-	lengths := []int{len(get.Body)}
-	var bound []string
+	var sample, raw string
+	var headClock identifierClockValue
 	seen := map[string]bool{}
 	for _, path := range head.HeadVolatileTimestamps {
 		if seen[path] {
@@ -932,44 +1015,110 @@ func identifierHeadLengths(head, get identifierObservedAnswer, cfg identifierCom
 		if !found {
 			continue
 		}
-		raw, isString := value.(string)
+		if sample != "" {
+			return nil, "", fmt.Errorf("%s and %s: a HEAD generates one as_of", sample, path)
+		}
+		text, isString := value.(string)
 		if !isString {
 			return nil, "", fmt.Errorf("%s must name a paired GET timestamp string", path)
 		}
-		if err := identifierClockValueError(raw, getClock.identifierMappedClock, getClock.Witness); err != nil {
+		if err := identifierClockValueError(text, getClock.identifierMappedClock, getClock.Witness); err != nil {
 			return nil, "", fmt.Errorf("%s paired GET: %w", path, err)
 		}
-		// The HEAD generated its own value and sent none of it, so only that value's encoding reaches
-		// the HEAD, through its Content-Length: any instant of the HEAD's own witness may be it.
-		headClock, witnessed := head.Clocks[path]
-		if !witnessed || headClock.Witness == nil {
+		clock, witnessed := head.Clocks[path]
+		if !witnessed || clock.Witness == nil {
 			return nil, "", fmt.Errorf("%s: the HEAD has no witness of the value it generated", path)
 		}
-		if headClock.Clock != getClock.Clock || headClock.Precision != getClock.Precision || headClock.Encoder != getClock.Encoder {
+		if clock.Clock != getClock.Clock || clock.Precision != getClock.Precision || clock.Encoder != getClock.Encoder {
 			return nil, "", fmt.Errorf("%s: the HEAD and its paired GET name different producers", path)
 		}
-		if err := headClock.Witness.check(headClock.Clock); err != nil {
+		if err := clock.Witness.check(clock.Clock); err != nil {
 			return nil, "", fmt.Errorf("%s HEAD: %w", path, err)
 		}
-		start, end := headClock.Witness.Before.Wall, headClock.Witness.After.Wall
-		widths, err := identifierWindowWidths(start, end, headClock.Precision, headClock.Encoder)
-		if err != nil {
-			return nil, "", fmt.Errorf("%s HEAD: %w", path, err)
-		}
-		bound = append(bound, fmt.Sprintf("%s:%v in [%s, %s]", path, widths, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)))
-		next := map[int]bool{}
-		for _, length := range lengths {
-			for _, width := range widths {
-				next[length-len(raw)+width] = true
-			}
-		}
-		lengths = lengths[:0]
-		for length := range next {
-			lengths = append(lengths, length)
-		}
-		slices.Sort(lengths)
+		sample, raw, headClock = path, text, clock
 	}
-	return lengths, fmt.Sprintf("paths=%v head-witnessed-widths=%v", head.HeadVolatileTimestamps, bound), nil
+	if sample == "" {
+		return nil, "", nil
+	}
+	witness := headClock.Witness
+	if witness.Request == nil {
+		return nil, "", fmt.Errorf("%s: the HEAD's witness records no request, so whether its caller accepts gzip is not known", sample)
+	}
+	served := witness.Alignment.GoVersion
+	if served != identifierHeadServerGo {
+		return nil, "", fmt.Errorf("changed producer: the HEAD was answered by a %q build, and the framing rules are those of %s's net/http", served, identifierHeadServerGo)
+	}
+	key := sample[strings.LastIndexByte(sample, '.')+1:]
+	needle := `"` + key + `":"` + raw + `"`
+	if strings.Count(string(get.Body), needle) != 1 {
+		return nil, "", fmt.Errorf("%s does not appear in the paired GET exactly once as %s", sample, needle)
+	}
+	at := strings.Index(string(get.Body), needle)
+	prefix, suffix := get.Body[:at+len(needle)-len(raw)-1], get.Body[at+len(needle)-1:]
+	start, end := witness.Before.Wall, witness.After.Wall
+	widths, err := identifierWindowWidths(start, end, headClock.Precision, headClock.Encoder)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s HEAD: %w", sample, err)
+	}
+	if len(widths) == 0 {
+		return nil, "", fmt.Errorf("%s HEAD: its window [%s, %s] holds no instant at %s", sample, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), headClock.Precision)
+	}
+	gzipCaller := api.AcceptsEncoding(witness.Request.AcceptEncoding, "gzip")
+	framings := identifierHeadFramings{}
+	frame := func(sent int, encoding string) {
+		framing := identifierHeadFraming{Encoding: encoding}
+		if sent <= identifierBufferBeforeChunkingLength {
+			framing.Length = strconv.Itoa(sent)
+		}
+		framings[framing] = true
+	}
+	if !gzipCaller || len(prefix)+slices.Max(widths)+len(suffix) < identifierCompressibleMinimum {
+		// No candidate is compressed, so a candidate's framing depends on its length alone.
+		for _, width := range widths {
+			frame(len(prefix)+width+len(suffix), "")
+		}
+	} else {
+		if runtime.Version() != served {
+			return nil, "", fmt.Errorf("the harness runs %s, so it cannot reproduce the gzip stream of a %s build byte for byte", runtime.Version(), served)
+		}
+		// compressAnswers' writer: gzip.NewWriterLevel at gzip.BestSpeed, reset for each answer.
+		var stream bytes.Buffer
+		writer, err := gzip.NewWriterLevel(&stream, gzip.BestSpeed)
+		if err != nil {
+			return nil, "", err
+		}
+		candidate := slices.Clone(prefix)
+		for instant := start.Truncate(headClock.Precision); !instant.After(end); instant = instant.Add(headClock.Precision) {
+			if instant.Before(start) {
+				continue
+			}
+			encoded, err := headClock.Encoder.encode(instant)
+			if err != nil {
+				return nil, "", fmt.Errorf("%s HEAD: %w", sample, err)
+			}
+			candidate = append(append(candidate[:len(prefix)], encoded...), suffix...)
+			if len(candidate) < identifierCompressibleMinimum {
+				frame(len(candidate), "")
+				continue
+			}
+			stream.Reset()
+			writer.Reset(&stream)
+			if _, err := writer.Write(candidate); err != nil {
+				return nil, "", err
+			}
+			if err := writer.Close(); err != nil {
+				return nil, "", err
+			}
+			frame(stream.Len(), "gzip")
+		}
+	}
+	listed := make([]string, 0, len(framings))
+	for framing := range framings {
+		listed = append(listed, fmt.Sprintf("%q/%q", framing.Encoding, framing.Length))
+	}
+	slices.Sort(listed)
+	return framings, fmt.Sprintf("paths=%v head-window=[%s, %s] widths=%v accept-gzip=%t server=%s framings=%v", head.HeadVolatileTimestamps,
+		start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), widths, gzipCaller, served, listed), nil
 }
 
 // identifierWindowWidths is the byte length of every encoding encoder gives an instant at
@@ -1835,14 +1984,23 @@ type identifierClockWitness struct {
 	Before      identifierClockReading      `json:"before"`
 	After       identifierClockReading      `json:"after"`
 	WitnessDSN  *identifierDSNTarget        `json:"witness_dsn,omitempty"`
+	Request     *identifierWitnessedRequest `json:"request,omitempty"`
 	Alignment   *identifierProcessAlignment `json:"-"`
 }
 
+// identifierWitnessedRequest is what the bracketed request asked of how its answer is encoded: its
+// Accept-Encoding as the server reads it (the first value, "" where it sent none).
+type identifierWitnessedRequest struct {
+	AcceptEncoding string `json:"accept_encoding"`
+}
+
 // identifierProcessAlignment is the record that aligns the harness's clock to one Dispatch
-// process's and names the database the process was given. It holds no identifier value.
+// process's, names the database the process was given and the Go release that built it, whose
+// net/http frames its answers. It holds no identifier value.
 type identifierProcessAlignment struct {
 	Role                  string                     `json:"role"`
 	BuildCommit           string                     `json:"build_commit"`
+	GoVersion             string                     `json:"go_version"`
 	HarnessPID            int                        `json:"harness_pid"`
 	DispatchPID           int                        `json:"dispatch_pid"`
 	DispatchPPID          int                        `json:"dispatch_ppid"`
@@ -2257,7 +2415,7 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 	alignment := func(pid int) *identifierProcessAlignment {
 		record := &identifierProcessAlignment{Role: "control", BuildCommit: strings.Repeat("c", 40), HarnessPID: harnessPID, DispatchPID: pid,
 			DispatchPPID: harnessPID, HarnessTimeNamespace: "absent: no time namespace", DispatchTimeNamespace: "absent: no time namespace",
-			KernelRelease: "6.1.0-control", DatabaseDSN: dsn, DatabaseInstance: instance}
+			KernelRelease: "6.1.0-control", GoVersion: identifierHeadServerGo, DatabaseDSN: dsn, DatabaseInstance: instance}
 		for call := range 3 {
 			before := start.Add(time.Duration(call-3) * time.Second)
 			record.Healthz = append(record.Healthz, identifierHealthzBracket{Before: harness(before), After: harness(before.Add(2 * time.Millisecond)),
@@ -2456,7 +2614,7 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 			})
 		}
 	})
-	t.Run("head-as-of-length-follows-the-encodings-its-own-witness-allows", func(t *testing.T) {
+	t.Run("head-framing-follows-the-candidates-its-own-witness-allows", func(t *testing.T) {
 		second := start.Truncate(time.Second)
 		for _, encoder := range []identifierClockEncoder{identifierEncoderJSONTime, identifierEncoderTimestampValue} {
 			for _, window := range []struct {
@@ -2479,70 +2637,96 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 			obs.Header.Set("Content-Length", strconv.Itoa(len(obs.Body)))
 			return obs
 		}
-		head := func(get identifierObservedAnswer, length int, witness *identifierClockWitness) identifierObservedAnswer {
+		head := func(get identifierObservedAnswer, framing identifierHeadFraming, witness *identifierClockWitness) identifierObservedAnswer {
 			obs := identifierObservedAnswer{Method: http.MethodHead, Status: get.Status, Header: get.Header.Clone(), PairedGET: &get,
 				HeadVolatileTimestamps: []string{"$.as_of"}}
-			obs.Header.Set("Content-Length", strconv.Itoa(length))
+			obs.Header.Del("Content-Length")
+			if framing.Length != "" {
+				obs.Header.Set("Content-Length", framing.Length)
+			}
+			if framing.Encoding != "" {
+				obs.Header.Set("Content-Encoding", framing.Encoding)
+			}
 			if witness != nil {
 				obs.Clocks = identifierWitnessedClocks(identifierMappedClockPaths(http.MethodHead, asks), witness)
 			}
 			return obs
 		}
+		sized := func(length int) identifierHeadFraming { return identifierHeadFraming{Length: strconv.Itoa(length)} }
 		failsBecause := func(t *testing.T, result identifierComparisonResult, reason string) {
 			t.Helper()
 			if result.Equal || !slices.ContainsFunc(result.Differences, func(d string) bool { return strings.Contains(d, reason) }) {
 				t.Fatalf("want a failure because of %q, got equal=%t: %v", reason, result.Equal, result.Differences)
 			}
 		}
+		headWitness := func(pid int, from, to time.Time, acceptEncoding string) *identifierClockWitness {
+			witness := databaseWitness(pid, from)
+			witness.After = database(to)
+			witness.Request = &identifierWitnessedRequest{AcceptEncoding: acceptEncoding}
+			return witness
+		}
 		// Each HEAD ran just before its paired GET, so its own window is earlier than the GET's and
 		// holds no whole second, tenth or hundredth: its as_of could only have been 24 to 27 bytes.
-		leftHeadWitness := func() *identifierClockWitness { return databaseWitness(leftPID, leftDB.Add(-10*time.Millisecond)) }
-		rightHeadWitness := databaseWitness(rightPID, rightDB.Add(-10*time.Millisecond))
-		leftGET := withLength(databaseLeft(stamp(leftDB.Add(2*time.Millisecond)), nil))
+		leftHeadFrom, rightHeadFrom := leftDB.Add(-10*time.Millisecond), rightDB.Add(-10*time.Millisecond)
+		leftHeadWitness := func() *identifierClockWitness {
+			return headWitness(leftPID, leftHeadFrom, leftHeadFrom.Add(5*time.Millisecond), "")
+		}
+		rightHeadWitness := headWitness(rightPID, rightHeadFrom, rightHeadFrom.Add(5*time.Millisecond), "")
+		leftRaw, rightRaw := stamp(leftDB.Add(2*time.Millisecond)), stamp(rightDB.Add(time.Millisecond))
+		leftGET := withLength(databaseLeft(leftRaw, nil))
 		rightGET := withLength(databaseRight)
-		width := len(stamp(leftDB.Add(2 * time.Millisecond)))
-		rightHead := head(rightGET, len(rightGET.Body)-width+24, rightHeadWitness)
+		width := len(leftRaw)
+		rightHead := head(rightGET, sized(len(rightGET.Body)-len(rightRaw)+24), rightHeadWitness)
 
-		result := compare(head(leftGET, len(leftGET.Body)-width+25, leftHeadWitness()), rightHead)
+		result := compare(head(leftGET, sized(len(leftGET.Body)-width+25), leftHeadWitness()), rightHead)
 		if !result.Equal {
-			t.Fatalf("HEAD lengths inside the encodings their own witnesses allow did not compare: %v", result.Differences)
+			t.Fatalf("HEAD lengths of candidates their own witnesses allow did not compare: %v", result.Differences)
 		}
 		if !slices.ContainsFunc(result.Bindings, func(b identifierBindingRecord) bool {
-			return b.Kind == "derived-head-content-length" && strings.Contains(b.Source, "head-witnessed-widths=[$.as_of:[24 25 26 27] in [")
+			return b.Kind == "derived-head-content-length" && strings.Contains(b.Source, "widths=[24 25 26 27] accept-gzip=false server="+identifierHeadServerGo)
 		}) {
-			t.Fatalf("the HEAD length audit does not name the widths of the HEAD's own window: %+v", result.Bindings)
+			t.Fatalf("the HEAD framing audit does not name the widths of the HEAD's own window: %+v", result.Bindings)
 		}
 		t.Run("window-whose-encodings-exclude-the-head-length", func(t *testing.T) {
-			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-width+20, leftHeadWitness()), rightHead), "outside allowed lengths")
-			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-width+23, leftHeadWitness()), rightHead), "outside allowed lengths")
+			for _, excluded := range []int{20, 23} {
+				failsBecause(t, compare(head(leftGET, sized(len(leftGET.Body)-width+excluded), leftHeadWitness()), rightHead), "is no candidate answer's framing")
+			}
 		})
 		t.Run("window-narrow-enough-for-one-width-allows-only-it", func(t *testing.T) {
 			narrow := func() *identifierClockWitness {
-				witness := databaseWitness(leftPID, leftDB)
-				witness.After = database(leftDB.Add(3 * time.Microsecond))
-				return witness
+				return headWitness(leftPID, leftDB, leftDB.Add(3*time.Microsecond), "")
 			}
-			if result := compare(head(leftGET, len(leftGET.Body), narrow()), rightHead); !result.Equal {
+			if result := compare(head(leftGET, sized(len(leftGET.Body)), narrow()), rightHead); !result.Equal {
 				t.Fatalf("the one width a narrow HEAD window allows did not compare: %v", result.Differences)
 			}
-			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-1, narrow()), rightHead), "outside allowed lengths")
+			failsBecause(t, compare(head(leftGET, sized(len(leftGET.Body)-1), narrow()), rightHead), "is no candidate answer's framing")
 		})
 		t.Run("head-with-no-witness", func(t *testing.T) {
-			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-width+25, nil), rightHead), "the HEAD has no witness")
+			failsBecause(t, compare(head(leftGET, sized(len(leftGET.Body)-width+25), nil), rightHead), "the HEAD has no witness")
 		})
 		t.Run("head-witness-of-another-instance", func(t *testing.T) {
 			other := leftHeadWitness()
 			other.After.Instance.SystemIdentifier = "7400000000000000002"
-			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-width+25, other), rightHead), "instance identity")
+			failsBecause(t, compare(head(leftGET, sized(len(leftGET.Body)-width+25), other), rightHead), "instance identity")
+		})
+		t.Run("head-witness-that-records-no-request", func(t *testing.T) {
+			unrecorded := leftHeadWitness()
+			unrecorded.Request = nil
+			failsBecause(t, compare(head(leftGET, sized(len(leftGET.Body)-width+25), unrecorded), rightHead), "records no request")
+		})
+		t.Run("head-answered-by-a-build-of-another-go-release", func(t *testing.T) {
+			other := leftHeadWitness()
+			other.Alignment.GoVersion = "go1.27.2"
+			failsBecause(t, compare(head(leftGET, sized(len(leftGET.Body)-width+25), other), rightHead), "changed producer")
 		})
 		t.Run("undeclared-width-difference", func(t *testing.T) {
-			undeclared := head(leftGET, len(leftGET.Body)-width+25, leftHeadWitness())
+			undeclared := head(leftGET, sized(len(leftGET.Body)-width+25), leftHeadWitness())
 			undeclared.HeadVolatileTimestamps = nil
 			failsBecause(t, compare(undeclared, rightHead), "outside allowed lengths")
 		})
 		unmapped := leftGET
 		unmapped.Clocks = nil
-		at, err := time.Parse(time.RFC3339Nano, stamp(leftDB.Add(2*time.Millisecond)))
+		at, err := time.Parse(time.RFC3339Nano, leftRaw)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2556,7 +2740,7 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 				"$.as_of": {SourceColumn: "request-time", LeftExpected: at, RightExpected: at, Preexisting: true}}},
 		} {
 			t.Run(control.name, func(t *testing.T) {
-				result := compareIdentifierAnswers(head(unmapped, len(unmapped.Body)-1, leftHeadWitness()), head(unmapped, len(unmapped.Body), leftHeadWitness()),
+				result := compareIdentifierAnswers(head(unmapped, sized(len(unmapped.Body)-1), leftHeadWitness()), head(unmapped, sized(len(unmapped.Body)), leftHeadWitness()),
 					identifierComparisonConfig{Mode: compareBToH, TimestampPaths: control.bindings})
 				failsBecause(t, result, "not a mapped clock value of the paired GET")
 			})
@@ -2567,10 +2751,88 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 				return withLength(get)
 			}
 			left, right := refusal(leftGET), refusal(rightGET)
-			if result := compare(head(left, len(left.Body), leftHeadWitness()), head(right, len(right.Body), rightHeadWitness)); !result.Equal {
+			if result := compare(head(left, sized(len(left.Body)), leftHeadWitness()), head(right, sized(len(right.Body)), rightHeadWitness)); !result.Equal {
 				t.Fatalf("an exact HEAD of a refusal with no as_of did not compare: %v", result.Differences)
 			}
-			failsBecause(t, compare(head(left, len(left.Body)-1, leftHeadWitness()), head(right, len(right.Body), rightHeadWitness)), "outside allowed lengths")
+			failsBecause(t, compare(head(left, sized(len(left.Body)-1), leftHeadWitness()), head(right, sized(len(right.Body)), rightHeadWitness)), "outside allowed lengths")
+		})
+
+		padded := func(raw string, pad int) []byte {
+			return encode(map[string]any{"as_of": raw, "items": []any{strings.Repeat("x", pad)}})
+		}
+		candidateLength := func(width, pad int) int { return len(padded(strings.Repeat("9", width), pad)) }
+		paddedGETs := func(pad int) (identifierObservedAnswer, identifierObservedAnswer) {
+			return withLength(answer(asks, padded(leftRaw, pad), databaseWitness(leftPID, leftDB))),
+				withLength(answer(asks, padded(rightRaw, pad), databaseWitness(rightPID, rightDB)))
+		}
+		compressed := func(raw string, pad int) identifierHeadFraming {
+			var stream bytes.Buffer
+			writer, err := gzip.NewWriterLevel(&stream, gzip.BestSpeed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Write(padded(raw, pad)); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return identifierHeadFraming{Encoding: "gzip", Length: strconv.Itoa(stream.Len())}
+		}
+		t.Run("content-length-absent-where-a-candidate-passes-2048-bytes", func(t *testing.T) {
+			// Widths 24 and 25 fit net/http's buffer and are sent with a Content-Length; 26 and 27 are not.
+			pad := identifierBufferBeforeChunkingLength - candidateLength(25, 0)
+			left, right := paddedGETs(pad)
+			absentRight := head(right, identifierHeadFraming{}, rightHeadWitness)
+			if result := compare(head(left, sized(identifierBufferBeforeChunkingLength), leftHeadWitness()), absentRight); !result.Equal {
+				t.Fatalf("a HEAD of 2,048 bytes and one sent with no Content-Length did not compare: %v", result.Differences)
+			}
+			failsBecause(t, compare(head(left, sized(identifierBufferBeforeChunkingLength+1), leftHeadWitness()), absentRight), "is no candidate answer's framing")
+			narrow := headWitness(leftPID, leftDB, leftDB.Add(3*time.Microsecond), "")
+			if result := compare(head(left, identifierHeadFraming{}, narrow), absentRight); !result.Equal {
+				t.Fatalf("a HEAD whose every candidate passes 2,048 bytes sent with no Content-Length did not compare: %v", result.Differences)
+			}
+			failsBecause(t, compare(head(left, sized(candidateLength(27, pad)), narrow), absentRight), "is no candidate answer's framing")
+		})
+		t.Run("gzip-caller-is-sent-the-gzip-stream-of-a-candidate-of-1024-bytes-or-more", func(t *testing.T) {
+			const pad = 1100
+			left, right := paddedGETs(pad)
+			leftAt, rightAt := leftDB.Add(-3*time.Millisecond), rightDB.Add(-3*time.Millisecond)
+			gzipRight := head(right, compressed(stamp(rightAt), pad), headWitness(rightPID, rightAt, rightAt, "gzip"))
+			only := headWitness(leftPID, leftAt, leftAt, "gzip")
+			if result := compare(head(left, compressed(stamp(leftAt), pad), only), gzipRight); !result.Equal {
+				t.Fatalf("HEADs framed as their candidates' gzip streams did not compare: %v", result.Differences)
+			}
+			failsBecause(t, compare(head(left, sized(candidateLength(len(stamp(leftAt)), pad)), only), gzipRight), "is no candidate answer's framing")
+			offByOne := compressed(stamp(leftAt), pad)
+			length, err := strconv.Atoi(offByOne.Length)
+			if err != nil {
+				t.Fatal(err)
+			}
+			offByOne.Length = strconv.Itoa(length + 1)
+			failsBecause(t, compare(head(left, offByOne, only), gzipRight), "is no candidate answer's framing")
+			refuses := headWitness(leftPID, leftAt, leftAt, "gzip;q=0")
+			failsBecause(t, compare(head(left, compressed(stamp(leftAt), pad), refuses), gzipRight), "is no candidate answer's framing")
+		})
+		t.Run("compression-threshold-between-candidates-frees-only-the-encoding-it-splits", func(t *testing.T) {
+			// A 24-byte as_of leaves the candidate at 1,023 bytes, sent as it is; 25 to 27 bytes are compressed.
+			pad := identifierCompressibleMinimum - candidateLength(25, 0)
+			left, right := paddedGETs(pad)
+			leftWitness := headWitness(leftPID, leftHeadFrom, leftHeadFrom.Add(5*time.Millisecond), "gzip")
+			gzipRight := head(right, compressed(stamp(rightHeadFrom), pad), headWitness(rightPID, rightHeadFrom, rightHeadFrom.Add(5*time.Millisecond), "gzip"))
+			if result := compare(head(left, sized(candidateLength(24, pad)), leftWitness), gzipRight); !result.Equal {
+				t.Fatalf("a HEAD sent as it is and one compressed, each one of its candidates, did not compare: %v", result.Differences)
+			}
+			failsBecause(t, compare(head(left, identifierHeadFraming{Encoding: "gzip", Length: strconv.Itoa(candidateLength(24, pad))}, leftWitness), gzipRight),
+				"is no candidate answer's framing")
+			failsBecause(t, compare(head(left, sized(identifierCompressibleMinimum), leftWitness), gzipRight), "is no candidate answer's framing")
+		})
+		t.Run("content-encoding-stays-exact-where-no-candidates-straddle-the-threshold", func(t *testing.T) {
+			const pad = 1100
+			left, right := paddedGETs(pad)
+			plainLeft := head(left, sized(candidateLength(25, pad)), leftHeadWitness())
+			gzipRight := head(right, compressed(stamp(rightHeadFrom), pad), headWitness(rightPID, rightHeadFrom, rightHeadFrom.Add(5*time.Millisecond), "gzip"))
+			failsBecause(t, compare(plainLeft, gzipRight), "header:Content-Encoding")
 		})
 	})
 }
@@ -4819,7 +5081,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 						PairedGET:  &cp,
 					}
 				}
-				diffs, bindings := checkHEADContentLengthAgainstPairedGET("W", makeHead(1), getObs, identifierComparisonConfig{})
+				diffs, bindings, _ := checkHEADContentLengthAgainstPairedGET("W", makeHead(1), getObs, identifierComparisonConfig{})
 				if len(diffs) != 0 {
 					t.Fatalf("HEAD 404 +1 byte must pass, got diffs: %v", diffs)
 				}
@@ -4828,10 +5090,10 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				}) {
 					t.Fatalf("HEAD 404 +1 must record not-found-method-name binding, got %+v", bindings)
 				}
-				if diffs, _ := checkHEADContentLengthAgainstPairedGET("W", makeHead(0), getObs, identifierComparisonConfig{}); len(diffs) == 0 {
+				if diffs, _, _ := checkHEADContentLengthAgainstPairedGET("W", makeHead(0), getObs, identifierComparisonConfig{}); len(diffs) == 0 {
 					t.Fatal("HEAD 404 +0 bytes on no-route must fail")
 				}
-				if diffs, _ := checkHEADContentLengthAgainstPairedGET("W", makeHead(2), getObs, identifierComparisonConfig{}); len(diffs) == 0 {
+				if diffs, _, _ := checkHEADContentLengthAgainstPairedGET("W", makeHead(2), getObs, identifierComparisonConfig{}); len(diffs) == 0 {
 					t.Fatal("HEAD 404 +2 bytes on no-route must fail")
 				}
 			})
