@@ -306,6 +306,9 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 	for index := range read.Constraints {
 		read.Constraints[index].shape(trees)
 	}
-	trees.resolve()
+	if err := trees.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, read)
 }

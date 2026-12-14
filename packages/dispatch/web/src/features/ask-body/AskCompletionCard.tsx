@@ -42,6 +42,7 @@ import type { QuoteRef } from "../threads/quote-reply";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskHeader, RECORD_DOT, useNotchRoom } from "./AskHeader";
 import { AskOptionList } from "./AskOptionList";
+import { AskRecordRow } from "./AskOptionRow";
 import { AskAgent, AskResolutionActor } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import {
@@ -314,6 +315,21 @@ function AnsweredAsk({
   );
   const { answer } = ask;
   const chosen = answer?.selected ?? [];
+  // Current positions locate chosen rows, but only the answer supplies their content.
+  const remaining = chosen.map((label, index) => ({
+    key: `answer:${index}`,
+    option: { label, label_tree: answer?.selected_trees?.[index] },
+    selected: true,
+  }));
+  const rows = (ask.options ?? []).map((option, index) => {
+    const snapshot = remaining.find((row) => row.option.label === option.label);
+    if (snapshot !== undefined) {
+      remaining.splice(remaining.indexOf(snapshot), 1);
+      return snapshot;
+    }
+    return { key: `option:${index}`, option, selected: false };
+  });
+  rows.push(...remaining);
   const inBlock = frame === "block";
   const notchRoom = useNotchRoom(ask, inBlock);
   const tones = TONES[palette];
@@ -386,13 +402,20 @@ function AnsweredAsk({
             palette={palette}
             renderText={renderText}
           />
-          <AskOptionList
-            options={ask.options ?? []}
-            palette={palette}
-            renderText={renderText}
-            selected={chosen}
-            source={textSourceOf("ask", ask.id, ask.issue_key)}
-          />
+          {rows.length === 0 ? null : (
+            <ul aria-label={ASK_RECORD_WORDS.options} className="mt-2 space-y-1">
+              {rows.map((row) => (
+                <AskRecordRow
+                  key={row.key}
+                  option={row.option}
+                  palette={palette}
+                  renderText={renderText}
+                  selected={row.selected}
+                  source={textSourceOf("ask", ask.id, ask.issue_key)}
+                />
+              ))}
+            </ul>
+          )}
           {otherText !== null && otherText !== "" ? (
             <div className="mt-2">
               <p className={`text-sm font-medium ${tones.answeredInk}`}>{ASK_RECORD_WORDS.other}</p>

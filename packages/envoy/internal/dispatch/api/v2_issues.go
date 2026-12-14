@@ -805,7 +805,10 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
-		reader.resolve()
+		if err := reader.resolve(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -940,7 +943,10 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
+	if err := trees.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, coverage)
 }
 
@@ -975,7 +981,10 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Document: document}
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []askV2{}
@@ -1118,7 +1127,10 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	// Each check's tree is filled in the row the read registered it in, so the rows are copied
 	// into the page's shape only once it is.
-	trees.resolve()
+	if err := trees.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
 		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}

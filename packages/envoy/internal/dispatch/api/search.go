@@ -2626,8 +2626,7 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 	if err := attachItemAuthors(ctx, s.deps.Store.Pool, results); err != nil {
 		return err
 	}
-	reader.resolve()
-	return nil
+	return reader.resolve()
 }
 
 // runSearch is the search handler's own entry point. parameters.kinds are the kinds it leaves

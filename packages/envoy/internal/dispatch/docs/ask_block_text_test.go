@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -330,6 +331,70 @@ func TestStoredAskBlockWordingReadsItsRendererStamp(t *testing.T) {
 			}
 			if question, math, err := AskBlockQuestionMarkdown(markdown, "price", row.stamp); err != nil || question != row.wantQuestion || math != row.wantMath {
 				t.Fatalf("question markdown = %q (math %t), %v, want %q (math %t)", question, math, err, row.wantQuestion, row.wantMath)
+			}
+		})
+	}
+}
+
+func TestNativeOptionWordingKeepsMarksLinksAndOnlyWholeFormulas(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	for _, creating := range []bool{false, true} {
+		t.Run(fmt.Sprint("creating=", creating), func(t *testing.T) {
+			if creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			markdown := ":::ask{#price urgency=\"med\" multiple=\"true\"}\nWhich price?\n\n" +
+				"- **Pick** [$x^2$ now](https://price.test/pick): A description\n" +
+				"- **Marked:** description\n" +
+				"- $a: b$: Tail\n" +
+				"- $u\n- v$\n" +
+				"- &#x2003;&#13;&#10;**Wide**&#x2003;: &#13;&#10;  trimmed&#x2003;\n:::\n"
+			options, err := AskBlockOptionRenderings(markdown, "price", new(pmdoc.MathRendererVersion))
+			if err != nil || len(options) != 6 {
+				t.Fatalf("native options = %+v, %v, want six", options, err)
+			}
+			if _, err := AskBlockOptionRenderings(markdown, "missing", new(pmdoc.MathRendererVersion)); err == nil {
+				t.Fatal("a missing ask block returned native labels")
+			}
+			for index, want := range []model.AskOption{
+				{Label: "Pick x^2 now", Description: "A description"},
+				{Label: "Marked", Description: "description"},
+				{Label: "a", Description: "b: Tail"},
+				{Label: "$u"}, {Label: "v$"},
+				{Label: "Wide", Description: "trimmed"},
+			} {
+				if options[index].Option != want {
+					t.Fatalf("option %d = %+v, want %+v", index, options[index].Option, want)
+				}
+				label, err := options[index].Label.Read.Parse(options[index].Label.Markdown)
+				if err != nil || pmdoc.TextContent(label) != want.Label {
+					t.Fatalf("option %d label = %q, %v, want %q", index, pmdoc.TextContent(label), err, want.Label)
+				}
+				wantFormulas := 0
+				if index == 0 {
+					wantFormulas = 1
+					var linked, bold bool
+					pmdoc.Walk(label, func(node *pmdoc.Node) bool {
+						linked = linked || pmdoc.HasMark(node, "link")
+						bold = bold || pmdoc.HasMark(node, "strong")
+						return true
+					})
+					if !linked || !bold || !strings.Contains(options[index].Label.Markdown, "https://price.test/pick") {
+						t.Fatalf("the native label lost its marks or link: %s", options[index].Label.Markdown)
+					}
+				}
+				if got := formulasIn(label, ""); got != wantFormulas {
+					t.Fatalf("option %d has %d formulas, want %d", index, got, wantFormulas)
+				}
+				if want.Description != "" {
+					description, err := options[index].Description.Read.Parse(options[index].Description.Markdown)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if pmdoc.TextContent(description) != want.Description || formulasIn(description, "") != 0 {
+						t.Fatalf("option %d description changed its boundary or gained a partial formula: %s", index, options[index].Description.Markdown)
+					}
+				}
 			}
 		})
 	}

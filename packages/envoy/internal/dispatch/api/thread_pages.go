@@ -276,7 +276,9 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
 	// Resolve the trees before copying shaped comments into their threads.
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return commentThreadPage{}, err
+	}
 	for _, read := range reads {
 		if read.ReplyTo == nil {
 			result.Threads[indexes[read.ID]].Comment = read
@@ -476,6 +478,8 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 			return nil, err
 		}
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	return rows, nil
 }

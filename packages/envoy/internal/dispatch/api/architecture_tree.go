@@ -117,7 +117,10 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	}
 	// The trees are filled before the answer is written, and the store of what the table did
 	// not hold runs on a goroutine of its own, beside the rest of the request.
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, architectureTreeRead{
 		ArchitectureTree: tree,
 		NotArchitectural: notArchitectural,

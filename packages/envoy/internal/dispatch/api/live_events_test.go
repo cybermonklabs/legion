@@ -391,7 +391,7 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 				}
 				total := 0
 				for _, event := range backlog {
-					encoding, err := encodeLiveEvent(event)
+					encoding, err := encodeLiveEvent(event, rig.served.liveEventTrees(t.Context()))
 					if err != nil {
 						t.Fatalf("encode event %d: %v", event.ID, err)
 					}
@@ -1173,7 +1173,7 @@ func liveFixtureEventFrame(t *testing.T) LiveEventFrame {
 	pmdoc.SetBlockIDGenerator(func() string { return liveFixtureBlockID })
 	defer pmdoc.SetBlockIDGenerator(nil)
 	event := liveFixtureEvent()
-	encoded, err := encodeLiveEvent(event)
+	encoded, err := encodeLiveEvent(event, builtDisplayTrees(true))
 	if err != nil {
 		t.Fatalf("encode the event frame: %v", err)
 	}
@@ -1215,7 +1215,11 @@ func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	t.Parallel()
 	event := liveFixtureEvent()
 	sent := event
-	sent.Trees = eventDisplayTrees(event)
+	var err error
+	sent.Trees, err = eventDisplayTrees(event, builtDisplayTrees(true))
+	if err != nil {
+		t.Fatal(err)
+	}
 	encoded, err := json.Marshal(sent)
 	if err != nil {
 		t.Fatalf("encode the event: %v", err)

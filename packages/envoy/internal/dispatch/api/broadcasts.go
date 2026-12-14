@@ -741,7 +741,9 @@ func (s *server) broadcastSummaries(ctx context.Context, trees bool, limit, offs
 	for index := range summaries {
 		summaries[index].attachTrees(reader)
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	return summaries, nil
 }
 
@@ -796,7 +798,9 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 		return broadcastRead{}, err
 	}
 	read.Recipients = recipients
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return broadcastRead{}, err
+	}
 	return read, nil
 }
 

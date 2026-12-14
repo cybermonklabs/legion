@@ -140,7 +140,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	// them, reads their stored trees in one query and fills what the table did not hold.
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

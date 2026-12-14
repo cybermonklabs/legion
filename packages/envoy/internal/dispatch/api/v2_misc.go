@@ -216,7 +216,10 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
+	if err := trees.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	answer := pageOf(targets, query.pageQuery)
 	if answerNotModified(w, r, referenceTargetsV2ETag(answer)) {
 		return

@@ -158,7 +158,10 @@ func (s *server) readReferences(
 			reader := s.readDisplayTrees(r.Context(), trees)
 			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.shape(reader, footnotes, prefixes)
-			reader.resolve()
+			if err := reader.resolve(); err != nil {
+				s.writeHandlerError(w, r, err)
+				return graphReferencesRead{}, false
+			}
 			return answer, true
 		}
 	} else {
@@ -238,7 +241,10 @@ func (s *server) readReferences(
 	reader := s.readDisplayTrees(r.Context(), trees)
 	answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: graphEdgeReads(edges, trees, footnotes.excerpts), UnknownKinds: unknownKinds}
 	answer.Node.shape(reader, footnotes, prefixes)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return graphReferencesRead{}, false
+	}
 	return answer, true
 }
 

@@ -85,6 +85,13 @@ A `DROP … CASCADE` of such a table or column drops each function that reads it
 A migration that drops such a table or column first replaces the functions with bodies that do not read it.
 One that retypes such a column drops the functions, or replaces them with bodies that do not read it, before the type change, and creates them again after it, in the same migration.
 
+**New chosen-label answers keep their answer-time rendering.**
+`ask_chosen_label_sources` records one immutable array per ask, answer time and canonical answerer.
+Each array slot holds the selected label and its own rendering Markdown with its semantic grammar.
+The answer's transaction writes it, so a native-only edit or reorder cannot change an earlier answer's label tree.
+No public ask or event payload gains source metadata; `Dispatch-Trees: 1` reads expose only the per-slot `selected_trees`.
+The additive table can remain when an operator rolls back the image.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).

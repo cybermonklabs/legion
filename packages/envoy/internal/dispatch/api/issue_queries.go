@@ -2250,7 +2250,9 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	if read.Issue.Components.Mode == "none" {
 		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return issueDetail{}, err
+	}
 	return read, nil
 }
 

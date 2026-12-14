@@ -721,7 +721,10 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		answer.page = pageOf(body.Priorities, query.pageQuery)
 		// Each description on the page carries its display tree for a caller that sent
 		// `Dispatch-Trees: 1`, as GET /api/v1/priorities answers every one (readPriorityTrees).
-		s.readPriorityTrees(r, answer.Items)
+		if err := s.readPriorityTrees(r, answer.Items); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if !summary {
 		answer.WorkUnderNoPriority.ByProject = &body.WorkUnderNoPriority.ByProject

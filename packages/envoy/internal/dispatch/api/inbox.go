@@ -266,7 +266,10 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		// front of.
 		asks[index].shape(reader)
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

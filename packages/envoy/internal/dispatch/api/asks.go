@@ -161,7 +161,12 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusCreated, withSuggestions(newShapedAsk(ask, wantsDisplayTrees(r)), advice, suggestions))
+	read, err := s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusCreated, withSuggestions(read, advice, suggestions))
 }
 
 // askReadBack reads, on q, what a /api/v2 write of an ask answers of the ask id names: on the
@@ -497,7 +502,12 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	read, err := s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
 
 // rewordAsk rewords the open ask the path names as input asks, once the route has read its body:
@@ -1165,7 +1175,7 @@ func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, row
 	// answered twice shows the superseded one here.
 	for index := range rows {
 		thread := threads[rows[index].ID]
-		thread.Answers = askAnswerReads(answers[rows[index].ID], reader)
+		thread.Answers = askAnswerReads(rows[index].ID, answers[rows[index].ID], reader)
 		rows[index].Thread = &thread
 	}
 	return nil
@@ -1276,13 +1286,16 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	read := askRead{askThread: askThread{
 		Replies:   shapedComments(replies, reader),
 		Edits:     askEditReads(edits, reader),
-		Answers:   askAnswerReads(answers, reader),
+		Answers:   askAnswerReads(ask.ID, answers, reader),
 		Followers: followers,
 		askReach:  reaches[ask.ID],
 	}}
 	read.Ask.Ask = ask
 	read.Ask.shape(reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if atCut {
 		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {
 			s.writeHandlerError(w, r, err)

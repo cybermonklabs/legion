@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,13 +38,23 @@ func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 	}
 	for index := range events {
 		event := &events[index]
+		assign := func(path string, tree json.RawMessage) {
+			if event.Trees == nil {
+				event.Trees = make(map[string]json.RawMessage, 1)
+			}
+			event.Trees[path] = tree
+		}
 		eventPayloadTexts(events[index], func(path, text string, mode pmdoc.DisplayMode) {
-			reader.into(mode, func(tree json.RawMessage) {
-				if event.Trees == nil {
-					event.Trees = make(map[string]json.RawMessage, 1)
-				}
-				event.Trees[path] = tree
-			}, text)
+			reader.into(mode, func(tree json.RawMessage) { assign(path, tree) }, text)
+		}, func(askID string, answer model.AskAnswer, paths []string) {
+			reader.chosen = append(reader.chosen, chosenLabelRead{
+				askID: askID, answer: answer,
+				into: func(index int, tree json.RawMessage) {
+					if paths[index] != "" {
+						assign(paths[index], tree)
+					}
+				},
+			})
 		})
 	}
 }
@@ -52,21 +63,20 @@ func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 // by that text's path: the body a comment or a message event carries, the question of the ask a
 // comment event replies to, and an ask event's question, options, answer text and resolution
 // reason, the question and options an edit replaced and the text and chosen labels of the answer
-// a change replaced among them. The texts themselves are found by eventPayloadTexts, which the
-// publish path reads the same payload with to store those trees (storeEventDisplayTrees).
+// a change replaced among them. Chosen labels come from immutable answer sources; the other
+// texts come from the payload fields visited by eventPayloadTexts.
 //
-// It reads each text where it stands rather than from the table: its one caller is a live
-// frame, which is no request and has no reader of its own, and whose event the publish path is
-// storing the trees of at that moment.
+// The live encoder supplies a source-backed reader only after the event's transaction committed.
 //
 // The map is made on the first text there is a tree for, so an event with no text, and one whose
 // every text failed to encode, answers nil and costs no map.
-func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
-	reader := builtDisplayTrees(true)
+func eventDisplayTrees(event model.Event, reader *displayTreeReader) (map[string]json.RawMessage, error) {
 	events := []model.Event{event}
 	attachEventTrees(events, reader)
-	reader.resolve()
-	return events[0].Trees
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
+	return events[0].Trees, nil
 }
 
 // eventPayloadTexts calls visit for every stored text the event's payload carries, under that
@@ -89,7 +99,7 @@ func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
 // that can hold no stored text is not read at all. A field the payload does not hold, or holds as
 // null or as anything but a string, is read as the empty string, which is no text: it is never
 // visited.
-func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmdoc.DisplayMode)) {
+func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmdoc.DisplayMode), chosen func(string, model.AskAnswer, []string)) {
 	ask := strings.HasPrefix(event.Type, "ask.")
 	if !ask && !eventTypeHoldsBody(event.Type) {
 		return
@@ -99,7 +109,7 @@ func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmd
 		return
 	}
 	if ask {
-		askEventPayloadTexts(payload, visit)
+		askEventPayloadTexts(payload, visit, chosen)
 		return
 	}
 	question := !strings.HasPrefix(event.Type, "message.")
@@ -141,11 +151,8 @@ type askEventTexts struct {
 // comment is hundreds of them, and its texts stand in five places, so its payload is decoded in
 // one pass into the fields that can hold one rather than scanned for each.
 //
-// The superseded answer's texts are its text and each label it chose, under
-// `payload.previous_answer.selected.<n>`, which the Activity tab's `was:` line draws: such a
-// label can name an option the ask no longer holds, so no option's tree in the same payload
-// stands for it. The current answer's labels are not visited, because the tab draws the option
-// each one names, from that option's own tree.
+// Chosen labels keep their answer's captured grammar and native rendering. The current choices
+// occupy the existing option-label paths; previous choices have their own selected-slot paths.
 //
 // A payload no text can be read from - one that is not a JSON object, which no payload Dispatch
 // appends is - decodes to no texts, and a field of an unexpected type is left as it stood, which
@@ -155,11 +162,28 @@ type askEventTexts struct {
 // Every text here is an ask's and is visited in the latest mode an ask's texts are read in
 // everywhere, the `body` member included: no ask payload carries one, and the body mode is for the
 // posts that do (eventPayloadTexts).
-func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mode pmdoc.DisplayMode)) {
+func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mode pmdoc.DisplayMode), chosen func(string, model.AskAnswer, []string)) {
 	var payload askEventTexts
 	_ = json.Unmarshal(raw, &payload)
+	var paths []string
+	if chosen != nil && payload.Answer != nil && len(payload.Answer.Selected) > 0 {
+		paths = make([]string, len(payload.Answer.Selected))
+		for index, label := range payload.Answer.Selected {
+			for optionIndex, option := range payload.Options {
+				if option.Label == label {
+					paths[index] = eventPayloadPrefix + ".options." + strconv.Itoa(optionIndex) + ".label"
+					break
+				}
+			}
+		}
+		chosen(payload.ID, *payload.Answer, paths)
+	}
 	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "body", payload.Body)
-	visitAskContentTexts(visit, eventPayloadPrefix, texttrees.AskContentOf(payload.Ask))
+	visitAskContentTexts(func(path, text string, mode pmdoc.DisplayMode) {
+		if !slices.Contains(paths, path) {
+			visit(path, text, mode)
+		}
+	}, eventPayloadPrefix, texttrees.AskContentOf(payload.Ask))
 	if payload.Previous != nil {
 		visitAskContentTexts(
 			visit, eventPayloadPrefix+".previous", texttrees.AskEditPreviousContent(*payload.Previous),
@@ -169,8 +193,16 @@ func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mod
 		if previous.Text != nil {
 			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer", "text", *previous.Text)
 		}
-		for index, label := range previous.Selected {
-			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer.selected", strconv.Itoa(index), label)
+		if chosen == nil {
+			for index, label := range previous.Selected {
+				visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer.selected", strconv.Itoa(index), label)
+			}
+		} else if len(previous.Selected) > 0 {
+			paths := make([]string, len(previous.Selected))
+			for index := range paths {
+				paths[index] = eventPayloadPrefix + ".previous_answer.selected." + strconv.Itoa(index)
+			}
+			chosen(payload.ID, *previous, paths)
 		}
 	}
 }

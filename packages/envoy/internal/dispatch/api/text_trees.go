@@ -105,7 +105,10 @@ func walkedTexts(walk func(textVisit)) []string {
 //
 //	reader := s.readDisplayTrees(r.Context(), trees)
 //	rows := shapedComments(comments, reader)
-//	reader.resolve()
+//	if err := reader.resolve(); err != nil {
+//		s.writeHandlerError(w, r, err)
+//		return
+//	}
 //	WriteJSON(w, http.StatusOK, rows)
 //
 // resolve fills every field where it stands, so every line after it reads a filled tree. The
@@ -135,7 +138,10 @@ type displayTreeReader struct {
 	// text whose tree the write stores, a live frame, which has no request behind it, and the
 	// cuts and pieces of a stored text a read answers (builtDisplayTrees).
 	server *server
-	ctx    context.Context
+	// sources reads immutable answer labels and native document options independently of cache-table
+	// access: a live frame needs those sources, but no derivable cache rows.
+	sources *server
+	ctx     context.Context
 	// mode is the reading a text registered with text, textOf, textExact or textInto is read in:
 	// the latest one, or a past version's (readVersionDisplayTrees). A text registered with body,
 	// textIn or into is read in the mode that names instead, whatever this is.
@@ -143,8 +149,10 @@ type displayTreeReader struct {
 	// texts and at are the request's registrations. A request registers its texts on one
 	// goroutine - the one that shapes its answer, which is also the one that resolves them -
 	// so a shaper that fans out gathers its parts before it registers them or calls resolve.
-	texts []readDisplayText
-	at    map[displayTextKey]int
+	texts         []readDisplayText
+	at            map[displayTextKey]int
+	chosen        []chosenLabelRead
+	nativeOptions []nativeOptionRead
 }
 
 type displayTextKey struct {
@@ -195,7 +203,13 @@ func (s *server) readDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode,
 	if !trees {
 		return nil
 	}
-	return &displayTreeReader{server: s, ctx: ctx, mode: mode}
+	return &displayTreeReader{server: s, sources: s, ctx: ctx, mode: mode}
+}
+
+// liveEventTrees reads chosen-label sources for one committed live event without reading or
+// writing the derivable cache table.
+func (s *server) liveEventTrees(ctx context.Context) *displayTreeReader {
+	return &displayTreeReader{sources: s, ctx: ctx, mode: pmdoc.DisplayLatest}
 }
 
 // builtDisplayTrees is the reader of an answer whose texts are read where they stand: a write's
@@ -342,6 +356,8 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 
 // resolve fills every registered field and starts the store of the texts the table held no tree
 // for, which runs on a goroutine of its own, beside the rest of the request (storeOf).
+// Immutable label-source reads run first; a failed read or invalid snapshot fails the response
+// rather than changing its rendering. Only the derivable display-tree cache may fall back.
 //
 // It is three steps over the texts registered, each of them once over the whole request:
 //
@@ -371,14 +387,18 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 // this read, so a text is parsed to judge it only while this process holds no verdict of it, and
 // a list read again parses nothing.
 //
-// A caller still holding a pooled connection reads nothing from the table and stores nothing: a
-// document load and a compaction shape their answers inside read-only transactions
-// (docs/persistence.go, docs/compaction.go), and a second connection taken while one is held is
-// the deadlock store.ErrNestedAcquire refuses. The reader then builds every tree, which is the
-// one thing it is always allowed to fall back to. A failed query costs the same and no answer.
-func (r *displayTreeReader) resolve() {
-	if r == nil || len(r.texts) == 0 {
-		return
+// A caller still holding a pooled connection reads no derivable cache rows and stores none:
+// taking a second connection is the deadlock store.ErrNestedAcquire refuses. Such a caller can
+// rebuild a derivable tree from its source, but cannot substitute for a failed label-source read.
+func (r *displayTreeReader) resolve() error {
+	if r == nil {
+		return nil
+	}
+	if err := r.resolveLabelSources(); err != nil {
+		return err
+	}
+	if len(r.texts) == 0 {
+		return nil
 	}
 	// ask holds the (sum, mode) keys this process does not already hold, so every mode the request
 	// missed is read from text_trees in one query.
@@ -449,6 +469,7 @@ func (r *displayTreeReader) resolve() {
 		}
 	}
 	r.storeOf(missing)
+	return nil
 }
 
 // storedTrees is the table's tree of each (sum, mode) key in keys, and nothing at all where there
@@ -554,16 +575,12 @@ func (s *server) storeTreesDetached(ctx context.Context, write func(context.Cont
 // because shutdown waits for this goroutine.
 const storeTreesTimeout = 30 * time.Second
 
-// storeEventDisplayTrees stores the display trees of every stored text the published events carry
-// in their payloads, keyed as every other tree is by the text and the mode it is read in: a
-// comment's or a message's body in the body mode, every other text in the latest one. The event
-// log and a live frame answer those trees by path (eventDisplayTrees), and an event carries texts
-// no write of a stored text would ever store: an ask edit's payload holds the question and option
-// labels it replaced, which no row holds any more, and those are read on every reading of the
-// ask's history.
+// storeEventDisplayTrees stores derivable trees for the texts published events carry, keyed by
+// text and display mode: post bodies in body mode, other texts in latest mode. An edit's replaced
+// question and option labels have no current row, so their event payload is their text source.
 //
-// The texts are found by the reader the event lists use (eventPayloadTexts), so what is stored is
-// exactly what a read of those events answers, field for field and mode for mode.
+// eventPayloadTexts finds those texts. New chosen-label trees use their immutable answer sources
+// instead; these cache rows also serve the existing fallback for answers with no snapshot.
 //
 // It runs after the broker has the events: a live socket's frame is a reader waiting, and it is
 // not held for a write whose only effect is to save that reader's next read a markdown parse. The
@@ -586,14 +603,13 @@ func (s *server) storeEventDisplayTrees(ctx context.Context, events []model.Even
 	}, "subject", subject)
 }
 
-// eventDisplayTexts appends every stored text the events carry a tree for, found by the reader
-// the shaping uses (eventPayloadTexts), so what the publish path stores is exactly what a read
-// of those events answers, each text in the mode that reader names for it.
+// eventDisplayTexts collects the payload texts the derivable cache can store without reading
+// authoritative sources during publication.
 func eventDisplayTexts(texts []texttrees.ModeText, events ...model.Event) []texttrees.ModeText {
 	for _, event := range events {
 		eventPayloadTexts(event, func(_, text string, mode pmdoc.DisplayMode) {
 			texts = append(texts, texttrees.ModeText{Mode: mode, Text: text})
-		})
+		}, nil)
 	}
 	return texts
 }

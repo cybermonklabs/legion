@@ -111,10 +111,13 @@ func TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem(t *testing.T) {
 func TestAnAskEventCarriesEveryAskTextUnderItsPath(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
-	trees := eventDisplayTrees(model.Event{
+	trees, err := eventDisplayTrees(model.Event{
 		Type:    "ask.edited",
 		Payload: model.NewAskEditEventPayload(ask, previous, model.Actor{}, model.ReferenceChanges{}, ""),
-	})
+	}, builtDisplayTrees(true))
+	if err != nil {
+		t.Fatal(err)
+	}
 	requireTreesOfAskTexts(t, "the event's trees map", trees)
 }
 
@@ -129,7 +132,9 @@ func TestTheAskReadShapesRegisterEveryAskText(t *testing.T) {
 	reader := builtDisplayTrees(true)
 	asks := shapedAsks([]model.Ask{ask}, reader)
 	edits := askEditReads([]model.AskEdit{{Previous: previous}}, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		t.Fatal(err)
+	}
 	trees := map[string]json.RawMessage{}
 	collectTreeFields(t, marshalRead(t, asks[0]), eventPayloadPrefix, trees)
 	collectTreeFields(t, marshalRead(t, edits[0]), eventPayloadPrefix, trees)

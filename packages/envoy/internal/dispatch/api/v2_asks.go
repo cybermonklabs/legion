@@ -347,15 +347,14 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.
 		}
 		for index := range rows {
 			read := threads[rows[index].ID]
-			read.Answers = askAnswerReads(answers[rows[index].ID], reader)
+			read.Answers = askAnswerReads(rows[index].ID, answers[rows[index].ID], reader)
 			rows[index].Thread = &read
 		}
 	}
 	if err := finishAsksV2(rows, reader); err != nil {
 		return err
 	}
-	reader.resolve()
-	return nil
+	return reader.resolve()
 }
 
 // completeWrittenAskV2 fills in what the ask a write answers carries beyond what writtenAskRowsV2
@@ -364,10 +363,8 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.
 // listener call that may store the routes it read (loadAskReaches), so a write's read-back reaches
 // no write of its own outside the transactions that marked the write's key
 // (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks). A write runs it once its
-// transaction has committed: the position is the document service's to read and the trees are
-// read off any transaction of the caller's, and neither fails the answer - an anchor read fails
-// only with the request's context (anchorBlock), and a row with no ask.opened event, which the
-// write itself appended, is the server's fault (finishAsksV2).
+// transaction has committed: neither document renderings nor immutable answer sources may be read
+// through an unrelated connection before that commit makes them visible.
 func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows []askV2) (askWriteV2, error) {
 	if err := s.anchorAsksV2(ctx, rows); err != nil {
 		return askWriteV2{}, err
@@ -376,7 +373,9 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 	if err := finishAsksV2(rows, reader); err != nil {
 		return askWriteV2{}, err
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return askWriteV2{}, err
+	}
 	return rows[0].askWriteV2, nil
 }
 

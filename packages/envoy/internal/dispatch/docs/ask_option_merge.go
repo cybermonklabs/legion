@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -291,11 +292,44 @@ func optionOfItem(item *pmdoc.Node) model.AskOption {
 	if len(item.Children) == 0 {
 		return model.AskOption{}
 	}
-	label, description, found := strings.Cut(strings.TrimSpace(pmdoc.LineFeeds(pmdoc.TextContent(item.Children[0]))), ": ")
-	if !found {
-		description = ""
+	return splitOptionText(pmdoc.TextContent(item.Children[0])).option
+}
+
+type optionTextSplit struct {
+	option                         model.AskOption
+	labelFrom, labelTo             int
+	descriptionFrom, descriptionTo int
+}
+
+func splitOptionText(raw string) optionTextSplit {
+	plain := pmdoc.LineFeeds(raw)
+	trimmed := strings.TrimSpace(plain)
+	start := len(plain) - len(strings.TrimLeftFunc(plain, unicode.IsSpace))
+	label, description, hasDescription := strings.Cut(trimmed, ": ")
+	split := optionTextSplit{
+		option: model.AskOption{
+			Label:       strings.TrimSpace(label),
+			Description: strings.TrimSpace(description),
+		},
+		labelFrom: start + len(label) - len(strings.TrimLeftFunc(label, unicode.IsSpace)),
+		labelTo:   start + len(strings.TrimRightFunc(label, unicode.IsSpace)),
 	}
-	return model.AskOption{Label: strings.TrimSpace(label), Description: strings.TrimSpace(description)}
+	if hasDescription && split.option.Description != "" {
+		split.descriptionFrom = start + len(label) + 2 + len(description) - len(strings.TrimLeftFunc(description, unicode.IsSpace))
+		split.descriptionTo = start + len(label) + 2 + len(strings.TrimRightFunc(description, unicode.IsSpace))
+	}
+	return split
+}
+
+func rawTextOffset(raw string, normalized int) int {
+	at := 0
+	for range normalized {
+		if raw[at] == '\r' && at+1 < len(raw) && raw[at+1] == '\n' {
+			at++
+		}
+		at++
+	}
+	return at
 }
 
 func itemContent(item *pmdoc.Node) []*pmdoc.Node {

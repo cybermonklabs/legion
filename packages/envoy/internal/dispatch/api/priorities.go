@@ -130,13 +130,13 @@ func priorityAnswer(priority displaymodel.Priority, trees bool) displaymodel.Pri
 // `Dispatch-Trees: 1`, read as a comment list reads its bodies' (displayTreeReader), so the page
 // parses no description: the listing of either version calls it on the rows it answers. The rows
 // must be final, since resolve fills each field registered where it stands.
-func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.PriorityRow) {
+func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.PriorityRow) error {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	for index := range rows {
 		row := &rows[index]
 		reader.textExact(&row.DescriptionTree, &row.DescriptionTreeExact, row.Description)
 	}
-	reader.resolve()
+	return reader.resolve()
 }
 
 // listPriorities is GET /api/v1/priorities: every live priority in rank order, the work that
@@ -172,7 +172,10 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.readPriorityTrees(r, body.Priorities)
+	if err := s.readPriorityTrees(r, body.Priorities); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, body)
 }
 

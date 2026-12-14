@@ -360,6 +360,8 @@ var CutReadTables = map[string]string{
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
 		"an answer leaves out the part ids of every ask (reason P, api's leaveOutAskParts), " +
 		"and the text of each part that a reply names, and whether it is removed.",
+	"ask_chosen_label_sources": "Only immutable label renderings of an answer selected at the cut, " +
+		"by that answer's ask id, answered time and canonical answerer; the answer's transaction inserts them and no write changes them.",
 	"comment_block_texts": "Only the texts of the blocks that a meaning hit covers, of a comment whose text did not change after the cut.",
 	"comment_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a comment deleted at any time, whose blocks read removed with no text as the comment reads deleted at the cut: " +

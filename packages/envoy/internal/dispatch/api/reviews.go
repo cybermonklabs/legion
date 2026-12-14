@@ -400,7 +400,10 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReviewReads(reviews, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, reads)
 }
 
@@ -944,7 +947,11 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	var askAnswer *shapedAsk
 	if ask != nil {
-		read := newShapedAsk(*ask, trees)
+		read, err := s.newShapedAsk(r.Context(), *ask, trees)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return 0, approvalRequestResponse{}, false
+		}
 		askAnswer = &read
 	}
 	// The reason, like the question above, is read where it stands: the write beside it stored

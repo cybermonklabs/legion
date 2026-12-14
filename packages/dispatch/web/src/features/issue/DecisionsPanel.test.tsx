@@ -655,17 +655,22 @@ test("a person's answer is drawn from the reading the server sent with it, parsi
   }
 });
 
-// An answer that chose options and wrote nothing holds no stored text: the tab draws the labels
-// chosen as the words they are, as the Answers page draws a chosen label, and parses nothing.
+// This field is literal: syntax in one selected label must not affect a neighbouring label.
 test("an answer of chosen options alone is drawn as their labels' words, parsing nothing", async () => {
+  const selected = ["$u", "v$", READING_MATH_TEXT, "# $x$", "A **bold** name"];
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
-    answeredView({ answer: null, selected: ["Notices", "A **bold** name"] })
+    answeredView({ answer: null, selected })
   );
   const parse = countParses();
   try {
     renderPanel();
     const mine = await screen.findByRole("region", { name: "Your decisions" });
-    expect(await within(mine).findByText("Notices, A **bold** name")).toBeDefined();
+    await waitFor(() => {
+      const bodies = mine.querySelectorAll("[data-decision-text] .dispatch-markdown");
+      expect(bodies.length).toBe(1);
+      expect(bodies[0]?.textContent).toBe(selected.join(", "));
+    });
+    expect(mine.querySelectorAll("[data-math], [data-math-error]").length).toBe(0);
     expect(parse).not.toHaveBeenCalled();
   } finally {
     parse.mockRestore();

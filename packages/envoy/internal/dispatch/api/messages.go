@@ -1227,7 +1227,9 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 		reads[index].Message.shape(reader)
 		reads[index].Replies = shapedMessages(replies[root.ID], reader)
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	return reads, nil
 }
 
@@ -1440,7 +1442,9 @@ func (s *server) readAgentConversations(ctx context.Context, who model.Actor, qu
 			row.Replies[i].shapeFor(reply, keys[reply.ID], who, reader)
 		}
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
