@@ -269,8 +269,8 @@ type Service struct {
 	// how many versions it read whole itself, since the block-index tick last logged them
 	// (readingTally).
 	readings readingTally
-	// versionReads holds the whole reads that recent writes and block indexings of each document
-	// made, which its next plan is handed (planBlockIndex, applyLiveOperation).
+	// versionReads holds the read an edit made of the text its settlement stores, until the
+	// document's next block indexing takes it (applyLiveOperation, planBlockIndex).
 	versionReads versionReads
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.

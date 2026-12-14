@@ -78,15 +78,9 @@ type indexedSource struct {
 }
 
 // A read belongs to its exact bytes, so a read of other bytes is not shared, even where those
-// bytes read the same. newIndexedSource takes the first of supplied that read markdown.
-func newIndexedSource(number int, markdown string, supplied ...*pmdoc.VersionRead) *indexedSource {
-	source := &indexedSource{version: number, markdown: markdown}
-	for _, read := range supplied {
-		if source.read = read.ForMarkdown(markdown); source.read != nil {
-			break
-		}
-	}
-	return source
+// bytes read the same. newIndexedSource takes supplied only where it read markdown.
+func newIndexedSource(number int, markdown string, supplied *pmdoc.VersionRead) *indexedSource {
+	return &indexedSource{version: number, markdown: markdown, read: supplied.ForMarkdown(markdown)}
 }
 
 // whole is source's whole read, made on the first call, nil where the parser refuses the
@@ -177,7 +171,7 @@ func (b *BlockIndexing) planReadings(ctx context.Context, q store.Queryer, index
 	carried *CarriedRows, nodes []model.ArtifactBlock, fits []bool) (plannedReadings, error) {
 	plan := plannedReadings{
 		readings: make([]blockReading, len(nodes)), sums: make([]blockSumHex, len(nodes)),
-		containers: make([]string, len(nodes)), source: newIndexedSource(b.version, markdown, append([]*pmdoc.VersionRead{supplied}, b.reads...)...),
+		containers: make([]string, len(nodes)), source: newIndexedSource(b.version, markdown, supplied),
 	}
 	// Over a version the index does not hold, the rows stand where the reconciliation carried
 	// them (CarryRows). A row it could not carry is no evidence of an unchanged block, so it takes
@@ -232,14 +226,13 @@ func (b *BlockIndexing) planReadings(ctx context.Context, q store.Queryer, index
 // same tree.
 //
 // Each version is read whole, once (pmdoc.ReadVersion): the earlier one from the indexing before
-// this one in the transaction where it kept its read, else from a read of its exact stored bytes
-// that the document's writes and indexings made in this process (VersionBlocks.Reads), else from
-// those bytes; this one likewise from a read handed to the plan, else from markdown. The earlier
-// block is placed down its row's parents from the top-level block that holds it. At each step the
-// candidates under that parent whose slices have the row's sum must account for all claiming rows
-// and read alike. Their first reading stands for each of them, without assigning an order to the
-// rows. The answer comes from the two readings alone (SameReading), never from the sums. The block
-// now is the block this version's read lists at the block's own type and range.
+// this one in the transaction where it kept its read, else from its stored bytes; this one from
+// the read a write handed the plan of its exact bytes (VersionBlocks.Read), else from markdown.
+// The earlier block is placed down its row's parents from the top-level block that holds it. At
+// each step the candidates under that parent whose slices have the row's sum must account for all
+// claiming rows and read alike. Their first reading stands for each of them, without assigning an
+// order to the rows. The answer comes from the two readings alone (SameReading), never from the
+// sums. The block now is the block this version's read lists at the block's own type and range.
 //
 // A missing or refused reading is Unknown. Candidate groups with the wrong multiplicity or
 // differing readings are Ambiguous. Neither is equality; an eligible block can still be tried by
@@ -256,7 +249,7 @@ func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, inde
 		if err != nil {
 			return err
 		}
-		earlier = newIndexedSource(b.version-1, markdown, b.reads...)
+		earlier = newIndexedSource(b.version-1, markdown, nil)
 	}
 	then, now := b.read(earlier), b.read(source)
 	if then == nil || now == nil {
