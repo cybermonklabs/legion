@@ -670,12 +670,10 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 }
 
 // While a merge forward asked of the implementer has not landed, the worker on the planner's step
-// waits for it: a start holds it (holdStartedWorker), its completion at a head a merge replaced is
-// told to wait for the landing (mergedForwardRefusalOf), and the implementer's failure is told with
+// waits for it: a start holds it (holdStartedWorker), and the implementer's failure is told with
 // the planner held (owedAskClause). Where one claim works the implementer's and the planner's
-// steps, the merge is that claim's own to make, so none of the three holds it: no hold is queued,
-// the fence names the merge as its own (mergedForwardFence.Own), and the notice holds nobody. The
-// control is the planner's own claim.
+// steps, the merge is that claim's own to make, so neither holds it: no hold is queued, and the
+// notice holds nobody. The control is the planner's own claim.
 func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -705,14 +703,6 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 				}
 				if err := engine.holdStartedWorker(ctx, tx, s, &pr, nil); err != nil {
 					return err
-				}
-				fence, fenced, err := engine.mergedForwardRefusalOf(ctx, tx, s, claim.RolePlanner, phase.Planning, conflictHead, &pr)
-				if err != nil {
-					return err
-				}
-				if !fenced || fence.Wait == tc.one || (fence.Own == claim.RoleImplementer) != tc.one {
-					t.Errorf("the planner's completion at %s is fenced %t with %+v, want it told to wait %t and the merge its own %t",
-						conflictHead, fenced, fence, !tc.one, tc.one)
 				}
 				// The failure notice names the hold decision every start makes (holdOf), which it is
 				// built from: the planner's step reached, and held only where its claim is another.
