@@ -57,19 +57,24 @@ type Engine struct {
 	calls atomic.Uint64
 }
 
-// New makes an Engine. It makes no isolate until a call needs one.
+// New makes an Engine. It makes no isolate until a call needs one. It refuses more isolates than
+// the cage holds at HeapLimit each.
 func New(config Config) (*Engine, error) {
 	if config.Instances < 0 || config.CPULimit < 0 {
 		return nil, fmt.Errorf("mdengine: a negative limit in %+v", config)
-	}
-	if config.Instances == 0 {
-		config.Instances = runtime.GOMAXPROCS(0)
 	}
 	if config.CPULimit == 0 {
 		config.CPULimit = DefaultCPULimit
 	}
 	if config.HeapLimit == 0 {
 		config.HeapLimit = DefaultHeapLimit
+	}
+	fit := int(cageBytes / config.HeapLimit)
+	if config.Instances == 0 {
+		config.Instances = max(min(runtime.GOMAXPROCS(0), fit), 1)
+	}
+	if config.Instances > fit {
+		return nil, fmt.Errorf("mdengine: %d isolates of a %d-byte heap limit pass the %d bytes of heap every isolate of the process shares", config.Instances, config.HeapLimit, uint64(cageBytes))
 	}
 	return &Engine{
 		config: config,
@@ -303,8 +308,7 @@ func (e *Engine) Close() {
 	for {
 		select {
 		case inst := <-e.idle:
-			inst.dispose()
-			<-e.slots
+			e.discard(inst)
 		default:
 			return
 		}
@@ -479,8 +483,44 @@ func (e *Engine) call(ctx context.Context, request []byte) (string, error) {
 	return text, err
 }
 
-// acquire takes an idle isolate, or makes one where fewer than Config.Instances exist, or waits
-// for one.
+// cageBytes is the heap every isolate of the process shares. v8go's V8 compresses pointers and
+// places each isolate in one group, whose heaps together cannot pass 4 GiB
+// (deps/include/v8-isolate.h, IsolateGroup), and a page V8 cannot place there ends the process in
+// whichever isolate asks for it. Four isolates of DefaultHeapLimit, each reading past it at once,
+// held at most 3,464 MiB of the cage and each answered ErrMemoryLimit; five ended the process.
+const cageBytes = 4 << 30
+
+// cage is what remains of cageBytes once each isolate, of any engine, has taken its HeapLimit.
+var cage = &heapRoom{free: cageBytes, freed: make(chan struct{})}
+
+type heapRoom struct {
+	mu   sync.Mutex
+	free uint64
+	// freed is closed, and replaced, whenever room is given back.
+	freed chan struct{}
+}
+
+// take takes bytes of room where they remain, or answers a channel closed once room is given back.
+func (r *heapRoom) take(bytes uint64) (bool, <-chan struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.free < bytes {
+		return false, r.freed
+	}
+	r.free -= bytes
+	return true, nil
+}
+
+func (r *heapRoom) give(bytes uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.free += bytes
+	close(r.freed)
+	r.freed = make(chan struct{})
+}
+
+// acquire takes an idle isolate, or makes one where fewer than Config.Instances exist and the cage
+// holds another HeapLimit, or waits for either.
 func (e *Engine) acquire(ctx context.Context) (*instance, error) {
 	select {
 	case <-e.done:
@@ -489,20 +529,37 @@ func (e *Engine) acquire(ctx context.Context) (*instance, error) {
 		return inst, nil
 	default:
 	}
-	select {
-	case <-e.done:
-		return nil, ErrClosed
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case inst := <-e.idle:
-		return inst, nil
-	case e.slots <- struct{}{}:
-		inst, err := e.newInstance()
-		if err != nil {
+	for {
+		var freed <-chan struct{}
+		select {
+		case <-e.done:
+			return nil, ErrClosed
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case inst := <-e.idle:
+			return inst, nil
+		case e.slots <- struct{}{}:
+			var room bool
+			if room, freed = cage.take(e.config.HeapLimit); room {
+				inst, err := e.newInstance()
+				if err != nil {
+					cage.give(e.config.HeapLimit)
+					<-e.slots
+					return nil, err
+				}
+				return inst, nil
+			}
 			<-e.slots
-			return nil, err
 		}
-		return inst, nil
+		select {
+		case <-e.done:
+			return nil, ErrClosed
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case inst := <-e.idle:
+			return inst, nil
+		case <-freed:
+		}
 	}
 }
 
@@ -511,11 +568,17 @@ func (e *Engine) release(inst *instance, broken bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if broken || e.closed {
-		inst.dispose()
-		<-e.slots
+		e.discard(inst)
 		return
 	}
 	e.idle <- inst
+}
+
+// discard disposes of inst, and gives back its slot and its room in the cage.
+func (e *Engine) discard(inst *instance) {
+	inst.dispose()
+	cage.give(e.config.HeapLimit)
+	<-e.slots
 }
 
 // instance is one isolate that has loaded the bundle.

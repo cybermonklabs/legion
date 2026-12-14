@@ -50,8 +50,10 @@ const (
 
 // Config sets up an Engine. A zero field takes its default.
 type Config struct {
-	// Instances is how many isolates run calls at once, each one call at a time; it defaults to
-	// runtime.GOMAXPROCS(0). An isolate is made when a call finds none free, and kept.
+	// Instances is how many isolates run calls at once, each one call at a time. It defaults to
+	// runtime.GOMAXPROCS(0), but to no more isolates than hold HeapLimit each within the 4 GiB of
+	// heap every isolate of the process shares, and New refuses more than that. An isolate is made
+	// when a call finds none free and that heap has room for its HeapLimit, and kept.
 	Instances int
 	// CPULimit is the CPU time one call may take; it defaults to DefaultCPULimit.
 	CPULimit time.Duration
