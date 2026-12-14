@@ -922,7 +922,7 @@ func TestAChangedRetryOfACompletionIsRefusedBeforeAndAfterItApplies(t *testing.T
 
 // A completion that arrives after the issue has left its role's phase - the reviewer's, once its
 // own request for changes moved the issue to implementing - is of the phase the role left, and the
-// engine records it there for the next phase to read (workflow's leftItsPhase): the daemon writes
+// workflow core records it there for the next phase to read (its left-phase rule): the daemon writes
 // the reviewer's report as the review record and the row names it.
 func TestHandoffCompleteRecordsALateCompletionOfThePhaseItLeft(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
@@ -1024,8 +1024,8 @@ func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPh
 // An implementer whose issue has left implementing completes it in the shape the `legion` tool
 // sends for an implement report that names no head, or for none at all: the commit its shared
 // workspace stands on, a sibling role's, and no report (pi-shared's handoff-record.ts, its module
-// doc's left-phase rule). The engine decides it as every completion of a left phase that carries
-// no report (workflow's leftItsPhase): an implementer that left implementing before it completed -
+// doc's left-phase rule). The workflow core decides it as every completion of a left phase that
+// carries no report (its left-phase rule): an implementer that left implementing before it completed -
 // it moved the issue back to planning - would have its completion recorded, so one carrying no
 // report is answered HANDOFF_REPORT_REQUIRED, and one whose completion of implementing was taken
 // is answered HANDOFF_NOT_CURRENT_PHASE. The implementer's row stays as it stood either way, so

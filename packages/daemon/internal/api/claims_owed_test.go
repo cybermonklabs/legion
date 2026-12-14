@@ -187,7 +187,7 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 // no asked role, a request at another head, a request carried from another phase, or a
 // withdrawn request.
 // An answer of nothing owed does not say the route refuses: the route also records a completion of
-// a phase the daemon moved the issue out of (workflow's leftItsPhase), and that phase is not
+// a phase the daemon moved the issue out of (the workflow core's left-phase rule), and that phase is not
 // reminded (R8). An answer of work owed does say the route takes the completion at the head the
 // pull request stands at.
 func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T) {

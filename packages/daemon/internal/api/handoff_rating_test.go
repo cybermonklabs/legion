@@ -46,7 +46,7 @@ func ratedAs(fact intake.HandoffComplete, score int, reason string) bool {
 // wherever the route read the issue: in retro, past it in merging, and held from it. The workflow
 // writes it on the retro's record for the completion in retro alone: that completion moves the
 // issue on to merging (TriggerRetroCompleted), so a late one finds the implementer's retro
-// standing and is refused HANDOFF_NOT_CURRENT_PHASE (TestARatedRetroSentAgainKeepsItsFirstRating).
+// standing and is answered as the same completion (TestARatedRetroSentAgainKeepsItsFirstRating).
 func TestTheRetrosAgentGivesTheRating(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -466,16 +466,13 @@ func stepRecordPayloads(t *testing.T, h *harness, key string) []string {
 	return payloads
 }
 
-// The retro's completion the workflow takes moves the issue on to merging (TriggerRetroCompleted)
-// and writes its rating on the retro's record. The same completion sent again from there is still
-// the retro's, the late retro's (record.Run.Phase, the phase of the retro's run that ended),
-// so the workflow decides it: the implementer's retro already stands, so the first retry, rated
-// otherwise, is refused HANDOFF_NOT_CURRENT_PHASE, and
-// that refusal is recorded under the completion's key. The rating is left out of the key, as the
-// summary is, so each later retry at the same commit, with the first rating and reason, another
-// rating or another reason, is that same completion and is answered HANDOFF_ALREADY_RECORDED. The
-// retro's record keeps the first rating alone: the step records stand as the first completion
-// wrote them, its reason in one of them and no retry's reason in any.
+// The retro's completion the workflow core takes moves the issue on to merging and writes its
+// rating on the retro's record. The same completion sent again from there is of retro, the phase
+// its key names, and the rating is left out of the key, as the summary is, so each retry at the
+// same commit, with another rating, the first rating and reason, another rating or another reason,
+// is that same completion and is answered HANDOFF_ALREADY_RECORDED. The retro's record keeps the
+// first rating alone: the step records stand as the first completion wrote them, its reason in one
+// of them and no retry's reason in any.
 func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
@@ -494,7 +491,7 @@ func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 	}
 
 	const refusedFirst = "The plan fit the work."
-	refused(t, retro(5, refusedFirst), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+	refused(t, retro(5, refusedFirst), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	again := []struct {
 		name   string
 		rating int
@@ -850,7 +847,7 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 // its task's next step, accepting in the default steps this issue walks), and the architect's
 // sign-off takes it on to retro, since the acceptance is the task's last step there, so the
 // reviewer's late completion of reviewing finds the issue in retro and is recorded on its own row
-// (workflow's leftItsPhase), ending nothing. From a plugin that must rate, it is not asked for a
+// (the workflow core's left-phase rule), ending nothing. From a plugin that must rate, it is not asked for a
 // rating; carrying one, it is refused PLAN_RATING_UNEXPECTED, naming reviewing, with nothing
 // recorded. The same completion without the rating is then taken on the reviewer's row, and the
 // issue stays in retro unrated.

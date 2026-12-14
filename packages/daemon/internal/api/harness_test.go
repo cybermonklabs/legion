@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -409,9 +410,13 @@ func (h *harness) serveWith(options Options) {
 }
 
 // workflowCompletions is the workflow core's runner over engine's writes and records on h's store,
-// as the daemon wires it into Options.Completions.
-func workflowCompletions(h *harness, records record.Store, engine workflowcore.Engine) workflowcore.CompletionRunner {
-	return workflowcore.Runner(h.store.Pool(), workflowcore.New(records, engine))
+// which engine raises its pull request events through, as the daemon wires it into
+// Options.Completions.
+func workflowCompletions(h *harness, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+	adapter := workflowcore.New(records, engine)
+	runner := workflowcore.Runner(h.store.Pool(), adapter)
+	engine.UseCoreEvents(workflowcore.NewEvents(h.store.Pool(), runner, adapter))
+	return runner
 }
 
 // applyCompletion applies fact under key as the completion route applies it (answerCompletion):

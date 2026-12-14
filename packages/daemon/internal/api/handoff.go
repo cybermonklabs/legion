@@ -714,9 +714,9 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 // work the completion route reads otherwise for its run or entry.
 //
 // The merger's merge can move its task to verifying before the merger completes it. Such a
-// completion is the merge's: the workflow records it while the issue owes it
-// (record.Issue.MergerCompletionOwed, workflow's leftItsPhase), and clears that mark (workflow's
-// mergerCompleted). So a merger claim that has retired no run and holds its merging task
+// completion is the merge's: the workflow core records it while the issue owes it
+// (record.Issue.MergerCompletionOwed, the core's rule 17), keeps its receipt and clears that mark.
+// So a merger claim that has retired no run and holds its merging task
 // undelivered and unconfirmed (ServingAt's fallback, read at merging) takes the run and the entry
 // from that task in verifying, where the task is of the current generation and its entry and the
 // merger's run's do not differ (record.EntriesDiffer). The exception reads the held task and its
