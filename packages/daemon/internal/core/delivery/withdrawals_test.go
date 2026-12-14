@@ -15,8 +15,8 @@ func dropMoots(step stepper) stepper {
 	}
 }
 
-func mootDeliver(id core.EffectID, subject string, episode int64, by core.Withdrawal) Effect {
-	return Effect{ID: id, Kind: EffectMoot, Moot: core.Moot{Kind: KindDeliver, Subject: subject, Episode: episode, By: by}}
+func mootDeliver(id core.EffectID, task string, episode int64, by core.Withdrawal) Effect {
+	return Effect{ID: id, Kind: EffectMoot, Moot: core.Moot{Kind: KindDeliver, Subject: deliverSubject(agentA, task), Episode: episode, By: by}}
 }
 
 const phaseMoved = "the phase moved on"
@@ -38,7 +38,7 @@ func queuedBehindTurn() State {
 		a := &s.Sessions[0]
 		a.Entries, a.Told = []RoleEntry{{Role: "implementer", Given: 1}}, Work{Busy: true, Owes: true, Queued: true}
 		s.Tasks = []Task{queuedA()}
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 1, Carrier: taskA}}
+		s.Owed = []Owed{owedDeliver(taskA, 1, taskA)}
 	})
 }
 
@@ -200,8 +200,7 @@ func withdrawals() []sequence {
 		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2000, 3, 2, 2
 		s.Sessions[0].Told = Work{Busy: true, Owes: true, Queued: true}
 		s.Tasks = []Task{taskAt(taskB, runA, 2, 2)}
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: "news:1", Episode: 1, Carrier: taskB},
-			{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskB}}
+		s.Owed = []Owed{owedDeliver("news:1", 1, taskB), owedDeliver(taskA, 2, taskB)}
 	})
 
 	return []sequence{

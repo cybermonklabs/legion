@@ -31,7 +31,7 @@
 //     current Attempt (N, Recipient, Launch, Effect, AcceptedAt), Attempts, RetryAt, Telling (a
 //     notice the composed step made to tell an owner, no obligation of its own) and Cause.
 //   - Owed, by (Kind, Subject): each obligation this core opened and has not ended, with its Episode
-//     and, for a deliver obligation, the Carrier task that carries it now.
+//     and, for a deliver obligation, the Carrier: <agent>/<task id> of the task that carries it now.
 //   - Pending, by ID: each effect whose result is awaited, Begun once an executor claimed it, Cancel
 //     once withdrawn after that.
 //
@@ -53,9 +53,9 @@
 //
 // To executors: render, prepare, prompt, ask_state, compact, publish (each answered by its result);
 // task_started, task_ended and invalidate_work (facts for the record); alarm. To the composed step:
-// open, close and moot of a deliver obligation (Subject the id of the task that first carried it,
-// Owner the agent's Facts.Owner, WorkLimit DeliverBound while the agent's session is up, else
-// StartBound) and of a notice obligation (Subject the notice id, Owner its To, WorkLimit
+// open, close and moot of a deliver obligation (Subject <agent>/<task id> of the task that first
+// carried it, Owner the agent's Facts.Owner, WorkLimit DeliverBound while the agent's session is
+// up, else StartBound) and of a notice obligation (Subject the notice id, Owner its To, WorkLimit
 // NoticeBound); notice_carried. To the sessions core: need and no_need (on an edge of Needs),
 // replace, fail, progress (a real turn's end), work (an agent's computed Work when it differs from
 // Told), wait_ended (a task, not a resend, for an agent whose facts say Waiting).
@@ -106,6 +106,10 @@
 //     agent's first facts when they say no block, open one for each task of the agent that is not
 //     withdrawn, not running and carries none. confirm, task_withdrawn and a render with nothing left
 //     to say end every record the task carries, in Owed order.
+//   - A task is one agent's: two agents' tasks may share an id (a producer's id may be another
+//     agent's relaunch record id), so a deliver record's Subject and Carrier name the agent with the
+//     id, and task_ready, results, late refusals, replayed starts and turn ends find their task by
+//     agent and id. task_withdrawn names no agent and withdraws the first task of its id.
 //   - A withdrawn task is removed, and charged nothing, at every rule that puts it back in the queue;
 //     no record is opened for it again. A withdrawn notice is removed in every phase, a begun publish
 //     of it cancelled first, so that publish's result only leaves Pending.

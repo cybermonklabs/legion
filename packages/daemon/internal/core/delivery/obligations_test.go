@@ -38,7 +38,7 @@ func obligations() []sequence {
 		s.Now, s.LastSeq = 2100, 2
 		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 2}}
 		s.Tasks = []Task{taskAt(taskB, runA, 2, 2)}
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 1, Carrier: taskB}}
+		s.Owed = []Owed{owedDeliver(taskA, 1, taskB)}
 	})
 	supersederRendering := with(superseded, func(s *State) {
 		s.Now, s.LastEffect, s.Alarm = 3000, 6, 0
@@ -83,18 +83,18 @@ func obligations() []sequence {
 		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2100, 2, 1, 1
 		s.Sessions[0].Told = Work{Busy: true, Owes: true, Queued: true}
 		s.Tasks = []Task{{ID: "news:1", Agent: agentA, Seq: 1, Run: runA, Role: "implementer", NewsOnly: true, Phase: TaskQueued}}
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: "news:1", Episode: 1, Carrier: "news:1"}}
+		s.Owed = []Owed{owedDeliver("news:1", 1, "news:1")}
 	})
 	newsSuperseded := with(newsQueued, func(s *State) {
 		s.Now, s.LastSeq = 2200, 2
 		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 3}}
 		s.Tasks = []Task{taskAt(taskB, runA, 2, 3)}
-		s.Owed[0].Carrier = taskB
+		s.Owed[0].Carrier = deliverSubject(agentA, taskB)
 	})
 	resendTaken := with(newsSuperseded, func(s *State) {
 		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2400, 3, 3, 2
 		s.Tasks = append(s.Tasks, taskAt(taskA, runA, 3, 1))
-		s.Owed = append(s.Owed, Owed{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA})
+		s.Owed = append(s.Owed, owedDeliver(taskA, 2, taskA))
 	})
 
 	// The two-roles case: a tester task, entry 1, then an implementer task, entry 2, of the same run.
@@ -105,13 +105,13 @@ func obligations() []sequence {
 		s.Sessions[0].Told = Work{Busy: true, Owes: true, Queued: true}
 		s.Tasks = []Task{{ID: taskB, Agent: agentA, Seq: 1, Run: runA, Role: "tester", Entry: 1, Assignment: assignmentAt(1),
 			Phase: TaskQueued}}
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskB, Episode: 1, Carrier: taskB}}
+		s.Owed = []Owed{owedDeliver(taskB, 1, taskB)}
 	})
 	bothRoles := with(testerQueued, func(s *State) {
 		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 2100, 3, 2, 2
 		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 2}, {Role: "tester", Given: 1}}
 		s.Tasks = append(s.Tasks, taskAt(taskA, runA, 2, 2))
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}, s.Owed[0]}
+		s.Owed = []Owed{owedDeliver(taskA, 2, taskA), s.Owed[0]}
 	})
 
 	// The block case: a pause blocks agentA while taskA waits behind its turn.
@@ -130,7 +130,7 @@ func obligations() []sequence {
 	unblocked := with(blockedB, func(s *State) {
 		s.Now, s.LastEffect, s.LastEpisode = 3200, 5, 3
 		s.Sessions[0].Facts = readyFacts("implementer", 1)
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}, {Kind: KindDeliver, Subject: taskB, Episode: 3, Carrier: taskB}}
+		s.Owed = []Owed{owedDeliver(taskA, 2, taskA), owedDeliver(taskB, 3, taskB)}
 	})
 
 	// The block-words case: a backlog, then a stopped task, blocks agentA while taskA waits.
@@ -147,7 +147,7 @@ func obligations() []sequence {
 	backFromBacklog := with(backlogged, func(s *State) {
 		s.Now, s.LastEffect, s.LastEpisode = 3100, 4, 2
 		s.Sessions[0].Facts = readyFacts("implementer", 1)
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}}
+		s.Owed = []Owed{owedDeliver(taskA, 2, taskA)}
 	})
 	taskStopped := with(backFromBacklog, func(s *State) {
 		s.Now, s.LastEffect = 3200, 5
@@ -178,7 +178,7 @@ func obligations() []sequence {
 		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 2}}
 		s.Sessions[0].Told = Work{Busy: true, Owes: true, Queued: true}
 		s.Tasks = append(s.Tasks, taskAt(taskB, runA, 2, 2))
-		s.Owed = append(s.Owed, Owed{Kind: KindDeliver, Subject: taskB, Episode: 2, Carrier: taskB})
+		s.Owed = append(s.Owed, owedDeliver(taskB, 2, taskB))
 	})
 	firstBusy := with(secondOpened, func(s *State) {
 		s.Now, s.LastEffect, s.Alarm = 2300, 7, hour
@@ -191,7 +191,7 @@ func obligations() []sequence {
 		s.Now, s.LastSeq = 2400, 3
 		s.Sessions[0].Entries = []RoleEntry{{Role: "implementer", Given: 3}}
 		s.Tasks = []Task{taskAt(taskC, runA, 3, 3)}
-		s.Owed[0].Carrier, s.Owed[1].Carrier = taskC, taskC
+		s.Owed[0].Carrier, s.Owed[1].Carrier = deliverSubject(agentA, taskC), deliverSubject(agentA, taskC)
 	})
 	carrierRendering := with(bothCarried, func(s *State) {
 		s.Now, s.LastEffect, s.Alarm = 2500, 11, 0
@@ -229,6 +229,50 @@ func obligations() []sequence {
 	})
 	resultC := PromptResult{Agent: agentA, Launch: 1, Obs: obs(1, 7), Task: taskC, Send: 1, AgentInvoked: true, Completed: true}
 
+	// The shared-id case: agentB's task, waiting for agentB's launch, has the id agentA's relaunch
+	// record takes when agentA's launch 2 comes up.
+	const sharedID = "relaunch:" + agentA + ":2"
+	ownB := deliverSubject(agentB, sharedID)
+	diedA := Session{Agent: agentA, Known: true, Facts: readyFacts("implementer", 2), Launch: 1, Activity: ActivityUnknown,
+		EndToTell: "died", Told: Work{Busy: true}}
+	waitingB := Session{Agent: agentB, Known: true, Facts: readyFacts("tester", 1), Activity: ActivityUnknown,
+		Told: Work{Busy: true, Owes: true, Queued: true}}
+	waitingB.Facts.Sendable = false
+	sharedStart := State{Now: 4000, LastEffect: 5, LastSeq: 1, LastEpisode: 1, Sessions: []Session{diedA, waitingB},
+		Tasks: []Task{{ID: sharedID, Agent: agentB, Seq: 1, Phase: TaskQueued}},
+		Owed:  []Owed{{Kind: KindDeliver, Subject: ownB, Episode: 1, Carrier: ownB}}}
+	sharedRendering := with(sharedStart, func(s *State) {
+		s.LastEffect, s.LastSeq, s.LastEpisode = 8, 2, 2
+		a := &s.Sessions[0]
+		a.Launch, a.Up, a.Activity, a.Told = 2, true, ActivityIdle, Work{Busy: true, Owes: true}
+		s.Tasks = []Task{{ID: sharedID, Agent: agentA, Seq: 2, Phase: TaskRendering, Inv: Invocation{ID: 1, Launch: 2}, Effect: 7},
+			s.Tasks[0]}
+		s.Owed = []Owed{owedDeliver(sharedID, 2, sharedID), s.Owed[0]}
+		s.Pending = []Pending{{ID: 7, Kind: EffectRender}}
+	})
+	sharedPrompting := with(sharedRendering, func(s *State) {
+		s.Now, s.LastEffect = 4100, 9
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.Sends = TaskPrompting, 9, 1
+		u.Inv.Rendered, u.Inv.Digest, u.Inv.LastSend = true, "r1", 1
+		s.Pending = []Pending{{ID: 9, Kind: EffectPrompt}}
+	})
+	sharedAccepted := with(sharedPrompting, func(s *State) {
+		s.Now, s.LastEffect, s.Alarm = 4200, 10, 4200+2*minute
+		s.Sessions[0].Seen = obs(1, 1)
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.Deadline, u.Inv.Accepted = TaskAccepted, 0, 4200+2*minute, true
+		s.Pending = nil
+	})
+	sharedStarted := with(sharedAccepted, func(s *State) {
+		s.Now, s.LastEffect = 4300, 12
+		a := &s.Sessions[0]
+		a.Seen, a.Turn, a.Activity, a.TurnAt, a.LastStep, a.TurnBy, a.EndToTell = obs(1, 2), 1, ActivityTurn, 4300, 4300, sharedID, ""
+		u := &s.Tasks[0]
+		u.Phase, u.Started = TaskRunning, true
+		s.Owed = s.Owed[1:]
+	})
+
 	// The ended-launch case: taskA's invocation was sent once on launch 1 and waits behind a turn.
 	sentOnce := with(queuedBehindTurn(), func(s *State) {
 		s.LastEffect = 5
@@ -265,7 +309,7 @@ func obligations() []sequence {
 	unknownKnown := with(unknownQueued, func(s *State) {
 		s.Now, s.LastEffect, s.LastEpisode = 2100, 2, 1
 		s.Sessions[0].Known, s.Sessions[0].Facts = true, booting
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 1, Carrier: taskA}}
+		s.Owed = []Owed{owedDeliver(taskA, 1, taskA)}
 	})
 
 	return []sequence{
@@ -348,6 +392,22 @@ func obligations() []sequence {
 				{NewFacts(3600, agentA, readyFacts("implementer", 1)), runningResumed, nil},
 				{NewPromptResult(3700, ran(1, obs(1, 7))), runningEnded, []Effect{ended(8, agentA, taskA, 1, true, assignment()),
 					alarm(9, 3000+hour)}},
+			},
+		},
+		{
+			name: "an agent's relaunch record whose id another agent's waiting task has opens and closes only its own " +
+				"deliver record",
+			control: "a record's carrier is matched by task id alone, so agentA's start closes agentB's record",
+			start:   sharedStart,
+			steps: []step{
+				{NewUp(4000, Up{Agent: agentA, Launch: 2}), sharedRendering, []Effect{openDeliver(6, sharedID, 2, core.DeliverBound),
+					render(7, agentA, sharedID, 1), work(8, agentA, Work{Busy: true, Owes: true})}},
+				{NewRendered(4100, Rendered{Effect: 7, Digest: "r1"}), sharedPrompting, []Effect{{ID: 9, Kind: EffectPrompt,
+					Prompt: Prompt{Agent: agentA, Launch: 2, Task: sharedID, Invocation: 1, Send: 1, Digest: "r1", EndToTell: "died"}}}},
+				{NewPromptAnswer(4200, PromptAnswer{Effect: 9, Obs: obs(1, 1), Outcome: AnswerAccepted}), sharedAccepted,
+					[]Effect{alarm(10, 4200+2*minute)}},
+				{NewTurnStarted(4300, Turn{Agent: agentA, Launch: 2, Obs: obs(1, 2)}), sharedStarted, []Effect{
+					closeDeliver(11, sharedID, 2), started(12, agentA, sharedID, 1)}},
 			},
 		},
 		{

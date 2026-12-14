@@ -302,7 +302,7 @@ func notices() []sequence {
 		u.Phase, u.Effect, u.SendAt, u.Inv.RefusalTold = TaskQueued, 0, 2300+30_000, true
 		s.Notices = []Notice{{ID: refusedNotice, To: owner, Seq: 2, Route: owner, Phase: NoticePublishing, Attempts: 1,
 			Attempt: Attempt{N: 1, Recipient: owner, Launch: 1, Effect: 6}, Cause: refusedCause}}
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 1, Carrier: taskA}, {Kind: KindNotice, Subject: refusedNotice, Episode: 2}}
+		s.Owed = []Owed{owedDeliver(taskA, 1, taskA), {Kind: KindNotice, Subject: refusedNotice, Episode: 2}}
 		s.Pending = []Pending{{ID: 6, Kind: EffectPublish}}
 	})
 	reprepare := with(refused, func(s *State) {

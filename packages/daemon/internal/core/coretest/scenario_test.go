@@ -218,8 +218,8 @@ func (p *pair) prompted(at core.Time, launch, frame int64, first bool) {
 	p.delivery(delivery.NewPromptAnswer(at, delivery.PromptAnswer{Effect: prompt.ID, Obs: delivery.Obs{Conn: 1, Frame: frame}, Outcome: delivery.AnswerAccepted}))
 	p.delivery(delivery.NewTurnStarted(at, delivery.Turn{Agent: impl, Launch: launch, Obs: delivery.Obs{Conn: 1, Frame: frame + 1}}))
 	closed := p.deliveryEffect(delivery.EffectClose)
-	if closed.Close.Kind != delivery.KindDeliver || closed.Close.Subject != task || closed.Close.Outcome != "started" {
-		p.failf("the turn closed %+v, want the deliver obligation of %q as started", closed.Close, task)
+	if closed.Close.Kind != delivery.KindDeliver || closed.Close.Subject != impl+"/"+task || closed.Close.Outcome != "started" {
+		p.failf("the turn closed %+v, want the deliver obligation of %q as started", closed.Close, impl+"/"+task)
 	}
 	if first {
 		p.deliveryEffect(delivery.EffectTaskStarted)

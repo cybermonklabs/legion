@@ -72,7 +72,7 @@ func requeues() []sequence {
 		a.Told = Work{Busy: true, Owes: true, Queued: true}
 		u := &s.Tasks[0]
 		u.Interrupted, u.Closed, u.Inv, u.Phase = true, 1, Invocation{}, TaskQueued
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}}
+		s.Owed = []Owed{owedDeliver(taskA, 2, taskA)}
 	})
 	up2 := with(died, func(s *State) {
 		s.Now, s.LastEffect = 5000, 11
@@ -108,7 +108,7 @@ func requeues() []sequence {
 		a.Seen, a.EndToTell, a.Told = obs(1, 3), "", Work{Owes: true, Quiet: true}
 		u := &s.Tasks[0]
 		u.Closed, u.Inv, u.Phase, u.ProviderErrors, u.SendAt, u.Note = 2, Invocation{}, TaskQueued, 1, 36_000, "overloaded:529"
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 3, Carrier: taskA}}
+		s.Owed = []Owed{owedDeliver(taskA, 3, taskA)}
 	})
 	promptA2 := promptA(14, 2, 2, 2, "d2")
 	promptA2.Prompt.Interrupted, promptA2.Prompt.EndToTell = true, "died"
@@ -120,7 +120,7 @@ func requeues() []sequence {
 		a.Seen, a.TurnBy = obs(1, 7), ""
 		u := &s.Tasks[0]
 		u.Closed, u.Inv, u.Phase, u.ProviderErrors, u.SendAt, u.Note = 1, Invocation{}, TaskQueued, 1, 34_000, "overloaded:529"
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}}
+		s.Owed = []Owed{owedDeliver(taskA, 2, taskA)}
 	})
 	erroredIdle := with(errored, func(s *State) {
 		s.Now, s.LastEffect = 5000, 11
@@ -199,7 +199,7 @@ func requeues() []sequence {
 		a := &s.Sessions[0]
 		a.Launch, a.Up, a.Activity, a.Told = 2, true, ActivityIdle, Work{Owes: true, Queued: true, Quiet: true}
 		s.Tasks = []Task{{ID: relaunch, Agent: agentA, Seq: 1, Phase: TaskQueued}}
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: relaunch, Episode: 1, Carrier: relaunch}}
+		s.Owed = []Owed{owedDeliver(relaunch, 1, relaunch)}
 	})
 	recordRendering := with(recordOwed, func(s *State) {
 		s.LastEffect = 5
@@ -337,7 +337,7 @@ func requeues() []sequence {
 			control: "a result confirms only a task not yet running, so the record outlives its carrier",
 			start: with(runningA(), func(s *State) {
 				s.LastEpisode = 2
-				s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}}
+				s.Owed = []Owed{owedDeliver(taskA, 2, taskA)}
 			}),
 			steps: []step{
 				{NewPromptResult(4000, ran(1, obs(1, 7))), with(runningA(), func(s *State) {

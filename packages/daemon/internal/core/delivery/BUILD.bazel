@@ -25,6 +25,7 @@ go_test(
         "episodes_test.go",
         "notices_test.go",
         "obligations_test.go",
+        "relaunch_id_test.go",
         "requeues_test.go",
         "step_test.go",
         "turns_test.go",

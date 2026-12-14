@@ -44,7 +44,7 @@ func workPoints() []sequence {
 			control: "the work point changes nothing, so a silent accepted task waits out its whole turn wait",
 			start:   acceptedA(),
 			steps: []step{
-				{NewWorkPoint(3000, KindDeliver, taskA, 1), resentAtPoint, []Effect{promptA(6, 1, 1, 2, "d1")}},
+				{NewWorkPoint(3000, KindDeliver, deliverSubject(agentA, taskA), 1), resentAtPoint, []Effect{promptA(6, 1, 1, 2, "d1")}},
 			},
 		},
 		{
@@ -52,7 +52,7 @@ func workPoints() []sequence {
 			control: "a work point is matched by kind and subject alone",
 			start:   acceptedA(),
 			steps: []step{
-				{NewWorkPoint(3000, KindDeliver, taskA, 2), with(acceptedA(), func(s *State) { s.Now = 3000 }), nil},
+				{NewWorkPoint(3000, KindDeliver, deliverSubject(agentA, taskA), 2), with(acceptedA(), func(s *State) { s.Now = 3000 }), nil},
 			},
 		},
 		{
@@ -60,7 +60,7 @@ func workPoints() []sequence {
 			control: "a work point that finds its carrier still queued ends the obligation, as a moot",
 			start:   queuedBehindTurn(),
 			steps: []step{
-				{NewWorkPoint(3000, KindDeliver, taskA, 1), with(queuedBehindTurn(), func(s *State) { s.Now = 3000 }), nil},
+				{NewWorkPoint(3000, KindDeliver, deliverSubject(agentA, taskA), 1), with(queuedBehindTurn(), func(s *State) { s.Now = 3000 }), nil},
 			},
 		},
 		{
@@ -68,9 +68,9 @@ func workPoints() []sequence {
 			control: "a work point requeues its carrier in any phase, so a second render or prompt goes out while the first is in flight",
 			start:   renderingA(),
 			steps: []step{
-				{NewWorkPoint(2100, KindDeliver, taskA, 1), with(renderingA(), func(s *State) { s.Now = 2100 }), nil},
+				{NewWorkPoint(2100, KindDeliver, deliverSubject(agentA, taskA), 1), with(renderingA(), func(s *State) { s.Now = 2100 }), nil},
 				{NewRendered(2200, Rendered{Effect: 2, Digest: "d1"}), promptingA(), []Effect{promptA(4, 1, 1, 1, "d1")}},
-				{NewWorkPoint(2250, KindDeliver, taskA, 1), with(promptingA(), func(s *State) { s.Now = 2250 }), nil},
+				{NewWorkPoint(2250, KindDeliver, deliverSubject(agentA, taskA), 1), with(promptingA(), func(s *State) { s.Now = 2250 }), nil},
 			},
 		},
 	}

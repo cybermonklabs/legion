@@ -9,7 +9,7 @@ import (
 )
 
 func (st *stepping) taskReady(ev TaskReady) {
-	if _, exists := st.taskIndex(ev.Task); exists {
+	if _, exists := st.taskOfID(ev.Agent, ev.Task); exists {
 		return
 	}
 	si := st.ensureSession(ev.Agent)
@@ -33,8 +33,8 @@ func (st *stepping) taskReady(ev TaskReady) {
 			st.cancel(u.Effect)
 		}
 		for i, o := range st.s.Owed {
-			if o.Kind == KindDeliver && o.Carrier == u.ID {
-				st.s.Owed[i].Carrier = ev.Task
+			if carriedBy(u)(o) {
+				st.s.Owed[i].Carrier = deliverSubject(ev.Agent, ev.Task)
 				carried = true
 			}
 		}
@@ -48,7 +48,7 @@ func (st *stepping) taskReady(ev TaskReady) {
 		e.Given = max(e.Given, ev.Entry)
 	}
 	if !carried {
-		ti, _ := st.taskIndex(ev.Task)
+		ti, _ := st.taskOfID(ev.Agent, ev.Task)
 		st.openDeliver(ti)
 	}
 }
@@ -89,7 +89,7 @@ func (st *stepping) taskWithdrawn(ev Withdrawn) {
 	}
 	u := &st.s.Tasks[ti]
 	u.Withdrawn = core.TaskWithdrawn
-	st.mootCarried(u.ID, u.Withdrawn)
+	st.mootCarried(*u, u.Withdrawn)
 	switch u.Phase {
 	case TaskQueued:
 		st.removeTask(ti)
@@ -124,7 +124,7 @@ func (st *stepping) rendered(ev Rendered) {
 	u.Phase = TaskQueued
 	if ev.Nothing {
 		u.Withdrawn = core.NothingToTell
-		st.mootCarried(u.ID, u.Withdrawn)
+		st.mootCarried(*u, u.Withdrawn)
 		st.removeTask(ti)
 		return
 	}
@@ -265,8 +265,8 @@ func ladder(l Limits, m int64) core.Time {
 }
 
 func (st *stepping) promptResult(ev PromptResult) {
-	ti, ok := st.taskIndex(ev.Task)
-	if !ok || st.s.Tasks[ti].Agent != ev.Agent || staleResult(st.s.Tasks[ti], ev.Launch, ev.Send) {
+	ti, ok := st.taskOfID(ev.Agent, ev.Task)
+	if !ok || staleResult(st.s.Tasks[ti], ev.Launch, ev.Send) {
 		return
 	}
 	u := &st.s.Tasks[ti]
@@ -316,12 +316,12 @@ func (st *stepping) promptResult(ev PromptResult) {
 }
 
 func (st *stepping) lateRefusal(ev LateRefusal) {
-	ti, ok := st.taskIndex(ev.Task)
+	ti, ok := st.taskOfID(ev.Agent, ev.Task)
 	if !ok {
 		return
 	}
 	u := &st.s.Tasks[ti]
-	if u.Agent != ev.Agent || staleResult(*u, ev.Launch, ev.Send) || (u.Phase != TaskAccepted && u.Phase != TaskRunning) {
+	if staleResult(*u, ev.Launch, ev.Send) || (u.Phase != TaskAccepted && u.Phase != TaskRunning) {
 		return
 	}
 	si, _ := st.session(u.Agent)
@@ -360,7 +360,7 @@ func (st *stepping) turnOutcome(ev TurnOutcome) {
 // first start only.
 func (st *stepping) confirm(ti int) {
 	u := &st.s.Tasks[ti]
-	st.closeCarried(u.ID, "started")
+	st.closeCarried(*u, "started")
 	si, _ := st.session(u.Agent)
 	sess := &st.s.Sessions[si]
 	sess.EndToTell, sess.EndOOM, sess.Abandoned = "", false, ""
@@ -385,15 +385,15 @@ func closeInvocation(u *Task) {
 // unless it is withdrawn or carries an open one.
 func (st *stepping) requeued(ti int) {
 	u := st.s.Tasks[ti]
-	if !u.Started || u.Withdrawn != "" || st.carries(u.ID) {
+	if !u.Started || u.Withdrawn != "" || st.carries(u) {
 		return
 	}
 	st.openDeliver(ti)
 }
 
-func (st *stepping) carries(task string) bool {
+func (st *stepping) carries(u Task) bool {
 	for _, o := range st.s.Owed {
-		if o.Kind == KindDeliver && o.Carrier == task {
+		if carriedBy(u)(o) {
 			return true
 		}
 	}
@@ -477,7 +477,7 @@ func (st *stepping) facts(ev AgentFacts) {
 		st.mootAgent(ev.Agent, blockWithdrawal(f.Blocked))
 	case (!known || was != "") && f.Blocked == "":
 		for ti, u := range st.s.Tasks {
-			if u.Agent == ev.Agent && u.Withdrawn == "" && u.Phase != TaskRunning && !st.carries(u.ID) {
+			if u.Agent == ev.Agent && u.Withdrawn == "" && u.Phase != TaskRunning && !st.carries(u) {
 				st.openDeliver(ti)
 			}
 		}
@@ -511,7 +511,7 @@ func (st *stepping) relaunchRecord(si int) bool {
 	id := "relaunch:" + sess.Agent + ":" + strconv.FormatInt(sess.Launch, 10)
 	st.s.LastSeq++
 	st.addTask(Task{ID: id, Agent: sess.Agent, Seq: st.s.LastSeq, Phase: TaskQueued})
-	ti, _ := st.taskIndex(id)
+	ti, _ := st.taskOfID(sess.Agent, id)
 	st.openDeliver(ti)
 	return true
 }

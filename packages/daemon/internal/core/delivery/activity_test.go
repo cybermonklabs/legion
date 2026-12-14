@@ -27,7 +27,7 @@ func activity() []sequence {
 		u := queuedA()
 		u.Sends, u.Closed, u.Started, u.ProviderErrors, u.SendAt, u.Note = 1, 1, true, 1, 40_000, "overloaded:529"
 		s.Tasks = []Task{u}
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 2, Carrier: taskA}}
+		s.Owed = []Owed{owedDeliver(taskA, 2, taskA)}
 	})
 	compacting := with(laddered, func(s *State) {
 		s.Now, s.LastEffect = 2000, 11

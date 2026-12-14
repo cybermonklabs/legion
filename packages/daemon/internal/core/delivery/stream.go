@@ -40,12 +40,12 @@ func (st *stepping) replayedStart(si int, ev Turn) {
 	if !st.observe(si, ev.Obs) {
 		return
 	}
-	ti, ok := st.taskIndex(ev.Task)
+	ti, ok := st.taskOfID(ev.Agent, ev.Task)
 	if !ok {
 		return
 	}
 	u := &st.s.Tasks[ti]
-	if u.Agent != ev.Agent || u.Inv.ID == 0 || u.Inv.Launch != ev.Launch ||
+	if u.Inv.ID == 0 || u.Inv.Launch != ev.Launch ||
 		(u.Phase != TaskPrompting && u.Phase != TaskAccepted && u.Phase != TaskRunning) {
 		return
 	}
@@ -61,7 +61,7 @@ func (st *stepping) turnEnded(ev Turn) {
 	}
 	sess := &st.s.Sessions[si]
 	sess.Activity = ActivityIdle
-	if ti, ok := st.taskIndex(sess.TurnBy); ok && st.s.Tasks[ti].Phase == TaskRunning {
+	if ti, ok := st.taskOfID(ev.Agent, sess.TurnBy); ok && st.s.Tasks[ti].Phase == TaskRunning {
 		st.s.Tasks[ti].Deadline = st.s.Now + st.l.ResultBound
 	}
 	sess.TurnBy = ""

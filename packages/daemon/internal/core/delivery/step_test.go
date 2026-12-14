@@ -195,7 +195,7 @@ func renderingA() State {
 		u := queuedA()
 		u.Phase, u.Inv, u.Effect = TaskRendering, Invocation{ID: 1, Launch: 1}, 2
 		s.Tasks = []Task{u}
-		s.Owed = []Owed{{Kind: KindDeliver, Subject: taskA, Episode: 1, Carrier: taskA}}
+		s.Owed = []Owed{owedDeliver(taskA, 1, taskA)}
 		s.Pending = []Pending{{ID: 2, Kind: EffectRender}}
 	})
 }
@@ -222,12 +222,21 @@ func promptA(id core.EffectID, launch, invocation, send int64, digest string) Ef
 		Send: send, Digest: digest}}
 }
 
-func openDeliver(id core.EffectID, subject string, episode int64, b core.Bound) Effect {
-	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: KindDeliver, Subject: subject, Episode: episode, Owner: owner, WorkLimit: b}}
+// openDeliver, closeDeliver and owedDeliver name a deliver record of agentA's task, the agent every
+// table's deliver records belong to.
+func openDeliver(id core.EffectID, task string, episode int64, b core.Bound) Effect {
+	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: KindDeliver, Subject: deliverSubject(agentA, task), Episode: episode,
+		Owner: owner, WorkLimit: b}}
 }
 
-func closeDeliver(id core.EffectID, subject string, episode int64) Effect {
-	return Effect{ID: id, Kind: EffectClose, Close: core.Close{Kind: KindDeliver, Subject: subject, Episode: episode, Outcome: "started"}}
+func closeDeliver(id core.EffectID, task string, episode int64) Effect {
+	return Effect{ID: id, Kind: EffectClose, Close: core.Close{Kind: KindDeliver, Subject: deliverSubject(agentA, task), Episode: episode,
+		Outcome: "started"}}
+}
+
+// owedDeliver is the record of agentA's task, carried by agentA's task carrier.
+func owedDeliver(task string, episode int64, carrier string) Owed {
+	return Owed{Kind: KindDeliver, Subject: deliverSubject(agentA, task), Episode: episode, Carrier: deliverSubject(agentA, carrier)}
 }
 
 func render(id core.EffectID, agent, task string, invocation int64) Effect {

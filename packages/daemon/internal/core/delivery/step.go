@@ -455,6 +455,25 @@ func (st *stepping) taskIndex(id string) (int, bool) {
 	return 0, false
 }
 
+func (st *stepping) taskOfID(agent, id string) (int, bool) {
+	for i, u := range st.s.Tasks {
+		if u.Agent == agent && u.ID == id {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// carrierIndex is the index of the task a deliver record's Carrier names.
+func (st *stepping) carrierIndex(carrier string) (int, bool) {
+	for i, u := range st.s.Tasks {
+		if deliverSubject(u.Agent, u.ID) == carrier {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
 func (st *stepping) taskOf(agent string, seq int64) (int, bool) {
 	for i, u := range st.s.Tasks {
 		if u.Agent == agent && u.Seq == seq {
@@ -486,14 +505,19 @@ func compareTasks(a, b Task) int {
 	return cmp.Or(cmp.Compare(a.Agent, b.Agent), cmp.Compare(a.Seq, b.Seq))
 }
 
-// openDeliver opens a deliver obligation carried by the task at ti, whose subject is the task's id,
-// once the sessions core told of its agent, unless the agent is blocked or one of that subject is
-// open.
+// deliverSubject names the deliver obligation of agent's task id, and is the Carrier of each record
+// that task carries. Task ids come from the producers and from the relaunch record, so two agents'
+// tasks may share one; the agent keeps one agent's task from ending another's record.
+func deliverSubject(agent, task string) string { return agent + "/" + task }
+
+// openDeliver opens a deliver obligation carried by the task at ti once the sessions core told of
+// its agent, unless the agent is blocked or one of that subject is open.
 func (st *stepping) openDeliver(ti int) {
 	u := st.s.Tasks[ti]
 	si, _ := st.session(u.Agent)
 	sess := st.s.Sessions[si]
-	if !sess.Known || sess.Facts.Blocked != "" || st.owedIndex(KindDeliver, u.ID) >= 0 {
+	subject := deliverSubject(u.Agent, u.ID)
+	if !sess.Known || sess.Facts.Blocked != "" || st.owedIndex(KindDeliver, subject) >= 0 {
 		return
 	}
 	limit := core.StartBound
@@ -501,9 +525,9 @@ func (st *stepping) openDeliver(ti int) {
 		limit = core.DeliverBound
 	}
 	st.s.LastEpisode++
-	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: KindDeliver, Subject: u.ID, Episode: st.s.LastEpisode,
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: KindDeliver, Subject: subject, Episode: st.s.LastEpisode,
 		Owner: sess.Facts.Owner, WorkLimit: limit}})
-	st.owe(Owed{Kind: KindDeliver, Subject: u.ID, Episode: st.s.LastEpisode, Carrier: u.ID})
+	st.owe(Owed{Kind: KindDeliver, Subject: subject, Episode: st.s.LastEpisode, Carrier: subject})
 }
 
 func (st *stepping) owedIndex(kind, subject string) int {
@@ -547,24 +571,25 @@ func mooting(by core.Withdrawal) func(Owed) Effect {
 	}
 }
 
-func carriedBy(task string) func(Owed) bool {
-	return func(o Owed) bool { return o.Kind == KindDeliver && o.Carrier == task }
+func carriedBy(u Task) func(Owed) bool {
+	carrier := deliverSubject(u.Agent, u.ID)
+	return func(o Owed) bool { return o.Kind == KindDeliver && o.Carrier == carrier }
 }
 
 // closeCarried closes, with outcome, each deliver obligation the task carries.
-func (st *stepping) closeCarried(task, outcome string) {
-	st.endOwed(carriedBy(task), closing(outcome))
+func (st *stepping) closeCarried(u Task, outcome string) {
+	st.endOwed(carriedBy(u), closing(outcome))
 }
 
 // mootCarried moots, by the withdrawal by names, each deliver obligation the task carries.
-func (st *stepping) mootCarried(task string, by core.Withdrawal) {
-	st.endOwed(carriedBy(task), mooting(by))
+func (st *stepping) mootCarried(u Task, by core.Withdrawal) {
+	st.endOwed(carriedBy(u), mooting(by))
 }
 
 // mootAgent moots, by the withdrawal by names, each deliver obligation a task of agent carries.
 func (st *stepping) mootAgent(agent string, by core.Withdrawal) {
 	st.endOwed(func(o Owed) bool {
-		ti, ok := st.taskIndex(o.Carrier)
+		ti, ok := st.carrierIndex(o.Carrier)
 		return o.Kind == KindDeliver && ok && st.s.Tasks[ti].Agent == agent
 	}, mooting(by))
 }
@@ -579,7 +604,7 @@ func (st *stepping) workPoint(ev WorkPoint) {
 	}
 	switch ev.Kind {
 	case KindDeliver:
-		ti, ok := st.taskIndex(st.s.Owed[oi].Carrier)
+		ti, ok := st.carrierIndex(st.s.Owed[oi].Carrier)
 		if !ok {
 			return
 		}
