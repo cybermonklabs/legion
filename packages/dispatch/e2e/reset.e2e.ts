@@ -32,7 +32,9 @@ import { expect, test } from "./test";
 // and two Keeps, and on them a version source, a classification, a Keep input, a review capture
 // and a carry witness, and leaves the second Keep owed its input. Each capture row's lifetime
 // guard refuses its delete at the commit while its owner stands, so the reset returns only where
-// it deletes each capture row with its owner; after it, each table of the records holds no row.
+// it deletes each capture row with its owner. The row also writes one retention copy of each kind
+// (migration 20261214085220): a history row, a snapshot and an upload key of the document, which no
+// foreign key ties to it. After the reset, each table of the records and of the copies holds no row.
 //
 // And the row holds the reset to every table of the schema the server migrated: each base or
 // partitioned table of `public` has to be in one of the reset's four groups (the comment above
@@ -125,6 +127,14 @@ const captureStatements = [
     values ('${captureReview}', 'structural', '{answerCase}', 1)`,
   `insert into artifact_review_carry_witness (review_id, witness_revision, witness)
     values ('${witnessReview}', 1, '{"cases":["answerCase"]}')`,
+  `insert into capture_retention_doc_updates (artifact_id, version, update, content_changed, created_at)
+    values ('${captureDocument}', 1, convert_to('row 1', 'UTF8'), true, now())`,
+  `insert into capture_retention_doc_snapshots (artifact_id, name, version, state, created_at)
+    values ('${captureDocument}', 'named', 1, convert_to('snapshot', 'UTF8'), now())`,
+  `insert into capture_retention_request_keys (artifact_id, version_number, recovery, login, idempotency_key,
+      request_digest, method, path, attempt, committed_at, created_at)
+    values ('${captureDocument}', 1, '{"artifact_id":"${captureDocument}","version":1}', 'alice', 'reset-row-upload',
+      'digest', 'POST', '/api/v1/issues/${pairsIssue}/artifacts', 1, now(), now())`,
 ];
 
 /** Each table of the capture records, with the rows `captureStatements` leave in it. */
@@ -135,6 +145,9 @@ const captureTables: Readonly<Record<string, string>> = {
   decision_keep_owed: "1",
   artifact_review_capture: "1",
   artifact_review_carry_witness: "1",
+  capture_retention_doc_updates: "1",
+  capture_retention_doc_snapshots: "1",
+  capture_retention_request_keys: "1",
 };
 
 /** Requires each table of the capture records to hold its rows, `captureTables`' or none. */

@@ -110,6 +110,15 @@ const tables = [
   "decision_keep_inputs",
   "artifact_review_capture",
   "artifact_review_carry_witness",
+  // The retention copies of the history rows and upload keys that a Markdown version with no
+  // capture record still needs (migration 20261214085220_capture_retention_copies). They carry no
+  // foreign key, so that a copy stays until store.RetireCaptureRetention removes it, and the closure
+  // below does not find them: a copy a scenario left would name a document this reset deletes. The
+  // triggers that fill them run at the end of the delete statement, once it has taken every version
+  // too, so they copy nothing a reset deletes.
+  "capture_retention_doc_updates",
+  "capture_retention_doc_snapshots",
+  "capture_retention_request_keys",
   "issue_external_links",
   "issues",
   "projects",
