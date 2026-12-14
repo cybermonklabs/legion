@@ -202,10 +202,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": [
-        "--test_timeout=900",
-        "--test_env=LEGION_RUN_FUZZ_ITERS"
-      ],
+      "flags": ["--test_timeout=900", "--test_env=LEGION_RUN_FUZZ_ITERS"],
       "executor": {
         "workflow": ".github/workflows/ci-job-daemon-go.yaml",
         "job": "daemon-go-legs",
@@ -628,11 +625,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": [
-        "--config=memory",
-        "--test_timeout=3600",
-        "--local_test_jobs=1"
-      ],
+      "flags": ["--config=memory", "--test_timeout=3600", "--local_test_jobs=1"],
       "tag": "memory",
       "executor": {
         "workflow": ".github/workflows/ci-job-dispatch-memory.yaml",
