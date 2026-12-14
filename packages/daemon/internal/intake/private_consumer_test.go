@@ -50,7 +50,7 @@ func TestAPrivateConsumerStartsAtTheFirstStoredMessageOfItsFilter(t *testing.T) 
 	}
 	defer runConsumers(t, consumers, writeHandler("private", nil))()
 	assertAcknowledgedThrough(t, stream, private, stored)
-	if got := appliedEvents(t, pool); !slices.Equal(got, []string{"dispatch-1001"}) {
+	if got := readAppliedEventIDs(t, pool); !slices.Equal(got, []string{"dispatch-1001"}) {
 		t.Fatalf("applied %q, want the private event stored before the boot, and nothing the public consumer was not given", got)
 	}
 }
@@ -90,7 +90,7 @@ func TestAPrivateCreateOnAStreamWithoutThePrivateFormsSucceedsAndReadsThemLater(
 	}
 	stored := publish(t, js, privateIssueSubject, feed.renumbered(t, capturedIssueUpdatedEnvelope(t), 1002))
 	assertAcknowledgedThrough(t, stream, privateDispatchConsumerName(spec.Project), stored)
-	testwait.Eventually(t, "the private event applied", func() bool { return slices.Equal(appliedEvents(t, pool), []string{"dispatch-1002"}) })
+	testwait.Eventually(t, "the private event applied", func() bool { return slices.Equal(readAppliedEventIDs(t, pool), []string{"dispatch-1002"}) })
 }
 
 // The daemon decodes its private issue events and wakes as it does their public forms.

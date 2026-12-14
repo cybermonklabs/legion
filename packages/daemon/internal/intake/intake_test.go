@@ -952,7 +952,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"pr-43"}) {
 		t.Fatalf("applied %q, want only the newly listed repository's event pr-43", got)
 	}
-	if got := appliedEvents(t, pool); !slices.Equal(got, []string{id}) {
+	if got := readAppliedEventIDs(t, pool); !slices.Equal(got, []string{id}) {
 		t.Fatalf("recorded event IDs %q, want only %q", got, id)
 	}
 

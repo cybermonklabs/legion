@@ -166,8 +166,7 @@ func requireUpdatedInPlace(t *testing.T, stream jetstream.Stream, before *jetstr
 	}
 }
 
-// appliedEvents is the event id of every fact pool's processed_events holds, sorted.
-func appliedEvents(t *testing.T, pool *pgxpool.Pool) []string {
+func readAppliedEventIDs(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select event_id from processed_events`)
 	if err != nil {
@@ -210,7 +209,7 @@ func requireTheirPlaceKept(t *testing.T, rig *heldRig, earlier earlierRelease, c
 		}
 		return true
 	})
-	if got := appliedEvents(t, rig.pool); !slices.Equal(got, earlier.events) || int(calls.Load()) != len(earlier.events) {
+	if got := readAppliedEventIDs(t, rig.pool); !slices.Equal(got, earlier.events) || int(calls.Load()) != len(earlier.events) {
 		t.Fatalf("applied %q in %d handler calls, want each fact from the current filters applied once, %q", got, calls.Load(), earlier.events)
 	}
 	if records := intakeRecords(t, rig.pool); len(records) != 0 {

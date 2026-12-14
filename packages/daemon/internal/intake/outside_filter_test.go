@@ -45,7 +45,7 @@ func TestAMessageOutsideItsConsumersFilterIsAcknowledgedUntouched(t *testing.T) 
 	if calls.Load() != 0 {
 		t.Fatalf("the handler ran %d times for messages outside their consumer's filter, want none", calls.Load())
 	}
-	if events := appliedEvents(t, pool); len(events) != 0 {
+	if events := readAppliedEventIDs(t, pool); len(events) != 0 {
 		t.Fatalf("processed_events = %q, want no row: the messages were handled with no transaction", events)
 	}
 	if records := intakeRecords(t, pool); len(records) != 0 {
@@ -57,7 +57,7 @@ func TestAMessageOutsideItsConsumersFilterIsAcknowledgedUntouched(t *testing.T) 
 
 	consumeDelivery(context.Background(), newDelivery(t, dispatch.Name, publicIssueSubject, capturedIssueUpdatedEnvelope(t), 20, time.Now()),
 		run, handler)
-	if calls.Load() != 1 || !slices.Equal(appliedEvents(t, pool), []string{"dispatch-15"}) {
-		t.Fatalf("the issue delivery ran the handler %d times and applied %q, want once, dispatch-15", calls.Load(), appliedEvents(t, pool))
+	if calls.Load() != 1 || !slices.Equal(readAppliedEventIDs(t, pool), []string{"dispatch-15"}) {
+		t.Fatalf("the issue delivery ran the handler %d times and applied %q, want once, dispatch-15", calls.Load(), readAppliedEventIDs(t, pool))
 	}
 }

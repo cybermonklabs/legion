@@ -21,7 +21,7 @@ var (
 	GrantGitHubEnvelope     = capturedGitHubEnvelope
 	GrantEnvelope           = envelopeJSON
 	GrantEnvelopeWithID     = envelopeWithID
-	GrantAppliedEvents      = appliedEvents
+	GrantAppliedEvents      = readAppliedEventIDs
 	GrantRun                = runConsumers
 	GrantWaitGivenUp        = waitGivenUp
 	GrantConsumerInfo       = consumerInfo
