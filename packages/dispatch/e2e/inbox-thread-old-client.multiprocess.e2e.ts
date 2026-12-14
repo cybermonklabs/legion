@@ -437,27 +437,20 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
             releaseRegistry.resolve();
           }
         );
-        await info.attach("registry-routing", {
-          body: JSON.stringify(
-            {
-              held: {
-                status: refreshed.status(),
-                attribution: refreshed.headers()[responseAttributionHeader.toLowerCase()] ?? null,
-                pinHeader:
-                  (await refreshed.request().allHeaders())[processPinHeader.toLowerCase()] ?? null,
-              },
-              pinCookies: (await context.cookies(baseUrl))
-                .filter((cookie) => cookie.name === pagePinCookie || cookie.name === apiPinCookie)
-                .map(({ name, value, domain, path }) => ({ name, value, domain, path })),
-              proxied: (await proxied()).filter((request) =>
-                request.path.startsWith("/api/v1/agents/states")
-              ),
-              reads: registryReads,
-            },
-            null,
-            2
+        await attachJson(info, "registry-routing", {
+          held: {
+            status: refreshed.status(),
+            attribution: refreshed.headers()[responseAttributionHeader.toLowerCase()] ?? null,
+            pinHeader:
+              (await refreshed.request().allHeaders())[processPinHeader.toLowerCase()] ?? null,
+          },
+          pinCookies: (await context.cookies(baseUrl))
+            .filter((cookie) => cookie.name === pagePinCookie || cookie.name === apiPinCookie)
+            .map(({ name, value, domain, path }) => ({ name, value, domain, path })),
+          proxied: (await proxied()).filter((request) =>
+            request.path.startsWith("/api/v1/agents/states")
           ),
-          contentType: "application/json",
+          reads: registryReads,
         });
         expect(refreshed.status()).toBe(404);
         const refusal = await refreshed.json();
@@ -974,7 +967,9 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     await Promise.all(
       [page, control.page].map((tab, side) =>
         paint.stages.run(`retention/${side}/expand`, async () => {
-          await expandThread(tab, side === 0 ? thread : control.thread);
+          const own = side === 0 ? thread : control.thread;
+          paint.stages.observe(`retention/${side}/fold`, await expandThread(tab, own));
+          paint.stages.observe(`retention/${side}/drawn`, await drawnThreadIds(tab, seed.aliases));
           await inboxPane(tab).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
         })
       )
@@ -1450,6 +1445,29 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
   });
 }
 
+/** Writes `value` under the test's output directory and attaches that file: the run's artifacts
+ *  keep a file attachment, and the run's reporter writes no JSON body attachment anywhere. */
+async function attachJson(info: TestInfo, name: string, value: unknown): Promise<void> {
+  const path = info.outputPath(`${name}.json`);
+  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
+  await info.attach(name, { path, contentType: "application/json" });
+}
+
+/** The thread containers and turns `page`'s pane draws, by alias, in document order. */
+function drawnThreadIds(
+  page: Page,
+  aliases: Record<string, string>
+): Promise<{ threads: string[]; turns: string[] }> {
+  return inboxPane(page).evaluate((pane, aliases) => {
+    const ids = (attribute: string) =>
+      [...pane.querySelectorAll(`[${attribute}]`)].map((element) => {
+        const id = element.getAttribute(attribute) ?? "";
+        return aliases[id] ?? id;
+      });
+    return { threads: ids("data-inbox-thread"), turns: ids("data-inbox-thread-turn") };
+  }, aliases);
+}
+
 /** Records on `page`, until the returned read, each pane mutation that adds, removes or sets an
  *  element carrying `elementtiming`, and the `elementtiming` elements the changed turn holds at
  *  the read: whether the Inbox-open paint renewal ran on an update long after the open
@@ -1540,6 +1558,10 @@ async function measureConversationUpdate(
         : inboxPane(paint.pages[side])
             .locator(conversationNameSelector(THREAD_SESSION.session_id))
             .first();
+    paint.stages.observe(`${key}/${side}/target`, {
+      turn: aliases[turn] ?? turn,
+      ...(await drawnThreadIds(paint.pages[side], aliases)),
+    });
     await paint.stages.run(`${key}/${side}/focus-scroll`, () => target.scrollIntoViewIfNeeded());
     await paint.stages.run(`${key}/${side}/witness-install`, () =>
       preparePaintWitness(
@@ -1557,7 +1579,7 @@ async function measureConversationUpdate(
         )
       );
   }
-  const measured = await paint.stages.run(
+  const measuring = paint.stages.run(
     `${key}/measure`,
     () =>
       measureNativePaint(paint, release, info, key, readStart, async (releasedAt) => {
@@ -1573,17 +1595,16 @@ async function measureConversationUpdate(
     30_000
   );
   if (censuses.length > 0)
-    await info.attach(`${key.replaceAll("/", "-")}-element-timing-census`, {
-      body: JSON.stringify(
-        {
-          releasedAt: measured.releasedAt,
-          sides: await Promise.all(censuses.map((read) => read())),
-        },
-        null,
-        2
+    await attachJson(info, `${key.replaceAll("/", "-")}-element-timing-census`, {
+      releasedAt: await measuring.then(
+        (result) => result.releasedAt,
+        () => null
       ),
-      contentType: "application/json",
+      sides: await Promise.all(
+        censuses.map((read) => read().catch((error: unknown) => ({ error: String(error) })))
+      ),
     });
+  const measured = await measuring;
   return {
     kind,
     reader: "alice",
