@@ -8545,5 +8545,177 @@
       ]
     },
     "yjs_update_v1_b64": "AQ0BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEIQ29tcGFyZSCHAQEDC21hdGhfaW5saW5lBwABCgYEAAELA3heMocBCgYEAAEPByBmaXJzdC4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMKbWF0aF9ibG9jawcAARgGBAABGQtcZnJhY3thfXtifSgAARgHYmxvY2tJZAF3CGItMDAwMDAyAA=="
+  },
+  {
+    "name": "math-unchanged-options",
+    "markdown": ":::ask{#options urgency=\"med\" multiple=\"false\"}\nWhich option?\n\n- Same: first reason\n- Same: second reason\n- **Pick** [now](https://example.com/a): A **bold** [reason](https://example.com/b)\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "med",
+            "multiple": false,
+            "shaped": null,
+            "blockId": "options"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which option?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Same: first reason"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Same: second reason"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000007"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000008"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "marks": [
+                            {
+                              "type": "strong",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ],
+                          "text": "Pick"
+                        },
+                        {
+                          "type": "text",
+                          "text": " "
+                        },
+                        {
+                          "type": "text",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://example.com/a",
+                                "title": null
+                              }
+                            }
+                          ],
+                          "text": "now"
+                        },
+                        {
+                          "type": "text",
+                          "text": ": A "
+                        },
+                        {
+                          "type": "text",
+                          "marks": [
+                            {
+                              "type": "strong",
+                              "attrs": {
+                                "marker": "*"
+                              }
+                            }
+                          ],
+                          "text": "bold"
+                        },
+                        {
+                          "type": "text",
+                          "text": " "
+                        },
+                        {
+                          "type": "text",
+                          "marks": [
+                            {
+                              "type": "link",
+                              "attrs": {
+                                "href": "https://example.com/b",
+                                "title": null
+                              }
+                            }
+                          ],
+                          "text": "reason"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ATwBAAcBC3Byb3NlbWlycm9yAwNhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQINV2hpY2ggb3B0aW9uPygAAQEHYmxvY2tJZAF3CGItMDAwMDAxhwEBAwtidWxsZXRfbGlzdAcAAREDCWxpc3RfaXRlbQcAARIDCXBhcmFncmFwaAcAARMGBAABFBJTYW1lOiBmaXJzdCByZWFzb24oAAETB2Jsb2NrSWQBdwhiLTAwMDAwNCgAARIFbGFiZWwBdwPigKIoAAESCGxpc3RUeXBlAXcGYnVsbGV0KAABEgZzcHJlYWQBeSgAARIHYmxvY2tJZAF3CGItMDAwMDAzhwESAwlsaXN0X2l0ZW0HAAEsAwlwYXJhZ3JhcGgHAAEtBgQAAS4TU2FtZTogc2Vjb25kIHJlYXNvbigAAS0HYmxvY2tJZAF3CGItMDAwMDA2KAABLAVsYWJlbAF3A+KAoigAASwIbGlzdFR5cGUBdwZidWxsZXQoAAEsBnNwcmVhZAF5KAABLAdibG9ja0lkAXcIYi0wMDAwMDWHASwDCWxpc3RfaXRlbQcAAUcDCXBhcmFncmFwaAcAAUgGBgABSQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAUoEUGlja4YBTgZzdHJvbmcEbnVsbIQBTwEghgFQBGxpbmsteyJocmVmIjoiaHR0cHM6Ly9leGFtcGxlLmNvbS9hIiwidGl0bGUiOm51bGx9hAFRA25vd4YBVARsaW5rBG51bGyEAVUEOiBBIIYBWQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAVoEYm9sZIYBXgZzdHJvbmcEbnVsbIQBXwEghgFgBGxpbmsteyJocmVmIjoiaHR0cHM6Ly9leGFtcGxlLmNvbS9iIiwidGl0bGUiOm51bGx9hAFhBnJlYXNvboYBZwRsaW5rBG51bGwoAAFIB2Jsb2NrSWQBdwhiLTAwMDAwOCgAAUcFbGFiZWwBdwPigKIoAAFHCGxpc3RUeXBlAXcGYnVsbGV0KAABRwZzcHJlYWQBeSgAAUcHYmxvY2tJZAF3CGItMDAwMDA3KAABEQZzcHJlYWQBeSgAAREHYmxvY2tJZAF3CGItMDAwMDAyKAABAAd1cmdlbmN5AXcDbWVkKAABAAhtdWx0aXBsZQF5KAABAAVzdGF0ZQF/KAABAAthbnN3ZXJlZF9ieQF/KAABAAthbnN3ZXJlZF9hdAF/KAABAAhzZWxlY3RlZAF/KAABAAZhbnN3ZXIBfygAAQAHaW52YWxpZAF/KAABAAtjb3BpZWRfZnJvbQF/KAABABRjb3BpZWRfZnJvbV9kb2N1bWVudAF/KAABAAdibG9ja0lkAXcHb3B0aW9ucwA="
   }
 ]
