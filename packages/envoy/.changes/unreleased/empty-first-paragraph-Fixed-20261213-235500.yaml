@@ -3,9 +3,9 @@ body: |-
   Markdown writers keep a list item's empty first paragraphs before another paragraph, empty or
   not, and the block after them, including when deleting a task's words leaves it empty. Each
   empty paragraph is written as an empty link and a task keeps its box, so reading the Markdown
-  keeps every paragraph and block inside the item. A block after an item's footnote definition
-  stays out of the definition, and a code line of only spaces or tabs in a definition keeps its
-  text in the browser writers.
+  keeps every paragraph and block inside the item. A block after an item's footnote definition,
+  directly or at the end of a quote, stays out of the definition, and a code line of only spaces
+  or tabs in a definition keeps its text in the browser writers.
 time: 2026-12-13T23:55:00Z
 custom:
   Issue: empty-first-paragraph

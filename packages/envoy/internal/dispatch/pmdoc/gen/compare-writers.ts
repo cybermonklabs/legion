@@ -1027,16 +1027,13 @@ function rewriteTree(
   return rewrite(content === undefined ? node : { ...node, content }, quoted);
 }
 
-/** Whether `block` ends in a paragraph that holds something, directly or in a quote or a list it
- *  ends in, which a line of text right after it would continue: blockEndsInParagraph in Go's
- *  render_list_spacing.go. */
+/** Whether `block` ends in a paragraph that holds something, directly or in a quote, a list or a
+ *  footnote definition it ends in, which a line of text right after it would continue:
+ *  blockEndsInParagraph in Go's render_list_spacing.go. */
 function endsInParagraph(block: DocumentJSON | undefined): boolean {
   if (isList(block)) return endsInParagraph(block?.content?.at(-1)?.content?.at(-1));
-  if (block?.type === "blockquote") {
-    const last = block.content?.at(-1);
-    return last?.type !== "footnote_definition" && endsInParagraph(last);
-  }
-  if (block?.type === "footnote_definition") return endsInParagraph(block.content?.at(-1));
+  if (block?.type === "blockquote" || block?.type === "footnote_definition")
+    return endsInParagraph(block.content?.at(-1));
   return block?.type === "paragraph" && Boolean(block.content?.length);
 }
 
