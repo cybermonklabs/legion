@@ -1068,6 +1068,23 @@ job_steps_test(
     ],
 )
 
+# lean-cores: .github/workflows/ci-job-lean-cores.yaml. Its unit is the selection's alone: no step
+# runs it with bazel test, and the job runs every entry once Bazel reaches a target of the unit. So
+# this target holds what lake and the host go read beside the steps' own files: the Lake project,
+# its toolchain pin, which the elan cache key hashes, and its entries (internal/core/lean's
+# all_files), and the workspace and module files go reads (//:go_work). The unit's Go test targets
+# (internal/core/...) hold the closure of each package a comparison compiles.
+job_steps_test(
+    name = "lean-cores_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_go_test_events_upload",
+        ":action_install_elan",
+        "//:go_work",
+        "//packages/daemon/internal/core/lean:all_files",
+    ],
+)
+
 # listener-server-change: .github/workflows/ci-job-listener-server-change.yaml.
 job_steps_test(
     name = "listener-server-change_steps",

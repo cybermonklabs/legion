@@ -1680,6 +1680,29 @@
       ]
     },
     {
+      "name": "lean-cores",
+      "architecture": "arm64",
+      "execution": "native",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-lean-cores.yaml",
+        "job": "lean-cores",
+        "matrix": [{}],
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "lean-cores/lean-cores",
+          "patterns": [
+            "//packages/daemon/internal/core/...",
+            "//.github/ci/jobs:lean-cores_steps"
+          ]
+        }
+      ]
+    },
+    {
       "name": "lint-go-notices",
       "architecture": "arm64",
       "execution": "native",

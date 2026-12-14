@@ -91,11 +91,11 @@
 #     widening disjuncts, then `!steps.<id>.outputs.<flag> && ... && 'true'`, with an optional
 #     `|| 'false'` fallback. It must read no selector step. Every step reference must name the
 #     exact scope script pinned by DISPATCH_SCOPE_RUN below: the policy may negate only its
-#     two_builds_alone and formal_models_deep outputs, which that script sets to true only on
-#     workflow_dispatch and leaves empty on every path event. Widening disjuncts read the same
-#     two outputs and must end in 'true'. Unknown terms and unverified steps are refused. Such a
-#     policy cannot skip a path event, so every build input is checked against the workflow's
-#     triggers directly, with no Bazel filter.
+#     two_builds_alone, formal_models_deep and lean_cores_alone outputs, which that script sets to
+#     true only on workflow_dispatch and leaves empty on every path event. Widening disjuncts read
+#     the same three outputs and must end in 'true'. Unknown terms and unverified steps are
+#     refused. Such a policy cannot skip a path event, so every build input is checked against the
+#     workflow's triggers directly, with no Bazel filter.
 #     One more term is
 #     admitted beside the answers, in a job's `if:` only: a
 #     CALL MODE, `inputs.<name> == ''`, exactly the empty literal, on a <name> the workflow's
@@ -1472,6 +1472,11 @@ if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* 
   echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
   exit 1
 fi
+[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$LEAN_CORES_DEPTH" ] && l=true || l=
+if [ -n "$l" ] && [[ $LEAN_CORES_DEPTH != ci && $LEAN_CORES_DEPTH != deep || $IS_MAIN == true || $EVERY_JOB == true || -n $t || -n $d || $GITHUB_REF != refs/heads/* ]]; then
+  echo "::error::lean-cores-depth runs lean-cores alone at ci or deep: dispatch a branch, not main, without every-job, two-builds-previous or formal-models-deep" >&2
+  exit 1
+fi
 # The base step needs the commit main pointed at before the push a dispatch of main tests.
 if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]; then
   echo "::error::a dispatch of main must name migration-base, the commit main pointed at before the push it tests; main-bypass-check.yaml passes it" >&2
@@ -1479,7 +1484,9 @@ if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$IS_MAIN" = true ] && [ -z
 fi
 echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
 echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
+echo "lean_cores_alone=$l" >> "$GITHUB_OUTPUT"
 [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
+[ -z "$l" ] || echo "lean-cores-depth is $LEAN_CORES_DEPTH, so this run selects the lean-cores job alone"
 """.strip()
 
 
@@ -1502,7 +1509,7 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
         disjuncts.pop()
     if not disjuncts:
         return False
-    dispatch_flags = {"two_builds_alone", "formal_models_deep"}
+    dispatch_flags = {"two_builds_alone", "formal_models_deep", "lean_cores_alone"}
     step_ids = set()
     for index, part in enumerate(disjuncts):
         if not widening(part):
