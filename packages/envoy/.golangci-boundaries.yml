@@ -2652,7 +2652,7 @@ linters:
         - pattern: ^bus\.Sender\.(PublishAsync|PublishStoredAsync)$
           pkg: ^github\.com/sjawhar/envoy/internal/bus$
           msg: Outside the bus, Envoy stores a message only under a publication id its caller draws, never through a stored publish of the bus that takes none (dispatch://INFRA-8588)
-        - pattern: ^bus\.Client\.PublishIfLastSubjectSequence$
+        - pattern: ^bus\.Client\.(PublishIfLastSubjectSequence|PublishIfLastSubjectAndStreamSequence)$
           pkg: ^github\.com/sjawhar/envoy/internal/bus$
           msg: Outside the bus, the id-less conditional write is called only from the packages of the records it is for, those of fan-out, catch-up, the sender budget, the collector and the move tool (dispatch://INFRA-8588)
         - pattern: ^bus\.Client\.TailEnvelopes$
