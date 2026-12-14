@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,6 +44,11 @@ const zedDocumentID = "00000000-0000-4000-8000-0000000000d3"
 // repeat key a hold can stand on. The issues' nodes are written before the run, so the object
 // pass has nothing of the issue kind to write and the run the test follows writes the documents
 // alone.
+//
+// The nested witness reads one page in an ICU order, cicd before ci-fixes, under two create
+// events. The read cursor keeps that order, but the batch holds every node row to commit, so it
+// must take them in byte order across its cause runs. Its control is the batch writing its
+// survivors in read order, which takes cicd's node row before ci-fixes's.
 func requireTheObjectBatchLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -133,6 +139,134 @@ func requireTheObjectBatchLockOrder(t *testing.T) {
 	if done := reportedKind(t, report, graphstore.KindArtifact); done.Rows != 3 || done.Nodes != 3 || done.Tuples != 9 || !done.Complete {
 		t.Errorf("the backfill reports %#v for documents, want 3 rows, 3 nodes, 9 tuples (visibility, state and project of each) and the cutover complete", done)
 	}
+
+	t.Run("byte order across causes preserves the linguistic cursor", func(t *testing.T) {
+		database := storetest.Open(t)
+		var icu bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_collation where collprovider = 'i')`).Scan(&icu); err != nil {
+			t.Fatal(err)
+		}
+		if !icu {
+			t.Skip("this collation witness requires PostgreSQL built with ICU")
+		}
+		if _, err := database.Pool.Exec(ctx, `create collation object_order_icu (provider = icu, locale = 'en-US-u-ka-shifted')`); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+		seedIdentityIssue(t, database, at, alice)
+		if _, err := database.Pool.Exec(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+			select 'IDEN-1', 'IDEN', 'a-' || lpad(g::text, 3, '0'), 'Earlier', 'doc', false,
+			       '{"kind":"user","id":"alice"}', $1::timestamptz
+			from generate_series(1, $2::integer) g
+		`, at, backfillBatch-2); err != nil {
+			t.Fatalf("seed the documents before the collation witness: %v", err)
+		}
+		documents := []struct {
+			slug, author string
+			preStoreDocument
+			cause int64
+			made  time.Time
+		}{
+			{slug: "ci-fixes", author: "bob", made: at.Add(time.Minute)},
+			{slug: "cicd", author: "carol", made: at.Add(2 * time.Minute)},
+			{slug: "ci-fixes-more", author: "dave", made: at.Add(3 * time.Minute)},
+		}
+		for index := range documents {
+			document := &documents[index]
+			if err := database.Pool.QueryRow(ctx, `
+				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+				values ('IDEN-1', 'IDEN', $1, 'Witness', 'doc', false,
+				        jsonb_build_object('kind', 'user', 'id', $2::text), $3)
+				returning id::text, ref_key
+			`, document.slug, document.author, document.made).Scan(&document.artifactID, &document.refKey); err != nil {
+				t.Fatalf("seed document %s: %v", document.slug, err)
+			}
+			document.cause = insertIssueEvent(t, database, "IDEN-1", index+1, "artifact.created",
+				map[string]any{"artifact": map[string]any{"id": document.artifactID}})
+		}
+		kind := objectKindOf(t, graphstore.KindArtifact)
+		// A C-default test database needs an explicit linguistic input order. Both cursor
+		// clauses use that order, as they do for an index with a linguistic collation.
+		kind.read = strings.Replace(kind.read, "a.ref_key > $1", "a.ref_key collate object_order_icu > $1", 1)
+		kind.read = strings.Replace(kind.read, "order by a.ref_key limit $2", "order by a.ref_key collate object_order_icu limit $2", 1)
+		batch, err := readObjectNodes(ctx, database, kind.kind, kind.read, kind.start, backfillBatch)
+		if err != nil || len(batch) != backfillBatch {
+			t.Fatalf("read the linguistic page: %d rows, %v; want %d", len(batch), err, backfillBatch)
+		}
+		for offset, want := range []struct {
+			id    string
+			cause int64
+		}{{"IDEN-1/cicd", documents[1].cause}, {"IDEN-1/ci-fixes", documents[0].cause}} {
+			node := batch[backfillBatch-2+offset]
+			if node.ID != want.id || node.SourceEvent != want.cause {
+				t.Fatalf("linguistic page row %d is %s under %d, want %s under %d",
+					backfillBatch-2+offset, node.ID, node.SourceEvent, want.id, want.cause)
+			}
+		}
+		owner := lockstep.HoldOwner(t, database, &lockstep.Hold{
+			Name: "issue IDEN-1's owner lock", Step: lockstep.StepOwner, Taken: true,
+			Statement: lockstep.OwnerLockStatement, Unlocked: []string{"graph_nodes", "graph_tuples"},
+		}, store.IssueOwner("IDEN-1"))
+		nodeHold := func(document preStoreDocument) *lockstep.Hold {
+			return holdWrite(t, database, &lockstep.Hold{
+				Name: document.refKey + "'s node row", Step: lockstep.StepNode, Taken: true,
+				Kind: graphstore.KindArtifact, ID: document.refKey, Statement: "insert into graph_nodes (",
+			}, []graphstore.Node{graphstore.ArtifactNode(document.refKey, "IDEN", "", backfillActor, at)}, nil)
+		}
+		state := holdWrite(t, database, &lockstep.Hold{
+			Name: "IDEN-1/ci-fixes's state tuple", Step: lockstep.StepTuple, Taken: true,
+			Statement: "with written as (",
+		}, nil, []graphstore.Tuple{{
+			FromKind: graphstore.KindArtifact, FromID: "IDEN-1/ci-fixes", Kind: graphstore.AttributeState,
+			ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
+			At: documents[0].made, Who: model.Actor{Kind: "user", ID: "bob"},
+			SourceEvent: documents[0].cause, Asserted: true,
+		}})
+		report := followTheRun(t, database, "writeObjectBatch across causes", func(ctx context.Context, database *store.Store) (BackfillReport, error) {
+			written, err := writeObjectBatch(ctx, database, kind, batch)
+			written.Kind = kind.kind
+			return BackfillReport{Kinds: []KindBackfill{written}}, err
+		}, []*lockstep.Hold{owner, nodeHold(documents[1].preStoreDocument), nodeHold(documents[0].preStoreDocument), state})
+		if written := reportedKind(t, report, kind.kind); written.Rows != backfillBatch || written.Nodes != backfillBatch || written.Tuples != 3*backfillBatch {
+			t.Errorf("the first page wrote %+v, want %d rows and nodes and %d tuples", written, backfillBatch, 3*backfillBatch)
+		}
+		if last := batch[len(batch)-1]; last.ID != "IDEN-1/ci-fixes" || last.SourceEvent != documents[0].cause {
+			t.Fatalf("the writer changed the input cursor to %s under %d, want IDEN-1/ci-fixes under %d",
+				last.ID, last.SourceEvent, documents[0].cause)
+		}
+		next, err := readObjectNodes(ctx, database, kind.kind, kind.read, batch[len(batch)-1].ID, backfillBatch)
+		if err != nil || len(next) != 1 || next[0].ID != "IDEN-1/ci-fixes-more" || next[0].SourceEvent != documents[2].cause {
+			t.Fatalf("the next linguistic page is %+v (%v), want only IDEN-1/ci-fixes-more under %d", next, err, documents[2].cause)
+		}
+		written, more, moved, err := writeObjectKind(ctx, database, kind, nil)
+		if err != nil || more || len(moved) != 0 || written.Rows != 1 || written.Nodes != 1 || written.Tuples != 3 {
+			t.Fatalf("finish the linguistic walk: %+v, more %t, moved %v, %v; want the one remaining document", written, more, moved, err)
+		}
+		pass, err := WriteOwedObjectNodes(ctx, database, 0)
+		if err != nil || pass.Rows != 0 || pass.More || pass.Moved != nil {
+			t.Fatalf("repeat the object pass: %+v, %v; want no repeated or remaining object", pass, err)
+		}
+		var faithful int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*)
+			from artifacts a join graph_nodes n on n.kind = 'artifact' and n.id = a.ref_key
+			where n.state = 'live' and n.visibility = 'project' and n.project_key = a.project_key
+			  and n.parties is null and n.made_by = a.created_by and n.made_at = a.created_at
+			  and n.source_event = case a.slug when 'ci-fixes' then $1::bigint
+			                         when 'cicd' then $2::bigint when 'ci-fixes-more' then $3::bigint else 0 end
+			  and (select count(*) from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id) = 3
+			  and (select count(*) from graph_tuples t
+			       where t.from_kind = n.kind and t.from_id = n.id and t.source_event = n.source_event
+			         and t.who = a.created_by and t.at = a.created_at and t.asserted
+			         and t.kind in ('visibility', 'state', 'project')) = 3
+		`, documents[0].cause, documents[1].cause, documents[2].cause).Scan(&faithful); err != nil {
+			t.Fatalf("read the nodes and their original causes, authors, times and scopes: %v", err)
+		}
+		if faithful != backfillBatch+1 {
+			t.Errorf("%d objects kept their source event, author, time, scope and exactly three tuples, want all %d", faithful, backfillBatch+1)
+		}
+	})
 }
 
 // requireTheBlockScopeBatchLockOrder holds writeScopeBatch over block nodes to its steps. A block's
