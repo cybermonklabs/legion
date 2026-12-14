@@ -262,7 +262,8 @@ type actorRowReq struct {
 // expectStoredRefusal holds W's and B's answer to a lone-CR form whose control the inventory
 // records as that build's refusal after the key claim (Verification v6, qualified delivery
 // acceptance and reply controls): the key stores the refusal, status and code, so a repeat replays
-// it and no accepted write stands for the form.
+// it and no accepted write stands for the form. On W it is held only for an entry W's build
+// serves (warningBuild reads): a branch W predates is answered there by W's own rules.
 func (c *actorRowCase) expectStoredRefusal(key string) {
 	t, stack, id, form := c.t, c.stack, c.entry.ID, c.form
 	wantStatus, wantCode := c.entry.Control.WarningStatus, c.entry.Control.WarningCode
@@ -342,7 +343,7 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 	}
 	if c.entry.Keyed && c.entry.Control != nil && c.entry.Control.WarningCode != "" {
 		req.IdempotencyKey = fmt.Sprintf("ar1-%s-%d", c.tag, c.env.Seq)
-		if c.isControlForm() && (c.stack.Role == "W" || c.stack.Role == "B") {
+		if c.isControlForm() && (c.stack.Role == "B" || c.stack.Role == "W" && c.entry.warningBuildMode() == "reads") {
 			c.expectStoredRefusal(req.IdempotencyKey)
 		}
 	}

@@ -812,12 +812,16 @@ func (c *actorRowCase) buildIssueSubscriberDelete(prefix string, ownSession bool
 	if ownSession && c.form == "ordinary" {
 		c.registerListenerSession(pathSession, []string{"notifications.dispatch.issue." + issue.Key + ".>"})
 	}
-	return c.capturedRemoval(actorRowReq{
+	r := actorRowReq{
 		path:    prefix + "/issues/" + issue.Key + "/subscribers/" + url.PathEscape(pathSession),
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowIssueSources,
 		stored:  c.verifySubscriberEvent(),
-	}, issue.Key)
+	}
+	if ownSession {
+		return c.ownSessionRemoval(r, issue.Key, pathSession)
+	}
+	return c.built(r)
 }
 
 func (c *actorRowCase) buildArtifactSubscriberDelete(prefix string, ownSession bool) identifierBuiltRequest {
@@ -829,12 +833,16 @@ func (c *actorRowCase) buildArtifactSubscriberDelete(prefix string, ownSession b
 	if ownSession && c.form == "ordinary" {
 		c.registerListenerSession(pathSession, []string{"notifications.dispatch.document." + c.project + "." + doc.Slug + ".>"})
 	}
-	return c.capturedRemoval(actorRowReq{
+	r := actorRowReq{
 		path:    prefix + "/artifacts/" + doc.ID + "/subscribers/" + url.PathEscape(pathSession),
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowArtifactSources,
 		stored:  c.verifySubscriberEvent(),
-	}, doc.ID)
+	}
+	if ownSession {
+		return c.ownSessionRemoval(r, doc.ID, pathSession)
+	}
+	return c.built(r)
 }
 
 func (c *actorRowCase) verifySubscriberEvent() func(*testing.T, *identifierRoleStack, httpAnswer) {
@@ -853,19 +861,32 @@ func (c *actorRowCase) verifySubscriberEvent() func(*testing.T, *identifierRoleS
 	}
 }
 
-// capturedRemoval builds a subscriber removal and, for an entry the inventory marks needsCapture
-// and a lone-CR form, logs once the case has run what the stack did with the lone-CR session in
-// the path and body, as flags and counts that carry no protected value: the removal's own status
-// and refusal code; each listener call's method, whether its path holds a CR, and its status; the
-// DELETE, warning and error log lines; each subscription event and whether its actor is the one
-// sent; the request-key rows. That answer decides whether the entry has a warning control, and the
-// harness logs only the status of a not-applicable case.
-func (c *actorRowCase) capturedRemoval(r actorRowReq, target string) identifierBuiltRequest {
+// actorRowRemovalStates are the states an own-session removal of a lone-CR session can meet
+// (dispatch://LINUX-3242/comment/c4afae50): none of the session's interest and nothing pending,
+// an interest the listener answers from its cache or record, and a removal still pending. Each
+// can answer differently, so a case records the one it ran in rather than standing for all three.
+var actorRowRemovalStates = []string{"cold", "listener-answered", "pending-removal"}
+
+// ownSessionRemoval builds the removal of the session the body names, a row no W or B form is
+// accepted on: W has no admission arm for this credential and Verification v8 grants the row no
+// replacement control, so a warning write reaching its stored check is a defect. For a lone-CR
+// form it logs once the case has run what the stack did, as flags and counts that carry no
+// protected value: the removal's status and refusal code, which on W and B is the baseline the
+// missing accepted control leaves; the removal state the request ran in and the states it did
+// not; each listener call's method, whether its path holds a CR, and its status; the DELETE,
+// warning and error log lines; each subscription event and whether its actor is the one sent;
+// the request-key rows, and the row of the case's own key where the request was keyed.
+func (c *actorRowCase) ownSessionRemoval(r actorRowReq, target, pathSession string) identifierBuiltRequest {
+	id := c.entry.ID
+	r.stored = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+		t.Helper()
+		t.Errorf("%s took %s's answer %d as an accepted warning write, but no W or B form of this row is accepted", stack.Role, id, ans.status)
+	}
 	built := c.built(r)
-	if c.entry.Control == nil || !c.entry.Control.NeedsCapture || !c.isLoneCRForm() {
+	if !c.isLoneCRForm() {
 		return built
 	}
-	t, stack, id, form, wantActor := c.t, c.stack, c.entry.ID, c.form, c.actorID
+	t, stack, form, wantActor, key := c.t, c.stack, c.form, c.actorID, built.IdempotencyKey
 	// No harness hook hands a builder W's not-applicable answer or B's control answer, so the
 	// removal's answer is read off the stack's client for the length of the case.
 	client := stack.DirectHTTP
@@ -881,16 +902,46 @@ func (c *actorRowCase) capturedRemoval(r actorRowReq, target string) identifierB
 	if err := stack.Pool.QueryRow(context.Background(), `SELECT count(*) FROM request_keys`).Scan(&keysBefore); err != nil {
 		t.Fatalf("count %s request keys: %v", stack.Role, err)
 	}
+	pendingBefore := actorRowPendingRemovals(t, stack, target, pathSession)
+	var keyRowsBefore int
+	if key != "" {
+		keyRowsBefore, _, _ = actorRowKeyRow(t, stack, key)
+	}
 	t.Cleanup(func() {
 		client.Transport = prevTransport
-		t.Logf("capture %s %s/%s answer: seen=%v status=%d code=%q", stack.Role, id, form, tee.seen, tee.status, tee.code)
+		baseline := ""
+		if stack.Role == "W" || stack.Role == "B" {
+			baseline = " baseline=missing-accepted-control"
+		}
+		t.Logf("capture %s %s/%s answer: seen=%v status=%d code=%q%s", stack.Role, id, form, tee.seen, tee.status, tee.code, baseline)
 		lp.mu.Lock()
 		calls := append([]listenerProxyCall(nil), lp.calls[callStart:]...)
 		lp.mu.Unlock()
+		interest := 0
 		for _, call := range calls {
 			t.Logf("capture %s %s/%s listener: %s path_has_cr=%v -> %d",
 				stack.Role, id, form, call.Method, strings.Contains(strings.ToUpper(call.Path), "%0D") || strings.Contains(call.Path, "\r"), call.Status)
+			if interest == 0 && call.Method == http.MethodGet && strings.HasPrefix(call.Path, "/v1/interests/") {
+				interest = call.Status
+			}
 		}
+		state := "cold"
+		switch {
+		case interest == 0:
+			state = "branch-not-reached"
+		case pendingBefore > 0:
+			state = "pending-removal"
+		case interest == http.StatusOK:
+			state = "listener-answered"
+		}
+		var notRun []string
+		for _, s := range actorRowRemovalStates {
+			if s != state {
+				notRun = append(notRun, s)
+			}
+		}
+		t.Logf("capture %s %s/%s state=%s (listener_interest=%d pending_removals_before=%d); states not run: %s",
+			stack.Role, id, form, state, interest, pendingBefore, strings.Join(notRun, ", "))
 		var deleteLines, warnLines, errorLines int
 		for _, line := range strings.Split(stack.Process.Output.String()[outStart:], "\n") {
 			switch {
@@ -923,8 +974,60 @@ func (c *actorRowCase) capturedRemoval(r actorRowReq, target string) identifierB
 			t.Fatalf("count %s request keys: %v", stack.Role, err)
 		}
 		t.Logf("capture %s %s/%s request_keys: before=%d after=%d", stack.Role, id, form, keysBefore, keysAfter)
+		if key != "" {
+			keyRowsAfter, status, code := actorRowKeyRow(t, stack, key)
+			t.Logf("capture %s %s/%s request_key of the case: rows_before=%d rows_after=%d status=%d code=%q",
+				stack.Role, id, form, keyRowsBefore, keyRowsAfter, status, code)
+		}
 	})
 	return built
+}
+
+// actorRowPendingRemovals counts the removals of session from target that are requested and not
+// completed, as the removal itself reads them (subscribers.go pendingSubscriptionRemoval).
+func actorRowPendingRemovals(t *testing.T, stack *identifierRoleStack, target, session string) int {
+	t.Helper()
+	var n int
+	if err := stack.Pool.QueryRow(context.Background(), `
+		SELECT count(*) FROM events e
+		WHERE (e.issue_key = $1 OR e.artifact_id::text = $1)
+		  AND e.type = 'subscription.remove_requested'
+		  AND e.payload->>'session_id' = $2
+		  AND coalesce(e.payload->>'pending', 'false') = 'true'
+		  AND NOT EXISTS (
+			SELECT 1 FROM events completed
+			WHERE completed.type = 'subscription.removed'
+			  AND (completed.payload->>'request_event_id')::bigint = e.id)`, target, session).Scan(&n); err != nil {
+		t.Fatalf("count %s pending subscription removals: %v", stack.Role, err)
+	}
+	return n
+}
+
+// actorRowKeyRow reads the request_keys rows of key: how many there are, and the stored status and
+// refusal code of the last one read.
+func actorRowKeyRow(t *testing.T, stack *identifierRoleStack, key string) (n, status int, code string) {
+	t.Helper()
+	rows, err := stack.Pool.Query(context.Background(), `SELECT status, response FROM request_keys WHERE idempotency_key = $1`, key)
+	if err != nil {
+		t.Fatalf("read %s request key row: %v", stack.Role, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var stored *int
+		var response []byte
+		if err := rows.Scan(&stored, &response); err != nil {
+			t.Fatalf("scan %s request key row: %v", stack.Role, err)
+		}
+		n++
+		status, code = 0, ""
+		if stored != nil {
+			status = *stored
+		}
+		if rb, err := parseRefusalBody(response); err == nil {
+			code = rb.Code
+		}
+	}
+	return n, status, code
 }
 
 // actorRowAnswerTee passes every request to next and keeps the status and refusal code of the one
