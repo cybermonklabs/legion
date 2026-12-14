@@ -3064,12 +3064,11 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 // turn it was, as they do for a prompt acknowledged first.
 //
 // A daemon suspension ends the claim's phase, so a task queued for a phase is the finished phase's
-// and goes with it; the next resume is handed its new phase's task, never that one. An operator
-// suspension is different: the operator resumes this same claim, so its pending phase task waits
-// through that suspension and is sent after the operator's resume. A released claim's is the same
-// — the daemon released an idle pod, not the phase, and the role's next wake resumes this session
-// in that phase with the task it kept. SuspendSource.RetiresPhaseTask is the one statement of
-// which sources end the phase. A task of no phase is likewise not the workflow's to end.
+// and goes with it; the next resume is handed its new phase's task, never that one. A released
+// claim's is different — the daemon released an idle pod, not the phase, and the role's next wake
+// resumes this session in that phase with the task it kept. SuspendSource.RetiresPhaseTask is the
+// one statement of which sources end the phase. A task of no phase is likewise not the workflow's
+// to end.
 //
 // A third thing holds the same way, and a death that fails the claim reaches it too: a suspended
 // or failed claim holds no unconfirmed task of a production check look that ended. RetireLookTask
