@@ -226,6 +226,12 @@ func NewDecisionStep(database *store.Store, commit string, logger *slog.Logger) 
 	}
 }
 
+// SetTestInterval sets the pause between ticks for a test process. Call it before Run.
+// kept for one release: decisions-step
+func (s *DecisionStep) SetTestInterval(interval time.Duration) {
+	s.interval = interval
+}
+
 // log is the logger a line of the step is written to (logTo of its logger).
 // kept for one release: decisions-step
 func (s *DecisionStep) log() *slog.Logger {

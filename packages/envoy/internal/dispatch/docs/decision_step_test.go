@@ -114,7 +114,10 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	step := NewDecisionStep(database, catchUpCommit, nil)
-	step.interval = 20 * time.Millisecond
+	if step.interval != 30*time.Second {
+		t.Fatalf("the production interval is %v, want 30s", step.interval)
+	}
+	step.SetTestInterval(20 * time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

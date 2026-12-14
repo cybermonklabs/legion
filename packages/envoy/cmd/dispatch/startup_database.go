@@ -50,6 +50,16 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	return database, nil
 }
 
+// newDecisionStepForBoot gives only a test process a different pause between ticks.
+// kept for one release: decisions-step
+func newDecisionStepForBoot(database *store.Store, boot bootConfig) *docs.DecisionStep {
+	step := docs.NewDecisionStep(database, buildCommit, nil)
+	if boot.DecisionsStepInterval > 0 {
+		step.SetTestInterval(boot.DecisionsStepInterval)
+	}
+	return step
+}
+
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
 	database, err := openServerStore(ctx, boot)
@@ -183,7 +193,7 @@ func (startup *startupState) openDatabase() {
 	// first phase reads, so a table it does not need, held by another transaction, keeps no
 	// process from serving.
 	// kept for one release: decisions-step
-	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
+	decisionStep := newDecisionStepForBoot(database, boot)
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
 		if err := decisionStep.Boot(ctx); err != nil {

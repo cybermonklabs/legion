@@ -344,7 +344,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 
 	// ── This head, unheld: the step converts the document. ──
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1"}})
+		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms"}})
 	// The unheld boot runs the step's first phase before it serves, over every row the base release
 	// wrote, so it takes longer than a held boot does; the wait for it has no bound of its own.
 	current.waitHealthy(t)
