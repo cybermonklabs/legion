@@ -37,6 +37,11 @@
       "name": "Workflow.work_point_closes_nothing",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_work_point_closes_nothing"
+    },
+    {
+      "name": "Workflow.refused_again_opens_nothing",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_refused_again_opens_nothing"
     }
   ],
   "faults": [
@@ -74,6 +79,13 @@
       "module": "Cores.Workflow.Faults.WorkPointCloses",
       "refutes": "Workflow.work_point_closes_nothing",
       "witness": "Workflow.Faults.WorkPointCloses.refutes"
+    },
+    {
+      "id": "c5-owe-again",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OweAgain",
+      "refutes": "Workflow.refused_again_opens_nothing",
+      "witness": "Workflow.Faults.OweAgain.refutes"
     },
     {
       "id": "lean-moved-at",
