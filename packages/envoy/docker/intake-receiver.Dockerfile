@@ -17,7 +17,7 @@ COPY packages/envoy/httpoutage/*.go ./httpoutage/
 COPY packages/envoy/listenerwire/*.go ./listenerwire/
 COPY packages/envoy/internal/contracts/*.go ./internal/contracts/
 COPY packages/envoy/internal/nettimeout/*.go ./internal/nettimeout/
-COPY packages/envoy/internal/tlsalert/*.go ./internal/tlsalert/
+COPY packages/envoy/tlsalert/*.go ./tlsalert/
 COPY packages/envoy/internal/redact/*.go ./internal/redact/
 COPY packages/envoy/natsconn/*.go ./natsconn/
 COPY packages/envoy/cipheraddr/*.go ./cipheraddr/

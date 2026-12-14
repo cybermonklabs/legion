@@ -213,10 +213,14 @@ resources:
     options:
       provider: ${aws}
 
-  # The ac/, cas/ and scratch/ rules delete an object by its prefix alone, whatever its tags, since
-  # the objects bazel-remote writes carry none. The index/ rule deletes only a row the upload job
-  # tagged legion-expire=yes, so no rule deletes the index row of a failure outside scratch/. Days
-  # count from an object's creation.
+  # The ac/, cas/, cas.v2/ and scratch/ rules delete an object by its prefix alone, whatever its
+  # tags, since the objects bazel-remote writes carry none. bazel-remote writes CAS blobs under cas/
+  # in its uncompressed storage mode and under cas.v2/ in its zstd mode. The index/ rule deletes
+  # only a row the upload job tagged legion-expire=yes, so no rule deletes the index row of a
+  # failure outside scratch/. Days count from an object's creation. Bazel uploads only the blobs
+  # that bazel-remote, asking the bucket, reports missing, so a blob the bucket holds keeps its
+  # first creation date, and an ac/ entry can name a blob older than itself that expires first;
+  # bazel-remote then answers that entry as a miss, and Bazel runs its action again.
   cache-lifecycle:
     type: aws:s3:BucketLifecycleConfiguration
     properties:
@@ -255,6 +259,12 @@ resources:
             prefix: ""
           abortIncompleteMultipartUpload:
             daysAfterInitiation: 1
+        - id: expire-cas-v2
+          status: Enabled
+          filter:
+            prefix: cas.v2/
+          expiration:
+            days: 31
     options:
       provider: ${aws}
 
