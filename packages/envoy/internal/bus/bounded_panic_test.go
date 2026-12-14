@@ -94,43 +94,69 @@ func TestAPanicAsABoundedWaitLeavesReachesItsCaller(t *testing.T) {
 	}
 }
 
-// A panic of the call after its wait has ended without its answer (here at ctx's end) has no
-// caller left to reach: it ends the process from the call's own goroutine, the one startBounded
-// started, rather than vanishing in the recover that carries an earlier panic to the caller. A
-// panic that ends the process cannot be read from inside it, so the test reads it from a copy of
-// the test binary that runs only this test.
+// A panic of the call after its wait has ended without its answer, at ctx's end or at its
+// connection's loss, has no caller left to reach: it ends the process from the call's own
+// goroutine, the one startBounded started, rather than vanishing in the recover that carries an
+// earlier panic to the caller. A panic that ends the process cannot be read from inside it, so
+// each row reads it from a copy of the test binary that runs only that row.
 func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 	t.Parallel()
-	if os.Getenv(latePanicChildEnv) == "" {
-		child := exec.Command(os.Args[0], "-test.run", "^"+t.Name()+"$", "-test.count=1", "-test.timeout=30s")
-		child.Env = append(os.Environ(), latePanicChildEnv+"=1")
-		output, err := child.CombinedOutput()
-		var exited *exec.ExitError
-		if !errors.As(err, &exited) ||
-			!strings.Contains(string(output), "panic: "+latePanic) ||
-			!strings.Contains(string(output), "created by github.com/sjawhar/envoy/internal/bus.startBounded") {
-			t.Fatalf("the copy did not end at the call's late panic, on the goroutine startBounded started: %v\n%s", err, output)
-		}
-		return
+	for _, row := range []struct {
+		name string
+		// leave runs the wait on call until it ends without call's answer, once call has started
+		// (started), and returns the wait's error, which wraps want.
+		leave func(call func() (int, error), started <-chan struct{}) error
+		want  error
+	}{
+		{"at ctx's end", func(call func() (int, error), started <-chan struct{}) error {
+			ctx, cancel := context.WithCancel(context.Background())
+			go func() {
+				<-started
+				cancel()
+			}()
+			_, _, err := boundedBeside(ctx, discardLog, func() connWatch { return connWatch{} }, call)
+			return err
+		}, context.Canceled},
+		{"at its connection's loss", func(call func() (int, error), _ <-chan struct{}) error {
+			// A zero Client holds no connection, so lostRequest reads the request lost once the
+			// watch reads its closed event channel.
+			changed := make(chan struct{})
+			close(changed)
+			watch := connWatch{client: &Client{}, conn: &nats.Conn{}, changed: changed}
+			_, _, err := boundedBeside(context.Background(), discardLog, func() connWatch { return watch }, call)
+			return err
+		}, ErrRequestLostWithConnection},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if os.Getenv(latePanicChildEnv) == "" {
+				test, rowName, _ := strings.Cut(t.Name(), "/")
+				child := exec.Command(os.Args[0], "-test.run", "^"+test+"$/^"+rowName+"$", "-test.count=1", "-test.timeout=30s")
+				child.Env = append(os.Environ(), latePanicChildEnv+"=1")
+				output, err := child.CombinedOutput()
+				var exited *exec.ExitError
+				if !errors.As(err, &exited) ||
+					!strings.Contains(string(output), "panic: "+latePanic) ||
+					!strings.Contains(string(output), "created by github.com/sjawhar/envoy/internal/bus.startBounded") {
+					t.Fatalf("the copy did not end at the call's late panic, on the goroutine startBounded started: %v\n%s", err, output)
+				}
+				return
+			}
+			started, release := make(chan struct{}), make(chan struct{})
+			err := row.leave(func() (int, error) {
+				close(started)
+				<-release
+				panic(latePanic)
+			}, started)
+			if !errors.Is(err, row.want) {
+				t.Fatalf("the wait ended with %v, want %v", err, row.want)
+			}
+			close(release)
+			// Only the call's panic ends this copy. A panic its goroutine swallowed leaves the copy
+			// here until -test.timeout, whose panic the parent does not read as the call's.
+			select {}
+		})
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	started, release := make(chan struct{}), make(chan struct{})
-	go func() {
-		<-started
-		cancel()
-	}()
-	_, answered, err := boundedBeside(ctx, discardLog, func() connWatch { return connWatch{} }, func() (int, error) {
-		close(started)
-		<-release
-		panic(latePanic)
-	})
-	if answered || !errors.Is(err, context.Canceled) {
-		t.Fatalf("the wait answered %t with %v, want ctx's end", answered, err)
-	}
-	close(release)
-	// Only the call's panic ends this copy. A panic its goroutine swallowed leaves the copy here until
-	// -test.timeout, whose panic the parent does not read as the call's.
-	select {}
 }
 
 // requireCarried fails t unless the caller recovered the value the call panicked with and logs
