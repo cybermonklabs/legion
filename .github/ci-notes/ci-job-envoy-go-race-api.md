@@ -59,9 +59,11 @@ checkout. It starts no service and runs sandboxed, so it carries no `external` t
 cache serves it while none of its inputs changes. It runs in `envoy-go-race`'s store unit, not
 here: as a `go_test_part` it compiles its own race build of the package, which in a leg here would
 share that leg's 4 CPUs with the leg's own compile. Both database variables name a port nothing
-listens on, so a test of the part that comes to need a database fails on the refused connection;
-with no variable set it would skip and pass, and the database skip count below reads only this
-job's legs.
+listens on, so a test of the part that comes to need a database fails on the refused connection
+where, with no variable set, it would skip and pass. The database skip count below reads only this
+job's legs, so the store job counts the part's skips itself, in its step "Count database skips of
+the Dispatch API's no-database tests": a `t.Skip` left in one of these tests, or a skip on a
+variable that job does not set, fails that step.
 
 What is new here, beside the daemon's: each leg runs under `.github/actions/bazel-test` with
 `-test.v=test2json`, and the job `envoy-go-race-api-database-skips`, once every leg passed, feeds

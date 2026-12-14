@@ -350,6 +350,20 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: store
           leg: ${{ matrix.leg }}
+      # The Dispatch API's tests that need no database run in this job (api_no_database_test), not
+      # in the race-api legs whose skip count reads only their own logs, so their skips are counted
+      # here: a t.Skip left in one of them, or a skip on a variable this job does not set, would
+      # otherwise pass unseen. The leg that does not hold the part, and a result Bazel served from
+      # its cache, leave no test.log of the package, and then the step counts nothing.
+      - name: Count database skips of the Dispatch API's no-database tests
+        env:
+          LEG_LOGS: ${{ runner.temp }}/bazel-test/envoy-go-race-store-${{ matrix.leg }}
+        run: |
+          if compgen -G "$LEG_LOGS/testlogs/packages/envoy/internal/dispatch/api/*/test.log" >/dev/null; then
+            packages/envoy/scripts/database-skips-targets.py "$LEG_LOGS" internal/dispatch/api
+          else
+            echo "no test.log of packages/envoy/internal/dispatch/api in this leg, so no skip to count"
+          fi
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
