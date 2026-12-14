@@ -444,6 +444,11 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 func (r *handoffRecordsLive) rounds() {
 	t := r.t
 	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
+	// Each round completes inside the turn of its own task: the shim holds a prompt until the step
+	// reads it, so a round that read no task would end the earlier turn and leave its own running,
+	// and the tester's next task would wait behind it (supervise's sendPending).
+	task := implementer.awaitPrompt()
+	r.note("the implementer's shim was prompted: %q", task.Message)
 	first := string(r.smallBody(r.renew, "implement", "round 1"))
 	r.renewHead.pushed("round-1-" + r.renew)
 	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 1", Commit: "round-1-" + r.renew, Report: first})
@@ -459,7 +464,7 @@ func (r *handoffRecordsLive) rounds() {
 	r.note("read back: %s is in testing", r.renew)
 
 	tester := r.claimant(claim.RoleTester, r.renew, "ses_renew_tester")
-	task := tester.awaitPrompt(handoffLine(r.renew, "implement", 1), strings.TrimSpace(first))
+	task = tester.awaitPrompt(handoffLine(r.renew, "implement", 1), strings.TrimSpace(first))
 	r.note("the tester's shim was prompted: %q", task.Message)
 	failed := string(r.smallBody(r.renew, "test", "round 1 fails"))
 	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "a criterion fails", Verdict: "fail", Report: failed})
