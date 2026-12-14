@@ -57,7 +57,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 			t.Fatalf("the worker of the %s's step = %s, %v; want its own claim %s, no run of the step being open", tc.role, worker, err, own)
 		}
 		row, _ := record.StepRowOf(rows, step.Role, step.Task, step.Place.Position)
-		owed, err := PhaseWorkerOwedTurn(context.Background(), nil, ghrepo.Renames{}, nil, issue, step.Phase, row)
+		owed, err := PhaseWorkerOwedTurn(context.Background(), nil, ghrepo.Renames{}, nil, issue, step.Task, step.Phase, row)
 		if want := tc.want(step); err != nil || !owed || !reflect.DeepEqual(row, want) {
 			t.Fatalf("the %s's step's row = %+v, owed %t (%v); want %+v, owed its turn", tc.role, row, owed, err, want)
 		}
@@ -107,7 +107,7 @@ func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				owed, err := PhaseWorkerOwedTurn(ctx, m.engine.store, m.engine.cfg.RepositoryRenames, tx, child, step.Phase, row)
+				owed, err := PhaseWorkerOwedTurn(ctx, m.engine.store, m.engine.cfg.RepositoryRenames, tx, child, step.Task, step.Phase, row)
 				if err != nil {
 					return err
 				}
@@ -120,6 +120,59 @@ func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 			return nil
 		})
 	}
+}
+
+// A merger is owed its turn while its own task's pull request is open, whatever another task that
+// merges by itself holds. Tasks a and b of LEGION-208 need nothing, so each merges by itself. a's
+// retro completion moves a into its merge, whose merger runs on a's open #42; b stands at its
+// retro, where a person merged b's #45, so b, the last unfinished task in id order, is the task
+// the issue-wide merge row names.
+//
+// The fault it catches is a merger's owed turn judged on the issue-wide merge row (its control:
+// PhaseWorkerOwedTurn reading phaseFinishedByRun, under which b's merged #45 leaves a's silent
+// merger owed nothing).
+func TestAMergersOwedTurnReadsItsOwnTasksPullRequestBesideAnotherThatMerges(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Retro)
+	retro := record.TaskPlace{Kind: record.PlaceRetro}
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: retro},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: retro})
+	seedTaskBranch(t, pool, key, "a", claim.IssueBranch(key))
+	seedTaskBranch(t, pool, key, "b", "legion/LEGION-208.b")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: "sjawhar/legion", Number: 45,
+		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", MergeSHA: "merge-b", MergedAt: stepClock, Failing: []string{}})
+	taskMoves(t, pool, engine, key, "a", TriggerRetroCompleted, "")
+
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		step, open := readyStep(*issue, claim.RoleMerger)
+		if !open || step.Task != "a" {
+			t.Fatalf("premise: %s's merger step is %+v (open %t), want a's merge", key, step, open)
+		}
+		scope, err := engine.ScopeOfStep(ctx, tx, *issue, step)
+		if err != nil {
+			return err
+		}
+		row, err := engine.phaseRowOn(ctx, tx, *issue, scope.walk, claim.RoleMerger)
+		if err != nil {
+			return err
+		}
+		owed, err := PhaseWorkerOwedTurn(ctx, engine.store, engine.cfg.RepositoryRenames, tx, *issue, step.Task, step.Phase, row)
+		if err != nil {
+			return err
+		}
+		if !owed {
+			t.Fatalf("a's merger at %s is owed no turn while a's #42 is open, want owed: b's merged #45 is another task's merge", step.Phase)
+		}
+		return nil
+	})
 }
 
 // The silence reader matches the swept claim to its stored open run, then reads that task's
