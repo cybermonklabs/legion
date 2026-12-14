@@ -244,6 +244,9 @@ func (s *Store) QueueReadHolding(ctx context.Context, repo, groupSHA string) (me
 
 // PassedStagingFor returns the exact and applicable larger tested groups for one queue snapshot.
 // A prior queue stay or an older larger group cannot override the current final group.
+// An ended larger group applies only when its later members entered the queue after it passed.
+// The landing staging stays in flight while the bot enters its members one at a time, so a queue
+// read between two entries holds none of its later members; it applies without that evidence.
 func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mergebot.Member, at time.Time) (exact, prefix mergebot.Staging, hasExact, hasPrefix bool, err error) {
 	if len(members) == 0 {
 		return
@@ -291,7 +294,7 @@ func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mer
    cross join lateral (select `+stagingPassedAtSQL+` as at) passed
    where p.repo=$1 and p.prefix_key=$2::jsonb::text and p.is_whole=$3 and `+stagingAuthoritySQL+`
    and ($4::timestamptz is null or passed.at>$4) and passed.at<=$5
-   and ($3 or (
+   and ($3 or s.ended_at is null or (
      select count(queued.position)=jsonb_array_length(s.members)-$7::int
        and coalesce(bool_and(coalesce(queued.started_at>passed.at and queued.position>queued.previous_position,false)),false)
      from (
