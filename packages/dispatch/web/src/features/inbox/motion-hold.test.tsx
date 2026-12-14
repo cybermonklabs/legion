@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: bare movement, interruption, detached-node and same-task release/click probes need raw events.
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { useRef } from "react";
 
 import { userOnFakeClock } from "../../__tests__/user";
@@ -432,7 +431,8 @@ test("press lifetime H13 touch compatibility click follows pointerup and focus",
 });
 
 test("a press on the outer scrollbar does not hold the inner list's first data", async () => {
-  const user = userEvent.setup();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const view = render(<ChangingRoot data={undefined} version="list" />);
   try {
     await user.pointer({ keys: "[MouseLeft>]", target: screen.getByTestId("outer-scroller") });

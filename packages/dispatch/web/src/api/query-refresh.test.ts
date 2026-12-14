@@ -152,6 +152,9 @@ test("an older-page fetch does not lose a new comment announced during the first
   const key: QueryKey = ["comments", "CORE-1", "threads", { view: "conversation" }];
   type Page = { readonly before: string | null; readonly comments: readonly string[] };
   let newest = ["standing"];
+  // The first page's read is out until the row answers it; every later read answers at once.
+  const firstRead = Promise.withResolvers<void>();
+  let reads = 0;
   const observer = new InfiniteQueryObserver<
     Page,
     Error,
@@ -161,14 +164,14 @@ test("an older-page fetch does not lose a new comment announced during the first
   >(client, {
     getNextPageParam: (page) => page.before ?? undefined,
     initialPageParam: null,
-    queryFn: ({ pageParam }) => {
+    queryFn: async ({ pageParam }) => {
       const answer: Page =
         pageParam === null
           ? { before: "older", comments: [...newest] }
           : { before: null, comments: ["older"] };
-      const { promise, resolve } = Promise.withResolvers<Page>();
-      setTimeout(() => resolve(answer), 400);
-      return promise;
+      reads += 1;
+      if (reads === 1) await firstRead.promise;
+      return answer;
     },
     queryKey: key,
     retry: false,
@@ -176,10 +179,13 @@ test("an older-page fetch does not lose a new comment announced during the first
   });
   const stop = observer.subscribe(() => {});
   try {
+    // The first page's read is out from 0 to 400 ms; the new comment's event arrives at 100 ms.
     await advance(100);
     newest = ["new", "standing"];
     refreshQueries(client, [{ queryKey: ["comments", "CORE-1"] }]);
     await advance(300);
+    firstRead.resolve();
+    await settle();
     const nextPage = observer.fetchNextPage();
     await advance(3_000);
     await nextPage;

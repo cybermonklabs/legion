@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { waitFor } from "@testing-library/react";
 
+import { stepPageTasks } from "../../__tests__/page-tasks";
 import { type BlockPlaces, watchBlockPlaces } from "./block-places";
 import { blockOffsets } from "./marks";
 
@@ -474,18 +475,22 @@ test("a settle no layout reports is answered in the task after, with every block
 });
 
 test("dispose stops every watch and drops a settle still waiting", async () => {
-  const { block, places, reports, root } = editor();
-  places.settle();
-  places.dispose();
-  resized([block("last"), 600, 40], [root, 500, 400]);
-  block("first").remove();
-  await recorded();
-  // Drive the fallback's window timer queue, not the global fake clock.
-  // An uncancelled fallback on this queue would run before this sentinel.
-  const sentinel = Promise.withResolvers<void>();
-  window.setTimeout(sentinel.resolve, 0);
-  await sentinel.promise;
-  expect(reports).toEqual({ changed: 0, laidOut: 0 });
+  // The window's zero-delay timers are held, so a fallback the settle armed is one held here
+  // until dispose clears it.
+  const fallbacks = stepPageTasks();
+  try {
+    const { block, places, reports, root } = editor();
+    places.settle();
+    expect(fallbacks.pending()).toBe(1);
+    places.dispose();
+    expect(fallbacks.pending()).toBe(0);
+    resized([block("last"), 600, 40], [root, 500, 400]);
+    block("first").remove();
+    await recorded();
+    expect(reports).toEqual({ changed: 0, laidOut: 0 });
+  } finally {
+    fallbacks.restore();
+  }
 });
 
 test("opposite block resizes invalidate places even when the root keeps the same height", () => {

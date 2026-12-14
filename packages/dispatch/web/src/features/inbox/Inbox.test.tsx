@@ -45,7 +45,12 @@ import { permutations } from "../../__tests__/permutations";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import { expectSameElements } from "../../__tests__/same-elements";
-import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import {
+  endWindowScroll,
+  type WatchedScroll,
+  WINDOW_SCROLL_END_MS,
+  watchScrolls,
+} from "../../__tests__/scroll-box";
 import {
   answerArtifactReviews,
   answerAskAnswers,
@@ -83,7 +88,6 @@ import type {
   Artifact,
   ArtifactReview,
   AskRead,
-  AskSnooze,
   Comment,
   CredentialPendingRow,
   DispatchEvent,
@@ -5609,15 +5613,16 @@ test("a snooze's Retry is of the ask its press was of, under its key, from the c
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
     view.rerender(drawn("ask-a"));
-    // Dispatch answers the Retry once the clock moves on, so what its landing does to the
-    // Inbox's writes runs inside that move (`tick`), not inside the click that made the attempt,
-    // which user-event lets run outside `act`.
-    snoozeAsk.mockImplementation((_id, { snoozed_until }) => {
-      const { promise, resolve } = Promise.withResolvers<AskSnooze>();
-      setTimeout(() => resolve({ snoozed_until }), 100);
-      return promise;
+    // Dispatch answers the Retry once the press is out, inside `act`, so what its landing does
+    // to the Inbox's writes runs there and not inside the click that made the attempt, which
+    // user-event lets run outside `act`.
+    const landing = Promise.withResolvers<void>();
+    snoozeAsk.mockImplementation(async (_id, { snoozed_until }) => {
+      await landing.promise;
+      return { snoozed_until };
     });
     await user.click(screen.getByRole("button", { name: "Retry" }));
+    await act(async () => landing.resolve());
     await tick(1_000);
     expect(screen.getByRole("status").textContent).toBe("");
 
@@ -11941,7 +11946,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     >;
     const construct = nodeViews.ask;
     if (construct === undefined) throw new Error("the ask node view was not installed");
-    act(() => {
+    await act(async () => {
       editor.root.append(construct(askBlockNode("block-a", mine.question)).dom);
     });
     const card = await within(pane).findByTestId("ask-ask-mine");
@@ -13812,7 +13817,9 @@ for (const surface of INBOX_RETRY_SURFACES) {
           ? "order 2, refused before the move: the card where Retry was pressed says it as its one alert, and A's row and the card drawn again say it as text"
           : "order 3, refused after the move and the return: the card drawn again says it as its one alert, and A's row and the card drawn after that say it as text";
     test(`refused own Retry in the Inbox: ${surface.name}, ${when}, and Pending changes has no alert`, async () => {
-      const user = userEvent.setup();
+      // The approval's document opens only once the selection settles (`documentSettle`).
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
       const narrow = widenToReadingPane();
       const restoreReads = surface.reads();
       const sent = surface.answered();
@@ -13895,6 +13902,7 @@ for (const surface of INBOX_RETRY_SURFACES) {
         expectPendingChangesQuiet();
       } finally {
         unmount();
+        realClock();
         narrow();
         writes.clear();
         sent.mockRestore();
@@ -15539,12 +15547,21 @@ function openDismissed(
 }
 
 describe("the Dismissed window", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    setPeriodForTests("dismissedScrollEndReset", WINDOW_SCROLL_END_MS);
+  });
+
+  afterEach(() => {
+    if (jest.isFakeTimers()) realClock();
+  });
+
   test.each(["page", "narrow page", "phone page"] as const)(
     "%s: Select all redraws an undrawn last mark wholly clear of the bar that stays",
     async (where) => {
       const phone = where === "phone page";
       const view = openDismissed(() => [dismissedThreads(80)], where);
-      const user = userEvent.setup();
+      const user = userOnFakeClock();
       try {
         await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
         const box = view.box();
@@ -15655,7 +15672,7 @@ describe("the Dismissed window", () => {
     { delta: -1, key: "k", where: "drawer" },
   ] as const)("$where: $key steps from a windowed-out row", async ({ delta, key, where }) => {
     const view = openDismissed(() => [dismissedThreads(80)], where);
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     try {
       await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
       expect(selectedIds()).toEqual([]);
@@ -15695,7 +15712,7 @@ describe("the Dismissed window", () => {
     const loaded = dismissedThreads(80);
     let held = loaded;
     const view = openDismissed(() => [held], "narrow page");
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     try {
       await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
       await scrollDismissed(window, 22 * DISMISSED_STRIDE_PX);
@@ -15759,7 +15776,7 @@ describe("the Dismissed window", () => {
   test("a row another tab restores stays drawn in its place while it stays the row under the hand, the focus inside it and nothing scrolled, and once it is not the view draws it no more", async () => {
     let held = dismissedThreads(30);
     const view = openDismissed(() => [held]);
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     try {
       const id = dismissedId(3);
       await waitFor(() => expect(rowIds()).toContain(id));
@@ -15809,7 +15826,7 @@ describe("the Dismissed window", () => {
     "beside the list, a step taken before the window draws the row the step before it selected: $change",
     async ({ cancelled, key }) => {
       const view = openDismissed(() => [dismissedThreads(80)]);
-      const user = userEvent.setup();
+      const user = userOnFakeClock();
       try {
         await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
         await endWindowScroll();
@@ -15860,7 +15877,7 @@ describe("the Dismissed window", () => {
     "in list mode, a step taken before the window draws: $change",
     async ({ blurred, key }) => {
       const view = openDismissed(() => [dismissedThreads(80)], "narrow page");
-      const user = userEvent.setup();
+      const user = userOnFakeClock();
       try {
         await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
         await endWindowScroll();
@@ -15907,7 +15924,7 @@ describe("the Dismissed window", () => {
 
   test("in list mode, j,j,Shift+j,Shift+k before the window draws keeps the intended range and endpoint", async () => {
     const view = openDismissed(() => [dismissedThreads(80)], "narrow page");
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     try {
       await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
       await endWindowScroll();
@@ -15943,7 +15960,7 @@ describe("the Dismissed window", () => {
 
   test("beside the list, Escape,j before the window draws re-owns the column request from the list's own stop", async () => {
     const view = openDismissed(() => [dismissedThreads(80)]);
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     try {
       await waitFor(() => expect(rowIds()).toContain(dismissedId(5)));
       const origin = dismissedId(5);
@@ -15982,7 +15999,7 @@ describe("the Dismissed window", () => {
     "%s: Shift+j before the window draws extends the range at selection or list-focus landing",
     async (where) => {
       const view = openDismissed(() => [dismissedThreads(80)], where);
-      const user = userEvent.setup();
+      const user = userOnFakeClock();
       try {
         await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
         await endWindowScroll();
@@ -16017,7 +16034,7 @@ describe("the Dismissed window", () => {
 
   test("`j` from the row in hand at the window's end draws the next row and brings it into view", async () => {
     const view = openDismissed(() => [dismissedThreads(40)]);
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     try {
       await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
       await endWindowScroll();
@@ -16053,7 +16070,7 @@ describe("the Dismissed window", () => {
     const loaded = dismissedThreads(60);
     let held = loaded;
     const view = openDismissed(() => [held], "drawer");
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     try {
       await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
       await endWindowScroll();
@@ -16131,7 +16148,7 @@ describe("the Dismissed window", () => {
   // sight or not, where a hand-off that read only the drawn rows would land on another row's mark.
   test("Clear selection, with the row marked last scrolled out of the window, has the window draw that row and lands the focus on its mark", async () => {
     const view = openDismissed(() => [dismissedThreads(60)]);
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     try {
       const marked = dismissedId(5);
       await waitFor(() => expect(rowIds()).toContain(marked));
@@ -16171,7 +16188,7 @@ describe("the Dismissed window", () => {
       held = held.filter((thread) => !named.has(`reply:${thread.thread_id}`));
       return taken;
     });
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     try {
       const marked = dismissedId(5);
       const destination = dismissedId(6);
@@ -16243,7 +16260,7 @@ describe("the Dismissed window", () => {
     const view = openDismissed(() => [dismissedThreads(1)]);
     const answer = Promise.withResolvers<{ dismissed: number }>();
     answerInboxDismisses().mockReturnValue(answer.promise);
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     try {
       const only = dismissedId(1);
       await waitFor(() => expect(rowIds()).toEqual([only]));

@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -734,7 +735,7 @@ test("b and the menu's Ask back send nothing while a picture pasted into the box
     await user.click(item);
     await user.keyboard("{Escape}");
     // Nothing went out: a send would have been made before these lines.
-    await Bun.sleep(20);
+    await act(setImmediate);
     expect(posted).not.toHaveBeenCalled();
 
     land();

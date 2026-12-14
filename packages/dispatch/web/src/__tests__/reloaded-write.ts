@@ -5,6 +5,7 @@ import { waitFor } from "@testing-library/react";
 import type { WriteRequest } from "../api/client";
 import { KEPT_SEND_RESUME_MS } from "../features/writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../features/writes/write-store";
+import { setPeriodForTests } from "../lib/periods";
 
 /**
  * A reload of a page that kept a write, as a surface's rows of `nothing went out` and `unknown
@@ -74,6 +75,7 @@ export function reloadWith(
   key: string,
   kept: Record<string, unknown>
 ): { readonly client: QueryClient; readonly writes: Writes } {
+  setPeriodForTests("keptSendResume", KEPT_SEND_RESUME_MS);
   window.sessionStorage.setItem(
     `dispatch.write:${key}`,
     JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000 })

@@ -65,9 +65,7 @@ test("the fallback holds the desktop column's place at the width the margin draw
     const place = drawnFallback(DESKTOP_WIDTH, ISSUE_PATH, { width });
     expect(place, `a width of ${width}`).not.toBeNull();
     expect(place?.getAttribute("aria-hidden"), `a width of ${width}`).toBe("true");
-    expect(place?.getAttribute("class"), `a width of ${width}`).toBe(
-      `hidden ${MARGIN_COLUMN_CLASS}`
-    );
+    expect(place, `a width of ${width}`).toHaveClass("hidden", MARGIN_COLUMN_CLASS);
     expect((place as HTMLElement | null)?.style.width, `a width of ${width}`).toBe(drawnWidth);
     expect(place?.childNodes.length, `a width of ${width}`).toBe(0);
   }

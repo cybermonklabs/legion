@@ -184,7 +184,7 @@ test("a requirement draws its words in the content hole, its marks slot last in 
   expect(references.nextElementSibling).toBeNull();
   for (const slot of [marks, references]) {
     expect(slot.tagName).toBe("DIV");
-    expect(slot.className).toBe("not-prose");
+    expect(slot).toHaveClass("not-prose");
     expect(slot.getAttribute("contenteditable")).toBe("false");
     expect(slot.textContent).toBe("");
   }

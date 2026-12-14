@@ -30,6 +30,7 @@ import {
 import { asksWaitingCountQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
@@ -1284,6 +1285,7 @@ test("a kept snooze made again after a kept un-snooze is a snooze to its own mom
   });
   // Page 2 of a reload: both pressed longer ago than KEPT_SEND_RESUME_MS, the un-snooze last, so
   // the control shows it first.
+  setPeriodForTests("keptSendResume", KEPT_SEND_RESUME_MS);
   for (const [index, { key, kept }] of [snooze, unsnooze].entries()) {
     window.sessionStorage.setItem(
       `dispatch.write:${key}`,

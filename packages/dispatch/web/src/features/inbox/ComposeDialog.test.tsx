@@ -29,6 +29,7 @@ import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { agentsQuery } from "../refs/agent-registry";
+import { knownSessionQuery } from "../refs/known-sessions";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -463,19 +464,24 @@ test.each([1, 2])(
 // it (`knownSessionQuery`), once the registry has answered, some hundreds of milliseconds after
 // the mention is written. A row that runs that long, as each row does on a loaded machine, must
 // answer that read: "the issue comment cap counts distinct deliverable parties with 1 selected"
-// sends it unanswered when the machine is slow. The wait below stands for that machine.
+// sends it unanswered when the machine is slow. This row moves the clock on until that read has
+// been answered, as a slow machine does.
 test("a mention of an unlisted session reads nothing the test does not answer", async () => {
-  const user = userEvent.setup();
   const dialog = renderDialog();
   const listIssues = mockIssueList();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   try {
     await pickRecipients(user, ["Planner"]);
     await pickIssue(user);
     await write(user, "Comment", "[@Extra](dispatch://agent/extra-0) Status, please.");
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    });
+    await waitFor(() =>
+      expect(dialog.queryClient.getQueryState(knownSessionQuery("extra-0").queryKey)?.data).toEqual(
+        { known: false, title: undefined }
+      )
+    );
   } finally {
+    realClock();
     listIssues.mockRestore();
     dialog.restore();
   }
@@ -1705,14 +1711,13 @@ async function stopCompose(user: UserEvent, kind: keyof typeof STOPPED_NOTES): P
   expect(pane.getByText(STOPPED_NOTES[kind])).toBeVisible();
 }
 
-/** Rejects with `error` on the fake clock's next millisecond, inside the `tick` after a press,
- *  rather than at once. A send Dispatch refuses at once settles its composer's hold on the send's
- *  name (`useSending`) a few turns after the press's own wrapper has let go of `act`, so the
- *  dialog would draw that update outside it. */
-function refuseOnNextTick(error: Error): Promise<never> {
+/** A refusal of a send that the row gives (`give`) inside `act` once the press is out, rather
+ *  than at once. A send Dispatch refuses at once settles its composer's hold on the send's name
+ *  (`useSending`) a few turns after the press's own wrapper has let go of `act`, so the dialog
+ *  would draw that update outside it. */
+function heldRefusal(error: Error): { readonly promise: Promise<never>; give(): Promise<void> } {
   const { promise, reject } = Promise.withResolvers<never>();
-  setTimeout(() => reject(error), 1);
-  return promise;
+  return { give: () => act(async () => reject(error)), promise };
 }
 
 test.each([
@@ -1744,12 +1749,17 @@ test.each([
   const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
   // A real reload releases issue comments to Pending changes. Supply its interruption error to
   // the mounted editor's real write store to exercise the decision over that kept state. A
-  // refusal or an interruption comes on the next tick (`refuseOnNextTick`).
+  // refusal or an interruption is given once the press is out (`heldRefusal`).
+  const refused =
+    state === "refused"
+      ? heldRefusal(refusal)
+      : state === "interrupted"
+        ? heldRefusal(interrupted)
+        : undefined;
   const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
     bounds.sent?.(request);
-    if (state === "refused") return refuseOnNextTick(refusal);
-    if (state === "interrupted") return refuseOnNextTick(interrupted);
-    throw unavailable;
+    if (refused === undefined) throw unavailable;
+    return refused.promise;
   });
   const listIssues = mockIssueList();
   const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
@@ -1786,6 +1796,7 @@ test.each([
       await stopCompose(user, "comment");
     } else {
       await user.click(pane.getByRole("button", { name: "Send" }));
+      await refused?.give();
       await tick(0);
       if (state === "expired") await jump(IDEMPOTENCY_KEY_TTL_MS);
     }
@@ -2146,8 +2157,10 @@ test("a returning recipient can send to another issue and still retry the origin
     expect(pane.getByText(directWarning)).toBeVisible();
     expect(screen.queryByRole("region", { name: "Pending changes" })).not.toBeInTheDocument();
     const changedAt = send.mock.calls.length;
-    send.mockImplementationOnce(() => refuseOnNextTick(refusal));
+    const refused = heldRefusal(refusal);
+    send.mockImplementationOnce(() => refused.promise);
     await user.click(pane.getByRole("button", { name: "Send" }));
+    await refused.give();
     await tick(0);
     expect(pane.getByText(`Couldn't send — ${refusal.message}`)).toBeVisible();
     expect(pane.getByText(directWarning)).toBeVisible();

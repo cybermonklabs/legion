@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -2242,11 +2243,7 @@ async function expectNothingDrawnAtTheFirstVersion(answer: CoverageAnswer): Prom
       expect(state?.fetchStatus).toBe("idle");
       expect(state?.status).not.toBe("pending");
     });
-    await act(async () => {
-      const turn = Promise.withResolvers<void>();
-      setTimeout(turn.resolve, 0);
-      await turn.promise;
-    });
+    await act(setImmediate);
 
     expect(coverageDrawn(panel)).toEqual(NOTHING_DRAWN);
   } finally {

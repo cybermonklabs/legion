@@ -289,7 +289,7 @@ test("display entry draws a Go display tree (a-marked-snippet) with server marks
 
     const before = host.firstElementChild;
     expect(before?.tagName).toBe("DIV");
-    expect(before?.className).toBe(REMOVED);
+    expect(before?.classList.contains(REMOVED)).toBe(true);
     expect(before?.textContent).toBe("A removed paragraph.");
     expect(before?.nextElementSibling).toBe(paragraph);
     expect(drawn(paragraph, REMOVED_WORDS)).toEqual(["then "]);

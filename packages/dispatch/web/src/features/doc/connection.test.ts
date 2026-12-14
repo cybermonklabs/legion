@@ -27,7 +27,7 @@ import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "li
 import { createElement } from "react";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
-import { jump, onFakeClock, onRealTurns, realClock } from "../../__tests__/fake-clock";
+import { jump, onRealTurns, realClock } from "../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";
@@ -341,26 +341,24 @@ test("unknown outcome: an edit typed while the socket is down is named at once",
         serveInYgoOrder(socket, server, "read-write", artifact);
         await waitFor(() => expect(synced()).toBe(true));
 
-        await onFakeClock(async () => {
-          socket.drop();
-          expect(statuses).toContain("offline");
-          typeInto(connection.doc, "typed while offline");
-          await onRealTurns(() => pending.at(-1)?.count === 1, "the offline edit is kept");
-          expect(OpenSocket.opened).toHaveLength(1);
+        socket.drop();
+        expect(statuses).toContain("offline");
+        typeInto(connection.doc, "typed while offline");
+        await onRealTurns(() => pending.at(-1)?.count === 1, "the offline edit is kept");
+        expect(OpenSocket.opened).toHaveLength(1);
 
-          const dot = render(
-            createElement(ConnectionDot, { connection: "offline", pending: pending.at(-1) })
+        const dot = render(
+          createElement(ConnectionDot, { connection: "offline", pending: pending.at(-1) })
+        );
+        try {
+          expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
+          dot.rerender(
+            createElement(ConnectionDot, { connection: "connecting", pending: pending.at(-1) })
           );
-          try {
-            expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
-            dot.rerender(
-              createElement(ConnectionDot, { connection: "connecting", pending: pending.at(-1) })
-            );
-            expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
-          } finally {
-            dot.unmount();
-          }
-        });
+          expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
+        } finally {
+          dot.unmount();
+        }
       },
       0.999
     );
@@ -380,31 +378,29 @@ test("unknown outcome: a connected edit is named at the deadline and cleared by 
       await waitFor(() => expect(synced()).toBe(true));
       expect(statuses.at(-1)).toBe("connected");
 
-      await onFakeClock(async () => {
-        const indicator = () =>
-          createElement(ConnectionDot, { connection: "connected", pending: pending.at(-1) });
-        const dot = render(indicator());
-        try {
-          typeInto(connection.doc, "sent without acknowledgement");
-          expect(syncPayloads(socket, artifact, 2)).toHaveLength(1);
-          await onRealTurns(() => pending.at(-1)?.count === 1, "the sent edit is kept");
-          dot.rerender(indicator());
-          expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
+      const indicator = () =>
+        createElement(ConnectionDot, { connection: "connected", pending: pending.at(-1) });
+      const dot = render(indicator());
+      try {
+        typeInto(connection.doc, "sent without acknowledgement");
+        expect(syncPayloads(socket, artifact, 2)).toHaveLength(1);
+        await onRealTurns(() => pending.at(-1)?.count === 1, "the sent edit is kept");
+        dot.rerender(indicator());
+        expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
 
-          // Each jump includes a final 1 ms turn, so these stop just before and then at the deadline.
-          await jump(SEND_DEADLINE_MS - 2);
-          expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
-          await jump(0);
-          expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
+        // Each jump includes a final 1 ms turn, so these stop just before and then at the deadline.
+        await jump(SEND_DEADLINE_MS - 2);
+        expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
+        await jump(0);
+        expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
 
-          answerUpdates(socket, server, artifact);
-          await onRealTurns(() => pending.at(-1)?.count === 0, "the acknowledged edit clears");
-          dot.rerender(indicator());
-          expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
-        } finally {
-          dot.unmount();
-        }
-      });
+        answerUpdates(socket, server, artifact);
+        await onRealTurns(() => pending.at(-1)?.count === 0, "the acknowledged edit clears");
+        dot.rerender(indicator());
+        expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
+      } finally {
+        dot.unmount();
+      }
     });
   } finally {
     server.destroy();
@@ -1111,53 +1107,43 @@ test.each([
 // again, so it stops, and the host, told once, reads the document again.
 test("a close with the deleted code stops the provider's reconnect and tells the host once", async () => {
   const artifact = artifactId();
-  try {
-    await withProvider(
-      artifact,
-      async ({ deletedSinceOpened }) => {
-        jest.useFakeTimers();
-        await settle();
-        const first = OpenSocket.opened[0] as OpenSocket;
-        first.receive(authenticatedFrame("read-write", artifact));
-        first.closeWith(DOCUMENT_DELETED_CLOSE_CODE);
-        await settle();
-        expect(deletedSinceOpened()).toBe(1);
-        jest.advanceTimersByTime(60_000);
-        await settle();
-        expect(OpenSocket.opened).toHaveLength(1);
-        expect(deletedSinceOpened()).toBe(1);
-      },
-      0.999
-    );
-  } finally {
-    jest.useRealTimers();
-  }
+  await withProvider(
+    artifact,
+    async ({ deletedSinceOpened }) => {
+      await settle();
+      const first = OpenSocket.opened[0] as OpenSocket;
+      first.receive(authenticatedFrame("read-write", artifact));
+      first.closeWith(DOCUMENT_DELETED_CLOSE_CODE);
+      await settle();
+      expect(deletedSinceOpened()).toBe(1);
+      jest.advanceTimersByTime(60_000);
+      await settle();
+      expect(OpenSocket.opened).toHaveLength(1);
+      expect(deletedSinceOpened()).toBe(1);
+    },
+    0.999
+  );
 });
 
 // The control of the row above: any other close is a dropped connection, which the provider
 // answers by reconnecting and which the host is not told of.
 test("a close with another code reconnects and tells the host nothing", async () => {
   const artifact = artifactId();
-  try {
-    await withProvider(
-      artifact,
-      async ({ deletedSinceOpened }) => {
-        jest.useFakeTimers();
-        await settle();
-        const first = OpenSocket.opened[0] as OpenSocket;
-        first.receive(authenticatedFrame("read-write", artifact));
-        first.closeWith(DOCUMENT_DELETED_CLOSE_CODE + 1);
-        await settle();
-        jest.advanceTimersByTime(60_000);
-        await settle();
-        expect(OpenSocket.opened).toHaveLength(2);
-        expect(deletedSinceOpened()).toBe(0);
-      },
-      0.999
-    );
-  } finally {
-    jest.useRealTimers();
-  }
+  await withProvider(
+    artifact,
+    async ({ deletedSinceOpened }) => {
+      await settle();
+      const first = OpenSocket.opened[0] as OpenSocket;
+      first.receive(authenticatedFrame("read-write", artifact));
+      first.closeWith(DOCUMENT_DELETED_CLOSE_CODE + 1);
+      await settle();
+      jest.advanceTimersByTime(60_000);
+      await settle();
+      expect(OpenSocket.opened).toHaveLength(2);
+      expect(deletedSinceOpened()).toBe(0);
+    },
+    0.999
+  );
 });
 
 test("unknown outcome: a connected document whose every edit is acknowledged within half a second names no unconfirmed edit through 35 s of typing", async () => {
@@ -1171,51 +1157,49 @@ test("unknown outcome: a connected document whose every edit is acknowledged wit
       await waitFor(() => expect(synced()).toBe(true));
       expect(statuses.at(-1)).toBe("connected");
 
-      await onFakeClock(async () => {
-        // The host draws the indicator again at each pending state it is told of, as the
-        // document page does.
-        const seen: string[] = [];
-        const indicator = () =>
-          createElement(ConnectionDot, { connection: "connected", pending: pending.at(-1) });
-        const dot = render(indicator());
-        const drawn = (at: number) => {
-          dot.rerender(indicator());
-          const text = dot.getByRole("status").textContent ?? "";
-          if (text !== "connected") seen.push(`${at} ms: ${text}`);
-        };
-        try {
-          // A keystroke every 200 ms, each acknowledged by the room 400 ms after it was typed:
-          // no edit goes unacknowledged for more than half a second, though one always is.
-          let answered = 0;
-          for (let step = 0; step < 175; step += 1) {
-            const at = step * 201;
-            typeInto(connection.doc, "x");
-            const updates = syncPayloads(socket, artifact, 2);
-            expect(updates).toHaveLength(step + 1);
+      // The host draws the indicator again at each pending state it is told of, as the
+      // document page does.
+      const seen: string[] = [];
+      const indicator = () =>
+        createElement(ConnectionDot, { connection: "connected", pending: pending.at(-1) });
+      const dot = render(indicator());
+      const drawn = (at: number) => {
+        dot.rerender(indicator());
+        const text = dot.getByRole("status").textContent ?? "";
+        if (text !== "connected") seen.push(`${at} ms: ${text}`);
+      };
+      try {
+        // A keystroke every 200 ms, each acknowledged by the room 400 ms after it was typed:
+        // no edit goes unacknowledged for more than half a second, though one always is.
+        let answered = 0;
+        for (let step = 0; step < 175; step += 1) {
+          const at = step * 201;
+          typeInto(connection.doc, "x");
+          const updates = syncPayloads(socket, artifact, 2);
+          expect(updates).toHaveLength(step + 1);
+          await onRealTurns(
+            () => pending.at(-1)?.count === updates.length - answered,
+            "the keystroke is kept"
+          );
+          drawn(at);
+          if (answered < updates.length - 2) {
+            Y.applyUpdate(server, updates[answered] as Uint8Array);
+            socket.receive(syncStatusFrame(true, artifact));
+            answered += 1;
             await onRealTurns(
               () => pending.at(-1)?.count === updates.length - answered,
-              "the keystroke is kept"
+              "the acknowledged keystroke clears"
             );
             drawn(at);
-            if (answered < updates.length - 2) {
-              Y.applyUpdate(server, updates[answered] as Uint8Array);
-              socket.receive(syncStatusFrame(true, artifact));
-              answered += 1;
-              await onRealTurns(
-                () => pending.at(-1)?.count === updates.length - answered,
-                "the acknowledged keystroke clears"
-              );
-              drawn(at);
-            }
-            await jump(200);
           }
-          answerUpdates(socket, server, artifact);
-          await onRealTurns(() => pending.at(-1)?.count === 0, "every edit is acknowledged");
-          expect(seen).toEqual([]);
-        } finally {
-          dot.unmount();
+          await jump(200);
         }
-      });
+        answerUpdates(socket, server, artifact);
+        await onRealTurns(() => pending.at(-1)?.count === 0, "every edit is acknowledged");
+        expect(seen).toEqual([]);
+      } finally {
+        dot.unmount();
+      }
     });
   } finally {
     server.destroy();
