@@ -17,10 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchblocks"
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
 
 const requestTimeout = 10 * time.Second
