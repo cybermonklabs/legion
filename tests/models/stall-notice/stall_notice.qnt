@@ -356,12 +356,13 @@ module stall_notice {
     (p == IMPLEMENTING and impl >= 0) or (impl >= 0 and indexIn(env.line, p) > impl)
   }
 
-  /// classify.MergeComesNext.
+  /// classify.MergeComesNext: in accepting, where no step of the task follows it, so the next phase
+  /// of the line is the retro, or the merge on the line whose retro runs beside the merge.
   def mergeComesNext(p: str): bool =
     if (p == RETRO or p == MERGING) true
     else if (p == ACCEPTING) {
       val at = indexIn(env.line, ACCEPTING)
-      at >= 0 and at + 1 < env.line.length() and env.line[at + 1] == RETRO
+      at >= 0 and at + 1 < env.line.length() and Set(RETRO, MERGING).contains(env.line[at + 1])
     } else false
 
   /// classify.ConflictDefersForRound.
@@ -622,19 +623,33 @@ module stall_notice {
     }
 
   /// Whether a merge-forward row is no longer owed to its role (workflow's leftMergeForwardAt).
-  pure def rowStale(m: Row, x: Record): bool =
+  /// MAIN_RULES judges a withdrawal as `main` at 824cea7ea76f did, by the ask the record holds.
+  def rowStale(m: Row, x: Record): bool =
     or {
       not(inWorkflow(x.phase)),
       x.head < 0,
       x.prState != OPEN,
       m.role == MERGER and x.phase != MERGING,
-      x.ask.head < 0,
-      x.ask.head != m.head,
-      (m.kind == ASK or m.kind == HOLD) and x.ask.landed,
-      m.kind == ASK and m.role != x.ask.role,
-      (m.kind == ASK or m.kind == HOLD) and not(owedAt(x.ask, x.phase)),
-      m.kind == WITHDRAWN and x.ask.role == IMPLEMENTER and owedAt(x.ask, x.phase),
+      if (m.kind == WITHDRAWN and not(MAIN_RULES)) withdrawalStale(m, x)
+      else or {
+        x.ask.head < 0,
+        x.ask.head != m.head,
+        (m.kind == ASK or m.kind == HOLD) and x.ask.landed,
+        m.kind == ASK and m.role != x.ask.role,
+        (m.kind == ASK or m.kind == HOLD) and not(owedAt(x.ask, x.phase)),
+        m.kind == WITHDRAWN and x.ask.role == IMPLEMENTER and owedAt(x.ask, x.phase),
+      },
     }
+
+  /// workflow's withdrawalLeft. With no merge forward recorded, a withdrawal goes where a merge
+  /// forward stands where the task stands (mergeForwardStands), except to the agent of the
+  /// implementation step it stands at (implementationAgent), whose own work is the merge: the ask
+  /// was dropped with the stretch of work it was asked in, and its role is told to stop merging
+  /// wherever the task went from there. With one, it goes while that ask is of the row's head and
+  /// the row's role does not owe it again where the issue stands.
+  def withdrawalStale(m: Row, x: Record): bool =
+    if (x.ask.head < 0) not(mergeForwardStands(x.phase)) or (x.phase == IMPLEMENTING and m.role == IMPLEMENTER)
+    else x.ask.head != m.head or (x.ask.role == m.role and owedAt(x.ask, x.phase))
 
   // ---------------------------------------------------------------------------------------------
   // The watch: each step's rows judged against the claims, from the state around the step and
@@ -1092,15 +1107,16 @@ module stall_notice {
 
   /// One read of GitHub for an owed read: GitHub answers for the head it holds, and a CONFLICTING
   /// answer carries the base's rules, whose read can fail (daemon's applyMergeability,
-  /// readBaseRules). A handoff or start read follows the head first (followHead). A ladder reads
-  /// again while GitHub answers `unknown`; a handoff read reads once; a start read, and merging's
-  /// one read of a base push, hand an `unknown` to a ladder (the base's follow reads).
+  /// readBaseRules). Every read follows a newer head GitHub shows first (followHead), and the
+  /// synchronize it applies owes a ladder of its own. A ladder reads again while GitHub answers
+  /// `unknown`; a handoff read reads once; a start read, and merging's one read of a base push,
+  /// hand an `unknown` to a ladder (the base's follow reads).
   action readWith(i: str, ruleFail: bool): bool = all {
     val x = rec.get(i)
     val m = mem.get(i)
     val g = gh.get(i)
     val ans = answerOf(i, ruleFail)
-    val follows = (m.owed.contains(HANDOFF) or m.owed.contains(START)) and g.head > x.head
+    val follows = g.head > x.head
     val f = if (follows) headMoved(i, x, g.head) else { r: x, rows: Set() }
     all {
       m.owed.size() > 0,
@@ -1129,14 +1145,18 @@ module stall_notice {
 
   /// The durable second read of a first CONFLICTING read (daemon's conflictConfirm), due once
   /// CONFIRM_TICKS have passed. It ends with no read where the pull request is not open or the head
-  /// moved (conflictReadLeft). An `unknown` answer is read again (giveUp false), or after its last
-  /// attempt ends the first read (intake.ConflictConfirmDone) and hands the head to a ladder.
+  /// moved (conflictReadLeft). A read follows a newer head GitHub shows first, as readWith's does.
+  /// An `unknown` answer is read again (giveUp false), or after its last attempt ends the first
+  /// read (intake.ConflictConfirmDone) and hands the head to a ladder.
   action confirmRowWith(i: str, ruleFail: bool, giveUp: bool): bool = all {
     val x = rec.get(i)
     val m = mem.get(i)
     val g = gh.get(i)
     val ans = answerOf(i, ruleFail)
     val left = x.prState != OPEN or x.head != x.first.head or g.state != OPEN
+    val follows = not(left) and g.head > x.head
+    val f = if (follows) headMoved(i, x, g.head) else { r: x, rows: Set() }
+    val owed = if (follows and headMoveRead(x.phase)) m.owed.union(Set(LADDER)) else m.owed
     all {
       x.first.row,
       x.first.age >= CONFIRM_TICKS,
@@ -1146,15 +1166,18 @@ module stall_notice {
         rec' = rec.set(i, { ...x, first: { ...x.first, row: false } }),
         mem' = mem,
       } else if (ans.mergeable == UNKNOWN) all {
-        rec' = if (giveUp) rec.set(i, { ...x, first: noFirst }) else rec,
-        mem' = if (giveUp) mem.set(i, { ...m, owed: m.owed.union(Set(LADDER)) }) else mem,
+        rec' = rec.set(i, if (giveUp) { ...f.r, first: noFirst } else f.r),
+        mem' = mem.set(i, { ...m, owed: if (giveUp) owed.union(Set(LADDER)) else owed }),
       } else all {
-        rec' = rec.set(i, { ...x, first: { ...x.first, row: false } }),
-        mem' = mem.set(i, { ...m, inflight: m.inflight.append(ans) }),
+        rec' = rec.set(i, { ...f.r, first: { ...f.r.first, row: false } }),
+        mem' = mem.set(i, { owed: owed, inflight: m.inflight.append(ans) }),
       },
+      outbox' = outbox.union(kept(f.rows)),
+      watch' = if (follows) watched(watch, i, f.r, f.rows) else watch,
+      net' = if (follows) { ...net, heads: net.heads.set(i, net.heads.get(i).select(h => h > g.head)) } else net,
       env' = if (not(left) and ans.rulesUnread) { ...env, spent: { ...env.spent, ruleFails: env.spent.ruleFails + 1 } } else env,
     },
-    gh' = gh, net' = net, outbox' = outbox, live' = live, watch' = watch,
+    gh' = gh, live' = live,
   }
 
   action confirmRow(i: str): bool = {
@@ -1250,8 +1273,14 @@ module stall_notice {
   /// request once at start (readIssuesAtStart). Outbox rows, the record and the marks stay.
   action restart: bool = all {
     env.spent.restarts < env.limits.restarts,
-    // readIssuesAtStart reads the pull requests the record holds open (issuesInWorkflow).
-    mem' = mem.keys().mapBy(i => { owed: if (rec.get(i).head >= 0 and rec.get(i).prState == OPEN) Set(START) else Set(), inflight: List() }),
+    // readIssuesAtStart reads each pull request the record holds open (issuesInWorkflow), and the
+    // branch of each task that has started, its phase on the line, with none recorded
+    // (taskBranchesUnrecorded): the pull request GitHub holds open there is recorded as the opened
+    // its webhook would carry (issuePullRequest), which the read follows as a newer head.
+    mem' = mem.keys().mapBy(i => {
+      val x = rec.get(i)
+      { owed: if (x.prState == OPEN and (x.head >= 0 or indexIn(env.line, x.phase) >= 0)) Set(START) else Set(), inflight: List() }
+    }),
     env' = { ...env, spent: { ...env.spent, restarts: env.spent.restarts + 1 } },
     // There are no outstanding timestamps after restart, so their relative origin is zero.
     watch' = { ...ISSUES.fold(watch, (w, i) => canonicalWatch(w, i, rec.get(i).head, env.spent.restarts + 1, env.limits.restarts)),

@@ -58,7 +58,8 @@ var stallConfirm = []stallScriptStep{
 }
 
 // stallScripts guarantee notice replay and reassignment, withdrawal on a mergeable read,
-// approval's mergeability evidence, and a merge forward replacing a worker's head or landing in merging.
+// approval's mergeability evidence, a merge forward replacing a worker's head or landing in merging,
+// and the line of a run whose retro runs beside the merge, which no conformance instance walks.
 var stallScripts = []stallScript{
 	{
 		name:  "anImplementerWaitsForItsPullRecord",
@@ -71,6 +72,17 @@ var stallScripts = []stallScript{
 		steps: append(append([]stallScriptStep{}, stallConfirm...),
 			scriptStep(`deliver({ issue: "A", kind: "merge-conflict-notice", role: "architect", head: 0, phase: "accepting" })`, "deliverFor",
 				map[string]any{"m": itfRow("merge-conflict-notice", "architect", 0, "accepting")}),
+		),
+	},
+	{
+		// On the line whose retro runs beside the merge (record.RunRetro.RetroBesideMerge) the merge
+		// comes next in accepting (classify.MergeComesNext), so a conflict confirmed there tells the
+		// architect and asks nobody, and the sign-off moves the issue into merging, whose merger is
+		// asked (mergeForwardOnEntry).
+		name:  "acceptanceBesideTheRetroMovesIntoMerging",
+		start: `initScenario(Map("A" -> ACCEPTING), Map("A" -> true), { unread: false, strict: false, required: true }, freeLimits(3), List(IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, MERGING), Map("A" -> false), false, 2, true)`,
+		steps: append(append([]stallScriptStep{}, stallConfirm...),
+			scriptStep(`advance("A")`, "advance", nil),
 		),
 	},
 	{

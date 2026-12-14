@@ -98,6 +98,8 @@ type smRecord struct {
 	held                        bool
 	baseMoved                   int
 	launches                    map[string]int
+	// line is the model's env.line, which a withdrawal's mergeForwardStands reads.
+	line []string
 }
 
 type smNotice struct {
@@ -338,6 +340,7 @@ func smDecodeIssue(s modelreplay.State, prefix, issue string) (smState, error) {
 	for _, p := range d.elems(d.field(v("env"), "line")) {
 		m.line = append(m.line, d.str(p))
 	}
+	m.rec.line = m.line
 	r := d.field(v("env"), "rules")
 	m.paused = d.bool(d.field(v("env"), "paused"))
 	m.rules = smRules{unread: d.bool(d.field(r, "unread")), strict: d.bool(d.field(r, "strict")), required: d.bool(d.field(r, "required"))}
@@ -381,8 +384,9 @@ func smTraces(t *testing.T) []smTrace {
 	return out
 }
 
-// smScriptTraces makes rare row kinds deterministic. These are runs of the unchanged model, not
-// manufactured Go states: Quint must accept every action before the adapter reads its trace.
+// smScriptTraces makes rare row kinds deterministic, the merge forward's hold to the reviewer after
+// a technical review among them. These are runs of the unchanged model, not manufactured Go states:
+// Quint must accept every action before the adapter reads its trace.
 func smScriptTraces(t *testing.T) []smTrace {
 	t.Helper()
 	type step struct{ call, action string }
@@ -400,6 +404,9 @@ func smScriptTraces(t *testing.T) []smTrace {
 		{"mergeForwardLands", "merging", false, append(slices.Clone(confirm),
 			step{`pushHeadWith("A", false, false)`, "pushHead"}, step{`applyHeadEvent("A")`, "applyHeadEvent"})},
 		{"mergeForwardWithdraws", "implementing", true, append(slices.Clone(confirm), step{`advance("A")`, "advance"})},
+		{"mergeForwardHoldsTheReviewer", "reviewing", true, append(slices.Clone(confirm),
+			step{`runCIWith("A", CI_MISSING)`, "runCI"}, step{`review("A")`, "review"},
+			step{`readWith("A", false)`, "read"}, step{`applyRead("A", 0)`, "applyAny"})},
 		{"undeliveredNoticeChangesOwner", "testing", false, append(slices.Clone(confirm),
 			step{`pauseProject`, "pauseProject"}, step{`resumeProject`, "resumeProject"}, step{`advance("A")`, "advance"})},
 		{"mergeableReadDropsUndeliveredNotice", "testing", false, append(slices.Clone(confirm),
@@ -599,12 +606,26 @@ func (x smRecord) noticeApplies(m smRow) bool {
 
 // rowStale is the model's rowStale.
 func (x smRecord) rowStale(m smRow) bool {
-	return !x.inWorkflow() || x.head < 0 || x.prState != "open" ||
-		(m.role == "merger" && x.phase != "merging") || x.ask.head < 0 || x.ask.head != m.head ||
+	if !x.inWorkflow() || x.head < 0 || x.prState != "open" || (m.role == "merger" && x.phase != "merging") {
+		return true
+	}
+	if m.kind == "withdrawn" {
+		return x.withdrawalStale(m)
+	}
+	return x.ask.head < 0 || x.ask.head != m.head ||
 		((m.kind == "ask" || m.kind == "hold") && x.ask.landed) ||
 		(m.kind == "ask" && m.role != x.ask.role) ||
-		((m.kind == "ask" || m.kind == "hold") && !x.ask.owedAt(x.phase)) ||
-		(m.kind == "withdrawn" && x.ask.role == "implementer" && x.ask.owedAt(x.phase))
+		((m.kind == "ask" || m.kind == "hold") && !x.ask.owedAt(x.phase))
+}
+
+// withdrawalStale is the model's withdrawalStale (workflow's withdrawalLeft).
+func (x smRecord) withdrawalStale(m smRow) bool {
+	if x.ask.head < 0 {
+		impl := slices.Index(x.line, "implementing")
+		stands := impl >= 0 && (x.phase == "implementing" || slices.Index(x.line, x.phase) > impl)
+		return !stands || (x.phase == "implementing" && m.role == "implementer")
+	}
+	return x.ask.head != m.head || (x.ask.role == m.role && x.ask.owedAt(x.phase))
 }
 
 // conflictNoticeStillOwed is the model's conflictNoticeStillOwed (workflow.MergeConflictNoticeAt).

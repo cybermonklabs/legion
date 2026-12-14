@@ -87,7 +87,8 @@ func smAnswerOf(g smGitHub) smAnswer {
 // what was owed before it: applyHeadEvent and reopen a ladder where the pull request is open (a
 // reopen's is) and the issue in the workflow; applyBaseEvent a ladder of a recorded open pull
 // request of an issue in the workflow; a move or a technical review the handoff's read; a restart
-// the start read of an open pull request.
+// the start read of an open pull request, or of the branch of a task that has started with none
+// recorded (startOwes).
 func smOwedBy(action string, pre smState, selected ...int) []string {
 	k := 0
 	if len(selected) != 0 {
@@ -115,7 +116,7 @@ func smOwedBy(action string, pre smState, selected ...int) []string {
 			return []string{smHandoff}
 		}
 	case "restart":
-		if x.head >= 0 && x.prState == "open" {
+		if x.prState == "open" && (x.head >= 0 || slices.Contains(pre.line, x.phase)) {
 			return []string{smStart}
 		}
 	}
@@ -150,7 +151,7 @@ func smReadStep(pre smState, ruleFail bool) (owed []string, ans smAnswer, follow
 	x, g := pre.rec, pre.gh
 	ans = smAnswerOf(g)
 	ans.rulesUnread = ruleFail && ans.mergeable == "CONFLICTING"
-	follows = (smContains(pre.owed, smHandoff) || smContains(pre.owed, smStart)) && g.head > x.head
+	follows = g.head > x.head
 	owed = []string{}
 	if (ans.mergeable == "UNKNOWN" && (smContains(pre.owed, smLadder) || smContains(pre.owed, smStart) || smContains(pre.owed, smOnce))) || (follows && smHeadMoveRead(x.phase)) {
 		owed = []string{smLadder}
@@ -163,26 +164,129 @@ func smLeft(x smRecord, g smGitHub) bool {
 	return x.prState != "open" || x.head != x.firstHead || g.state != "open"
 }
 
-// smPredict is the model's reads from record x with GitHub held at g and only owed owed: how many
-// reads it makes before nothing is owed, or forever when a ladder reads an `unknown` answer, which
-// it then reads again for as long as GitHub answers it. A read is enabled while the record and
-// GitHub hold the pull request open (readWith).
-func smPredict(x smRecord, g smGitHub, owed []string) (reads int, forever bool) {
+// smMergeComesNext is the model's mergeComesNext on line.
+func smMergeComesNext(p string, line []string) bool {
+	switch p {
+	case "retro", "merging":
+		return true
+	case "accepting":
+		at := slices.Index(line, "accepting")
+		return at >= 0 && at+1 < len(line) && (line[at+1] == "retro" || line[at+1] == "merging")
+	}
+	return false
+}
+
+// readsHeadChecks is classify.ConflictReadsHeadChecks in the model's terms: wherever the base's
+// rules decide a confirmed conflict (no round defers it and the merge does not come next), and in
+// reviewing itself after a technical handoff at the head.
+func (x smRecord) readsHeadChecks() bool {
+	if x.phase != "testing" && x.phase != "reviewing" && !smMergeComesNext(x.phase, x.line) {
+		return true
+	}
+	return !x.held && x.phase == "reviewing" && x.reviewed == x.head
+}
+
+// smHeadChecksCall is whether the code's read of x's pull request that answers ans makes a second
+// call to GitHub, for the whole GraphQL answer with the head's checks (readMergeabilityAnswer): a
+// CONFLICTING answer of the record's head, where the record holds a first conflicting read or
+// names the head conflicting, and the decision reads those checks. The model's read is one read
+// either way, and its answer carries the head's checks.
+func smHeadChecksCall(x smRecord, ans smAnswer) bool {
+	return ans.mergeable == "CONFLICTING" && ans.head == x.head && (x.conflicting == x.head || x.firstHead >= 0) && x.readsHeadChecks()
+}
+
+// smApplied is x once the code applied ans as the model's readMergeability does, in the fields
+// smHeadChecksCall reads of a later read: the first conflicting read and the conflicting head.
+func smApplied(x smRecord, ans smAnswer) smRecord {
+	if ans.head != x.head {
+		return x
+	}
+	switch ans.mergeable {
+	case "CONFLICTING":
+		if x.conflicting != x.head && x.firstHead != x.head {
+			x.firstHead = x.head
+		}
+	case "MERGEABLE":
+		if x.conflicting == x.head {
+			x.conflicting = -1
+		}
+		x.firstHead = -1
+	}
+	return x
+}
+
+// smWay is how the code makes the first of the reads a step owes. A head event's and a reopen's
+// climb the pull request's own ladder, which climbs again once that read is applied for the ladder
+// a followed head's synchronize owes (mergeStateRun.asked). A handoff's, the start's and the second
+// read are one read of their own (readRecordedPullRequest, conflictConfirm), and a base push's is
+// the base's batch (readChunk); the ladder a head they follow owes climbs beside them at once. The
+// base's batch makes no call for the head's checks: its answer carries them.
+type smWay int
+
+const (
+	smClimb smWay = iota
+	smOwnRead
+	smBatch
+)
+
+// smWayOf is the way the code makes the first read after a step of trigger.
+func smWayOf(trigger string) smWay {
+	switch trigger {
+	case smHeadEvent, smReopen:
+		return smClimb
+	case smBasePush:
+		return smBatch
+	}
+	return smOwnRead
+}
+
+// smReads is what the code's reads of GitHub come to by the model's reads (smPredict). answers is
+// the model's reads, each of which the code hands the engine as one merge state. headChecks is the
+// fewest and the most calls the code makes beside them for the head's checks (smHeadChecksCall),
+// which hand the engine nothing: a read beside another makes one wherever the record held a first
+// conflicting read or named the head conflicting before either read, and may where only the other
+// read's answer gives it one, as that answer can be applied before or after it looks. forever is a
+// ladder that reads for as long as GitHub answers unknown.
+type smReads struct {
+	answers    int
+	headChecks [2]int
+	forever    bool
+}
+
+// smPredict is the model's reads from record x with GitHub held at g and only owed owed, the first
+// made the way way names: how many it makes before nothing is owed, with the calls for the head's
+// checks the code makes beside them, or forever when a ladder reads an `unknown` answer, which it
+// then reads again for as long as GitHub answers it. A read is enabled while the record and GitHub
+// hold the pull request open (readWith).
+func smPredict(x smRecord, g smGitHub, owed []string, way smWay) smReads {
+	var r smReads
+	unapplied := x
 	for len(owed) > 0 {
 		if x.prState != "open" || g.state != "open" {
-			return reads, false
+			return r
 		}
 		next, ans, follows := smReadStep(smState{rec: x, gh: g, owed: owed}, false)
 		if follows {
-			x.head = g.head
+			x.head, unapplied.head = g.head, g.head
 		}
-		reads++
+		switch {
+		case r.answers == 0 && way == smBatch:
+			// The batch's answer carries the head's checks.
+		case smHeadChecksCall(unapplied, ans), way == smClimb && smHeadChecksCall(x, ans):
+			r.headChecks[0]++
+			r.headChecks[1]++
+		case smHeadChecksCall(x, ans):
+			r.headChecks[1]++
+		}
+		r.answers++
 		if ans.mergeable == "UNKNOWN" && slices.Equal(next, []string{smLadder}) && slices.Equal(owed, []string{smLadder}) {
-			return reads, true
+			r.forever = true
+			return r
 		}
+		x = smApplied(x, ans)
 		owed = next
 	}
-	return reads, false
+	return r
 }
 
 // smCheckOwedStep holds the Go statement of the reads a step owes, and of readWith and
@@ -225,6 +329,16 @@ func smCheckOwedStep(pre, post smState) error {
 		}
 		x := pre.rec
 		ans := smAnswerOf(pre.gh)
+		// A read that finds GitHub at a newer head follows it first, and the synchronize it
+		// applies owes a ladder of its own, as readWith's does.
+		follows := !smLeft(x, pre.gh) && pre.gh.head > x.head
+		followOwed := pre.owed
+		if follows && smHeadMoveRead(x.phase) {
+			followOwed = smUnion(pre.owed, []string{smLadder})
+		}
+		if follows && post.rec.head != pre.gh.head {
+			return fmt.Errorf("the Go statement of confirmRowWith follows the head to %d; the model's record holds %d", pre.gh.head, post.rec.head)
+		}
 		switch {
 		case smLeft(x, pre.gh):
 			if post.rec.firstRow || len(post.inflight) != len(pre.inflight) || !slices.Equal(post.owed, pre.owed) {
@@ -232,18 +346,19 @@ func smCheckOwedStep(pre, post smState) error {
 					post.rec.firstRow, len(post.inflight), post.owed)
 			}
 		case ans.mergeable == "UNKNOWN":
-			wantOwed, wantFirst := pre.owed, x.firstHead
+			wantOwed, wantFirst := followOwed, x.firstHead
 			if giveUp {
-				wantOwed, wantFirst = smUnion(pre.owed, []string{smLadder}), -1
+				wantOwed, wantFirst = smUnion(followOwed, []string{smLadder}), -1
 			}
 			if !slices.Equal(smUnion(nil, wantOwed), post.owed) || post.rec.firstHead != wantFirst || len(post.inflight) != len(pre.inflight) {
 				return fmt.Errorf("the Go statement of confirmRowWith reads unknown (give up %t): %v owed, first read %d; the model's step left %v, %d, %d answers",
 					giveUp, wantOwed, wantFirst, post.owed, post.rec.firstHead, len(post.inflight))
 			}
 		default:
-			if post.rec.firstRow || len(post.inflight) != len(pre.inflight)+1 || post.inflight[len(post.inflight)-1].mergeable != ans.mergeable {
-				return fmt.Errorf("the Go statement of confirmRowWith reads %s and ends the row; the model's step left row %t and answers %+v",
-					ans.mergeable, post.rec.firstRow, post.inflight)
+			if post.rec.firstRow || len(post.inflight) != len(pre.inflight)+1 || post.inflight[len(post.inflight)-1].mergeable != ans.mergeable ||
+				!slices.Equal(smUnion(nil, followOwed), post.owed) {
+				return fmt.Errorf("the Go statement of confirmRowWith reads %s, owes %v and ends the row; the model's step left row %t, %v owed and answers %+v",
+					ans.mergeable, followOwed, post.rec.firstRow, post.owed, post.inflight)
 			}
 		}
 	}
@@ -300,11 +415,14 @@ func smWorkerCompletion(action string, pre smState) bool {
 // queues, handoffCompleted, readIssuesAtStart, or the second read's outbox row. The reads it then
 // makes of GitHub, with GitHub held, are compared with the reads the model owes from that step with
 // GitHub held (smPredict): none, one, two (a read that follows a head, then the ladder the followed
-// synchronize owes), or reads that never end while GitHub answers `unknown`. Every answer it hands
-// the engine (intake.PullRequestMergeability) must be GitHub's answer for the head GitHub holds, and
-// a followed head must be applied, as the synchronize its webhook would have carried, before the
-// answer. The model's rules are stated here in Go, and each step of the traces that owes, reads or
-// confirms checks that statement against the model's own transition.
+// synchronize owes), or reads that never end while GitHub answers `unknown`. The code hands the
+// engine one merge state for each of the model's reads, and makes no other call of GitHub's merge
+// state but the call for the head's checks that a read finding the head conflicting makes where
+// the decision reads them (smHeadChecksCall), which the model's read carries in its one answer.
+// Every answer it hands the engine (intake.PullRequestMergeability) must be GitHub's answer for the
+// head GitHub holds, and a followed head must be applied, as the synchronize its webhook would have
+// carried, before the answer. The model's rules are stated here in Go, and each step of the traces
+// that owes, reads or confirms checks that statement against the model's own transition.
 func TestStallNoticeReadsAgreeWithTheModel(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
@@ -474,6 +592,17 @@ type smReadRig struct {
 
 func (r *smReadRig) reads() int { return int(r.rest.Load() + r.batch.Load()) }
 
+// answers is how many merge states the code has handed the engine (intake.PullRequestMergeability).
+func (r *smReadRig) answers() int {
+	n := 0
+	for _, f := range r.facts.snapshot() {
+		if f.kind == "mergeability" {
+			n++
+		}
+	}
+	return n
+}
+
 // smPullJSON is GitHub's REST answer for #86 as the model's GitHub g stands, its clock one second
 // on for each head.
 func smPullJSON(g smGitHub, numbers ...int) string {
@@ -563,9 +692,9 @@ func newSMReadRig(t *testing.T, x smRecord, g smGitHub, rules smRules) *smReadRi
 	return r
 }
 
-// smSeedRecord records CAPTURE-1 as the model's record x holds it: in its phase on the default
-// steps, its implementer's completion recorded once the issue is past implementing, and its pull
-// request at the model's head with the model's first read, confirmed conflict and merge forward.
+// smSeedRecord records CAPTURE-1 as the model's record x holds it: in its phase on the model's line,
+// its implementer's completion recorded once the issue is past implementing, and its pull request
+// at the model's head with the model's first read, confirmed conflict and merge forward.
 func smSeedRecord(t *testing.T, pool *store.Pool, x smRecord) {
 	t.Helper()
 	smSeedRecordAt(t, pool, x, smIssue, smNumber)
@@ -588,8 +717,8 @@ func smSeedRecordAt(t *testing.T, pool *store.Pool, x smRecord, key string, numb
 		until := time.Now().Add(time.Hour)
 		issue.Status, issue.LingerUntil = "done", &until
 	}
-	line := []string{"implementing", "testing", "reviewing", "accepting", "retro", "merging", "done"}
-	past := slices.Index(line, x.phase) > 0
+	implementing := slices.Index(x.line, "implementing")
+	past := x.phase == "done" || (implementing >= 0 && slices.Index(x.line, x.phase) > implementing)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutIssue(ctx, tx, issue); err != nil {
 			return err
@@ -601,14 +730,30 @@ func smSeedRecordAt(t *testing.T, pool *store.Pool, x smRecord, key string, numb
 		if err := records.PutPhase(ctx, tx, implementer); err != nil {
 			return err
 		}
+		if x.phase == "reviewing" && x.reviewed >= 0 {
+			// The reviewer's technical handoff at the model's reviewed head with no decision, which a
+			// read that finds the head conflicting in reviewing reads (classify.ReviewedConflictingHead).
+			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "reviewer-claim",
+				HandoffCommit: smSHA(x.reviewed), HandoffRecord: fmt.Sprintf("review-%d", x.reviewed), HandoffVersion: 1}); err != nil {
+				return err
+			}
+		}
+		// The task walks the model's line (env.line): the default steps whose phases the line holds.
+		// An issue the model stands in a phase off its line has not started its task, as the model's
+		// restart reads no branch of it.
 		roles := planwords.BuiltinRoles()
 		var steps []record.PlanStep
 		place := record.TaskPlace{}
-		for i, step := range (config.Project{}).RunsByDefault() {
-			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "default", Position: i + 1, Role: step.Role,
+		for _, step := range (config.Project{}).RunsByDefault() {
+			at := string(roles[step.Role].Phase)
+			if !slices.Contains(x.line, at) {
+				continue
+			}
+			position := len(steps) + 1
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "default", Position: position, Role: step.Role,
 				AgentKey: step.Key, Type: roles[step.Role].Type})
-			if string(roles[step.Role].Phase) == x.phase {
-				place = record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
+			if at == x.phase {
+				place = record.TaskPlace{Kind: record.PlaceStep, Position: position}
 			}
 		}
 		switch x.phase {
@@ -665,7 +810,6 @@ func smReadOnce(t *testing.T, c smReadCase) (string, int, int) {
 		seed = c.post.rec
 	}
 	r := newSMReadRig(t, seed, g, c.pre.rules)
-	predicted, forever := smPredict(c.post.rec, g, c.owes)
 	if c.trigger == smSecondRead {
 		outcome := r.secondRead(c, g)
 		return outcome, int(r.rest.Load()), int(r.batch.Load())
@@ -693,55 +837,77 @@ func smReadOnce(t *testing.T, c smReadCase) (string, int, int) {
 	case smStartRead:
 		r.w.readIssuesAtStart(ctx)
 	}
-	outcome := r.watch(t, c, predicted, forever, g)
+	outcome := r.watch(t, c, smPredict(c.post.rec, g, c.owes, smWayOf(c.trigger)), g)
 	return outcome, int(r.rest.Load()), int(r.batch.Load())
 }
 
-// smOutcome names what the model owed.
-func smOutcome(reads int, forever bool) string {
+// smOutcome names what the model owed, by the model's reads.
+func smOutcome(want smReads) string {
 	switch {
-	case forever:
+	case want.forever:
 		return "reads while unknown"
-	case reads == 0:
+	case want.answers == 0:
 		return "no read"
-	case reads == 1:
+	case want.answers == 1:
 		return "one read"
 	}
 	return "two reads"
 }
 
-// watch watches the reads the code makes after c's step and compares them, and the facts it hands
-// the engine, with the model's: predicted reads and then none, or reads that never end.
-func (r *smReadRig) watch(t *testing.T, c smReadCase, predicted int, forever bool, g smGitHub) string {
+// watch watches the reads the code makes after c's step and holds them, and the merge states it
+// hands the engine, to the model's reads: want and then none, or reads that never end.
+func (r *smReadRig) watch(t *testing.T, c smReadCase, want smReads, g smGitHub) string {
 	t.Helper()
-	if forever {
-		want := mergeStateLadderReads + 2
-		testwait.Until(t, fmt.Sprintf("%s: %s keeps reading while GitHub answers unknown (at least %d reads), record %+v, GitHub %+v",
-			c.where, c.trigger, want, c.post.rec, g), func() (int, bool) {
-			got := r.reads()
-			return got, got >= want
-		})
-	} else {
-		testwait.Until(t, fmt.Sprintf("%s: %s makes the model's %d reads", c.where, c.trigger, predicted), func() (int, bool) {
-			got := r.reads()
-			return got, got >= predicted
-		})
-		time.Sleep(smQuiet)
-		if got := r.reads(); got != predicted {
-			t.Fatalf("%s: after the %s the model reads GitHub %d times, owing %v from a record %+v with GitHub %+v; the code read it %d times (REST %d, batch %d, branch lookups %d)\n%s",
-				c.where, c.trigger, predicted, c.owes, c.post.rec, g, got, r.rest.Load(), r.batch.Load(), r.lookup.Load(), smLogTail(r.logs))
-		}
+	if !want.forever {
+		r.settle(t, c, want, g)
+		return smOutcome(want)
 	}
-	r.checkFacts(t, c, g)
-	return smOutcome(predicted, forever)
+	least := mergeStateLadderReads + 2
+	testwait.Until(t, fmt.Sprintf("%s: %s keeps reading while GitHub answers unknown (at least %d reads), record %+v, GitHub %+v",
+		c.where, c.trigger, least, c.post.rec, g), func() (int, bool) {
+		got := r.reads()
+		return got, got >= least
+	})
+	r.checkUnknownFacts(t, c, g)
+	return smOutcome(want)
 }
 
-// checkFacts holds every merge state the code handed the engine to GitHub's answer for the head
-// GitHub holds, and a followed head to the synchronize applied before the first answer of it.
-func (r *smReadRig) checkFacts(t *testing.T, c smReadCase, g smGitHub) {
+// settle waits for the code to hand the engine a merge state for each of the model's reads after
+// c's step, watches the quiet after them for one more, and holds the code's reads to want: those
+// merge states, and beside them only the calls for the head's checks the model's reads let it
+// make. A call that hands the engine no merge state is such a call, as each REST read of the pull
+// request and each batch that asks for it hands the engine GitHub's answer while the pull request
+// is open, and a read makes its call for the head's checks before it hands its answer over.
+func (r *smReadRig) settle(t *testing.T, c smReadCase, want smReads, g smGitHub) {
 	t.Helper()
-	wantFacts := r.reads()
-	testwait.Until(t, fmt.Sprintf("%s: %d GitHub reads produce their mergeability facts", c.where, wantFacts), func() ([]smFact, bool) {
+	testwait.Until(t, fmt.Sprintf("%s: after the %s the code hands the engine the merge states of the model's %d reads", c.where, c.trigger, want.answers), func() (int, bool) {
+		got := r.answers()
+		return got, got >= want.answers
+	})
+	time.Sleep(smQuiet)
+	answers, calls := r.answers(), r.reads()
+	if answers != want.answers || calls-answers < want.headChecks[0] || calls-answers > want.headChecks[1] {
+		t.Fatalf("%s: after the %s the model reads GitHub %d times, owing %v from a record %+v with GitHub %+v, and the code makes %d to %d calls for the head's checks beside them; the code handed the engine %d merge states in %d calls (REST %d, batch %d, branch lookups %d)\n%s",
+			c.where, c.trigger, want.answers, c.owes, c.post.rec, g, want.headChecks[0], want.headChecks[1], answers, calls,
+			r.rest.Load(), r.batch.Load(), r.lookup.Load(), smLogTail(r.logs))
+	}
+	r.checkFacts(t, c, g, answers)
+}
+
+// checkUnknownFacts is checkFacts for reads GitHub answers unknown for as long as they go on: no
+// read makes a call for the head's checks after an unknown answer, so each call made so far hands
+// the engine a merge state.
+func (r *smReadRig) checkUnknownFacts(t *testing.T, c smReadCase, g smGitHub) {
+	t.Helper()
+	r.checkFacts(t, c, g, r.reads())
+}
+
+// checkFacts waits for the code to hand the engine answers merge states, and holds every merge
+// state it handed the engine to GitHub's answer for the head GitHub holds, and a followed head to
+// the synchronize applied before the first answer of it.
+func (r *smReadRig) checkFacts(t *testing.T, c smReadCase, g smGitHub, answers int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s: the code hands the engine %d merge states", c.where, answers), func() ([]smFact, bool) {
 		observed := r.facts.snapshot()
 		n := 0
 		for _, f := range observed {
@@ -749,8 +915,14 @@ func (r *smReadRig) checkFacts(t *testing.T, c smReadCase, g smGitHub) {
 				n++
 			}
 		}
-		return observed, n >= wantFacts
+		return observed, n >= answers
 	})
+	// The second read's row reads the record as the model's state before it holds it; every other
+	// step's reads read the record as the step left it.
+	before := c.post.rec.head
+	if c.trigger == smSecondRead {
+		before = c.pre.rec.head
+	}
 	want := smAnswerOf(g)
 	followed := false
 	for _, f := range r.facts.snapshot() {
@@ -778,8 +950,8 @@ func (r *smReadRig) checkFacts(t *testing.T, c smReadCase, g smGitHub) {
 			} else if f.rules != nil {
 				t.Fatalf("%s: %s fact carries rules %+v; model reads none", c.where, want.mergeable, *f.rules)
 			}
-			if g.head != c.post.rec.head && g.head != c.head && !followed && (c.trigger == smHandoffRead || c.trigger == smStartRead) {
-				t.Fatalf("%s: after the %s the code handed the engine GitHub's answer for head %d before it followed the record from head %d to it", c.where, c.trigger, g.head, c.post.rec.head)
+			if g.head != before && g.head != c.head && !followed {
+				t.Fatalf("%s: after the %s the code handed the engine GitHub's answer for head %d before it followed the record from head %d to it", c.where, c.trigger, g.head, before)
 			}
 		}
 	}
@@ -787,8 +959,10 @@ func (r *smReadRig) checkFacts(t *testing.T, c smReadCase, g smGitHub) {
 
 // secondRead runs the second read's row as the outbox runs it, one attempt a minute, with GitHub
 // held at g, and compares its reads with the model's confirmRowWith: none where the row has left
-// its first read, one that ends the row on an answer, and, while GitHub answers unknown, a read at
-// every attempt, then the end of the first read and the ladder it hands the head to.
+// its first read; one that ends the row on an answer and, where it followed a newer head, the
+// ladder the followed synchronize owes, with the calls for the head's checks the code makes beside
+// them; and, while GitHub answers unknown, a read at every attempt, then the end of the first read
+// and the ladder it hands the head to.
 func (r *smReadRig) secondRead(c smReadCase, g smGitHub) string {
 	t := r.t
 	t.Helper()
@@ -818,6 +992,7 @@ func (r *smReadRig) secondRead(c smReadCase, g smGitHub) string {
 		t.Fatalf("%s: the second read's row is still queued after %d attempts", c.where, attempts)
 	}
 	ans := smAnswerOf(g)
+	follows := !smLeft(x, g) && g.head > x.head
 	switch {
 	case smLeft(x, g):
 		time.Sleep(smQuiet)
@@ -825,6 +1000,20 @@ func (r *smReadRig) secondRead(c smReadCase, g smGitHub) string {
 			t.Fatalf("%s: the model's second read ends with no read where the record %+v left its first read; the code read GitHub %d times\n%s", c.where, x, r.reads(), smLogTail(r.logs))
 		}
 		return "no read"
+	case ans.mergeable == "UNKNOWN" && follows:
+		// The first attempt followed the head, so the next finds the record at another head and
+		// ends with no read, while the followed synchronize's ladder reads on.
+		if attempts != 2 {
+			t.Fatalf("%s: a second read that follows a newer head GitHub answers unknown for ends at its next attempt; the code made %d attempts\n%s",
+				c.where, attempts, smLogTail(r.logs))
+		}
+		want := mergeStateLadderReads + 2
+		testwait.Until(t, fmt.Sprintf("%s: the followed head's ladder reads while GitHub answers unknown (at least %d reads)", c.where, want), func() (int, bool) {
+			got := r.reads()
+			return got, got >= want
+		})
+		r.checkUnknownFacts(t, c, g)
+		return "reads while unknown"
 	case ans.mergeable == "UNKNOWN":
 		if r.rest.Load() != mergeStateLadderReads || attempts != mergeStateLadderReads {
 			t.Fatalf("%s: while GitHub answers unknown the second read reads at each of its %d attempts; the code made %d attempts and %d reads\n%s",
@@ -839,15 +1028,18 @@ func (r *smReadRig) secondRead(c smReadCase, g smGitHub) string {
 			got := r.reads()
 			return got, got >= want
 		})
-		r.checkFacts(t, c, g)
+		r.checkUnknownFacts(t, c, g)
 		return "reads while unknown"
 	}
-	time.Sleep(smQuiet)
-	if r.reads() != 1 || attempts != 1 {
-		t.Fatalf("%s: the model's second read reads GitHub once, answered %s, and ends; the code made %d attempts and %d reads\n%s", c.where, ans.mergeable, attempts, r.reads(), smLogTail(r.logs))
+	if attempts != 1 {
+		t.Fatalf("%s: the model's second read, answered %s, ends its row at its first attempt; the code made %d attempts\n%s",
+			c.where, ans.mergeable, attempts, smLogTail(r.logs))
 	}
-	r.checkFacts(t, c, g)
-	return "one read"
+	// For an answer GitHub computed, the second read owes after it what a ladder's read owes
+	// (confirmRowWith, readWith): the ladder of a head it followed.
+	want := smPredict(x, g, []string{smLadder}, smOwnRead)
+	r.settle(t, c, want, g)
+	return smOutcome(want)
 }
 
 // smHistory keeps several issues on one base in one running scheduler. The per-issue answer

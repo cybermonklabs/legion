@@ -626,7 +626,10 @@ func runControl(root, control, output string, names []string, log io.Writer) (bo
 	all := true
 	for _, name := range names {
 		pkg := replays[slices.IndexFunc(replays, func(r replay) bool { return r.test == name })].pkg
-		command := []string{"go", "test", "-count=1", "-p", "2", "-json", "-run", "^" + name + "$", "./internal/" + pkg + "/"}
+		// The test binary's deadline comes a minute before replayTimeout, so a replay whose code
+		// never makes the reads the model owes gives up waiting for them (testwait) and fails at
+		// its numbered state rather than being killed with no verdict.
+		command := []string{"go", "test", "-count=1", "-p", "2", "-timeout", (replayTimeout - time.Minute).String(), "-json", "-run", "^" + name + "$", "./internal/" + pkg + "/"}
 		started := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), replayTimeout)
 		var text bytes.Buffer

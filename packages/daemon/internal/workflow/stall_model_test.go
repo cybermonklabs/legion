@@ -663,12 +663,28 @@ func (r *stallReplay) seed(cur mState) error {
 		steps = append(steps, role)
 	}
 	seedStepsPlan(t, r.pool, stallKey, 1, steps...)
+	// The run began before GitHub's first event of its pull request, as a run that opens one does:
+	// a close or a merge GitHub made before the run began records nothing of the pull request
+	// (earlierRunChange). Its line is the model's: a line with the retro before the merge is the one
+	// a run recorded before the retro moved beside the merge walks (RunRetro.RetroBesideMerge).
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(t.Context(), tx, stallKey)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read the seeded issue: %v", err)
+		}
+		return records.MarkRunStarted(t.Context(), tx, stallKey, 1, issue.Tree, r.gh.Add(-time.Hour), !slices.Contains(cur.line, "retro"))
+	})
 	if at != phase.Admitted {
 		place := record.TaskPlace{Kind: record.PlaceRetro}
 		switch at {
 		case phase.Merging:
 			place = record.TaskPlace{Kind: record.PlaceMerge}
 		case phase.Retro:
+		case phase.AwaitingChildren:
+			// The model's parent waits before its line's first phase (advance), so its task has
+			// not started.
+			place = record.TaskPlace{}
 		default:
 			atRole := string(RoleFor(at))
 			for i, role := range steps {
@@ -677,9 +693,11 @@ func (r *stallReplay) seed(cur mState) error {
 				}
 			}
 		}
-		seedRecord(t, r.pool, func(tx pgx.Tx) error {
-			return record.NewStore().MoveTask(t.Context(), tx, stallKey, 1, "a", place, record.TaskRunning)
-		})
+		if place.Kind != "" {
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				return record.NewStore().MoveTask(t.Context(), tx, stallKey, 1, "a", place, record.TaskRunning)
+			})
+		}
 		seedPhase(t, r.pool, record.PhaseRow{Issue: stallKey, Role: claim.RoleImplementer, Claim: "implement-claim", Entry: 1})
 		if worker := RoleFor(at); worker != "" && worker != claim.RoleImplementer && worker != claim.RoleArchitect {
 			seedPhase(t, r.pool, record.PhaseRow{Issue: stallKey, Role: worker, Claim: claim.Token(string(worker) + "-claim"), Entry: 1})
@@ -738,11 +756,16 @@ func (r *stallReplay) act(s modelreplay.State, pre, cur mState, did *[]string) e
 	case "read":
 		r.readAt = append(r.readAt, r.clock)
 		if cur.rec.head != pre.rec.head {
-			// A handoff or start read follows the head GitHub shows first (the daemon's followHead,
-			// or the opened issuePullRequest applies for an issue with no pull request recorded).
+			// A read follows the head GitHub shows first (the daemon's followHead, or the opened
+			// issuePullRequest applies for an issue with no pull request recorded).
 			return r.follow(pre.rec.head, cur.rec.head, did)
 		}
 	case "confirmRow":
+		if cur.rec.head != pre.rec.head {
+			if err := r.follow(pre.rec.head, cur.rec.head, did); err != nil {
+				return err
+			}
+		}
 		switch {
 		case len(cur.inflight) > len(pre.inflight):
 			r.readAt = append(r.readAt, r.clock)
@@ -768,10 +791,9 @@ func (r *stallReplay) act(s modelreplay.State, pre, cur mState, did *[]string) e
 	case "moveBack":
 		return r.moveBack(pre, did)
 	case "review":
-		r.events++
-		return r.apply(did, intake.HandoffComplete{Generation: 1, Issue: stallKey, Role: claim.RoleReviewer, Claim: "reviewer-claim",
-			Summary: "technical review finished with no decision", Commit: stallSHA(pre.rec.head),
-			HandoffRecord: fmt.Sprintf("review-%d", r.events), HandoffVersion: 1})
+		fact := r.handoff(claim.RoleReviewer, "reviewer-claim", pre.rec.head, "", true)
+		fact.Summary = "technical review finished with no decision"
+		return r.apply(did, fact)
 	case "merge":
 		return r.apply(did, intake.PullRequestMerged{Repo: stallRepo, Number: stallPR, MergeSHA: "4444444444444444444444444444444444444444",
 			HeadSHA: stallSHA(pre.gh.head)})
@@ -943,9 +965,27 @@ func (r *stallReplay) settle(h int, ci string, did *[]string) error {
 	return err
 }
 
-func (r *stallReplay) handoff(role claim.Role, claimToken claim.Token, head int, verdict string, withRecord bool) intake.HandoffComplete {
+// handoff is role's completion at head, reported by the claim that works role's step
+// (workerClaim, record.WorkerClaimOfRow): only that claim's completion reports the step
+// (HANDOFF_NOT_THE_STEPS_WORKER), and a seeded row that names no claim of the project is worked by
+// the role's own token. seeded reports a step the record names no worker of.
+func (r *stallReplay) handoff(role claim.Role, seeded claim.Token, head int, verdict string, withRecord bool) intake.HandoffComplete {
 	r.events++
-	fact := intake.HandoffComplete{Generation: 1, Issue: stallKey, Role: role, Claim: claimToken, Summary: string(role) + " done",
+	token := seeded
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.engine.store.Issue(ctx, tx, stallKey)
+		if err != nil || issue == nil {
+			return err
+		}
+		worker, err := r.engine.workerClaim(ctx, tx, *issue, role)
+		if err == nil && worker != "" {
+			token = worker
+		}
+		return err
+	}); err != nil {
+		r.t.Fatalf("read the claim that works the %s's step: %v", role, err)
+	}
+	fact := intake.HandoffComplete{Generation: 1, Issue: stallKey, Role: role, Claim: token, Summary: string(role) + " done",
 		Verdict: verdict, Commit: stallSHA(head)}
 	if withRecord {
 		fact.HandoffRecord, fact.HandoffVersion = fmt.Sprintf("%s-%d", role, r.events), 1
@@ -1351,6 +1391,11 @@ func (r *stallReplay) snapshot(ctx context.Context, tx pgx.Tx) (stallSnapshot, e
 		return s, fmt.Errorf("read the issue: %v", err)
 	}
 	s.Phase = string(record.StandsAt(*issue))
+	if s.Phase == string(phase.Verifying) {
+		// The model leaves verifying out (README, the phase census): the merge enters it, and
+		// the merged pull request ends the model's protocol as done does.
+		s.Phase = string(phase.Done)
+	}
 	s.Held = issue.Hold != nil
 	reviewer, err := r.engine.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
 	if err != nil {
@@ -1532,7 +1577,7 @@ func (r *stallReplay) compareReads(s modelreplay.State, pre, cur mState) []strin
 		kind = "ladder"
 	case "applyBaseEvent", "applyAnyBaseEvent":
 		kind = "base"
-	case "read":
+	case "read", "confirmRow":
 		if cur.rec.head != pre.rec.head {
 			kind = "ladder"
 		}
@@ -1812,10 +1857,14 @@ func (r *stallReplay) deliveryGuards(cur mState) error {
 		for _, kind := range []string{"ask", "hold", "landed", "withdrawn", "review"} {
 			for _, role := range []string{"implementer", "tester", "reviewer", "merger"} {
 				row := mRow{kind: kind, role: role, head: x.ask.head, phase: x.phase}
-				want := x.phase == "done" || x.head < 0 || x.prState != "open" ||
-					(role == "merger" && x.phase != "merging") || x.ask.head < 0 ||
-					((kind == "ask" || kind == "hold") && (x.ask.landed || !x.ask.owedAt(x.phase))) ||
-					(kind == "ask" && role != x.ask.role) || (kind == "withdrawn" && x.ask.role == "implementer" && x.ask.owedAt(x.phase))
+				want := x.phase == "done" || x.head < 0 || x.prState != "open" || (role == "merger" && x.phase != "merging")
+				if kind == "withdrawn" {
+					want = want || x.withdrawalStale(row, cur.line)
+				} else {
+					want = want || x.ask.head < 0 ||
+						((kind == "ask" || kind == "hold") && (x.ask.landed || !x.ask.owedAt(x.phase))) ||
+						(kind == "ask" && role != x.ask.role)
+				}
 				_, _, why, err := MergeForwardAt(ctx, r.engine.store, tx, r.engine.cfg.Deployment, stallKey,
 					record.MergeForwardMessage{Role: claim.Role(role), Step: record.MergeForwardStep(kind),
 						Head: stallSHA(row.head), Repo: stallRepo, PullRequest: stallPR})
@@ -1830,6 +1879,20 @@ func (r *stallReplay) deliveryGuards(cur mState) error {
 		}
 		return nil
 	})
+}
+
+// mStands is the model's mergeForwardStands of phase p on line.
+func mStands(p string, line []string) bool {
+	impl := slices.Index(line, "implementing")
+	return impl >= 0 && (p == "implementing" || slices.Index(line, p) > impl)
+}
+
+// withdrawalStale is the model's withdrawalStale (withdrawalLeft) of the withdrawal m on line.
+func (x mRecord) withdrawalStale(m mRow, line []string) bool {
+	if x.ask.head < 0 {
+		return !mStands(x.phase, line) || (x.phase == "implementing" && m.role == "implementer")
+	}
+	return x.ask.head != m.head || (x.ask.role == m.role && x.ask.owedAt(x.phase))
 }
 
 const stallConfirmTicks = 2
