@@ -61,10 +61,12 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
+	// Each list is in byte order (collate "C"), whatever the database's collation: an ICU or libc
+	// en_US collation puts legion_take_exclusive(text,text[]) before legion_take_exclusive(text).
 	signatures := func() []string {
 		t.Helper()
 		var got []string
-		if err := st.Pool().QueryRow(ctx, `select coalesce(array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text), '{}') from pg_proc p
+		if err := st.Pool().QueryRow(ctx, `select coalesce(array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text collate "C"), '{}') from pg_proc p
 			where proname in ('legion_tree_scope', 'legion_take_trees', 'legion_take_exclusive', 'legion_tree_project')`).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
