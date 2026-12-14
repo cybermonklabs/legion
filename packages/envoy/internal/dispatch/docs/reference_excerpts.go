@@ -55,8 +55,12 @@ const deferBlockIndexBlocks = 2000
 // twice - ReplaceText's render of the replacement, which is the version's markdown, and
 // applyLive's render of the fork, which the ledger records - so the excerpts and blocks are cut
 // from applyLive's render only when the two agree. A document of more blocks than a write indexes
-// in its own request leaves them to the block-index reconciliation (deferBlockIndexBlocks). It
-// refuses a context that was not joined.
+// in its own request leaves them to the block-index reconciliation (deferBlockIndexBlocks). A
+// version the write left no rendering of - an upload whose replacement changed nothing, or one
+// whose two renders disagree - indexes no blocks either, and records its block listing from the
+// rendering of the stored text the replacement kept (Ledger.textRenderingOf), so the
+// reconciliation compares its blocks by the ids the live document holds. It refuses a context
+// that was not joined.
 //
 // The version's time, which dates its new references and blocks, is the transaction's now()
 // (Ledger.Now): every writer of a version in a joined transaction dates it so, by the column's
@@ -96,6 +100,13 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
 			"artifact", artifactID, "version", version, "blocks", held, "bound", s.blockIndexBound)
 		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered)
+	}
+	if rendered.tree == nil {
+		if listed := ledger.textRenderingOf(artifactID, markdown); listed.tree != nil {
+			if err := recordVersionListing(ctx, tx, artifactID, version, offsetBlocks(listed.offsets)); err != nil {
+				return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+			}
+		}
 	}
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil)
 }
@@ -152,9 +163,10 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 // indexRenderedVersion with rendered's blocks. The blocks are rendered.offsets; GET …/blocks lists
 // one block per offset of the same renderer (assembleRenderedBlocks), so both list one set of blocks. A
 // version with no rendering - an upload whose replacement changed nothing, which writes no tree,
-// or one whose blocks the write deferred (deferBlockIndexBlocks) - is indexUnrenderedVersion,
-// which indexes no blocks: migration 0122's trigger left the document owed when the version's row
-// was inserted, for the block-index reconciliation, which reads the document itself. settled is
+// or one whose two renders disagree - is indexUnrenderedVersion, which indexes no blocks:
+// migration 0122's trigger left the document owed when the version's row was inserted, and its
+// caller recorded the version's block listing (IndexDocumentReferences), for the block-index
+// reconciliation, which indexes the version's stored text with that listing. settled is
 // the authors a settlement read of the blocks it settles (typedSources), nil for any other write.
 // What it answers for the caller's event carries the removals a person's own write of this
 // transaction made of answered asks' blocks of the document (removalsOf): planned into the index

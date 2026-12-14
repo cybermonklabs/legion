@@ -302,6 +302,22 @@ func TestTheReconciliationIndexesEachRecordedVersionInOrder(t *testing.T) {
 			}
 			latest := len(row.versions) + 1
 			document.service.readings.take()
+			// The reconciliation takes each version below the latest in its own step, in ascending
+			// order (indexRecordedVersions), before the latest: a listed version is indexed, and an
+			// unlisted one has the index's rows carried through it (recordCarriedRows).
+			for want := 2; want < latest; want++ {
+				if done, err := document.service.advanceBlockIndex(context.Background(), document.id); err != nil || done {
+					t.Fatalf("the step to version %d answered done %t, %v", want, done, err)
+				}
+				var held int
+				var carried bool
+				if err := document.database.Pool.QueryRow(context.Background(), `
+					select coalesce((select max(version) from document_indexed_versions where artifact_id = $1), 0),
+					       exists (select 1 from document_version_listings where artifact_id = $1 and version = $2 and carried)
+				`, document.id, want).Scan(&held, &carried); err != nil || (held != want && !carried) {
+					t.Fatalf("a step leaves the index holding version %d and version %d carried %t (%v), want version %d taken", held, want, carried, err, want)
+				}
+			}
 			reconcileBlockIndex(t, document.service, "")
 			readings := document.service.readings.take()
 			if at := blockIndexAt(t, document.database, document.id); at == nil || *at != latest {
@@ -363,12 +379,19 @@ func TestAWriteAfterAnUnindexedVersionLeavesItsBlocksToTheReconciliation(t *test
 	if listed := listingCount(t, document); listed != 2 {
 		t.Fatalf("%d listings are recorded, want versions 2 and 3", listed)
 	}
+	if !listedInItsWrite(t, document, 3) {
+		t.Fatalf("version 3 has no listing its own write recorded in the transaction that wrote it")
+	}
 	editLiveTree(t, document.service, document.id, func(tree *pmdoc.Node) *pmdoc.Node {
 		return rewordClosing(t, tree, twice, "Closing paragraph, reworded a third time.")
 	})
+	document.service.readings.take()
 	reconcileBlockIndex(t, document.service, "")
 	if at := blockIndexAt(t, document.database, document.id); at == nil || *at != 3 {
 		t.Fatalf("the reconciliation leaves the block index at %v with the live document ahead, want version 3", at)
+	}
+	if readings := document.service.readings.take(); readings.Unknown != 0 || readings.Ambiguous != 0 {
+		t.Errorf("the versions answer %+v, want no Unknown or Ambiguous reading", readings)
 	}
 	for id, version := range changedVersions(t, document, document.thisBuildBlocks) {
 		want := 1
@@ -474,6 +497,72 @@ func TestAnIdenticalUploadRecordsItsListing(t *testing.T) {
 		if got := versions[block.id]; got != block.want {
 			t.Errorf("the %s %s stands at version %d, want %d", block.name, block.id, got, block.want)
 		}
+	}
+}
+
+// An upload whose two renders disagree - the rendering its live write recorded of the tree it left
+// is not the version's markdown - indexes no blocks from that rendering, leaves its version owed,
+// and records the version's listing from the replacement's own rendering of the stored text, with
+// the ids the replacement wrote. A recorded replacement rendering of any other text lists nothing,
+// so no listing names offsets into bytes the version does not store. No input is known to make
+// the renders disagree, so each row stands one in: it rewrites the recorded rendering of the live
+// write, and of the replacement too in the second row, between ReplaceText and the version's
+// index, the steps WriteDocumentText takes.
+func TestAVersionWhoseRendersDisagreeRecordsItsListing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		staleReplace bool
+	}{
+		{"the replacement's rendering lists the version", false},
+		{"a replacement rendering of another text lists nothing", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			id := createOwedDocument(t, database, service, "CORE-1", "", "disagreeing", "Intro.\n\nClosing paragraph.\n", "")
+			settle(t, database, id)
+			reconcileBlockIndex(t, service, "")
+			document := listedDocument{database: database, service: service, id: id}
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			var replacement []model.ArtifactBlock
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				stored, err := service.ReplaceText(ctx, id, "Intro.\n\nClosing paragraph, reworded.\n", alice, nil)
+				if err != nil {
+					return err
+				}
+				ledger := ledgerFrom(ctx)
+				write := ledger.liveWriteFor(id)
+				recorded := ledger.textRenderings[id]
+				if write == nil || write.tree == nil || recorded.markdown != stored {
+					return fmt.Errorf("the upload recorded no live rendering, or a replacement rendering of %q rather than %q", recorded.markdown, stored)
+				}
+				write.markdown += "\nDisagreeing.\n"
+				replacement = offsetBlocks(recorded.offsets)
+				if row.staleReplace {
+					recorded.markdown += "\nAnother text.\n"
+					ledger.textRenderings[id] = recorded
+				}
+				version, err := ledger.QueueVersion(ctx, id, stored, []model.Actor{alice}, nil)
+				if err != nil {
+					return err
+				}
+				_, _, err = service.IndexDocumentReferences(ctx, id, version.Number, stored)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if at := blockIndexAt(t, database, id); at != nil {
+				t.Fatalf("the write indexed version 2, leaving the index at %d; want it owed", *at)
+			}
+			listed := recordedListing(t, document, 2)
+			switch {
+			case row.staleReplace && listed != nil:
+				t.Errorf("version 2 lists %v from a rendering of another text, want no listing", blockPlaces(listed))
+			case !row.staleReplace && (!listedInItsWrite(t, document, 2) || !sameBlockPlaces(listed, replacement)):
+				t.Errorf("version 2 lists %v, want the replacement's %v, recorded in its own write", blockPlaces(listed), blockPlaces(replacement))
+			}
+		})
 	}
 }
 
