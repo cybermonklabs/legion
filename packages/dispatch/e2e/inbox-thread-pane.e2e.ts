@@ -51,6 +51,23 @@ async function selectRow(page: Page, id: string): Promise<Locator> {
   return row;
 }
 
+/** The reader's own Inbox row of thread `id` as the server lists it now, under `state=inbox`. */
+async function listedThread(id: string) {
+  const { rows } = await listMyReplies({ kind: ["reply", "agent"], state: "inbox" });
+  return (rows ?? []).find((listed) => listed.thread_id === id);
+}
+
+/** That the reader's own reply in thread `id` (its row `rowId`) kept it in their Inbox: the
+ *  server lists it, read, and the page draws its row, selected, with no unread mark. */
+async function expectKeptRead(page: Page, id: string, rowId: string): Promise<void> {
+  await expect
+    .poll(async () => (await listedThread(id))?.unread, { message: `alice's row of ${rowId}` })
+    .toBe(false);
+  const row = page.locator(`[data-inbox-row="${rowId}"]`);
+  await expect(row).toHaveAttribute("data-inbox-selected", "true");
+  await expect(row.getByRole("img", { exact: true, name: "Unread" })).toHaveCount(0);
+}
+
 // ---------------------------------------------------------------------------
 // A4: the anchored document thread.
 // ---------------------------------------------------------------------------
@@ -355,15 +372,16 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     await holdReadMarks(page);
     await page.goto("/");
 
-    // A reply to a comment thread, sent from the pane, lands in the thread. The box is the
-    // thread's own, drawn with it: a row is selected before its thread has been read, so the
-    // wait is for the thread on the page and then for the box holding what was typed, never
-    // for the box alone - a draft written while the thread is still landing goes with the
-    // mount that lands it.
+    // A reply to a comment thread, sent from the pane, lands in the thread and keeps the row in
+    // the Inbox, drawn read, with the selection on it. The box is the thread's own, drawn with
+    // it: a row is selected before its thread has been read, so the wait is for the thread on the
+    // page and then for the box holding what was typed, never for the box alone - a draft written
+    // while the thread is still landing goes with the mount that lands it.
     //
     // Every body is matched exactly: the column draws the thread's newest line twice, once as
     // its own turn and once as the head's one-line preview (`— <body>`), and which of the two
     // the page holds when a loose match runs is a race.
+    expect((await listedThread(root.id))?.unread, "alice's row of the comment thread").toBe(true);
     await selectRow(page, replyRowId(root.id));
     const pane = inboxPane(page);
     await expect(pane.getByText("One hour, then it gives up.", { exact: true })).toBeVisible();
@@ -371,22 +389,22 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     await reply.fill("Then we widen the window.");
     await expect(reply).toHaveValue("Then we widen the window.");
     await pane.getByRole("button", { name: "Send" }).click();
-    await expect(page.locator(`[data-inbox-row="${replyRowId(root.id)}"]`)).toHaveCount(0);
+    await expectKeptRead(page, root.id, replyRowId(root.id));
+    await expect(pane.getByText("Then we widen the window.", { exact: true })).toBeVisible();
 
-    // A reply to an Agent thread goes to the session in the mode the Agents page would use.
-    await expect(page.locator(`[data-inbox-row="${agentRowId(agent)}"]`)).toHaveAttribute(
-      "data-inbox-selected",
-      "true"
-    );
-    await expect(page.getByTestId("inbox-pane-scroller")).toBeFocused();
+    // A reply to an Agent thread goes to the session in the mode the Agents page would use, and
+    // keeps its row the same way.
+    expect((await listedThread(agent))?.unread, "alice's Agent row").toBe(true);
+    await selectRow(page, agentRowId(agent));
     await expect(pane.getByText("Green.", { exact: true })).toBeVisible();
     const comment = pane.getByRole("textbox", { name: "Comment" });
     await comment.fill("Hold the mirror for an hour.");
     await expect(comment).toHaveValue("Hold the mirror for an hour.");
     await pane.getByRole("button", { name: "Send" }).click();
-    await expect(page.locator(`[data-inbox-row="${agentRowId(agent)}"]`)).toHaveCount(0);
+    await expectKeptRead(page, agent, agentRowId(agent));
 
-    await page.goto("/?show=dismissed");
+    // Each reply is read back from the server in its thread on a fresh load of the Inbox.
+    await page.reload();
     await selectRow(page, replyRowId(root.id));
     await expect(pane.getByText("Then we widen the window.", { exact: true })).toBeVisible();
     await selectRow(page, agentRowId(agent));
@@ -421,7 +439,8 @@ test("a reply the session takes as its own turn says so and links the live view"
     delivery: "btw",
     replies: ["Green."],
   });
-  // The reader's follow-up dismisses the thread. The session takes the reply as a live turn.
+  // The reader's follow-up keeps the thread in their Inbox, read. The session takes the reply as a
+  // live turn.
   const followUp = await createAgentMessage(THREAD_SESSION.session_id, {
     body: "Then hold the mirror.",
     delivery: "steer",
@@ -433,7 +452,10 @@ test("a reply the session takes as its own turn says so and links the live view"
   try {
     const page = await alice.newPage();
     await holdReadMarks(page);
-    await page.goto("/?show=dismissed");
+    await page.goto("/");
+    await expect
+      .poll(async () => (await listedThread(root))?.unread, { message: "alice's Agent row" })
+      .toBe(false);
     await selectRow(page, agentRowId(root));
     const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${followUp.id}"]`);
     await expect(turn).toBeVisible();

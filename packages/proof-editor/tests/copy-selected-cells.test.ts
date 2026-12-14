@@ -169,9 +169,9 @@ function cellsAndText({ editor, yjsDocument }: Blocks) {
 }
 
 /** The blocks the editor holds and those the Yjs document holds, which y-prosemirror reads into
- *  a tree as its binding does. A run's two are compared each with its own in the other run, never
- *  with each other: an attribute the editor holds as null, such as a cell's `alignment`, is no
- *  attribute in the Yjs document, which reads back as the schema's default. */
+ *  a tree as its binding does. A run's two are compared each with its own in the other run. A
+ *  cell's `alignment` reads alike in both: the editor holds each cell of a column that aligns
+ *  nowhere as `"none"`, and the Yjs document stores `"none"` (`src/table-cell-alignment.ts`). */
 interface Blocks {
   editor: NodeJson[];
   yjsDocument: NodeJson[];
@@ -246,9 +246,10 @@ function cellsOf(slice: Slice): string[][] {
 
 /** What a copy carried: the cells of the slice prosemirror-view's copy handler took from the
  *  selection, and the clipboard it wrote. The cells are read by type and text, not as the whole
- *  slice: the repaired table's empty cell has its column's alignment, which Milkdown's
- *  `keepTableAlignPlugin` gives a cell after `fixTables` adds it, and the copy's empty cell the
- *  schema's default, and the clipboard HTML writes both as `left` (`data-proof-text-align`). */
+ *  slice: each run's slice holds the block ids its own load minted, and the copy's empty cell has
+ *  no block id. Both empty cells hold `"none"`: the repaired table's has its column's alignment,
+ *  which Milkdown's `keepTableAlignPlugin` gives a cell after `fixTables` adds it, and the copy's
+ *  the schema's default, and the clipboard HTML writes both as `none` (`data-proof-text-align`). */
 interface Copied {
   cells: string[][];
   clipboard: Required<Clipboard>;

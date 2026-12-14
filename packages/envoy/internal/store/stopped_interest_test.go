@@ -23,7 +23,7 @@ const stoppedTestTopic = "notifications.github.acme.widgets.pr.3370.>"
 // reapGone runs one pass in which every session is gone and requires the expected sweep.
 func reapGone(t *testing.T, reg *Registry, want InterestSweep) {
 	t.Helper()
-	got, err := reg.Reap(func(string) (bool, error) { return false, nil }, InterestReapGrace)
+	got, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace)
 	if err != nil || got != want {
 		t.Fatalf("Reap = %+v, %v; want %+v", got, err, want)
 	}
@@ -177,7 +177,7 @@ func TestAPassStopsNoRowItsSessionWroteDuringThePass(t *testing.T) {
 	sweep, err := reg.Reap(func(id string) (bool, error) {
 		upsertWhileReaping(t, reg, Interest{SessionID: id, MachineID: "m2"}, []string{"notifications.agent." + id})
 		return false, nil
-	}, InterestReapGrace)
+	}, interestLastWrite(reg), InterestReapGrace)
 	if err != nil || sweep != (InterestSweep{}) {
 		t.Fatalf("Reap = %+v, %v; want no changes", sweep, err)
 	}
@@ -222,7 +222,7 @@ func TestAReaperPassDeletesAndLogsARowItCannotStop(t *testing.T) {
 	}
 	current := reg.watcher.KV()
 	wrapped := stopRefusingKeyValue{KeyValue: kv, key: refused}
-	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(wrapped, current.WatchHandle(), current.Streams()), interestCache{reg})
+	reg.watcher = kvwatch.New("interest registry", withTwin(wrapped, current), interestCache{reg})
 
 	reapGone(t, reg, InterestSweep{Reaped: 1, Stopped: 1})
 	requireNoInterest(t, kv, refused)
@@ -265,7 +265,7 @@ func TestAStopKeepsARowWrittenAfterItsRead(t *testing.T) {
 	}
 	current := reg.watcher.KV()
 	raced := &racingUpdateKeyValue{KeyValue: kv, beforeFirstUpdate: func() { putInterest(t, kv, fresh, reg.now) }}
-	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(raced, current.WatchHandle(), current.Streams()), interestCache{reg})
+	reg.watcher = kvwatch.New("interest registry", withTwin(raced, current), interestCache{reg})
 	reapGone(t, reg, InterestSweep{})
 	if raced.updates != 1 {
 		t.Fatalf("reaper sent %d updates; want the one stop the registration raced", raced.updates)
@@ -334,4 +334,22 @@ func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 			requireStoppedInterest(t, reg, id, at, "", team)
 		})
 	}
+}
+
+func TestAStoppedRowOfASessionUnchangedForDaysKeepsItsSubscriptionsThirtyDaysFromItsLastHeartbeat(t *testing.T) {
+	t.Parallel()
+	lastHeartbeat := time.Now().Truncate(time.Millisecond)
+	clock := &manualClock{at: lastHeartbeat.Add(-10 * 24 * time.Hour)}
+	reg, kv := clockedRegistry(t, clock)
+	const id = "ses_unchanged_for_days"
+	upsertOrFail(t, reg, id, stoppedTestTopic)
+	clock.Set(lastHeartbeat.Add(InterestReapAllowance(InterestReapGrace) + time.Millisecond))
+	reapWithHeartbeat(t, reg, lastHeartbeat.UnixMilli(), InterestSweep{Stopped: 1})
+	requireStoppedInterest(t, reg, id, lastHeartbeat.UnixMilli(), "/work/"+id, stoppedTestTopic)
+	clock.Set(lastHeartbeat.Add(InterestReapAllowance(StoppedInterestRetention)))
+	reapWithHeartbeat(t, reg, lastHeartbeat.UnixMilli(), InterestSweep{})
+	requireStoppedInterest(t, reg, id, lastHeartbeat.UnixMilli(), "/work/"+id, stoppedTestTopic)
+	clock.Set(clock.Now().Add(time.Millisecond))
+	reapWithHeartbeat(t, reg, lastHeartbeat.UnixMilli(), InterestSweep{Reaped: 1})
+	requireNoInterest(t, kv, id)
 }

@@ -57,7 +57,12 @@ func expectSameCallersAsConversationRead(t *testing.T, rig *brokerTokenRig, what
 		if response.Code == http.StatusOK {
 			return answer{status: http.StatusOK}
 		}
-		return answer{status: response.Code, code: decodeBody[refusalAnswer](t, response).Code}
+		refusal := decodeBody[refusalAnswer](t, response)
+		if refusal.Code == "ACTOR_SESSION_MISMATCH" &&
+			(!strings.Contains(refusal.Error, "/api/v1/whoami") || strings.Contains(refusal.Error, brokerTestSession)) {
+			t.Fatalf("refusal = %+v, want a pointer to whoami without naming %s", refusal, brokerTestSession)
+		}
+		return answer{status: response.Code, code: refusal.Code}
 	}
 	plain := func(path string, set func(*http.Request)) answer {
 		request := httptest.NewRequest(http.MethodGet, path, nil)

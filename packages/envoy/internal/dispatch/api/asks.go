@@ -206,6 +206,11 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
 ) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
+	input.Question = pmdoc.LineFeeds(input.Question)
+	for index := range input.Options {
+		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
+		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
+	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, nil, nil, false
@@ -449,14 +454,15 @@ func (s *server) openAsk(
 	// result on the issue's own advice; one on an unlinked project document searches the
 	// document's and has no issue state to report, so its advice carries the result alone, as does
 	// an issue ask whose write-advice read failed. The check resolves the project itself under its
-	// own deadline, so that lookup cannot hold this response past relatedAllowance.
+	// own deadline, so that lookup cannot hold this response past relatedAllowance, and offers only
+	// items of the projects the caller may read (relatedCheckOf).
 	source := suggestionSource{kind: "ask", askID: ask.ID, actor: actor}
 	if owner.IssueKey != nil {
 		source.issueKey = *owner.IssueKey
 	} else if owner.ArtifactID != nil {
 		source.artifactID = *owner.ArtifactID
 	}
-	suggestions := s.relatedCheck(r.Context(), relatedInput{
+	suggestions := s.relatedCheckOf(r, relatedInput{
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
 	})
 	return ask, advice, suggestions, true
@@ -542,11 +548,9 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	// The person this credential acts for, where it holds the `person` scope, resolved here and
 	// not at the author check below: resolving a credential reads the store, and the pool
 	// refuses a second connection inside the transaction the next line opens
-	// (store.ErrNestedAcquire). It is nil for every credential that is nobody's person. The same
-	// read is the writer the check of who writes an issue's spec or Verification document judges.
+	// (store.ErrNestedAcquire). It is nil for every credential that is nobody's person.
 	var asThePerson *model.Actor
-	writer := s.specWriterOf(r, actor)
-	if writer.person {
+	if s.callerHoldsScope(r, model.ScopePerson) {
 		person, held := s.actingPerson(w, r)
 		if !held {
 			return model.Ask{}, false
@@ -583,8 +587,15 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	ask, scope, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
+	ask, document, scope, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
+	// Before the ask's state is read: the delete of its document withdraws the document's open
+	// asks, and the reword of one writes its block into that document, so an ask of a deleted
+	// document answers the delete, not that it is no longer open.
+	if err := document.deletedError(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
@@ -621,20 +632,6 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	if err := validateAskWording(edited.Question, edited.Options); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
-	}
-	if ask.BlockID != nil {
-		blockArtifact, err := blockArtifactOf(ask)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
-		}
-		// The check of who writes an issue's spec or Verification document, on the block's
-		// document alone: an edit settles no copy of the ask, and a copy takes only its source's
-		// server attributes, not its wording.
-		if err := refuseSpecWriterOfDocuments(r.Context(), tx, writer, blockArtifact); err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
-		}
 	}
 	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil)
 	if err != nil {
@@ -686,8 +683,8 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 // writeAskEdit writes wording into the open ask as actor's edit, in tx, whose document context
 // is ctx and whose writes queue on ledger (docs.API.Join): the edit route's one path (rewordAsk),
 // which a Rewrite takes too (applyAskRewrite, rewriteDecisionBlock). The caller has taken the
-// ask's owner's lock, read the ask under it, checked the wording's bounds and, for a block ask,
-// who writes its document. A block ask's `:::ask` block is written first and the row takes what
+// ask's owner's lock, read the ask under it and checked the wording's bounds. A block ask's
+// `:::ask` block is written first and the row takes what
 // the block parses back to, so the document's next version holds the wording; the row, the ask's
 // references and its parts follow, and an ask.edited holding the previous wording is appended,
 // each queued on the ledger in that order. rewrite, where set, is the rewrite the edit is: the
@@ -822,6 +819,42 @@ func blockArtifactOf(ask model.Ask) (string, error) {
 		return "", fmt.Errorf("ask %q has block id without block artifact", ask.ID)
 	}
 	return *ask.BlockArtifactID, nil
+}
+
+// askDocument is the document a write of an ask would write, read beside the ask in the
+// statement readAskForTransition sends: a block ask's document is the one holding its block, and
+// an approval request's the one it asks approval of. It holds whether the row is there, its slug
+// and name, and its deleted mark. The read runs in the writer's transaction, which holds the ask's
+// owner's lock: a block ask's owner is its block document's owner (createAskBlock), and the delete
+// and the restore take that lock too, so the mark read is the mark as it stands.
+type askDocument struct {
+	found      bool
+	slug, name *string
+	deletedAt  *time.Time
+	deletedBy  []byte
+}
+
+// targets are the scan destinations of askDocument's five columns, in readAskForTransition's order.
+func (document *askDocument) targets() []any {
+	return []any{&document.found, &document.slug, &document.name, &document.deletedAt, &document.deletedBy}
+}
+
+// deletedError is the refusal of a write to the ask that would write document, a document its
+// delete marked, 410 ARTIFACT_DELETED (artifactDeletedError); 404 ARTIFACT_NOT_FOUND where its row
+// is not there; and nil where the document is live or the ask names none (a nil document).
+func (document *askDocument) deletedError() error {
+	switch {
+	case document == nil:
+		return nil
+	case !document.found:
+		return errorf(apicode.ArtifactNotFound, "artifact not found")
+	}
+	artifact := model.Artifact{Slug: *document.slug, Name: *document.name}
+	var err error
+	if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(document.deletedAt, document.deletedBy); err != nil {
+		return fmt.Errorf("decode the actor that deleted the artifact: %w", err)
+	}
+	return artifactDeletedError(artifact)
 }
 
 // askWordsChanged is whether an edit changed the words of the ask, as the row now stores them
@@ -1503,21 +1536,58 @@ var (
 // refresh - holds its owner's lock first, so two transitions of the same ask, and a reply against
 // a transition, run one after the other, and the ask read here holds still until this transaction
 // ends. (The boot's restoration of decided wordings, docs.RestoreDecidedWordings, runs before the
-// server serves anything.)
-func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, string, error) {
+// server serves anything.) A transition reads the same row in a batch of its own reads
+// (readTransitionAsk). Beside the ask it reads, in the same statement, the document a write of
+// the ask would write (askDocument), whose refusal a caller that writes it answers (deletedError).
+func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, *askDocument, string, error) {
+	var block, approval askDocument
 	var scope *string
-	ask, err := scanAskRow(tx.QueryRow(ctx, `
-		select `+askRowColumns+`, `+askScopeColumn+`
-		`+askRowFrom+askScopeJoin+`
-		where a.id = $1
-	`, id), &scope)
+	ask, err := scanAskRow(tx.QueryRow(ctx, askForTransitionSelect+askForTransitionFrom, id),
+		append(askDocumentTargets(&block, &approval), &scope)...)
 	if err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, nil, "", err
 	}
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, nil, "", err
 	}
-	return ask, deref(scope), nil
+	return ask, documentOfAsk(ask, &block, &approval), deref(scope), nil
+}
+
+// askForTransitionSelect and askForTransitionFrom are readAskForTransition's statement either side
+// of where a caller adds a column of its own: the ask's row, the two documents a write of it could
+// write (its block's and its approval request's, each with its deleted mark, askDocumentTargets)
+// and its scope, $1 the ask's id.
+var (
+	askForTransitionSelect = `
+		select ` + askRowColumns + `,
+			ba.id is not null, ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
+			pa.id is not null, pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by,
+			` + askScopeColumn
+	askForTransitionFrom = `
+		` + askRowFrom + askScopeJoin + `
+		left join artifact_deletions ba_deletion on ba_deletion.artifact_id = ba.id
+		left join artifact_deletions pa_deletion on pa_deletion.artifact_id = pa.id
+		where a.id = $1
+	`
+)
+
+// askDocumentTargets are the scan destinations of askForTransitionSelect's two documents, block's
+// columns and then approval's.
+func askDocumentTargets(block, approval *askDocument) []any {
+	return append(block.targets(), approval.targets()...)
+}
+
+// documentOfAsk is the document a write of ask would write, of the two read beside it: its block's
+// document for a block ask, its approval request's document for one, and nil for an ask on no
+// document.
+func documentOfAsk(ask model.Ask, block, approval *askDocument) *askDocument {
+	switch {
+	case ask.BlockArtifactID != nil:
+		return block
+	case ask.Approval != nil:
+		return approval
+	}
+	return nil
 }
 
 func (s *server) attachOpenedEventIDs(

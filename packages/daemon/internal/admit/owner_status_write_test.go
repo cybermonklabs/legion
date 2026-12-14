@@ -682,6 +682,7 @@ func (r *ownerRig) readPasses(key string, number int) {
 		ReadAt: fixedNow.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}, r.engine, r.admission); err != nil || result.Refusal != nil {
 		r.t.Fatalf("read the checks of %s: %+v, %v", key, result.Refusal, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.admission)
 }
 
 // The owning architect's done on a child whose pull request merged is set back, as any other

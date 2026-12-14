@@ -831,3 +831,18 @@ func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 	r.checkpoint("the child's new catch-up joined behind the old launch places")
 	return w
 }
+
+// laterPluginRefresh ends a connected stale claim's held turn after the boot.
+// Its refresh must join before any old launch place is replaced.
+func (r *pacingLive) laterPluginRefresh(c supervise.Claim, turn *waveTurn) *pacingWake {
+	r.t.Helper()
+	turn.endTurn()
+	key := pacingKey{claim: c.Token, kind: supervise.WakePluginRefresh}
+	testwait.Eventually(r.t, "the held turn's plugin refresh to join after the boot", func() bool {
+		_, waits := r.waitingNow()[key]
+		return waits
+	})
+	w := r.expect("plugin refresh raised by the held turn's end", key, c.Issue, pacingSecond, 0)
+	r.checkpoint("the held turn's refresh joined behind the old launch places")
+	return w
+}

@@ -478,6 +478,8 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 	// than in the turn that was cut off, and ends nothing for it (the controller keeper's
 	// TurnPastBound, dispatch://INFRA-2045 R2).
 	if _, open := m.claim.OpenTurn(); open {
+		// A real end of the turn: a false death's undo of an earlier close no longer applies.
+		m.clearTurnUndo()
 		m.claim.LastTurnEnd = m.deps.Clock.Now()
 	}
 	m.log.Info("supervise: the claim's session is being compacted; it is busy until the compaction ends",
@@ -485,7 +487,7 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 	// A write the rule owes leaves the compaction standing, owed, and the agent is asked, as a
 	// decision acts on a record whose write is owed; only a write the rule refuses gives the claim
 	// back as the row holds it.
-	if err := m.persist(ctx); err != nil && SortClaimWriteFailure(err) == WriteRefused {
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		m.compacting, m.heldSend = nil, held
 		m.claim.State, m.claim.LastTurnEnd = was, ended
 		return err

@@ -59,12 +59,12 @@ type lateLanding struct {
 	landed string
 }
 
-func (d *lateLanding) PostMessage(ctx context.Context, key, body string) error {
+func (d *lateLanding) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
 	if d.landed != "" {
 		d.issue.Status, d.issue.LastSeq = d.landed, d.issue.LastSeq+1
 	}
 	d.issue.LastSeq++
-	return d.outboxDispatch.PostMessage(ctx, key, body)
+	return d.outboxDispatch.PostMessage(ctx, key, body, idempotencyKey)
 }
 
 // The set-back an act queues before its request (the API's queueSetBack) settles the request from

@@ -85,8 +85,7 @@ func OutOfWorkflow(status string) bool {
 //
 // It lives here because two packages send it, and api does not import workflow: workflow's
 // refusals and notices over children still in the workflow, and api's refusals of close_root on a
-// child and of the removed child route. The architect prompts carry the same rules whole
-// (prompts/go/architect-common.md). The legion tool's description carries these words
+// child and of the removed child route. The legion tool's description carries these words
 // (packages/pi-legion/src/tools.ts), and these tests hold the copies together:
 // TestTheEndChildRuleGolden in internal/api writes this constant and StatusNotTakenYet to
 // packages/contracts/fixtures/daemon-api/end-child-rule.json, and
@@ -95,7 +94,8 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
 	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
 	"For a fold, name the carrier in the reason: the issue that carries the work. " +
-	"Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
+	"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
 	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
 	"Done stops workers the close does not keep. " +
@@ -178,12 +178,12 @@ func OnNextChange(issue Issue) bool {
 //
 // A carry of a check's reason or of a production check's (DefectKindCheck, DefectKindProduction)
 // always holds, whatever generation the issue stands at since. The change that carried such a
-// reason answered it: by its merge, by its end with no pull request on the check's pass or on the
-// production check its end opens (workflow's changeResolved), or, where a re-admission ended it,
-// by the re-run, whose merge the checks read again. A check that fails again is a reason of its
-// own, by its new deciding result (workflow's recordCheckReasons), and the production check of the
-// newest merge answers a production reason. So a carried reason of these kinds is never a reason
-// again.
+// reason answered it: by its merge, by its end with no pull request on the check's pass or on
+// passes of every check the production look runs (workflow's changeResolved), or, where a
+// re-admission ended it, by the re-run, whose merge the checks read again. A check that fails again
+// is a reason of its own, by its new deciding result (workflow's recordCheckReasons), and the
+// production check of the newest merge answers a production reason. So a carried reason of these
+// kinds is never a reason again.
 //
 // A reported defect and a request (DefectKindDefect, DefectKindRequest) hold the close until a
 // merged change carries them or a withdrawal ends them, and no read answers them. So a carry of
@@ -1465,9 +1465,9 @@ func later(a, b time.Time) time.Time {
 // row.
 //
 // Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
-// is the role of the deployment the plan names for the step the issue's task stands at.
-// Merging has one too, and keeps it: its merger's own merge is what ends the phase, so there is
-// no armed READY waiting on a person here any more. Admitted is work only for
+// is the role of the deployment or of the issue's plan that the plan names for the step the
+// issue's task stands at. Merging has one too, and keeps it: its merger's own merge is what ends
+// the phase, so there is no armed READY waiting on a person here any more. Admitted is work only for
 // a root whose design gate has never opened at every step the deployment gates, where its
 // architect is writing the design; after that opening the root's own turns start no phase
 // worker, and its children do the work. Every other phase is a wait: a child at admitted,

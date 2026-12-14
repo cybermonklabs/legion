@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 )
 
 // TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown: set, delete and restore each say the
@@ -96,6 +97,57 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 			fake.Mu.Unlock()
 			if got != c.want {
 				t.Fatalf("store after %s = %+v; want %+v: the fake applied the write", c.form, got, c.want)
+			}
+			if rereads, _ := broker.recorded(); len(rereads) != 1 || rereads[0] != "API_KEY" {
+				t.Fatalf("rereads after %s = %v; want one of API_KEY, since the write may have changed the secret", c.form, rereads)
+			}
+		})
+		t.Run("onepassword: "+c.form, func(t *testing.T) {
+			store := newOnePasswordTypeStore(t)
+			broker := startSecretBrokerWith(t, onePasswordSettings(), store.servedBy(t))
+			store.put(t, "API_KEY", ownerTier("ada@example.com", policy.TierAgent), "v1")
+			if c.stdin != "" {
+				useStdin(t, c.stdin)
+			}
+			if c.form == "restore" {
+				// 1Password has no call that restores an archived item, so the form is refused
+				// before any write (secretstore.ErrNoRestore) and no answer can be lost: this row
+				// holds the store to that definite refusal instead, with no open outcome and no
+				// reread, since nothing was written.
+				if _, stderr, code := runSecretOn(t, store.stores(), "delete", "API_KEY"); code != 0 {
+					t.Fatalf("delete before the restore: exit %d stderr %q; want 0", code, stderr)
+				}
+				deleted, _ := broker.recorded()
+				stdout, stderr, code := runSecretOn(t, store.stores(), "restore", "API_KEY")
+				if code != 1 || !strings.Contains(stderr, "no call that restores an archived item") {
+					t.Fatalf("restore on 1Password: exit %d stderr %q; want 1 and the vault's refusal", code, stderr)
+				}
+				if strings.Contains(stderr, openOutcome) || strings.Contains(stdout, "restored API_KEY in") {
+					t.Fatalf("restore on 1Password: stdout %q stderr %q; a refusal before any write is no open outcome", stdout, stderr)
+				}
+				if rereads, _ := broker.recorded(); len(rereads) != len(deleted) {
+					t.Fatalf("rereads after the refused restore = %v; want the %d of the delete, since the restore wrote nothing", rereads, len(deleted))
+				}
+				if item, held := store.item(t, "API_KEY"); !held || item.State != onepassword.StateArchived {
+					t.Fatalf("the vault's item after the refused restore = %+v, held %v; want it still in the Archive", item, held)
+				}
+				return
+			}
+			var fired func() bool
+			if c.form == "set" {
+				fired = store.loseValueWriteAnswer()
+			} else {
+				fired = store.loseDeleteAnswer()
+			}
+			stdout, stderr, code := runSecretOn(t, store.stores(), c.form, "API_KEY")
+			if !fired() {
+				t.Fatalf("%s: the rig's loss of the write's answer never fired, so this case would judge a write whose answer came: stderr %q", c.form, stderr)
+			}
+			assertOpenOutcome(t, c.form, stdout, stderr, code, c.success, c.next, "; looked in "+store.storeName()+". ")
+			item, held := store.item(t, "API_KEY")
+			got := stored{value: item.Credential, deleted: !held || item.State != onepassword.StateActive}
+			if got != c.want {
+				t.Fatalf("vault after %s = %+v; want %+v: the vault applied the write", c.form, got, c.want)
 			}
 			if rereads, _ := broker.recorded(); len(rereads) != 1 || rereads[0] != "API_KEY" {
 				t.Fatalf("rereads after %s = %v; want one of API_KEY, since the write may have changed the secret", c.form, rereads)
