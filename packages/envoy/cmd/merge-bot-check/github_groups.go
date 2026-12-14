@@ -16,6 +16,15 @@ import (
 
 const queueWriterAppID int64 = 5341240
 
+// The measurement's bounds and poll interval; tests shorten them for a local stand-in.
+var (
+	// githubGroupsWait bounds the wait for the queue to build, merge or empty.
+	githubGroupsWait = 20 * time.Minute
+	// requiredChecksWait bounds the wait for each pull request's required checks.
+	requiredChecksWait = 10 * time.Minute
+	githubGroupsPoll   = 5 * time.Second
+)
+
 // The head check and enqueue use the same immutable installation token.
 func requiredEnqueueIdentity(pr pullRequest) bool {
 	check := pr.EnqueueCheck
@@ -116,17 +125,14 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 			return err
 		}
 		r.PullRequests = append(r.PullRequests, pr)
-		for _, name := range []string{"pr-title", "merge-bot"} {
-			check, err := c.postMeasurementCheck(ctx, o.repo, commit.SHA, name, "success")
-			if err != nil {
-				return err
-			}
-			if name == "merge-bot" {
-				r.PullRequests[len(r.PullRequests)-1].EnqueueCheck = &check
-				if !requiredEnqueueIdentity(r.PullRequests[len(r.PullRequests)-1]) {
-					return fmt.Errorf("#%d enqueue App identity cannot be proved as %d", pr.Number, queueWriterAppID)
-				}
-			}
+		// The bot's own head check. pr-title comes from the repository's CI, as on main.
+		check, err := c.postMeasurementCheck(ctx, o.repo, commit.SHA, "merge-bot", "success")
+		if err != nil {
+			return err
+		}
+		r.PullRequests[len(r.PullRequests)-1].EnqueueCheck = &check
+		if !requiredEnqueueIdentity(r.PullRequests[len(r.PullRequests)-1]) {
+			return fmt.Errorf("#%d enqueue App identity cannot be proved as %d", pr.Number, queueWriterAppID)
 		}
 	}
 	if o.lastGroupDiffers {
@@ -139,13 +145,16 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 		return err
 	}
 	r.TestedTree = tested.SHA
+	if err := c.awaitRequiredChecks(ctx, o.repo, r.Ruleset, r.PullRequests); err != nil {
+		return err
+	}
 	for _, pr := range r.PullRequests {
 		var answer json.RawMessage
 		if err := c.graphql(ctx, `mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{id}}}`, map[string]any{"id": pr.NodeID}, &answer); err != nil {
 			return err
 		}
 	}
-	bounded, cancel := context.WithTimeout(ctx, 20*time.Minute)
+	bounded, cancel := context.WithTimeout(ctx, githubGroupsWait)
 	defer cancel()
 	posted := map[string]bool{}
 	for {
@@ -224,7 +233,7 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 		select {
 		case <-bounded.Done():
 			return fmt.Errorf("merge queue measurement did not finish: %w", bounded.Err())
-		case <-time.After(5 * time.Second):
+		case <-time.After(githubGroupsPoll):
 		}
 	}
 	for _, pr := range r.PullRequests {
@@ -244,6 +253,66 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 			return err
 		}
 		r.Groups[i].Checks = checks
+	}
+	return nil
+}
+
+// awaitRequiredChecks waits, within requiredChecksWait, until every required check but merge-bot
+// has succeeded at each pull request's head, from the App the ruleset pins where it pins one.
+// GitHub refuses to enter a pull request whose required check is missing or still running, so
+// no entry is attempted before this holds; a timeout names the pull request and the check.
+func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, rules ruleset, prs []pullRequest) error {
+	type required struct {
+		context string
+		app     int64
+	}
+	var checks []required
+	for _, rule := range rules.Rules {
+		if rule.Type != "required_status_checks" {
+			continue
+		}
+		for _, check := range rule.Parameters.RequiredChecks {
+			if check.Context != "merge-bot" {
+				var app int64
+				if check.IntegrationID != nil {
+					app = *check.IntegrationID
+				}
+				checks = append(checks, required{check.Context, app})
+			}
+		}
+	}
+	bounded, cancel := context.WithTimeout(ctx, requiredChecksWait)
+	defer cancel()
+	for _, pr := range prs {
+		for {
+			missing := ""
+			runs, err := c.checks(bounded, repo, pr.Head)
+			if err != nil && bounded.Err() == nil {
+				return err
+			}
+			for _, want := range checks {
+				seen, allPassed := false, true
+				for _, run := range runs {
+					if run.Name != want.context || run.HeadSHA != pr.Head || (want.app != 0 && run.App.ID != want.app) {
+						continue
+					}
+					seen = true
+					allPassed = allPassed && run.Status == "completed" && run.Conclusion == "success"
+				}
+				if !seen || !allPassed {
+					missing = want.context
+					break
+				}
+			}
+			if err == nil && missing == "" {
+				break
+			}
+			select {
+			case <-bounded.Done():
+				return fmt.Errorf("#%d: required check %s did not succeed at head %s within %s, so it was not entered", pr.Number, missing, pr.Head, requiredChecksWait)
+			case <-time.After(githubGroupsPoll):
+			}
+		}
 	}
 	return nil
 }

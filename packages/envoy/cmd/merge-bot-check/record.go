@@ -42,7 +42,8 @@ type ruleset struct {
 		Type       string `json:"type"`
 		Parameters struct {
 			RequiredChecks []struct {
-				Context string `json:"context"`
+				Context       string `json:"context"`
+				IntegrationID *int64 `json:"integration_id,omitempty"`
 			} `json:"required_status_checks"`
 			MaxBuild            *int    `json:"max_entries_to_build"`
 			MaxMerge            *int    `json:"max_entries_to_merge"`
@@ -144,6 +145,7 @@ type pullRequest struct {
 type checkRun struct {
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
+	Status      string    `json:"status,omitempty"`
 	Conclusion  string    `json:"conclusion"`
 	CompletedAt time.Time `json:"completed_at"`
 	HeadSHA     string    `json:"head_sha"`

@@ -92,6 +92,11 @@ requests and check runs, and enqueue pull requests.
 For each pull request, retain the head check made with that same enqueue token.
 Its `app.id` must identify GitHub App 5341240 and its head must match the pull request.
 Missing, different or unbound App identity gives UNKNOWN, before any queue entry.
+Before it enters any pull request, the checker waits up to 10 minutes for every required
+check other than `merge-bot` to succeed at each pull request's head, from the pinned App if the
+ruleset names one. It does not post `pr-title` itself: the scratch repository's Actions workflow
+must post that check. Missing, unfinished or failed checks give UNKNOWN on timeout, naming the
+pull request and check; no entry is attempted.
 
 ```sh
 go run ./cmd/merge-bot-check github-groups --repo owner/scratch --entries 10 --record groups.json
