@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,11 +48,14 @@ func replayNamedSubtests(t *testing.T) {
 	// pg_locks shows that wait). The kept facts apply before the live synchronize, and the final
 	// record holds its head.
 	//
-	// The same hook then takes the fact lock (intake.SerializeFacts' key) on a connection of the
-	// test, and holds it until the live synchronize has committed, for at most replayOvertake. No
-	// fact of the row takes that lock, so it holds nothing back here. A replay of the kept facts in a
-	// transaction of its own after the recorder commits takes it first, and so waits while the live
-	// synchronize, which already holds the identity lock, commits ahead of it.
+	// Before the recorder's transaction opens, the test takes the fact lock (intake.SerializeFacts'
+	// key) on a connection of its own, waiting while the daemon's other facts hold it (the
+	// admission's passes, its reads of merge states, its outbox rows), and holds it until the live
+	// synchronize has committed. No fact of the row takes that lock, so it holds nothing of the row
+	// back. A replay of the kept facts in a transaction of its own after the recorder commits takes
+	// it, and so waits while the live synchronize, which already holds the identity lock, commits
+	// ahead of it. The test waits for the lock before the recorder holds anything: from inside the
+	// recorder's transaction, that wait could meet a fact that waits on a row the recorder wrote.
 	//
 	// Control: apply the kept facts in a transaction of their own after the recorder commits, or the
 	// kept review after the live synchronize, and the live synchronize applies first.
@@ -74,15 +76,14 @@ func replayNamedSubtests(t *testing.T) {
 		r.publishKind("live", "")
 		live.awaitReached(t, "the live synchronize")
 		var released, waited atomic.Bool
-		unlocked := make(chan error, 1)
 		r.whenApplied(func(name string) {
 			if name != "link read" || !released.CompareAndSwap(false, true) {
 				return
 			}
 			live.free()
 			waited.Store(testwait.Holds(bootedReplayWait, 10*time.Millisecond, func() bool { return identityLockWaiters(t, r.b.pool) > 0 }))
-			r.holdFactLockUntil(liveID, unlocked)
 		})
+		unlocked := r.holdFactLock(t, liveID)
 		read.free()
 		end()
 		r.awaitMark("github", liveID)
@@ -324,40 +325,53 @@ func replayNamedSubtests(t *testing.T) {
 	t.Logf("the named boot: boot %s, boots again %s: %s", b.bootTook.Round(time.Millisecond), b.secondBoot.Round(time.Millisecond), replayRowTimes(b.rows))
 }
 
-// replayOvertake bounds the test's hold of the fact lock (holdFactLockUntil).
-const replayOvertake = 5 * time.Second
-
-// holdFactLockUntil takes the fact lock (intake.SerializeFacts' key) now, on a connection of the
-// test's own, and frees it on a goroutine of its own once the row's fact eventID is marked or
-// replayOvertake passed; done is told the error that ended the hold, nil for none. It returns
-// without waiting, so an apply hook inside a transaction may call it.
-func (r *replayRow) holdFactLockUntil(eventID string, done chan<- error) {
+// holdFactLock takes the fact lock (intake.SerializeFacts' key) on a connection of the test's own,
+// waiting at most bootedReplayWait while the daemon's other facts hold it, and frees it on a
+// goroutine of its own once the row's fact eventID is marked, bootedReplayWait passed or t ended.
+// The answer is told the error that ended the hold, nil for none. Call it before the transaction
+// the hold must cover opens, so its wait meets no fact that waits on that transaction.
+func (r *replayRow) holdFactLock(t *testing.T, eventID string) <-chan error {
+	t.Helper()
 	ctx := context.Background()
 	// The pool's own connection settings, copied, so the side connection reaches the database the
 	// way the pool does (a connection from its connection string alone was refused).
 	conn, err := pgx.ConnectConfig(ctx, r.b.pool.Config().ConnConfig.Copy())
 	if err != nil {
-		done <- fmt.Errorf("connect to hold the fact lock: %w", err)
-		return
+		t.Fatalf("connect to hold the fact lock: %v", err)
 	}
-	var taken bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(hashtext('legion.apply_fact'))`).Scan(&taken); err != nil || !taken {
+	take, cancel := context.WithTimeout(ctx, bootedReplayWait)
+	_, err = conn.Exec(take, `select pg_advisory_lock(hashtext('legion.apply_fact'))`)
+	cancel()
+	if err != nil {
 		_ = conn.Close(ctx)
-		done <- fmt.Errorf("take the fact lock = %v, %v: something the row runs holds it", taken, err)
-		return
+		t.Fatalf("take the fact lock within %s: %v", bootedReplayWait, err)
 	}
+	ended := make(chan struct{})
+	t.Cleanup(func() { close(ended) })
+	done := make(chan error, 1)
 	go func() {
-		deadline := time.Now().Add(replayOvertake)
-		for marked := false; !marked && time.Now().Before(deadline); {
-			if err := conn.QueryRow(ctx, `select exists (select 1 from processed_events where source = 'github' and event_id = $1)`, eventID).Scan(&marked); err != nil {
+		deadline, tick := time.After(bootedReplayWait), time.NewTicker(10*time.Millisecond)
+		defer tick.Stop()
+		var err error
+	wait:
+		for {
+			var marked bool
+			if err = conn.QueryRow(ctx, `select exists (select 1 from processed_events where source = 'github' and event_id = $1)`, eventID).Scan(&marked); err != nil || marked {
 				break
 			}
-			if !marked {
-				time.Sleep(10 * time.Millisecond)
+			select {
+			case <-tick.C:
+			case <-deadline:
+				break wait
+			case <-ended:
+				break wait
 			}
 		}
-		_, err := conn.Exec(ctx, `select pg_advisory_unlock(hashtext('legion.apply_fact'))`)
+		if _, unlockErr := conn.Exec(ctx, `select pg_advisory_unlock(hashtext('legion.apply_fact'))`); err == nil {
+			err = unlockErr
+		}
 		_ = conn.Close(ctx)
 		done <- err
 	}()
+	return done
 }
