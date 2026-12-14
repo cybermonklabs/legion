@@ -1,5 +1,7 @@
 import type { PendingState } from "@legion/proof-editor/transport";
 
+import type { PendingReports } from "./connection";
+
 interface Wait {
   readonly artifactId: string;
   answer(): void;
@@ -7,8 +9,8 @@ interface Wait {
 
 /**
  * Who waits for this browser's edits of a document to reach the server, beside the pending report
- * that answers them (`@legion/proof-editor`'s `pending-sync.ts`, through `ProofDocument`'s
- * `onPending`).
+ * that answers them (`@legion/proof-editor`'s `pending-sync.ts`, through the `PendingReports` of
+ * `useLiveDocument` that `follow` reads).
  *
  * The margin waits here after it has written the mark a refused send is to anchor to again
  * (`reanchor`), so the mark its retry names is one the server can already see. That mark is an
@@ -25,6 +27,11 @@ export interface PendingWaiter {
   /** Takes the pending report `state` of the document `artifactId`. */
   report(artifactId: string, state: PendingState): void;
   /**
+   * Takes each pending report `reports` publishes as a report of the document `artifactId`, until
+   * the function this answers is called. The store's clearing at each admission is no report.
+   */
+  follow(artifactId: string, reports: PendingReports): () => void;
+  /**
    * Answers once a report of `artifactId` taken after this call says this browser holds no edit
    * of it the server has still to take, and at `timeoutMs` whatever the document has reported:
    * the bound is the backstop for a document that reports nothing at all - a socket in reconnect
@@ -37,7 +44,7 @@ export interface PendingWaiter {
 
 export function createPendingWaiter(): PendingWaiter {
   const waiting = new Set<Wait>();
-  return {
+  const waiter: PendingWaiter = {
     report(artifactId, state) {
       // The count is every tab's, and a read-only admission cannot send the rows it holds:
       // neither is this page's to make go, so a wait on one of them ends at its bound.
@@ -48,6 +55,11 @@ export function createPendingWaiter(): PendingWaiter {
         if (wait.artifactId === artifactId) wait.answer();
       }
     },
+    follow: (artifactId, reports) =>
+      reports.subscribe(() => {
+        const state = reports.read();
+        if (state !== undefined) waiter.report(artifactId, state);
+      }),
     whenSent: (artifactId, timeoutMs) =>
       new Promise<void>((resolve) => {
         const wait: Wait = {
@@ -65,4 +77,5 @@ export function createPendingWaiter(): PendingWaiter {
         waiting.add(wait);
       }),
   };
+  return waiter;
 }

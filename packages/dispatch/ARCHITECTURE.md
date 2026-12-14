@@ -24,7 +24,7 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 - Query keys are literal arrays, reused for the same data; only `eventRefreshTargets` (`api/event-refresh.ts`) maps events to refreshes.
 
 - Document pending reports (`features/doc/connection.ts`) bypass document and toolbar React state so ordinary typing does not redraw the document.
-  `features/doc/ConnectionDot.tsx` subscribes to that source and owns the acknowledgement deadline.
+  `features/doc/ConnectionDot.tsx` subscribes to that source and owns the acknowledgement deadline, and the margin's pending-edit waiter (`features/doc/pending-waiter.ts`) follows the same source.
 
 - `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the eight features in `ADDRESS_FEATURES`, `architecture` among them.
 

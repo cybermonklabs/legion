@@ -35,7 +35,7 @@ export type DeletedDocumentOwner = { readonly issue: string } | { readonly proje
  * deletes that this tab's editor last read with its text, or lower (`lastReadDeleteCount`), and
  * every row where this tab has read none. A row at a higher count was written by a tab that
  * read the document after a restore this tab has not heard of, and that tab keeps it. An editor
- * whose own admission read is answered `410` drops them itself (`ProofDocument`).
+ * whose own admission read is answered `410` drops them itself (`useLiveDocument`).
  */
 export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const deleted = postDeletion(artifact);

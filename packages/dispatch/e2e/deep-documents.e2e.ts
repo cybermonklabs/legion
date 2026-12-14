@@ -426,7 +426,7 @@ function recordEditorHandles(): void {
 }
 
 /** Records, in the page, the page's time at which its document first carries the drawn mark
- *  (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/ProofDocument.tsx, which the article gets
+ *  (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/DocumentView.tsx, which the article gets
  *  once the editor's build has ended): the first screen, measured from the start of the
  *  navigation, which is the page clock's origin. It runs before the page's own scripts and is
  *  serialised into the page, so it reads nothing from this module. */
@@ -592,30 +592,31 @@ function displayedBlocks(body: Locator) {
       for (const [index, element] of [...copy.querySelectorAll("*")].entries()) {
         element.setAttribute("data-deep-element", String(index));
       }
+      // A tight item's only paragraph is drawn as the item's own words (`finishBlock` in
+      // web/src/features/refs/MarkdownBody.tsx), so such an item is a text block's element too.
+      const drawsItsParagraph = (element: HTMLElement) => {
+        if (element.tagName !== "LI") return false;
+        // This synchronous snapshot cannot interleave an update while its attributes are read.
+        const spread = element.getAttribute("data-spread");
+        return (
+          spread === "false" &&
+          ![...element.children].some((child) => ["P", "UL", "OL"].includes(child.tagName))
+        );
+      };
       const topology = elements.map((element) => ({
         parent:
           element.parentElement === null ? null : (indices.get(element.parentElement) ?? null),
         drawn: element.isConnected && dom.contains(element) && element.getClientRects().length > 0,
+        drawsItsParagraph: drawsItsParagraph(element),
       }));
       return { copy, elements, topology };
     };
     const { copy: drawn, elements, topology } = snapshot();
-    // A tight item's only paragraph is drawn as the item's own words (`finishBlock` in
-    // web/src/features/refs/MarkdownBody.tsx), so such an item is a text block's element too.
-    const holdsWords = (element: HTMLElement) => {
-      if (element.tagName === "P") return true;
-      if (element.tagName !== "LI") return false;
-      // This synchronous snapshot cannot interleave an update while its attributes are read.
-      const spread = element.getAttribute("data-spread");
-      return (
-        spread === "false" &&
-        ![...element.children].some((child) => ["P", "UL", "OL"].includes(child.tagName))
-      );
-    };
     let removed = -1;
     let depth = -1;
     for (const [index, element] of elements.entries()) {
-      if (!holdsWords(element) || !element.textContent) continue;
+      const holdsWords = element.tagName === "P" || topology[index].drawsItsParagraph;
+      if (!holdsWords || !element.textContent) continue;
       let current = 0;
       for (
         let parent = element.parentElement;

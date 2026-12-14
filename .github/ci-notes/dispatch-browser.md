@@ -1052,13 +1052,11 @@ attempt failed. A green run's upload is small.
 
 ## Alone jobs
 
-The three projects whose rows are read from the wall clock, one machine each. Each leg runs
-one worker and names one project, and a wall-clock project takes nothing else with it - it
-names no `dependencies` since dispatch://INFRA-1280 - so nothing else is on the machine
-while it measures. The full lane alone: a pull request runs no clock row, since a shard
-job's machine cannot hold one still enough to measure. A fourth leg, `chromium-bus`, is a leg
-of this job for a reason of its own, which
-.github/ci-notes/dispatch-browser.md#bus-leg gives.
+The three wall-clock projects run in four legs: two shards of `chromium-alone`, and one leg each of `firefox-alone` and `webkit-alone`.
+Each leg runs one worker on its own machine.
+A wall-clock project names no `dependencies`, so no other project runs on its machine while it measures.
+These legs run only in the full lane: a pull-request shard job's machine cannot hold a clock row still enough to measure.
+The fifth leg, `chromium-bus`, belongs to this job for the separate reason in [the bus-leg section](#bus-leg).
 
 Its steps are the shard job's, with three differences - one worker rather than four, the
 Playwright command of .github/scripts/dispatch-browser-alone-suite.sh, and no file store on the machine - and their commands are kept
@@ -1071,10 +1069,9 @@ too, and so do their reasons.
 ## Alone budget
 
 This job takes the container because its matrix holds webkit-alone and firefox-alone,
-which launch the two engines the image exists for; chromium-alone is a leg of a container
-job and rides in it, which is what keeps one job list and not two
-(dispatch://INFRA-1443). The shard job's head says what each option is for and why the
-digest is a literal.
+which launch the two engines the image exists for; chromium-alone's two shards use the
+same container job, keeping one job list rather than two (dispatch://INFRA-1443).
+The shard job's head says what each option is for and why the digest is a literal.
 
 The browser step's budget of the legs other than chromium-alone, its `timeout-minutes: 3`, which the job's ceiling leaves it beside the Bazel steps ([the Bazel steps' section](#bazel-budgets)), is measured on the full lane.
 The pull-request lane runs no leg of this job, so there is one run and three legs behind each
@@ -1087,8 +1084,8 @@ figure, in seconds:
 The latest is run 48080947203, ci.yaml's full lane on a pull request labelled
 `lane:dispatch_browser`, after `block-places` and `selection-in-view-cost` joined
 `chromium-alone`: chromium-alone's browser step took 159 s (job 147541760988), and in the same
-run firefox-alone's took 31 s, webkit-alone's 50 s and chromium-bus's 25 s. chromium-alone's
-own budget, two shard bounds, is derived further down this section.
+run firefox-alone's took 31 s, webkit-alone's 50 s and chromium-bus's 25 s.
+chromium-alone's two shard budgets are derived further down this section, from the same-Job main calibration and, for the slower shard, the Dismissed timing row's longest run after its change: a provisional 277 s.
 
 The rule is in this file's head. The other legs' browser step reached at most webkit-alone's
 141 s over these readings and the nine legs below, so 141 x 1.15 = 162 s -> 3 min. A few legs
@@ -1326,7 +1323,7 @@ DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18 with p
 pg_textsearch, preloaded as in the shard job; the binaries directory is set on the command line,
 not in this step's `env:`, for the reason the job's head gives.
 
-No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
+No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the four clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
 `chromium-alone` runs all ten wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
 `block-places`, `conversation-large`, `deep-documents`, `heavy-bodies`, `inbox-dismissed-timing`,

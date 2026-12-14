@@ -51,6 +51,9 @@ export interface DisplayedDocument {
   readonly elements: readonly {
     readonly parent: number | null;
     readonly drawn: boolean;
+    /** A tight item drawn with its only paragraph's words, as the page read it before the copy
+     *  went through an HTML parse (`displayedBlocks` in deep-documents.e2e.ts). */
+    readonly drawsItsParagraph: boolean;
   }[];
 }
 
@@ -71,8 +74,7 @@ function drawingOf(
   doc: ProseMirrorNode,
   displayed: DisplayedDocument,
   blockElements: ReadonlyMap<string, number>,
-  misplaced: string[],
-  drawsItsParagraph: (element: number) => boolean
+  misplaced: string[]
 ): DisplayedDrawing {
   const placed: {
     at: string;
@@ -95,7 +97,7 @@ function drawingOf(
         node.type.name === "list_item" &&
         node.childCount === 1 &&
         typeof parent === "number" &&
-        drawsItsParagraph(parent);
+        displayed.elements[parent].drawsItsParagraph;
       placed.push({ at: where, element, parent, inParent });
       const holder = inParent ? parent : element;
       if (child.isTextblock && holder !== undefined && holder !== null) {
@@ -243,27 +245,11 @@ if (mode === "shapes") {
         };
       });
       const parser = new DOMParser(engine.schema, rules);
-      const byIndex = new Map(
-        [...root.querySelectorAll("[data-deep-element]")].map(
-          (element) => [Number(element.getAttribute("data-deep-element")), element] as const
-        )
-      );
-      const drawsItsParagraph = (index: number) => {
-        const item = byIndex.get(index);
-        if (item?.tagName !== "LI") return false;
-        // This DOM was parsed from a fixed snapshot and receives no asynchronous updates.
-        const spread = item.getAttribute("data-spread");
-        return (
-          spread === "false" &&
-          ![...item.children].some((child) => ["P", "UL", "OL"].includes(child.tagName))
-        );
-      };
       return drawingOf(
         parser.parse(root, { preserveWhitespace: "full" }),
         snapshot,
         blockElements,
-        misplaced,
-        drawsItsParagraph
+        misplaced
       );
     });
     process.stdout.write(JSON.stringify(drawings));

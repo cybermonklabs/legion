@@ -1,4 +1,4 @@
-import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
+import type { DocumentConnection } from "@legion/proof-editor/transport";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type RefObject,
@@ -70,7 +70,6 @@ interface UseLiveDocumentOptions {
   onConstructed?(editor: Pick<EditorHandle, "view">): void;
   onBuilt?(editor: EditorHandle, connection: DocumentConnection): (() => void) | undefined;
   onTorndown?(): void;
-  onPending?(artifactId: string, pending: PendingState): void;
 }
 
 export function useLiveDocument(options: UseLiveDocumentOptions) {
@@ -258,7 +257,6 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
             onPending: (state) => {
               if (!active) return;
               pending.report(state);
-              latest.current.onPending?.(artifactId, state);
             },
             onSynced: () => {
               if (!active || failed) return;

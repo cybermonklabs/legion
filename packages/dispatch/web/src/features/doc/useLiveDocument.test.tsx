@@ -6,7 +6,7 @@ import {
 } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, renderHook, waitFor } from "@testing-library/react";
-import { Profiler, type ReactNode } from "react";
+import { Profiler, type ReactNode, useEffect } from "react";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -74,8 +74,8 @@ function fixture() {
   );
   const render = (artifactId = ID) =>
     renderHook(
-      (artifactId: string) =>
-        useLiveDocument({
+      (artifactId: string) => {
+        const live = useLiveDocument({
           access,
           artifactId,
           root: rootRef,
@@ -83,8 +83,10 @@ function fixture() {
           onConstructed,
           onBuilt,
           onTorndown,
-          onPending: waiter.report,
-        }),
+        });
+        useEffect(() => waiter.follow(artifactId, live.pending), [artifactId, live.pending]);
+        return live;
+      },
       { initialProps: artifactId, wrapper: underRuntime }
     );
   return {

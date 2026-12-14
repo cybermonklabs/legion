@@ -38,7 +38,7 @@ import type { EditorHandle, EditorOptions } from "./editor";
 import { composerKindFor, selectionBarKindFor } from "./marks";
 import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
 import { createPendingWaiter } from "./pending-waiter";
-import { beginPlacementWork, endPlacementWork, recordPlacementObserver } from "./placement-time";
+import { beginPlacementWork, endPlacementWork, placementObserver } from "./placement-time";
 import { RequirementMarks } from "./requirement-marks";
 import type { AskBlockHost, ServedAsk } from "./typed-block-drawing";
 import { type AdmissionBlock, type LiveEditorOptions, useLiveDocument } from "./useLiveDocument";
@@ -434,10 +434,7 @@ export function LiveDocumentBody({
       endPlacementWork(observer);
     });
     resizeObserver.observe(handle.view.dom);
-    const stopWatchingBlocks = handle.watchPlacements(
-      publishPlacements,
-      window.__dispatchPlacementTimingEnabled ? recordPlacementObserver : undefined
-    );
+    const stopWatchingBlocks = handle.watchPlacements(publishPlacements, placementObserver());
     // A face that arrives can move a mark to another line inside a block whose box keeps its
     // size, which no block's resize reports. The unit suite's DOM has no font set.
     const fonts = "fonts" in document ? document.fonts : undefined;
@@ -477,13 +474,13 @@ export function LiveDocumentBody({
     editorOptions,
     onBuilt: bindEditor,
     onConstructed: onEditorConstructed,
-    onPending: pendingWaiter.report,
     onTorndown: () => {
       editorRef.current = undefined;
       onEditorHandle(undefined);
     },
     root,
   });
+  useEffect(() => pendingWaiter.follow(artifactId, pending), [artifactId, pending, pendingWaiter]);
   const { define, popover: definition } = useDocumentDefine(
     root,
     definePlace,

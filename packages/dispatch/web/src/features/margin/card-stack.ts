@@ -1,7 +1,7 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { beginPlacementWork, endPlacementWork } from "../doc/placement-time";
+import { beginPlacementWork, endPlacementWork, type PlacementToken } from "../doc/placement-time";
 import { usePlacementReports } from "./margin-context";
 import type { MarkPlacement, PlacementMap } from "./useMarginItems";
 
@@ -206,4 +206,18 @@ export function useCardStack<Card>(
   }, []);
   const topOf = useCallback((key: string) => tops.get(key) ?? 0, [tops]);
   return { cardRef, height, region, topOf };
+}
+
+/** Starts timing a card list's render as placement work ("cards"), unless the list draws no
+ *  cards: the list calls it first in its render and ends it with `useCardRenderEnd`. */
+export function beginCardRender(drawsCards = true): PlacementToken | undefined {
+  return drawsCards ? beginPlacementWork("cards") : undefined;
+}
+
+/** Ends `beginCardRender`'s timing in a layout effect that the list declares after its other
+ *  hooks, `useCardStack`'s among them, so that it runs last of the list's layout effects:
+ *  production React omits Profiler durations, and that effect follows the cards' commit and the
+ *  stack's placement pass. */
+export function useCardRenderEnd(cardRender: PlacementToken | undefined): void {
+  useLayoutEffect(() => endPlacementWork(cardRender));
 }

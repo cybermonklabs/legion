@@ -15,15 +15,11 @@ import {
   test,
   type ViewportSize,
 } from "@playwright/test";
-import {
-  PLACEMENT_PARTS,
-  type PlacementInterval,
-  type PlacementPart,
-  type PlacementParts,
-  type PlacementReading,
-  type PlacementSummary,
-  type PlacementToken,
-  summarizePlacementWork,
+import type {
+  PlacementInterval,
+  PlacementPart,
+  PlacementParts,
+  PlacementToken,
 } from "../web/src/features/doc/placement-time";
 import {
   createComment,
@@ -36,6 +32,11 @@ import {
   listComments,
 } from "./api";
 import { connectedDot } from "./editor";
+import {
+  type PlacementReading,
+  type PlacementSummary,
+  summarizePlacementWork,
+} from "./large-document-placement";
 import { installReactCommitMeasurement } from "./large-document-react-commits";
 import { buildLargeDocumentSeed, census, type LargeDocumentSeed } from "./large-document-seed";
 import { measureStartToEdit, START_TO_EDIT_TIMEOUT_MS } from "./large-document-start-to-edit";
@@ -110,6 +111,14 @@ const PLACEMENT_TRACE_CATEGORIES = [
 /** The user-timing mark a traced phase sets as it starts, which places its intervals, read on
  *  `performance.now()`'s clock, on the trace's clock. */
 const PLACEMENT_TRACE_MARK = "large-document-placement-phase";
+/** The collector's parts, in the order the row prints them. */
+const PLACEMENT_PARTS = [
+  "observer",
+  "read",
+  "publication",
+  "cards",
+  "sizes",
+] as const satisfies readonly PlacementPart[];
 const SERVER_DONE_TIMEOUT_MS = 240_000;
 const EDITOR = 'article[aria-label="Document"] [data-write-path="live"] [role="textbox"]';
 const FLOOR_ROOT = "#floor";
@@ -972,8 +981,8 @@ async function timePhase(
     await cpu.send("Profiler.start");
     page.on("request", countRequest);
   }
-  const traced =
-    PLACEMENT_TRACE !== undefined && phase !== "bare element" && phase !== "static page";
+  const app = phase !== "bare element" && phase !== "static page";
+  const traced = PLACEMENT_TRACE !== undefined && app;
   const browser = page.context().browser();
   if (traced) {
     if (!browser) throw new Error("a placement trace needs the page's browser");
@@ -1017,8 +1026,6 @@ async function timePhase(
     }
   }
   const { start, presses, longTasks, arrivals, finalText } = result;
-  let tracePath: string | undefined;
-  const app = phase !== "bare element" && phase !== "static page";
   if (app && (result.placementIntervals === null) !== PLACEMENT_ABSENT) {
     throw new Error(
       PLACEMENT_ABSENT
@@ -1036,78 +1043,19 @@ async function timePhase(
           result.end,
           result.unfinishedPlacements
         );
-  if (placement !== undefined) {
-    const coverage =
-      placement.unfinished.length === 0
-        ? ""
-        : `incomplete/unknown (${placement.unfinished.length} unfinished); completed work only; `;
-    console.log(
-      `large document ${reading} placement (elapsed upper bound): ${coverage}largest per press ${Math.max(0, ...placement.presses.map(({ total }) => total)).toFixed(1)} ms; total ${placement.total.toFixed(1)} ms; outside windows ${placement.outside.total.toFixed(1)} ms`
-    );
-    for (const part of PLACEMENT_PARTS) {
-      console.log(
-        `large document ${reading} placement ${partLabel(part)}: ${coverage}largest per press ${Math.max(0, ...placement.presses.map(({ parts }) => parts[part])).toFixed(1)} ms; count ${placement.counts[part]}; total ${placement.parts[part].toFixed(1)} ms; outside windows ${placement.outside.parts[part].toFixed(1)} ms`
-      );
-    }
-    const sinceLoad = result.placementSinceLoad;
-    console.log(
-      `large document ${reading} placement callbacks since the page loaded: ${PLACEMENT_PARTS.map((part) => `${part} ${sinceLoad?.[part] ?? 0}`).join(", ")}`
-    );
-    const evidence = JSON.stringify({
-      attribution: "interval start in [keydown, next keydown); last window ends at idle",
-      partTimes:
-        "exclusive; overlaps belong to the innermost open interval: the last started or, at an equal start, the one that ends first; cards is an elapsed upper bound from render start to the list's last layout effect",
-      start: result.start,
-      end: result.end,
-      intervals: result.placementIntervals,
-      unfinished: result.unfinishedPlacements,
-      sinceLoad: result.placementSinceLoad,
-      presses,
-      placement,
-    });
-    await test.info().attach(`${label} ${phase} placement`, {
-      body: evidence,
-      contentType: "application/json",
-    });
-    if (profileDir) {
-      await writeFile(join(profileDir, `${profileName}.placement.json`), evidence);
-    }
-    if (trace !== undefined && PLACEMENT_TRACE !== undefined) {
-      await mkdir(PLACEMENT_TRACE, { recursive: true });
-      const base = join(PLACEMENT_TRACE, reading.replaceAll(/[^A-Za-z0-9.]+/g, "-"));
-      tracePath = `${base}.trace.json.gz`;
-      await writeFile(tracePath, gzipSync(trace));
-      const worst = (figure: (press: PlacementReading) => number) => {
-        const index = placement.presses.reduce(
-          (best, press, at) => (figure(press) > figure(placement.presses[best]) ? at : best),
-          0
-        );
-        return {
-          index,
-          key: presses[index]?.key,
-          from: presses[index]?.down,
-          until: presses[index + 1]?.down ?? result.end,
-          ms: placement.presses[index] === undefined ? 0 : figure(placement.presses[index]),
-        };
-      };
-      await writeFile(
-        `${base}.presses.json`,
-        JSON.stringify({
-          mark: { name: PLACEMENT_TRACE_MARK, startTime: traceMark },
-          trace: tracePath,
-          complete: placement.unfinished.length === 0,
-          unfinished: placement.unfinished,
-          worstCompleted: {
-            total: worst(({ total }) => total),
-            ...Object.fromEntries(
-              PLACEMENT_PARTS.map((part) => [part, worst(({ parts }) => parts[part])])
-            ),
-          },
-        })
-      );
-    }
-  }
-  if (profileDir && phase !== "bare element" && phase !== "static page") {
+  const tracePath =
+    placement === undefined
+      ? undefined
+      : await reportPlacement({
+          reading,
+          result,
+          placement,
+          profileDir,
+          profileName,
+          trace,
+          traceMark,
+        });
+  if (profileDir && app) {
     // The measured phase has ended above, so the commit recorder holds every commit it records.
     const react = await page.evaluate(() => window.__largeDocumentReact?.finish());
     if (react === undefined || react.rendererCount === 0) {
@@ -1192,6 +1140,98 @@ async function timePhase(
     }
   }
   return { slowestMs, secondSlowestMs, placement, trace: tracePath };
+}
+
+/** Prints a phase's placement figures, attaches their evidence to the row's result and writes it
+ *  beside a profiled run's files, and saves a traced phase's trace with the place of its worst
+ *  presses. Answers the trace's path, or undefined for a phase with no trace. */
+async function reportPlacement({
+  reading,
+  result,
+  placement,
+  profileDir,
+  profileName,
+  trace,
+  traceMark,
+}: {
+  reading: string;
+  result: PhaseResult;
+  placement: PlacementSummary;
+  profileDir: string | undefined;
+  profileName: string;
+  trace: Buffer | undefined;
+  traceMark: number | undefined;
+}): Promise<string | undefined> {
+  const { presses } = result;
+  const coverage =
+    placement.unfinished.length === 0
+      ? ""
+      : `incomplete/unknown (${placement.unfinished.length} unfinished); completed work only; `;
+  console.log(
+    `large document ${reading} placement (elapsed upper bound): ${coverage}largest per press ${largestPerPress(placement.presses, "total").toFixed(1)} ms; total ${placement.total.toFixed(1)} ms; outside windows ${placement.outside.total.toFixed(1)} ms`
+  );
+  for (const part of PLACEMENT_PARTS) {
+    console.log(
+      `large document ${reading} placement ${partLabel(part)}: ${coverage}largest per press ${largestPerPress(placement.presses, part).toFixed(1)} ms; count ${placement.counts[part]}; total ${placement.parts[part].toFixed(1)} ms; outside windows ${placement.outside.parts[part].toFixed(1)} ms`
+    );
+  }
+  const sinceLoad = result.placementSinceLoad;
+  console.log(
+    `large document ${reading} placement callbacks since the page loaded: ${PLACEMENT_PARTS.map((part) => `${part} ${sinceLoad?.[part] ?? 0}`).join(", ")}`
+  );
+  const evidence = JSON.stringify({
+    attribution: "interval start in [keydown, next keydown); last window ends at idle",
+    partTimes:
+      "exclusive; overlaps belong to the innermost open interval: the last started or, at an equal start, the one that ends first; cards is an elapsed upper bound from render start to the list's last layout effect",
+    start: result.start,
+    end: result.end,
+    intervals: result.placementIntervals,
+    unfinished: result.unfinishedPlacements,
+    sinceLoad: result.placementSinceLoad,
+    presses,
+    placement,
+  });
+  await test.info().attach(`${reading} placement`, {
+    body: evidence,
+    contentType: "application/json",
+  });
+  if (profileDir) {
+    await writeFile(join(profileDir, `${profileName}.placement.json`), evidence);
+  }
+  if (trace === undefined || PLACEMENT_TRACE === undefined) return undefined;
+  await mkdir(PLACEMENT_TRACE, { recursive: true });
+  const base = join(PLACEMENT_TRACE, reading.replaceAll(/[^A-Za-z0-9.]+/g, "-"));
+  const tracePath = `${base}.trace.json.gz`;
+  await writeFile(tracePath, gzipSync(trace));
+  const worst = (figure: (press: PlacementReading) => number) => {
+    const index = placement.presses.reduce(
+      (best, press, at) => (figure(press) > figure(placement.presses[best]) ? at : best),
+      0
+    );
+    return {
+      index,
+      key: presses[index]?.key,
+      from: presses[index]?.down,
+      until: presses[index + 1]?.down ?? result.end,
+      ms: placement.presses[index] === undefined ? 0 : figure(placement.presses[index]),
+    };
+  };
+  await writeFile(
+    `${base}.presses.json`,
+    JSON.stringify({
+      mark: { name: PLACEMENT_TRACE_MARK, startTime: traceMark },
+      trace: tracePath,
+      complete: placement.unfinished.length === 0,
+      unfinished: placement.unfinished,
+      worstCompleted: {
+        total: worst(({ total }) => total),
+        ...Object.fromEntries(
+          PLACEMENT_PARTS.map((part) => [part, worst(({ parts }) => parts[part])])
+        ),
+      },
+    })
+  );
+  return tracePath;
 }
 
 async function waitForIndexing(artifactId: string) {
@@ -1374,6 +1414,18 @@ function partLabel(part: PlacementPart): string {
   return part === "cards" ? "cards (elapsed upper bound, exclusive)" : `${part} (exclusive)`;
 }
 
+/** A phase's largest per-press placement time, of every part (`total`) or of one, or 0 with no
+ *  press. */
+function largestPerPress(
+  presses: readonly PlacementReading[],
+  part: "total" | PlacementPart
+): number {
+  return Math.max(
+    0,
+    ...presses.map((press) => (part === "total" ? press.total : press.parts[part]))
+  );
+}
+
 /** Print a phase's runs' largest per-press placement times with their fourth smallest, then each
  *  part's, with each run's count of that part. They judge nothing: they record where press time
  *  goes. Answers the runs whose figure is a fourth smallest. */
@@ -1381,9 +1433,7 @@ function printPlacementRuns(label: string, phase: MeasuredPhase, runs: Placement
   const readings = new Set<number>();
   const incomplete = runs.some(({ unfinished }) => unfinished.length > 0);
   for (const part of ["total", ...PLACEMENT_PARTS] as const) {
-    const figures = runs.map(({ presses }) =>
-      Math.max(0, ...presses.map((press) => (part === "total" ? press.total : press.parts[part])))
-    );
+    const figures = runs.map(({ presses }) => largestPerPress(presses, part));
     const fourth = incomplete ? undefined : boundReading(figures);
     if (fourth !== undefined) readings.add(figures.indexOf(fourth));
     const counts =

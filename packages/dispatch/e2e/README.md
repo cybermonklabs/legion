@@ -930,7 +930,7 @@ Each app phase also prints each part's callback count since the page loaded.
 A `ResizeObserver` reports each box once when it starts to watch it, so the card stacks' size count is above 0 once cards mount, and a size count of 0 inside the phase windows then means that observer did not run during the presses.
 A page with no placement collector fails the row, unless `LARGE_DOCUMENT_PLACEMENT=absent` names that build as one without the collector, as `main` is when a head's cost is compared against it.
 With that setting the row prints the presses and no placement figure, and fails if the page does have a collector.
-The row imports its attribution from `web/src/features/doc/placement-time.ts`, so a build that runs the head's row files takes that file with them.
+The app puts its collector on `window` only on a page that set `window.__dispatchPlacementTimingEnabled` before the app loaded, as the row's init script does.
 Set `LARGE_DOCUMENT_PLACEMENT_TRACE=<directory>` to save a Chromium performance trace of each app phase, compressed as `.trace.json.gz`.
 The companion `.presses.json` file locates the worst press among completed work for the total and for each part, marks whether the phase is complete, and includes a user-timing mark that aligns the placement intervals with the trace's clock.
 Tracing adds overhead to the figures; the placement trace is diagnostic evidence, not an untraced timing run.

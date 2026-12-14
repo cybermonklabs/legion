@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { summarizePlacementWork } from "./placement-time";
+import { summarizePlacementWork } from "../large-document-placement";
 
 test("interval starts assign press windows, with exclusive part times and outside work", () => {
   const reading = summarizePlacementWork(

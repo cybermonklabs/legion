@@ -17,12 +17,11 @@ import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
-import { beginPlacementWork, endPlacementWork } from "../doc/placement-time";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { reportedPlacement, useCardStack } from "./card-stack";
+import { beginCardRender, reportedPlacement, useCardRenderEnd, useCardStack } from "./card-stack";
 import type { DecisionMarginItem, PlacementMap } from "./useMarginItems";
 
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
@@ -214,7 +213,7 @@ export function DecisionList({
   onSelect(id: string): void;
   selectedItemId: string | undefined;
 }): ReactNode {
-  const cardRender = decisions.length === 0 ? undefined : beginPlacementWork("cards");
+  const cardRender = beginCardRender(decisions.length > 0);
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
   // A card wants its block's height in the document, as the editor reports it: the fold's place
@@ -228,7 +227,7 @@ export function DecisionList({
     select.current = onSelect;
   }, [onSelect]);
   const selectCard = useCallback((id: string) => select.current(id), []);
-  useLayoutEffect(() => endPlacementWork(cardRender));
+  useCardRenderEnd(cardRender);
   if (decisions.length === 0) {
     return null;
   }

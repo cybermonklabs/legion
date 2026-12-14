@@ -19,7 +19,7 @@
  *
  *   handle.setBlockMarks(marks)  ->  (globalThis.__spanEscapeHandle=handle).setBlockMarks(marks)
  *
- * The call itself runs unchanged. `ProofDocument.tsx` makes this call on the editor's handle each
+ * The call itself runs unchanged. `LiveDocumentBody.tsx` makes this call on the editor's handle each
  * time it binds a live editor, so the handle stored is the live spec editor's. The row asserts
  * that the rewrite replaced at least one call and that the stored handle draws the page's document
  * editor, so a build that renames the call fails the row and cannot pass it vacuously.
@@ -157,7 +157,7 @@ declare global {
   }
 }
 
-/** A `setBlockMarks` call on a plain name: `handle.setBlockMarks(` as `ProofDocument.tsx` writes
+/** A `setBlockMarks` call on a plain name: `handle.setBlockMarks(` as `LiveDocumentBody.tsx` writes
  *  it when it binds an editor, and `c.setBlockMarks(` or `(e=b.current)==null||e.setBlockMarks(`
  *  as the build's minifier writes that call and the optional call of its effect. A name that
  *  follows `.`, `#`, a letter, a digit, `_` or `$` is a member or part of a longer name, so the

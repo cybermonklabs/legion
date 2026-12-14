@@ -402,6 +402,16 @@ function samePlacements(held: PlacementMap, next: PlacementMap): boolean {
   return true;
 }
 
+/** The map a publish of `placements` leaves the margin holding: `held` where they repeat it. */
+function publishedPlacements(held: PlacementMap, placements: PlacementMap): PlacementMap {
+  const publication = beginPlacementWork("publication");
+  try {
+    return samePlacements(held, placements) ? held : placements;
+  } finally {
+    endPlacementWork(publication);
+  }
+}
+
 export function MarginProvider({ children }: { children: ReactNode }): ReactNode {
   const queryClient = useQueryClient();
   const store = heldSends(queryClient);
@@ -832,26 +842,12 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   // last, so the block publish is the one that has each card stack on screen measure again
   // (`PlacementReports`), whether or not its placements changed.
   const publishBlockPlacements = useCallback((placements: PlacementMap) => {
-    setBlockPlacements((held) => {
-      const publication = beginPlacementWork("publication");
-      try {
-        return samePlacements(held, placements) ? held : placements;
-      } finally {
-        endPlacementWork(publication);
-      }
-    });
+    setBlockPlacements((held) => publishedPlacements(held, placements));
     setPlacementsReported(true);
     for (const listener of reportListeners.current) listener();
   }, []);
   const publishMarkPlacements = useCallback((placements: PlacementMap) => {
-    setMarkPlacements((held) => {
-      const publication = beginPlacementWork("publication");
-      try {
-        return samePlacements(held, placements) ? held : placements;
-      } finally {
-        endPlacementWork(publication);
-      }
-    });
+    setMarkPlacements((held) => publishedPlacements(held, placements));
     setPlacementsReported(true);
   }, []);
   const filterToBlock = useCallback((blockId: string) => {

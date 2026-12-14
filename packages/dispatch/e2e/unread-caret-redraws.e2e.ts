@@ -200,7 +200,7 @@ for (const path of paths) {
         });
         expect(await latestVersion(artifactId), "the changed spec's version").toBe(2);
         // Hold only useSpecMarks' part_of read of this spec, not /artifacts/<id>/blocks, which
-        // ProofDocument also uses for its reference panel. The picker is closed, so no other
+        // LiveDocumentBody also uses for its reference panel. The picker is closed, so no other
         // surface here reads these parts; the text, block listing and document room still load.
         answer = await holdAnswer(
           page,
