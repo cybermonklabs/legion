@@ -222,7 +222,7 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 			return bus.LatestEntry{Entry: entry}, err
 		})
 		if !answered {
-			return storedRow{}, 0, fmt.Errorf("read %s's interest record: %w", sessionID, err)
+			return storedRow{}, 0, fmt.Errorf("read %s's interest record: %w", lonecr.Diagnostic(sessionID), err)
 		}
 		if err != nil {
 			return storedRow{}, stored.Revision, err

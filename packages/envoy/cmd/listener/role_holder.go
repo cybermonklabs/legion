@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -158,7 +159,7 @@ func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRe
 		response.Error = fmt.Sprintf(
 			"role %s holder %s lapsed; claim retained%s",
 			role,
-			result.Holder,
+			lonecr.Diagnostic(result.Holder),
 			lastSeen,
 		)
 	}
