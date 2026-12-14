@@ -358,9 +358,9 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 }
 
 // A late count still waiting past record.LateCountKept is dropped the next time final totals are
-// counted (CountLateFinal), even those it awaited, with one Warn line naming its step, its agent,
-// the generations it awaited and the bound. Nothing is written onto its record, which keeps saying
-// that it does not know its calls.
+// counted (CountLateFinal), even those it awaited, with one Warn line naming its issue, its step,
+// its agent, the generations it awaited and the bound. Nothing is written onto its record, which
+// keeps saying that it does not know its calls.
 func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -390,9 +390,10 @@ func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 		}
 		lines = append(lines, entry)
 	}
-	if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["step"] != stale.Record.ID || lines[0]["agent"] != agent ||
+	if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != stale.Issue ||
+		lines[0]["step"] != stale.Record.ID || lines[0]["agent"] != agent ||
 		!reflect.DeepEqual(lines[0]["awaited"], []any{float64(2)}) || lines[0]["bound"] != float64(record.LateCountKept) {
-		t.Fatalf("the drop logged %v, want one Warn line naming step %s, agent %s, awaited [2] and the bound %s", lines, stale.Record.ID, agent, record.LateCountKept)
+		t.Fatalf("the drop logged %v, want one Warn line naming issue %s, step %s, agent %s, awaited [2] and the bound %s", lines, stale.Issue, stale.Record.ID, agent, record.LateCountKept)
 	}
 	var kept, written int
 	if err := pool.QueryRow(t.Context(), `select (select count(*) from step_late_counts), (select count(*) from outbox where kind = $1)`,
