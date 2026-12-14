@@ -1057,9 +1057,10 @@ func TestRegisterPlanRefusesAJoinUntilJoinsAreEnabled(t *testing.T) {
 			}
 			var refusal PlanRefusal
 			decodeInto(t, answer, &refusal)
-			if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "a" ||
-				!strings.HasSuffix(refusal.Reasons[0].Reason, "This release of Legion does not carry it out yet.") {
-				t.Fatalf("joined plan refusal = %+v, want PLAN_REFUSED for task a ending with %q", refusal, "This release of Legion does not carry it out yet.")
+			want := PlanReason{Task: "a", Reason: "task a runs the steps " + joined + " together, at steps 2 to 3. This release of Legion does not carry it out yet."}
+			if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 ||
+				refusal.Reasons[0].Task != want.Task || refusal.Reasons[0].Reason != want.Reason {
+				t.Fatalf("joined plan refusal = %+v, want PLAN_REFUSED with the one reason %+v, naming the task and the join", refusal, want)
 			}
 			if versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1); len(versions) != 0 || len(tasks) != 0 {
 				t.Fatalf("refused joined plan persisted versions %+v and tasks %v, want neither", versions, tasks)
