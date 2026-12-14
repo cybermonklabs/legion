@@ -1235,9 +1235,7 @@ func (l *roleProfileLeg) captureFresh() {
 			l.awaitFirst(c, sub, mark)
 		}
 		l.stopClaim(c, sub)
-		if !l.reads("root-architect") {
-			l.stopClaim(c, controller)
-		}
+		c.note("the controller runs on: the daemon's controller keeper starts the project's controller again after any stop")
 	})
 	if l.spec.readsSkills {
 		r.check(name+"-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference", l.controllerSkills)
@@ -1257,7 +1255,7 @@ func (l *roleProfileLeg) captureFresh() {
 		r.check(name+"-the-controller-hears-another-session-as-its-profile-says", func(c *roleProfileCheck) { l.switchMessage(c, controller, root) })
 	}
 	r.check(name+"-each-phase-worker-sends-its-first-request", func(c *roleProfileCheck) {
-		c.note("the root architect runs on beside the phase workers: a tree's root claim refuses the operator's stop")
+		c.note("the controller and the root architect run on beside the phase workers: the keeper starts the controller again after a stop, and a tree's root claim refuses the operator's stop")
 		for _, slug := range []string{"planner", "implementer", "tester", "reviewer", "merger", "retro"} {
 			if !l.reads(slug) {
 				continue
@@ -1270,7 +1268,6 @@ func (l *roleProfileLeg) captureFresh() {
 			}
 			l.stopClaim(c, w)
 		}
-		l.stopClaim(c, controller)
 	})
 	if l.spec.loadSkill {
 		r.check(name+"-the-reviewer-loads-the-structure-audit-through-its-own-tool", l.reviewerLoad)
