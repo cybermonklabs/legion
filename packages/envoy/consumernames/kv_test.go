@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -620,8 +621,23 @@ func TestTwoWritersRacingOnAThreeCopyBucketEndWithOneWriteAndOneConflict(t *test
 		return NewKVStore(ConnRequester{conn})
 	}
 	first, second := writer(), writer()
-	if _, err := first.Write(ctx, "ses-race", Record{Start: 1}, 0); err != nil {
-		t.Fatal(err)
+	// A writer's server learns the bucket's subject from its routes after the create answers, so a
+	// write sent before then finds no responder: the first write waits for the stream, and the
+	// second writer's probe at revision 0 waits for the stream's conflict answer.
+	for _, w := range []struct {
+		store *KVStore
+		want  error
+	}{{first, nil}, {second, ErrConflict}} {
+		testwait.Until(t, "a writer's write to reach the bucket's stream", func() (error, bool) {
+			_, err := w.store.Write(ctx, "ses-race", Record{Start: 1}, 0)
+			if errors.Is(err, natsgo.ErrNoResponders) {
+				return err, false
+			}
+			if !errors.Is(err, w.want) {
+				t.Fatalf("the write at revision 0 = %v, want %v", err, w.want)
+			}
+			return err, true
+		})
 	}
 	for round := range 50 {
 		_, revision, err := first.Read(ctx, "ses-race")
