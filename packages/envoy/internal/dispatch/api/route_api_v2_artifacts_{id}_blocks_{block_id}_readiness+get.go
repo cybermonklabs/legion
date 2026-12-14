@@ -29,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"opens. block_id is the block's whole " +
 			"id or a unique prefix of 8 characters or more, a hex digit and then hex digits and hyphens alone. " +
 			"404 BLOCK_NOT_FOUND for a block the live document does not hold, 400 NOT_DOCUMENT for a file or " +
-			"an image, 404 ARTIFACT_NOT_FOUND.",
+			"an image, 410 ARTIFACT_DELETED for a deleted document, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.getArtifactBlockReadinessV2,
 		Resource: "readiness", Kind: kindReport,
 		Query: blockReadinessV2Query{},
@@ -37,7 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: &idRoute{
 			Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound,
 		},
-		Refusals: documentRefusals(undeclaredKeyRefusal, documentMissingRefusal, blockMissingRefusal, artifactNotDocumentRefusal),
+		Refusals: documentRefusals(undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, blockMissingRefusal, artifactNotDocumentRefusal),
 	}
 })
 
@@ -56,7 +56,7 @@ func (s *server) getArtifactBlockReadinessV2(w http.ResponseWriter, r *http.Requ
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

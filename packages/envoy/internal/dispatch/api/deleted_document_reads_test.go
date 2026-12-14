@@ -392,6 +392,7 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v2/artifacts/{id}/plan-reviews":               byID("v2", "/plan-reviews", fixed(map[string]any{"version": 1})),
 	"POST /api/v2/artifacts/{id}/rebuilds":                   byID("v2", "/rebuilds", fixed(map[string]any{})),
 	"GET /api/v2/artifacts/{id}/blocks/{block_id}":           byID("v2", "/blocks/{block_id}", nil),
+	"GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness": byID("v2", "/blocks/{block_id}/readiness", nil),
 	"GET /api/v2/artifacts/{id}/changes":                     byID("v2", "/changes?version_from=1&version_to=2", nil),
 	"GET /api/v2/artifacts/{id}/versions":                    byID("v2", "/versions", nil),
 	"GET /api/v2/artifacts/{id}/versions/{number}":           byID("v2", "/versions/1", nil),
