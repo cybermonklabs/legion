@@ -16,7 +16,12 @@
 -- (last_seq, and such a document's retirement), a rename of any owner (the name), and a retirement
 -- on an issue (the role of an issue's document). It reads `is not true`, because a predicate over
 -- the nullable owner columns can be null, which `if not (…)` would let through and the fill's
--- `where` leaves out.
+-- `where` leaves out. The payload's document id is a uuid only where it parses as one, so no
+-- payload makes the event's write fail, and an id that does not parse names no document, as the
+-- payload shadow's text comparison matched none. The cast is of the CASE, not of the text:
+-- PL/pgSQL plans the insert with new's fields as constants, and the planner folds a cast of a
+-- constant before a guard around it, raising on the very value the guard leaves out, while a CASE
+-- that holds a stable call is not folded.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,
@@ -32,8 +37,10 @@ begin
   if (new.artifact_id is not null or new.type = 'artifact.renamed' or (new.issue_key is not null and new.type = 'document.retired')) is not true then return null; end if;
   insert into public.artifacts_history (event_id, event_seq, created_at, kind, issue_key, artifact_id, document_id, previous_name, role)
   values (new.id, new.seq, new.created_at, new.type, new.issue_key, new.artifact_id,
-          case new.type when 'artifact.renamed' then (new.payload->'artifact'->>'id')::uuid
-                        when 'document.retired' then (new.payload->>'artifact_id')::uuid end,
+          case new.type
+            when 'artifact.renamed' then (case when pg_input_is_valid(new.payload->'artifact'->>'id', 'uuid') then new.payload->'artifact'->>'id' end)::uuid
+            when 'document.retired' then (case when pg_input_is_valid(new.payload->>'artifact_id', 'uuid') then new.payload->>'artifact_id' end)::uuid
+          end,
           case when new.type = 'artifact.renamed' then new.payload->>'previous_name' end,
           case when new.type = 'document.retired' then new.payload->>'role' end);
   return null;

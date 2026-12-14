@@ -13,11 +13,12 @@ import (
 // are its issue's, the project DOCS's own handbook, whose events are its own, and an issue's draft
 // that a test removes.
 const (
-	docsProject = "DOCS"
-	docsIssue   = "DOCS-1"
-	notesID     = "00000000-0000-4000-8000-0000000d0c01"
-	handbookID  = "00000000-0000-4000-8000-0000000d0c02"
-	draftID     = "00000000-0000-4000-8000-0000000d0c03"
+	docsProject    = "DOCS"
+	docsIssue      = "DOCS-1"
+	notesID        = "00000000-0000-4000-8000-0000000d0c01"
+	handbookID     = "00000000-0000-4000-8000-0000000d0c02"
+	draftID        = "00000000-0000-4000-8000-0000000d0c03"
+	verificationID = "00000000-0000-4000-8000-0000000d0c04"
 )
 
 func init() {
@@ -31,10 +32,11 @@ func init() {
 			return row + ".artifact_id is not null or " + row + ".type = 'artifact.renamed' or (" +
 				row + ".issue_key is not null and " + row + ".type = 'document.retired')"
 		},
-		keys:      []string{"id"},
-		oldShadow: oldShadowArtifacts,
-		times:     `select created_at from public.artifacts union all select retired_at from public.artifact_retirements`,
-		seed:      seedDocuments,
+		ownerColumns: []string{"issue_key", "artifact_id"},
+		keys:         []string{"id"},
+		oldShadow:    oldShadowArtifacts,
+		times:        `select created_at from public.artifacts union all select retired_at from public.artifact_retirements`,
+		seed:         seedDocuments,
 		eventOf: func(eventType string) historyWrite {
 			switch eventType {
 			case "artifact.renamed":
@@ -66,6 +68,19 @@ func init() {
 			{
 				name:  "any other event of an issue records nothing",
 				write: historyWrite{issueOwned(docsIssue), "comment.created", map[string]any{"issue_key": docsIssue}},
+			},
+			{
+				name: "a rename whose payload names no valid document id commits and names no document",
+				write: historyWrite{issueOwned(docsIssue), "artifact.renamed",
+					map[string]any{"artifact": map[string]any{"id": "not-a-document"}, "previous_name": "plan.md"}},
+				recorded: true,
+				columns:  map[string]any{"issue_key": docsIssue, "artifact_id": nil, "document_id": nil, "previous_name": "plan.md", "role": nil},
+			},
+			{
+				name:     "a retirement whose payload names no valid document id commits and names no document",
+				write:    historyWrite{issueOwned(docsIssue), model.DocumentRetiredEventType, retiredPayload("not-a-document", "plan.md", "plan")},
+				recorded: true,
+				columns:  map[string]any{"issue_key": docsIssue, "artifact_id": nil, "document_id": nil, "previous_name": nil, "role": "plan"},
 			},
 		},
 		reads: []historyReadRow{
@@ -166,6 +181,15 @@ func seedDraft(w world) {
 	w.exec(`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
 		values ($1, $2, $3, 'draft', 'draft.md', 'doc', $4, $5)`, draftID, docsIssue, docsProject, w.encode(alice), made)
 	w.event(issueOwned(docsIssue), "artifact.created", alice, map[string]any{"artifact": draftArtifact("draft.md")}, made)
+}
+
+// seedVerification writes DOCS-1's verification document at 09:00, beside its plan document, so
+// a role read of one document by its issue meets the other's retirement too.
+func seedVerification(w world) {
+	w.t.Helper()
+	w.exec(`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at, role)
+		values ($1, $2, $3, 'verification-md', 'verification.md', 'doc', $4, $5, 'verification')`,
+		verificationID, docsIssue, docsProject, w.encode(alice), docsClock("09:00:00"))
 }
 
 // renameDocument is the title correction of renameArtifactTo (api/artifact_rename.go): the row's
@@ -370,6 +394,32 @@ func artifactsWorkload() []historyWorkloadRow {
 				roleAt("11:00:00", handbookID, "guide"), roleAt("12:30:00", handbookID, nil),
 			},
 		},
+		{
+			// The issue's arm reads the retirements of its issue by document: the plan's at 12:00
+			// is the issue's first, and the verification document's first is its own at 14:00.
+			name: "two documents of one issue retired at different times",
+			steps: []historyStep{
+				seedDocuments,
+				seedVerification,
+				retiring(issueOwned(docsIssue), notesID, "plan.md", "plan", "12:00:00"),
+				retiring(issueOwned(docsIssue), verificationID, "verification.md", "verification", "14:00:00"),
+			},
+			pins: []historyPin{
+				roleAt("13:00:00", verificationID, "verification"), roleAt("13:00:00", notesID, nil),
+				roleAt("14:00:00", verificationID, nil),
+			},
+		},
+		{
+			// The retirement that began at 13:00 commits first, so it is the document's first by
+			// seq, though the one that began at 12:30 has the earlier created_at.
+			name: "two retirements of a document whose later one began first",
+			steps: []historyStep{
+				seedDocuments,
+				retiring(artifactOwned(handbookID), handbookID, "handbook.md", "guide", "13:00:00"),
+				retiring(artifactOwned(handbookID), handbookID, "handbook.md", "manual", "12:30:00"),
+			},
+			pins: []historyPin{roleAt("12:00:00", handbookID, "guide"), roleAt("12:45:00", handbookID, "guide"), roleAt("13:00:00", handbookID, nil)},
+		},
 	}
 }
 
@@ -456,6 +506,45 @@ func artifactsRules() []historyRuleRow {
 				{name: "first retired after the cut", vary: func(w world) {
 					w.exec(`update artifact_retirements set retired_at = '2026-11-10T13:00:00Z', last_retired_at = '2026-11-10T13:00:00Z' where artifact_id = $1`, notesID)
 				}, want: "plan"},
+			},
+		},
+		{
+			name: "the role stays null after the first retirement whatever the row holds",
+			seed: func(w world) {
+				seedDocuments(w)
+				retireDocument(w, issueOwned(docsIssue), notesID, "plan.md", "plan", docsClock("12:00:00"))
+			},
+			cut:  "2026-11-10T12:30:00Z",
+			read: `select role from artifacts where id = $1`, args: []any{notesID},
+			variants: []historyRuleVariant{
+				{name: "the row's role cleared by the retirement", vary: nothing, want: nil},
+				{name: "the row's role set again by a rollback upload", vary: func(w world) {
+					w.exec(`update artifacts set role = 'plan' where id = $1`, notesID)
+				}, want: nil},
+			},
+		},
+		{
+			name: "kind and the owner columns are the row's",
+			seed: seedDocuments, cut: "2026-11-10T11:00:00Z",
+			read: `select string_agg(concat_ws('|', coalesce(issue_key, '-'), coalesce(project_key, '-'), coalesce(session_id, '-'), kind, ref_key), ';' order by id)
+				from artifacts where id in ($1, $2)`,
+			args: []any{notesID, handbookID},
+			variants: []historyRuleVariant{
+				{name: "as written", vary: nothing, want: "DOCS-1|DOCS|-|doc|DOCS-1/plan-md;-|DOCS|-|doc|DOCS/handbook"},
+				{name: "the project's document's kind changed", vary: func(w world) {
+					w.exec(`update artifacts set kind = 'file' where id = $1`, handbookID)
+				}, want: "DOCS-1|DOCS|-|doc|DOCS-1/plan-md;-|DOCS|-|file|DOCS/handbook"},
+				{name: "the project's document moved to another project", vary: func(w world) {
+					w.exec(`insert into projects (key, name, default_assignee, created_at) values ('DOCS2', 'DOCS2', 'carol', '2026-11-10T08:00:00Z')`)
+					w.exec(`update artifacts set project_key = 'DOCS2' where id = $1`, handbookID)
+				}, want: "DOCS-1|DOCS|-|doc|DOCS-1/plan-md;-|DOCS2|-|doc|DOCS2/handbook"},
+				{name: "the project's document made an agent's", vary: func(w world) {
+					w.exec(`update artifacts set project_key = null, session_id = 's1' where id = $1`, handbookID)
+				}, want: "DOCS-1|DOCS|-|doc|DOCS-1/plan-md;-|-|s1|doc|agent/s1/handbook"},
+				{name: "the issue's document moved to another issue", vary: func(w world) {
+					w.insertIssue(newIssue("DOCS-2", docsProject, 2, "More documents", docsClock("08:00:00")))
+					w.exec(`update artifacts set issue_key = 'DOCS-2' where id = $1`, notesID)
+				}, want: "DOCS-2|DOCS|-|doc|DOCS-2/plan-md;-|DOCS|-|doc|DOCS/handbook"},
 			},
 		},
 	}

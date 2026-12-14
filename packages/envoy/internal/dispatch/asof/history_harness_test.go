@@ -41,13 +41,16 @@ const (
 // its fill fills, under one selection rule, types (L) and owners (P).
 type historyEntity struct {
 	table string
-	// types is L, the event types the trigger's when list and the fill's where name, in their
-	// order: the type lists the shadow reads, and every type of contracts.DispatchEventTypes but
-	// the ones it leaves out where it reads every event of its owner.
+	// types is L: the type lists the shadow reads, and every type of
+	// contracts.DispatchEventTypes but the ones it leaves out where it reads every event of its
+	// owner. The trigger in force after every migration must name exactly these.
 	types []string
 	// owners is P over the alias row ("new" in the trigger, "e" in the fill), written as both
 	// migrations write it.
 	owners func(row string) string
+	// ownerColumns are the event's owner columns the history copies (issue_key, artifact_id,
+	// project_key): the ones the shadow reads the events by.
+	ownerColumns []string
 	// keys are the columns of the table that name one of its rows.
 	keys []string
 	// oldShadow is the payload shadow as the tree held it before the history, frozen.
@@ -302,8 +305,9 @@ func (r *historyRun) applyTriggers() {
 // and every later migration.
 func (r *historyRun) applyFill() {
 	r.t.Helper()
-	if missing := r.unrecorded(r.watermark); len(missing) > 0 {
-		r.t.Errorf("%s: the trigger wrote no history row of the events %v, written after it and before the fill", r.entity.table, missing)
+	if wrong := r.recordedWrong(r.watermark, triggerTypes(r.t, r.w.database.Pool, r.entity)); len(wrong) > 0 {
+		r.t.Errorf("%s: the trigger in force did not write exactly one history row of each of the events %v, written after it and before the fill",
+			r.entity.table, wrong)
 	}
 	if err := r.w.database.Migrate(context.Background()); err != nil {
 		r.t.Fatalf("migrate the fills: %v", err)
@@ -331,30 +335,50 @@ func (r *historyRun) texts(statement string, args ...any) []string {
 	return texts
 }
 
-// unrecorded are the events after the id after that the selection rule selects and the history
-// holds no row of, each as its id and type.
-func (r *historyRun) unrecorded(after int64) []string {
+// recordedWrong are the events after the id after, of the types types, that the entity's owners
+// select and that the history does not hold exactly one row of, each with its id, its type and
+// the rows it has.
+func (r *historyRun) recordedWrong(after int64, types []string) []string {
 	r.t.Helper()
-	return r.texts(`select e.id::text || ' ' || e.type from public.events e
+	return r.texts(`select e.id::text || ' ' || e.type || ' (' || count(h.event_id) || ' rows)' from public.events e
+		left join public.`+r.entity.history()+` h on h.event_id = e.id
 		where e.id > $2 and e.type = any($1) and (`+r.entity.owners("e")+`) is true
-		  and not exists (select from public.`+r.entity.history()+` h where h.event_id = e.id)
-		order by e.id`, r.entity.types, after)
+		group by e.id, e.type having count(h.event_id) <> 1
+		order by e.id`, types, after)
 }
 
-// requireTheRecordSet holds the history to one row for each event the selection rule selects,
-// and no other.
+// requireTheRecordSet holds the history to exactly one row for each event that the trigger in
+// force names and the owners select, and no other. A type the trigger does not name yet has no
+// row until a migration replaces the trigger and fills it.
 func (r *historyRun) requireTheRecordSet() {
 	r.t.Helper()
-	if missing := r.unrecorded(0); len(missing) > 0 {
-		r.t.Errorf("%s: the history holds no row of the events %v, which its selection rule selects", r.entity.table, missing)
+	types := triggerTypes(r.t, r.w.database.Pool, r.entity)
+	if wrong := r.recordedWrong(0, types); len(wrong) > 0 {
+		r.t.Errorf("%s: the history does not hold exactly one row of each of the events %v, which its trigger names and its owners select",
+			r.entity.table, wrong)
 	}
 	extra := r.texts(`select h.event_id::text || ' ' || h.kind from public.`+r.entity.history()+` h
 		where not exists (select from public.events e
 			where e.id = h.event_id and e.type = any($1) and (`+r.entity.owners("e")+`) is true)
-		order by h.event_id`, r.entity.types)
+		order by h.event_id`, types)
 	if len(extra) > 0 {
-		r.t.Errorf("%s: the history holds rows of the events %v, which its selection rule does not select", r.entity.table, extra)
+		r.t.Errorf("%s: the history holds rows of the events %v, which its trigger and owners do not select", r.entity.table, extra)
 	}
+}
+
+// triggerTypes are the types the WHEN clause of the entity's trigger on events names in the
+// database q reads, in order, as pg_get_triggerdef gives it; none where no such trigger exists.
+func triggerTypes(t *testing.T, q eventAppender, entity *historyEntity) []string {
+	t.Helper()
+	var definition *string
+	if err := q.QueryRow(context.Background(), `select (select pg_get_triggerdef(tg.oid) from pg_trigger tg
+		where tg.tgrelid = 'public.events'::regclass and tg.tgname = $1)`, entity.trigger()).Scan(&definition); err != nil {
+		t.Fatalf("read the trigger %s: %v", entity.trigger(), err)
+	}
+	if definition == nil {
+		return nil
+	}
+	return literalsOf(*definition)
 }
 
 // cuts are the cuts the comparison reads at: each time T of the events and of the entity's own
@@ -451,7 +475,15 @@ func (r *historyRun) rowsAt(cut asof.Cut, frozen bool) map[string]map[string]any
 		if err := json.Unmarshal([]byte(text), &row); err != nil {
 			r.t.Fatalf("decode a row of %s: %v", r.entity.table, err)
 		}
-		rows[r.entity.keyOf(row)] = row
+		key := r.entity.keyOf(row)
+		if _, taken := rows[key]; taken {
+			reader := "the history reader"
+			if frozen {
+				reader = "the frozen shadow"
+			}
+			r.t.Errorf("%s %s at the cut %s: %s answers two rows of the key", r.entity.table, key, cut, reader)
+		}
+		rows[key] = row
 	}
 	return rows
 }
@@ -556,17 +588,20 @@ func eventRow(t *testing.T, q eventAppender, id int64) map[string]any {
 	return row
 }
 
-// eventColumnsOfHistory are each history column that copies a column of its event.
-var eventColumnsOfHistory = [][2]string{
-	{"event_seq", "seq"}, {"created_at", "created_at"}, {"kind", "type"},
-	{"issue_key", "issue_key"}, {"artifact_id", "artifact_id"}, {"project_key", "project_key"},
-}
-
-// copiedWrong names each column of the history row that does not hold its event's value.
-func copiedWrong(history, event map[string]any) []string {
+// copiedWrong names each column of the entity's history row that does not hold its event's
+// value, a column the row lacks among them.
+func copiedWrong(entity *historyEntity, history, event map[string]any) []string {
+	pairs := [][2]string{{"event_seq", "seq"}, {"created_at", "created_at"}, {"kind", "type"}}
+	for _, column := range entity.ownerColumns {
+		pairs = append(pairs, [2]string{column, column})
+	}
 	var wrong []string
-	for _, pair := range eventColumnsOfHistory {
-		if value, held := history[pair[0]]; held && !reflect.DeepEqual(value, event[pair[1]]) {
+	for _, pair := range pairs {
+		value, held := history[pair[0]]
+		switch {
+		case !held:
+			wrong = append(wrong, "no column "+pair[0])
+		case !reflect.DeepEqual(value, event[pair[1]]):
 			wrong = append(wrong, fmt.Sprintf("%s %s (the event's %s is %s)", pair[0], shown(value), pair[1], shown(event[pair[1]])))
 		}
 	}
