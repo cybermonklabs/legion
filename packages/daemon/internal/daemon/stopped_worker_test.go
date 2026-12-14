@@ -570,19 +570,52 @@ func complete(t testing.TB, ctx context.Context, pool store.TxPool, eventID stri
 	t.Helper()
 	for _, handler := range handlers {
 		if engine, ok := handler.(*workflow.Engine); ok {
+			built, err := routeFact(ctx, pool, fact)
+			if err != nil {
+				return intake.Result{}, err
+			}
 			through := append([]intake.Handler{workflowcore.Completion(completionRunner(pool, engine), eventID)}, handlers...)
-			return intake.ApplyFact(ctx, pool, "api", eventID, routeFact(fact), through...)
+			return intake.ApplyFact(ctx, pool, "api", eventID, built, through...)
 		}
 	}
 	t.Fatalf("the handlers of completion %s hold no workflow engine for the runner to write through", eventID)
 	return intake.Result{}, nil
 }
 
-// routeFact is fact as the completion route builds it from the claim that completes: a claim
-// completing here serves the run whose generation the fact names (Serving), OwnClaim says whether
-// it is the role's own claim of the issue, and a fact that names the handoff record the route wrote
-// carries the report the record holds, as one JSON object.
-func routeFact(fact intake.HandoffComplete) intake.HandoffComplete {
+// routeFact is fact as the completion route builds it from the claim that completes (api's
+// completionStanding): on an issue with a plan, a fact that names no task is of the task of the
+// claim's run at the issue's generation, else of the task that merges; the claim serves the run
+// whose generation the fact names (Serving); OwnClaim says whether it is the role's own claim of
+// the issue; and a fact that names the handoff record the route wrote carries the report the
+// record holds, as one JSON object.
+func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComplete) (intake.HandoffComplete, error) {
+	if fact.Task == "" {
+		if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			issue, err := records.Issue(ctx, tx, fact.Issue)
+			if err != nil || issue == nil {
+				return err
+			}
+			stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil || stored == nil {
+				return err
+			}
+			run, ran, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, fact.Claim)
+			if err != nil {
+				return err
+			}
+			id := run.Ref.Task().String()
+			if !ran {
+				id, _ = stored.MergingTask()
+			}
+			if task, ok := stored.TaskOf(id); ok {
+				fact.Task = task.Task
+			}
+			return nil
+		}); err != nil {
+			return fact, fmt.Errorf("read the task of completion of %s: %w", fact.Issue, err)
+		}
+	}
 	if fact.Serving == 0 {
 		fact.Serving = fact.Generation
 	}
@@ -594,7 +627,7 @@ func routeFact(fact intake.HandoffComplete) intake.HandoffComplete {
 		report, _ := json.Marshal(map[string]string{"record": fact.HandoffRecord})
 		fact.Report = string(report)
 	}
-	return fact
+	return fact, nil
 }
 
 // completionRunner is the workflow core's runner on pool that the completion route applies a

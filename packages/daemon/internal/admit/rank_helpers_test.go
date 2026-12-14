@@ -26,7 +26,7 @@ import (
 // test that pins that a fact runs no pass applies it with applyUnsettled instead.
 func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) (intake.Result, error) {
 	t.Helper()
-	applied, through := asTheDaemon(pool, id, fact, handlers)
+	applied, through := asTheDaemon(t, ctx, pool, id, fact, handlers)
 	result, err := intake.ApplyFact(ctx, pool, source, id, applied, through...)
 	if err == nil && !store.CommitScoped(ctx) {
 		for _, h := range handlers {
@@ -43,7 +43,7 @@ func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, sourc
 // transaction did.
 func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
-	applied, through := asTheDaemon(pool, id, fact, handlers)
+	applied, through := asTheDaemon(t, context.Background(), pool, id, fact, handlers)
 	if _, err := intake.ApplyFact(context.Background(), pool, source, id, applied, through...); err != nil {
 		t.Fatalf("apply %s/%s: %v", source, id, err)
 	}
@@ -55,25 +55,59 @@ func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact int
 // (workflowcore.Completion), which decides what the completion advances, then through handlers,
 // admission's reaction to that move among them. Any other fact, and a completion handlers hold no
 // engine for, applies as it is given.
-func asTheDaemon(pool store.TxPool, id string, fact intake.Fact, handlers []intake.Handler) (intake.Fact, []intake.Handler) {
+func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string, fact intake.Fact, handlers []intake.Handler) (intake.Fact, []intake.Handler) {
+	t.Helper()
 	completion, ok := fact.(intake.HandoffComplete)
 	if !ok {
 		return fact, handlers
 	}
 	for _, h := range handlers {
 		if engine, ok := h.(*workflow.Engine); ok {
+			built, err := routeFact(ctx, pool, completion)
+			if err != nil {
+				t.Fatalf("build completion %s as the route does: %v", id, err)
+			}
 			runner := workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)
-			return routeFact(completion), append([]intake.Handler{workflowcore.Completion(runner, id)}, handlers...)
+			return built, append([]intake.Handler{workflowcore.Completion(runner, id)}, handlers...)
 		}
 	}
 	return fact, handlers
 }
 
-// routeFact is fact as the completion route builds it from the claim that completes: a claim
-// completing here serves the run whose generation the fact names (Serving), OwnClaim says whether
-// it is the role's own claim of the issue, and a fact that names the handoff record the route wrote
-// carries the report the record holds, as one JSON object.
-func routeFact(fact intake.HandoffComplete) intake.HandoffComplete {
+// routeFact is fact as the completion route builds it from the claim that completes (api's
+// completionStanding): on an issue with a plan, a fact that names no task is of the task of the
+// claim's run at the issue's generation, else of the task that merges; the claim serves the run
+// whose generation the fact names (Serving); OwnClaim says whether it is the role's own claim of
+// the issue; and a fact that names the handoff record the route wrote carries the report the
+// record holds, as one JSON object.
+func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComplete) (intake.HandoffComplete, error) {
+	if fact.Task == "" {
+		if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			issue, err := records.Issue(ctx, tx, fact.Issue)
+			if err != nil || issue == nil {
+				return err
+			}
+			stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil || stored == nil {
+				return err
+			}
+			run, ran, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, fact.Claim)
+			if err != nil {
+				return err
+			}
+			id := run.Ref.Task().String()
+			if !ran {
+				id, _ = stored.MergingTask()
+			}
+			if task, ok := stored.TaskOf(id); ok {
+				fact.Task = task.Task
+			}
+			return nil
+		}); err != nil {
+			return fact, fmt.Errorf("read the task of completion of %s: %w", fact.Issue, err)
+		}
+	}
 	if fact.Serving == 0 {
 		fact.Serving = fact.Generation
 	}
@@ -85,7 +119,7 @@ func routeFact(fact intake.HandoffComplete) intake.HandoffComplete {
 		report, _ := json.Marshal(map[string]string{"record": fact.HandoffRecord})
 		fact.Report = string(report)
 	}
-	return fact
+	return fact, nil
 }
 
 // settleAdmission runs what a owes once a fact has committed, as the daemon runs it with no other
