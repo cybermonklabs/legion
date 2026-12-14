@@ -100,14 +100,18 @@ interface WeighedRead {
 
 let weighed: WeighedRead | undefined;
 
-/** Runs `read` under `budget`, answering its result and the nodes its parse counted, which the
- *  write adds to the nodes its later reads start from. */
+/** Runs `read` under `budget`, answering its result, the nodes its parse counted, which the write
+ *  adds to the nodes its later reads start from, and the stop the read went on past, if any. */
 export function weighing<T>(
   budget: ElementBudget,
   from: number,
   early: boolean,
   read: () => T
-): { readonly result: T; readonly nodes: number } {
+): {
+  readonly result: T;
+  readonly nodes: number;
+  readonly stopped: EarlyElementStop | undefined;
+} {
   const outer = weighed;
   let blocks = 0;
   let inlines = 0;
@@ -130,13 +134,19 @@ export function weighing<T>(
   // twice its limit, so a read late in a write starts from the nodes its earlier reads made, not
   // from what its weight has left.
   const guard = 2 * budget.limit - budget.nodes;
+  // A stop at an attention match whose nesting may pass the bound can find that refusal only with
+  // the closing runs, which may stand anywhere after it, so its nesting read is the whole Markdown
+  // with no budget. The read goes on past such a stop, counting nothing more, and so is that
+  // nesting read itself: the engine host answers the stop from it rather than reading again.
+  let stopped: EarlyElementStop | undefined;
   const stop = (
     at: number,
     phase: "block" | "inline",
     linesPast = 0,
     reReadWhole = false
-  ): never => {
-    throw new EarlyElementStop(
+  ): void => {
+    if (stopped !== undefined) return;
+    const early = new EarlyElementStop(
       at,
       phase,
       parser === undefined ? undefined : blockNestingRefusal(parser),
@@ -145,6 +155,16 @@ export function weighing<T>(
       reReadWhole,
       linesPast
     );
+    if (
+      reReadWhole &&
+      early.inlineNesting &&
+      !early.typedBlocks &&
+      early.blockRefusalAt === undefined
+    ) {
+      stopped = early;
+      return;
+    }
+    throw early;
   };
   const charge = (
     phase: "block" | "inline",
@@ -152,7 +172,7 @@ export function weighing<T>(
     units: number,
     reReadWhole = false
   ): void => {
-    if (at < from || units === 0) return;
+    if (stopped !== undefined || at < from || units === 0) return;
     if (phase === "block") blocks += units;
     else inlines += units;
     if (blocks + inlines > guard) stop(at, phase, 0, reReadWhole);
@@ -394,7 +414,7 @@ export function weighing<T>(
     padding: () => refused,
   };
   try {
-    return { result: read(), nodes: blocks + inlines };
+    return { result: read(), nodes: blocks + inlines, stopped };
   } finally {
     weighed = outer;
   }
