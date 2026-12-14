@@ -14,6 +14,7 @@ import {
   resumeId,
   serveStandin,
   spawnRpc,
+  textsOf,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -31,11 +32,12 @@ const DISPATCH_TOKEN = fixtureSecret("dsp");
 /** One thing the session is told over RPC, in order: a user prompt, or a manual compaction. A
  *  relaunch ends omp, writes its text as the plugin copy's dispatch-first skill file, and starts
  *  omp again over the same session (`--resume`), as a pod's next life resumes the session on an
- *  image whose plugin build has another skill text. */
+ *  image whose plugin build has another skill text; with `dispatch`, that life and the ones after
+ *  it have Dispatch on or off as it says. */
 type Step =
   | { readonly prompt: string }
   | { readonly compact: true }
-  | { readonly relaunch: string };
+  | { readonly relaunch: string; readonly dispatch?: boolean };
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
@@ -96,10 +98,11 @@ function skillFile(line: string): string {
 /**
  * Runs an ordinary session (the Envoy extension from this checkout, no Legion environment) through
  * `steps` on the real Oh My Pi, against one stand-in that is the model gateway, the Envoy listener
- * and, with `dispatch`, Dispatch. Each prompt is answered `Answer N.`, each compaction summary call
- * with `summary`. With `skill`, every life loads a copy of the plugin (`pluginCopy`) whose
- * dispatch-first skill file is `skill` until a relaunch writes another. Returns the
- * conversation's Messages requests and the summary calls, in order.
+ * and, while Dispatch is on (`dispatch`, or the newest relaunch's), Dispatch. Each prompt is
+ * answered `Answer N.`, each compaction summary call with `summary`. With `skill`, every life
+ * loads a copy of the plugin (`pluginCopy`) whose dispatch-first skill file is `skill` until a
+ * relaunch writes another. Returns the conversation's Messages requests and the summary calls, in
+ * order.
  */
 async function runSession(
   binary: string,
@@ -108,6 +111,7 @@ async function runSession(
 ): Promise<{ readonly turns: Request[]; readonly summaries: Request[] }> {
   const { home, workspace, sessions, root } = await ompRoot(binary, "dispatch-first-omp-", cleanup);
   const copy = options.skill === undefined ? undefined : await pluginCopy(root, options.skill);
+  let dispatch = options.dispatch;
 
   let answered = 0;
   const { requests, base } = serveStandin(cleanup, (url, body) => {
@@ -161,7 +165,7 @@ async function runSession(
         sessions,
         env: {
           ENVOY_URL: base,
-          ...(options.dispatch ? { DISPATCH_URL: base, DISPATCH_TOKEN } : {}),
+          ...(dispatch ? { DISPATCH_URL: base, DISPATCH_TOKEN } : {}),
         },
         args,
         onFrame: (frame) => {
@@ -182,6 +186,7 @@ async function runSession(
       // transcript, as the pod's next life does.
       await rpc.end();
       await writeFile(copy.skill, step.relaunch);
+      dispatch = step.dispatch ?? dispatch;
       rpc = start(["--resume", await resumeId(sessions)]);
       continue;
     }
@@ -295,5 +300,52 @@ test.skipIf(omp === undefined && !onActions)(
     // The new text goes once: the next request repeats this one, the new text where it went.
     expect(describeDifference(firstRequestDifference(after.body, next.body))).toBeUndefined();
     expect(JSON.stringify(next.body).split(newText)).toHaveLength(2);
+  }
+);
+
+// A session started with Dispatch off and resumed with it on loads a skill text its requests never
+// carried. The session recorded that they carried none, so no message at the head carries the
+// skill until its next compaction, and the loaded text goes once after its last message
+// (src/dispatch-first.ts): the first request after the relaunch repeats every byte the last
+// request before it sent.
+test.skipIf(omp === undefined && !onActions)(
+  "K1 M1: a session started with Dispatch off and resumed with it on keeps its request prefix and gets the skill once as a tail notice",
+  async () => {
+    if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
+    const text = "SKILL-TEXT-A: search Dispatch before you act.";
+    const session = await runSession(
+      omp,
+      [
+        { prompt: "First question." },
+        { prompt: "Second question." },
+        { relaunch: skillFile(text), dispatch: true },
+        { prompt: "Third question." },
+        { prompt: "Fourth question." },
+      ],
+      { dispatch: false, skill: skillFile(text) }
+    );
+
+    const [first, before, after, next, ...rest] = session.turns as [
+      Request,
+      Request,
+      Request,
+      Request,
+    ];
+    expect(rest).toEqual([]);
+    expect(markers(first)).toBe(0);
+    expect(markers(before)).toBe(0);
+    expect(describeDifference(firstRequestDifference(first.body, before.body))).toBeUndefined();
+    expect(describeDifference(firstRequestDifference(before.body, after.body))).toBeUndefined();
+    const sent = before.body.messages;
+    const resumed = after.body.messages;
+    if (!Array.isArray(sent) || !Array.isArray(resumed)) {
+      throw new Error("a request has no list of messages");
+    }
+    expect(textsOf(resumed[0]).filter((text) => text.startsWith(DISPATCH_FIRST_MARKER))).toEqual(
+      []
+    );
+    expect(JSON.stringify(resumed.slice(sent.length))).toContain(text);
+    expect(describeDifference(firstRequestDifference(after.body, next.body))).toBeUndefined();
+    expect(JSON.stringify(next.body).split(text)).toHaveLength(2);
   }
 );

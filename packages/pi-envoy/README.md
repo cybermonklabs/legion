@@ -403,7 +403,8 @@ set -g set-clipboard on
 A session with Dispatch configured — a top-level session, a Legion pane or a `task` subagent — sends extra user messages with every model request of its conversation.
 At the head, after any compaction summary, it sends the `dispatch-first` skill.
 The session file records the text of the first one it sent, or of the first one after its latest compaction, and every later request sends that text byte for byte, also in a process that resumed the session on another plugin build, and also at a launch with Dispatch off.
-When the plugin's own skill text differs from it, the session gets the plugin's text once, as a hidden message after its last message that says the text replaces the earlier one.
+A session whose first request since its latest compaction went out with Dispatch off records that it sent none, and sends no skill at the head until its next compaction, also in a process with Dispatch on.
+When the plugin's own skill text differs from the recorded one, or the session recorded none, the session gets the plugin's text once, as a hidden message after its last message that says the text replaces the earlier one.
 The first request after the next compaction sends the plugin's own text.
 It also sends what people wrote to the session in the last 72 hours that Dispatch delivered to it: answers to its asks, replies on them and in its comment threads, comments on its documents and routed issues, mentions, and messages, newest first and word for word.
 A subagent reads its parent's list.
