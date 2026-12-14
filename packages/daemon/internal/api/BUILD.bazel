@@ -92,6 +92,7 @@ go_library(
         "contract_20261214135022_review-assignment.go",
         "contract_20261214135023_declared-wait-line.go",
         "contract_20261214135024_review-submission.go",
+        "contract_20261214140238_completion-core-answers.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
