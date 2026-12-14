@@ -3,10 +3,12 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -1107,47 +1109,46 @@ func TestARestartPlaceIsTheStoppedStepWhereNothingBeforeItWasAddedOrAltered(t *t
 	}
 }
 
-// A restart asks GitHub's merge state again where the read decides a conflict no one decided while
-// the task was stopped, and nowhere else. LEGION-208's pull request #42 holds a conflict confirmed
-// at its head (conflicting_head), which mergeability decides for no stopped task. Version 3 starts
-// task a again at the step where it stopped:
+// A restart asks GitHub's merge state again where a read decides a conflict confirmed at the head
+// that no one decided while the task was stopped, and nowhere else. LEGION-208's pull request #42
+// holds a conflict confirmed at its head (conflicting_head), which mergeability decides for no
+// stopped task. Version 3 starts task a again at the step where it stopped:
 //   - stopped at its implementer's step, the restart asks one read of #42, since the base's rules
-//     decide a conflict there (classify.ConflictReadsHeadChecks); the read that follows asks the
-//     implementer to merge forward and tells the conflict, as a confirming read does for a running
-//     task;
+//     decide a conflict there (classify.ConflictReadsHeadChecks). The restart's entry rule has told
+//     the conflict and asked no merge forward (mergeForwardOnEntry at implementing); the read that
+//     follows asks the implementer to merge forward, as a confirming read does for a running task;
 //   - stopped at its tester's step, the restart asks none: the round defers for a conflict there,
-//     so a read would decide nothing, and the entry rule has told the conflict already
-//     (mergeForwardOnEntry).
+//     so a read would decide nothing, and the entry rule has told the conflict already;
+//   - a first conflict read of #42's head that waits for its confirming read (conflict_read, no
+//     conflicting_head): the restart asks none, since GitHub holds no conflict yet, and the
+//     ConflictConfirm row owes that confirming read whatever the task's state.
 //
 // The control is the same restart where #42 holds no conflict: no read is asked.
 //
-// The fault it catches is a restart that leaves the conflict to the entry rule alone, which asks
-// only in merging or for an ask already open (its control: restartTask without readConflictAgain,
-// under which the restart at the implementer's step asks no read and the implementer works at a
-// conflicting head).
+// The fault it catches is a restart that leaves a confirmed conflict to the entry rule alone,
+// which asks only in merging or for an ask already open (its control: restartTask without
+// readConflictAgain, under which the restart at the implementer's step asks no read and the
+// implementer works at a conflicting head).
 func TestARestartReadsAgainAConflictNoOneDecidedWhileTheTaskWasStopped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		stopped   func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue
-		place     record.TaskPlace
-		conflicts bool
-		reads     int
+		name    string
+		stopped func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue
+		place   record.TaskPlace
+		seed    func(t *testing.T, pool *pgxpool.Pool, key string)
+		reads   int
 	}{
-		{"stopped at its implementer's step, which the base's rules decide", stoppedAtImplementing, stepPlace(1), true, 1},
-		{"stopped at its tester's step, where the round defers", stoppedAtTesting, stepPlace(2), true, 0},
-		{"control: no conflict", stoppedAtImplementing, stepPlace(1), false, 0},
+		{"stopped at its implementer's step, which the base's rules decide", stoppedAtImplementing, stepPlace(1), confirmConflict, 1},
+		{"stopped at its tester's step, where the round defers", stoppedAtTesting, stepPlace(2), confirmConflict, 0},
+		{"a first conflict read of the head still waits for its confirming read", stoppedAtImplementing, stepPlace(1), firstConflictReadWaiting, 0},
+		{"control: no conflict", stoppedAtImplementing, stepPlace(1), func(*testing.T, *pgxpool.Pool, string) {}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := tc.stopped(t, pool, engine)
-			if tc.conflicts {
-				if _, err := pool.Exec(t.Context(), "update pull_requests set conflicting_head = head_sha where issue = $1", root.Key); err != nil {
-					t.Fatalf("record the conflict at #42's head: %v", err)
-				}
-			}
+			tc.seed(t, pool, root.Key)
 			var reads []PullRequestKey
 			engine.cfg.ReadMergeState = func(key PullRequestKey) { reads = append(reads, key) }
 
@@ -1165,15 +1166,38 @@ func TestARestartReadsAgainAConflictNoOneDecidedWhileTheTaskWasStopped(t *testin
 			if reads[0] != (PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
 				t.Fatalf("the restart asked the merge state of %+v, want sjawhar/legion#42", reads[0])
 			}
+			// The restart's entry rule told the conflict and asked no merge forward; the read's
+			// answer makes the ask.
+			if before := recordedPR(t, pool, root.Key); before.ConflictNotice == nil || before.MergeForward != nil {
+				t.Fatalf("after the restart #42 = notice %+v, ask %+v; want the conflict told and no ask", before.ConflictNotice, before.MergeForward)
+			}
 			applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
 				HeadSHA: "head", Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
 				HeadChecks: record.HeadChecksConcluded, Rules: &record.BaseRules{Required: []string{"ci"}}})
 			if ask := recordedPR(t, pool, root.Key).MergeForward; ask == nil || ask.Role != claim.RoleImplementer {
 				t.Fatalf("the ask the read made = %+v, want the implementer's merge forward", ask)
 			}
-			if notice := recordedPR(t, pool, root.Key).ConflictNotice; notice == nil {
-				t.Fatal("the read told the conflict to no one, want the restarted implementer told")
-			}
 		})
+	}
+}
+
+// confirmConflict records #42's head as conflicting with its base, a conflict confirmed.
+func confirmConflict(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), "update pull_requests set conflicting_head = head_sha where issue = $1", key); err != nil {
+		t.Fatalf("record the conflict at #42's head: %v", err)
+	}
+}
+
+// firstConflictReadWaiting records a first CONFLICTING read of #42's head that waits for its
+// confirming read (record.PullRequest.ConflictRead), with no conflict confirmed.
+func firstConflictReadWaiting(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	read, err := json.Marshal(record.ConflictRead{Head: "head", Base: "main", At: time.Date(2026, 11, 19, 1, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatalf("encode the first conflict read: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), "update pull_requests set conflict_read = $2 where issue = $1", key, read); err != nil {
+		t.Fatalf("record the first conflict read of #42's head: %v", err)
 	}
 }

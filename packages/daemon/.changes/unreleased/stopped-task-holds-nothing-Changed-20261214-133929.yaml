@@ -13,9 +13,10 @@ body: |-
   earliest step that version added or altered before it; where the version removed the step it
   stopped at, at the next step that stays. Never at its first step only because it stopped; a
   person's todo starts it nothing. A conflict of its pull request that GitHub confirmed while it
-  was stopped is decided by no one then; the restart tells it at the task's place, and where a
-  read decides a conflict there, as at an implementation step, it asks GitHub's merge state again
-  and that read decides it. The daemon API entry
+  was stopped is decided by no one then; a restart that starts the task's step tells it there, and
+  where a read decides a conflict there, as at an implementation step, it asks GitHub's merge
+  state again and that read decides it; a restart that waits for its needs or its open children
+  leaves the conflict to the start that follows. The daemon API entry
   20261214085204 (stopped-task-holds-nothing) records the word, and a caller below it reads such a
   row as `unclassified`.
 
