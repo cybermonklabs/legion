@@ -437,18 +437,17 @@ func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
 	r.note("read back: one children-first notice on %s's architect topic — %s", r.root, told[0].Payload)
 }
 
-// Step 2. The architect releases the two children. Each takes a slot of its own and starts
+// Step 2. The architect sets the two children todo. Each takes a slot of its own and starts
 // planning, which fills a cap of 2 from one tree — the count that was one slot before this change
 // — and their parent still holds none and stays at admitted, because its children are now in the
 // workflow it waits for.
 func (r *admissionIssuesLive) childrenHoldTheSlots() {
 	t := r.t
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.grant(), Issues: []string{r.childOne, r.childTwo}}, false)
+	status, body := childrenTodo(r.d, r.grant(), r.childOne, r.childTwo)
 	if status != http.StatusOK {
-		t.Fatalf("release_children of %s and %s = %d %s, want 200", r.childOne, r.childTwo, status, body)
+		t.Fatalf("set_child_todo of %s and %s = %d %s, want 200", r.childOne, r.childTwo, status, body)
 	}
-	r.note("drove POST /legion/v1/waves/release {%s, %s} by %s's architect: %d %s", r.childOne, r.childTwo, r.root, status, body)
+	r.note("drove POST /legion/v1/children/todo of %s, then %s, by %s's architect: %d %s", r.childOne, r.childTwo, r.root, status, body)
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.publishStatus(child, "todo", r.root, dispatch.DaemonSession(child))
 	}

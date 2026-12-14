@@ -68,7 +68,7 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 		"Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open. " +
-		record.StatusNotTakenYet + " " + record.EndChildRule}}
+		record.EndChildRule}}
 	if got := gateNotices(t, pool, spParent, "retro-held"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the retro-held notices after two passes = %+v, want %+v", got, want)
 	}

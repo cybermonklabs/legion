@@ -587,13 +587,22 @@ export function daemonApiRecords(fixtureDir: string): DaemonApiRecords {
   }));
   const composed = composeEntries(base, entries);
   const newest = composed.at(-1) ?? base;
+  // The rows only gain, so an answer an entry retired (its record removed, Go's
+  // `contractEntry.retiredAnswers`) keeps its row; the table a caller is served, Go's `Answers()`,
+  // holds no row of it.
+  const retired = new Set(
+    entries.flatMap(({ fixture }) =>
+      fixture.answers.filter((change) => change.change === "remove").map((change) => change.answer)
+    )
+  );
+  const held = new Set(newest.records.map((record) => record.answer));
   return {
     last,
     contract: newest.contract,
     entries: entries.map(({ name, number }) => ({ name, number })),
     records: [...records, ...composed.flatMap((contract) => contract.records)],
     requests: [...requests, ...composed.flatMap((contract) => contract.requests)],
-    answers: newest.answers,
+    answers: newest.answers.filter((row) => !retired.has(row.id) || held.has(row.id)),
     enumeratedFields: newest.enumeratedFields,
   };
 }

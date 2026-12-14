@@ -32,7 +32,7 @@ func TestEachDoorToDone(t *testing.T) {
 		{"5/TestAMemberOfAClosedTreeClosesOnItsChecks", TestAMemberOfAClosedTreeClosesOnItsChecks},
 		{"6/TestAPersonsDoneClosesAndSaysWhatWaited", TestAPersonsDoneClosesAndSaysWhatWaited},
 		{"7/TestAnArchitectsDoneOnAMergedChildIsSetBack", TestAnArchitectsDoneOnAMergedChildIsSetBack},
-		{"7/TestAnArchitectsDoneOnAnUnmergedChildDropsIt", TestAnArchitectsDoneOnAnUnmergedChildDropsIt},
+		{"7/TestAnArchitectsDoneOnAnUnmergedChildIsSetBack", TestAnArchitectsDoneOnAnUnmergedChildIsSetBack},
 		{"8/TestCloseRootRefusesARootWhosePullRequestMerged", TestCloseRootRefusesARootWhosePullRequestMerged},
 		{"10/TestTheStatusRepairWritesTestingForVerifying", TestTheStatusRepairWritesTestingForVerifying},
 	} {
@@ -196,9 +196,10 @@ func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
 	}
 }
 
-// The owning architect's done on a child with no merged pull request takes the child out of the
-// workflow, as before.
-func TestAnArchitectsDoneOnAnUnmergedChildDropsIt(t *testing.T) {
+// The owning architect's done on a child with no merged pull request is set back, as every
+// architect's status on a child is (record.EndChildRule): the child stays at its work, and nothing
+// of a close wait is told, since no merge decides its close.
+func TestAnArchitectsDoneOnAnUnmergedChildIsSetBack(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
@@ -206,17 +207,21 @@ func TestAnArchitectsDoneOnAnUnmergedChildDropsIt(t *testing.T) {
 	seedArchitectClaim(t, rig.pool, waitRoot)
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
 		ActorSession: "session-architect"})
-	if got := rig.issue(waitChild).Phase; got != phase.Done {
-		t.Fatalf("the unmerged child stands at %s, want done", got)
+	rig.stands(waitChild, phase.Implementing, "in_progress")
+	if got := rig.statusWrites(waitChild, "in_progress"); got != 1 {
+		t.Fatalf("the child's in_progress writes = %d, want the set-back's one", got)
+	}
+	if notices := noticesOfKind(t, rig.pool, waitRoot, "close-waits"); len(notices) != 0 {
+		t.Fatalf("close-waits notices = %+v, want none: nothing of the child merged", notices)
 	}
 }
 
 // A child run again keeps the merge snapshot of an earlier generation (record.Issue.Merge), which no
 // clear touches, but its own generation's work has not merged: it is at work, it opened no next
-// change, and its generation holds no merged pull request. Its owning architect's done therefore
-// takes it out of the workflow, as on any unmerged child. Read from the snapshot alone, the rule
-// set that done back and told the architect "Its pull request merged", which was not why.
-func TestAnArchitectsDoneOnAChildRunAgainAfterAMergeDropsIt(t *testing.T) {
+// change, and its generation holds no merged pull request. Its owning architect's done is set back
+// as on any unmerged child, and the architect is told nothing of a close wait. Read from the
+// snapshot alone, the rule told the architect "Its pull request merged", which was not why.
+func TestAnArchitectsDoneOnAChildRunAgainAfterAMergeIsSetBack(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
@@ -229,11 +234,11 @@ func TestAnArchitectsDoneOnAChildRunAgainAfterAMergeDropsIt(t *testing.T) {
 	seedArchitectClaim(t, rig.pool, waitRoot)
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
 		ActorSession: "session-architect"})
-	if got := rig.issue(waitChild).Phase; got != phase.Done {
-		t.Fatalf("the child run again stands at %s, want done: its own generation's work has not merged", got)
-	}
-	if notices := noticesOfKind(t, rig.pool, waitChild, "close-waits"); len(notices) != 0 {
-		t.Fatalf("close-waits notices = %+v, want none: nothing of its generation merged", notices)
+	rig.stands(waitChild, phase.Implementing, "in_progress")
+	for _, key := range []string{waitChild, waitRoot} {
+		if notices := noticesOfKind(t, rig.pool, key, "close-waits"); len(notices) != 0 {
+			t.Fatalf("close-waits notices on %s = %+v, want none: nothing of its generation merged", key, notices)
+		}
 	}
 }
 

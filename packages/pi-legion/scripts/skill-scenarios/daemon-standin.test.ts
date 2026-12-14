@@ -536,10 +536,10 @@ for (const row of UNREADABLE)
     expect(existsSync(path.join(dir, "daemon.log"))).toBe(false);
   });
 
-// Catches: tasks/stop, release_children (its route is POST /legion/v1/waves/release) or
+// Catches: tasks/stop, set_child_todo (its route is POST /legion/v1/children/todo) or
 // gates/register answered 404, answered with something other than {}, or logged without its body,
 // a refused one included.
-test("tasks/stop, release_children's waves/release and gates/register answer {} with a 200 and log the body", async () => {
+test("tasks/stop, set_child_todo's children/todo and gates/register answer {} with a 200 and log the body", async () => {
   const dir = freshDir();
   await withStandin(
     dir,
@@ -549,7 +549,7 @@ test("tasks/stop, release_children's waves/release and gates/register answer {} 
       const grantId = await grant(standin, claim);
       const bodies = {
         "/legion/v1/tasks/stop": { grantId, issue: worldIssueKey(8), task: "rig-task" },
-        "/legion/v1/waves/release": { grantId, issues: [worldIssueKey(8)] },
+        "/legion/v1/children/todo": { grantId, issue: worldIssueKey(8) },
         "/legion/v1/gates/register": {
           grantId,
           issue: worldIssueKey(7),

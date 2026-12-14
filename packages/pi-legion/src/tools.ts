@@ -109,7 +109,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "register_gate",
     "register_plan",
     "stop_task",
-    "release_children",
+    "set_child_todo",
     "request_backward_move",
     "retry_or_escalate",
     "escalate",
@@ -159,7 +159,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
   register_plan: ["issue", "artifactId", "version"],
   stop_task: ["issue", "task"],
-  release_children: ["issues"],
+  set_child_todo: ["issue"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
   escalate: ["reason"],
   sign_off: ["issue", "task"],
@@ -1000,12 +1000,10 @@ export function createLegionTool(deps: {
     // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
     // controller's operations. tools.test.ts holds two things of this text and no other word of
     // it: every phase worker is given this one description, which names the `verdict` field and
-    // pass|fail, and the description carries the rules for ending a child and the sentence after
-    // them. Those rules are the words of the daemon's record.EndChildRule, and that sentence is the
-    // daemon's record.StatusNotTakenYet (both in packages/daemon/internal/record/project.go). The
-    // daemon's TestTheEndChildRuleGolden writes both texts to
-    // packages/contracts/fixtures/daemon-api/end-child-rule.json, and tools.test.ts holds this
-    // description to that file, so the copies change together.
+    // pass|fail, and the description carries the rule for ending a child, the words of the daemon's
+    // record.EndChildRule (packages/daemon/internal/record/project.go). The daemon's
+    // TestTheEndChildRuleGolden writes it to packages/contracts/fixtures/daemon-api/end-child-rule.json,
+    // and tools.test.ts holds this description to that file, so the copies change together.
     description: legionToolDescription({
       envoyPublish: "envoy_publish",
       before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
@@ -1060,7 +1058,7 @@ export function createLegionTool(deps: {
         "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
-        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
+        "work starts: a root's before its design gate opens, a child's before set_child_todo sets it todo. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
@@ -1118,40 +1116,16 @@ export function createLegionTool(deps: {
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
-        "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
-        "End a child with your own status write in Dispatch. " +
-        "Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-        "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
-        "For a fold, name the carrier in the reason: the issue that carries the work. " +
-        "Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
-        "dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
-        "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
-        "Before done on a running child, have its worker push the work that the carrier needs. " +
-        "Done stops workers the close does not keep. " +
-        "It keeps the agent and session of a retro it starts or finds open. " +
-        "A merged child's production-check worker is also kept. " +
-        "The pod stays while an agent it keeps still needs it. " +
-        "A move out of the workflow keeps the running turn of any agent it keeps. " +
-        "The daemon tells a kept phase turn that its phase work stops. " +
-        "For a retro's agent, the notice also says the retro follows. " +
-        "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
-        "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
-        "Do this before done, or at once after a done that you wrote first. " +
-        "Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-        "A restart is backlog, then rerun_child. " +
-        "Say why in a dispatch comment. " +
-        "Write no status on a child that is already done, because a move out of done ends an open production check. " +
-        "After each move, read the child back (dispatch read --issue <KEY>). " +
-        "When the daemon set the move back, write it again. " +
-        "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it. " +
-        "When a child can neither finish nor take one of these moves, ask the person. Hold the acceptance until they answer. " +
+        "A child closes from its merge and its checks. You write no status on a child, and the daemon sets such a write back. " +
+        "To cancel, defer or redistribute a child, ask the controller (escalate) or a person. " +
+        "Hold the acceptance until each such child closes or the controller or a person moves it. " +
         "Past that refusal the daemon refuses it while a root whose design-gate step rests on the issue's approval is still " +
         "in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW, naming each one): that root's own architect, or a person, " +
         "moves it, and you sign off again once each one is done or out of the workflow. " +
         "Last, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
-        "(SIGNOFF_CHILD_OPEN, naming each one with its Dispatch status): run each one to done, or end one by the same rules, " +
-        "and the parent waits for them as it waits for an issue beneath it. " +
-        "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own " +
+        "(SIGNOFF_CHILD_OPEN, naming each one with its Dispatch status): run each one to done, setting todo with " +
+        "set_child_todo one that never ran, and the parent waits for them as it waits for an issue beneath it. " +
+        "A child of another project is not yours to set todo or end: it runs as the top of a tree of its own, in its own " +
         "project, once it has the legion label, and its own architect or a person moves it. " +
         "close_root is refused the same way, with the same three codes in the same order, while an issue beneath the root " +
         "is still in the workflow, a root rests on its approval or a Dispatch child of it is open, since closing it would " +
@@ -1160,16 +1134,21 @@ export function createLegionTool(deps: {
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
         "Do what the refusal's own message says. " +
-        "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
-        "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
-        "under it now. Unless the ancestor's pull request has merged, ask the merger, which works its phase merging, " +
-        "to take it back with request_backward_move. An ancestor in retro, or held before it, waits for its merger. " +
-        "Or, where the ancestor is not the tree's root, call the same operation again once it has closed. " +
-        "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
-        "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
-        "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +
-        "after that reading is refused at that child (ISSUE_CHANGED, naming it and the children written before it): the " +
-        "children written before it stand; read the child again and call the same wave again. " +
+        "set_child_todo (issue) sets one child of your tree todo, so the daemon starts it as its line, its links and its gate " +
+        "allow; call it once for each child that should run. A child in triage, backlog or icebox is written todo at the " +
+        "daemon's own reading of it; a child already todo or running is written nothing, so the same call again starts no " +
+        "second run. The answer names the child, its Dispatch status, whether it runs a phase now (running) and, when it " +
+        "does not, why it cannot start (why, as read_record shows it: the line it waits in, or the unfinished issue it waits on). " +
+        "The daemon refuses, writing nothing: an issue outside your tree (ISSUE_OUTSIDE_TREE), one not under your own issue " +
+        "when you are a child's architect (ISSUE_NOT_OWNED), the tree root (CHILD_REQUIRED), a done child (CHILD_DONE: " +
+        "rerun_child runs a done child again), a child under a done ancestor (PARENT_CLOSED: a person or the controller " +
+        "reopens that ancestor first), a child whose parent the daemon has not recorded in the tree (PARENT_NOT_RECORDED: " +
+        "call set_child_todo on that parent first, then on the child), and a child of another Dispatch project " +
+        "(ISSUE_OF_ANOTHER_PROJECT, naming both projects). A child that moved in Dispatch after the daemon read it is refused " +
+        "(ISSUE_CHANGED): read the child again and call set_child_todo again. " +
+        "rerun_child (issue) runs a child out of the workflow at done again; it is refused for a running child " +
+        "(CHILD_RUNNING: ask the controller or a person to stop it), for a child under a done ancestor, the tree root among " +
+        "them (PARENT_CLOSED), and for a child of a tree whose root left the workflow without closing (TREE_LEFT_WORKFLOW). " +
         "A rerun_child of a child of another Dispatch project is refused and writes nothing (ISSUE_OF_ANOTHER_PROJECT): that " +
         "child is another project's. A rerun_child is refused with ISSUE_CHANGED, writing nothing, in two cases. When the child " +
         "moved in Dispatch after the daemon read it: read the child again and call rerun_child again. When Dispatch shows a " +
@@ -1685,13 +1664,11 @@ export function createLegionTool(deps: {
             );
             return jsonSuccess({});
           }
-          case "release_children": {
-            const issues = parameters.issues;
-            if (!Array.isArray(issues) || !issues.every((issue) => typeof issue === "string")) {
-              throw new Error("release_children requires issues");
-            }
+          case "set_child_todo": {
             const grantId = await mintClaimGrant(client, active);
-            return jsonSuccess(await client.waveRelease({ grantId, issues }));
+            return jsonSuccess(
+              await client.childTodo({ grantId, issue: requiredString(parameters, operation, "issue") })
+            );
           }
           case "retry_or_escalate": {
             const decision = parameters.decision;

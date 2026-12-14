@@ -269,7 +269,7 @@ func TestAChildNeverReleasedHoldsAParentBeforeItsRetro(t *testing.T) {
 		"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it. " +
 		"A child that runs as a tree of its own is moved by its own architect or a person. " + retroHeldStarts + " " +
-		record.StatusNotTakenYet + " " + record.EndChildRule}}
+		record.EndChildRule}}
 	if got := noticesOf(t, pool, "LEGION-208", "retro-held"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
 	}

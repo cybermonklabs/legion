@@ -228,11 +228,11 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 				r.approve(parent.PrimaryArtifactID)
 				operations = append(operations, approval)
 			}
-			status, answer := r.d.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": grant(), "issues": []string{child.Key}}, false)
+			status, answer := childrenTodo(r.d, grant(), child.Key)
 			if status != http.StatusOK {
-				t.Fatalf("release child: %d %s", status, answer)
+				t.Fatalf("set child todo: %d %s", status, answer)
 			}
-			operations = append(operations, "POST /legion/v1/waves/release (issues ["+child.Key+"], actual architect grant)")
+			operations = append(operations, "POST /legion/v1/children/todo (issue "+child.Key+", actual architect grant)")
 			state, raw := settled(t, r.d, "actual released child and parent boundary", func(s api.State) bool {
 				childState, ok := s.Issues[child.Key]
 				if !ok || childState.Tree != parent.Key {

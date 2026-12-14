@@ -177,8 +177,9 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/project/resume":               {none: controller},
 		"POST /legion/v1/project/p0-bound":             {none: controller},
 		"POST /legion/v1/project/p0-bound/clear":       {none: controller},
-		"POST /legion/v1/waves/release": {none: "its own status writes name children not in the workflow yet, which no run is on, so they wait for nothing; " +
-			"its adoption of children recorded in other trees names no one issue (intake.IssueOf), so apply asks RunsAStep, the read TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds, and this table drives no adoption"},
+		"POST /legion/v1/waves/release":                {none: "a removed route that reads no body and answers 410; " + noFact},
+		"POST /legion/v1/children/todo": {none: "its own status write and its record of a child already todo name a child not in the workflow yet, which no run is on, so they wait for nothing; " +
+			"its adoption of a child recorded in another tree names no one issue (intake.IssueOf), so apply asks RunsAStep, the read TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds, and this table drives no adoption"},
 		"POST /legion/v1/roots/close":    {none: "its root has started no phase: admitted and awaiting a person run no step (workflow's Walk.PlaceOf)"},
 		"POST /legion/v1/children/rerun": {none: "its child is out of the workflow, at phase done, which runs no step"},
 		"POST /legion/v1/intake/replay": {none: controller + "; a replay applies the stored message of a far side's event, " +

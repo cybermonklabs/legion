@@ -1,0 +1,32 @@
+-- 20261214065846_drop_child_release_retries.up.sql — the end of release_children's retries.
+--
+-- release_children kept, for each todo child whose parent had not reached the daemon, a bounded
+-- retry in child_release_retries (0041_child_release_retries), and told the releasing architect by
+-- a notice of the kind child-release-stalled when the retries ran out or a repository the child
+-- waited on stayed unread. The route is removed: set_child_todo refuses a child whose parent the
+-- daemon has not recorded, so no child waits on its parent, and this release reads no retry and
+-- writes no such notice. validNoticeKind knows no child-release-stalled, so a row left queued would
+-- fail at every attempt and hold its lane: the migration deletes those rows, then the table.
+--
+-- The way back is the transaction below, run with every daemon of the database stopped and before
+-- the release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1 (docs/kubernetes.md, "Reaching the daemon's database by hand"). It creates the
+-- table again, empty, as 0041 created it, and deletes this migration's version row, so the
+-- roll-forward's Migrate runs this file again. The release before reads a missing retry as none,
+-- so what the way back costs is the attempts counted before the roll-forward and the notices the
+-- delete took, which are not written again. Run it in its place among the ways back the store's
+-- recorded application order determines ("The ways back a rollback runs" in docs/kubernetes.md),
+-- only where recorded and absent from the destination release.
+--
+-- begin;
+-- create table if not exists child_release_retries (
+--     issue text primary key,
+--     dispatch_seq bigint not null check (dispatch_seq > 0),
+--     attempts integer not null check (attempts > 0),
+--     next_at timestamptz not null,
+--     exhausted boolean not null default false
+-- );
+-- delete from schema_version where version = 20261214065846;
+-- commit;
+delete from outbox where kind = 'notice' and payload->>'kind' = 'child-release-stalled';
+drop table if exists child_release_retries;

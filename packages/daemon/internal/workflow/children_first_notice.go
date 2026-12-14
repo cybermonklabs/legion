@@ -44,15 +44,13 @@ func childCycleSentences(open []record.OpenChild) string {
 // its tree — the mark's key is the issue, its tree and that tree's root generation (admit's
 // tellChildrenFirst) — so a child filed later during one wait tells nobody again, while a
 // re-admitted tree, whose architect writes its spec anew, and a sub-parent admitted as an orphan
-// to a tree of its own are told anew. It names no move of a child under another issue of the
-// tree: an open child holds every phase start of an issue whose phases started, so such a move
-// would make that issue wait too (dispatch://INFRA-3320 R11).
+// to a tree of its own are told anew. It names no move of a child out from under its parent: an
+// architect detaches no child, and the controller or a person moves one (dispatch://INFRA-3320 R11).
 func ChildrenFirstNotice(wait record.ChildWait) record.Notice {
 	reason := fmt.Sprintf("%[1]s starts no phase of its own while Dispatch shows an open child under it: %[2]s. "+
-		"Each one must be released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent; %[1]s starts its own first phase when the last of them has. "+
+		"%[1]s starts its own first phase when the last of them has closed, or the controller or a person has moved it. "+
 		"%[3]s "+
-		"A released child, a held one included, stays under %[1]s, because this wait ends when that child leaves the workflow. "+
-		"Move out from under %[1]s, to no parent, only a child you have not released and that should not run now, and never under another issue of this tree: an open child holds every phase start of the issue it stands under.",
+		"A child set todo, a held one included, stays under %[1]s, because this wait ends when that child closes.",
 		wait.Parent, openChildNames(wait.Open), childrenLeave)
 	return record.Notice{Kind: ChildrenFirstNoticeKind, Role: claim.RoleArchitect, Reason: reason + childCycleSentences(wait.Open)}
 }

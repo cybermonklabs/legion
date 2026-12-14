@@ -339,7 +339,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // boot has not yet taken the running issues' links (AwaitBoot), and then the move starts the
 // merger (retroClosePlan.linkHolds, retroBesideMergeTask); one that merged into another issue's
 // branch starts no merger and takes nothing, and the issue stays in merging until a person for a
-// root, or a person or its architect for a child, writes done (retroStackedMergeTask). A start
+// root, or the controller or a person for a child, writes done (retroStackedMergeTask). A start
 // names the run and no phase, at the issue's generation, as a production check's look names its
 // check, the claim of the retro's agent where it is not the role's own token
 // (record.SuperviseClaimNamed, record.SuperviseRequest.Claim), and the agent of the retro's place
@@ -578,11 +578,12 @@ func retroMergedTask(stood record.Issue, at Standing) string {
 // (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase): no merger starts, the issue is
 // not closed and stays in merging until a person writes done, for a root (claim.IsTreeRoot), whose
 // close `close_root` refuses once its phase has started, as otherIssueBaseReason tells its
-// architect, or until a person or its architect writes done, for a child; and the retro moves it
-// nowhere. The issue never reaches a next change, so the retro sends its findings to the tree's
-// root architect on topic (findingsClause).
+// architect, or until the controller or a person writes done, for a child, since the daemon sets an
+// architect's status on a child back (record.EndChildRule); and the retro moves it nowhere. The
+// issue never reaches a next change, so the retro sends its findings to the tree's root architect on
+// topic (findingsClause).
 func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string {
-	closer := "a person or its architect writes done."
+	closer := "the controller or a person writes done."
 	if claim.IsTreeRoot(stood.Key, stood.Tree) {
 		closer = "a person writes done: `close_root` refuses it once its phase has started."
 	}

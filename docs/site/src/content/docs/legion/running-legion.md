@@ -115,23 +115,11 @@ default, which changed meanwhile). Each ends where its events would have ended h
 answered: a labelled root is admitted, a child of a live tree is recorded under it, parents
 before children, and a person's issue is left as it is, with no one moving anything. A recovery
 whose listing fails is tried again, 30 seconds doubling to 10 minutes; a restart's boot listing is
-that recovery. While the repository is unread, `release_children` never stops a wave on a child it
-cannot record for it: it answers the child released and goes on with the rest of the wave. When
-every unrecorded issue up to the recorded one is `todo`, on any repository, no notice is sent
-then: the recovery records the child, or, when a `todo` parent never gets recorded, names the
-child in its one notice. Otherwise (a parent on that
-chain is not `todo`) the architect gets a
-`child-release-stalled` notice at once naming the parent to release first; a child the wave would
-write `todo` under such a child is not written, and its notice says to release it again once that
-child is recorded. When the repository is recovered, every child the release left to the recovery
-that is still not recorded is named in one more `child-release-stalled` notice, with what to
-release: a notice to the architect that owns the child's parent, or to the tree's architect when
-that parent is not recorded in the tree. That notice waits while the recovery's listing is held
-for the Dispatch consumer, but for five minutes at most from the first held read (the daemon times
-its next recovery for it), however often the hold is released and made again
-meanwhile: a hold that lasts or keeps coming back (an event that fails at every delivery, say) gets
-the notice then, once, and the recovery still runs in full when the hold releases. If that read
-fails, the daemon tries again on its usual backoff.
+that recovery. An architect's `set_child_todo` of a child on an unread repository writes the child
+`todo` and answers that the daemon has not taken it yet: the recovery records the child once GitHub
+answers. `set_child_todo` refuses a child whose parent the daemon has not recorded in the tree
+(`PARENT_NOT_RECORDED`), so the architect sets the parent `todo` first, and no child waits on a
+parent.
 
 Beside the two role Apps, each preparation asks Dispatch whether its GitHub App, the Envoy App
 whose webhook carries GitHub's events ([The GitHub Apps](#the-github-apps)), is installed on the

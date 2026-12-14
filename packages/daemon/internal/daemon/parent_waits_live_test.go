@@ -252,7 +252,7 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 		root.Architect.State, r.arch.session)
 }
 
-// Step 2. The architect releases the child with release_children: the release writes todo to
+// Step 2. The architect sets the child todo with set_child_todo: the call writes todo to
 // Dispatch, and Dispatch's echo of that write records the child in the root's tree. The admission
 // pass of that event finds the child open under the root, whose implementer is in the middle of
 // its phase, so the root stands in awaiting_children: in admission.blocked naming the child, in
@@ -262,12 +262,11 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 // nothing reaches it, and that is where a daemon that never moves the root fails this step.
 func (r *parentWaitsLive) releaseMovesTheRoot() {
 	t := r.t
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.arch.grant(), Issues: []string{r.child}}, false)
+	status, body := childrenTodo(r.d, r.arch.grant(), r.child)
 	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d %s, want 200", r.child, status, body)
+		t.Fatalf("set_child_todo of %s = %d %s, want 200", r.child, status, body)
 	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d %s", r.child, r.key, status, bytes.TrimSpace(body))
+	r.note("drove POST /legion/v1/children/todo of %s by %s's architect: %d %s", r.child, r.key, status, bytes.TrimSpace(body))
 	if !r.board.wrote(r.child, "todo") {
 		t.Fatalf("the Dispatch stand-in took writes %+v, want the release's todo for %s", r.board.writes(), r.child)
 	}

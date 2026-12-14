@@ -202,7 +202,7 @@ func (w *archWorld) msScript(approved, waiting, child archIssue) {
 		case req.called("legion") == 0:
 			return archTool("legion", map[string]any{"op": "register_gate", "issue": approved.Key, "artifactId": approved.Primary, "version": 1})
 		case strings.Contains(req.recent, "design-approved") && req.called("legion") < 2:
-			return archTool("legion", map[string]any{"op": "release_children", "issues": []any{child.Key}})
+			return archTool("legion", map[string]any{"op": "set_child_todo", "issue": child.Key})
 		}
 		return archSay("WAITING for the person's review of version 1.")
 	})

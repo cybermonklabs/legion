@@ -56,15 +56,14 @@ func holdsTextThen(t *testing.T, who, task, want, then, was string) {
 }
 
 // childHoldsTheRoot files a child of the walk's issue in Dispatch (childInBacklog) and has the
-// issue's architect release it (release_children), and waits for the admission pass to move the
+// issue's architect set it todo (set_child_todo), and waits for the admission pass to move the
 // issue, which the open child now holds, to awaiting_children. It answers the child's key.
 func (r *ownerStepsRig) childHoldsTheRoot() string {
 	r.t.Helper()
 	child := r.childInBacklog()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.worker(claim.RoleArchitect).grant(), Issues: []string{child}}, false)
+	status, body := childrenTodo(r.d, r.worker(claim.RoleArchitect).grant(), child)
 	if status != http.StatusOK {
-		r.t.Fatalf("release_children of %s = %d %s, want 200", child, status, body)
+		r.t.Fatalf("set_child_todo of %s = %d %s, want 200", child, status, body)
 	}
 	r.waitPhase(phase.AwaitingChildren)
 	return child

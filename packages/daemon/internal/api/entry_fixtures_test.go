@@ -919,8 +919,8 @@ func TestEntryFixtures(t *testing.T) {
 			return
 		}
 		newest := composed[len(composed)-1]
-		if got, want := jsonOf(t, newest.Answers), jsonOf(t, Answers()); got != want {
-			t.Errorf("answers.json and the entry fixtures' answerRows compose\n%s\nand this build's Answers() is\n%s\nrun `go test ./internal/api -update-entry=<id>` for the entry whose rows moved", got, want)
+		if got, want := jsonOf(t, newest.Answers), jsonOf(t, answerRows()); got != want {
+			t.Errorf("answers.json and the entry fixtures' answerRows compose\n%s\nand this build's answerRows() is\n%s\nrun `go test ./internal/api -update-entry=<id>` for the entry whose rows moved", got, want)
 		}
 		if got, want := jsonOf(t, sortedFields(newest.EnumeratedFields)), jsonOf(t, sortedFields(EnumeratedFields())); got != want {
 			t.Errorf("enumerated-fields.json and the entry fixtures' enumeratedRows compose\n%s\nand this build's EnumeratedFields() is\n%s\nrun `go test ./internal/api -update-entry=<id>` for the entry whose rows moved", got, want)

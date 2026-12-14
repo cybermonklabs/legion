@@ -341,15 +341,13 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 	}
 }
 
-// A child its owning architect, or a person, closed done while its pull request was open leaves
-// that pull request open: the daemon changes no pull request. Here the child awaited its merge,
-// so its pull request may stand in the merge queue, and the queue merges it after the close. That
-// merge is recorded, with its merge commit, and the architect is told pr-merged naming that pull
-// request, as for the merge of any issue that does not await it (merged), and nothing else is
-// written: the child is not closed again, no status is written to Dispatch, so the child is not
-// reopened, no claim is stopped or started, and no production check opens
-// (dispatch://INFRA-3178/spec R4). The record is the same whoever wrote the done, so a person's
-// done stands in for the owner's here.
+// A child a person closed done while its pull request was open leaves that pull request open: the
+// daemon changes no pull request. Here the child awaited its merge, so its pull request may stand
+// in the merge queue, and the queue merges it after the close. That merge is recorded, with its
+// merge commit, and the architect is told pr-merged naming that pull request, as for the merge of
+// any issue that does not await it (merged), and nothing else is written: the child is not closed
+// again, no status is written to Dispatch, so the child is not reopened, no claim is stopped or
+// started, and no production check opens (dispatch://INFRA-3178/spec R4).
 func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

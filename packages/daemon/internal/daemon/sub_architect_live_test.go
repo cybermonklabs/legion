@@ -772,11 +772,12 @@ func (r *subArchitectLive) waitProcessedEvent(eventID string) {
 
 // ---- what a step drives --------------------------------------------------------------------------
 
-// release is by's release_children of keys, as POST /legion/v1/waves/release with a grant by's
-// session buys now: the status and, for any answer but 200, the refusal.
+// release is by's set_child_todo of each of keys, one call per child, as POST
+// /legion/v1/children/todo with a grant by's session buys now: the status and, for any answer but
+// 200, the refusal.
 func (r *subArchitectLive) release(by *subArchitectSession, keys ...string) (int, api.Failure) {
 	r.t.Helper()
-	return r.answer(r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: by.grant(), Issues: keys}, false))
+	return r.answer(childrenTodo(r.d, by.grant(), keys...))
 }
 
 // rerun is by's rerun_child of key, as POST /legion/v1/children/rerun: the status and, for any

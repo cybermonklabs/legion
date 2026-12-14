@@ -1,0 +1,64 @@
+{
+  "answers": [
+    {
+      "answer": "child-todo",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "issue",
+        "running",
+        "status",
+        "why",
+        "why.reason",
+        "why.state"
+      ],
+      "addValues": {
+        "why.state": [
+          "blocked",
+          "claim_stopped",
+          "unlisted",
+          "waiting"
+        ]
+      }
+    },
+    {
+      "answer": "wave-release",
+      "change": "remove"
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/children/todo",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "issue"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/waves/release",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "child-todo",
+      "routes": [
+        "POST /legion/v1/children/todo"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": [
+    {
+      "answer": "child-todo",
+      "keyPath": "why.state",
+      "values": [
+        "blocked",
+        "claim_stopped",
+        "unlisted",
+        "waiting"
+      ]
+    }
+  ]
+}

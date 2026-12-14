@@ -96,9 +96,9 @@ func TestARerunUnderAReopenedRootRunsTheChild(t *testing.T) {
 		t.Fatalf("the reopened root = %#v, want it re-admitted at generation 2, back in the workflow", root)
 	}
 
-	// In the new run its architect starts the child over: backlog, then rerun_child.
+	// In the new run a person moves the child to backlog and its architect starts it over with rerun_child.
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+	personsBacklog(t, h, handlers, statuses, statusChild)
 	if recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil); recorder.Code != http.StatusOK {
 		t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
 	}

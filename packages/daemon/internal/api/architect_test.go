@@ -43,7 +43,7 @@ func TestArchitectFactRoutesRejectMissingGrantID(t *testing.T) {
 		"/legion/v1/gates/register",
 		"/legion/v1/plans/register",
 		"/legion/v1/tasks/stop",
-		"/legion/v1/waves/release",
+		"/legion/v1/children/todo",
 		"/legion/v1/phase/backward",
 		"/legion/v1/phase/retry",
 		"/legion/v1/signoff",
@@ -686,6 +686,8 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 		Record:              record.NewStore(),
 		Handlers:            []intake.Handler{facts},
 		Dispatch:            statuses,
+		State:               recordViews{},
+		StateTransactions:   h.store.Pool(),
 		AcceptanceRetryWait: time.Millisecond,
 		Log:                 slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
@@ -1125,12 +1127,11 @@ func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T)
 	}, nil), http.StatusBadRequest, "INVALID_ARTIFACT_ID")
 }
 
-// release_children exists for children the architect created and has not yet released, which the
-// record does not hold: it records a child only once the child is todo under a live tree. So tree
-// membership is read over Dispatch's issue graph, as the shipped daemon checks it over the mirrored
-// graph (routes/issues.ts handleWaveRelease). A child already in the workflow is refused, since
-// writing todo would move an in-progress child back.
-func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *testing.T) {
+// set_child_todo takes children the architect created and has not set todo, which the record does
+// not hold: it records a child only once the child is todo under a live tree. So tree membership is
+// read over Dispatch's issue graph. A grandchild under a child the daemon has not recorded is
+// refused until its parent is, and an issue outside the tree, or unknown to Dispatch, is refused.
+func TestSetChildTodoReadsTreeMembershipOverTheDispatchGraph(t *testing.T) {
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208")
 	root, child := "LEGION-208", "LEGION-209"
@@ -1138,88 +1139,42 @@ func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *t
 		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
 		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5},
 		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "triage", Parent: &child, LastSeq: 6},
-		"LEGION-211": {Key: "LEGION-211", ResolvedRepo: "acme/widgets", Status: "in_progress", Parent: &root, LastSeq: 8},
 		"LEGION-212": {Key: "LEGION-212", ResolvedRepo: "acme/widgets", Status: "backlog", LastSeq: 9},
 	}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-		"grantId": architect.grant(t), "issues": []string{"LEGION-209", "LEGION-210"},
-	}, nil)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("wave release = %d: %s", recorder.Code, recorder.Body)
-	}
-	var response WaveReleaseResponse
-	decodeInto(t, recorder, &response)
-	if len(response.Released) != 2 || response.Released[0] != "LEGION-209" || response.Released[1] != "LEGION-210" {
-		t.Fatalf("released = %#v", response.Released)
-	}
-	if len(statuses.writes) != 2 || statuses.writes[0] != (statusWrite{issue: "LEGION-209", status: "todo", seq: 5}) || statuses.writes[1] != (statusWrite{issue: "LEGION-210", status: "todo", seq: 6}) {
-		t.Fatalf("Dispatch writes = %#v", statuses.writes)
-	}
-
 	for _, tc := range []struct {
 		issue  string
 		status int
 		code   string
 	}{
-		{issue: "LEGION-211", status: http.StatusConflict, code: "ISSUE_ALREADY_RELEASED"},
+		{issue: "LEGION-210", status: http.StatusConflict, code: "PARENT_NOT_RECORDED"},
 		{issue: "LEGION-212", status: http.StatusForbidden, code: "ISSUE_OUTSIDE_TREE"},
 		{issue: "LEGION-213", status: http.StatusNotFound, code: "ISSUE_NOT_FOUND"},
 	} {
-		refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-			"grantId": architect.grant(t), "issues": []string{"LEGION-209", tc.issue},
+		refused(t, h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{
+			"grantId": architect.grant(t), "issue": tc.issue,
 		}, nil), tc.status, tc.code)
 	}
-	foreign := newLiveClaim(t, h, "LEGION-999", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-		"grantId": foreign.grant(t), "issues": []string{"LEGION-209"},
-	}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
-	if len(statuses.writes) != 2 {
-		t.Fatalf("Dispatch writes after refusals = %#v, want only the released pair", statuses.writes)
+	if len(statuses.writes) != 0 {
+		t.Fatalf("Dispatch writes after the refusals = %#v, want none", statuses.writes)
+	}
+	if recorder := h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{
+		"grantId": architect.grant(t), "issue": "LEGION-209",
+	}, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("set_child_todo of LEGION-209 = %d: %s", recorder.Code, recorder.Body)
+	}
+	if want := []statusWrite{{issue: "LEGION-209", status: "todo", seq: 5}}; !reflect.DeepEqual(statuses.writes, want) {
+		t.Fatalf("Dispatch writes = %#v, want %#v", statuses.writes, want)
 	}
 }
 
-// release_children's walk of a child's Dispatch chain ends before the first ancestor of another
+// set_child_todo's walk of a child's Dispatch chain ends before the first ancestor of another
 // project, as the daemon's own read of a queued root's chain does (daemon's chainOf): that
 // ancestor's own project's daemon runs its tree, so an issue under it is at the top of a tree of
 // its own, and the architect of a live tree of the issue's project above that ancestor does not
-// reach it. A child that reaches the tree through its own project's issues alone is released, the
-// control.
-func TestWaveReleaseEndsTheChainBeforeAnAncestorOfAnotherProject(t *testing.T) {
-	h, _, statuses := newArchitectHarness(t, nil, nil)
-	root, foreign := "LEGION-1", "OTHR-6"
-	seedTree(t, h, root)
-	statuses.issues = map[string]dispatch.Issue{
-		root:        {Key: root, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
-		foreign:     {Key: foreign, Project: "OTHR", ResolvedRepo: "acme/other", Status: "in_progress", Parent: &root, LastSeq: 4},
-		"LEGION-12": {Key: "LEGION-12", Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &foreign, LastSeq: 5},
-		"LEGION-13": {Key: "LEGION-13", Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 6},
-	}
-	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
-
-	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-		"grantId": architect.grant(t), "issues": []string{"LEGION-12"},
-	}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
-	if len(statuses.writes) != 0 {
-		t.Fatalf("Dispatch writes after the refusal = %#v, want none: LEGION-12's chain ends before %s, an issue of another project", statuses.writes, foreign)
-	}
-
-	if recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-		"grantId": architect.grant(t), "issues": []string{"LEGION-13"},
-	}, nil); recorder.Code != http.StatusOK {
-		t.Fatalf("the release of LEGION-13, a child of %s, = %d: %s", root, recorder.Code, recorder.Body)
-	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-13", status: "todo", seq: 6}) {
-		t.Fatalf("Dispatch writes = %#v, want LEGION-13 written todo alone", statuses.writes)
-	}
-}
-
-// release_children's refusal of an issue whose walk ends before a parent of another project says
-// why, and what runs the issue: the issue at the top of a tree of its own, which the daemon of its
-// own project runs once that issue has the legion label and is todo. An issue under such an issue
-// is told the issue at the top of the tree it is in. The issue of another project itself is refused
-// before the walk (issueOfOwnProject), so its own project's daemon alone releases or runs it.
-func TestReleaseOfAChildOfAnotherProjectNamesItsProject(t *testing.T) {
+// reach it. The refusal says why and what runs the issue. The issue of another project itself is
+// refused before the walk (issueOfOwnProject).
+func TestSetChildTodoEndsTheChainBeforeAnAncestorOfAnotherProject(t *testing.T) {
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	root, foreign, top := "LEGION-208", "OTHR-5", "LEGION-210"
 	seedTree(t, h, root)
@@ -1237,79 +1192,15 @@ func TestReleaseOfAChildOfAnotherProjectNamesItsProject(t *testing.T) {
 		{issue: "LEGION-211", message: "LEGION-211 is outside the architect tree LEGION-208: it is under LEGION-210, whose parent OTHR-5 is of another project, " +
 			"so LEGION-210 is at the top of a tree of its own, which the daemon of its own project, LEGION, runs once LEGION-210 has the legion label and is todo"},
 	} {
-		refusedSaying(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-			"grantId": architect.grant(t), "issues": []string{tc.issue},
+		refusedSaying(t, h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{
+			"grantId": architect.grant(t), "issue": tc.issue,
 		}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE", tc.message)
 	}
-	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-		"grantId": architect.grant(t), "issues": []string{foreign},
+	refused(t, h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{
+		"grantId": architect.grant(t), "issue": foreign,
 	}, nil), http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT")
 	if len(statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes after the refusals = %#v, want none", statuses.writes)
-	}
-}
-
-// release_children writes one child at a time, so a Dispatch failure part way through leaves the
-// earlier children released and answers 502. The architect's retry is the whole wave again, and a
-// child already todo is exactly what this call produces: it is released, not refused, and is not
-// written a second time. Before, the retry met ISSUE_ALREADY_RELEASED on its own earlier work and
-// no retry could ever finish the wave.
-func TestWaveReleaseRetryFinishesAWaveAPartialFailureLeftHalfReleased(t *testing.T) {
-	h, _, statuses := newArchitectHarness(t, nil, nil)
-	seedTree(t, h, "LEGION-208", "LEGION-209") // the first attempt's todo event recorded LEGION-209
-	root := "LEGION-208"
-	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "todo", Parent: &root, LastSeq: 6},    // the first attempt released it
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5}, // its write is the one that failed
-	}
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-
-	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-		"grantId": architect.grant(t), "issues": []string{"LEGION-209", "LEGION-210"},
-	}, nil)
-
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("wave release retry = %d: %s", recorder.Code, recorder.Body)
-	}
-	var response WaveReleaseResponse
-	decodeInto(t, recorder, &response)
-	if len(response.Released) != 2 {
-		t.Fatalf("released = %#v, want the whole wave", response.Released)
-	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-210", status: "todo", seq: 5}) {
-		t.Fatalf("Dispatch writes = %#v, want only the child the failed attempt had not released", statuses.writes)
-	}
-}
-
-// A wave that names a child twice releases it once: one Dispatch write, and the answer names it
-// once, at its first place. Before, the child was written todo twice, each write a todo event of its
-// own, and the answer named it twice.
-func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
-	h, _, statuses := newArchitectHarness(t, nil, nil)
-	seedTree(t, h, "LEGION-208")
-	root := "LEGION-208"
-	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5},
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 6},
-	}
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-
-	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-		"grantId": architect.grant(t), "issues": []string{"LEGION-209", "LEGION-210", "LEGION-209"},
-	}, nil)
-
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("wave release = %d: %s", recorder.Code, recorder.Body)
-	}
-	var response WaveReleaseResponse
-	decodeInto(t, recorder, &response)
-	if want := []string{"LEGION-209", "LEGION-210"}; !reflect.DeepEqual(response.Released, want) {
-		t.Errorf("released = %#v, want %#v", response.Released, want)
-	}
-	if want := []statusWrite{{issue: "LEGION-209", status: "todo", seq: 5}, {issue: "LEGION-210", status: "todo", seq: 6}}; !reflect.DeepEqual(statuses.writes, want) {
-		t.Errorf("Dispatch writes = %#v, want each child written once: %#v", statuses.writes, want)
 	}
 }
 
@@ -1318,9 +1209,9 @@ func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
 // the sequence Dispatch answered it with and with the daemon's own actor, so it takes the person's
 // move's path through the workflow, which starts the child's next run under the live tree
 // (reenterChild), without waiting for the event. The tree root is never a child, a running child
-// is refused until its owning architect writes backlog on it, an issue of another tree is outside
-// the architect's, a tree whose root left the workflow runs nothing more, and a refused write
-// applies nothing.
+// is refused until the controller or a person takes it out of the workflow, an issue of another
+// tree is outside the architect's, a child under a closed parent or in a parked tree runs nothing
+// more, and a refused write applies nothing.
 func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")
@@ -1369,9 +1260,11 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 		"grantId": worker.grant(t), "issue": "LEGION-210",
 	}, nil), http.StatusForbidden, "ARCHITECT_REQUIRED")
 
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Done })
+	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
+	refused(t, rerun("LEGION-210"), http.StatusConflict, "PARENT_CLOSED")
+	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "backlog" })
 	refused(t, rerun("LEGION-210"), http.StatusConflict, "TREE_LEFT_WORKFLOW")
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Implementing })
+	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Implementing, "in_progress" })
 
 	// The harness's handler only records the fact, so the record still holds the child done after
 	// the rerun's todo. A person moves it back to done in Dispatch, so each rerun below reads the

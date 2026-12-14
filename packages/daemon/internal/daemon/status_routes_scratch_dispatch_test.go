@@ -47,9 +47,9 @@ const (
 //
 //  1. set_status of the other project's issue is refused 403 ISSUE_OF_ANOTHER_PROJECT, naming both
 //     projects, and Dispatch holds no event of it;
-//  2. release_children of a wave of an own backlog child and a child of the other project under the
-//     tree is refused 403 ISSUE_OF_ANOTHER_PROJECT, Dispatch holds no event of either, and the
-//     daemon's state no record of either;
+//  2. set_child_todo of a child of the other project under the tree is refused 403
+//     ISSUE_OF_ANOTHER_PROJECT, Dispatch holds no event of it, and the daemon's state no record of
+//     it;
 //  3. set_status of the other project's issue to done is refused the grant's refusal for an unknown
 //     grant and CONTROLLER_REQUIRED for an architect's, so each refusal comes before the project's
 //     and the status's;
@@ -59,9 +59,9 @@ const (
 //     keeps the icebox;
 //  6. set_status with no expectedSequence is refused 400 MISSING_FIELD, and Dispatch holds no event
 //     of it;
-//  7. release_children of two backlog children over a person's icebox of the second after the
-//     release read it is refused 409 ISSUE_CHANGED naming the second: Dispatch shows the first todo
-//     and the second icebox;
+//  7. set_child_todo of a backlog child lands, and set_child_todo of a second over a person's
+//     icebox of it after the call read it is refused 409 ISSUE_CHANGED naming it: Dispatch shows
+//     the first todo and the second icebox;
 //  8. rerun_child of a done child after a comment on it lands: Dispatch shows it todo and the record
 //     is in its next run;
 //  9. rerun_child over a person's icebox after the rerun read the child is refused 409
@@ -188,10 +188,9 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 
 	// The children a person files under the root, and the issues of the other project: one of its
 	// own and one filed under this project's root.
-	waveMember := createBlockersIssue(t, baseURL, cfg.Project, "Audit trail retention", root, nil)
 	first := createBlockersIssue(t, baseURL, cfg.Project, "Webhook signature checks", root, nil)
 	second := createBlockersIssue(t, baseURL, cfg.Project, "Quota dashboard polish", root, nil)
-	for _, key := range []string{waveMember, first, second} {
+	for _, key := range []string{first, second} {
 		setDispatchStatus(t, baseURL, key, "backlog")
 	}
 	commented := createBlockersIssue(t, baseURL, cfg.Project, "Cache warming script", root, nil)
@@ -227,23 +226,18 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	requireEventsUnchanged(t, baseURL, foreign, "set_status of "+foreign+" was refused", foreignEvents)
 	t.Logf("row 1: set_status of %s answered %d %s", foreign, status, bytes.TrimSpace(body))
 
-	// 2. release_children of a wave naming an own backlog child and a child of the other project.
-	memberEvents := scratchEventsOf(t, baseURL, waveMember)
+	// 2. set_child_todo of a child of the other project under the tree.
 	foreignChildEvents := scratchEventsOf(t, baseURL, foreignChild)
-	status, body = d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: architectGrant(), Issues: []string{waveMember, foreignChild}}, false)
-	wantBothProjects("release_children of "+waveMember+" and "+foreignChild,
-		refusedAs(t, "release_children of "+waveMember+" and "+foreignChild, status, body, http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT"), foreignChild)
-	requireEventsUnchanged(t, baseURL, waveMember, "release_children naming "+foreignChild+" was refused", memberEvents)
-	requireEventsUnchanged(t, baseURL, foreignChild, "release_children naming it was refused", foreignChildEvents)
+	status, body = childrenTodo(d, architectGrant(), foreignChild)
+	wantBothProjects("set_child_todo of "+foreignChild,
+		refusedAs(t, "set_child_todo of "+foreignChild, status, body, http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT"), foreignChild)
+	requireEventsUnchanged(t, baseURL, foreignChild, "set_child_todo of it was refused", foreignChildEvents)
 	state, stateBody := settled(t, d, "answer its own state", func(api.State) bool { return true })
-	for _, key := range []string{waveMember, foreignChild} {
-		if recorded, ok := state.Issues[key]; ok {
-			t.Fatalf("Legion keeps a record of %s at %s after release_children naming %s was refused; want none\nstate %s",
-				key, recorded.Phase, foreignChild, stateBody)
-		}
+	if recorded, ok := state.Issues[foreignChild]; ok {
+		t.Fatalf("Legion keeps a record of %s at %s after set_child_todo of it was refused; want none\nstate %s",
+			foreignChild, recorded.Phase, stateBody)
 	}
-	t.Logf("row 2: release_children of %s and %s answered %d %s", waveMember, foreignChild, status, bytes.TrimSpace(body))
+	t.Logf("row 2: set_child_todo of %s answered %d %s", foreignChild, status, bytes.TrimSpace(body))
 
 	// 3. The grant's refusals come before the project's and the status's: done is no status
 	// set_status writes, and the issue is of the other project.
@@ -296,11 +290,11 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	requireEventsUnchanged(t, baseURL, waiting, "set_status with no expectedSequence was refused", waitingEvents)
 	t.Logf("row 6: set_status of %s with no expectedSequence answered %d %s", waiting, status, bytes.TrimSpace(body))
 
-	// The done children rows 8 to 10 run again: released into the tree, held there by its closed
+	// The done children rows 8 to 10 run again: set todo in the tree, held there by its closed
 	// gate, and closed by a person.
 	reruns := []string{commented, iceboxed, unreached}
-	if status, body = d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: architectGrant(), Issues: reruns}, false); status != http.StatusOK {
-		t.Fatalf("release_children of %v = %d; body %s", reruns, status, body)
+	if status, body = childrenTodo(d, architectGrant(), reruns...); status != http.StatusOK {
+		t.Fatalf("set_child_todo of %v = %d; body %s", reruns, status, body)
 	}
 	for _, key := range reruns {
 		awaitDispatchStatus(t, baseURL, key, "todo")
@@ -319,26 +313,28 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 		generations[key] = state.Issues[key].Generation
 	}
 
-	// 7. A release of two backlog children, held between its reading and its write of the second,
-	// over which a person moves the second to icebox: the first is written, the second refused.
+	// 7. set_child_todo of a backlog child lands; set_child_todo of a second, held between its
+	// reading and its write, over which a person moves it to icebox, is refused.
 	firstAt, secondAt := scratchIssueOf(t, baseURL, first).LastSeq, scratchIssueOf(t, baseURL, second).LastSeq
-	reached, release := hold.arm(t, statusWriteKey("release_children", second))
-	answer := sendHeld(t, d, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: architectGrant(), Issues: []string{first, second}})
-	testwait.Receive(t, "release_children to hold its write of "+second, reached)
+	if status, body = childrenTodo(d, architectGrant(), first); status != http.StatusOK {
+		t.Fatalf("set_child_todo of %s = %d; body %s", first, status, body)
+	}
+	reached, release := hold.arm(t, statusWriteKey("set_child_todo", second))
+	answer := sendHeld(t, d, "/legion/v1/children/todo", api.ChildRequest{GrantID: architectGrant(), Issue: second})
+	testwait.Receive(t, "set_child_todo to hold its write of "+second, reached)
 	iced = movedByPerson(t, baseURL, second, "icebox")
 	release()
-	got := testwait.Receive(t, "the answer to release_children of "+first+" and "+second, answer)
-	if text := got.refused(t, "release_children of "+first+" and "+second, http.StatusConflict, "ISSUE_CHANGED"); !strings.Contains(text, second) ||
-		!strings.Contains(text, "This request wrote "+first+" todo before it") {
-		t.Fatalf("the ISSUE_CHANGED answer says %q, want it to name %s and the write of %s before it", text, second, first)
+	got := testwait.Receive(t, "the answer to set_child_todo of "+second, answer)
+	if text := got.refused(t, "set_child_todo of "+second, http.StatusConflict, "ISSUE_CHANGED"); !strings.Contains(text, second) {
+		t.Fatalf("the ISSUE_CHANGED answer says %q, want it to name %s", text, second)
 	}
 	if shown := scratchIssueOf(t, baseURL, first); shown.Status != "todo" || shown.LastSeq <= firstAt {
-		t.Fatalf("Dispatch shows %s %s at sequence %d, want the release's todo written after %d", first, shown.Status, shown.LastSeq, firstAt)
+		t.Fatalf("Dispatch shows %s %s at sequence %d, want the call's todo written after %d", first, shown.Status, shown.LastSeq, firstAt)
 	}
 	if shown := scratchIssueOf(t, baseURL, second); shown.Status != "icebox" || shown.LastSeq != iced.LastSeq {
 		t.Fatalf("Dispatch shows %s %s at sequence %d, want the person's icebox at %d kept", second, shown.Status, shown.LastSeq, iced.LastSeq)
 	}
-	t.Logf("row 7: release_children of %s and %s, over a person's icebox of %s, answered %d %s", first, second, second, got.status, bytes.TrimSpace(got.body))
+	t.Logf("row 7: set_child_todo of %s landed, and of %s, over a person's icebox, answered %d %s", first, second, got.status, bytes.TrimSpace(got.body))
 
 	// 8. A comment on a done child moves its sequence and no status; the rerun reads it in the
 	// request and lands at that reading.
@@ -422,7 +418,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	t.Logf("row 11: the daemon's lines %q:\n%s", statusWriteNotLandedLine, describeStatusWriteLines(notLanded))
 	for _, want := range []statusWriteLine{
 		{"set_status", waiting, "todo", controllerCaller, landedAt},
-		{"release_children", first, "todo", architectCaller, firstAt},
+		{"set_child_todo", first, "todo", architectCaller, firstAt},
 		{"rerun_child", commented, "todo", architectCaller, commentedAt},
 	} {
 		if lines := landed[want]; len(lines) != 1 || len(notLanded[want]) != 0 {
@@ -439,7 +435,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 		stopped bool
 	}{
 		{line: statusWriteLine{"set_status", waiting, "backlog", "operator", staleAt}, code: "ISSUE_CHANGED"},
-		{line: statusWriteLine{"release_children", second, "todo", architectCaller, secondAt}, code: "ISSUE_CHANGED"},
+		{line: statusWriteLine{"set_child_todo", second, "todo", architectCaller, secondAt}, code: "ISSUE_CHANGED"},
 		{line: statusWriteLine{"rerun_child", iceboxed, "todo", architectCaller, iceboxedAt}, code: "ISSUE_CHANGED"},
 		{line: statusWriteLine{"rerun_child", unreached, "todo", architectCaller, unreachedAt}, code: "DISPATCH_FAILED", stopped: true},
 		{line: statusWriteLine{"set_status", waiting, "backlog", controllerCaller, downAt}, code: "DISPATCH_FAILED", cause: "connection refused"},
@@ -471,7 +467,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 			named[line.issue] += len(each)
 		}
 	}
-	for issue, want := range map[string]int{foreign: 0, foreignChild: 0, waveMember: 0, waiting: 3} {
+	for issue, want := range map[string]int{foreign: 0, foreignChild: 0, waiting: 3} {
 		if named[issue] != want {
 			t.Errorf("the log holds %d status-write lines naming %s, want %d", named[issue], issue, want)
 		}

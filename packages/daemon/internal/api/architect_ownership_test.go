@@ -19,16 +19,15 @@ import (
 )
 
 // A sub-architect holds a grant for the whole tree, so it can name any issue of it, but
-// release_children and rerun_child move an issue into the workflow, which is the work of an
+// set_child_todo and rerun_child move an issue into the workflow, which is the work of an
 // architect above that issue. So the architect of a child C takes them only on an issue under C:
 // the tree root, C itself, its sibling S and every issue under S are refused ISSUE_NOT_OWNED before
 // anything about the issue's status or run is answered, and the refusal applies nothing and writes
-// nothing to Dispatch. A wave that names one such issue releases none of the wave. An issue under C
-// gets each route's own answers, and an issue of another tree is outside the tree, as before. The
-// root architect still takes both on every issue of its tree, S's included. rerun_child judges
-// ownership by record.OwnsUnder, the walk the workflow also reads before it takes an architect's
-// status on a child.
-func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
+// nothing to Dispatch. An issue under C gets each route's own answers, and an issue of another tree
+// is outside the tree, as before. The root architect still takes both on every issue of its tree,
+// S's included. rerun_child judges ownership by record.OwnsUnder, set_child_todo by the Dispatch
+// chain of an issue the record may not hold yet (childstep.Todo).
+func TestASubArchitectSetsTodoAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 	const (
 		root, own, sibling                         = "LEGION-208", "LEGION-209", "LEGION-210"
 		ownTriage, ownRunning, ownDone             = "LEGION-211", "LEGION-212", "LEGION-213"
@@ -86,9 +85,7 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 		body             func(grant, issue string) map[string]any
 	}
 	child := func(grant, issue string) map[string]any { return map[string]any{"grantId": grant, "issue": issue} }
-	release := route{"release_children", "/legion/v1/waves/release", "todo", func(grant, issue string) map[string]any {
-		return map[string]any{"grantId": grant, "issues": []string{issue}}
-	}}
+	todo := route{"set_child_todo", "/legion/v1/children/todo", "todo", child}
 	rerun := route{"rerun_child", "/legion/v1/children/rerun", "todo", child}
 
 	type answer struct {
@@ -97,25 +94,30 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 	}
 	var (
 		applied     = answer{http.StatusOK, ""}
+		unwritten   = answer{http.StatusOK, "unwritten"}
 		notOwned    = answer{http.StatusForbidden, "ISSUE_NOT_OWNED"}
 		outside     = answer{http.StatusForbidden, "ISSUE_OUTSIDE_TREE"}
 		notRecorded = answer{http.StatusNotFound, "ISSUE_NOT_FOUND"}
-		released    = answer{http.StatusConflict, "ISSUE_ALREADY_RELEASED"}
+		done        = answer{http.StatusConflict, "CHILD_DONE"}
 		running     = answer{http.StatusConflict, "CHILD_RUNNING"}
 	)
 	// call makes architect's request of the route on issue and checks its answer: an applied call
-	// writes the route's one status for issue, at the sequence Dispatch showed it at, and a refused
-	// one applies no fact and writes nothing.
+	// writes the route's one status for issue, at the sequence Dispatch showed it at, an unwritten
+	// one answers 200 and writes nothing, and a refused one applies no fact and writes nothing.
 	call := func(architect liveClaim, on route, issue string, want answer) {
 		t.Helper()
 		factsBefore, writesBefore, seq := len(facts.recorded()), len(statuses.writes), statuses.issues[issue].LastSeq
 		recorder := h.request(http.MethodPost, on.path, on.body(architect.grant(t), issue), nil)
-		if want == applied {
+		if want == applied || want == unwritten {
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("%s of %s by the architect of %s = %d %s, want 200", on.op, issue, architect.issue, recorder.Code, recorder.Body)
 			}
-			if got := statuses.writes[writesBefore:]; !reflect.DeepEqual(got, []statusWrite{{issue: issue, status: on.writes, seq: seq}}) {
-				t.Fatalf("%s of %s by the architect of %s wrote %#v to Dispatch, want %s only", on.op, issue, architect.issue, got, on.writes)
+			wrote := []statusWrite{{issue: issue, status: on.writes, seq: seq}}
+			if want == unwritten {
+				wrote = nil
+			}
+			if got := statuses.writes[writesBefore:]; !reflect.DeepEqual(got, wrote) {
+				t.Fatalf("%s of %s by the architect of %s wrote %#v to Dispatch, want %#v", on.op, issue, architect.issue, got, wrote)
 			}
 			return
 		}
@@ -136,20 +138,12 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 		}
 	}
 
-	// The wave is judged whole before anything is written: the sibling refuses the child under C
-	// named beside it too.
-	wave := h.request(http.MethodPost, release.path, map[string]any{"grantId": subArchitect.grant(t), "issues": []string{ownTriage, sibling}}, nil)
-	refused(t, wave, http.StatusForbidden, "ISSUE_NOT_OWNED")
-	if len(statuses.writes) != 0 || len(facts.recorded()) != 0 {
-		t.Fatalf("a refused wave wrote %#v to Dispatch and applied %#v", statuses.writes, facts.recorded())
-	}
-
 	// Each row is one issue the architect of C names, and what each route answers it, in this
 	// order. A triage issue is not recorded, so rerun_child does not find it; the calls under C
 	// that apply leave the record as it was, since the harness's handler only records the fact.
 	for _, row := range []struct {
-		issue          string
-		release, rerun answer
+		issue       string
+		todo, rerun answer
 	}{
 		{root, notOwned, notOwned},
 		{own, notOwned, notOwned},
@@ -159,14 +153,14 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 		{siblingDone, notOwned, notOwned},
 		{foreign, outside, outside},
 		{ownTriage, applied, notRecorded},
-		{ownRunning, released, running},
-		{ownDone, released, applied},
+		{ownRunning, unwritten, running},
+		{ownDone, done, applied},
 	} {
-		call(subArchitect, release, row.issue, row.release)
+		call(subArchitect, todo, row.issue, row.todo)
 		call(subArchitect, rerun, row.issue, row.rerun)
 	}
 	// The root architect owns every issue of its tree, the sibling's grandchildren included.
-	call(rootArchitect, release, siblingTriage, applied)
+	call(rootArchitect, todo, siblingTriage, applied)
 	call(rootArchitect, rerun, siblingDone, applied)
 
 	want := []statusWrite{

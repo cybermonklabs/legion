@@ -21,6 +21,7 @@ import {
   LegionAgentActionResponse,
   LegionCapabilityReport,
   LegionChildRequest,
+  LegionChildTodoResponse,
   LegionClaimRequest,
   LegionCompactResponse,
   LegionControllerCredentialResponse,
@@ -87,8 +88,6 @@ import {
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
   LegionWaitResponse,
-  LegionWaveReleaseRequest,
-  LegionWaveReleaseResponse,
   legionStateMessage,
 } from "./legion-api";
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
@@ -292,7 +291,7 @@ const schemas: Record<string, z.ZodType> = {
   "agent-resume.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
   "gate-register.json": LegionEmptyResponse,
-  "wave-release.json": LegionWaveReleaseResponse,
+  "child-todo.json": LegionChildTodoResponse,
   "phase-backward.json": LegionEmptyResponse,
   "phase-retry.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
@@ -456,15 +455,13 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_STALE_ENTRY"),
     instruction: z.string().min(1),
   }),
-  // Nor this one: the rules for ending a child (`record.EndChildRule` in
-  // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
-  // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,
+  // Nor this one: the rule for ending a child (`record.EndChildRule` in
+  // `internal/record/project.go`), which the daemon's refusals and notices over children carry,
   // written by `internal/api`'s TestTheEndChildRuleGolden so that
   // `packages/pi-legion/src/tools.test.ts` can hold the `legion` tool's description to the
   // daemon's own text, word for word.
   "end-child-rule.json": z.strictObject({
     rule: z.string().min(1),
-    notTakenYet: z.string().min(1),
   }),
   // `api.HandoffCompleteRequest` as the completion that ends the retro sends it, rated: the one
   // request of the route a plugin at contract 168 must send, written by `internal/api`'s
@@ -733,6 +730,8 @@ const ANSWER_SCHEMAS: Record<string, z.ZodType> = {
   // Four of the controller's six agent actions, stop, retry, suspend and resume (the agent-actions
   // contract): the claim's `state`, and who holds a suspension over it.
   "agent-action": LegionAgentActionResponse,
+  // set_child_todo's answer, whose `why.state` is the record's own word.
+  "child-todo": LegionChildTodoResponse,
 };
 
 /** The schemas this module parses each answer of the daemon's table that writes a body with, by
@@ -752,7 +751,6 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "fresh-session": [LegionFreshSessionResponse],
   compact: [LegionCompactResponse],
   "turn-outcome": [LegionTurnOutcomeResponse],
-  "wave-release": [LegionWaveReleaseResponse],
   refusal: [LegionErrorResponse, LegionPauseFailureResponse],
   "project-pause": [LegionProjectPauseResponse],
   "project-resume": [LegionProjectResumeResponse],
@@ -2679,7 +2677,7 @@ test("every request the plugin sends parses and names its required fields", () =
         version: 7,
       },
     ],
-    ["wave release", LegionWaveReleaseRequest, { grantId: "grant-208", issues: ["LEGION-209"] }],
+    ["child todo", LegionChildRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
       "phase backward",
       LegionPhaseBackwardRequest,
@@ -3325,25 +3323,18 @@ test("the state names the live trees and each issue's own tree", () => {
   expect(LegionStateResponse.safeParse(malformed).success).toBeFalse();
 });
 
-// Contract 38: a release is accepted whatever its children's links say, so the answer says which
-// of them it started and which it left held, with what each held child waits on. No plugin code
-// reads the answer — the `legion` tool hands it to the agent whole — so a body with `released`
-// alone is read, and `held` carries the same `{issue, blockedBy}` row the state's `blocked` does.
-test("a wave release answers what it started and what it held", () => {
-  expect(LegionWaveReleaseResponse.parse(fixture("wave-release.json"))).toEqual({
-    released: ["LEGION-209"],
-    started: [],
-    held: [],
+// set_child_todo's answer names the child, its Dispatch status, whether it runs a phase, and why it
+// cannot start, as read_record says it. No plugin code reads the answer — the `legion` tool hands
+// it to the agent whole — so a body with `issue` alone is read, and `why` is the record's own view.
+test("set_child_todo answers why a child cannot start", () => {
+  expect(LegionChildTodoResponse.parse(fixture("child-todo.json"))).toEqual({
+    issue: "LEGION-209",
+    status: "todo",
+    running: false,
+    why: { state: "blocked", reason: "It waits on LEGION-300, which is not done." },
   });
-  expect(
-    LegionWaveReleaseResponse.safeParse({
-      released: ["LEGION-209", "LEGION-210"],
-      started: ["LEGION-210"],
-      held: [{ issue: "LEGION-209", blockedBy: ["LEGION-300"] }],
-    }).success
-  ).toBeTrue();
-  expect(LegionWaveReleaseResponse.safeParse({ released: ["LEGION-209"] }).success).toBeTrue();
-  expect(LegionWaveReleaseResponse.safeParse({ released: "LEGION-209" }).success).toBeFalse();
+  expect(LegionChildTodoResponse.safeParse({ issue: "LEGION-209", status: "in_progress", running: true }).success).toBeTrue();
+  expect(LegionChildTodoResponse.safeParse({ issue: "LEGION-209", why: { state: "parked" } }).success).toBeFalse();
 });
 
 test("the Stage 3 state golden carries the record status and pending Dispatch status write", () => {
