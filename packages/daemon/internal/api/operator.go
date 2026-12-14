@@ -62,13 +62,12 @@ type ForgetSessionRequest struct {
 	Session string `json:"session"`
 }
 
-// operator admits a request that carries the operator's bearer, compared in constant time over
-// both sides' hashes so neither the token nor its length leaks through the comparison. A daemon
-// holding no operator token admits nothing.
+// operator admits a request that carries the operator's bearer (operatorAuthorized), compared in
+// constant time over both sides' hashes so neither the token nor its length leaks through the
+// comparison. A daemon holding no operator token admits nothing.
 func (s *server) operator(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		given, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !s.operatorSet || !bearer || !secureBearerEqual(s.operatorHash, given) {
+		if !s.operatorAuthorized(r) {
 			s.refuse(w, r, http.StatusForbidden, invalidOperatorToken)
 			return
 		}

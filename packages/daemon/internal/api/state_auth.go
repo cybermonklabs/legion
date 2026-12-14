@@ -1,7 +1,6 @@
 package api
 
 import (
-	"crypto/subtle"
 	"net/http"
 	"strings"
 
@@ -36,12 +35,13 @@ func (s *server) stateReader(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // readsState reports whether r presents a credential stateReader admits. A store that cannot be
-// read admits no one. The controller's record is read without controllerMu: the controller's
-// token can be derived (claim.ControllerToken), so any caller can name it with a bearer of its own
-// choosing, and a read under the lock would let a stream of such reads hold back the controller's
-// mint, registration and grant. A compare needs no order against a mint: it reads the secret
-// hash the store holds when it reads, the replaced one before the mint commits and the new one
-// after.
+// read admits no one. The operator's bearer is checked by operatorAuthorized, and the controller's
+// secret by controllerSecretHeld, as every other route checks them. The controller's record is
+// read without controllerMu: the controller's token can be derived (claim.ControllerToken), so any
+// caller can name it with a bearer of its own choosing, and a read under the lock would let a
+// stream of such reads hold back the controller's mint, registration and grant. A compare needs
+// no order against a mint: it reads the secret hash the store holds when it reads, the replaced
+// one before the mint commits and the new one after.
 func (s *server) readsState(r *http.Request) bool {
 	given, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !bearer || given == "" {
@@ -50,8 +50,7 @@ func (s *server) readsState(r *http.Request) bool {
 	token := claim.Token(r.Header.Get(stateClaimHeader))
 	switch {
 	case token == "":
-		return (s.operatorSet && secureBearerEqual(s.operatorHash, given)) ||
-			(s.stateTokenSet && secureBearerEqual(s.stateTokenHash, given))
+		return s.operatorAuthorized(r) || (s.stateTokenSet && secureBearerEqual(s.stateTokenHash, given))
 	case token == claim.ControllerToken(s.project):
 		if s.controller == nil {
 			return false
@@ -61,7 +60,7 @@ func (s *server) readsState(r *http.Request) bool {
 			s.logRequestFailure(r, err, "api: read the controller record for a state read")
 			return false
 		}
-		return found && stored.Registered() && subtle.ConstantTimeCompare(stored.SecretHash, capabilityHash(given)) == 1
+		return found && controllerSecretHeld(stored, given)
 	case s.supervisor != nil:
 		_, _, ok := s.authenticated(token, given)
 		return ok

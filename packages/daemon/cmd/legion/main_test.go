@@ -1009,7 +1009,7 @@ func TestStateAddressDialsLoopbackForAWildcardBind(t *testing.T) {
 		t.Fatalf("write the config: %v", err)
 	}
 
-	address, err := stateAddress(path, 0)
+	address, _, err := stateAddress(path, 0)
 	if err != nil {
 		t.Fatalf("stateAddress: %v", err)
 	}

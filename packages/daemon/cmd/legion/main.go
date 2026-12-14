@@ -717,9 +717,14 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 // runState prints the daemon's state. It reaches the daemon as every operator command does
 // (operatorCall): one decision of which daemon the command reads, and the operator's bearer, which
 // every state read presents (the daemon's stateReader): the file --operator-token-file names, else
-// the operator_token_file of the legion.yaml the command reads the daemon's address from
-// (stateBearer). With it the state also names who suspended each stranded claim, which the state
-// body does not carry (strandedSuspenders).
+// the operator_token_file of the legion.yaml the command read the daemon's address from
+// (operator.configuredTokenFile), by the rule the daemon reads that same key with
+// (config.ReadSecretPointer), so every legion.yaml a daemon boots with also serves `legion state
+// --config`, a pod's group-readable mounted Secret among them. A command that read no legion.yaml
+// — in a pane, whose LEGION_DAEMON_URL names the daemon, or given --port alone — and a legion.yaml
+// that names none present no bearer, and the daemon refuses the read, saying what to present. With
+// it the state also names who suspended each stranded claim, which the state body does not carry
+// (strandedSuspenders).
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
@@ -740,8 +745,8 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	if !ok {
 		return 1
 	}
-	if op.bearer == "" {
-		bearer, err := stateBearer(*c.configPath, *c.port)
+	if op.bearer == "" && op.configuredTokenFile != "" {
+		bearer, err := config.ReadSecretPointer("operator_token_file", op.configuredTokenFile)
 		if err != nil {
 			printRefusal(stderr, c.name(), err)
 			return 1
@@ -1805,52 +1810,28 @@ func terminalText(text string) string {
 	return shown.String()
 }
 
-// stateAddress is where a daemon answers: the configured bind and port, with --port overriding
-// the port. --port on its own finds a daemon on this box without a configuration to load; it
-// reads no operator_token_file, so a proof script that did not write the daemon's file passes
-// --operator-token-file with it for the bearer the state read needs (stateBearer). A wildcard
-// bind is dialled the same way `legion status` dials it — one rule for both commands that read a
-// configured bind. Looking up the address does not read prompt files or obtain GitHub App
-// credentials.
-func stateAddress(configPath string, port int) (string, error) {
+// stateAddress is where a daemon answers, and the legion.yaml it read to find it (nil when it read
+// none): the configured bind and port, with --port overriding the port. --port on its own finds a
+// daemon on this box without a configuration to load; it reads no operator_token_file, so a proof
+// script that did not write the daemon's file passes --operator-token-file with it for the bearer
+// the state read needs (runState). A wildcard bind is dialled the same way `legion status` dials it
+// — one rule for both commands that read a configured bind. Looking up the address does not read
+// prompt files or obtain GitHub App credentials.
+func stateAddress(configPath string, port int) (string, *config.Config, error) {
 	if configPath == "" && port != 0 {
-		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
+		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil, nil
 	}
 	if configPath == "" {
 		configPath = defaultConfigPath
 	}
 	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if port == 0 {
 		port = cfg.Port
 	}
-	return net.JoinHostPort(dialHost(cfg.Bind), strconv.Itoa(port)), nil
-}
-
-// stateBearer is the operator's bearer `legion state` presents when it was given no
-// --operator-token-file: the operator_token_file of the legion.yaml it reads the daemon's address
-// from (daemonAddress), by the rule the daemon reads that same key with (config.ReadSecretPointer),
-// so every legion.yaml a daemon boots with also serves `legion state --config`, a pod's
-// group-readable mounted Secret among them. A command that reads no legion.yaml — in a pane, whose
-// LEGION_DAEMON_URL names the daemon, or given --port alone — and a legion.yaml that names none
-// present no bearer, and the daemon refuses the read, saying what to present.
-func stateBearer(configPath string, port int) (string, error) {
-	if configPath == "" {
-		if _, pane := os.LookupEnv("LEGION_DAEMON_URL"); pane || port != 0 {
-			return "", nil
-		}
-		configPath = defaultConfigPath
-	}
-	cfg, err := config.LoadForLookup(configPath, nil)
-	if err != nil {
-		return "", err
-	}
-	if cfg.OperatorTokenFile == "" {
-		return "", nil
-	}
-	return config.ReadSecretPointer("operator_token_file", cfg.OperatorTokenFile)
+	return net.JoinHostPort(dialHost(cfg.Bind), strconv.Itoa(port)), &cfg, nil
 }
 
 func newLegionsCommand(stdout, stderr io.Writer) *cobra.Command {

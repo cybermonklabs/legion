@@ -31,14 +31,14 @@ func TestTheDaemonServesItsStateToTheReadOnlyBearerItBootedWith(t *testing.T) {
 			{"the operator's bearer", testOperatorToken, http.StatusOK},
 			{"the read-only bearer", reader, http.StatusOK},
 		} {
-			status, body := d.read(path, tc.bearer)
+			status, body := d.requestAs(http.MethodGet, path, nil, tc.bearer)
 			if status != tc.want {
 				t.Errorf("%s: GET %s = %d, want %d; body %s", tc.name, path, status, tc.want, body)
 			}
 		}
 	}
 	// The read-only bearer opens no operator route.
-	if status, body := d.read("/legion/v1/operator/claims", reader); status != http.StatusForbidden {
+	if status, body := d.requestAs(http.MethodGet, "/legion/v1/operator/claims", nil, reader); status != http.StatusForbidden {
 		t.Errorf("GET /legion/v1/operator/claims with the read-only bearer = %d, want 403; body %s", status, body)
 	}
 }

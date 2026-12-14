@@ -1600,8 +1600,19 @@ func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
 }
 
-// request sends one request; a nil body sends none. It returns the status and the body.
+// request sends one request, presenting the operator's bearer (testOperatorToken) where operator is
+// set; a nil body sends none. It returns the status and the body.
 func (d *daemon) request(method, path string, body any, operator bool) (int, []byte) {
+	d.t.Helper()
+	bearer := ""
+	if operator {
+		bearer = testOperatorToken
+	}
+	return d.requestAs(method, path, body, bearer)
+}
+
+// requestAs is request presenting bearer as the Authorization, none where it is empty.
+func (d *daemon) requestAs(method, path string, body any, bearer string) (int, []byte) {
 	d.t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -1619,8 +1630,8 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 	if err != nil {
 		d.t.Fatalf("build the request: %v", err)
 	}
-	if operator {
-		req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	response, err := d.client.Do(req)
 	if err != nil {
@@ -1652,29 +1663,6 @@ func operatorStateRequest(target string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	return request
-}
-
-// read is one GET of path presenting bearer as the Authorization, none where it is empty. It
-// returns the status and the body.
-func (d *daemon) read(path, bearer string) (int, []byte) {
-	d.t.Helper()
-	req, err := http.NewRequest(http.MethodGet, d.base+path, nil)
-	if err != nil {
-		d.t.Fatalf("build the request: %v", err)
-	}
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
-	response, err := d.client.Do(req)
-	if err != nil {
-		d.t.Fatalf("GET %s: %v", path, err)
-	}
-	defer response.Body.Close()
-	answered, err := io.ReadAll(response.Body)
-	if err != nil {
-		d.t.Fatalf("read the answer to GET %s: %v", path, err)
-	}
-	return response.StatusCode, answered
 }
 
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It

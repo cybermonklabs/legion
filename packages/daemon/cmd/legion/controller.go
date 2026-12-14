@@ -531,11 +531,7 @@ func checkControllerRepositories(ctx context.Context, daemonURL, operatorToken s
 		return fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
 	if status/100 != 2 {
-		hint := ""
-		if status == http.StatusForbidden {
-			hint = " — the operator token does not match the daemon's operator_token_file"
-		}
-		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s%s", redact.URL(daemonURL), status, strings.TrimSpace(string(body)), hint)
+		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s%s", redact.URL(daemonURL), status, strings.TrimSpace(string(body)), operatorTokenHint(status))
 	}
 	var state struct {
 		Repositories *api.RepositoriesView `json:"repositories"`
@@ -638,11 +634,7 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 			strings.Contains(refused.Message, `unknown field "pluginContract"`) {
 			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: the daemon speaks a daemon API contract older than 12, and this legion speaks %d; upgrade the daemon to this legion's release, or start the controller with the legion built with that daemon", daemonURL, route, contract)
 		}
-		hint := ""
-		if status == http.StatusForbidden {
-			hint = " — the operator token does not match the daemon's operator_token_file"
-		}
-		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), hint)
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), operatorTokenHint(status))
 	}
 	var answer api.ControllerSecretResponse
 	if err := json.Unmarshal(body, &answer); err != nil {
@@ -660,4 +652,14 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 		}
 	}
 	return answer, nil
+}
+
+// operatorTokenHint is what `legion controller start` adds to a refusal of a request it made with
+// the operator token: for a 403, that the token does not match the daemon's operator_token_file,
+// and nothing for any other status.
+func operatorTokenHint(status int) string {
+	if status == http.StatusForbidden {
+		return " — the operator token does not match the daemon's operator_token_file"
+	}
+	return ""
 }
