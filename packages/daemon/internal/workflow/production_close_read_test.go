@@ -1,7 +1,10 @@
 package workflow
 
 import (
+	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The tests of the close-wait-no-result notice of a production check's close: it is judged from
@@ -20,16 +24,26 @@ import (
 // commit and each check with no pass. Each drives the waitRig of close_wait_test.go with the
 // tester as the project's production check.
 
-// The notice's text for a close recorded and a close not_run with c-after still without a pass,
-// and for a close not_run with every check passing.
-const (
-	toldRecordedNoPass = "The production check of LEGION-208 closed as recorded, at generation 3 and merge commit " + waitRootMerge +
-		". These checks have no pass:\n- c-after (no, no_result)\nLEGION-208 stays open in verifying. Read what its close waits for in close-wait.md."
-	toldNotRunNoPass = "The production check of LEGION-208 closed as not_run, at generation 3 and merge commit " + waitRootMerge +
-		". These checks have no pass:\n- c-after (no, no_result)\nLEGION-208 stays open in verifying. Read what its close waits for in close-wait.md."
-	toldNotRun = "The production check of LEGION-208 closed as not_run, at generation 3 and merge commit " + waitRootMerge +
-		". LEGION-208 stays open in verifying. Read what its close waits for in close-wait.md."
+// cAfterNoPass is c-after with no result, as a close-wait-no-result notice names a check without a
+// pass.
+var cAfterNoPass = []texts.CheckAnswer{{Check: "c-after", Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}
+
+// The notice of a close recorded and of a close not_run with c-after still without a pass, and of
+// a close not_run with every check passing.
+var (
+	toldRecordedNoPass = noResultNotice(record.CheckRecorded, waitGeneration, cAfterNoPass)
+	toldNotRunNoPass   = noResultNotice(record.CheckNotRun, waitGeneration, cAfterNoPass)
+	toldNotRun         = noResultNotice(record.CheckNotRun, waitGeneration, nil)
 )
+
+// noResultNotice is the root's close-wait-no-result notice of its production check's close as
+// outcome, at generation and the root's merge commit, naming noPass, each check without a pass.
+// That the root stays open in verifying, and what its close waits for, are the architect's prompt's
+// and close-wait.md's.
+func noResultNotice(outcome record.CheckOutcome, generation uint64, noPass []texts.CheckAnswer) record.Notice {
+	return record.Notice{Kind: texts.CloseWaitNoResult, Issue: waitRoot, Outcome: string(outcome), Generation: generation,
+		MergeCommit: waitRootMerge, NoPass: noPass}
+}
 
 // failedRead is the outbox's read of issue's checks coming back failed, begun a minute after the
 // clock stood, as read's is.
@@ -55,20 +69,27 @@ func (r *waitRig) newestRead(issue string) record.CheckRead {
 }
 
 // toldNoResult fails the test unless the root's close-wait-no-result notices are want, in order,
-// each told to the owning architect: no want is none. at says when the test reads them.
-func (r *waitRig) toldNoResult(at string, want ...string) {
+// each told to the owning architect: a notice of the root, of a kind whose one reader is the
+// architect. No want is none. at says when the test reads them.
+func (r *waitRig) toldNoResult(at string, want ...record.Notice) {
 	r.t.Helper()
-	notices := noticesOfKind(r.t, r.pool, waitRoot, "close-wait-no-result")
-	reasons := make([]string, 0, len(notices))
-	for _, notice := range notices {
-		if notice.Role != claim.RoleArchitect {
-			r.t.Fatalf("a close-wait-no-result notice %s is told to %q, want the owning architect: %+v", at, notice.Role, notice)
-		}
-		reasons = append(reasons, notice.Reason)
+	if entry, ok := texts.Lookup(texts.CloseWaitNoResult); !ok || entry.Form != texts.Notice || !slices.Equal(entry.Readers, []claim.Role{claim.RoleArchitect}) {
+		r.t.Fatalf("the list holds %+v for %s, want a notice whose reader is the architect", entry, texts.CloseWaitNoResult)
 	}
-	if !slices.Equal(reasons, want) {
-		r.t.Fatalf("close-wait-no-result notices %s = %q, want %q", at, reasons, want)
+	notices := noticesOfKind(r.t, r.pool, waitRoot, texts.CloseWaitNoResult)
+	if !slices.EqualFunc(notices, want, func(got, want record.Notice) bool { return reflect.DeepEqual(got, want) }) {
+		r.t.Fatalf("close-wait-no-result notices %s = %s, want %s", at, noResultFacts(notices), noResultFacts(want))
 	}
+}
+
+// noResultFacts is the fields of each close-wait-no-result notice of notices.
+func noResultFacts(notices []record.Notice) string {
+	facts := make([]string, 0, len(notices))
+	for _, n := range notices {
+		facts = append(facts, fmt.Sprintf("{issue %s role %q outcome %s generation %d merge_commit %s no_pass %+v reason %q}",
+			n.Issue, n.Role, n.Outcome, n.Generation, n.MergeCommit, n.NoPass, n.Reason))
+	}
+	return "[" + strings.Join(facts, " ") + "]"
 }
 
 // closedAs fails the test unless the root's production check is closed with outcome at look looks.
@@ -127,10 +148,10 @@ func TestAProductionCloseWaitsForAFreshRead(t *testing.T) {
 		for _, fresh := range []struct {
 			name  string
 			block dispatch.CheckBlock
-			told  []string
+			told  []record.Notice
 		}{
 			{name: "each check passes", block: passing("c-after", waitRootMerge)},
-			{name: "a check has no pass", block: noResult("c-after", waitRootMerge), told: []string{toldRecordedNoPass}},
+			{name: "a check has no pass", block: noResult("c-after", waitRootMerge), told: []record.Notice{toldRecordedNoPass}},
 		} {
 			t.Run(inFlight.name+", then a read after it in which "+fresh.name, func(t *testing.T) {
 				t.Parallel()
@@ -274,18 +295,17 @@ func (r *waitRig) enteredAgain(key string) {
 // generation 0, as an older binary opened it, is judged by the same rule.
 func TestAOwedCloseDoesNotCrossAVerifyingEntry(t *testing.T) {
 	t.Parallel()
-	toldLegacyRecordedNoPass := "The production check of LEGION-208 closed as recorded, at generation 0 and merge commit " + waitRootMerge +
-		". These checks have no pass:\n- c-after (no, no_result)\nLEGION-208 stays open in verifying. Read what its close waits for in close-wait.md."
+	toldLegacyRecordedNoPass := noResultNotice(record.CheckRecorded, 0, cAfterNoPass)
 	for _, tc := range []struct {
 		name        string
 		legacy      bool
 		closesFirst bool
-		told        []string
+		told        []record.Notice
 	}{
 		{name: "a close before the later entry", closesFirst: true},
 		{name: "a close of generation 0 before the later entry", legacy: true, closesFirst: true},
-		{name: "a close after the later entry", told: []string{toldRecordedNoPass}},
-		{name: "a close of generation 0 after the later entry", legacy: true, told: []string{toldLegacyRecordedNoPass}},
+		{name: "a close after the later entry", told: []record.Notice{toldRecordedNoPass}},
+		{name: "a close of generation 0 after the later entry", legacy: true, told: []record.Notice{toldLegacyRecordedNoPass}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -365,13 +385,13 @@ func TestAResultRelookKeepsTheCloseJudgementOwed(t *testing.T) {
 	for _, fresh := range []struct {
 		name        string
 		block       dispatch.CheckBlock
-		notRun      string
-		relookClose []string
+		notRun      record.Notice
+		relookClose []record.Notice
 		closes      bool
 	}{
-		{name: "each check passes", block: passing("c-after", waitRootMerge), notRun: toldNotRun, relookClose: []string{toldNotRun}, closes: true},
+		{name: "each check passes", block: passing("c-after", waitRootMerge), notRun: toldNotRun, relookClose: []record.Notice{toldNotRun}, closes: true},
 		{name: "a check has no pass", block: noResult("c-after", waitRootMerge), notRun: toldNotRunNoPass,
-			relookClose: []string{toldNotRunNoPass, toldRecordedNoPass}},
+			relookClose: []record.Notice{toldNotRunNoPass, toldRecordedNoPass}},
 	} {
 		t.Run("the read the close queued, in which "+fresh.name, func(t *testing.T) {
 			t.Parallel()

@@ -16,9 +16,9 @@ import (
 // neither has run in the pod since). The round waits for the implementer alone. An hour past the
 // bound the podless round is told (holds: no-pod). The change names the implementer `suspended_by:
 // pause`, and the tester `suspended_by: released`, which its controller prompt reads as "the
-// daemon's idle release of the claim's pod" (roles/controller-root.md). No idle release suspended
-// the tester: the pause did, and the round's holds say so (podHolds.owedLaunch). pauseStopped
-// marks `pause` only where podHolds.owes holds, which adds !answered.
+// daemon's idle release of the claim's pod" (roles/controller.md). No idle release suspended the
+// tester: the pause did, and the round's holds say so (podHolds.owedLaunch). pauseStopped marks
+// `pause` only where podHolds.owes holds, which adds !answered.
 func TestAnUpdateStalledNoticeNamesNoClaimAPauseStoppedAnIdleRelease(t *testing.T) {
 	t.Parallel()
 	const answeredRole = claim.RoleTester

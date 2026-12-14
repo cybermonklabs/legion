@@ -201,7 +201,7 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 				t.Run("a reply deleted before its read", func(t *testing.T) {
 					t.Parallel()
 					requireMaskedReply(t, pair)
-					requireStoredApplies(t, pair)
+					requireStoredApplies(t, pair, deletedReplyFact(t, pair))
 				})
 				return
 			}
@@ -218,7 +218,7 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			})
 			t.Run("stored", func(t *testing.T) {
 				t.Parallel()
-				requireStoredApplies(t, pair)
+				requireStoredApplies(t, pair, decodedEnvelope(t, pair.subject, pair.envelope))
 			})
 			t.Run("stored with its "+strings.Join(row.fields, " and ")+" changed", func(t *testing.T) {
 				t.Parallel()
@@ -412,25 +412,35 @@ func storedBacklog(t *testing.T, pair capturedPair) []byte {
 }
 
 // requireStoredApplies delivers pair's envelope with its feed event stored under its id, and
-// fails t unless the one read is of the subject's key and the envelope's id and the fact the
-// envelope decodes to, which the feed's event decodes to as well, is prepared, applied and
-// recorded under the envelope's id.
-func requireStoredApplies(t *testing.T, pair capturedPair) {
+// fails t unless the one read is of the subject's key and the envelope's id and want, the fact
+// the feed's event decodes to, is prepared, applied and recorded under the envelope's id.
+func requireStoredApplies(t *testing.T, pair capturedPair, want Fact) {
 	t.Helper()
-	delivered := decodedEnvelope(t, pair.subject, pair.envelope)
-	if stored := decodedEvent(t, pair.key, pair.event); !reflect.DeepEqual(stored, delivered) {
-		t.Errorf("the feed's event decodes to %+v and the envelope to %+v, want one fact: the decoder reads the feed's answer as it reads the envelope",
-			stored, delivered)
+	if stored := decodedEvent(t, pair.key, pair.event); !reflect.DeepEqual(stored, want) {
+		t.Errorf("the feed's event decodes to %+v, want %+v", stored, want)
 	}
 	r := newReadBack(t)
 	r.feed.store(pair.key, pair.id, pair.event)
 	d := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
 	r.requireReads(t, pair.asked())
-	r.requireApplied(t, delivered)
-	r.requirePreparedWith(t, delivered)
+	r.requireApplied(t, want)
+	r.requirePreparedWith(t, want)
 	r.requireProcessedOnce(t, pair.eventID())
 	r.requireNoNotStoredLine(t)
 	requireAsked(t, d, 1, 0, 0)
+}
+
+// deletedReplyFact is the fact of pair, a reply its author deleted before the daemon read it
+// back: the fact its envelope gives, with no words, since a deleted post gives its body to no
+// read (commentWords).
+func deletedReplyFact(t *testing.T, pair capturedPair) Fact {
+	t.Helper()
+	reply, isReply := decodedEnvelope(t, pair.subject, pair.envelope).(DispatchAskReply)
+	if !isReply || reply.Words == nil {
+		t.Fatalf("the envelope decodes to %+v, want a reply with the words it published", reply)
+	}
+	reply.Words = nil
+	return reply
 }
 
 // requireMaskedReply fails t unless pair is a deleted reply as Dispatch serves it: its envelope as

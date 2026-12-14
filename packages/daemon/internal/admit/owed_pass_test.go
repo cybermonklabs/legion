@@ -441,10 +441,10 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			}
 			var notices []effect
 			if tc.triage {
-				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TriageNotice}}}
+				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TriageNotice, Issue: tc.fact.Key}}}
 			}
 			if tc.fact.Status == "todo" && !tc.fact.HandedOver {
-				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TodoNotice}}}
+				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TodoNotice, Issue: tc.fact.Key}}}
 				assertTodoWakeRow(t, pool, tc.fact.Key, fixedNow, record.TodoHeldAt)
 			}
 			assertControllerNotices(t, pool, notices)
@@ -1258,7 +1258,7 @@ func TestTheOwedPassWakesTheControllerForASlotItsReleaseLeftFree(t *testing.T) {
 
 	assertSlots(t, pool, nil)
 	assertControllerNotices(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: done, payload: record.ControllerNotice{Kind: record.SlotFreeNotice}},
+		{kind: record.OutboxKindControllerNotice, issue: done, payload: record.ControllerNotice{Kind: record.SlotFreeNotice, Issue: done}},
 	})
 }
 
@@ -1270,9 +1270,9 @@ func TestAnUnlabelledTodoEventOwesItsWakeToTheNextPass(t *testing.T) {
 	t.Parallel()
 	const running = "LEGION-RUNNING"
 	todoNotice := func(issue string) effect {
-		return effect{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{Kind: record.TodoNotice}}
+		return effect{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{Kind: record.TodoNotice, Issue: issue}}
 	}
-	slotFree := effect{kind: record.OutboxKindControllerNotice, issue: running, payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}
+	slotFree := effect{kind: record.OutboxKindControllerNotice, issue: running, payload: record.ControllerNotice{Kind: record.SlotFreeNotice, Issue: running}}
 	t.Run("the first owing event's issue, due after that event", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)

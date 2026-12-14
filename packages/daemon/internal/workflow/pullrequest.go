@@ -1097,7 +1097,7 @@ func PRMergedIntoBaseNotice(issue record.Issue, pr record.PullRequest, reaches, 
 
 // PRMergedNotice is the pr-merged notice of issue whose pull request pr merged outside merging: the
 // pull request and the phase the issue stood in (at). What the merge means for the architect is its
-// prompt's (go/architect-common.md).
+// prompt's (roles/architect.md).
 func PRMergedNotice(issue string, pr record.PullRequest, at phase.Phase) texts.PRMergedRecord {
 	return texts.PRMergedRecord{NoticeHead: texts.NoticeHead{Kind: texts.PRMerged, Issue: issue}, PullRequest: pullRequestRef(pr), Phase: at}
 }

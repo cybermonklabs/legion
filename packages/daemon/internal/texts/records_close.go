@@ -213,7 +213,7 @@ type ChecksUnapprovedRecord struct {
 // each term of the stored wait that still holds its close, with its cause and since when. The read
 // that does not count (Unread), the checks changed without a person's approval (Unapproved), each
 // issue beneath it in the workflow (Beneath) and each open Dispatch child (OpenChildren), each
-// check with no pass (NoPass), the production check where it holds the close (Production), each
+// check with no pass (NoPass), each production check that holds the close (ProductionChecks), each
 // reason a next change carries or will carry (Reasons), and whether the issue's tree lingers, so
 // that no next change starts (TreeLingers, set only where a reason waits). The production check's
 // way out, and the rest of the wait, are close-wait.md's.
@@ -224,7 +224,6 @@ type CloseWaitStandingRecord struct {
 	Beneath          []WaitIssue          `json:"beneath,omitempty"`
 	OpenChildren     []WaitIssue          `json:"open_children,omitempty"`
 	NoPass           []CheckAnswer        `json:"no_pass,omitempty"`
-	Production       *WaitProduction      `json:"production,omitempty"`
 	ProductionChecks []WaitProduction     `json:"production_checks,omitempty"`
 	PullRequests     []WaitPullRequest    `json:"held_pull_requests,omitempty"`
 	Reasons          []NoticeReason       `json:"reasons,omitempty"`

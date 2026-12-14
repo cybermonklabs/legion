@@ -147,7 +147,7 @@ const (
 // approval, at Dispatch event %d, came before a change of %s's status: its status changed after
 // the approval, by event %d, so Legion did not queue %s as the person's handover; set %s to todo
 // to bring it back"), and R8 of dispatch://INFRA-3686 keeps each as a field; the step of setting
-// the root to todo is the controller's prompt's (roles/controller-root.md), and the status is a
+// the root to todo is the controller's prompt's (roles/controller.md), and the status is a
 // fact the daemon read that an earlier release's sentence did not name.
 type KeptDecisionRecord struct {
 	NoticeHead
@@ -300,7 +300,7 @@ const (
 
 // TreeStalledChoices is the list a tree-stalled notice carries in Decide, in an earlier release's order: ask a
 // role what it waits on, move the tree's root to backlog. What the controller does with them is
-// the controller's prompt's (roles/controller-root.md). Each call is a list of its own, so no
+// the controller's prompt's (roles/controller.md). Each call is a list of its own, so no
 // notice holds a list another can write.
 func TreeStalledChoices() []string { return []string{DecideAskRole, DecideBacklog} }
 
@@ -413,7 +413,7 @@ const (
 // R8 of dispatch://INFRA-3686 keeps each as a field, and names no role beside the waiting roles. The
 // steps that release's reason gave (resume or stop the claim, have a role push its work, ask for an update
 // round, start a role in the pod, what ends the wait, and that the pod's disk can hold work a role
-// did not push, so nobody deletes the pod) are the controller's prompt's (roles/controller-root.md).
+// did not push, so nobody deletes the pod) are the controller's prompt's (roles/controller.md).
 type PodWaitHeldRecord struct {
 	NoticeHead
 	WaitingRoles []claim.Role     `json:"waiting_roles"`
@@ -489,7 +489,7 @@ type SuspendedClaim struct {
 // and no argument; R8 of dispatch://INFRA-3686 keeps each as a field. What an earlier release's notice said
 // beside them (that the controller's session and the pod's other processes go on, what to run in
 // place of the same program, and what the end of one of the session's own processes does) is the
-// controller's prompt's (roles/controller-root.md): no approved requirement fixes those words.
+// controller's prompt's (roles/controller.md): no approved requirement fixes those words.
 type MemoryGuardKillRecord struct {
 	NoticeHead
 	Cause     string `json:"cause"`

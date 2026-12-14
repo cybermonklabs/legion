@@ -458,7 +458,7 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		{"the production check", claim.RoleTester, func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		}, func(n record.Notice) bool {
-			return n.Production != nil && n.Production.Generation == waitGeneration && n.Production.MergeCommit == waitRootMerge
+			return len(n.ProductionChecks) == 1 && n.ProductionChecks[0].Generation == waitGeneration && n.ProductionChecks[0].MergeCommit == waitRootMerge
 		}},
 		// A reason of a live tree waits only until the next change starts, which is the hour after
 		// the merge at the latest (changeDue), so the term that stands day after day is a reason in
@@ -934,7 +934,8 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 		}
 		rig.fact(intake.ControllerTick{})
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
-		if len(told) != 1 || told[0].Production == nil || told[0].Production.Outcome != "not_run" || told[0].Production.MergeCommit != waitRootMerge {
+		if len(told) != 1 || len(told[0].ProductionChecks) != 1 || told[0].ProductionChecks[0].Outcome != "not_run" ||
+			told[0].ProductionChecks[0].MergeCommit != waitRootMerge || told[0].ProductionChecks[0].Generation != waitGeneration {
 			t.Fatalf("the daily notice = %+v, want its production check closed not_run at %s; the prompt gives its way out", told, waitRootMerge)
 		}
 	})

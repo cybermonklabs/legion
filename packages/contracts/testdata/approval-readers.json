@@ -870,6 +870,7 @@
   ],
   "other_approvals": {
     "daemon/internal/intake/decode.go": "an ask's approval request (askPayload), beside D3's decoder",
-    "daemon/internal/record/close_wait.go": "a check's approval (CheckApproval), no document's"
+    "daemon/internal/record/close_wait.go": "a check's approval (CheckApproval), no document's",
+    "daemon/internal/texts/records_task.go": "whether a linked pull request's recorded GitHub approval stands (LinkedPullRequest.Approval), no document's"
   }
 }

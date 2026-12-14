@@ -25,6 +25,7 @@ import (
 // stepDocuments). The carry read the old row's own issue for both before (DocumentOf), which named
 // LEGION-208 for a spec it never held, and a later carry copied that onward.
 func TestACarryOfACarriedRootsGateNamesTheIssueOfEachDocumentTheStoreHolds(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	steps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
 	admission := newAdmissionWithSteps(t, 1, steps, slog.New(slog.NewTextHandler(io.Discard, nil)))

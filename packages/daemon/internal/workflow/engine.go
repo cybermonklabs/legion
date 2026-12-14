@@ -2216,7 +2216,7 @@ func WorkerDied(issue string, role claim.Role, at phase.Phase, failure *record.N
 // issue works (Working) and that the failure holds nothing (NothingHeld), the fact an earlier release's notice
 // gave ("; nothing is held"), which dispatch://INFRA-2009's R5 keeps. That the phase runs on and
 // nothing waits on the architect's retry_or_escalate is the architect's prompt's reading
-// (go/architect-common.md).
+// (roles/architect.md).
 func WorkerDiedNotWorking(issue string, role claim.Role, at, working phase.Phase, failure *record.NoticeFailure) texts.WorkerDiedRecord {
 	died := WorkerDied(issue, role, at, failure)
 	died.Working, died.NothingHeld = working, true
@@ -2574,7 +2574,7 @@ func volumeNoticeHeldBy(report record.VolumeNearFull, counts store.VolumeNoticeC
 // linked under several names counted under each; a size with a refused read as a lower bound; the
 // bound that left entries out of a list; a line break and a backslash written as Go writes them;
 // and the report of a switched-off trimmer, which no sweep made — is the architect's prompt's
-// (prompts/go/architect-common.md), as every reading guide of a daemon text is.
+// (prompts/roles/architect.md), as every reading guide of a daemon text is.
 func VolumeNearFullNotice(issue string, sweep record.VolumeNearFull) texts.VolumeNearFullRecord {
 	sweep.PodUID, sweep.Trimmer = lineEscaped(sweep.PodUID), lineEscaped(sweep.Trimmer)
 	sweep.RaisedBy, sweep.StopReason = lineEscaped(sweep.RaisedBy), lineEscaped(sweep.StopReason)
@@ -2924,7 +2924,7 @@ func (e *Engine) controllerMemoryGuardKill(ctx context.Context, tx pgx.Tx, fact 
 // (binarySize), as MemoryKillMessage writes them for a role. It names no role: an earlier release's notice named
 // `role: controller`, the role of its one reader on every cause, which the controller's card would
 // print (texts.MemoryGuardKillRecord). What that release's notice said beside them, which differs by cause,
-// is the controller's prompt's (roles/controller-root.md).
+// is the controller's prompt's (roles/controller.md).
 func ControllerMemoryGuardKillNotice(project string, report shimwire.LauncherMemoryKill) texts.MemoryGuardKillRecord {
 	cause, pod := memoryKillCause(report)
 	return texts.MemoryGuardKillRecord{NoticeHead: texts.NoticeHead{Kind: texts.MemoryGuardKill, Issue: project},
@@ -3591,7 +3591,7 @@ const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 // an open Dispatch child (childrenAcceptedAfter, acceptanceHolds) and the WAITING_ON_CHILDREN
 // refusal (waitingRefusal). The notices that name a parent's open children, the children-first,
 // the awaiting-children, the retro-held and the review-cap's pr-blocked, carry no such sentence:
-// the architect's prompt says it (go/architect-common.md).
+// the architect's prompt says it (roles/architect.md).
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 

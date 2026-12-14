@@ -3,7 +3,6 @@ package workflow
 import (
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -183,8 +182,8 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 // with the issue (Issue.WorkerAt, OpenStepsOf), so at step it names the role of the running step:
 // the silence rule's unprompted phase worker (unpromptedPhaseWorker), the members a design gate's
 // move tells (tellGateMoved), the roles a CI settlement tells beside the architect and the
-// implementer (tellChecks), and the closing sentence of the architect's task for a root carried
-// at step, whose worker the daemon starts itself (writeCarriedPhase).
+// implementer (tellChecks), and the architect's task for a root carried at step, which names the
+// worker of that step as one the daemon starts itself (daemon_starts_worker, carriedPhase).
 func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the unprompted phase worker", func(t *testing.T) {
@@ -254,9 +253,10 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("read what the architect's first task is derived from: %v", err)
 		}
-		const says = " The daemon starts that phase's own worker itself."
-		if task := ArchitectStartTask(start); !start.Carried || !strings.Contains(task, says) {
-			t.Fatalf("the architect's start task of a root carried at its checker's step (carried %t) = %q, want it to say %q", start.Carried, task, says)
+		if facts, served := ArchitectStartFacts(start); !start.Carried || !served || facts.Shape != texts.ShapeCarriedPhase ||
+			facts.DaemonStartsWorker == nil || !*facts.DaemonStartsWorker {
+			t.Fatalf("the architect's start task of a root carried at its checker's step (carried %t) =\n%s\nwant the shape %s with daemon_starts_worker true",
+				start.Carried, ArchitectStartTask(start), texts.ShapeCarriedPhase)
 		}
 	})
 }

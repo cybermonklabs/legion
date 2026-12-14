@@ -36,7 +36,7 @@ func TestAnUnlabelledTodoWakeKeepsItsOriginalDueAcrossAStop(t *testing.T) {
 	reconcile(t, pool, booted, nil)
 	settleAdmission(t, pool, booted)
 	assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: "LEGION-FIRST",
-		payload: record.ControllerNotice{Kind: record.TodoNotice}}})
+		payload: record.ControllerNotice{Kind: record.TodoNotice, Issue: "LEGION-FIRST"}}})
 	var due time.Time
 	if err := pool.QueryRow(context.Background(), `select next_at from outbox
 		where kind = 'controller_notice' and payload->>'kind' = 'todo'`).Scan(&due); err != nil {

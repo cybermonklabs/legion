@@ -397,7 +397,8 @@ func TestAReviewerIsToldTheTestersVerdictAsTheTesters(t *testing.T) {
 	}
 	task := readTaskOf(t, startTask(t, pool, claim.RoleReviewer))
 	want := map[string]string{"kind": string(texts.PhaseAssignment), "issue": "LEGION-208", "title": "root", "phase": string(phase.Reviewing),
-		"branch": "legion/LEGION-208", "handoff_phase": "test", "handoff_version": "3", "tester_verdict": "pass", "pull_request": "sjawhar/legion#42"}
+		"branch": "legion/LEGION-208", "handoff_phase": "test", "handoff_version": "3", "tester_verdict": "pass", "pull_request": "sjawhar/legion#42",
+		"pull_request_state": string(record.PullRequestOpen)}
 	if !reflect.DeepEqual(task.fields, want) || len(task.blocks) != 0 {
 		t.Fatalf("reviewer task fields %v and blocks %+v, want %v and no block", task.fields, task.blocks, want)
 	}

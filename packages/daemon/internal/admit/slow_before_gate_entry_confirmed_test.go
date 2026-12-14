@@ -18,6 +18,7 @@ import (
 // whose architect took its entry's task and then registered no gate step for 90 minutes, is told
 // as counted from that confirmation, and carries no pause.
 func TestASlowBeforeGateCountedFromAConfirmationWithNoPauseIsNotToldAsAPause(t *testing.T) {
+	t.Parallel()
 	admitted := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
 	confirmed := admitted.Add(5 * time.Minute)
 	now := confirmed.Add(2 * time.Hour)

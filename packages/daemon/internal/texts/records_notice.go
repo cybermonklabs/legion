@@ -349,9 +349,10 @@ const (
 	ReachUnconfirmed = "unconfirmed"
 )
 
-// PRClosedUnmergedRecord is the notice that an issue's pull request closed without merging
-// (workflow's closed): the pull request and the issue's phase.
-// Its builder is workflow's PRClosedUnmergedNotice.
+// PRClosedUnmergedRecord is the notice that the last open pull request of an issue's set closed
+// without merging while no merge of the issue's task is in hand (workflow's lastClosed): the pull
+// request and the issue's phase. Its builder is workflow's closedUnmergedNotice, which
+// PRClosedUnmergedNotice calls with a recorded pull request.
 type PRClosedUnmergedRecord struct {
 	NoticeHead
 	PullRequest string      `json:"pull_request"`
@@ -857,7 +858,9 @@ const LookupFailed = "failed"
 // SessionForgottenRecord names a kept session that the launcher could not resume. A failed id
 // lookup says so in LauncherLookup. A kept pod on an old image that cannot show resume-in-cwd
 // support instead names that Cause, without claiming the lookup failed. ResumedByID stays false;
-// the store and workspace are kept, and the reader's prompt gives the recovery.
+// the store and workspace are kept, and the reader's prompt gives the recovery. Its builders are
+// workflow's SessionForgottenNotice, for a failed lookup, and ResumeDirectoryUnknownNotice, for an
+// image that cannot show resume-in-cwd support.
 type SessionForgottenRecord struct {
 	NoticeHead
 	Role           claim.Role  `json:"role,omitempty"`
@@ -1235,7 +1238,12 @@ const (
 	UndeliveredHourPassed = "hour-passed"
 )
 
-// PRClosedOthersOpenRecord names the closed pull request and every still-open member of its set.
+// PRClosedOthersOpenRecord is the notice that a pull request of an issue's set closed without
+// merging while another pull request of the set that holds the close stays open (workflow's
+// tellOthersOpen, at the close or at the end of the read of the tasks' branches the close queued):
+// the issue's phase, the closed pull request and each pull request of the set still open (Open),
+// each as owner/name#n. The close moves nothing. Its builder is workflow's closedOthersOpenNotice,
+// which PRClosedOthersOpenNotice calls with a recorded pull request.
 type PRClosedOthersOpenRecord struct {
 	NoticeHead
 	Phase       phase.Phase `json:"phase,omitempty"`
@@ -1243,7 +1251,11 @@ type PRClosedOthersOpenRecord struct {
 	Open        []string    `json:"open,omitempty"`
 }
 
-// PRLinkFacts distinguishes a refused link from one that holds the issue's close.
+// PRLinkFacts is the link a pr-link-refused notice, or the pr-holds-close notice of a refusal,
+// names: the pull request (owner/name#n), the refusal (a record.LinkRefusal word), the repository
+// a fork's head is in (Fork, "" where GitHub no longer has the fork), the issue that holds the pull
+// request (OtherIssue, as dispatch://KEY), and what Legion lacks to read an unserved or unreadable
+// one (Detail, the daemon's words).
 type PRLinkFacts struct {
 	PullRequest string `json:"pull_request,omitempty"`
 	Refusal     string `json:"refusal,omitempty"`
@@ -1252,12 +1264,23 @@ type PRLinkFacts struct {
 	Detail      string `json:"detail,omitempty" texts:"words"`
 }
 
+// PRLinkRefusedRecord is the notice that the daemon refused a link of an issue to a pull request
+// and took the pull request into no set, told once for each refusal (workflow's refuseLink): a
+// fork's pull request (Refusal fork, Fork) or another issue's (Refusal other-issue, OtherIssue).
+// The way out is the architect's prompt's. Its builder is workflow's PRLinkRefusedNotice.
 type PRLinkRefusedRecord struct {
 	NoticeHead
 	PRLinkFacts
 	Words map[string]WordsMeta `json:"words,omitempty"`
 }
 
+// PRHoldsCloseRecord is the notice that pull requests an issue links hold its close, each told once
+// for each generation (record.PullRequestLink.ToldAt). The close of a merge in hand and the judge of
+// the close in verifying name each link not yet told in Holds, with why it holds the close
+// (workflow's tellHolds, PRHoldsCloseSetNotice). A link held refused as unserved or unreadable,
+// whose pull request Legion cannot read or see merge, is told at its refusal instead, in PRLinkFacts
+// (workflow's refuseLink, PRLinkRefusedNotice). The way out of each hold is the architect's
+// prompt's.
 type PRHoldsCloseRecord struct {
 	NoticeHead
 	PRLinkFacts

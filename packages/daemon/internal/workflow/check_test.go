@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -1754,8 +1755,9 @@ func TestARetriedLooksRecordKeepsItsCauseForTheBootsNewTask(t *testing.T) {
 	wantRetry := func(when, task string) {
 		t.Helper()
 		read := readTaskOf(t, task)
-		for _, block := range read.blocks {
-			t.Errorf("the task %s carries the block %+v, want none: the retry's words are the daemon's, no summary of the role's", when, block)
+		if !noReadBlockAlone(read) {
+			t.Errorf("the task %s carries the blocks %+v, want the daemon's unread_checks block alone: the retry's words are the daemon's, no summary of the role's",
+				when, read.blocks)
 		}
 		if read.fields["woken_by"] != "retry" || read.fields["retry_of"] != "look bound" || read.fields["look"] != "2" {
 			t.Errorf("the task %s says look %q woken_by %q with retry_of %q, want look 2 woken by a retry naming look bound",
@@ -1776,6 +1778,14 @@ func TestARetriedLooksRecordKeepsItsCauseForTheBootsNewTask(t *testing.T) {
 		t.Fatalf("the boot's start row = %+v, want look 2's new task, marked a reissue", latest)
 	}
 	wantRetry("the boot's reissue holds", starts[len(starts)-1].Task)
+}
+
+// noReadBlockAlone says whether the one block of read is the daemon's unread_checks block naming
+// no read of the checks (noReadCause): childCheckRig records no read of the checks, so each look's
+// task names that cause (lookChecksOf), and a look no pending report woke holds no other block.
+func noReadBlockAlone(read readTask) bool {
+	return len(read.blocks) == 1 && read.blocks[0].name == "unread_checks" && read.blocks[0].attrs["by"] == texts.ByDaemon &&
+		read.blocks[0].text == noReadCause
 }
 
 // outboxKindCount is how many outbox rows of kind issue has, settled or not.

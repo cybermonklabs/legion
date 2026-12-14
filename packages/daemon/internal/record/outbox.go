@@ -1176,7 +1176,6 @@ type Notice struct {
 	Unapproved   *texts.WaitUnapproved `json:"unapproved,omitempty"`
 	Beneath      []texts.WaitIssue     `json:"beneath,omitempty"`
 	OpenChildren []texts.WaitIssue     `json:"open_children,omitempty"`
-	Production   *texts.WaitProduction `json:"production,omitempty"`
 	Reasons      []texts.NoticeReason  `json:"reasons,omitempty"`
 	TreeLingers  bool                  `json:"tree_lingers,omitempty"`
 	ReportedBy   claim.Role            `json:"reported_by,omitempty"`

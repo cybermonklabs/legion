@@ -121,7 +121,7 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 // turn and every process of the role ended with the agent; and what the daemon does next, the same
 // session started again with the task the turn was running sent again, as for one of the
 // processes that run the session that a microVM's kernel stopped, are the role's prompt's
-// (roles/mechanics/headless.md, go/architect-common.md), which never says the session goes on for
+// (roles/pod.md), which never says the session goes on for
 // that cause. One report is of each place, and each is applied twice under its own id, as a report
 // a launcher sends again on its next connection is: the role is told of each once.
 func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {

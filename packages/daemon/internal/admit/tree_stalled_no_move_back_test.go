@@ -17,6 +17,7 @@ import (
 // names what the controller decides among in `decide`, so `decide` holds that notice's two
 // choices, in its order, and no move back.
 func TestATreeStalledNoticeOffersNoMoveBackAPhase(t *testing.T) {
+	t.Parallel()
 	members := []record.Issue{
 		{Key: "LEGION-1240", Tree: "LEGION-1240", Phase: phase.Reviewing},
 		{Key: "LEGION-1241", Tree: "LEGION-1240", Phase: phase.Testing},

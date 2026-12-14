@@ -173,7 +173,7 @@ func treeSummaryNews() News {
 			{Issue: newsTree, Phase: phase.AwaitingPerson, State: NewsAwaitingPerson},
 			{Issue: "LEGION-209", Phase: phase.Implementing, Role: claim.RoleImplementer, State: NewsSentNow, Items: []NewsChange{specChanges(3)}},
 			{Issue: "LEGION-210", Phase: phase.Testing, Role: claim.RoleTester, State: NewsAtNextStart, Items: []NewsChange{specChanges(4)}},
-			{Issue: "LEGION-211", Phase: phase.Accepting, State: NewsYouAnswer, Items: []NewsChange{specChanges(4)}, Back: phase.Order[:4]},
+			{Issue: "LEGION-211", Phase: phase.Accepting, Role: claim.RoleArchitect, State: NewsYouAnswer, Items: []NewsChange{specChanges(4)}, Back: phase.Order[:4]},
 			{Issue: "LEGION-212", Phase: phase.Reviewing, State: NewsWorkUnchanged},
 			{Issue: "LEGION-213", Phase: phase.Planning, State: NewsAlreadyTaken},
 			{Issue: "LEGION-214", Phase: phase.Admitted, State: NewsAdmitted},

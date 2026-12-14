@@ -205,9 +205,9 @@ const (
 	// bookmark of its workspace held a commit origin does not hold and no working-copy change was in
 	// it (internal/daemon's checkIssueWorkspace, workspace.WorkRevset). The wake's record
 	// names the stop and carries no sentence of the workspace: the role's prompt does, in its
-	// passage on a `pod-wake` task with `stopped_by: release` and, in the same words, in its passage
-	// on the notice its plugin writes when its launcher finds the workspace made again (`notice:
-	// workspace recreated`), in internal/prompts' go/worker-common.md and go/architect-common.md.
+	// passage on a `pod-wake` task with `stopped_by: release` and in its passage on the notice its
+	// plugin writes when its launcher finds the workspace made again (`notice: workspace
+	// recreated`), in internal/prompts' roles/pod.md.
 	// Those words say what the release keeps, what a workspace made again holds, and that a commit
 	// no working copy and no bookmark reaches, a side head a role left with `jj new <base>`, is not
 	// kept: never that nothing unpushed was lost, nor that unpushed work was kept, since the daemon

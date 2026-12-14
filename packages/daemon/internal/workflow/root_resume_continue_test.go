@@ -104,9 +104,9 @@ func TestAResumeOfAnOpenGateThatIsNotArmedNamesTheGateOpenAndNotArmed(t *testing
 // is that second step, which holds no gate row (stepInQuestion's nil). That release then said "Your spec
 // version 3 on LEGION-208 was approved." where the design gate is armed, and "The design gate on
 // LEGION-208 is off, so no approval of your spec version 3 is asked for." where it is not.
-// go/architect-root.md tells the two apart by `gate_armed` alone ("`approved`: … where the design
-// gate is armed (`gate_armed: true`), a person approved the document at `version`, … where it is
-// not armed, the design gate is off, so no person approves it"). INFRA-3686's R2 has the text state
+// The two are told apart by `gate_armed` alone: where the design gate is armed (`gate_armed:
+// true`), a person approved the document at `version`, and where it is not armed, the design gate
+// is off, so no person approves it. INFRA-3686's R2 has the text state
 // "the state that the reader acts on that its event has"; this round's change leaves gate_armed
 // out wherever the step has no gate row, so the two resumes must still differ.
 func TestAnApprovalResumeOfAStepWithNoGateSaysWhetherAPersonApproved(t *testing.T) {

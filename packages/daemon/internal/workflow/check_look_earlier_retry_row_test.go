@@ -11,16 +11,16 @@ import (
 
 // An earlier release's endLook (workflow/check.go) queues the retry of a look nobody reported as a
 // check_wake row whose reason is "the retry of a look nobody reported: "+cause, and its wokenBy
-// tells the look that row starts as "the wake named at the last look — " + detail. That release's
-// tester prompt (go/tester.md) says what that reason is: "`the wake named at the last look —
-// <reason>` for a look your own `wake_at` started, the reason being the summary you sent, or for
-// the retry of a look nobody reported, the reason being that retry's sentence". That release never
-// said that the checking role wrote a retry's words.
+// tells the look that row starts as "the wake named at the last look — " + detail. To that
+// release's tester, a reason of the form `the wake named at the last look — <reason>` was the
+// summary it sent for a look its own `wake_at` started, and that retry's sentence for the retry
+// of a look nobody reported. That release never said that the checking role wrote a retry's
+// words.
 //
 // The branch tells such a row's look as the checking role's own wake: a row with no retry mark
 // (record.CheckWakeDue.Retry) is woken_by: named, its reason in a summary block by the checking
-// role, and go/tester.md and go/implementer.md now say `named` is "a look your own `wake_at`
-// started, with the summary you sent in its `summary` block". Every check_wake row an earlier
+// role, and `named` is a look the checking role's own `wake_at` started, with the summary it sent
+// in its `summary` block. Every check_wake row an earlier
 // release queued has no mark, its retries among them, and such a row is still queued at the
 // upgrade for any check whose look went unreported in the two hours before it (CheckLookBound),
 // most of all for the checks this release leaves with the implementer.

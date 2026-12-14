@@ -10,17 +10,17 @@ import (
 
 // An earlier release's endLook (workflow/check.go) queues the retry of a look nobody reported as a
 // check_wake row whose reason is "the retry of a look nobody reported: "+cause, and that release's
-// tester prompt (go/tester.md) told that reason apart from a pending report's: "for a look
-// your own `wake_at` started, the reason being the summary you sent, or for the retry of a look
-// nobody reported, the reason being that retry's sentence". That release's checkReported counts a report
+// tester told that reason apart from a pending report's: the reason of a look its own `wake_at`
+// started was the summary it sent, and that of the retry of a look nobody reported was that
+// retry's sentence. That release's checkReported counts a report
 // of the check's current look "however that look ended — its bound came due, an operator's hold met
 // its start, or the checking role's claim failed in it (dispatch://INFRA-714/spec R12)".
 //
 // The branch reads an unmarked row as a retry only "where its reason is word for word the sentence
 // that release's endLook wrote ... and the check holds no time of a pending report" (queuedRetry),
 // and tells any other unmarked row as woken_by: named, its reason in a summary block by the
-// checking role at the check's ReportedAt. go/tester.md says `named` is "a look your own `wake_at`
-// started, with the summary you sent in its `summary` block". But a late pending report of the look
+// checking role at the check's ReportedAt. `named` is a look the checking role's own `wake_at`
+// started, with the summary it sent in its `summary` block. But a late pending report of the look
 // an earlier release ended with no report sets ReportedAt (checkReported) while that release's
 // unmarked retry row is still queued, and the retry comes due first where the report names a later
 // wake. The input carries the fact: the row was queued by the look's end, before the report the

@@ -430,7 +430,7 @@ func TestTheSentencesR8KeepsRenderWordForWord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `Legion controller start: follow skill://legion-controller's start procedure now ("What happened before you started"), then end the turn.`; text != want {
+	if want := "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."; text != want {
 		t.Errorf("the controller's start message is %q, want %q", text, want)
 	}
 

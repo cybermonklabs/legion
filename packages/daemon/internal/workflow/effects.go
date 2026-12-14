@@ -2439,7 +2439,7 @@ func handoffWord(role claim.Role) string {
 // (PhaseAssignment), since a worker resumed in a fresh session has no earlier task to read them
 // from. No handoff begins that phase — the run that did is over — so the task names the phase,
 // which is what a resumed session needs to tell this phase from its last; that the worker carries
-// the work on from where it stands is its prompt's (go/worker-common.md).
+// the work on from where it stands is its prompt's (roles/pod.md).
 func PhaseResume(issue record.Issue, at Standing) texts.PhaseResumeRecord {
 	return texts.PhaseResumeRecord{TaskHead: texts.TaskHead{Kind: texts.PhaseResume, Issue: issue.Key}, Title: issue.Title, Phase: issue.Phase,
 		ViewOf: issue.ViewOf, Standing: at.facts, TaskText: at.text, PullRequest: at.pullRequest, PullRequestState: at.pullRequestState}

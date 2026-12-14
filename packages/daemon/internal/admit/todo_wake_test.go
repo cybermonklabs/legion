@@ -41,7 +41,7 @@ func assertTodoWakeRow(t *testing.T, pool *pgxpool.Pool, issue string, created, 
 		t.Fatalf("decode the todo wake: %v", err)
 	}
 	if row.Issue != issue || !row.CreatedAt.Equal(created) || !row.NextAt.Equal(next) ||
-		!reflect.DeepEqual(payload, record.ControllerNotice{Kind: record.TodoNotice}) {
+		!reflect.DeepEqual(payload, record.ControllerNotice{Kind: record.TodoNotice, Issue: issue}) {
 		t.Fatalf("todo wake = %+v, payload %#v; want %s created %s, next %s, a normal todo notice", row, payload, issue, created, next)
 	}
 	return row
@@ -172,7 +172,7 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 						t.Fatalf("paying pass replaced row %d with %d, want the original intent released", held.ID, row.ID)
 					}
 					assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: first,
-						payload: record.ControllerNotice{Kind: record.TodoNotice}}})
+						payload: record.ControllerNotice{Kind: record.TodoNotice, Issue: first}}})
 					assertTodoWakeDue(t, pool, fixedNow.Add(todoWakeDelay-time.Microsecond), 0)
 					assertTodoWakeDue(t, pool, fixedNow.Add(todoWakeDelay), row.ID)
 				} else {
@@ -184,7 +184,7 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 						Type: "issue.updated", Status: "in_progress", Title: running, Rank: "A", HandedOver: handed},
 						engineStub{store: record.NewStore(), done: running})
 					assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: running,
-						payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}})
+						payload: record.ControllerNotice{Kind: record.SlotFreeNotice, Issue: running}}})
 					assertNoTodoWake(t, pool)
 				}
 			})
@@ -334,7 +334,7 @@ func TestAPublishableTodoWakeCoversAHeldIntent(t *testing.T) {
 	admission := quiet(t, 1)
 	registerController(t, pool)
 	applyUnsettled(t, pool, "dispatch", "todo", unlabelledTodo("LEGION-HELD"), engineStub{}, admission)
-	publishable, err := record.NewOutboxRow("LEGION-PUBLISHABLE", record.ControllerNotice{Kind: record.TodoNotice}, fixedNow.Add(20*time.Second))
+	publishable, err := record.NewOutboxRow("LEGION-PUBLISHABLE", record.ControllerNotice{Kind: record.TodoNotice, Issue: "LEGION-PUBLISHABLE"}, fixedNow.Add(20*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

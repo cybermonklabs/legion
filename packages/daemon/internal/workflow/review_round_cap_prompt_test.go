@@ -107,10 +107,21 @@ func assertCapPrompts(t *testing.T, pool *pgxpool.Pool, key string, want []recor
 	}
 }
 
+// assertArchitectReadsPRBlocked fails the test unless the list makes pr-blocked a notice the
+// architect reads: a notice of the list carries its reader in its kind's entry, not in a field of
+// its row.
+func assertArchitectReadsPRBlocked(t *testing.T) {
+	t.Helper()
+	if entry, ok := texts.Lookup(texts.PRBlocked); !ok || entry.Form != texts.Notice || !slices.Equal(entry.Readers, []claim.Role{claim.RoleArchitect}) {
+		t.Fatalf("the list holds %+v for %s, want a notice whose reader is the architect", entry, texts.PRBlocked)
+	}
+}
+
 func assertCapNotice(t *testing.T, pool *pgxpool.Pool, key, task string, conflicts int, prompted, remedy []claim.Agent, unnamed, noPlanning bool) {
 	t.Helper()
+	assertArchitectReadsPRBlocked(t)
 	notices := noticesOf(t, pool, key, "pr-blocked")
-	if len(notices) != 1 || notices[0].Issue != key || notices[0].Task != task || notices[0].Role != claim.RoleArchitect ||
+	if len(notices) != 1 || notices[0].Issue != key || notices[0].Task != task ||
 		notices[0].Cap != 3 || notices[0].Counted != 3 || notices[0].ConflictRounds == nil ||
 		*notices[0].ConflictRounds != conflicts || !slices.Equal(notices[0].Prompted, prompted) ||
 		!slices.Equal(notices[0].Remedy, remedy) || notices[0].PlanningUnnamed != unnamed || notices[0].NoPlanningStep != noPlanning ||
@@ -201,7 +212,8 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 			t.Fatalf("after the fourth request for changes the cap posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap prompts and posts once for each value it holds, and tells the architect at each counted round at or above it",
 				after, blocked, posted)
 		}
-		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Role != claim.RoleArchitect ||
+		assertArchitectReadsPRBlocked(t)
+		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 ||
 			notices[1].Cap != 3 || notices[1].Counted != 4 || notices[1].ConflictRounds == nil || *notices[1].ConflictRounds != 0 ||
 			len(notices[1].Prompted) != 0 || len(notices[1].Remedy) != 0 ||
 			notices[1].PlanningUnnamed || notices[1].NoPlanningStep || notices[1].Reason != "" {

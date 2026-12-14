@@ -256,14 +256,14 @@ func (e *Engine) refuseLinkAsOf(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (record.PullRequestLink.ToldAt, decision 10): a link already refused for refusal whose refusal
 // was told tells nothing again, so a read made again at a boot repeats nothing, and a link told for
 // another reason before, its read owed, is told its refusal. A refusal that takes the pull request
-// into no set is told with the notice `pr-link-refused` and the way out: a fork's pull request
+// into no set is told with the notice `pr-link-refused`: a fork's pull request
 // (record.LinkRefusedFork, detail the repository its head is in) and another issue's
 // (record.LinkRefusedOtherIssue, detail that issue's key). A link held as unserved (detail the App
 // that is missing) or unreadable (detail GitHub's answer) holds the issue's close instead, since
 // Legion cannot see its pull request merge (setHolds), and is told with the close's notice,
-// `pr-holds-close`, with what is missing and the way out (decision 10): remove its link, or, for an
-// unserved link, install the App that is missing there, and for an unreadable one, make the pull
-// request readable to Legion's Apps.
+// `pr-holds-close`, with what is missing (decision 10). The way out of each is the architect's
+// prompt's: remove the link, or, for an unserved link, install the App that is missing there, and
+// for an unreadable one, make the pull request readable to Legion's Apps.
 func (e *Engine) refuseLink(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink, refusal record.LinkRefusal, detail string) error {
 	if err := e.store.SetPullRequestLinkRefused(ctx, tx, link.Repo, link.Number, refusal); err != nil {
 		return err
@@ -285,7 +285,10 @@ func (e *Engine) refuseLink(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return e.store.SetPullRequestLinkTold(ctx, tx, link.Repo, link.Number, &told)
 }
 
-// PRLinkRefusedNotice preserves the reason a link is not worked or cannot be read.
+// PRLinkRefusedNotice is the notice of link, a link of issue refused for refusal (refuseLink):
+// `pr-link-refused` for a fork's or another issue's pull request, which no set takes, and
+// `pr-holds-close` for an unserved or unreadable one, whose detail, the daemon's words at at, says
+// what Legion lacks to read it. Any other refusal tells nothing (nil).
 func PRLinkRefusedNotice(issue string, link record.PullRequestLink, refusal record.LinkRefusal, detail string, at time.Time) any {
 	facts := texts.PRLinkFacts{PullRequest: prName(link.Repo, link.Number), Refusal: string(refusal)}
 	switch refusal {
@@ -306,6 +309,8 @@ func PRLinkRefusedNotice(issue string, link record.PullRequestLink, refusal reco
 	return texts.PRLinkRefusedRecord{NoticeHead: texts.NoticeHead{Kind: texts.PRLinkRefused, Issue: issue}, PRLinkFacts: facts}
 }
 
+// PRHoldsCloseSetNotice is the `pr-holds-close` notice of issue that names each link of holds, the
+// links not yet told that hold its close, with why each holds it (tellHolds).
 func PRHoldsCloseSetNotice(issue string, holds []texts.PRHold) texts.PRHoldsCloseRecord {
 	return texts.PRHoldsCloseRecord{NoticeHead: texts.NoticeHead{Kind: texts.PRHoldsClose, Issue: issue}, Holds: holds}
 }
@@ -707,12 +712,12 @@ func (e *Engine) issuePullRequests(ctx context.Context, tx pgx.Tx, issue record.
 
 // tellHolds tells issue's architect of each link of holds, the links that hold its close (setHolds),
 // that no notice named yet (record.PullRequestLink.ToldAt, dispatch://INFRA-5910 decision 10), in
-// one `pr-holds-close` that names each such pull request as owner/name#number, why it holds the
-// close and the way out of the hold (heldLink.why), and marks each link it named told, so no later
-// pass names it again: the close of a merge in hand (closeMerged), at the merge, at a child's
-// leave and at each boot, and the judge of the close in verifying (judgeCloseNoting) call it while
-// the close waits, and the architect hears each link once. A new generation clears the marks
-// (record.Store.ClearGeneration). Holds whose links were all named tell nothing.
+// one `pr-holds-close` that names each such pull request as owner/name#number with why it holds the
+// close (heldLink.hold), and marks each link it named told, so no later pass names it again: the
+// close of a merge in hand (closeMerged), at the merge, at a child's leave and at each boot, and the
+// judge of the close in verifying (judgeCloseNoting) call it while the close waits, and the
+// architect hears each link once. A new generation clears the marks (record.Store.ClearGeneration).
+// Holds whose links were all named tell nothing.
 func (e *Engine) tellHolds(ctx context.Context, tx pgx.Tx, issue record.Issue, holds []heldLink) error {
 	var untold []heldLink
 	for _, held := range holds {

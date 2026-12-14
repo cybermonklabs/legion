@@ -75,8 +75,9 @@ func TestANamedLooksSummaryBlockNamesWhenThePendingReportWasRecorded(t *testing.
 	rig.clock.now = ended.Add(CheckLookBound)
 	rig.apply("look-2-retry", intake.CheckWakeDue{Issue: issue, Look: retry.Look, OpenedAt: retry.OpenedAt, Reason: retry.Reason, Retry: retry.Retry, Pending: retry.Pending})
 	starts := superviseRowsOf(t, rig.pool, issue, "start")
-	if read := readTaskOf(t, starts[len(starts)-1].Task); read.fields["woken_by"] != "retry" || len(read.blocks) != 0 {
-		t.Fatalf("look 3's task is woken_by %q with the blocks %+v, want the retry and no summary block", read.fields["woken_by"], read.blocks)
+	if read := readTaskOf(t, starts[len(starts)-1].Task); read.fields["woken_by"] != "retry" || !noReadBlockAlone(read) {
+		t.Fatalf("look 3's task is woken_by %q with the blocks %+v, want the retry with the daemon's unread_checks block alone and no summary block",
+			read.fields["woken_by"], read.blocks)
 	}
 
 	// Look 3's pending report names its own time, not look 1's.

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The replay of INFRA-1276, in a neutral repository: LEGION-1276 is a root of acme/deploy with no
@@ -153,9 +154,9 @@ func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 		if got := noticesOf(t, pool, replayIssue, "pr-closed-unmerged"); len(got) != 0 {
 			t.Errorf("the close of #3955 sent pr-closed-unmerged %+v, want none: #3654, the issue's pull request, is open", got)
 		}
-		others := noticesOf(t, pool, replayIssue, "pr-closed-others-open")
-		if len(others) != 1 || !strings.Contains(others[0].Reason, replayRepo+"#3654") {
-			t.Errorf("the close of #3955 sent pr-closed-others-open %+v, want one that names %s#3654 as still open", others, replayRepo)
+		others := noticesOf(t, pool, replayIssue, texts.PRClosedOthersOpen)
+		if len(others) != 1 || others[0].PullRequest != draft || others[0].Phase != phase.Reviewing || !slices.Equal(others[0].Open, []string{replayRepo + "#3654"}) {
+			t.Errorf("the close of #3955 sent pr-closed-others-open %+v, want one that names %s closed in reviewing and %s#3654 alone as still open", others, draft, replayRepo)
 		}
 		if got := storedIssue(t, pool, replayIssue); got.Phase != phase.Reviewing {
 			t.Errorf("after the close of #3955 %s stands in %s, want reviewing: the close moves nothing", replayIssue, got.Phase)
@@ -184,10 +185,7 @@ func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 		if got := storedIssue(t, pool, replayIssue); got.Phase != phase.Merging || got.Status == "done" {
 			t.Errorf("after #3654's merge %s stands in %s at %s, want merging: the linked #3955 is open, and holds the close", replayIssue, got.Phase, got.Status)
 		}
-		holds := noticesOf(t, pool, replayIssue, "pr-holds-close")
-		if len(holds) != 1 || !strings.Contains(holds[0].Reason, draft) || !strings.Contains(holds[0].Reason, "link") {
-			t.Errorf("the hold sent pr-holds-close %+v, want one that names %s and the removal of its link", holds, draft)
-		}
+		holdToldOnce(t, pool, replayIssue, draft, record.PullRequestHoldOpen, "#3654's merge")
 	})
 
 	t.Run("with its link removed #3955 stays in the set and the issue closes", func(t *testing.T) {

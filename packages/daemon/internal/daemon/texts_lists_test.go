@@ -552,8 +552,7 @@ var listRules = []listRule{
 	{kind: texts.UpdateAsk, path: "goes_with_pod", rule: listKeys},
 	// The read's own bound (shimwire.MaxWorkspaceWorkCommits) names the first 20 and counts the
 	// rest; the command that lists them all in the reader's workspace is the same in every text of
-	// the kind, so R2 puts it in the reader's prompt (go/worker-common.md, go/architect-common.md)
-	// and not in a field.
+	// the kind, so R2 puts it in the reader's prompt (roles/pod.md) and not in a field.
 	{kind: texts.IdleReleaseDeclined, path: "commit_ids", rule: listSource, count: "more_commit_ids", build: listDeclined},
 	{kind: texts.PodKept, path: "commit_ids", rule: listSource, count: "more_commit_ids", build: listPodKept},
 	// R3's own bounded case: the worker does nothing with a child.

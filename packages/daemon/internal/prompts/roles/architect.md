@@ -160,7 +160,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 
 - `message-refused`: where the status decision needs a person, ask one to set it; post only what the person still needs, not the reason already recorded beside the refused status.
 
-- `worker-died`: `working` and `nothing_held` distinguish a finished role from failed active work. `owed_merge_base` and `owed_merge_head` are resent automatically on restart; `merge_forward_own` is that agent's own merge, not a held worker. A checking-role failure counts a failed look; `look_ended` says whether it had ended, `closed_as: not_run` has no retry, and retry fields name a scheduled attempt, not a completed one.
+- `worker-died`: `working` and `nothing_held` distinguish a finished role from failed active work; with `nothing_held: true` the phase runs on and nothing waits on `retry_or_escalate`. `owed_merge_base` and `owed_merge_head` are resent automatically on restart; `merge_forward_own` is that agent's own merge, not a held worker. A checking-role failure counts a failed look; `look_ended` says whether it had ended, `closed_as: not_run` has no retry, and retry fields name a scheduled attempt, not a completed one.
 
 - `worker-stalled`: call fields omit arguments; `stop: not-made` or `unconfirmed` can leave the old process running. `end` describes what happened, not what will happen: a queued `wake_due` is a movable pacing estimate, an issue start gate serializes loads, and suspension, close or exhausted launch budget can prevent a launch. The stalled task remains owed; the stall itself charges nothing, but replacement launch failures do.
 
@@ -180,7 +180,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 
 - `claim-write-refused`: `stored_state` is authoritative, `refused_state` was not saved, and no `sqlstate` means a store rule rejected before SQL. The daemon restores the stored row and probes the agent; escalate with the claim and notice only if it stays stuck beyond one probe interval.
 
-- `volume-near-full`: sizes are apparent per-path bytes, so hardlinks can count more than once; read faults and `cut_short` mean an incomplete walk. `switchedOff` means the trimmer frees nothing until the roles container restarts, not a sweep that proved the volume full.
+- `volume-near-full`: sizes are apparent per-path bytes, so hardlinks can count more than once; read faults and `cut_short` mean an incomplete walk. A negative `freedBytes` means the volume grew by that much while the sweep ran. `switchedOff` means the trimmer frees nothing until the roles container restarts, not a sweep that proved the volume full.
 
 - `close-waits`: read `close-wait.md` and current state, including `set_back`; `checks_at_pull_request` identifies the newer merge whose checks decide, not necessarily the event's merge. When a stopped merged child stays held, read `held_cause` and `open_tasks`: its owning architect can fix the blocker and write done again to stand it in verifying, or a person can close it. A nonowner asks the owning architect. Checks or a person, not another merge report, decide the close.
 

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A stopped task's replacing start must replace the task its worker's claim already holds, not
@@ -160,10 +161,17 @@ func TestAStoppedTasksReplacingVersionReplacesItsDeliveredStartAtRelaunch(t *tes
 		CapabilityHash: []byte("capability"), PluginContract: 1})
 	send(supervise.RequestReady{Claim: token, Generation: generation, Session: c.Session})
 	prompts := conn.Prompts()
-	if delivered != nil || len(prompts) != 1 || !strings.Contains(prompts[0].Message, "Task: t-mechanism.") ||
-		!strings.Contains(prompts[0].Message, "\nBuild the mechanism.\n") || strings.Contains(prompts[0].Message, "Task: t-pr-b.") ||
+	if delivered != nil || len(prompts) != 1 {
+		t.Fatalf("the replacing delivery answered %v; the relaunch sent %+v; want the one prompt of the replacing start", delivered, prompts)
+	}
+	// The relaunch's note of what ended the process comes before the task it sends again.
+	at := strings.Index(prompts[0].Message, "kind: "+string(texts.PhaseAssignment)+"\n")
+	if at < 0 {
+		t.Fatalf("the relaunch sent %q, want a phase assignment", prompts[0].Message)
+	}
+	if sent := readTaskOf(t, prompts[0].Message[at:]); sent.fields["task"] != task.ID || sent.block(t, "task_text").text != task.Text ||
 		strings.Contains(prompts[0].Message, "\nOpen pull request B.\n") {
-		t.Fatalf("the replacing delivery answered %v; the relaunch sent %+v; want t-mechanism's Task line and block text, not t-pr-b's", delivered, prompts)
+		t.Fatalf("the relaunch sent %q; want t-mechanism's task field and task_text block, not t-pr-b's", prompts[0].Message)
 	}
 	if c := machine.Claim(); c.Pending == nil || c.Pending.ID != replacing.ID || c.Pending.PlanTask != task.ID {
 		t.Fatalf("the relaunched claim holds %+v, want the replacing start", c.Pending)

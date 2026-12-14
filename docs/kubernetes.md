@@ -8492,9 +8492,9 @@ The notice is a record of fields (`ControllerMemoryGuardKillNotice`), which the 
 Each size is in binary units (`3.13 GiB`).
 The daemon logs one line for each cause:
 `workflow: the controller whose program the memory guard ended is told why` for `guard`, `workflow: the controller whose program the pod's kernel stopped is told why` for `kernel`, and `workflow: the controller is told why the pod's kernel stopped one of the processes that run its session` for `kernel-protected`.
-The controller's prompt says what the notice means (`packages/daemon/internal/prompts/roles/controller-root.md`):
-with `cause: guard` or `cause: kernel`, the controller's session and the pod's other processes go on, and the controller does not run the same program again unchanged, but bounds its output (a page, a limit, a stream) or sends heavy work where the deployment's instructions say;
-with `cause: kernel-protected`, the process was one of those that run its session: if it was its agent, its turn ended with it, and the daemon starts the same session again.
+The controller's prompt says what the notice means (`packages/daemon/internal/prompts/roles/controller.md`):
+"A command kill leaves the session running; a protected session-process kill ends its turn and commands and the daemon restarts the same session.
+Bound output or move heavy work to the deployment's runner before repeating it."
 A notice that an earlier release queued carries none of these fields and says all of it in its `reason`, and this release delivers it as it stands.
 
 An `eval` cell that answers `Kernel died during execution; completion is uncertain` beside such a notice is that kill: the process stopped was the cell's kernel.

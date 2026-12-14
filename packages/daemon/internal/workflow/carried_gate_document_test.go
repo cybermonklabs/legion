@@ -43,12 +43,12 @@ func seedRootCarriedOnOldDocuments(t *testing.T, pool *pgxpool.Pool) {
 // key. The branch adds `document`, a dispatch:// link it writes as stepRef(issue.Key, step) for
 // every step, so for a root whose gate was carried it names the carried root's own document
 // beside the artifact, version and approval of the old root's document the copy is bound to. The
-// root architect's prompt (go/architect-root.md) reads the entry as "its document as a
-// `dispatch://` link (`document`) ... the `artifact`, that document's latest `version`, the
-// `approved` version and whether the step is `open`", and calls the carried gate "copies on the
-// old root's documents". INFRA-3686's R2: "The fields are those of the kind, ... the references
-// (a `dispatch://` link for each Dispatch item), the versions and the state that the reader acts
-// on"; a field that states a fact wrongly is the change's own defect.
+// entry names its document as a `dispatch://` link (`document`) beside the `artifact`, that
+// document's latest `version`, the `approved` version and whether the step is `open`, and a
+// carried gate is made of copies on the old root's documents. INFRA-3686's R2: "The fields are
+// those of the kind, ... the references (a `dispatch://` link for each Dispatch item), the
+// versions and the state that the reader acts on"; a field that states a fact wrongly is the
+// change's own defect.
 func TestACarriedRootsCatchUpNamesTheOldRootsDocumentOfEachCarriedStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

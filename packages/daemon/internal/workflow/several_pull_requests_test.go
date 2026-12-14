@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 var deployLink = intake.PullRequestLink{Repo: "acme/deploy", Number: 6990}
@@ -115,12 +116,39 @@ func closedAtRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fa
 	}
 }
 
-func holdToldOnce(t *testing.T, pool *pgxpool.Pool, key, name, after string) {
+// holdToldOnce fails the test unless key's architect holds one pr-holds-close notice after after,
+// and it names name, alone, as holding the close for hold (tellHolds). The way out of each hold is
+// the architect's prompt's.
+func holdToldOnce(t *testing.T, pool *pgxpool.Pool, key, name string, hold record.PullRequestHold, after string) {
 	t.Helper()
-	holds := noticesOf(t, pool, key, "pr-holds-close")
-	if len(holds) != 1 || !strings.Contains(holds[0].Reason, name) || !strings.Contains(holds[0].Reason, "Remove its link") {
-		t.Fatalf("after %s the pr-holds-close notices of %s are %+v, want one that names %s and says to remove its link", after, key, holds, name)
+	holds := noticesOf(t, pool, key, texts.PRHoldsClose)
+	if len(holds) != 1 || !slices.Equal(holds[0].PullRequestHolds, []texts.PRHold{{PullRequest: name, Hold: string(hold)}}) {
+		t.Fatalf("after %s the pr-holds-close notices of %s are %s, want one that names %s holding the close as %s", after, key, holdNoticeFacts(holds), name, hold)
 	}
+}
+
+// refusalToldOnce fails the test unless key's architect holds one pr-holds-close notice after
+// after, the one of the refusal of its link of name as refusal, unserved or unreadable, naming
+// detail, the daemon's words for what Legion lacks to read the pull request, and no hold of a
+// later pass (refuseLink). The way out of each refusal is the architect's prompt's.
+func refusalToldOnce(t *testing.T, pool *pgxpool.Pool, key, name string, refusal record.LinkRefusal, detail, after string) {
+	t.Helper()
+	holds := noticesOf(t, pool, key, texts.PRHoldsClose)
+	if len(holds) != 1 || holds[0].PullRequest != name || holds[0].Refusal != string(refusal) || holds[0].Detail != detail ||
+		holds[0].Words["detail"].By != texts.ByDaemon || len(holds[0].PullRequestHolds) != 0 {
+		t.Fatalf("after %s the pr-holds-close notices of %s are %s, want the one of %s refused as %s, which names %q by the daemon",
+			after, key, holdNoticeFacts(holds), name, refusal, detail)
+	}
+}
+
+// holdNoticeFacts is, for each pr-holds-close notice of notices, the fields that name its pull
+// requests.
+func holdNoticeFacts(notices []record.Notice) string {
+	facts := make([]string, 0, len(notices))
+	for _, n := range notices {
+		facts = append(facts, fmt.Sprintf("{holds %v pull_request %q refusal %q detail %q words %v}", n.PullRequestHolds, n.PullRequest, n.Refusal, n.Detail, n.Words))
+	}
+	return "[" + strings.Join(facts, " ") + "]"
 }
 
 func mergerKeepsWorking(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
@@ -183,7 +211,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		pool, engine, apply, root := merging(t)
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		stillOpen(t, pool, root.Key, phase.Merging, "the merge of #42")
-		holdToldOnce(t, pool, root.Key, linkedPR, "the merge of #42")
+		holdToldOnce(t, pool, root.Key, linkedPR, record.PullRequestHoldOpen, "the merge of #42")
 		mergerKeepsWorking(t, pool, engine, root.Key)
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		closedDone(t, pool, root.Key, "the merge of "+linkedPR)
@@ -193,8 +221,8 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		pool, _, apply, root := merging(t)
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		stillOpen(t, pool, root.Key, phase.Merging, "the merge of "+linkedPR)
-		if told := noticesOf(t, pool, root.Key, "pr-merged"); len(told) != 1 || !strings.Contains(told[0].Reason, linkedPR) {
-			t.Fatalf("after the merge of %s the pr-merged notices are %+v, want one that names it", linkedPR, told)
+		if told := noticesOf(t, pool, root.Key, texts.PRMerged); len(told) != 1 || told[0].PullRequest != linkedPR || told[0].Phase != phase.Merging || !told[0].NoTaskMoved {
+			t.Fatalf("after the merge of %s the pr-merged notices are %+v, want one that names it merged in merging, moving no task", linkedPR, told)
 		}
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		closedDone(t, pool, root.Key, "the merge of #42")
@@ -206,8 +234,8 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		stillOpen(t, pool, root.Key, phase.Verifying, "the merge of #42")
-		if told := noticesOf(t, pool, root.Key, "close-waits"); !slices.ContainsFunc(told, func(n record.Notice) bool {
-			return strings.Contains(n.Reason, "beneath it:\n- "+child.Key)
+		if told := noticesOf(t, pool, root.Key, texts.CloseWaits); !slices.ContainsFunc(told, func(n record.Notice) bool {
+			return slices.Equal(n.WaitingFor, []string{child.Key})
 		}) {
 			t.Fatalf("after the merge of #42 the close-waits notices are %+v, want one that says the close waits for %s", told, child.Key)
 		}
@@ -227,8 +255,8 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.State != record.PullRequestOpen {
 			t.Fatalf("after the merge of %s #42 is %+v, want it open", linkedPR, pr)
 		}
-		if told := noticesOf(t, pool, root.Key, "pr-merged"); len(told) != 1 || !strings.Contains(told[0].Reason, linkedPR) {
-			t.Fatalf("after the merge of %s the pr-merged notices are %+v, want one that names it", linkedPR, told)
+		if told := noticesOf(t, pool, root.Key, texts.PRMerged); len(told) != 1 || told[0].PullRequest != linkedPR || told[0].Phase != phase.Reviewing || !told[0].NoTaskMoved {
+			t.Fatalf("after the merge of %s the pr-merged notices are %+v, want one that names it merged in reviewing, moving no task", linkedPR, told)
 		}
 	})
 
@@ -247,7 +275,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleMerger); len(starts) == 0 {
 			t.Fatalf("entry into merging started no merger, want one: %s holds the close, and the merger keeps working", linkedPR)
 		}
-		holdToldOnce(t, pool, root.Key, linkedPR, "entry into merging")
+		holdToldOnce(t, pool, root.Key, linkedPR, record.PullRequestHoldOpen, "entry into merging")
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		closedDone(t, pool, root.Key, "the merge of "+linkedPR)
 	})
@@ -260,7 +288,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		mustSpend(t, child.Key+" leaves", apply("child-done", intake.DispatchIssue{Key: child.Key, Parent: root.Key, ResolvedRepo: "sjawhar/legion",
 			Seq: 2, Type: "issue.closed", Status: "done", Title: child.Title, Rank: "V"}))
 		stillOpen(t, pool, root.Key, phase.Merging, child.Key+"'s leave")
-		holdToldOnce(t, pool, root.Key, linkedPR, child.Key+"'s leave")
+		holdToldOnce(t, pool, root.Key, linkedPR, record.PullRequestHoldOpen, child.Key+"'s leave")
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		closedDone(t, pool, root.Key, "the merge of "+linkedPR)
 	})
@@ -271,7 +299,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 			mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 			sweepInTx(t, pool, engine)
 			stillOpen(t, pool, root.Key, phase.Merging, "the boot's sweep after the merge of #42")
-			holdToldOnce(t, pool, root.Key, linkedPR, "the boot's sweep after the merge of #42")
+			holdToldOnce(t, pool, root.Key, linkedPR, record.PullRequestHoldOpen, "the boot's sweep after the merge of #42")
 			if second == "the handler" {
 				mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 				closedDone(t, pool, root.Key, "the merge of "+linkedPR)
@@ -298,7 +326,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
 		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
 		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the lingering tree")
-		holdToldOnce(t, pool, child.Key, linkedPR, "the merge of #43 in the lingering tree")
+		holdToldOnce(t, pool, child.Key, linkedPR, record.PullRequestHoldOpen, "the merge of #43 in the lingering tree")
 		mustSpend(t, "the linger's expiry", apply("linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}))
 		if got := handoverFences(t, pool); !slices.Contains(got, child.Key) {
 			t.Fatalf("the linger's expiry fenced %v for hand-over, want %s: its close is held by %s, so no merge of its tree's ends it", got, child.Key, linkedPR)
@@ -356,27 +384,28 @@ func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 	linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 	mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 	stillOpen(t, pool, root.Key, phase.Merging, "the merge of #42")
-	holdToldOnce(t, pool, root.Key, linkedPR, "the merge of #42")
+	holdToldOnce(t, pool, root.Key, linkedPR, record.PullRequestHoldOpen, "the merge of #42")
 
 	apply("merged-42-again", ownMergedFact())
 	mustSpend(t, "the same link named again", apply("linked-again", linkEvent(t, pool, root.Key, "", 3, deployLink)))
 	sweepInTx(t, pool, engine)
 	stillOpen(t, pool, root.Key, phase.Merging, "a second pass and the boot's sweep")
-	holdToldOnce(t, pool, root.Key, linkedPR, "a second pass and the boot's sweep")
+	holdToldOnce(t, pool, root.Key, linkedPR, record.PullRequestHoldOpen, "a second pass and the boot's sweep")
 
 	mustSpend(t, "the removal of the link", apply("unlinked", linkEvent(t, pool, root.Key, "", 4)))
 	closedDone(t, pool, root.Key, "the removal of the link")
 
 	for _, refused := range []struct {
-		name, wayOut string
-		read         intake.PullRequestLinkReadDone
+		refusal record.LinkRefusal
+		detail  string
+		read    intake.PullRequestLinkReadDone
 	}{
-		{"unserved", "Remove its link, or install on acme/deploy the App that is missing there.",
+		{record.LinkRefusedUnserved, "the implement App is not installed on acme",
 			intake.PullRequestLinkReadDone{Repo: deployLink.Repo, Number: deployLink.Number, Unserved: "the implement App is not installed on acme"}},
-		{"unreadable", "Remove its link, or make the pull request readable to Legion's Apps.",
+		{record.LinkRefusedUnreadable, "GitHub answered 404",
 			intake.PullRequestLinkReadDone{Repo: deployLink.Repo, Number: deployLink.Number, NotFound: true}},
 	} {
-		t.Run("a link held "+refused.name, func(t *testing.T) {
+		t.Run("a link held "+string(refused.refusal), func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Merging)
@@ -387,12 +416,9 @@ func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 			mustSpend(t, "the read of "+linkedPR, apply("read", read))
 			mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 			stillOpen(t, pool, root.Key, phase.Merging, "the merge of #42")
-			holdToldOnce(t, pool, root.Key, linkedPR, "the merge of #42")
-			if holds := noticesOf(t, pool, root.Key, "pr-holds-close"); !strings.Contains(holds[0].Reason, refused.wayOut) {
-				t.Fatalf("the pr-holds-close of the %s link = %q, want it to say %q", refused.name, holds[0].Reason, refused.wayOut)
-			}
+			refusalToldOnce(t, pool, root.Key, linkedPR, refused.refusal, refused.detail, "the merge of #42")
 			mustSpend(t, "the read again", apply("read-again", read))
-			holdToldOnce(t, pool, root.Key, linkedPR, "the read again")
+			refusalToldOnce(t, pool, root.Key, linkedPR, refused.refusal, refused.detail, "the read again")
 			mustSpend(t, "the removal of the link", apply("unlinked", linkEvent(t, pool, root.Key, "", 3)))
 			closedDone(t, pool, root.Key, "the removal of the link")
 		})
@@ -410,7 +436,7 @@ func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 			intake.PullRequestLinkReadDone{Issue: root.Key, Repo: deployLink.Repo, Number: deployLink.Number, NotFound: true}))
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		stillOpen(t, pool, root.Key, phase.Merging, "the merge of #42")
-		holdToldOnce(t, pool, root.Key, linkedPR, "the merge of #42")
+		refusalToldOnce(t, pool, root.Key, linkedPR, record.LinkRefusedUnreadable, "GitHub answered 404", "the merge of #42")
 		mustSpend(t, "the read again, merged", apply("read-merged-again", merged))
 		closedDone(t, pool, root.Key, "the read that takes the refusal back")
 	})

@@ -11,16 +11,15 @@ import (
 
 // A move into accepting starts no worker: accepting's role is the architect, so its row starts
 // nobody (effectsInto), and the phase-finished notice of the step before it is what tells the
-// architect that the issue waits for its acceptance (roles/architect-root.md: "the pass of the
-// step before it moves the issue to `accepting` ... That step's notice of it comes to you for the
-// root"). An owner's plan can put `acceptance:owner` right after the implementer or the tester
-// (plan/validate.go: "the tester, the reviewer and the acceptance in any order after the
+// architect that the issue waits for its acceptance (roles/architect.md: "the notice into
+// `accepting`"). An owner's plan can put `acceptance:owner` right after the implementer or the
+// tester (plan/validate.go: "the tester, the reviewer and the acceptance in any order after the
 // implementer"), so that notice can come from either of them.
 //
 // R5 of dispatch://INFRA-3686 makes a notice low only where its reader's act can wait for the
 // reader's next turn, and the spec's Design gives the reason a worker's phase-finished is low: "the
 // daemon has already started the next phase". Into accepting the daemon started no phase, and a
-// low notice wakes no released pod and starts no turn (go/architect-common.md), so the issue would
+// low notice wakes no released pod and starts no turn (roles/pod.md), so the issue would
 // wait in accepting until something else starts the architect's turn; in an earlier release every
 // notice starts one. So the notice of a move into accepting is med for the architect, whichever
 // step's pass made the move, as the reviewer's approval's is. The first case, a reviewer's

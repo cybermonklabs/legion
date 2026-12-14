@@ -15,9 +15,9 @@ import (
 // retryOfLook)), so a summary of the checking role that opens with "the retry of a look nobody
 // reported: " is taken for a retry the daemon named: the look's task says `woken_by: retry` and
 // gives the rest of the role's words as `retry_of`, a field, with no block, no author and no
-// time. The checking role's prompt reads those words as the daemon's (go/tester.md: "`named` for
-// a look your own `wake_at` started, with the summary you sent in its `summary` block, `retry`
-// for the retry of a look nobody reported, with `retry_of` naming why").
+// time. The checking role's prompt reads those words as the daemon's (roles/pod.md: "Another
+// author's words have their own labelled block, with their author, time and reference where
+// known").
 //
 // INFRA-3686's R1: "A daemon text … that carries words another author wrote (a person, another
 // session, a worker's summary) puts them in a block of their own after its facts, which names the

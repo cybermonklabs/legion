@@ -16,6 +16,7 @@ import (
 // take first in `first` (texts.TreeStalledFirst), and in `decide` the choices to ask a role what
 // it waits on and to move the tree's root to backlog (texts.TreeStalledChoices).
 func TestATreeStalledNoticeTellsTheControllerToReadTheTreeAsAField(t *testing.T) {
+	t.Parallel()
 	members := []record.Issue{
 		{Key: "LEGION-1230", Tree: "LEGION-1230", Phase: phase.Reviewing},
 		{Key: "LEGION-1231", Tree: "LEGION-1230", Phase: phase.Testing},

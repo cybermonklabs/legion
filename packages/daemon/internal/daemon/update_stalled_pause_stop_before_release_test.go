@@ -16,12 +16,11 @@ import (
 // An earlier release's update-stalled notice listed each claim with its state alone (daemon/podupdate.go:
 // waitingOf: "Each is marked with whether it has already answered this round") and said
 // nothing of who suspended a claim. The change marks a suspended claim with who suspended it, and
-// roles/controller-root.md reads the marks: "A suspended claim names who suspended it
-// (`suspended_by`): ... `released` is the daemon's idle release of the claim's pod". Its own
-// pauseStopped says why a claim a project's pause stopped must not be named so: "Named released,
-// such a claim would read as one an idle release suspended, which none did". INFRA-3686's R2: the
-// fields are "the state that the reader acts on that its event has"; a mark that names a
-// suspension the claim never had is the change stating a fact wrongly.
+// roles/controller.md reads the mark: "`suspended_by: released` is the daemon's idle release of
+// the claim's pod". Its own pauseStopped says why a claim a project's pause stopped must not be
+// named so: "Named released, such a claim would read as one an idle release suspended, which none
+// did". INFRA-3686's R2: the fields are "the state that the reader acts on that its event has"; a
+// mark that names a suspension the claim never had is the change stating a fact wrongly.
 //
 // stoppedByAPause reads the pause's stop of a claim it owes no launch through
 // store.StoppingPauseTx, which answers no pause once any release of the issue's pod is recorded

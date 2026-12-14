@@ -858,7 +858,7 @@ func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim
 // undelivered, or reached in a session the new launch does not keep. The hold
 // (record.MergeForwardHold) names the phase the issue stands at; that the worker stops writing the
 // workspace, merges nothing where it is the merger, and waits for the landed message, which
-// mergeForwardLanded sends it as the worker of that phase, is its prompt's (go/worker-common.md).
+// mergeForwardLanded sends it as the worker of that phase, is its prompt's (roles/pod.md).
 // The record's ask is left as it is. A tree that lingers tells nobody, and neither does a step
 // whose role the engine's deployment no longer defines (lostRole, which the hold decision reads:
 // holdOf), as mergeForwardWorker tells it nothing. Nor is a worker held whose claim is the asked

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // heldInVerifying fails the test unless key, after after, waits in verifying with no done written
@@ -106,15 +107,15 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 			mustSpend(t, "the link of "+linkedPR, apply("linked-6990", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 			readTheChecks(t, pool, apply, root.Key)
 			heldInVerifying(t, pool, root.Key, record.PullRequestHoldUnread, "the passing read of its checks while "+linkedPR+" holds its close unread")
-			holdToldOnce(t, pool, root.Key, linkedPR, "the link of "+linkedPR+" in verifying and the passing read of its checks")
+			holdToldOnce(t, pool, root.Key, linkedPR, record.PullRequestHoldUnread, "the link of "+linkedPR+" in verifying and the passing read of its checks")
 			mustSpend(t, "the read of "+linkedPR+", open", apply("read-6990-open", linkRead(root.Key, deployLink.Repo, deployLink.Number,
 				record.PullRequestOpen, "fix/deploy")))
 			heldInVerifying(t, pool, root.Key, record.PullRequestHoldOpen, "the read of "+linkedPR+" open")
-			holdToldOnce(t, pool, root.Key, linkedPR, "the read of "+linkedPR+" open")
+			holdToldOnce(t, pool, root.Key, linkedPR, record.PullRequestHoldUnread, "the read of "+linkedPR+" open")
 
 			clock.now = clock.now.Add(time.Minute)
 			tc.release(t, pool, apply, root.Key)
-			holdToldOnce(t, pool, root.Key, linkedPR, "the end of the hold")
+			holdToldOnce(t, pool, root.Key, linkedPR, record.PullRequestHoldUnread, "the end of the hold")
 		})
 	}
 }
@@ -255,14 +256,24 @@ func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 	return merge
 }
 
-// earlierRunToldNothing fails the test if LEGION-209's architect was told, by after, of #43's merge
-// as one of an earlier run (`pr-merged`, naming sjawhar/legion#43, that it merged before the run
-// began): no fact of a run records a merge GitHub made before it began, neither a read of a link
+// earlierRunToldNothing fails the test unless the pr-merged notices LEGION-209's architect holds by
+// after are of sjawhar/legion#43 alone, one at each phase of told, in order: each a merge of #43
+// told as GitHub made it, in a run that counts it, in the phase LEGION-209 then stood in. No fact
+// of a run records a merge GitHub made before it began, neither a read of a link
 // (earlierRunCause) nor a merge event delivered late (earlierRunChange), so none tells of one.
-func earlierRunToldNothing(t *testing.T, pool *pgxpool.Pool, after string) {
+func earlierRunToldNothing(t *testing.T, pool *pgxpool.Pool, after string, told ...phase.Phase) {
 	t.Helper()
-	if notices := noticesOf(t, pool, "LEGION-209", "pr-merged"); len(notices) != 0 {
-		t.Fatalf("after %s LEGION-209's architect was told %+v, want no notice of a merge from an earlier run", after, notices)
+	notices := noticesOf(t, pool, "LEGION-209", texts.PRMerged)
+	got := make([]string, 0, len(notices))
+	for _, notice := range notices {
+		got = append(got, notice.PullRequest+" in "+string(notice.Phase))
+	}
+	want := make([]string, 0, len(told))
+	for _, at := range told {
+		want = append(want, "sjawhar/legion#43 in "+string(at))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("after %s LEGION-209's architect was told the merges %q, want %q: no notice of a merge from an earlier run", after, got, want)
 	}
 }
 
@@ -343,14 +354,17 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 		// end, where set, follows drive in place of the run's way into merging that moves nothing
 		// into verifying, merge being what drive answered.
 		end func(t *testing.T, r *retroRig, merge time.Time)
+		// told is the phase of each pr-merged notice of #43 the run's architect holds at the end, a
+		// merge of #43 that counts in the run it was made in (earlierRunToldNothing).
+		told []phase.Phase
 	}{
 		{name: "a link removed and added again", drive: func(t *testing.T, r *retroRig) time.Time {
 			merge := relinkedEarlierRunMerge(t, r)
-			earlierRunToldNothing(t, r.pool, "the read of the new link of #43")
+			earlierRunToldNothing(t, r.pool, "the read of the new link of #43", phase.Done)
 			mustSpend(t, "the open of #44", r.apply("opened-44", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 44, Branch: "legion/" + child,
 				Base: "main", HeadSHA: "head-44", UpdatedAt: retroOpened.Add(4*time.Hour + 40*time.Minute)}))
 			return merge
-		}},
+		}, told: []phase.Phase{phase.Done}},
 		{name: "a merge event of a row the clear kept open", drive: func(t *testing.T, r *retroRig) time.Time {
 			r.root(t, phase.Implementing)
 			r.member(t, child, "LEGION-208", phase.Admitted, 43)
@@ -444,8 +458,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			}
 			r.readChecks("read:"+child, child, issueRecord(t, r.pool, child).Generation)
 			checkOf43(t, r, "the read of "+child+"'s checks")
-			earlierRunToldNothing(t, r.pool, "the move into verifying and the read of its checks")
-		}},
+		}, told: []phase.Phase{phase.Planning}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -453,6 +466,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			merge := tc.drive(t, r)
 			if tc.end != nil {
 				tc.end(t, r, merge)
+				earlierRunToldNothing(t, r.pool, "the move into verifying and the read of its checks", tc.told...)
 				return
 			}
 
@@ -471,7 +485,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			if got := issueAt(t, r.pool, child); got != phase.Merging {
 				t.Fatalf("after the boot's sweep %s stands in %s, want merging", child, got)
 			}
-			earlierRunToldNothing(t, r.pool, "the move into merging and the boot's sweep")
+			earlierRunToldNothing(t, r.pool, "the move into merging and the boot's sweep", tc.told...)
 		})
 	}
 }
@@ -802,7 +816,7 @@ func TestAReadThatFindsAClearedLinkOpenRecordsItAndItHoldsTheClose(t *testing.T)
 	mustSpend(t, "the merge of #43", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
 		HeadSHA: "head-" + child, MergedAt: retroOpened.Add(4*time.Hour + 30*time.Minute)}))
 	stillOpen(t, r.pool, child, phase.Merging, "the merge of #43 while "+linkedPR+" is open")
-	holdToldOnce(t, r.pool, child, linkedPR, "the merge of #43 while "+linkedPR+" is open")
+	holdToldOnce(t, r.pool, child, linkedPR, record.PullRequestHoldOpen, "the merge of #43 while "+linkedPR+" is open")
 
 	r.at(5*time.Hour + 10*time.Minute)
 	mustSpend(t, "a later read of "+linkedPR+", which sees its merge", r.apply("read-6990-merged",

@@ -9,10 +9,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
@@ -91,12 +93,15 @@ func capPromptReachesSecondClaim(t *testing.T) {
 					return engine.recordRound(t.Context(), tx, root, w, nil, nil)
 				})
 			}
-			assertCapPrompts(t, pool, root.Key, []record.CapPrompt{
-				{Role: claim.RoleImplementer, Claim: own},
-				{Role: claim.RoleImplementer, Claim: second},
-				{Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))},
-				{Role: claim.RoleReviewer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleReviewer))},
-			})
+			agents := []texts.CapPromptAgent{
+				{Role: claim.RoleImplementer, Agent: claim.Agent(claim.RoleImplementer), Topic: notify.RoleTopicPrefix + string(own)},
+				{Role: claim.RoleImplementer, Agent: "implementer-2", Topic: notify.RoleTopicPrefix + string(second)},
+				capTopicOf(t, root.Key, claim.RoleTester), capTopicOf(t, root.Key, claim.RoleReviewer)}
+			facts := capPromptFacts(root.Key, "a", agents, []claim.Agent{"tester"}, true,
+				[]claim.Agent{"implementer", "implementer-2", "tester", "reviewer"})
+			want := promptsTo(t, root.Key, facts, claim.RoleImplementer, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer)
+			want[1].Claim = second
+			assertCapPrompts(t, pool, root.Key, want)
 		})
 	}
 }

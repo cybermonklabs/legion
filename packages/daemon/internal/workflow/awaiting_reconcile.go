@@ -803,9 +803,9 @@ func stepInQuestion(steps []record.DesignStep, gates map[record.DesignStep]recor
 // wherever the step has a gate, whatever the act, its latest version, whether the gate is open and
 // whether it is armed. A step with no gate row (a question asked before any step was registered,
 // or the step after the one whose approval answered the wait) names no gate state (GateOpen is
-// nil), but on an approval it names whether the design gate is armed all the same (gate_armed),
-// whose meaning for whether a person approved is the root architect's prompt's
-// (go/architect-root.md). An open gate keeps texts.DesignApprovedWake word for word, since
+// nil), but on an approval it names whether the design gate is armed all the same (gate_armed):
+// where it is armed a person approved the document, and where it is not the design gate is off,
+// so no person approves it. An open gate keeps texts.DesignApprovedWake word for word, since
 // the daemon sends no design-approved notice to a root waiting on a person (applyArtifact,
 // gateRegistered), so this resume is that root's design-approved wake. A wait the gates.design: off
 // rule answered (gateOffAnswer) says so (GateOffAtAnswer), so it is never read as a person's

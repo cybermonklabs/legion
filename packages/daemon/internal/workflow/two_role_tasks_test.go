@@ -775,8 +775,8 @@ func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
 
 	prompts := hookPrompts(t, pool)
 	for _, prompt := range prompts {
-		if !strings.HasPrefix(prompt.Prompt, "task a: ") {
-			t.Fatalf("the hook prompt %+v names no task a: want each prompt of a's return to name task a", prompt)
+		if prompt.Task != "a" || prompt.Prompt != "Look again." {
+			t.Fatalf("the hook prompt %+v names no task a or not the hook's text: want each prompt of a's return to name task a with the hook's own text", prompt)
 		}
 	}
 	if want := []string{"implementer", "checker"}; !sameStrings(promptRoles(prompts), want) {

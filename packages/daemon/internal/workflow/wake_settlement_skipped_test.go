@@ -3,13 +3,14 @@ package workflow
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // With graph-only CI a pull_request run skips a job that a dispatched run of the same head ran and
@@ -20,9 +21,8 @@ import (
 // the failure from an earlier settlement of the head, and where the listener's record kept the
 // failed run beside the skipped one and the settlement names it in concluded_runs.
 //
-// Negative control: before the wake read the record's lists, the task of both rows said
-// `head1 had no failed or cancelled check; skipped "daemon-go": a skipped check ran nothing on
-// this head`.
+// Negative control: before the wake read the record's lists, the task of both rows named no check
+// that did not pass and daemon-go skipped, a skipped check that ran nothing on this head.
 func TestTheWakeTaskNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -49,9 +49,12 @@ func TestTheWakeTaskNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T) 
 			fact.CheckRuns = []record.AttemptRun{wordedRun("build", 1, "success"), skippedRun("daemon-go", 20)}
 			fact.Concluded = tc.older
 			rig.apply("settled", fact)
-			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1 failed daemon-go")
-			if task := wakeStarts(t, rig.pool)[0].Task; strings.Contains(task, `skipped "daemon-go"`) || strings.Contains(task, "no failed or cancelled check") {
-				t.Fatalf("the woken role's task = %q, want daemon-go named failed and not skipped: its skipped run ran nothing", task)
+			want := texts.PodWakeRecord{TaskHead: texts.TaskHead{Kind: texts.PodWake, Issue: "LEGION-208"}, Wake: pods.WakeChecks,
+				PullRequest: "sjawhar/legion#42", Head: "head1", Phase: phase.Implementing, NotPassed: []texts.CheckConclusion{failed("daemon-go")},
+				Passed: new(1), ListPassed: texts.ListPassed("sjawhar/legion", 42), StoppedBy: StoppedByRelease.word()}
+			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+			if task := wakeStarts(t, rig.pool)[0].Task; task != taskText(want) {
+				t.Fatalf("the woken role's task =\n%s\nwant daemon-go named failed and not skipped, its skipped run having run nothing:\n%s", task, taskText(want))
 			}
 			if got := recordedPR(t, rig.pool, "LEGION-208"); !slices.Equal(got.Failing, []string{"daemon-go"}) {
 				t.Fatalf("the record reads %q failing, want daemon-go", got.Failing)

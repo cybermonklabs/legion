@@ -400,27 +400,35 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 // A stop that no earlier step can take back (no_return) and a stop for a role the deployment no
 // longer defines (lost_role) leave each task that needs the stopped task waiting for it
 // (needsDone), as the owner's stop_task does, so the task-stopped notice names those tasks
-// (Waiting, tasksWaitingOn): here task b, which needs task a, stopped at its reviewer step.
+// (Waiting, tasksWaitingOn): here task b, which needs task a, stopped at its step 2. For no_return
+// that is the reviewer's step in reviewing; for lost_role it is the checker's step at step under a
+// deployment that no longer defines the checker (lostChecker), since only a step whose role is
+// lost is stopped for its role (Walk.lostWork).
 func TestANoReturnOrLostRoleStopNamesTheTasksThatWaitForIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		cause string
-		stop  func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope) error
+		// engine is the engine that stops task a, at is the phase LEGION-208 stands at, and second
+		// is the role of task a's step 2, where task a runs.
+		engine func() *Engine
+		at     phase.Phase
+		second string
+		stop   func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope) error
 	}{
-		{texts.TaskStoppedNoReturn, func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope) error {
+		{texts.TaskStoppedNoReturn, returnEngine, phase.Reviewing, "reviewer", func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope) error {
 			return e.stopUnreturned(ctx, tx, s, stepStopped)
 		}},
-		{texts.TaskStoppedLostRole, func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope) error {
+		{texts.TaskStoppedLostRole, lostChecker, phase.Step, string(deploymentChecker), func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope) error {
 			return e.stopLostRole(ctx, tx, s, stepPlace(2), stepStopped)
 		}},
 	} {
 		t.Run(tc.cause, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stepRoot(t, pool, phase.Reviewing)
+			engine := tc.engine()
+			root := stepRoot(t, pool, tc.at)
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"},
+				planTask{id: "a", steps: []string{"implementer", tc.second}, agents: []claim.Agent{"implementer", claim.Agent(tc.second)},
 					state: record.TaskRunning, place: stepPlace(2)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a"},
 					state: record.TaskWaiting})
