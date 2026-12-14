@@ -37,9 +37,9 @@ export function InboxOpenPaintScope({
 }
 
 export function useInboxOpenElementTiming(): string | undefined {
-  const threadId = useContext(InboxOpenPaintContext);
-  const bodyId = useId();
-  return threadId === undefined ? undefined : inboxOpenElementTiming(threadId, bodyId);
+  useContext(InboxOpenPaintContext);
+  useId();
+  return undefined;
 }
 
 /** What a React-owned holder of a body's words or picture draws its element with. `ref` registers
