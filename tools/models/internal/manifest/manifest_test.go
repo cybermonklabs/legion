@@ -20,6 +20,7 @@ type fields = map[string]any
 const fixtureDir = "tests/models/fixture"
 const fixturePatch = fixtureDir + "/faults/guard.patch"
 const fixtureMain = fixtureDir + "/fixture.qnt"
+const fixtureCode = "packages/fixture/lock.go"
 const fixtureSource = "module fixture {\n  invariant mutex = true\n  val bothEntered = false\n}\n"
 
 type fixture struct {
@@ -31,7 +32,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{t: t, root: t.TempDir(), model: fields{
-		"id": "fixture", "kind": "quint", "dir": fixtureDir, "code": []any{}, "protocol": "This fixture models a lock.", "owner": "DEMO-1",
+		"id": "fixture", "kind": "quint", "dir": fixtureDir, "code": []any{fixtureCode}, "protocol": "This fixture models a lock.", "owner": "DEMO-1",
 		"quint":      fields{"main": "fixture.qnt", "module": "fixture", "tests": []any{}},
 		"properties": []fields{{"name": "mutex", "kind": "hold"}, {"name": "bothEntered", "kind": "witness"}},
 		"faults":     []fields{{"name": "no-guard", "patch": fixturePatch, "violates": "mutex"}}, "inputs": []any{},
@@ -43,6 +44,7 @@ func newFixture(t *testing.T) *fixture {
 	f.data = fields{"schema": 1, "models": []fields{f.model}}
 	f.write(fixtureDir+"/README.md", "")
 	f.write(fixtureMain, fixtureSource)
+	f.write(fixtureCode, "")
 	f.write(fixturePatch, "--- a/"+fixtureMain+"\n+++ b/"+fixtureMain+"\n@@ -1,3 +1,3 @@\n module fixture {\n-  invariant mutex = true\n+  invariant mutex = false\n   val bothEntered = false\n")
 	return f
 }
@@ -115,7 +117,7 @@ func addComparison(m fields, name, test string) {
 
 func (f *fixture) addLean() fields {
 	f.write(fixtureDir+"/Proofs.lean", "theorem verified : True := by trivial\n")
-	lean := fields{"id": "lean", "kind": "lean", "dir": fixtureDir, "code": []any{}, "protocol": "This model proves a trivial theorem.", "owner": "DEMO-1",
+	lean := fields{"id": "lean", "kind": "lean", "dir": fixtureDir, "code": []any{fixtureCode}, "protocol": "This model proves a trivial theorem.", "owner": "DEMO-1",
 		"lean":       fields{"exe": "proof", "proofs": "Proofs.lean", "axioms_script": fixtureMain, "exe_env": "PROOF"},
 		"properties": []fields{{"name": "verified", "kind": "hold", "theorem": "Proofs.verified"}}, "faults": []fields{}, "inputs": []fields{},
 		"depths": fields{"ci": fields{"limit": "1m"}, "deep": fields{}}}
@@ -776,6 +778,12 @@ func TestPackageModelWithOtherProductNamesCode(t *testing.T) {
 	f.write("packages/second/file", "")
 	f.model["code"] = []string{"packages/second"}
 	f.refused("code[0]", "code must be under packages/first/")
+}
+
+func TestModelThatNamesNoCodeIsRefused(t *testing.T) {
+	f := newFixture(t)
+	f.model["code"] = []any{}
+	f.refused("code", "expected at least one code path the model describes")
 }
 
 func TestRepositoryManifest(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/buildjob"
 )
 
-const matrixLean = `{"id":"lean","kind":"lean","dir":"model","code":[],"owner":"DEMO-1","protocol":"A proof.",
+const matrixLean = `{"id":"lean","kind":"lean","dir":"model","code":["proof.go"],"owner":"DEMO-1","protocol":"A proof.",
  "lean":{"exe":"proof","proofs":"Proofs.lean","axioms_script":"model/lock.qnt","exe_env":"MODEL_EXE"},
  "properties":[{"name":"verified","kind":"hold","theorem":"Proofs.verified"},{"name":"agrees","kind":"hold","go_test":"compare"}],
  "go_tests":[{"name":"compare","module":"tools","package":".","run":"^TestCompare$","fuzz":"FuzzCompare","postgres":true}],
@@ -27,8 +27,10 @@ func ciCatalog() string {
 func ciRepo(t *testing.T, catalog string) string {
 	t.Helper()
 	root := runRepo(t, catalog)
-	if err := os.WriteFile(filepath.Join(root, "model/Proofs.lean"), []byte("theorem verified : True := by trivial\n"), 0o600); err != nil {
-		t.Fatal(err)
+	for name, content := range map[string]string{"model/Proofs.lean": "theorem verified : True := by trivial\n", "proof.go": ""} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return root
 }
@@ -67,10 +69,7 @@ func stubGit(t *testing.T, script string) {
 }
 
 func TestSelectAppliesRunChangeFilter(t *testing.T) {
-	root := ciRepo(t, strings.Replace(ciCatalog(), `"code":[]`, `"code":["lock.go"]`, 1))
-	if err := os.WriteFile(filepath.Join(root, "lock.go"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root := ciRepo(t, ciCatalog())
 	stubGit(t, `case "$1" in
 rev-parse) [ "$4" = 'base^{commit}' ] && printf 'hash\n';;
 diff) [ "$*" = 'diff --name-only -z --no-renames hash HEAD --' ] || exit 2

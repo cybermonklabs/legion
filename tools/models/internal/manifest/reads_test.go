@@ -156,8 +156,8 @@ func TestValidationInputsByModelGivesEachModelItsOwnInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []ModelInputs{
-		{Model: "fixture", Paths: []ReadPath{{fixtureDir, "model directory"}, {fixturePatch, "fault patch"}, {fixtureMain, "fault patch target"}}},
-		{Model: "lean", Paths: []ReadPath{{fixtureDir, "model directory"}, {fixtureDir + "/Proofs.lean", "Lean proofs file"}, {fixtureMain, "Lean axioms script path"}}},
+		{Model: "fixture", Paths: []ReadPath{{fixtureDir, "model directory"}, {fixtureCode, "modelled code path"}, {fixturePatch, "fault patch"}, {fixtureMain, "fault patch target"}}},
+		{Model: "lean", Paths: []ReadPath{{fixtureDir, "model directory"}, {fixtureCode, "modelled code path"}, {fixtureDir + "/Proofs.lean", "Lean proofs file"}, {fixtureMain, "Lean axioms script path"}}},
 	}
 	if !reflect.DeepEqual(byModel, want) {
 		t.Fatalf("inputs by model: %v, want %v", byModel, want)
@@ -193,7 +193,7 @@ func TestValidationInputsByModelGivesAGoComparisonsPathsTheirRoles(t *testing.T)
 		t.Fatal(err)
 	}
 	want := []ModelInputs{{Model: "fixture", Paths: []ReadPath{
-		{fixtureDir, "model directory"}, {fixturePatch, "fault patch"}, {fixtureMain, "fault patch target"},
+		{fixtureDir, "model directory"}, {fixtureCode, "modelled code path"}, {fixturePatch, "fault patch"}, {fixtureMain, "fault patch target"},
 		{"packages/example/go.mod", "Go module file"}, {"packages/example/check", "Go package directory"},
 		{"packages/lib", "Go workspace module"}, {"packages/other", "Go workspace module"}, {"packages/lib", "Go replacement path"},
 	}}}
@@ -202,8 +202,8 @@ func TestValidationInputsByModelGivesAGoComparisonsPathsTheirRoles(t *testing.T)
 	}
 }
 
-// A model that names no code, fault, input or Go test still reads its
-// directory, so no model's share is empty.
+// A model that names one code path and no fault, input or Go test reads that
+// path and its directory, so no model's share is empty.
 func TestAModelThatNamesNothingElseReadsItsDirectory(t *testing.T) {
 	f := newFixture(t)
 	f.model["faults"] = []fields{}
@@ -212,7 +212,7 @@ func TestAModelThatNamesNothingElseReadsItsDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []ModelInputs{{Model: "fixture", Paths: []ReadPath{{fixtureDir, "model directory"}}}}; !reflect.DeepEqual(byModel, want) {
+	if want := []ModelInputs{{Model: "fixture", Paths: []ReadPath{{fixtureDir, "model directory"}, {fixtureCode, "modelled code path"}}}}; !reflect.DeepEqual(byModel, want) {
 		t.Fatalf("inputs by model: %v, want %v", byModel, want)
 	}
 }

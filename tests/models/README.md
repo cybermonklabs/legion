@@ -19,7 +19,7 @@ The validator refuses unknown fields.
 | `protocol` | Nonempty sentence that says which protocol or code the model describes. |
 | `owner` | Dispatch key of the issue that owns the model. |
 | `dir` | Model directory, with a regular `README.md`, not a symlink or directory. |
-| `code` | Files or directories that the model describes. |
+| `code` | Nonempty array of the files or directories that the model describes. |
 | `quint.main` | Main Quint file relative to `dir`. |
 | `quint.module` | Main module in that file. |
 | `quint.tests` | Files relative to `dir` that contain `quint test` checks, or an empty array. |

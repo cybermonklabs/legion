@@ -180,6 +180,8 @@ func TestValidationInputsCoverTheFaultModule(t *testing.T) {
 	f.model["dir"] = dir
 	f.write(dir+"/README.md", "")
 	f.write(dir+"/fixture.qnt", fixtureSource)
+	f.write("packages/example/lock.go", "")
+	f.model["code"] = []any{"packages/example/lock.go"}
 	f.addFaultModule(faultModuleSource)
 	f.save()
 	var checked []string

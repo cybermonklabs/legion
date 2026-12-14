@@ -403,6 +403,9 @@ func (v validator) code(m object, dir string) error {
 	if err != nil {
 		return err
 	}
+	if len(paths) == 0 {
+		return v.error("code", "expected at least one code path the model describes")
+	}
 	for i, path := range paths {
 		field := fmt.Sprintf("code[%d]", i)
 		resolved, err := v.path(path, field, "", "path")
