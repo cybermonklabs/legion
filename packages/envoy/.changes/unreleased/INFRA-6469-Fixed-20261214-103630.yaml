@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    The listener no longer logs `session consumer filter left unchanged: the session's lock was
+    not free within the filter write's budget` when the write's budget had already ended before
+    the write began. A registration whose store work spent the route's 3.5 s budget, and whose
+    settle of the consumer filter then had no budget left, logged that line although nothing
+    held the session's lock. The listener now logs `session consumer filter left unchanged: the
+    filter write's budget had ended before the write began; the session's next heartbeat sets it`
+    (with `session_id`, `after` and `error`), and the lock line names only a lock that another
+    call held for the whole budget. The filter is left as before in both cases.
+time: 2026-12-14T10:36:30Z
+custom:
+    Issue: INFRA-6469

@@ -1213,10 +1213,10 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
 // The one failure it returns is a write whose last pass went unanswered because NATS is
 // reconnecting or the request was lost with its connection (unanswered, storedFilterWrite), with
 // the fence's end after it where storedFilterWrite names one. Every other end storedFilterWrite
-// answers - the session's lock not free within the budget, the fence's own ends - is logged there
-// and not returned here. The route answers the unanswered call as store work the bus did not
-// answer (writeStoreError), as a registration's consumer call that fails the same way is
-// answered (deliveryRefusal.unanswered).
+// answers - a budget that had ended before the write began, the session's lock not free within
+// the budget, the fence's own ends - is logged there and not returned here. The route answers the
+// unanswered call as store work the bus did not answer (writeStoreError), as a registration's
+// consumer call that fails the same way is answered (deliveryRefusal.unanswered).
 // envoy-client's retry removes the same topics again and sets the filter; a caller whose retry
 // finds the topics already gone, as Dispatch's unsubscribeSession does, calls this route no more,
 // and the filter waits for the session's next registration. ctx bounds the write:

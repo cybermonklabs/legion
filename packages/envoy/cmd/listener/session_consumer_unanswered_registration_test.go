@@ -19,10 +19,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -104,6 +106,43 @@ func TestARegistrationWhoseEntryWriteFailsLeavesTheConsumerFilteredOnTheStoredRo
 	requireFilteredOnStoredRow(t, rig, sessionID)
 	rig.store(t, "notifications.dispatch.issue.ENTRYFAILADD.comment")
 	rig.awaitPending(t, sessionID, 1)
+}
+
+// budgetEndedLine is what a write of a session consumer's filter logs when the budget it was
+// handed had ended before it began (storedFilterWrite).
+const budgetEndedLine = "session consumer filter left unchanged: the filter write's budget had ended before the write began; the session's next heartbeat sets it"
+
+// A registration whose budget ends before its row is written is answered 503, and the settle
+// behind it, handed that same ended budget (registerSession), says the budget had ended. It does
+// not say the session's lock was not free: nothing held that lock. That line once stood here, for
+// every registration whose store work spent its budget, and sent the reader of CI run
+// 49245854189 after a holder of the lock there never was. The budget ends where a loaded runner
+// ended that run's, between the registration's consumer call and its row write.
+func TestAnUnansweredRegistrationWhoseBudgetEndedSaysSoAndBlamesNoLock(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	const sessionID = "ses_budget_ended_settle"
+	fake := clocktest.New(time.Now())
+	rig.deps.clock, rig.deps.consumers.clock = fake, fake
+	var once sync.Once
+	rig.deps.consumers.afterRegisterFilter = func() {
+		once.Do(func() { fake.Advance(sendRequestBudget) })
+	}
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe",
+		strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
+	rig.deps.consumers.afterRegisterFilter = nil
+
+	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), context.DeadlineExceeded.Error()) {
+		t.Fatalf("status = %d, body = %s; want the 503 of a registration whose budget ended", recorder.Code, recorder.Body.String())
+	}
+	rig.requireOneLogLine(t, "WARN", budgetEndedLine, sessionID, map[string]any{
+		"after": filterAfterUnansweredRegistration,
+		"error": context.DeadlineExceeded.Error(),
+	})
+	if lines := rig.logLines(t, lockNotFreeLine, sessionID); len(lines) != 0 {
+		t.Fatalf("the settle logged %q though nothing held the session's lock: %v", lockNotFreeLine, lines)
+	}
 }
 
 // A registration this listener did not answer settles its consumer's filter on the row a writer
