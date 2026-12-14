@@ -124,13 +124,14 @@ function breach(category: string): Verdict {
 
 /** A tree that lints as the repository does, holding `files` (path from the tree's root, text),
  *  with each of `ceilings` added to its length file after the entries it already holds, as the
- *  generator writes them. */
+ *  generator writes them. With `capsAlone`, the length file holds the two caps and no ceiling. */
 function treeOf(
   files: Readonly<Record<string, string>>,
   {
     ceilings = [],
     reactTypes = false,
-  }: { ceilings?: readonly Ceiling[]; reactTypes?: boolean } = {}
+    capsAlone = false,
+  }: { ceilings?: readonly Ceiling[]; reactTypes?: boolean; capsAlone?: boolean } = {}
 ): string {
   const tree = realpathSync(scratch());
   writeFileSync(join(tree, ".gitignore"), "node_modules/\n");
@@ -138,8 +139,9 @@ function treeOf(
   const lengthsFile = join(tree, "packages/dispatch/biome-lengths.json");
   mkdirSync(dirname(lengthsFile), { recursive: true });
   cpSync(join(dispatchPackage, "biome-lengths.json"), lengthsFile);
-  if (ceilings.length > 0) {
+  if (ceilings.length > 0 || capsAlone) {
     const lengths = JSON.parse(readFileSync(lengthsFile, "utf8")) as { overrides: unknown[] };
+    if (capsAlone) lengths.overrides.splice(2);
     for (const { path, maxLines } of ceilings) {
       lengths.overrides.push({
         includes: [path],
@@ -222,24 +224,6 @@ async function expectCap(
   expect(await verdicts(treeOf(files), Object.keys(files))).toEqual(expected);
 }
 
-/** A production file of `packages/proof-editor/src` that Legion owns: one the root `biome.json`'s
- *  override for the editor's copied files names as an exception, so the linter runs on it. */
-function legionOwnedEditorFile(): string {
-  const root = JSON.parse(readFileSync(join(repositoryRoot, "biome.json"), "utf8")) as {
-    overrides: { includes?: string[] }[];
-  };
-  const copied = root.overrides.find((override) =>
-    override.includes?.includes("packages/proof-editor/src/**")
-  );
-  const owned = copied?.includes
-    ?.filter((include) => /^!packages\/proof-editor\/src\/[^/]+\.ts$/.test(include))
-    .map((include) => include.slice(1));
-  if (owned === undefined || owned.length === 0) {
-    throw new Error("the root biome.json names no Legion-owned file of packages/proof-editor/src");
-  }
-  return owned[0];
-}
-
 test(
   "a production file of web/src passes at 400 Biome lines and fails at 401",
   async () => {
@@ -264,18 +248,14 @@ test(
 );
 
 test(
-  "a legion-owned production file of proof-editor/src passes at 400 Biome lines and fails at 401",
+  "a production file of proof-editor/src passes at 400 Biome lines and fails at 401",
   async () => {
-    const owned = legionOwnedEditorFile();
-    const files = { [owned]: linesOf(401), "packages/proof-editor/tests/at-cap.ts": linesOf(400) };
-    expect(await verdicts(treeOf(files), Object.keys(files))).toEqual({
-      [owned]: [tooLong(401, 400)],
-      "packages/proof-editor/tests/at-cap.ts": [],
-    });
-    const atCap = { [owned]: linesOf(400) };
-    expect(await verdicts(treeOf(atCap), [owned])).toEqual({ [owned]: [] });
+    await expectCap(400, [
+      ["packages/proof-editor/src/at-cap.ts", "packages/proof-editor/src/over-cap.ts"],
+      ["packages/proof-editor/tests/at-cap.ts", "packages/proof-editor/tests/over-cap.ts"],
+    ]);
   },
-  rowLimit("short", "short")
+  rowLimit("short")
 );
 
 test(
@@ -389,16 +369,16 @@ test(
 );
 
 test(
-  "a copied proof-editor file stays outside every lint rule",
+  "a copied file of proof-editor/src takes the four rules",
   async () => {
-    // The Legion-owned file beside it takes the same text and all four rules, so the copied file's
-    // empty verdict is the editor's override at work and not a plant Biome cannot read.
-    const owned = legionOwnedEditorFile();
-    const copied = "packages/proof-editor/src/copied-module.ts";
-    const files = { [copied]: everyBreach(401), [owned]: everyBreach(401) };
-    expect(await verdicts(treeOf(files, { reactTypes: true }), Object.keys(files))).toEqual({
-      [copied]: [],
-      [owned]: [
+    // `packages/proof-editor/copies/diffs/src/typed-block-commands.ts.patch` records this file as
+    // a copy. The tree's length file holds the two caps alone, so no ceiling of the repository's
+    // hides the length diagnostic.
+    const copied = "packages/proof-editor/src/typed-block-commands.ts";
+    const files = { [copied]: everyBreach(401) };
+    const tree = treeOf(files, { reactTypes: true, capsAlone: true });
+    expect(await verdicts(tree, [copied])).toEqual({
+      [copied]: [
         tooLong(401, 400),
         breach(deprecatedRule),
         breach(nestedRule),

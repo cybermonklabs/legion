@@ -67,6 +67,8 @@ function lintTree(files: Record<string, string>): string {
   mkdirSync(join(tree, "e2e"), { recursive: true });
   mkdirSync(join(tree, dirname(CHECK)), { recursive: true });
   copyFileSync(join(dispatch, "package.json"), join(tree, "package.json"));
+  // The root biome.json extends it, and Biome stops on a missing extended file.
+  copyFileSync(join(dispatch, "biome-lengths.json"), join(tree, "biome-lengths.json"));
   copyFileSync(join(dispatch, CHECK), join(tree, CHECK));
   symlinkSync(join(dispatch, "node_modules"), join(tree, "node_modules"));
   for (const [path, text] of Object.entries(files)) {

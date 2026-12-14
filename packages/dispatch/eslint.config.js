@@ -18,9 +18,7 @@ export default [
     languageOptions: {
       parser: tseslint.parser,
       parserOptions: {
-        projectService: {
-          allowDefaultProject: ["web/src/features/margin/MentionComposer.margin.test.tsx"],
-        },
+        projectService: true,
         tsconfigRootDir: import.meta.dirname,
       },
     },

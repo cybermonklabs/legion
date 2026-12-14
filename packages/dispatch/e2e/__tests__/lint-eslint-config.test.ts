@@ -291,24 +291,35 @@ test(
 );
 
 test(
-  "a web/src file lints with type information and no parser error",
+  "a web/src file lints with type information from the program that holds it, and no parser error",
   async () => {
-    // The package's program shadows MentionComposer.margin.test.tsx with the .ts file of the same
-    // base name: TypeScript takes one file of a base name from its globs. So the tree's program
-    // takes the package's two globs and the shadowed pair, the .tsx file reaches ESLint through
-    // the configuration's `allowDefaultProject`, and the switch rule, which needs a type, reports
-    // in each file where a parser error would stand in its place.
-    const pair = [
-      "packages/dispatch/web/src/features/margin/MentionComposer.margin.test.ts",
+    // The package's tsconfig.json lists no file and references its programs, so the type
+    // information of a web/src file comes from the referenced program that holds it. The switch
+    // rule, which needs a type, reports in each file where a parser error would stand in its place.
+    const planted = [
       "packages/dispatch/web/src/features/margin/MentionComposer.margin.test.tsx",
+      "packages/dispatch/web/src/features/margin/margin-sides.ts",
     ];
-    const tree = lintTree(Object.fromEntries(pair.map((path) => [path, unmatchedSide])), {
-      include: ["web/src/**/*.ts", "web/src/**/*.tsx"],
-    });
-    const { code, output, problems } = await lint(tree, pair);
+    const tree = lintTree(Object.fromEntries(planted.map((path) => [path, unmatchedSide])));
+    const dispatch = join(tree, "packages/dispatch");
+    const program = {
+      ...compilerOptions,
+      noEmit: false,
+      composite: true,
+      emitDeclarationOnly: true,
+    };
+    writeFileSync(
+      join(dispatch, "web/tsconfig.app.json"),
+      `${JSON.stringify({ compilerOptions: program, include: ["src/**/*.ts", "src/**/*.tsx"] }, null, 2)}\n`
+    );
+    writeFileSync(
+      join(dispatch, "tsconfig.json"),
+      `${JSON.stringify({ files: [], references: [{ path: "web/tsconfig.app.json" }] }, null, 2)}\n`
+    );
+    const { code, output, problems } = await lint(tree, planted);
     expect({ code, problems }, output).toEqual({
       code: 1,
-      problems: pair.map((path) => `${path}:4 ${switchRule}`),
+      problems: planted.map((path) => `${path}:4 ${switchRule}`).sort(),
     });
   },
   rowLimit("short")

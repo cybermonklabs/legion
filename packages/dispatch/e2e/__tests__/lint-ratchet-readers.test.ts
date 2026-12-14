@@ -220,9 +220,7 @@ test(
       ...Object.fromEntries(
         Object.entries(capturedLengths).map(([path, lines]) => [path, linesOf(lines)])
       ),
-      // Neither takes a ceiling: the root's override turns the linter off for the editor's
-      // copied files, and the generator reads only the two packages.
-      "packages/proof-editor/src/copied-long.ts": linesOf(1500),
+      // It takes no ceiling: the generator reads only the two packages.
       "scripts/long-script.ts": linesOf(1500),
     });
     expect(await generated(measured)).toEqual(capturedLengthsFile);
