@@ -1,17 +1,18 @@
 # jobs: the remote checks of the textarea list keys
 
-Three checks of Dispatch's textarea list keys: `web` and `compare`, each in one Job, and `browser`, in one Job per shard of its rows (one Job at `--shard 1/1`, the default).
+Four checks of Dispatch's textarea list keys: `web` and `compare`, each in one Job; `browser`, in one Job per shard of its rows; and `census`, each of the two key censuses of `zz-compare/reader-steps.ts` in one Job per shard of the set's texts.
+At `--shard 1/1`, the default, the browser check or a census set runs in one Job.
 The deployment's `legion-remote-test.sh` makes the Job and stores its outputs.
 This directory holds what the Job runs, nothing of the runner: the runner, the namespace and the project are inputs.
 
-`launch.sh` starts one check, or one shard of the browser check, from the machine where the runner runs.
+`launch.sh` starts one check, or one shard of the browser check or of a census set, from the machine where the runner runs.
 It tests an exact pushed commit of the application (`--head`) with the scripts of an exact commit of the tools branch (`--tools`), which holds this directory and `zz-compare/`.
 
 ## Inputs
 
 | Flag | Required | Meaning |
 | --- | --- | --- |
-| `--kind web\|browser\|compare` | yes | the check |
+| `--kind web\|browser\|compare\|census` | yes | the check |
 | `--head <sha>` | yes | the pushed application commit to test, 40 hex |
 | `--base <sha>` | yes | the base commit, 40 hex: `web` compares pmdoc's writers against it |
 | `--tools <sha>` | yes | the pushed tools-branch commit, 40 hex |
@@ -22,20 +23,22 @@ It tests an exact pushed commit of the application (`--head`) with the scripts o
 | `--merge-with <sha>` | no | a commit merged into `--head` before the first step, such as the base branch's tip |
 | `--texts <regex>` | no, `compare` only | compare only the generated texts whose id matches |
 | `--shards <n>` | no, `compare` only | collect processes of the head comparison (default 4) |
-| `--shard <i>/<n>` | no, `browser` only | run shard i of n of the browser rows, 1 ≤ i ≤ n (default `1/1`, every row); [browser](#browser) says which rows |
+| `--set 1\|2` | `census` only, and required there | the census set |
+| `--shard <i>/<n>` | no, `browser` and `census` only | run shard i of n of the browser rows or of the census set's texts, 1 ≤ i ≤ n (default `1/1`, every row or text); [browser](#browser) and [census](#census) say which rows or texts |
 | `--cpus`, `--mem`, `--work-disk`, `--expect-secs`, `--deadline` | no | the Job's size (below) |
-| `--title <text>`, `--owner <login>` | no | passed to the runner; a browser shard of n > 1 adds ` shard i/n` to the title, its default `<kind> <head's first 12>` or the one given |
+| `--title <text>`, `--owner <login>` | no | passed to the runner; a census Job adds ` set k` and a shard of n > 1 adds ` shard i/n` to the title, its default `<kind> <head's first 12>` or the one given |
 | `--dry-run` | no | the runner renders and checks the Job and makes none |
 
-`launch.sh` refuses (exit 64) a missing required input, a commit that is not 40 lower-case hex, `--texts` or `--shards` outside `compare`, `--shard` outside `browser` or not `i/n` with 1 ≤ i ≤ n, and an `--expect-secs` above `--deadline`.
+`launch.sh` refuses (exit 64) a missing required input, a commit that is not 40 lower-case hex, `--texts` or `--shards` outside `compare`, `--set` outside `census`, a `census` without `--set 1` or `--set 2`, `--shard` outside `browser` and `census` or not `i/n` with 1 ≤ i ≤ n, and an `--expect-secs` above `--deadline`.
 
-Default sizes, for `browser` those of each shard's Job; each is a choice for one run, not a limit on what a check covers:
+Default sizes, for `browser` and `census` those of each shard's Job; each is a choice for one run, not a limit on what a check covers:
 
 | Check | CPUs | Memory | Work disk | Expected seconds | Deadline |
 | --- | --- | --- | --- | --- | --- |
 | `web` | 3 | 8Gi | 20Gi | 2400 | 7200 |
 | `browser` | 2 | 6Gi | 20Gi | 3300 | 10800 |
 | `compare` | 4 | 10Gi | 20Gi | 3600 | 21600 |
+| `census` | 2 | 6Gi | 20Gi | 3600 | 10800 |
 
 ## How a Job runs
 
@@ -44,7 +47,7 @@ The runner checks out `--head` at `/work/src` and runs the command there as the 
 `/work` itself is root's; the run writes only to the directories the runner gives the test user: `/work/src`, `/work/tmp`, `/work/cache`, `/work/out` (through `--artifacts`) and `RUNNER_TEMP` (`/work/runner-temp`, set for every step).
 The command:
 
-1. exports the inputs as `JOB_KIND`, `JOB_HEAD`, `JOB_BASE`, `JOB_TOOLS`, `JOB_MERGE_WITH`, `JOB_SHARDS`, `JOB_TEXTS` and `JOB_SHARD` (`1/1` when `--kind browser` has no `--shard`, empty for the other kinds);
+1. exports the inputs as `JOB_KIND`, `JOB_HEAD`, `JOB_BASE`, `JOB_TOOLS`, `JOB_MERGE_WITH`, `JOB_SHARDS`, `JOB_TEXTS`, `JOB_SHARD` (`1/1` when `--kind browser` or `census` has no `--shard`, empty for the other kinds) and `JOB_SET` (empty outside `census`);
 2. stops unless `RUNNER_TEMP` names a directory;
 3. fetches `--tools` by its SHA from the repository the runner cloned into `$RUNNER_TEMP/tools`, and stops unless that is the exact commit;
 4. runs `python3 -u $RUNNER_TEMP/tools/jobs/<kind>.py`.
@@ -219,6 +222,7 @@ A title in a start line, log, error or source excerpt does not count: its JSON t
 Every row that must pass, the control rows with `expect` 0 included, carries its `titles` in its manifest, frozen from the specs' identities; a row without them does not hold, and the verdict never reads the expected titles from the tests that ran, so a deleted or renamed test stays a missing title.
 A row that must fail holds on exit 1 with at least one test failed, each failed test's report naming an assertion's error, and no test interrupted or unrun.
 The run prints one `ROW <label> exit=… expect=… held=…` line per row of its shard and `BROWSER_RESULT {"failed": [groups], "wrong_controls": [rows]}`, and fails when either list is not empty.
+After each row that does not hold, it prints `ROW_ERRORS <label> [...]`: each failed test with each error's spec line and the start of its message, colour codes removed, so that a run cut off by its deadline still keeps the cause of each failure.
 
 ### compare
 
@@ -229,11 +233,7 @@ Each step must answer as stated; the first that does not ends the run.
 3. `fetch-reader-sequential`, `fetch-reader-current`: exact source bytes at e8f39140 and 3b38c073. `reader-equivalence-control` runs `reader-equivalence.ts --control raw` on one real chain witness and must exit 1 with different expected/actual readings, not a setup error.
 4. `reader-equivalence`: all 51,864 audit entries, every generated text, eight known counterexamples and 64 supplemental outlines; exit 0. Agreeing pinned readers are both required; explicit editor evidence selects a reader only where the references disagree. Quality-review uses 3b38c073; seed-7 and quoted cascades K1–6 use e8f39140. Unresolved disagreement exits 2. Whole-text counts cover 32 families at 10/20/40, including rejected prefixes, the quoted lazy tail, and intervening bullet or numbered marker-only lines both directly and through quotes inside dependent chains. Choices, exceptions and growing work are recorded distinctly in `compare/reader-equivalence.json`.
 5. `reader-steps`: `zz-compare/reader-steps.ts /work/src /work/out/compare/reader-steps.json`, every generated Enter at its exact offset. It counts the actual form 1–4, named refusal X1–X4 or browser-owned Enter from copied-helper instrumentation, and compares every copied output, text and caret with the real exported key. Any unlisted result, exception, coverage error or shadow mismatch fails; exit 0 requires the full set. `--texts <regexp>` is bounded feedback only and exits 3 on a clean partial run, never full qualification.
-   Then `reader-steps-set1` and `reader-steps-set2` run the same census with `--set 1` and `--set 2`, each as one process with no shards, into `compare/reader-steps-set1.json` and `compare/reader-steps-set2.json`.
-   Set 1 presses Enter at every caret, 0 through the text's length, of the 37,953 texts frozen in `zz-compare/key-census-set1.json.gz` (1,757,052 carets); set 2 presses it at each candidate start of the words, inside them and at their end on every list item line of the 51,864 audit entries, the generated texts and the reviewer's 40,813 probe-data LF texts. Both press each text in its LF form, as a textarea's value holds it, and record each text that held CR; `zz-compare/README.md` defines both.
-   A throw from the real key or the copied key is an unlisted result, recorded with its text, caret and error.
-   Each step must exit 0: no unlisted result, shadow mismatch or coverage gap.
-   Their runtime is not yet measured.
+   The same census over sets 1 and 2 runs in the census check ([census](#census)), in Jobs of its own that can run at the same time as this one.
 6. `fixtures`: `bun $RUNNER_TEMP/tools/zz-compare/fixtures.ts /work/src` in `packages/proof-editor`, the tool's fixtures and classifier controls; exit 0.
 7. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1; its observed exit goes to `compare/<name>/run-job-exit`), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find that exit, a failing gate and the failures the control is for).
 8. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).
@@ -252,17 +252,48 @@ The first four proofs read each case's comparison right after the key and its ty
 Every proof first needs one failing gate (`failing_gate`): the observed exit 1 in `run-job-exit`, and as the last gate line of `compare-go/summary.txt` either `GATE: FAIL (N unnamed differing cases…)` or `GATE: PARTIAL (...; N unnamed differing cases among those compared)`, with N greater than zero in both. A run that stopped before its comparison, or a gate that fails on coverage alone with no unnamed differing case, does not count as the control's failure.
 It prints one `KEPT_TASK_OFFENDING {"textId", "cases": [{"id", "scope", "failing_paths", "emitted_paths"}]}` line per text, and writes each failing case, as the tool wrote it, to `compare/kept-task/kept-task-offending.jsonl`.
 
+### census
+
+The census of compare's step 5 over two more sets of texts, which the compare check ran as its steps `reader-steps-set1` and `reader-steps-set2` until set 1 alone outlasted that check's deadline.
+Each Job runs one shard of one set, `--set k --shard i/n`; the shards of both sets and the compare check can run at the same time.
+Each step must answer as stated; the first that does not ends the run.
+
+1. `install-head`, `contracts`.
+2. `reader-steps-set<k>`: `zz-compare/reader-steps.ts /work/src /work/out/census/reader-steps-set<k>-<i>-of-<n>.json --set <k> --slice <i>/<n>` in `packages/proof-editor`, the census over slice i of n of set k's texts.
+   Set 1 presses Enter at every caret, 0 through the text's length, of the 37,953 texts frozen in `zz-compare/key-census-set1.json.gz` (1,757,052 carets); set 2 presses it at each candidate start of the words, inside them and at their end on every list item line of the 51,864 audit entries, the generated texts and the reviewer's 40,813 probe-data LF texts. Both press each text in its LF form, as a textarea's value holds it, and record each text that held CR; `zz-compare/README.md` defines both.
+   A throw from the real key or the copied key is an unlisted result, recorded with its text, caret and error.
+   At `1/1` the slice is the whole set, which must exit 0 (`PASS`): no unlisted result, shadow mismatch or coverage gap.
+   A slice of n > 1 must exit 3 (`PARTIAL`): no unlisted result, shadow mismatch or coverage gap among its texts, and the rest of the set left out.
+
+#### Slices
+
+`--slice i/n` deals the texts of the set into n slices of about the same cost (`slicePlans` in `reader-steps.ts`).
+A text costs its Enter rows times 341 plus its length in UTF-16 units: in the eight set-1 census Jobs at tools `f82f2421`, one Enter took about 4.9 ms plus 14.5 µs per unit of its text, so set 1's few texts of several thousand units outweigh thousands of short ones.
+Costliest first, the earlier in the set on a tie, each text goes to the slice whose cost is the lowest so far, the lower slice on a tie; each slice presses its texts in the set's order.
+The slices of one n are disjoint and together hold every text of the set once, and the rule reads nothing but the set, so every shard at the same tested tree and tools commit deals the same slices.
+Cut by position instead, the slices would spread set 1's long texts unevenly: under the same costs, round-robin slices of set 1 at n = 6 range from 1,617 s to 4,010 s, where the slices dealt by cost take 3,128 s each.
+
+The census's `READER_STEPS` log line holds `set`, `slice` (`{"count", "index"}`), `coverage.all` and `coverage.expected` (the set's and the slice's texts and Enter rows), and `idSums`: `all` and `selected`, the sum modulo 2^256 of the SHA-256 of each text id of the set and of the slice.
+The census check of set k passes when, for one n, each of the n shards `1/n` to `n/n` of set k exits 0, all at the same `--head`, `--tools` and `--merge-with` (so their `TESTED` commit and tree are the same), their `READER_STEPS` lines name set k and the same `coverage.all` and `idSums.all`, and their slices' texts, Enter rows and `idSums.selected` add up to the set's.
+Counts alone would also add up if one text were left out and another pressed twice; the id sums would then add up too only by a chance of about 2^-256.
+[Commands](#commands) gives the launches and a check of this rule.
+
+Choose n so that one shard's run takes less than half of `--deadline`, so that the runner's retry of a lost pod still fits.
+By the same costs, set 1 takes about 18,800 s of census in one process and set 2 about 2,900 s; each Job adds about 3 minutes of setup, install, contracts and reading its set, and one f82f2421 Job took 39% longer than its cost.
+Six shards of set 1 and two of set 2 take about 3,300 s and 1,650 s each, under 4,600 s even 40% slower, within half of the default 10,800 s deadline.
+
 ## Outputs
 
 - `--out`: the runner's copy of the Job's log, with every line above, ending `LEGION_REMOTE_TEST_EXIT=<code>`.
 - The runner stores `/work/out` as the run's `artifacts.tar.gz`; its log names the object and its sha256. It holds:
-  - `results.json`: the inputs, the tested commit, tree and parents, each step's name, command, directory, log, exit, expected exit where that is not 0, and seconds, `failure` where the run failed, and the check's own records: `shard` (the `BROWSER_SHARD` record), `rows` (with required, passed, missing and skipped titles for rows that must pass), `entries` (each built client's entry bundle) and `probes` (each probe's sha256) for `browser`, `controls` and `comparison` for `compare`;
+  - `results.json`: the inputs, the tested commit, tree and parents, each step's name, command, directory, log, exit, expected exit where that is not 0, and seconds, `failure` where the run failed, and the check's own records: `shard` (the `BROWSER_SHARD` record), `rows` (with required, passed, missing and skipped titles for rows that must pass), `entries` (each built client's entry bundle) and `probes` (each probe's sha256) for `browser`, `controls` and `comparison` for `compare`, `census` (the set and slice that ran clean) for `census`;
   - `logs/<step>.log`, and `logs/postgres.log` for `browser`;
   - `web/contracts-dist/`, `web/web-dist/` for `web`;
   - `browser/test-results/<row>/` for `browser`: Playwright's output, traces of failed tests among it;
   - `browser/reports/<row>.json` for `browser`: Playwright's structured test outcomes, written separately from its line report;
   - `browser/build/` for `browser`, after the server and the tested tree's client are built: `dispatch-e2e`, `web-dist/`, `contracts-dist/` and `tested.json` (the tested commit, tree and parents), so another run can drive that exact build.
-  - `compare/<control>/` and `compare/head/` for `compare`: everything `run-job.sh` wrote, `compare-go/results.jsonl` and `summary.txt` among it;
+  - `compare/<control>/` and `compare/head/` for `compare`: everything `run-job.sh` wrote, `compare-go/results.jsonl` and `summary.txt` among it, and `compare/reader-steps.json`;
+  - `census/reader-steps-set<k>-<i>-of-<n>.json` for `census`: the census output of the slice, which `zz-compare/README.md` describes, with `slice` and `idSums` as in [Slices](#slices);
   - the runner's own files, such as `usage.tsv`.
 
 ## Exit statuses
@@ -297,8 +328,8 @@ bash jobs/launch.sh --kind compare --head <head> --base <base> --tools <tools> \
 
 The fixtures and the six negative controls run in this run too; only the head comparison is narrowed.
 
-Before the work is complete, run each check once over everything, the browser check on the head merged with the base branch's tip.
-The browser check runs in n shards, here three, whose Jobs may run at the same time:
+Before the work is complete, run each check once over everything, the browser check on the head merged with the base branch's tip, and the census at the compare run's `--head`, `--tools` and `--merge-with`.
+The browser check runs in n shards, here three, set 1 of the census in six and set 2 in two ([Slices](#slices) says why); all these Jobs may run at the same time:
 
 ```sh
 bash jobs/launch.sh --kind web --head <head> --base <base> --tools <tools> \
@@ -311,6 +342,22 @@ bash jobs/launch.sh --kind browser --shard 3/3 --head <head> --base <base> --mer
   --runner <runner> --namespace <namespace> --project <project> --out <browser log 3>
 bash jobs/launch.sh --kind compare --head <head> --base <base> --tools <tools> \
   --runner <runner> --namespace <namespace> --project <project> --out <compare log>
+bash jobs/launch.sh --kind census --set 1 --shard 1/6 --head <head> --base <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <set 1 log 1>
+bash jobs/launch.sh --kind census --set 1 --shard 2/6 --head <head> --base <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <set 1 log 2>
+bash jobs/launch.sh --kind census --set 1 --shard 3/6 --head <head> --base <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <set 1 log 3>
+bash jobs/launch.sh --kind census --set 1 --shard 4/6 --head <head> --base <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <set 1 log 4>
+bash jobs/launch.sh --kind census --set 1 --shard 5/6 --head <head> --base <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <set 1 log 5>
+bash jobs/launch.sh --kind census --set 1 --shard 6/6 --head <head> --base <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <set 1 log 6>
+bash jobs/launch.sh --kind census --set 2 --shard 1/2 --head <head> --base <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <set 2 log 1>
+bash jobs/launch.sh --kind census --set 2 --shard 2/2 --head <head> --base <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <set 2 log 2>
 ```
 
 Read each run's exit from `launch.sh` itself, not through a pipe, and its verdict from the `RESULT` line and `results.json`.
@@ -346,6 +393,42 @@ EOF
 ```
 
 It exits 0 and prints `BROWSER_SHARDS_PASS` with the shards' common inputs only when the rule holds; check that those inputs name the tools commit of this checkout.
+
+Check the census rule of [Slices](#slices) once over the six logs of set 1 and once over the two of set 2; this check needs no checkout:
+
+```sh
+python3 - <set 1 log 1> <set 1 log 2> <set 1 log 3> <set 1 log 4> <set 1 log 5> <set 1 log 6> <<'EOF'
+import json, sys
+
+def last(log, prefix):
+    lines = [line for line in open(log).read().splitlines() if line.startswith(prefix)]
+    assert lines, log + ' has no ' + prefix + 'line'
+    return lines[-1][len(prefix):]
+
+logs = sys.argv[1:]
+inputs = {last(log, 'JOB_INPUTS ') for log in logs}
+assert len(inputs) == 1, 'the shards ran with different inputs'
+assert next(iter(inputs)).startswith('kind=census '), 'the logs are not census logs'
+assert len({last(log, 'TESTED ') for log in logs}) == 1, 'the shards tested different trees'
+assert all(json.loads(last(log, 'RESULT '))['exit'] == 0 for log in logs), 'a shard did not pass'
+census = [json.loads(last(log, 'READER_STEPS ')) for log in logs]
+assert len({record['set'] for record in census}) == 1, 'the shards ran different sets'
+slices = sorted((record['slice']['index'], record['slice']['count']) for record in census)
+assert slices == [(i, len(logs)) for i in range(1, len(logs) + 1)], 'not the slices 1/n to n/n of one n'
+assert len({json.dumps([record['coverage']['all'], record['idSums']['all']], sort_keys=True) for record in census}) == 1, 'the shards read different sets'
+whole = census[0]['coverage']['all']
+for count in ('texts', 'enterRows'):
+    assert sum(record['coverage']['expected'][count] for record in census) == whole[count], 'the slices do not add up to the set in ' + count
+selected = sum(int(record['idSums']['selected'], 16) for record in census) % 2 ** 256
+assert selected == int(census[0]['idSums']['all'], 16), 'the slices do not hold each text of the set once'
+verdict = 'PASS' if len(logs) == 1 else 'PARTIAL'
+assert all(not record['failures'] and record['verdict'] == verdict for record in census), 'a slice did not run clean'
+print('CENSUS_SHARDS_PASS set ' + census[0]['set'] + ', ' + str(len(logs)) + ' shards, ' + str(whole['texts']) + ' texts, '
+      + str(whole['enterRows']) + ' Enter rows, ' + inputs.pop())
+EOF
+```
+
+It exits 0 and prints `CENSUS_SHARDS_PASS` with the set, its size and the shards' common inputs only when the rule holds; check that those inputs are the compare run's and name the tools commit meant.
 
 After the checkout's dependencies are installed, run the narrow verdict smoke in a remote runner Job:
 

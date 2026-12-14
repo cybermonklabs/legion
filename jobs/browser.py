@@ -35,7 +35,9 @@ the row's frozen `titles`, each once, each passed: no title missing, skipped, fa
 or not listed. A fail is exit 1 with each failed test's report naming an assertion's error and no
 test interrupted or unrun. Steps 1-4
 end the run at the first failure; steps 5 and 6 run every row of the shard and the run fails when
-any of them did not hold, so its verdict covers the shard's rows alone. The run prints
+any of them did not hold, so its verdict covers the shard's rows alone. After a row that did not
+hold, the run prints `ROW_ERRORS <label> [...]`, each failed test with each error's spec line and
+the start of its message. The run prints
 `BROWSER_RESULT {"failed": [...], "wrong_controls": [...]}` and writes
 each row's exit, totals, failed tests and verdict to results.json (`rows`), and Playwright's
 output to /work/out/browser/test-results/. lib/job.py says what else the run writes and how it
@@ -213,6 +215,29 @@ def copy_probes(job, dispatch):
     job.persist()
 
 
+def report_tests(suites):
+    """Each test of a Playwright JSON report's `suites`, with its spec's title."""
+    for suite in suites:
+        for spec in suite.get('specs', []):
+            for test in spec['tests']:
+                yield spec['title'], test
+        yield from report_tests(suite.get('suites', []))
+
+
+def failed_errors(report):
+    """Each test of `report` with a result that did not pass, with each error's spec line and the
+    start of its message, colour codes removed, cut to 800 characters."""
+    failed = []
+    for title, test in report_tests(report['suites']):
+        results = [result for result in test['results'] if result['status'] != 'passed']
+        errors = [{'line': (error.get('location') or {}).get('line'),
+                   'message': re.sub(r'\x1b\[[0-9;]*m', '', error.get('message', ''))[:800]}
+                  for result in results for error in result.get('errors', [])]
+        if results:
+            failed.append({'title': title, 'errors': errors})
+    return failed
+
+
 def row_verdict(verdicts, row, code, log_text, report):
     """The application's row verdict, with a pass also held to Playwright's JSON report.
 
@@ -224,17 +249,10 @@ def row_verdict(verdicts, row, code, log_text, report):
     if row['expect'] != 'pass':
         return verdict
 
-    def tests_in(suites):
-        for suite in suites:
-            for spec in suite.get('specs', []):
-                for test in spec['tests']:
-                    yield spec['title'], test
-            yield from tests_in(suite.get('suites', []))
-
     expected = Counter(row.get('titles', []))
     ran, passed, skipped = Counter(), Counter(), []
     if report is not None:
-        for title, test in tests_in(report['suites']):
+        for title, test in report_tests(report['suites']):
             ran[title] += 1
             results = test['results']
             if test['status'] == 'skipped':
@@ -292,6 +310,10 @@ def run_row(job, verdicts, server, dispatch, label, entry, expect, dist=None, ti
           + ' unexpected: ' + json.dumps(verdict.get('unexpected_titles', []))
           + ' duplicate: ' + json.dumps(verdict.get('duplicate_titles', []))
           + ' skipped: ' + json.dumps(verdict.get('skipped_tests', [])), flush=True)
+    if not verdict['held'] and report is not None:
+        # The row's own log and report reach the run's artifacts only when the Job ends, so a run
+        # cut off by its deadline would keep no cause of a failed test anywhere.
+        print('ROW_ERRORS ' + label + ' ' + json.dumps(failed_errors(report)), flush=True)
     return verdict['held']
 
 

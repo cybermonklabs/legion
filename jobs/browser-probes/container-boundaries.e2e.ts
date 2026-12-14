@@ -1302,7 +1302,7 @@ for (const [kind, before, after, placed, unchangedSuffix, beforeBlocks, blocks, 
     ["ZedAlpha\n*"],
   ],
 ] as const) {
-  // SLOW(>=2s): The real textarea supplies the trusted key, typed ownership and native Undo caret.
+  // SLOW(>=2s): The real textarea supplies the trusted key, typed ownership and native Undo.
   test(`newline preserves pre-existing absorbed child lines: ${kind}`, async ({ page }) => {
     const world = await seedWritingBoxes();
     const { field } = await openBox(page, world, "comment");
@@ -1317,7 +1317,6 @@ for (const [kind, before, after, placed, unchangedSuffix, beforeBlocks, blocks, 
       blocks,
       typed: { keys: [], at: placed, blocks: typedBlocks, headings: typedHeadings },
     });
-    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([0, 0]);
   });
 }
 

@@ -4,9 +4,9 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type * as TypeScript from "typescript";
 import type { FunctionDeclaration, Node, ReturnStatement, SourceFile } from "typescript";
 import { type CaseSpec, generateTexts, itemPlaces, offsetOf, pieceFamilyErrors, planSet, type TextPlan } from "./cases.ts";
-import { frozenSet, SAMPLED_LINES, sampledSet } from "./key-census-corpus.ts";
+import { type CensusText, frozenSet, SAMPLED_LINES, sampledSet } from "./key-census-corpus.ts";
 
-const USAGE = "usage: bun reader-steps.ts <root> [<out.json>] [--set 1|2] [--texts <regexp> | --ids <ids.json>]";
+const USAGE = "usage: bun reader-steps.ts <root> [<out.json>] [--set 1|2] [--texts <regexp> | --ids <ids.json> | --slice <i>/<n>]";
 const CONVERSATION = "packages/dispatch/web/src/features/conversation";
 const KEY = "textarea-list-newline.ts";
 const INTENT = "textarea-list-newline-intent.ts";
@@ -31,11 +31,17 @@ const GENERATORS: Readonly<Record<"generated" | "1" | "2", readonly string[]>> =
 
 class SetupError extends Error {}
 
+interface Slice {
+  readonly index: number;
+  readonly count: number;
+}
+
 interface Args {
   readonly root: string;
   readonly out: string | undefined;
   readonly texts: string | undefined;
   readonly ids: string | undefined;
+  readonly slice: Slice | undefined;
   readonly set: "1" | "2" | undefined;
 }
 
@@ -44,6 +50,7 @@ function parseArgs(argv: readonly string[]): Args {
   let texts: string | undefined;
   let ids: string | undefined;
   let set: "1" | "2" | undefined;
+  let slice: Slice | undefined;
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     if (arg === "--texts") {
@@ -60,6 +67,11 @@ function parseArgs(argv: readonly string[]): Args {
       const value = argv[++index];
       if (value !== "1" && value !== "2") throw new SetupError(`--set takes 1 or 2; ${USAGE}`);
       set = value;
+    } else if (arg === "--slice") {
+      if (slice !== undefined) throw new SetupError(`--slice is given twice; ${USAGE}`);
+      const match = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(argv[++index] ?? "");
+      if (match === null || Number(match[1]) > Number(match[2])) throw new SetupError(`--slice takes <i>/<n> with 1 <= i <= n; ${USAGE}`);
+      slice = { count: Number(match[2]), index: Number(match[1]) };
     } else if (arg.startsWith("--")) {
       throw new SetupError(`unknown argument ${arg}; ${USAGE}`);
     } else {
@@ -69,7 +81,52 @@ function parseArgs(argv: readonly string[]): Args {
   if (positional.length < 1 || positional.length > 2) throw new SetupError(USAGE);
   if (ids !== undefined && texts !== undefined) throw new SetupError(`--ids and --texts select texts two ways; give one; ${USAGE}`);
   if (ids !== undefined && set === undefined) throw new SetupError(`--ids selects census texts and needs --set; ${USAGE}`);
-  return { ids, out: positional[1] === undefined ? undefined : resolve(positional[1]), root: resolve(positional[0]), set, texts };
+  if (slice !== undefined && (ids !== undefined || texts !== undefined)) {
+    throw new SetupError(`--slice and ${ids !== undefined ? "--ids" : "--texts"} select texts two ways; give one; ${USAGE}`);
+  }
+  if (slice !== undefined && set === undefined) throw new SetupError(`--slice selects census texts and needs --set; ${USAGE}`);
+  return { ids, out: positional[1] === undefined ? undefined : resolve(positional[1]), root: resolve(positional[0]), set, slice, texts };
+}
+
+// One Enter costs about as much as 341 UTF-16 units of its text: the eight set-1 census Jobs at tools
+// f82f2421 fit 4.9 ms per Enter plus 14.5 µs per unit of the text per Enter, so a few long texts
+// outweigh thousands of short ones.
+const ENTER_COST = 341;
+
+/** Slice `index` of `count` of a set's plans, in the set's order. A plan costs its Enter rows times
+ * ENTER_COST plus its text's length; costliest first (the earlier plan on a tie), each plan goes to the
+ * slice whose cost is the lowest so far (the lower slice on a tie). The slices of one count are disjoint,
+ * together hold every plan once, and cost about the same. */
+export function slicePlans(plans: readonly TextPlan[], slice: Slice): TextPlan[] {
+  const costs = plans.map(({ cases, spec }) => cases.filter(({ key }) => key === "Enter").length * (ENTER_COST + spec.text.length));
+  const order = plans.map((_, position) => position).sort((a, b) => costs[b] - costs[a] || a - b);
+  const totals = new Array<number>(slice.count).fill(0);
+  const owners = new Array<number>(plans.length);
+  for (const position of order) {
+    let owner = 0;
+    for (let each = 1; each < slice.count; each++) if (totals[each] < totals[owner]) owner = each;
+    owners[position] = owner;
+    totals[owner] += costs[position];
+  }
+  return plans.filter((_, position) => owners[position] === slice.index - 1);
+}
+
+/** Set 1's plans: one per frozen text, in the file's order, with an Enter case at each caret 0 through its length. */
+export function frozenPlans(texts: readonly CensusText[]): TextPlan[] {
+  let next = 0;
+  return texts.map(({ id, text }): TextPlan => ({
+    cases: Array.from({ length: text.length + 1 }, (_, caret): CaseSpec => ({ from: { item: 0, name: `at-${caret}` }, id: next++, key: "Enter", scope: "caret", textId: id })),
+    items: [],
+    spec: { id, kind: "bullet", shape: "census-all-carets", text },
+  }));
+}
+
+/** The sum modulo 2^256 of the SHA-256 of each id, as 64 hex digits: the sums of disjoint slices add up to
+ * the sum of their union, so a log line per slice shows that the slices hold the set's ids. */
+export function idSum(ids: Iterable<string>): string {
+  let sum = 0n;
+  for (const id of ids) sum = (sum + BigInt(`0x${sha256(id)}`)) % (1n << 256n);
+  return sum.toString(16).padStart(64, "0");
 }
 
 function sha256(source: string | Uint8Array): string {
@@ -329,7 +386,7 @@ function outcomeKey(outcome: Outcome): string {
 
 async function census(args: Args) {
   const filter = args.texts === undefined ? undefined : new RegExp(args.texts);
-  const partial = filter !== undefined || args.ids !== undefined;
+  const partial = filter !== undefined || args.ids !== undefined || (args.slice !== undefined && args.slice.count > 1);
   const temporary = process.env.TMPDIR;
   if (temporary === undefined || !isAbsolute(temporary)) throw new SetupError("TMPDIR must name an absolute scratch directory");
   const conversation = join(args.root, CONVERSATION);
@@ -398,16 +455,8 @@ async function census(args: Args) {
     let sourcesOf: ReadonlyMap<string, readonly string[]> | undefined;
     if (args.set === "1") {
       const frozen = frozenSet();
-      let next = 0;
       generated = frozen.corpus.texts;
-      set = {
-        plans: frozen.corpus.texts.map(({ id, text }): TextPlan => ({
-          cases: Array.from({ length: text.length + 1 }, (_, caret): CaseSpec => ({ from: { item: 0, name: `at-${caret}` }, id: next++, key: "Enter", scope: "caret", textId: id })),
-          items: [],
-          spec: { id, kind: "bullet", shape: "census-all-carets", text },
-        })),
-        total: frozen.corpus.sizes.carets,
-      };
+      set = { plans: frozenPlans(frozen.corpus.texts), total: frozen.corpus.sizes.carets };
       sourcesOf = new Map(frozen.corpus.texts.map(({ id, sources }) => [id, sources.map(({ path }) => path)]));
       corpus = {
         definition: frozen.corpus.definition, normalized: frozen.corpus.normalized, path: frozen.path, sha256: frozen.sha256, sizes: frozen.corpus.sizes,
@@ -439,8 +488,9 @@ async function census(args: Args) {
       if (unknown.length > 0) throw new SetupError(`--ids ${args.ids} names ${unknown.length} ids outside set ${args.set}, first ${JSON.stringify(unknown.slice(0, 5))}`);
       chosen = { count: ids.length, path: args.ids, sha256: sha256(bytes) };
     }
-    const selected = set.plans.filter(({ spec }) => wanted !== undefined ? wanted.has(spec.id) :
+    const selected = args.slice !== undefined ? slicePlans(set.plans, args.slice) : set.plans.filter(({ spec }) => wanted !== undefined ? wanted.has(spec.id) :
       filter === undefined || filter.test(spec.id) || (sourcesOf?.get(spec.id) ?? []).some((path) => filter.test(path)));
+    if (selected.length === 0 && args.slice !== undefined) throw new SetupError(`--slice ${args.slice.index}/${args.slice.count} holds none of the census's ${set.plans.length} texts`);
     if (selected.length === 0) throw new SetupError(`--texts matches no ${args.set === undefined ? "generated" : "census"} text: ${JSON.stringify(args.texts)}`);
     const enterRows = (plans: typeof set.plans) =>
       plans.reduce((count, plan) => count + plan.cases.filter((spec) => spec.key === "Enter").length, 0);
@@ -582,12 +632,14 @@ async function census(args: Args) {
         errors,
         failures,
         filter: args.texts ?? null,
+        idSums: { all: idSum(set.plans.map(({ spec }) => spec.id)), selected: idSum(selected.map(({ spec }) => spec.id)) },
         ids: chosen ?? null,
         mode: partial ? "PARTIAL" : "FULL",
         pathCodes: PATH_CODES,
         provenance,
         schema: `newline-key-census-set${args.set}-v192` as const,
         shadowMismatches,
+        slice: args.slice ?? null,
         texts: textPaths,
         unlisted: facts,
         unlistedBySource: Object.fromEntries([...bySource].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([source, { carets, texts }]) => [source, { carets, texts: texts.size }])),
@@ -615,41 +667,45 @@ async function census(args: Args) {
   }
 }
 
-let args: Args | undefined;
-try {
-  args = parseArgs(process.argv.slice(2));
-  const result = await census(args);
-  if (args.out !== undefined) writeFileSync(args.out, `${JSON.stringify(result, null, 1)}\n`);
-  console.log(`READER_STEPS ${JSON.stringify({
-    counts: result.counts,
-    coverage: result.coverage,
-    errors: result.errors.length,
-    failures: result.failures,
-    mode: result.mode,
-    ...(result.schema !== "newline-path-census-v177" ? { ids: result.ids, set: args.set, unlistedGroups: result.unlistedGroups.length } : {}),
-    shadowMismatches: result.shadowMismatches.length,
-    unlisted: result.unlisted.length,
-    verdict: result.verdict,
-  })}`);
-  if (result.schema !== "newline-path-census-v177") {
-    // The complete evidence, traces included, is in the output file; the log keeps one line per case.
-    for (const { count, example, key, texts } of result.unlistedGroups) {
-      console.log(`READER_UNLISTED_GROUP ${JSON.stringify({ count, example: { caret: example.caret, text: example.text, textId: example.textId }, key, texts })}`);
+if (import.meta.main) {
+  let args: Args | undefined;
+  try {
+    args = parseArgs(process.argv.slice(2));
+    const result = await census(args);
+    if (args.out !== undefined) writeFileSync(args.out, `${JSON.stringify(result, null, 1)}\n`);
+    console.log(`READER_STEPS ${JSON.stringify({
+      counts: result.counts,
+      coverage: result.coverage,
+      errors: result.errors.length,
+      failures: result.failures,
+      mode: result.mode,
+      ...(result.schema !== "newline-path-census-v177" ?
+        { idSums: result.idSums, ids: result.ids, set: args.set, slice: result.slice, unlistedGroups: result.unlistedGroups.length } : {}),
+      shadowMismatches: result.shadowMismatches.length,
+      unlisted: result.unlisted.length,
+      verdict: result.verdict,
+    })}`);
+    if (result.schema !== "newline-path-census-v177") {
+      // The complete evidence, traces included, is in the output file; the log keeps one line per case.
+      for (const { count, example, key, texts } of result.unlistedGroups) {
+        console.log(`READER_UNLISTED_GROUP ${JSON.stringify({ count, example: { caret: example.caret, text: example.text, textId: example.textId }, key, texts })}`);
+      }
+      for (const fact of result.unlisted) {
+        console.log(`READER_UNLISTED ${JSON.stringify({ caret: fact.caret, copied: outcomeKey(fact.copied), real: outcomeKey(fact.actual), reasons: fact.reasons, text: fact.text, textId: fact.textId })}`);
+      }
+      for (const each of result.shadowMismatches) {
+        console.log(`READER_SHADOW_MISMATCH ${JSON.stringify({ caret: each.caret, copied: each.copied, real: each.actual, text: each.text, textId: each.textId })}`);
+      }
+    } else {
+      for (const each of result.unlisted) console.log(`READER_UNLISTED ${JSON.stringify(each)}`);
+      for (const each of result.shadowMismatches) console.log(`READER_SHADOW_MISMATCH ${JSON.stringify(each)}`);
     }
-    for (const fact of result.unlisted) {
-      console.log(`READER_UNLISTED ${JSON.stringify({ caret: fact.caret, copied: outcomeKey(fact.copied), real: outcomeKey(fact.actual), reasons: fact.reasons, text: fact.text, textId: fact.textId })}`);
-    }
-    for (const each of result.shadowMismatches) {
-      console.log(`READER_SHADOW_MISMATCH ${JSON.stringify({ caret: each.caret, copied: each.copied, real: each.actual, text: each.text, textId: each.textId })}`);
-    }
-  } else {
-    for (const each of result.unlisted) console.log(`READER_UNLISTED ${JSON.stringify(each)}`);
-    for (const each of result.shadowMismatches) console.log(`READER_SHADOW_MISMATCH ${JSON.stringify(each)}`);
+    process.exitCode = result.verdict === "FAIL" ? 1 : result.verdict === "PARTIAL" ? 3 : 0;
+  } catch (error) {
+    const full = args?.texts === undefined && args?.ids === undefined && (args?.slice?.count ?? 1) === 1;
+    const result = { error: errorOf(error), mode: full ? "FULL" : "PARTIAL", verdict: "SETUP_ERROR" };
+    if (args?.out !== undefined) writeFileSync(args.out, `${JSON.stringify(result, null, 1)}\n`);
+    console.error(`READER_STEPS ${JSON.stringify(result)}`);
+    process.exitCode = 2;
   }
-  process.exitCode = result.verdict === "FAIL" ? 1 : result.verdict === "PARTIAL" ? 3 : 0;
-} catch (error) {
-  const result = { error: errorOf(error), mode: args?.texts === undefined && args?.ids === undefined ? "FULL" : "PARTIAL", verdict: "SETUP_ERROR" };
-  if (args?.out !== undefined) writeFileSync(args.out, `${JSON.stringify(result, null, 1)}\n`);
-  console.error(`READER_STEPS ${JSON.stringify(result)}`);
-  process.exitCode = 2;
 }

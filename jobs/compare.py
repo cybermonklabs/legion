@@ -10,9 +10,9 @@ the first step that does not answer as it must ends the run:
    negative control, which must exit 1 with a real reading difference;
 4. reader equivalence on the audit and generated texts, the known/current-reference cases and
    supplemental outlines, with positive non-growing whole-text read counts, which must exit 0;
-5. the actual form/refusal census over every generated Enter, with copied-key output equality;
-   then the same census at every caret of the frozen probe set (set 1) and at three carets of
-   every list item line of the audit and generated texts (set 2), each of which must exit 0;
+5. the actual form/refusal census over every generated Enter, with copied-key output equality,
+   which must exit 0; the same census over sets 1 and 2 runs in Jobs of its own (census.py), which
+   can run at the same time as this one;
 6. the tool's fixtures and classifier controls (zz-compare/fixtures.ts), which must exit 0;
 7. each negative control: a checkout of the control commit, its install, the tool's run on the
    control's texts with SHARDS=1, which must exit 1 (its observed exit is kept in run-job-exit
@@ -84,9 +84,6 @@ def body(job):
         raise jobs.Failure('the raw-reading control did not report a real reading difference')
     job.run('reader-equivalence', [*reader, '--out', results / 'reader-equivalence.json'], src / 'packages/proof-editor')
     job.run('reader-steps', ['bun', TOOL / 'reader-steps.ts', src, results / 'reader-steps.json'], src / 'packages/proof-editor')
-    for census in ('1', '2'):
-        job.run('reader-steps-set' + census, ['bun', TOOL / 'reader-steps.ts', src, results / ('reader-steps-set' + census + '.json'), '--set', census],
-                src / 'packages/proof-editor')
     job.run('fixtures', ['bun', TOOL / 'fixtures.ts', src], src / 'packages/proof-editor')
     controls = {}
     job.state.setdefault('verdicts', {})['controls'] = controls
