@@ -1271,7 +1271,13 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
+	clock := newHDRClock()
+	defer func() {
+		clock.log(s.log(), "HDRI index owed document", "artifact", document.id, "forms", settle != nil)
+	}()
 	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
+	clock.step("read")
+	clock.phases = append(clock.phases, "blocks", len(blocks))
 	var unreadable error
 	switch {
 	case ctx.Err() != nil:
@@ -1287,8 +1293,10 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 	defer tx.Rollback(ctx)
+	clock.step("begin")
 	queued, _ := queueWrites(ctx, tx)
 	owner, _, err := lockArtifactOwner(queued, tx, document.id)
+	clock.step("lock")
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -1316,6 +1324,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		) v on true
 		where b.artifact_id = $1
 	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &versionAt, &owed, &markedAt)
+	clock.step("reread")
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -1344,8 +1353,10 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		if err != nil || !owes {
 			return false, false, err
 		}
+		clock.step("still_owed")
 	}
 	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
+	clock.step("index")
 	if err != nil {
 		return false, false, err
 	}
@@ -1357,6 +1368,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
 	}
+	clock.step("commit")
 	if published.ID != 0 {
 		s.events.Publish(published)
 	}
@@ -1381,12 +1393,16 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // decisions step's restore of a retired decisions document whose settlement writes no version
 // (issueRestore.indexHeldVersion); each makes its own checks first.
 func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) (model.Event, error) {
+	clock := newHDRClock()
+	defer func() { clock.log(s.log(), "HDRI stored version", "artifact", artifactID, "blocks", len(blocks)) }()
 	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
+	clock.step("version_event")
 	if err != nil {
 		return model.Event{}, err
 	}
 	publicationSeq := latePublicationSequence(ctx, eventID)
 	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq)
+	clock.step("rendered")
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -1397,6 +1413,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 			return model.Event{}, err
 		}
 	}
+	clock.step("run_queue")
 	publishes := false
 	// At graphstore.NoEvent, which only the version-event control gives, the pass queues no stamp.
 	if publicationSeq != graphstore.NoEvent {
@@ -1404,6 +1421,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 			return model.Event{}, err
 		}
 	}
+	clock.step("unstamped")
 	payload := model.ReferencesPublishedEventPayload{ArtifactID: artifactID, Version: version}
 	if eventID != graphstore.NoEvent {
 		payload.VersionEventID = &eventID
@@ -1424,6 +1442,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	}); err != nil {
 		return model.Event{}, err
 	}
+	clock.step("publish")
 	return published, nil
 }
 

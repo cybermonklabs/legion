@@ -170,6 +170,19 @@ const settings = [
   // that replays an hour of WAL, after a checkpoint that wrote all of it at once.
   "checkpoint_timeout=60min",
   "max_wal_size=4GB",
+  "log_min_duration_statement=1000",
+  "log_lock_waits=on",
+  "deadlock_timeout=1s",
+  "log_line_prefix='%m [%p] %a '",
+  "logging_collector=on",
+  "log_directory=/tmp/hdr-pglog",
+  "log_filename='pg-%Y%m%d-%H%M%S.log'",
+  "log_autovacuum_min_duration=0",
+  "session_preload_libraries=auto_explain",
+  "auto_explain.log_min_duration=3000",
+  "auto_explain.log_nested_statements=on",
+  "auto_explain.log_analyze=on",
+  "auto_explain.log_timing=off",
 ];
 /** Every setting a stack's server starts with: its connection limit, then `settings`. */
 async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {

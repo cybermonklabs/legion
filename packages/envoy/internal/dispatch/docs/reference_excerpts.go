@@ -227,14 +227,22 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // blocks already stand - writes no block, and it leaves that row owed for the next pass, as it
 // leaves the block index's own mark (refs.BlockIndexing.Queue writes nothing for it).
 func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	clock := newHDRClock()
+	defer func() {
+		clock.log(s.log(), "HDRI rendered version", "artifact", artifactID, "blocks", len(blocks), "queued", queueFor(ctx, tx) != nil)
+	}()
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
+	clock.step("record")
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	located := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(markdown)
+	clock.step("mentions")
 	tree = versionTree(s.logger, artifactID, markdown, blocks, tree)
 	pointers := blockPointers(blocks, tree)
+	clock.step("tree")
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, settled))
+	clock.step("facts")
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -247,13 +255,18 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
 		PublicationSeq: publicationSeq,
 	})
+	clock.step("plan")
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
+	clock.step("write")
+	excerpts := refs.MentionExcerpts(markdown, blocks, located, s.origins)
+	clock.step("excerpts")
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, won)
+	clock.step("refs")
 	return changes, stated, err
 }
 
