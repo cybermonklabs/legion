@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -366,7 +367,7 @@ func r4PreparedObserveCI(t *testing.T, obs *r4Observation, prefix string, s *r4P
 			t.Fatal(err)
 		}
 		r4PreparedObserveRow(obs, prefix+"github_read_attempts", "read="+read, map[string]any{
-			"at": at.UTC().Format(time.RFC3339Nano), "succeeded": succeeded, "cause": r4PreparedUnclock(cause),
+			"at": at.UTC().Format(time.RFC3339Nano), "succeeded": succeeded, "cause": cause,
 		})
 	}
 	attempts.Close()
@@ -375,7 +376,7 @@ func r4PreparedObserveCI(t *testing.T, obs *r4Observation, prefix string, s *r4P
 		entry := health.reads[read]
 		cause := ""
 		if entry.Cause != nil {
-			cause = r4PreparedUnclock(*entry.Cause)
+			cause = *entry.Cause
 		}
 		r4PreparedObserveRow(obs, prefix+"healthz_reads", "read="+read, map[string]any{"state": entry.State, "cause": cause})
 	}
@@ -508,9 +509,14 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 			// The key is read again: the recorded refusal is neither overwritten nor fetched anew.
 			again := r4PreparedCIReadCounts(gh, specs)
 			r4PreparedCIDrive(t, s, js, entry, specs, 2, obs, "repeat|")
-			r4PreparedObserveCI(t, obs, "repeat|", s)
+			repeated := r4PreparedObserveCI(t, obs, "repeat|", s)
+			if !reflect.DeepEqual(rows, repeated) {
+				t.Errorf("%s ci-refusal/%s/%s: repeating the run changed its stored row", role.Name, entry, kind)
+			}
 			r4PreparedObserveCIReads(obs, "repeat|", gh, specs, again)
+			r4PreparedRequireNoCIReads(t, role.Name, gh, specs, again)
 		}
+		r4PreparedObserveSources(t, obs, s)
 		return obs, rows
 	}
 
@@ -569,10 +575,16 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 			t.Fatal(err)
 		}
 		r4PreparedCIDrive(t, s, js, entry, specs, 1, nil, "")
+		first := r4PreparedObserveCI(t, r4PreparedNewObservation(role.Name+"-first"), "", s)
 		before := r4PreparedCIReadCounts(gh, specs)
 		r4PreparedCIDrive(t, s, js, entry, specs, 2, obs, "")
 		rows := r4PreparedObserveCI(t, obs, "", s)
 		r4PreparedObserveCIReads(obs, "", gh, specs, before)
+		if !reflect.DeepEqual(first, rows) {
+			t.Errorf("%s historical CI refusal: repeat changed its stored row", role.Name)
+		}
+		r4PreparedRequireNoCIReads(t, role.Name, gh, specs, before)
+		r4PreparedObserveSources(t, obs, s)
 		return obs, s, js, rows
 	}
 	var wObs *r4Observation
@@ -593,8 +605,13 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 	hObs := r4PreparedNewObservation(roles.Head.Name)
 	before := r4PreparedCIReadCounts(gh, specs)
 	r4PreparedCIDrive(t, head, js, entry, specs, 3, hObs, "")
-	r4PreparedObserveCI(t, hObs, "", head)
+	headRows := r4PreparedObserveCI(t, hObs, "", head)
+	if !reflect.DeepEqual(rows, headRows) {
+		t.Error("H historical CI refusal: reading B's row changed it")
+	}
 	r4PreparedObserveCIReads(hObs, "", gh, specs, before)
+	r4PreparedRequireNoCIReads(t, roles.Head.Name, gh, specs, before)
+	r4PreparedObserveSources(t, hObs, head)
 	r4PreparedCompare(t, "ci-refusal/"+entry+"/historical-row", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
 }
 
@@ -634,4 +651,13 @@ func r4PreparedAwaitCIRecPass(t *testing.T, s *r4PreparedStack, want int) {
 		got := len(ciReconcilePasses(s.Process.Output.String()))
 		return fmt.Sprintf("passes=%d want=%d", got, want), got >= want
 	})
+}
+
+func r4PreparedRequireNoCIReads(t *testing.T, role string, github *r4PreparedCIGitHub, specs []r4PreparedCIRunSpec, before map[string]int64) {
+	t.Helper()
+	for key, count := range r4PreparedCIReadCounts(github, specs) {
+		if count != before[key] {
+			t.Errorf("%s repeated CI read made %d new %s requests, want zero", role, count-before[key], key)
+		}
+	}
 }

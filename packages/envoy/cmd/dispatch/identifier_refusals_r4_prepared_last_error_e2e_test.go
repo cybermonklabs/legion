@@ -156,6 +156,7 @@ func r4PreparedReconcileOrdinary(key string) (int, any) {
 }
 
 func (g *r4PreparedReconcileGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	r4PreparedCaptureRequestClocks(r)
 	key := r4PreparedReconcileKey(r)
 	g.mu.Lock()
 	g.asked[key]++
@@ -337,11 +338,9 @@ func r4PreparedTextValue(value *string) any {
 	if value == nil {
 		return nil
 	}
-	return r4PreparedUnclock(*value)
+	return *value
 }
 
-// r4PreparedObserveDelivery adds the delivery settings' freshness and the delivery reconcile's
-// newest attempt to obs under prefix, each diagnostic unclocked.
 func r4PreparedObserveDelivery(t *testing.T, obs *r4Observation, prefix string, s *r4PreparedStack) {
 	t.Helper()
 	reconciledAt, lastError := r4PreparedReadDeliveryFreshness(t, s)
@@ -350,29 +349,10 @@ func r4PreparedObserveDelivery(t *testing.T, obs *r4Observation, prefix string, 
 	})
 	if at, succeeded, cause, found := r4PreparedReadDeliveryCause(t, s); found {
 		r4PreparedObserveRow(obs, prefix+"github_read_attempts", "read=delivery_reconcile", map[string]any{
-			"at": r4PreparedTimeValue(at), "succeeded": succeeded, "cause": r4PreparedUnclock(cause),
+			"at": r4PreparedTimeValue(at), "succeeded": succeeded, "cause": cause,
 		})
 	}
-}
-
-// r4PreparedBindTableTimes binds each named timestamp column of every table obs holds to the
-// comparison's windows.
-func r4PreparedBindTableTimes(cfg *r4ComparisonConfig, obs *r4Observation, columns ...string) {
-	if obs == nil {
-		return
-	}
-	if cfg.TableTimestamps == nil {
-		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
-	}
-	for table, rows := range obs.Tables {
-		for _, column := range columns {
-			for _, row := range rows {
-				if _, ok := row.Columns[column]; ok {
-					cfg.TableTimestamps[table+"."+column] = identifierTimestampBinding{SourceColumn: table + "." + column}
-				}
-			}
-		}
-	}
+	r4PreparedObserveSources(t, obs, s)
 }
 
 func r4PreparedAwaitDeliverySuccess(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) time.Time {
@@ -605,9 +585,9 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 			if r4PreparedObserveLog(obs, prefix+"error-log", stack.Process.logLines("level=ERROR", "dispatch delivery: ", marker)) == 0 {
 				t.Errorf("%s %s/%s: the loop logged no error line holding the variant's marker", role.Name, label, v.name)
 			}
-			if index == 0 {
-				r4PreparedAssertFreshnessCopies(t, stack, lastError)
-			}
+			r4PreparedAssertFreshnessCopies(t, stack, lastError)
+			r4PreparedObserveFreshnessAnswers(t, obs, v.name+"|copy|", stack)
+			r4PreparedObserveSources(t, obs, stack)
 			passes[v.name] = r4PreparedContributorPass{lastError: lastError, cause: cause, target: gh.targetOf(overrideKey), body: body}
 			r4PreparedEvidence(t, []string{"D17", "D38"}, fmt.Sprintf("role=%s case=%s variant=%s", role.Name, label, v.name),
 				"last_error="+r4PreparedShape(lastError), "cause="+r4PreparedShape(cause))
@@ -619,7 +599,7 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 	var wObs, bObs *r4Observation
 	var bPasses map[string]r4PreparedContributorPass
 	if roles.Warning != nil {
-		wObs, _ = collect(*roles.Warning, variants[:1])
+		wObs, _ = collect(*roles.Warning, variants)
 	}
 	if roles.Base != nil {
 		bObs, bPasses = collect(*roles.Base, variants)
@@ -660,20 +640,29 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 	}
 
 	var permitted []r4PermittedTransform
-	for _, v := range variants {
-		if v.prepared {
-			permitted = append(permitted,
-				r4PreparedLineFeedsAt("P10-last-error", r4TableLocation(v.name+"|delivery_settings", "singleton=true", "last_error")),
-				r4PreparedLineFeedsAt("P09-cause", r4TableLocation(v.name+"|github_read_attempts", "read=delivery_reconcile", "cause")))
+	seen := map[string]bool{}
+	if bObs != nil {
+		for _, variant := range variants {
+			if !variant.prepared {
+				continue
+			}
+			pass := bPasses[variant.name]
+			for _, value := range []string{pass.lastError, pass.cause} {
+				for _, permission := range r4PreparedPermitCopies("P09-P10-diagnostic-copy", bObs, value) {
+					path := permission.Location.canonicalPath()
+					if !seen[path] {
+						seen[path] = true
+						permitted = append(permitted, permission)
+					}
+				}
+			}
 		}
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted}
-	r4PreparedBindTableTimes(&bToH, bObs, "last_reconcile_at", "at")
 	var wToB r4ComparisonConfig
 	var wBase *r4Observation
 	if wObs != nil && bObs != nil {
-		wBase = r4PreparedOnly(bObs, variants[0].name+"|")
-		r4PreparedBindTableTimes(&wToB, wObs, "last_reconcile_at", "at")
+		wBase = bObs
 	}
 	r4PreparedCompare(t, "last-error/"+label, wObs, wBase, bObs, hObs, wToB, bToH)
 }
@@ -817,6 +806,23 @@ func r4PreparedLastErrorSubs(label string) []r4PreparedLastErrorSub {
 			return reach(len(raw) <= r4PreparedLastErrorLimit && !r4PreparedStorable(raw), "an uncut unstorable text")
 		}
 		return []r4PreparedLastErrorSub{
+			{name: "cut-retained-nul", parts: []r4PreparedLastErrorPart{graphQL},
+				payloads: func(string, []int) []string {
+					return []string{"R4P10CUTNUL:A\x00B\rC" + strings.Repeat("n", r4PreparedLastErrorLimit)}
+				},
+				reaches: func(raw string) error {
+					return reach(len(raw) > r4PreparedLastErrorLimit && strings.IndexByte(raw[:r4PreparedLastErrorLimit], 0) >= 0, "retained NUL before the legacy cut")
+				}},
+			{name: "cut-retained-invalid-utf8", parts: []r4PreparedLastErrorPart{graphQL, raw("deploy_runs", http.StatusUnprocessableEntity)},
+				payloads: func(cal string, at []int) []string {
+					const first = "R4P10CUTINVALID:"
+					second := "R4P10CUTUTF8:A\xffB\rC" + strings.Repeat("u", 512)
+					firstLength := 3900 - at[1] + len("R4P10CAL0RETAINEDINVALID") - strings.IndexByte(second, '\xff')
+					return []string{first + r4PreparedRepeat("n", firstLength-len(first)), second}
+				},
+				reaches: func(raw string) error {
+					return reach(len(raw) > r4PreparedLastErrorLimit && !utf8.ValidString(raw[:r4PreparedLastErrorLimit]), "retained invalid UTF-8 before the legacy cut")
+				}},
 			{name: "uncut-nul", parts: []r4PreparedLastErrorPart{graphQL},
 				payloads: func(string, []int) []string { return []string{"R4P10NUL:A\x00B\rC"} }, reaches: uncut},
 			// JSON carries no invalid UTF-8, so the permission check's raw 422 body does.
@@ -921,16 +927,14 @@ func r4PreparedLastErrorD19(label string) func(t *testing.T, h *identifierRefusa
 	}
 }
 
-// r4PreparedRunLastErrorSubs runs each sub of a D19 case on one delivery stack per program, each
-// pass alone in a fresh process, and compares everything the failing pass left but a column B
-// refuses to store. Where B's legacy text is not storable, B logs the rejected write and keeps the
-// prior last_error while H stores P10's value and logs nothing: each side is held to that exactly,
-// and that column and log stay out of the comparison.
 func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, label string, subs []r4PreparedLastErrorSub) {
 	roles := r4PreparedRolesOf(h)
 	gh := r4PreparedNewReconcileGitHub(t)
+	expected := map[string]map[string]string{}
+	safety := map[string]bool{}
 	run := func(role r4PreparedRole, prepared bool) *r4Observation {
 		obs := r4PreparedNewObservation(role.Name)
+		expected[role.Name] = map[string]string{}
 		gh.clearOverrides()
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, label, "1h")
 		defer stack.stop(t)
@@ -999,6 +1003,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 					stored = *lastError
 				}
 				r4PreparedAssertFreshnessCopies(t, stack, stored)
+				r4PreparedObserveFreshnessAnswers(t, obs, prefix+"copy|", stack)
 			})
 			previous = at
 			watch.require(t, role.Name+" "+label+"/"+sub.name)
@@ -1019,21 +1024,30 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 			if rejected != wantRejected {
 				t.Errorf("%s %s/%s: the pass logged %d rejected writes of last_error, want %d", role.Name, label, sub.name, rejected, wantRejected)
 			}
-			if r4PreparedUnclock(stored) != r4PreparedUnclock(want) {
+			actualRaw := r4PreparedReconcileRawFromLogs(t, process)
+			if err := sub.reaches(actualRaw); err != nil {
+				t.Fatalf("%s %s/%s: actual pass missed its store-safety branch: %v", role.Name, label, sub.name, err)
+			}
+			if prepared {
+				want = r4PreparedPreparedLastError(actualRaw)
+			} else if stores {
+				want = r4PreparedLegacyLastError(actualRaw)
+			}
+			if stored != want {
 				t.Errorf("%s %s/%s: last_error is %s, want %s", role.Name, label, sub.name, r4PreparedShape(stored), r4PreparedShape(want))
 			}
-			settings := map[string]any{"last_reconcile_at": r4PreparedTimeValue(reconciledAt)}
-			if stores {
-				settings["last_error"] = r4PreparedUnclock(stored)
-			}
+			settings := map[string]any{"last_reconcile_at": r4PreparedTimeValue(reconciledAt), "last_error": stored}
+			expected[role.Name][prefix] = want
+			safety[prefix] = !stores
 			r4PreparedObserveRow(obs, prefix+"delivery_settings", "singleton=true", settings)
 			r4PreparedObserveRow(obs, prefix+"github_read_attempts", "read=delivery_reconcile", map[string]any{
-				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": false, "cause": r4PreparedUnclock(cause),
+				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": false, "cause": cause,
 			})
-			r4PreparedObserveRow(obs, prefix+"healthz", "read=delivery_reconcile", map[string]any{"state": "failed", "cause": r4PreparedUnclock(health)})
+			r4PreparedObserveRow(obs, prefix+"healthz", "read=delivery_reconcile", map[string]any{"state": "failed", "cause": health})
 			gh.observeServed(obs, prefix)
 			r4PreparedEvidence(t, []string{"D19", "D38"}, fmt.Sprintf("role=%s case=%s sub=%s legacy_storable=%t rejected=%d", role.Name, label, sub.name, stores, rejected),
 				"last_error="+r4PreparedShape(stored), "cause="+r4PreparedShape(cause))
+			r4PreparedObserveSources(t, obs, stack)
 		}
 		return obs
 	}
@@ -1054,14 +1068,29 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 					if value, _ := row.Columns[column].(string); r4PreparedHoldsLoneCR(value) {
 						permitted = append(permitted, r4PreparedLineFeedsAt(rule, r4TableLocation(table, row.Key, column)))
 					}
+					if column == "last_error" && !safety[strings.TrimSuffix(table, "delivery_settings")] {
+						if value, ok := row.Columns[column].(string); ok {
+							for _, permission := range r4PreparedPermitCopies("P10-full-value-copy", bObs, value) {
+								if permission.Location.Kind == r4LocJSONPath {
+									permitted = append(permitted, permission)
+								}
+							}
+						}
+					}
 				}
 			}
 		}
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted}
-	r4PreparedBindTableTimes(&bToH, bObs, "at", "last_reconcile_at")
+	if bObs != nil {
+		for prefix, repairs := range safety {
+			if repairs {
+				r4PreparedPermitSafetyCopies(&bToH, bObs, prefix,
+					expected[roles.Base.Name][prefix], expected[roles.Head.Name][prefix])
+			}
+		}
+	}
 	var wToB r4ComparisonConfig
-	r4PreparedBindTableTimes(&wToB, wObs, "at", "last_reconcile_at")
 	r4PreparedCompare(t, "last-error/"+label, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
@@ -1214,4 +1243,92 @@ func r4PreparedLastErrorHubVerdict(t *testing.T, h *identifierRefusalsHarness) {
 			r4PreparedLineFeedsAt("P10-last-error-frame", r4TableLocation(step.name+"|frame", "freshness", "last_error")))
 	}
 	r4PreparedCompare(t, "last-error/hub-verdict", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
+}
+
+func r4PreparedReconcileRawFromLogs(t *testing.T, process *dispatchProcess) string {
+	t.Helper()
+	var joined []string
+	for _, step := range []string{
+		"GitHub App permission check", "reconcile merged pull requests", "reconcile partial pull requests",
+		"reconcile pull request heads", "close pull requests", "reconcile deploy workflow runs",
+		"reconcile PR-checks workflow runs", "read attribution inputs of stored pull requests",
+		"attribute stored pull requests", "record production deploys", "attribute merged pull requests to deploys",
+		"record issue.deployed events",
+	} {
+		for _, line := range process.logLines("level=ERROR", "dispatch delivery: "+step) {
+			attrs := parseSlogTextLine(line)
+			if attrs["msg"] != "dispatch delivery: "+step {
+				continue
+			}
+			value := attrs["error"]
+			if step == "GitHub App permission check" {
+				return value
+			}
+			joined = append(joined, step+": "+value)
+		}
+	}
+	if len(joined) == 0 {
+		t.Fatal("reconcile pass recorded no semantic step error")
+	}
+	return strings.Join(joined, "; ")
+}
+
+func r4PreparedObserveFreshnessAnswers(t *testing.T, obs *r4Observation, prefix string, stack *r4PreparedStack) {
+	t.Helper()
+	for _, path := range []string{
+		"/api/v2/settings/delivery", "/api/v2/delivery/timeline",
+		"/api/v2/delivery/measures", "/api/v2/delivery/pipeline",
+	} {
+		r4PreparedObserveCall(t, obs, prefix+path, stack, http.MethodGet, path)
+	}
+	snapshot := r4PreparedNewObservation(obs.Role)
+	r4PreparedObserveLiveTimeline(t, snapshot, stack)
+	obs.Answers[prefix+"live timeline"] = snapshot.Answers["live timeline"]
+	r4PreparedObserveSources(t, obs, stack)
+}
+
+func r4PreparedPermitSafetyCopies(cfg *r4ComparisonConfig, base *r4Observation, prefix, expectedBase, expectedHead string) {
+	check := func(left, right any) error {
+		if left != expectedBase || right != expectedHead {
+			return fmt.Errorf("store-safety copy differs from its independently reconstructed source value")
+		}
+		return nil
+	}
+	cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{
+		RuleID: "P10-store-safety", Location: r4TableLocation(prefix+"delivery_settings", "singleton=true", "last_error"), Check: check,
+	})
+	for name, answer := range base.Answers {
+		if !strings.HasPrefix(name, prefix+"copy|") {
+			continue
+		}
+		value, err := decodeStrictJSON(answer.Body)
+		if err != nil {
+			continue
+		}
+		answerCfg := cfg.AnswerConfigs[name]
+		var walk func(string, any)
+		walk = func(path string, value any) {
+			switch node := value.(type) {
+			case map[string]any:
+				for key, member := range node {
+					if key == "last_error" {
+						answerCfg.R4Permissions = append(answerCfg.R4Permissions, identifierR4Permission{
+							RuleID: "P10-store-safety-full-copy", Path: path + "." + key, Check: check,
+						})
+					} else {
+						walk(path+"."+key, member)
+					}
+				}
+			case []any:
+				for index, member := range node {
+					walk(fmt.Sprintf("%s[%d]", path, index), member)
+				}
+			}
+		}
+		walk("$", value)
+		if cfg.AnswerConfigs == nil {
+			cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+		}
+		cfg.AnswerConfigs[name] = answerCfg
+	}
 }

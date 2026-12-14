@@ -16,9 +16,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -289,18 +291,17 @@ func r4PreparedObserveCall(t *testing.T, obs *r4Observation, name string, s *r4P
 	ans := s.call(t, credPersonalPerson, method, path, "", nil)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(obs, name, method, ans, win)
+	r4PreparedObserveSources(t, obs, s)
 	return ans
 }
 
-// r4PreparedFactsState names a facts time by what stamped it: the case's seed, the first sync, a
-// later step of the case, or an instant before the case.
 func r4PreparedFactsState(at, firstSync, secondStep time.Time) string {
 	switch {
 	case at.Equal(r4PreparedArchSeedTime):
 		return "seed"
-	case !secondStep.IsZero() && !at.Before(secondStep):
+	case !secondStep.IsZero() && at.Equal(secondStep):
 		return "second-step"
-	case !at.Before(firstSync):
+	case at.Equal(firstSync):
 		return "first-sync"
 	}
 	return "before"
@@ -347,6 +348,8 @@ func r4PreparedObserveArchModel(t *testing.T, obs *r4Observation, s *r4PreparedS
 			"digest_null":             digest == nil,
 			"made_at":                 r4PreparedFactsState(madeAt, firstSync, secondStep),
 			"changed_at":              r4PreparedFactsState(changedAt, firstSync, secondStep),
+			"made_at_value":           madeAt.UTC().Format(time.RFC3339Nano),
+			"changed_at_value":        changedAt.UTC().Format(time.RFC3339Nano),
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -507,6 +510,9 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		if ans := r4PreparedObserveCall(t, obs, "sync-1", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
 			t.Fatalf("%s architecture title first sync status=%d code=%s", role.Name, ans.status, ans.code())
 		}
+		if err := s.Pool.QueryRow(context.Background(), `select last_sync_at from architecture_sources where project_key=$1 and repo=$2`, r4PreparedArchTitleProject, r4PreparedArchTitleRepo).Scan(&firstSync); err != nil {
+			t.Fatal(err)
+		}
 		answerEvents["sync-1"] = r4PreparedEventIDsBetween(t, s, lastEvent, r4PreparedLastEventID(t, s))
 		var secondStep time.Time
 		second := func(commit, treeSHA, engineYAML string) {
@@ -515,6 +521,9 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			before := r4PreparedLastEventID(t, s)
 			if ans := r4PreparedObserveCall(t, obs, "sync-2", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
 				t.Errorf("%s architecture title second sync status=%d code=%s", role.Name, ans.status, ans.code())
+			}
+			if err := s.Pool.QueryRow(context.Background(), `select last_sync_at from architecture_sources where project_key=$1 and repo=$2`, r4PreparedArchTitleProject, r4PreparedArchTitleRepo).Scan(&secondStep); err != nil {
+				t.Fatal(err)
 			}
 			answerEvents["sync-2"] = r4PreparedEventIDsBetween(t, s, before, r4PreparedLastEventID(t, s))
 		}
@@ -577,7 +586,10 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	if !slices.Equal(paths, engine.paths) {
 		t.Errorf("architecture-title/%s: the exact file, directory and glob selectors changed", name)
 	}
-	if factsRow["digest_of_stored_fields"] != true && name != "null-digest" {
+	if name == "exact-paths" {
+		r4PreparedCheckPathConsumers(t, paths)
+	}
+	if factsRow["digest_of_stored_fields"] != true {
 		t.Errorf("architecture-title/%s: component_facts.digest is not the digest of the stored title, prose and paths", name)
 	}
 	if name == "reference-head" && (hHead == "" || !strings.HasPrefix(fmt.Sprint(engineRow["title"]), strings.TrimSuffix(hHead, "…"))) {
@@ -635,14 +647,6 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	r4PreparedCompare(t, "architecture-title/"+name, wObs, bObs, baseline, hObs, wToB, bToH)
 }
 
-// r4PreparedArchTitleTimelineDays is the window GET /api/v2/delivery/timeline answers when the
-// read names none: seven days ending at the read.
-const r4PreparedArchTitleTimelineDays = 7
-
-// r4PreparedArchTitleDeclare declares the values each program generated that the generic binder
-// cannot pair whole: the reference comment's id inside the reference answer's refs, which each
-// side must hold as its own stored comment id with every other byte equal, and the timeline
-// window's from, which must be its own to less the default window on each side.
 func r4PreparedArchTitleDeclare(cfg *r4ComparisonConfig, left, right *r4Observation) error {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -699,35 +703,50 @@ func r4PreparedArchTitleDeclare(cfg *r4ComparisonConfig, left, right *r4Observat
 			cfg.AnswerConfigs["references"] = answerCfg
 		}
 	}
-	windowFrom := func(obs *r4Observation, answer, member string) (time.Time, bool) {
-		var body map[string]any
-		if json.Unmarshal(obs.Answers[answer].Body, &body) != nil {
-			return time.Time{}, false
-		}
-		window := body
-		for _, key := range strings.Split(member, ".") {
-			window, _ = window[key].(map[string]any)
-		}
-		to, _ := window["to"].(string)
-		at, err := time.Parse(time.RFC3339Nano, to)
-		return at.AddDate(0, 0, -r4PreparedArchTitleTimelineDays), err == nil
-	}
-	for _, answer := range []string{"timeline", "live timeline"} {
-		for _, member := range []string{"window", "measures.window"} {
-			leftFrom, lok := windowFrom(left, answer, member)
-			rightFrom, rok := windowFrom(right, answer, member)
-			if !lok || !rok {
-				continue
-			}
-			answerCfg := cfg.AnswerConfigs[answer]
-			if answerCfg.TimestampPaths == nil {
-				answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
-			}
-			answerCfg.TimestampPaths["$."+member+".from"] = identifierTimestampBinding{
-				SourceColumn: "window to less the default window", LeftExpected: leftFrom, RightExpected: rightFrom, Preexisting: true,
-			}
-			cfg.AnswerConfigs[answer] = answerCfg
-		}
-	}
 	return nil
+}
+
+func r4PreparedCheckPathConsumers(t *testing.T, paths []string) {
+	t.Helper()
+	var note strings.Builder
+	note.WriteString("---\ntitle: Selector\nparent: dispatch-server\npaths:\n")
+	for _, selector := range paths {
+		encoded, err := json.Marshal(selector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&note, "  - %s\n", encoded)
+	}
+	note.WriteString("---\nExact selectors.\n")
+	repo := fstest.MapFS{
+		".dispatch/architecture/dispatch-server.md":   {Data: []byte("---\ntitle: Server\n---\nServer.\n")},
+		".dispatch/architecture/dispatch-selector.md": {Data: []byte(note.String())},
+		"pkg/exact\rfile.go":                          {Data: []byte("package selected\n")},
+		"pkg/dir\rowner/owned.go":                     {Data: []byte("package selected\n")},
+		"pkg/glob\rselected.go":                       {Data: []byte("package selected\n")},
+	}
+	model, err := tables.ReadModules(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, example := range []struct {
+		path string
+		want string
+	}{
+		{"pkg/exact\rfile.go", "selector"},
+		{"pkg/dir\rowner/owned.go", "selector"},
+		{"pkg/glob\rselected.go", "selector"},
+		{"pkg/exact\nfile.go", ""},
+		{"pkg/dir\nowner/owned.go", ""},
+		{"pkg/glob\nselected.go", ""},
+		{"pkg/dir\rowner-near/owned.go", ""},
+	} {
+		got, err := model.ModuleOf(example.path)
+		if err != nil || got != example.want {
+			t.Errorf("exact path consumer: path_sha256=%s module=%q want=%q err=%v", r4PreparedDigest(example.path), got, example.want, err)
+		}
+	}
+	if _, err := model.ModuleOf("../outside.go"); err == nil {
+		t.Error("path consumer accepted a non-repository-relative path")
+	}
 }

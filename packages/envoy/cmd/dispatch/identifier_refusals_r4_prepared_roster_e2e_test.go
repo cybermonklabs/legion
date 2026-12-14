@@ -458,13 +458,7 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 			}
 		}
 	}
-	// W predates GET /api/v2/agents/states (route_api_v2_agents_states+get.go is not in W's tree), so
-	// its 404 there is an absent older feature: W meets the rest of B's observation.
-	var wBase *r4Observation
-	if wObs != nil && bObs != nil {
-		wObs, wBase = r4PreparedRosterWithout(wObs, "|states"), r4PreparedRosterWithout(bObs, "|states")
-	}
-	r4PreparedCompare(t, "roster/"+name, wObs, wBase, bObs, hObs, wToB, bToH)
+	r4PreparedCompare(t, "roster/"+name, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 // r4PreparedRosterTagged names the agents answers the conditional-read layer may tag.
@@ -564,24 +558,6 @@ func (r *r4PreparedRosterRun) tagStates(s *r4PreparedStack) {
 	}
 }
 
-// r4PreparedRosterWithout is obs without the answers and probes whose names hold suffix.
-func r4PreparedRosterWithout(obs *r4Observation, suffix string) *r4Observation {
-	out := *obs
-	out.Answers = map[string]identifierObservedAnswer{}
-	for name, answer := range obs.Answers {
-		if !strings.HasSuffix(name, suffix) {
-			out.Answers[name] = answer
-		}
-	}
-	out.Probes = map[string]int64{}
-	for name, count := range obs.Probes {
-		if !strings.Contains(name, suffix+"|") {
-			out.Probes[name] = count
-		}
-	}
-	return &out
-}
-
 // r4PreparedRosterPrepares reports whether a location is a copy P15 prepares: a roster the
 // program fetched from the listener itself. A row that B wrote and its copies (steps named
 // stored...), the native admissions and the transient subscriber list, which reads the listener
@@ -620,10 +596,6 @@ func r4PreparedRosterPreparedHoldsLoneCR(body []byte) bool {
 	return false
 }
 
-// r4PreparedRosterBindGenerated pairs the two values each program generated on its own: at every
-// last_seen, the two listener registration times (each program registered the same sessions in
-// the same order on its own listener's clock), and at every machine_id, the two configured
-// machine ids, which must be leftMachine and rightMachine exactly.
 func r4PreparedRosterBindGenerated(cfg *r4ComparisonConfig, left, right *r4Observation, leftMachine, rightMachine string) error {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -647,8 +619,6 @@ func r4PreparedRosterBindGenerated(cfg *r4ComparisonConfig, left, right *r4Obser
 				if !ok {
 					continue
 				}
-				ln, lok := member.(json.Number)
-				rn, rok := other.(json.Number)
 				ls, lsok := member.(string)
 				rs, rsok := other.(string)
 				if key == "machine_id" && lsok && rsok && ls != rs {
@@ -657,13 +627,6 @@ func r4PreparedRosterBindGenerated(cfg *r4ComparisonConfig, left, right *r4Obser
 					}
 					ids[path+"."+key] = "listener ENVOY_MACHINE_ID"
 					if err := cfg.IDBinder.BindPair(ls, rs, "listener ENVOY_MACHINE_ID"); err != nil {
-						return err
-					}
-					continue
-				}
-				if key == "last_seen" && lok && rok && ln != rn {
-					ids[path+"."+key] = "listener last_seen"
-					if err := cfg.IDBinder.BindPair(ln.String(), rn.String(), "listener last_seen"); err != nil {
 						return err
 					}
 					continue
@@ -911,6 +874,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 	default:
 		t.Fatalf("unknown roster case %s", name)
 	}
+	r4PreparedObserveSources(t, obs, a)
 	return obs
 }
 
