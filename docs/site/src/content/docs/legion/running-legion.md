@@ -2483,7 +2483,8 @@ daemon answers `409 ISSUE_CHANGED`, writes nothing, and the command exits 1: rea
 decide again, and run the command with the new `last_seq`. An issue of another Dispatch project is
 refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 
-`backlog` pauses the issue: Legion saves its unpushed work to origin, then stops its agents with their sessions kept and gives back its pod and its slot ([Pause, stop or rerun](/legion/legion/using-legion/#pause-stop-or-rerun)).
+`backlog` pauses an issue whose run started: Legion saves its unpushed work to origin, then stops its agents with their sessions kept and gives back its pod and its slot ([Pause, stop or rerun](/legion/legion/using-legion/#pause-stop-or-rerun)).
+`backlog` on an issue that never started takes it out as `icebox` does.
 A root's pause stops the root's own agents alone, and its children run on.
 `todo` brings a paused issue back at the same generation and step once admission gives it a slot ([Find the work a pause saved](/legion/legion/troubleshooting/#find-the-work-a-pause-saved)).
 A root in `icebox` stops its tree: its agents are suspended and the slots its issues held go to the next issues in line.

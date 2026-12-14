@@ -682,7 +682,7 @@ A failed read drops nothing: the delivery fails with `read the Dispatch event ba
 
 ## Find the work a pause saved
 
-A move to `backlog` pauses an issue that Legion runs ([Pause, stop or rerun](/legion/legion/using-legion/#pause-stop-or-rerun)).
+A move to `backlog` pauses an issue whose run started ([Pause, stop or rerun](/legion/legion/using-legion/#pause-stop-or-rerun)).
 Under Kubernetes the pause first pushes each working copy's unpushed commits and edits to origin, one branch for each working copy that holds any: `legion-saved/<KEY>/<copy>`, where `<copy>` is the name of the working copy's directory, the issue's key in lower case for the issue's own working copy.
 Under tmux the pause pushes nothing, since the working copies stay on the daemon's disk.
 List the saved branches from any clone of the issue's repository:

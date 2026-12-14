@@ -248,9 +248,11 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   It deletes the pod, disk and Sandbox unless the microVM configuration keeps the volume; durable work therefore belongs in pushed commits or Dispatch, not on an unkept pod's disk.
   The next wake for a released role resumes its claim and brings its pod back (`internal/supervise`, `Claim.Released`).
 
-- A move to `backlog` of an issue in the workflow pauses it and keeps its generation, phase, plan, tasks, steps and claims (`pauseForBacklog`, `internal/workflow/backlog.go`; `record.Issue.Backlog`).
+- A move to `backlog` of an issue whose run started, one that holds its slot or has stood in a phase of its run, pauses it and keeps its generation, phase, plan, tasks, steps and claims (`pausesOnBacklog` and `pauseForBacklog`, `internal/workflow/backlog.go`; `record.Issue.Backlog`).
+  A `backlog` of an issue that never started, or of a root whose tree the operator holds, leaves as `icebox` does.
   A save row (`record.IssueWorkspaceCheck.Save`) first pushes each working copy's unpushed work to origin as `legion-saved/<KEY>/<copy>` through a running role's shim, since only a role holds the git credential (`workspace.SaveWork`, `internal/workspace/saved.go`); a runtime whose workspace outlives every stop, tmux, saves nothing.
   Once the save succeeds, every claim of the issue is suspended for the daemon with its session kept, an `issue_suspend` row releases the pod, and the slot returns; while it fails, the issue keeps its pod and its slot, and `Backlog.SaveFailure` says why.
+  A person's decision on an ask of a root whose agents the pause stopped is kept for its architect and relayed to the controller, as for a parked tree (`relayParkedDecision`, `record.Issue.StoppedForBacklog`).
   A root's pause stops the root's own claims alone.
   While the pause stands, nothing starts the issue's agents and no status of its phase is written (`putStanding`, `Engine.status`, the status repair and the outbox's workflow starts).
   A `todo` after the save puts the issue in admission's line (`record.LineReturnedFromBacklog`), whose promotion ends the pause (`Engine.ResumeFromBacklog`) and starts each claim on its session at the same generation; each role's launch then puts its working copies back on the saved branches and deletes them (`workspace.RestoreSaved`).
