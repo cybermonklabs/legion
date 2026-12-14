@@ -68,6 +68,16 @@
       "name": "Sessions.relaunch_started_wanted",
       "module": "Cores.Sessions.Proofs",
       "test": "TestLean_relaunch_started_wanted"
+    },
+    {
+      "name": "Sessions.Witness.restoring_justified",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_restoring_justified"
+    },
+    {
+      "name": "Sessions.Witness.only_then_admits",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_only_then_admits"
     }
   ],
   "faults": [

@@ -20,6 +20,7 @@ func TestLean_limits_decode_encode(t *testing.T) { codec.Check(t, "Sessions.limi
 
 var proofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Sessions.Proofs", Names: []string{
 	"Sessions.c5_waits", "Sessions.no_idle_pod_stop", "Sessions.relaunch_started_wanted",
+	"Sessions.Witness.restoring_justified", "Sessions.Witness.only_then_admits",
 }}
 
 func TestLean_c5_waits(t *testing.T)         { proofs.Check(t, "Sessions.c5_waits") }
@@ -27,3 +28,9 @@ func TestLean_no_idle_pod_stop(t *testing.T) { proofs.Check(t, "Sessions.no_idle
 func TestLean_relaunch_started_wanted(t *testing.T) {
 	proofs.Check(t, "Sessions.relaunch_started_wanted")
 }
+
+// The witness run whose last state only the then disjunct of backlogSlotJustified admits.
+func TestLean_restoring_justified(t *testing.T) {
+	proofs.Check(t, "Sessions.Witness.restoring_justified")
+}
+func TestLean_only_then_admits(t *testing.T) { proofs.Check(t, "Sessions.Witness.only_then_admits") }
