@@ -202,7 +202,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		reader.text(&row.QuestionTree, row.Question)
 		if row.Answer != nil {
 			reader.textOf(&row.Answer.TextTree, row.Answer.Text)
-			registerChosenLabels(reader, row.Answer)
+			registerChosenLabels(reader, row.AskID, row.Answer)
 		}
 		if row.Reply != nil {
 			reader.body(&row.Reply.BodyTree, row.Reply.Body)

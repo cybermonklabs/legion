@@ -347,7 +347,7 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.
 		}
 		for index := range rows {
 			read := threads[rows[index].ID]
-			read.Answers = askAnswerReads(answers[rows[index].ID], reader)
+			read.Answers = askAnswerReads(rows[index].ID, answers[rows[index].ID], reader)
 			rows[index].Thread = &read
 		}
 	}

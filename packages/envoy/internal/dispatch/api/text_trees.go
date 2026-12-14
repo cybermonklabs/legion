@@ -143,8 +143,10 @@ type displayTreeReader struct {
 	// texts and at are the request's registrations. A request registers its texts on one
 	// goroutine - the one that shapes its answer, which is also the one that resolves them -
 	// so a shaper that fans out gathers its parts before it registers them or calls resolve.
-	texts []readDisplayText
-	at    map[displayTextKey]int
+	texts         []readDisplayText
+	at            map[displayTextKey]int
+	chosen        []chosenLabelRead
+	nativeOptions []nativeOptionRead
 }
 
 type displayTextKey struct {
@@ -377,7 +379,11 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 // the deadlock store.ErrNestedAcquire refuses. The reader then builds every tree, which is the
 // one thing it is always allowed to fall back to. A failed query costs the same and no answer.
 func (r *displayTreeReader) resolve() {
-	if r == nil || len(r.texts) == 0 {
+	if r == nil {
+		return
+	}
+	r.resolveLabelSources()
+	if len(r.texts) == 0 {
 		return
 	}
 	// ask holds the (sum, mode) keys this process does not already hold, so every mode the request

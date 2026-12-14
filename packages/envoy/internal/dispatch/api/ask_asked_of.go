@@ -51,7 +51,7 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(answer, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, s.newShapedAsk(r.Context(), answer, wantsDisplayTrees(r)))
 }
 
 // handAskOn hands the open ask askID to the person named, for actor, once the route has read its

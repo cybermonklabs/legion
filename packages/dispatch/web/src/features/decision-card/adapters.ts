@@ -1,7 +1,7 @@
 import type { Actor, Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { isPersonDecision } from "../issue/decision-entries";
 import { decisionHeading } from "../issue/decision-heading";
-import { blocksBelowHeading, holdsUnsureParagraph, pieceMarkdown } from "../issue/decision-text";
+import { blocksBelowHeading, holdsUnsureParagraph, pieceMarkdown, plainParagraph } from "../issue/decision-text";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath } from "../refs/page-routes";
 import { documentItemPath, parseDispatchReference, referenceHref } from "../refs/routes";
@@ -48,7 +48,11 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
   const ask = entry.node.kind === "ask";
   const own = decisionContent(entry);
   const text = ask ? (entry.answer ?? (entry.selected ?? []).join(", ")) : own.text;
-  const tree = ask ? entry.answer_tree : own.tree;
+  const tree = ask
+    ? entry.answer !== null
+      ? entry.answer_tree
+      : chosenLabelsTree(entry.selected ?? [], entry.selected_trees)
+    : own.tree;
   const reason = entry.uncertainty_reason ?? "";
   return {
     asks: ask ? [entry.node.id] : (entry.from_ask ?? []),
@@ -104,6 +108,39 @@ export function withStatementTexts(
         : { ...link, ...statementOf(link.ref) }
     ),
   };
+}
+
+function chosenLabelsTree(
+  labels: readonly string[],
+  trees: readonly DisplayTree[] | undefined
+): DisplayTree {
+  const blocks: DisplayTree[] = [];
+  const append = (node: DisplayTree) => {
+    const last = blocks[blocks.length - 1];
+    if (
+      last?.type === "paragraph" &&
+      node.type === "paragraph" &&
+      Array.isArray(last.content) &&
+      Array.isArray(node.content)
+    ) {
+      blocks[blocks.length - 1] = { ...last, content: [...last.content, ...node.content] };
+    } else {
+      blocks.push(node);
+    }
+  };
+  labels.forEach((label, index) => {
+    if (index > 0) append(plainParagraph(", "));
+    const content = trees?.[index]?.content;
+    if (!Array.isArray(content)) {
+      append(plainParagraph(label));
+      return;
+    }
+    content.forEach((node: DisplayTree, at: number) => {
+      if (at === 0) append(node);
+      else blocks.push(node);
+    });
+  });
+  return { type: "doc", content: blocks };
 }
 
 /** A decision's text as a card's host draws it below the heading the card draws (R21): its

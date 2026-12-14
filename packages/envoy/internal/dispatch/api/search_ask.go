@@ -55,7 +55,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []displ
 		result := &results[indexByID[ask.ID]]
 		result.Ask = &displaymodel.SearchAsk{
 			State:      ask.State,
-			Answer:     newAskAnswerWithTree(ask.Answer, reader),
+			Answer:     newAskAnswerWithTree(ask.ID, ask.Answer, reader),
 			Resolution: ask.Resolution,
 		}
 		result.Author = &ask.Author
@@ -71,7 +71,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []displ
 		}
 		for _, id := range resolvedIDs {
 			if history := answers[id]; len(history) > 0 {
-				results[indexByID[id]].Ask.Answer = newAskAnswerWithTree(&history[len(history)-1], reader)
+				results[indexByID[id]].Ask.Answer = newAskAnswerWithTree(id, &history[len(history)-1], reader)
 			}
 		}
 	}

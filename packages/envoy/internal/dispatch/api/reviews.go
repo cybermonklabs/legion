@@ -944,7 +944,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	var askAnswer *shapedAsk
 	if ask != nil {
-		read := newShapedAsk(*ask, trees)
+		read := s.newShapedAsk(r.Context(), *ask, trees)
 		askAnswer = &read
 	}
 	// The reason, like the question above, is read where it stands: the write beside it stored

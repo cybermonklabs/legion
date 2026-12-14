@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -209,6 +210,219 @@ func requireChosenLabelEventTrees(t *testing.T, what string, trees, want map[str
 	for path := range trees {
 		if _, wanted := want[path]; !wanted && strings.Contains(path, ".selected.") {
 			t.Errorf("%s: trees[%s] is the tree of a label no draw reads from the payload", what, path)
+		}
+	}
+}
+
+func TestChosenDecisionLabelsKeepTheirGrammarAndNeverPairAcrossSlots(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	corpus, _ := apiMathReadingCorpus(t)
+	selected := []string{"$u", "v$", strings.TrimSuffix(corpus, "\n")}
+	for _, creating := range []bool{false, true} {
+		func() {
+			if creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			handler, _ := newTestHandlerWithStore(t)
+			issue := createInteractionIssue(t, handler, "SLOTS", "Independent labels", "The spec.")
+			options := make([]map[string]string, len(selected))
+			for index, label := range selected {
+				options[index] = map[string]string{"label": label}
+			}
+			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
+				map[string]any{"question": "Which formulas?", "multiple": true, "options": options}, "alice")
+			if created.Code != http.StatusCreated {
+				t.Fatalf("create ask: %d %s", created.Code, created.Body)
+			}
+			askID := decodeBody[model.Ask](t, created).ID
+			answerSearchAsk(t, handler, askID, map[string]any{"selected": selected})
+			target := "/api/v1/issues/" + issue.Key + "/decisions"
+			bare := treesRequest(t, handler, target, false)
+			if _, held := valueAt(t, bare, "entries.0.selected_trees"); held {
+				t.Fatal("a read without Dispatch-Trees carries selected trees")
+			}
+			read := treesRequest(t, handler, target, true)
+			for index, label := range selected {
+				raw, held := valueAt(t, read, "entries.0.selected_trees."+strconv.Itoa(index))
+				if !held {
+					t.Fatalf("no tree for chosen slot %d: %s", index, read.Body)
+				}
+				want := 0
+				if creating && index == 2 {
+					want = 4
+				}
+				if got := len(mathCutTreeSources(t, displaymodel.DisplayTree(raw))); got != want {
+					t.Fatalf("creating=%t slot %d draws %d formulas, want %d: %s", creating, index, got, want, raw)
+				}
+				if !creating {
+					var tree footnotedTreeNode
+					if err := json.Unmarshal(raw, &tree); err != nil || len(tree.Content) != 1 ||
+						len(tree.Content[0].Content) != 1 || tree.Content[0].Content[0].Text != label {
+						t.Fatalf("ordinary chosen slot %d changed its characters: %s", index, raw)
+					}
+				}
+			}
+		}()
+	}
+}
+
+func TestChosenNativeLabelsStayWithTheAnsweredOptionAfterANativeOnlyEdit(t *testing.T) {
+	// Not parallel: CreateStagedForTest seeds native formulas on the read-only build.
+	handler, _ := blockAskHandler(t)
+	const before = ":::ask{#price urgency=\"med\" multiple=\"true\"}\nWhich price?\n\n" +
+		"- **Pick** [$x^2$ now](https://price.test/first): Price\n" +
+		"- Pick [$x^2$ now](https://price.test/second): Price\n" +
+		"- $u\n- v$\n:::\n"
+	var issueKey, askID string
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		issue, id := seedBlockAsk(t, handler, "Native labels", "price", before, "Which price?")
+		issueKey, askID = issue.Key, id
+	}()
+	askTarget := "/api/v1/asks/" + askID
+	optionTree, _ := valueAt(t, treesRequest(t, handler, askTarget, true), "ask.options.0.label_tree")
+	if !strings.Contains(string(optionTree), `"math_inline"`) || !strings.Contains(string(optionTree), "https://price.test/first") {
+		t.Fatalf("the unanswered option lost native math or its explicit link: %s", optionTree)
+	}
+	first := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pick x^2 now", "$u", "v$"}})
+	after := strings.ReplaceAll(before, "https://price.test/first", "https://price.test/changed")
+	after = strings.Replace(after, "**Pick**", "*Pick*", 1)
+	const firstLine = "- *Pick* [$x^2$ now](https://price.test/changed): Price"
+	const secondLine = "- Pick [$x^2$ now](https://price.test/second): Price"
+	after = strings.Replace(after, firstLine+"\n"+secondLine, secondLine+"\n"+firstLine, 1)
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		agentUploadAs(t, handler, issueKey, "spec.md", after, nil)
+	}()
+	answerSearchAsk(t, handler, askID, map[string]any{
+		"selected": []string{"Pick x^2 now"}, "expected_answer_at": timestampValue(first.At),
+	})
+	read := treesRequest(t, handler, askTarget, true)
+	chosen, _ := valueAt(t, read, "answers.0.selected_trees.0")
+	if got := mathCutTreeSources(t, displaymodel.DisplayTree(chosen)); len(got) != 1 || got[0] != "x^2" ||
+		!strings.Contains(string(chosen), "https://price.test/first") ||
+		strings.Contains(string(chosen), "https://price.test/changed") ||
+		strings.Contains(string(chosen), "https://price.test/second") ||
+		!strings.Contains(string(chosen), `"strong"`) {
+		t.Fatalf("the earlier choice no longer draws the first matching option it answered: %s", chosen)
+	}
+	current, _ := valueAt(t, read, "ask.answer.selected_trees.0")
+	if !strings.Contains(string(current), "https://price.test/second") || strings.Contains(string(current), "https://price.test/first") {
+		t.Fatalf("the new answer did not snapshot the first matching reordered option: %s", current)
+	}
+	for _, surface := range []struct{ target, path, link string }{
+		{"/api/v1/me/answers", "rows.0.answer.selected_trees.0", "https://price.test/second"},
+		{"/api/v1/me/answers", "rows.1.answer.selected_trees.0", "https://price.test/first"},
+		{"/api/v1/issues/" + issueKey + "/asks", "0.answer.selected_trees.0", "https://price.test/second"},
+		{"/api/v1/issues/" + issueKey + "/decisions", "entries.0.selected_trees.0", "https://price.test/second"},
+	} {
+		tree, _ := valueAt(t, treesRequest(t, handler, surface.target, true), surface.path)
+		if got := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(got) != 1 || got[0] != "x^2" ||
+			!strings.Contains(string(tree), surface.link) {
+			t.Fatalf("%s %s lost its native answer-time option: %s", surface.target, surface.path, tree)
+		}
+	}
+	searchTarget := "/api/v1/search?q=price&limit=50"
+	hits := rawSearchResults(t, treesRequest(t, handler, searchTarget, true))
+	found := false
+	for index, hit := range hits {
+		if rawString(t, hit["kind"]) != "ask" || rawString(t, hit["id"]) != askID {
+			continue
+		}
+		found = true
+		tree, _ := valueAt(t, treesRequest(t, handler, searchTarget, true),
+			"results."+strconv.Itoa(index)+".ask.answer.selected_trees.0")
+		if got := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(got) != 1 || got[0] != "x^2" ||
+			!strings.Contains(string(tree), "https://price.test/second") {
+			t.Fatalf("the search hit lost its native selected label: %s", tree)
+		}
+	}
+	if !found {
+		t.Fatal("the native ask was absent from search")
+	}
+	bare := treesRequest(t, handler, askTarget, false)
+	if strings.Contains(bare.Body.String(), `"selected_trees"`) || strings.Contains(bare.Body.String(), "https://price.test/") {
+		t.Fatalf("a header-off ask read exposed label renderings: %s", bare.Body)
+	}
+}
+
+func TestBaseNativeChosenLabelsRemainLiteralOnDecisions(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockAskHandler(t)
+	issue, askID := seedBlockAsk(t, handler, "Base native labels", "plain",
+		":::ask{#plain urgency=\"med\"}\nWhich label?\n\n- **Pick** [now](https://price.test/base)\n:::\n",
+		"Which label?")
+	answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pick now"}})
+	read := treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/decisions", true)
+	raw, _ := valueAt(t, read, "entries.0.selected_trees.0")
+	var tree footnotedTreeNode
+	if err := json.Unmarshal(raw, &tree); err != nil || len(tree.Content) != 1 ||
+		len(tree.Content[0].Content) != 1 || tree.Content[0].Content[0].Text != "Pick now" ||
+		len(tree.Content[0].Content[0].Marks) != 0 {
+		t.Fatalf("a base-native chosen label gained rich content: %s", raw)
+	}
+	shared, _ := valueAt(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.answer.selected_trees.0")
+	if !strings.Contains(string(shared), `"strong"`) || !strings.Contains(string(shared), "https://price.test/base") {
+		t.Fatalf("the Decisions-only literal policy changed a shared chosen-label reader: %s", shared)
+	}
+}
+
+func TestChosenLabelSourcesAtACutCannotReadALaterAnswersRendering(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	world, takeCut := newAsOfThreadWorld(t, "LABELCUT")
+	var askID string
+	var first model.AskAnswer
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		created := asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks",
+			map[string]any{"question": "Which formula?", "options": []map[string]string{{"label": "$x$"}, {"label": "$y$"}}})
+		askID = decodeBody[model.Ask](t, created).ID
+		first = answerSearchAsk(t, world.handler, askID, map[string]any{"selected": []string{"$x$"}})
+	}()
+	cut := takeCut()
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
+	answerSearchAsk(t, world.handler, askID, map[string]any{
+		"selected": []string{"$y$"}, "expected_answer_at": timestampValue(first.At),
+	})
+	world.settle(t)
+	target := "/api/v1/asks/" + askID
+	earlier, _ := valueAt(t, treesRequest(t, world.handler, withAsOf(t, target, cut), true), "ask.answer.selected_trees.0")
+	if sources := mathCutTreeSources(t, displaymodel.DisplayTree(earlier)); len(sources) != 1 || sources[0] != "x" {
+		t.Fatalf("the cut did not retain its answer's creating-grammar label: %s", earlier)
+	}
+	current, _ := valueAt(t, treesRequest(t, world.handler, target, true), "ask.answer.selected_trees.0")
+	if sources := mathCutTreeSources(t, displaymodel.DisplayTree(current)); len(sources) != 0 || !strings.Contains(string(current), "$y$") {
+		t.Fatalf("the present answer borrowed the earlier rendering: %s", current)
+	}
+}
+
+func TestNativeOptionTreesAtACutReadTheDocumentsVersionThen(t *testing.T) {
+	// Not parallel: CreateStagedForTest seeds native formulas on a read-only build.
+	handler, database := blockAskHandler(t)
+	const before = ":::ask{#price urgency=\"med\"}\nWhich price?\n\n" +
+		"- [Pay $x$](https://price.test/before)\n:::\n"
+	var issueKey, askID string
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		issue, id := seedBlockAsk(t, handler, "Native options at a cut", "price", before, "Which price?")
+		issueKey, askID = issue.Key, id
+	}()
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time())
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		agentUploadAs(t, handler, issueKey, "spec.md",
+			strings.ReplaceAll(before, "https://price.test/before", "https://price.test/after"), nil)
+	}()
+	target := "/api/v1/asks/" + askID
+	for _, test := range []struct{ target, link string }{
+		{target, "https://price.test/after"},
+		{withAsOf(t, target, cut), "https://price.test/before"},
+	} {
+		tree, _ := valueAt(t, treesRequest(t, handler, test.target, true), "ask.options.0.label_tree")
+		if sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(sources) != 1 || sources[0] != "x" ||
+			!strings.Contains(string(tree), test.link) {
+			t.Fatalf("%s did not read its own version's native label: %s", test.target, tree)
 		}
 	}
 }

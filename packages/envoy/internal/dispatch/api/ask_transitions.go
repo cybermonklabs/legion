@@ -257,7 +257,7 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
 }
 
 // recordAnswer answers the ask the path names as input says, for actor, once the route has read
@@ -365,7 +365,14 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		if err := approvalAnswerRefusal(ask, actor); err != nil {
 			return model.Ask{}, err
 		}
-		return applyAnswer(ctx, tx, ledger, ask, held)
+		answered, err := applyAnswer(ctx, tx, ledger, ask, held)
+		if err != nil {
+			return model.Ask{}, err
+		}
+		if err := s.queueChosenLabelSources(ctx, ledger, answered); err != nil {
+			return model.Ask{}, err
+		}
+		return answered, nil
 	}
 	// An approval ask's answer is a review of every document it names, each pinned to the version
 	// its question named: that document's latest settled one, which every version write moves the
@@ -465,7 +472,7 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
 }
 
 // recordResolution resolves or retracts the ask the path names without an answer, for actor, once
@@ -589,7 +596,7 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
 }
 
 // recordDecline declines the ask the path names for actor, a person, once the route has read its

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"runtime"
@@ -203,13 +204,7 @@ type shapedAsk struct {
 	Resolution   *askResolutionRead              `json:"resolution,omitempty"`
 }
 
-// shape rebuilds the shadowing fields from the ask they stand in front of, and registers each of
-// its texts with the request's reader. The texts are texttrees.VisitAskTexts, the one walk this
-// read, the event path and the background fill of the trees all make, and treeField says where
-// each of them lands here: a text the walk gains that this shape has no field for is registered
-// nowhere, which is what the agreement test refuses (ask_texts_test.go). The labels the answer
-// chose are registered beside the walk (registerChosenLabels), since each is an option's label
-// the walk already names.
+// Native options cannot share cache keys with their flat row projections.
 func (a *shapedAsk) shape(reader *displayTreeReader) {
 	a.Options = askOptionReads(a.Ask.Options)
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
@@ -217,8 +212,13 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	if a.Ask.Resolution != nil {
 		a.Resolution = &askResolutionRead{AskResolution: *a.Ask.Resolution}
 	}
+	if reader != nil && len(a.Options) > 0 && a.BlockArtifactID != nil && a.BlockID != nil {
+		reader.nativeOptions = append(reader.nativeOptions, nativeOptionRead{
+			askID: a.ID, artifactID: *a.BlockArtifactID, blockID: *a.BlockID, options: a.Options,
+		})
+	}
 	registerAskTexts(reader, texttrees.AskContentOf(a.Ask), a.treeField)
-	registerChosenLabels(reader, a.Answer)
+	registerChosenLabels(reader, a.ID, a.Answer)
 }
 
 // treeField is the field of this read that carries the tree of text, and nil for a text this
@@ -238,6 +238,9 @@ func (a *shapedAsk) treeField(text texttrees.AskText) *displaymodel.DisplayTree 
 		}
 		return &a.Resolution.ReasonTree
 	default:
+		if a.BlockArtifactID != nil && a.BlockID != nil {
+			return nil
+		}
 		return askOptionTreeField(a.Options, text)
 	}
 }
@@ -291,12 +294,11 @@ func askOptionReads(options []model.AskOption) []askOptionRead {
 	return reads
 }
 
-// newShapedAsk is one ask shaped for a response of its own: a write's answer, which reads its
-// texts where they stand (shapeBuilt). A read of several asks shapes them through shapedAsks,
-// over the request's own reader.
-func newShapedAsk(ask model.Ask, trees bool) shapedAsk {
+func (s *server) newShapedAsk(ctx context.Context, ask model.Ask, trees bool) shapedAsk {
 	read := shapedAsk{Ask: ask}
-	shapeBuilt(trees, read.shape)
+	reader := s.readDisplayTrees(ctx, trees)
+	read.shape(reader)
+	reader.resolve()
 	return read
 }
 
@@ -313,10 +315,8 @@ func shapedAsks(asks []model.Ask, reader *displayTreeReader) []shapedAsk {
 	return reads
 }
 
-// askAnswerReads is a thread's answers with the trees of their texts and of the labels each
-// chose. An earlier answer can name an option the ask no longer holds, and its label's tree is
-// read as every other's is.
-func askAnswerReads(answers []model.AskAnswer, reader *displayTreeReader) []displaymodel.AskAnswerWithTree {
+// Earlier answers keep the label renderings their own answer transactions captured.
+func askAnswerReads(askID string, answers []model.AskAnswer, reader *displayTreeReader) []displaymodel.AskAnswerWithTree {
 	if answers == nil {
 		return nil
 	}
@@ -324,7 +324,7 @@ func askAnswerReads(answers []model.AskAnswer, reader *displayTreeReader) []disp
 	for index := range answers {
 		reads[index] = displaymodel.AskAnswerWithTree{AskAnswer: answers[index]}
 		reader.textOf(&reads[index].TextTree, answers[index].Text)
-		registerChosenLabels(reader, &reads[index])
+		registerChosenLabels(reader, askID, &reads[index])
 	}
 	return reads
 }
@@ -942,11 +942,11 @@ func registerHandoffText(reader *displayTreeReader, trees *map[string]displaymod
 // answer through askAnswerWithTree instead and registers that text with
 // the rest of the ask's (shapedAsk.shape), so the one walk names every text of an ask exactly
 // once.
-func newAskAnswerWithTree(answer *model.AskAnswer, reader *displayTreeReader) *displaymodel.AskAnswerWithTree {
+func newAskAnswerWithTree(askID string, answer *model.AskAnswer, reader *displayTreeReader) *displaymodel.AskAnswerWithTree {
 	read := askAnswerWithTree(answer)
 	if read != nil {
 		reader.textOf(&read.TextTree, answer.Text)
-		registerChosenLabels(reader, read)
+		registerChosenLabels(reader, askID, read)
 	}
 	return read
 }
@@ -960,31 +960,10 @@ func askAnswerWithTree(answer *model.AskAnswer) *displaymodel.AskAnswerWithTree 
 	return &displaymodel.AskAnswerWithTree{AskAnswer: *answer}
 }
 
-// registerChosenLabels registers each label answer chose with reader, each filling the entry of
-// SelectedTrees at its own index, so the page draws a chosen option from the tree of exactly the
-// label beside it and never parses one.
-//
-// The reader is the request's own, the one that copies a stored text's tree from the table and
-// stores what the table did not hold, because a label is a stored text and no cut of one: it is
-// the whole label of an option the ask held when it was answered (selectedOptions), and an
-// option's label is a text the table keeps a tree of - stored by the API's write of the ask
-// (texttrees.AskWrittenTexts, at its creation and at each edit) and by the background fill of
-// every ask's row (texttreefill). So the read copies the bytes the option's own tree was read
-// from, and a label of an option the ask has since renamed or removed, which a reader of an
-// earlier answer has no other tree for, is read the same way. The label is no text of the walk
-// (texttrees.VisitAskTexts): the walk names the option it is the label of.
-//
-// Every answer a read gives carries the list, the ask's own current answer too, so a reader of an
-// answer is never handed a chosen label without its tree. With no reader the list stays nil and
-// is left out, so a caller that asked for no trees reads the bytes it read before; it is made
-// whole before any entry is registered, because each entry must stand where it will stand when
-// the reader resolves.
-func registerChosenLabels(reader *displayTreeReader, answer *displaymodel.AskAnswerWithTree) {
+func registerChosenLabels(reader *displayTreeReader, askID string, answer *displaymodel.AskAnswerWithTree) {
 	if reader == nil || answer == nil || len(answer.Selected) == 0 {
 		return
 	}
 	answer.SelectedTrees = make([]displaymodel.DisplayTree, len(answer.Selected))
-	for index, label := range answer.Selected {
-		reader.text(&answer.SelectedTrees[index], label)
-	}
+	reader.chosenLabels(askID, answer.AskAnswer, answer.SelectedTrees, false)
 }
