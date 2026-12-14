@@ -18,11 +18,18 @@ import { z } from "zod";
 import type { DispatchCapture, PresentAnswer } from "./dispatch-capture";
 import { goTime } from "./dispatch-replay";
 import { javascriptCell, pythonCell } from "./eval-cell";
-import { parsedJson } from "./json-text";
+import { memberOf, parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { capturedBody, cliRoute } from "./planning-capture";
 import { parseInstant } from "./production-dispatch";
-import type { CaseAct, CatchUpRecord } from "./rebuild-case";
+import {
+  type CaseAct,
+  type CatchUpRecord,
+  gateFault,
+  ownedKeys,
+  UNREPRESENTED_PHASES,
+  UNSEEDED_PHASES,
+} from "./rebuild-case";
 import { WorldGate, type WorldIssue } from "./scored-runs-contracts";
 import { contentText, entriesUpTo, TextContent } from "./transcript";
 
@@ -38,11 +45,37 @@ export type PresentRead = (route: string) => Promise<PresentAnswer>;
  * `dispatch`). */
 export type CutRead = (paths: readonly string[], cut: string) => Promise<DispatchCapture>;
 
-/** The body of `answer`, Dispatch's answer of `route`, where it answered 200; any other answer
- * stops the stage, naming the read. */
-function answeredBody(route: string, answer: PresentAnswer): string {
-  if (answer.status !== 200) throw new Error(`Dispatch GET ${route} answered ${answer.status}`);
-  return answer.body;
+/** A read of production Dispatch's present that stops the stage: one that failed, that Dispatch
+ * did not answer 200, or whose answer the stage does not read whole. rebuild.ts records its route
+ * and its reason. */
+export class PresentReadFailure extends Error {
+  constructor(
+    readonly route: string,
+    readonly reason: string
+  ) {
+    super(`Dispatch GET ${route} ${reason}`);
+  }
+}
+
+/** The body of Dispatch's answer of `route` in the present as `schema` reads it, or the
+ * PresentReadFailure of a read that failed, that Dispatch did not answer 200, or whose body
+ * `schema` does not read, with `unread` as its reason. */
+async function presentBody<T>(
+  present: PresentRead,
+  route: string,
+  schema: z.ZodType<T>,
+  unread: string
+): Promise<T> {
+  const answer = await present(route).catch((error: unknown) => {
+    throw new PresentReadFailure(
+      route,
+      `failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+  });
+  if (answer.status !== 200) throw new PresentReadFailure(route, `answered ${answer.status}`);
+  const body = schema.safeParse(parsedJson(answer.body));
+  if (!body.success) throw new PresentReadFailure(route, unread);
+  return body.data;
 }
 
 /** The nanoseconds since the epoch of `text`, an RFC 3339 time that `what` names. */
@@ -75,7 +108,8 @@ const VersionWritten = z.looseObject({ created_at: z.string() });
  * time is its version's `created_at`, read in the present (`GET
  * /api/v1/issues/{key}/artifacts/{slug}/versions/{number}`, a route that keeps no history), and
  * Dispatch stores microseconds, so the moment is 1 µs before it. A version Dispatch does not
- * answer 200 with its time stops the stage, naming the read: the case names an act that is none.
+ * answer 200 with its time stops the stage, naming the read (PresentReadFailure): the case names an
+ * act that is none.
  */
 export async function caseMoment(
   acts: readonly CaseAct[],
@@ -93,10 +127,12 @@ export async function caseMoment(
       "versions",
       String(act.version),
     ]);
-    const written = VersionWritten.safeParse(parsedJson(answeredBody(route, await present(route))));
-    if (!written.success)
-      throw new Error(`Dispatch GET ${route} answered no created_at, so the act's time is unknown`);
-    const writtenAt = written.data.created_at;
+    const { created_at: writtenAt } = await presentBody(
+      present,
+      route,
+      VersionWritten,
+      "answered no created_at, so the act's time is unknown"
+    );
     const instant = instantOf(writtenAt, `the created_at of ${route}`);
     if (earliest === undefined || instant < earliest.instant)
       earliest = { act: { ...act, writtenAt }, instant };
@@ -142,7 +178,8 @@ function windowEnd(at: string): string {
  * Each change of `field` that Dispatch recorded of the daemon of `project` in [`from`, `to`), of
  * `issue` alone where it is given, oldest first: the pages of `GET
  * /api/v2/projects/{key}/legion/observations` in the present, since the route keeps no history,
- * read until they hold the answer's `total`.
+ * read until they hold the answer's `total`. A page that holds no row before then stops the stage,
+ * naming the read (PresentReadFailure), rather than answer short.
  */
 async function observed(
   present: PresentRead,
@@ -151,18 +188,28 @@ async function observed(
 ): Promise<Observation[]> {
   const rows: Observation[] = [];
   for (;;) {
+    const offset = rows.length;
     const route = cliRoute(["api", "v2", "projects", project, "legion", "observations"], {
       from,
       to,
       ...(issue === undefined ? {} : { issue }),
       field,
       limit: OBSERVATIONS_PAGE,
-      offset: rows.length,
+      offset,
     });
-    const page = ObservationsPage.safeParse(parsedJson(answeredBody(route, await present(route))));
-    if (!page.success) throw new Error(`Dispatch GET ${route} answered no page of observations`);
-    rows.push(...page.data.items);
-    if (page.data.items.length === 0 || rows.length >= page.data.total) return rows;
+    const page = await presentBody(
+      present,
+      route,
+      ObservationsPage,
+      "answered no page of observations"
+    );
+    rows.push(...page.items);
+    if (rows.length >= page.total) return rows;
+    if (page.items.length === 0)
+      throw new PresentReadFailure(
+        route,
+        `answered no rows at offset ${offset}, short of its total of ${page.total}`
+      );
   }
 }
 
@@ -172,7 +219,7 @@ function newestByIssue(rows: readonly Observation[]): Map<string, unknown> {
 }
 
 /** The owner's recorded tree and each member's observed phase, including an empty phase.
- * Phase requirements are checked after the issue reads identify the owner's descendants. */
+ * Phase requirements are checked after the issue reads identify the issues the owner owns. */
 export type RecordedTree = {
   readonly root: string;
   readonly members: ReadonlyMap<string, string | undefined>;
@@ -213,13 +260,6 @@ export async function recordedTree(
 
 // The owner's last catch-up.
 
-/** The member `key` of `value`, where `value` is an object. */
-function memberOf(value: unknown, key: string): unknown {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? Reflect.get(value, key)
-    : undefined;
-}
-
 function catchUpGates(gates: unknown): WorldGate[] {
   if (gates === undefined) throw new CatchUpRefusal("the catch-up's card holds no gates");
   const entries = WorldGate.array().safeParse(gates);
@@ -230,12 +270,18 @@ function catchUpGates(gates: unknown): WorldGate[] {
   return entries.data;
 }
 
+/** The clause the head daemon's catch-up reason holds for each issue it lists whose approval
+ * other roots rest on (workflow's restingClause). */
+const RESTING_CLAUSE = "; resting on the approval of ";
+
 /**
  * What the stage reads of `card`, the Envoy card of a catch-up as the session holds it, decoded by
  * the card's own reader (envoy-client's readInboundCard, beside renderInbound, which wrote it): its
  * summary, its catch-up's generation and the entries of its catch-up's gates (catchUpGates). A card
  * whose generation is no positive whole number, or whose gates the stage does not read, is refused
- * (CatchUpRefusal).
+ * (CatchUpRefusal). So is one that states a hand-over (`handed_over` or `carried`), which the head
+ * daemon reads from its record of the hand-over, or whose reason names roots resting on an issue
+ * the owner owns (RESTING_CLAUSE): the world seeds neither.
  */
 export function readCatchUpCard(card: string): {
   summary: string | undefined;
@@ -247,6 +293,18 @@ export function readCatchUpCard(card: string): {
   const generation = memberOf(catchUp, "generation");
   if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1)
     throw new CatchUpRefusal("the catch-up's card names no generation the stage reads");
+  for (const member of ["handed_over", "carried"]) {
+    const stated = memberOf(catchUp, member);
+    if (stated !== undefined && stated !== false)
+      throw new CatchUpRefusal(
+        `the catch-up's card states ${member} ${JSON.stringify(stated)}: a hand-over, which the head daemon states from its record of the hand-over (ArchitectCarried) and the world does not seed`
+      );
+  }
+  const reason = memberOf(read?.structured, "reason");
+  if (typeof reason === "string" && reason.includes(RESTING_CLAUSE))
+    throw new CatchUpRefusal(
+      "the catch-up's reason names a root resting on the approval of an issue the owner owns (restingClause), and the world seeds no other root"
+    );
   return { summary: read?.summary, generation, gates: catchUpGates(memberOf(catchUp, "gates")) };
 }
 
@@ -303,9 +361,7 @@ function javascriptReaches(code: string): LegionReach[] {
     for (const property of node.properties) {
       if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property))
         return new Map<string, TypeScript.Expression>();
-      const name = ts.isComputedPropertyName(property.name)
-        ? undefined
-        : (literal(property.name) ?? named(property.name));
+      const name = literal(property.name) ?? named(property.name);
       if (name === undefined || name === "toJSON" || name === "__proto__")
         return new Map<string, TypeScript.Expression>();
       result.set(name, ts.isPropertyAssignment(property) ? property.initializer : property.name);
@@ -349,17 +405,6 @@ function javascriptReaches(code: string): LegionReach[] {
 
 // The script of pythonReaches, which runs after eval-cell.ts's Python helpers.
 const PYTHON_LEGION_REACHES = `
-def named(node):
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    if isinstance(node, ast.Subscript):
-        return literal(node.slice)
-    if isinstance(node, ast.Name):
-        return node.id
-    lookup = getattr_arguments(node)
-    if lookup:
-        return literal(lookup[1])
-
 def reaches_tool(node):
     if named(node) == 'legion':
         return True
@@ -476,38 +521,51 @@ type EntryTime = { at: string; instant: bigint };
 /** A tool call of the session's assistant: its time, the tool's name and its arguments. */
 type ToolCall = EntryTime & { name: string | undefined; args: unknown };
 
+/** The summary's start of the daemon's notice that a root's rest on the approval of an issue
+ * changed (the daemon's noticeSummary of a `resting-root` notice, keyed by that issue). */
+const RESTING_ROOT_NOTICE = "resting-root on ";
+
 /**
  * What `session`, the case's transcript one line at a time, shows of `owner` up to `at`, walked as
  * transcript.ts entriesUpTo walks it (each line parsed, each entry after `at` passed over), as
  * rebuild.ts readTask walks it too: the newest `envoy-message` entry whose card's summary is
  * `catch-up on <owner>`, with the entry's time and the card, its content's text (transcript.ts
- * contentText); and each tool call the session's assistant made after that catch-up, or before
- * any, in the transcript's order. Its caller reads the calls after the catch-up for `register_gate`
- * (registerGateForm), which parses eval code, so only those are kept.
+ * contentText); and each tool call the session's assistant made, and each resting-root notice the
+ * session received (RESTING_ROOT_NOTICE) with its card's summary, after that catch-up, or before
+ * any, in the transcript's order. Its caller reads the calls after the catch-up for
+ * `register_gate` (registerGateForm), which parses eval code, so only those are kept.
  */
 async function sessionMarks(
   session: AsyncIterable<string>,
   owner: string,
   at: string
-): Promise<{ catchUp: (EntryTime & { card: string }) | undefined; calls: ToolCall[] }> {
+): Promise<{
+  catchUp: (EntryTime & { card: string }) | undefined;
+  calls: ToolCall[];
+  resting: (EntryTime & { summary: string })[];
+}> {
   const cut = instantOf(at, "the case's time");
   const summary = `catch-up on ${owner}`;
   let catchUp: (EntryTime & { card: string }) | undefined;
   let calls: ToolCall[] = [];
+  let resting: (EntryTime & { summary: string })[] = [];
   for await (const { entry, ...time } of entriesUpTo(session, cut, (entryTime) =>
     instantOf(entryTime, "a session entry's time")
   )) {
     if (entry.type === "custom_message" && entry.customType === "envoy-message") {
       const content = TextContent.safeParse(entry.content);
       const card = content.success ? contentText(content.data) : undefined;
+      const read = card === undefined ? undefined : readInboundCard(card);
       if (
         card !== undefined &&
-        readInboundCard(card)?.summary === summary &&
+        read?.summary === summary &&
         (catchUp === undefined || time.instant >= catchUp.instant)
       ) {
         catchUp = { ...time, card };
         calls = calls.filter((call) => call.instant > time.instant);
-      }
+        resting = resting.filter((notice) => notice.instant > time.instant);
+      } else if (read?.summary?.startsWith(RESTING_ROOT_NOTICE))
+        resting.push({ ...time, summary: read.summary });
     } else if (entry.type === "message" && entry.message?.role === "assistant") {
       for (const part of entry.message.content ?? []) {
         if (part.type !== "toolCall") continue;
@@ -515,7 +573,7 @@ async function sessionMarks(
       }
     }
   }
-  return { catchUp, calls };
+  return { catchUp, calls, resting };
 }
 
 /**
@@ -727,14 +785,15 @@ async function unchangedDocuments(
   for (const spec of [then.spec, now.spec])
     if (spec !== undefined) name(spec, `the root's spec ${spec}`, undefined);
   // A registered entry states the approval of its basis's document where it has a basis, and of
-  // its own document otherwise.
+  // its own document otherwise. An ungated step's own row the daemon approves at its registration
+  // (workflow/gate.go), whatever a person did, so it states no person's approval.
   for (const entry of gates) {
-    const { step, unregistered, artifact, basis } = entry;
+    const { step, gated: personGated, unregistered, artifact, basis } = entry;
     if (!unregistered && artifact !== undefined)
       name(
         artifact,
         `the ${step} step's document ${artifact}`,
-        basis === undefined ? entry : undefined
+        basis === undefined && personGated ? entry : undefined
       );
     if (basis !== undefined)
       name(
@@ -761,23 +820,17 @@ async function unchangedDocuments(
   }
 }
 
-/** Keep every gate row the card states. Unregistered steps have no stored row; a registered
- * step needs its document and version, and a pending basis needs the request it waits on,
- * as record.Store.PutGate requires. The world's deployment steps follow the card's gated list. */
+/** Keep every gate row the card states, each one a stored row can hold (rebuild-case.ts
+ * gateFault); a child's catch-up states none. The world's deployment steps follow the card's gated
+ * list. */
 function recordedGates(entries: readonly WorldGate[], owner: string, root: string): WorldGate[] {
   if (owner !== root && entries.length > 0)
     throw new CatchUpRefusal(
       `the catch-up of ${owner}, an issue under ${root}, states gates, which a child's catch-up never does`
     );
   for (const entry of entries) {
-    if (!entry.unregistered && (entry.artifact === undefined || entry.version === undefined))
-      throw new CatchUpRefusal(
-        `the catch-up's ${entry.step} gate is registered and names no document or no version`
-      );
-    if (entry.pending && entry.basis?.ask === undefined)
-      throw new CatchUpRefusal(
-        `the catch-up's ${entry.step} gate is pending but names no basis approval request`
-      );
+    const fault = gateFault(entry);
+    if (fault !== undefined) throw new CatchUpRefusal(fault);
   }
   return [...entries];
 }
@@ -796,7 +849,7 @@ export function issueRead(key: string): string {
 }
 
 /** The member `key` of the tree of `root`, at `phase`, as the capture's read of it at `at` gives
- * its title, status and parent (the root's parent null); a read that holds no issue refuses it. */
+ * its title, status and parent; a read that holds no issue refuses it. */
 function memberIssue(
   key: string,
   phase: string | undefined,
@@ -812,26 +865,35 @@ function memberIssue(
       `Dispatch's read of ${key}, an issue of the tree of ${root}, at the moment ${at} ${read === undefined ? "is not captured" : read.status === 200 ? "holds no issue" : `answered ${read.status}`}`
     );
   const { title, status, parent } = issue.data;
-  return { key, title, parent: key === root ? null : (parent ?? null), tree: root, status, phase };
+  return { key, title, parent: parent ?? null, tree: root, status, phase };
 }
 
 /**
  * The record of the catch-up the head's daemon writes for `owner` launched at `at`, a case's
  * moment (rebuild-case.ts CatchUpRecord), or its refusal (CatchUpRefusal), naming the reason:
  *
- * - each member of `tree` (recordedTree) at its phase, with its title, status and parent from
- *   `captured`, the stage's capture, which holds each member's issue read at `at`; a member whose
- *   read is absent or holds no issue refuses the case;
+ * - each issue `owner` owns: every member of `tree` (recordedTree) where the owner is its root,
+ *   and else the owner and each member whose Dispatch parent chain reaches it (ownedKeys); each at
+ *   its phase, with its title, status and parent from `captured`, the stage's capture, which holds
+ *   each member's issue read at `at`. A member whose read is absent or holds no issue refuses the
+ *   case, and so does an owned issue with no recorded phase, at a phase the head daemon cannot
+ *   represent (UNREPRESENTED_PHASES, or none of its phases), or at a phase where its catch-up rests
+ *   on a fact the world does not seed (UNSEEDED_PHASES);
  * - the owner's last catch-up: the newest catch-up on `owner` in `session`, the case's transcript,
  *   at or before `at` (sessionMarks), whose entry's time is T; none refuses the case, and so does a
- *   card whose generation or gates the stage does not read (readCatchUpCard);
+ *   card the stage does not read or that states what the world does not seed (readCatchUpCard);
  * - a new launch of the owner, a change of the owner issue's `claim.architect` that Dispatch
  *   recorded in (T, `at`] and that starts a launch (newLaunch), refuses the case, since that launch's
- *   catch-up can state other values; so do the owner's own `register_gate` call in (T, `at`], in
- *   any form a session calls the tool by (registerGateForm), since no record shows a gate's
- *   registration, and, where the owner is the root, a change of a document the root's gate rows
- *   follow between T and `at`, or an approval the card states of one that Dispatch does not show
- *   at `at` (unchangedDocuments);
+ *   catch-up can state other values. So does the owner's own `register_gate` call in (T, `at`],
+ *   since no record shows a gate's registration, in the forms registerGateForm reads: the `legion`
+ *   tool called by its name; a `write` to `xd://legion`; and an eval cell that reaches the tool
+ *   through `tool.legion`, `tool["legion"]`, `tool.legion?.()`, Python's `getattr(tool, "legion")`,
+ *   a `legion` variable, a `tool` member no literal names or a `write` to `xd://legion`, and not
+ *   through an alias, `Reflect.get`, a helper or built text (javascriptReaches, pythonReaches). So
+ *   does a resting-root notice the session received after T, since the roots resting on an issue
+ *   the owner owns changed, and, where the owner is the root, a change of a document the root's
+ *   gate rows follow between T and `at`, or an approval the card states of one that Dispatch does
+ *   not show at `at` (unchangedDocuments);
  * - the gates (recordedGates) and the generation from that catch-up.
  */
 export async function catchUpRecord(
@@ -845,29 +907,25 @@ export async function catchUpRecord(
   const members = [...tree.members].map(([key, phase]) =>
     memberIssue(key, phase, root, at, captured)
   );
-  // TreeCatchUp lists the owner and record.Beneath(owner), not its root or siblings.
-  const owned = new Set([owner]);
-  for (;;) {
-    const before = owned.size;
-    for (const issue of members)
-      if (issue.parent !== null && owned.has(issue.parent)) owned.add(issue.key);
-    if (owned.size === before) break;
-  }
-  const issues: WorldIssue[] = [];
+  const owned = ownedKeys(owner, root, members);
+  const issues: CatchUpRecord["issues"] = [];
   for (const issue of members) {
     if (!owned.has(issue.key)) continue;
     if (issue.phase === undefined)
       throw new CatchUpRefusal(
         `case ${id}: the daemon recorded no phase of ${issue.key} at the moment ${at}`
       );
-    // The API also names virtual states that issues_phase_check cannot store.
     if (
-      issue.phase === "unrecorded" ||
-      issue.phase === "integrating" ||
+      UNREPRESENTED_PHASES.has(issue.phase) ||
       !LEGION_PHASES.some((phase) => phase === issue.phase)
     )
       throw new CatchUpRefusal(
         `case ${id}: issue ${issue.key} has observed phase ${JSON.stringify(issue.phase)}: the head daemon cannot represent that phase`
+      );
+    const unseeded = UNSEEDED_PHASES.get(issue.phase);
+    if (unseeded !== undefined)
+      throw new CatchUpRefusal(
+        `case ${id}: issue ${issue.key} has observed phase ${JSON.stringify(issue.phase)}: ${unseeded}`
       );
     issues.push({ ...issue, phase: issue.phase });
   }
@@ -899,6 +957,11 @@ export async function catchUpRecord(
         `the owner's own register_gate call between its last catch-up and the moment: the session called it at ${call.at} ${form}, after the catch-up of ${last.at} and by the moment ${at}`
       );
   }
+  const [resting] = marks.resting;
+  if (resting !== undefined)
+    throw new CatchUpRefusal(
+      `a resting-root notice to the owner between its last catch-up and the moment: the session received ${resting.summary} at ${resting.at}, after the catch-up of ${last.at}, and the world seeds no root resting on an issue the owner owns`
+    );
   const gates = recordedGates(card.gates, owner, root);
   // A child's catch-up states no gates (recordedGates), so no document change alters its record.
   if (owner === root) await unchangedDocuments(root, gates, { last: last.at, at }, atCut);

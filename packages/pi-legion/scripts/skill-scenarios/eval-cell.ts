@@ -40,6 +40,17 @@ def getattr_arguments(node):
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'getattr' and len(node.args) >= 2:
         return node.args
 
+def named(node):
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Subscript):
+        return literal(node.slice)
+    if isinstance(node, ast.Name):
+        return node.id
+    lookup = getattr_arguments(node)
+    if lookup:
+        return literal(lookup[1])
+
 def dictionary(node):
     return fields((literal(key), value) for key, value in zip(node.keys, node.values)) if isinstance(node, ast.Dict) else {}
 

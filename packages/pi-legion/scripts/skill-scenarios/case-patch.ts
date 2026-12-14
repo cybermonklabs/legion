@@ -1,4 +1,6 @@
 import { mkdir } from "node:fs/promises";
+import { z } from "zod";
+import { type Fetch, parseInstant } from "./production-dispatch";
 import { commitId } from "./record-values";
 
 export const REPOSITORY = "cybermonklabs/legion";
@@ -91,29 +93,101 @@ export async function fetchPublic(
   });
 }
 
-/** The newest first-parent commit of main whose committer time is at or before `at`. Main's
- * first-parent chain records its successive tips, rather than the earlier commits of merged
- * branches. Fetch its history without blobs and remove fetchPublic's shallow boundary so a
- * case's own commit cannot hide a later tip at the moment. */
-export async function mainAt(at: string, directory: string): Promise<string> {
-  await caseGit(directory, [
-    "fetch",
-    "--quiet",
-    "--filter=blob:none",
-    "--unshallow",
-    "--no-tags",
-    PUBLIC_ORIGIN,
-    "refs/heads/main",
-  ]);
-  const tip = await caseGit(directory, [
-    "rev-list",
-    "--first-parent",
-    `--before=${at}`,
-    "-1",
-    "FETCH_HEAD",
-  ]);
-  return commitId.parse(tip.trim());
+/** GitHub's repository activity of main, newest first, 100 pushes a page: a public read with no
+ * token, as rebuild.ts githubRepositoryId's. */
+export const MAIN_ACTIVITY = `https://api.github.com/repos/${REPOSITORY}/activity?ref=refs%2Fheads%2Fmain&per_page=100`;
+
+/** Why GitHub's record of the pushes to main cannot tell main's tip at a case's moment: the stage
+ * records the reason in `rebuild.jsonl` and refuses the case (rebuild.ts). */
+export class MainAtRefusal extends Error {}
+
+/** One update of main as GitHub's repository activity lists it, with the time it records, to the
+ * second, as `pushed`, in nanoseconds. */
+const MainPush = z
+  .object({
+    before: commitId,
+    after: commitId,
+    ref: z.literal("refs/heads/main"),
+    timestamp: z.string(),
+  })
+  .transform((push, context) => {
+    const pushed = parseInstant(push.timestamp);
+    if (pushed !== undefined) return { ...push, pushed };
+    context.addIssue({ code: "custom", path: ["timestamp"], message: "not an RFC 3339 time" });
+    return z.NEVER;
+  });
+type MainPush = z.infer<typeof MainPush>;
+
+/** The pushes to main, newest first, from MAIN_ACTIVITY and then each page its answer's `next`
+ * link names. An answer that is not 2xx, or is not a list of pushes to main, stops the read,
+ * naming it. */
+async function* mainPushes(read: Fetch): AsyncGenerator<MainPush> {
+  let url: string | undefined = MAIN_ACTIVITY;
+  while (url !== undefined) {
+    const answer = await read(url, { headers: { accept: "application/vnd.github+json" } });
+    if (!answer.ok) throw new Error(`GET ${url} answered ${answer.status}`);
+    const page = z.array(MainPush).safeParse(await answer.json().catch(() => undefined));
+    if (!page.success) {
+      throw new Error(
+        `GET ${url} answered no page of main's pushes: ${z.prettifyError(page.error)}`
+      );
+    }
+    yield* page.data;
+    url = /<([^>]+)>;\s*rel="next"/.exec(answer.headers.get("link") ?? "")?.[1];
+  }
 }
+
+const SECOND = 1_000_000_000n;
+
+/**
+ * Main's tip at the instant `at`, from GitHub's record of the pushes to main read with `read`: the
+ * `after` of the newest push at or before `at`. Main's commits cannot tell it: GitHub's merge
+ * queue lands a commit on main after its committer time, often hours after, and several
+ * first-parent commits in one push. The read stops at the page that holds that push.
+ *
+ * It refuses the moment (MainAtRefusal) where the record cannot tell main's tip then: the record
+ * ends before `at`, since GitHub keeps limited activity; the push after that push does not start
+ * where it left main, so the record lacks a push between the two; or either of the two is recorded
+ * within a second of `at`, since a push GitHub records at a second may have come at any instant
+ * within a second of it. A break between two later pushes leaves main's tip at `at` known.
+ */
+export function mainAtFrom(read: Fetch): (at: string) => Promise<string> {
+  return async (at) => {
+    const moment = parseInstant(at);
+    if (moment === undefined) throw new Error(`the moment ${at} is not an RFC 3339 time`);
+    let later: MainPush | undefined;
+    for await (const push of mainPushes(read)) {
+      if (push.pushed > moment) {
+        later = push;
+        continue;
+      }
+      if (later !== undefined && later.before !== push.after) {
+        throw new MainAtRefusal(
+          `GitHub's activity of main holds no push between its push at ${push.timestamp}, which left it at ${push.after}, and its push at ${later.timestamp}, which starts at ${later.before}, so its tip at the moment ${at} is unknown`
+        );
+      }
+      const near = [push, later].find(
+        (each) =>
+          each !== undefined &&
+          (each.pushed > moment ? each.pushed - moment : moment - each.pushed) < SECOND
+      );
+      if (near !== undefined) {
+        throw new MainAtRefusal(
+          `main's push at ${near.timestamp}, which GitHub records to the second, is within a second of the moment ${at}`
+        );
+      }
+      return push.after;
+    }
+    throw new MainAtRefusal(
+      later === undefined
+        ? "GitHub's activity of main holds no push"
+        : `GitHub's activity of main reaches back only to its push at ${later.timestamp}, after the moment ${at}`
+    );
+  };
+}
+
+/** mainAtFrom, reading GitHub with the global fetch. */
+export const mainAt = mainAtFrom(fetch);
 
 export async function checkoutDetached(
   commit: string,

@@ -20,6 +20,7 @@ import {
   checkoutDetached,
   checkoutFrom,
   fetchPublic,
+  MainAtRefusal,
   mainAt,
   REPOSITORY,
 } from "./case-patch";
@@ -29,6 +30,7 @@ import {
   caseMoment,
   catchUpRecord,
   issueRead,
+  PresentReadFailure,
   recordedTree,
 } from "./catch-up-capture";
 import {
@@ -78,8 +80,9 @@ type Staging = {
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
-  /** Main's first-parent tip at the case's moment, from the fetched repository's history. */
-  mainAt: (at: string, directory: string) => Promise<string>;
+  /** Main's tip at the case's moment, from GitHub's record of the pushes to main (case-patch.ts
+   *  mainAt). */
+  mainAt: (at: string) => Promise<string>;
   /** The parser build check at `commit` (parser-build.ts checkParserBuild): `built: false` only
    *  where Go's compiler completes and rejects the program, which refuses the case. Unsupported
    *  glue declarations and all other failures (a checkout or fetch, a signal, a module download,
@@ -128,7 +131,12 @@ type RebuildDependencies = {
  * refusal under the rule bet-992 is a scan row of its own, `policy: "bet-992"` with the read that
  * refused the case (bet-992.ts bet992Refusal). A catch-up case whose time is not its moment is a
  * `moment` row naming both and the earliest act (catch-up-capture.ts caseMoment), and one whose
- * catch-up cannot be written as of its moment a `catch-up` row with the reason (CatchUpRefusal). */
+ * catch-up cannot be written as of its moment a `catch-up` row with the reason (CatchUpRefusal).
+ * A read of Dispatch's present that stops a catch-up case's capture is a `present` row naming its
+ * route and the reason (catch-up-capture.ts PresentReadFailure). A catch-up case whose commit is
+ * not main at its moment is a `commit` row naming both, and one whose main at its moment cannot be
+ * read a `commit` row with the reason: `refused` where GitHub's record of main cannot tell it
+ * (case-patch.ts MainAtRefusal), `unavailable` where the read failed. */
 type CaseEvent =
   | { event: "dispatch"; result: "refused" | "unavailable"; reason: string }
   | { event: "dispatch"; result: "uncaptured"; path: string; reason: string }
@@ -140,7 +148,15 @@ type CaseEvent =
   | { event: "scan"; result: "refused"; policy: typeof BET_992; path: string }
   | { event: "moment"; result: "refused"; at: string; moment: string; act: ActWrite }
   | { event: "commit"; result: "refused"; at: string; commit: string; main: string }
+  | {
+      event: "commit";
+      result: "refused" | "unavailable";
+      at: string;
+      commit: string;
+      reason: string;
+    }
   | { event: "catch-up"; result: "refused"; reason: string }
+  | { event: "present"; result: "unavailable"; path: string; reason: string }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
 
 function sha256(text: string): string {
@@ -277,12 +293,18 @@ export async function rebuild(
   await mkdir(output, { recursive: true, mode: 0o700 });
   const record = (event: CaseEvent) =>
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
-  // A step of a catch-up case's capture (catch-up-capture.ts): its refusal is the case's, recorded
-  // with its reason before it is thrown naming the case.
-  const refusing = async <T>(step: () => Promise<T>): Promise<T> => {
+  // A step of a catch-up case's capture (catch-up-capture.ts): its refusal is the case's, and a read
+  // of Dispatch's present that stops it is that read's, each recorded with its reason before it is
+  // thrown naming the case.
+  const capturing = async <T>(step: () => Promise<T>): Promise<T> => {
     try {
       return await step();
     } catch (error) {
+      if (error instanceof PresentReadFailure) {
+        const { route, reason } = error;
+        await record({ event: "present", result: "unavailable", path: route, reason });
+        throw new Error(`case ${input.id} cannot read Dispatch's present: ${error.message}`);
+      }
       if (!(error instanceof CatchUpRefusal)) throw error;
       await record({ event: "catch-up", result: "refused", reason: error.message });
       throw new Error(
@@ -303,7 +325,7 @@ export async function rebuild(
     const present = (route: string) => deps.present(env, route);
     const { owner } = caseKeys(input);
     if (catchUpActs !== undefined) {
-      const { moment, act } = await caseMoment(catchUpActs, present);
+      const { moment, act } = await capturing(() => caseMoment(catchUpActs, present));
       if (parseInstant(input.at) !== parseInstant(moment)) {
         await record({ event: "moment", result: "refused", at: input.at, moment, act });
         throw new Error(
@@ -314,7 +336,7 @@ export async function rebuild(
     const tree =
       catchUpActs === undefined
         ? undefined
-        : await refusing(() => recordedTree(owner, input.at, present));
+        : await capturing(() => recordedTree(owner, input.at, present));
     const memberReads = [...(tree?.members.keys() ?? [])].map(issueRead);
     const served = servedCommit(input.world);
     if (input.world.writes === "answered") {
@@ -338,7 +360,19 @@ export async function rebuild(
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
     if (catchUpActs !== undefined) {
-      const main = await deps.mainAt(input.at, repository);
+      const main = await deps.mainAt(input.at).catch(async (error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        await record({
+          event: "commit",
+          result: error instanceof MainAtRefusal ? "refused" : "unavailable",
+          at: input.at,
+          commit: input.commit,
+          reason,
+        });
+        throw new Error(
+          `case ${input.id} commit ${input.commit} cannot be checked against main at its moment ${input.at}: ${reason}`
+        );
+      });
       if (main !== input.commit) {
         await record({
           event: "commit",
@@ -451,7 +485,7 @@ export async function rebuild(
         present,
         atCut: (paths: readonly string[], cut: string) => deps.dispatch(env, paths, cut),
       };
-      catchUp = await refusing(() =>
+      catchUp = await capturing(() =>
         catchUpRecord({ id: input.id, owner, at: input.at }, tree, dispatch, session, reads)
       );
     }

@@ -62,8 +62,9 @@
  * activity, with no claim token, session id or secret.
  *
  * Usage: `bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role>
- * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>]
- * [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]`
+ * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>]
+ * [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]
+ * [--dispatch-writes <file>]`
  *
  * `bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller
  * [--label <checkout>] [--notices <launch answer>]` serves registration, ready, grants, state,
@@ -91,6 +92,10 @@
  *   state and the record route answer beside the claim's. An issue in no phase is one the daemon
  *   records nothing of, so neither names it. A file that gives the claim's issue another tree or
  *   phase than the command line does is refused.
+ * - `--generation` is the generation the daemon records the claim's issue at, which the state and
+ *   the record route answer, 1 without it: an owner's catch-up states its issue's generation. Every
+ *   other issue stands at 1, as the label's world records it. The registration's generation is the
+ *   launch's, 1, as that world's catch-up states its launch.
  * - `--label` is the run's label checkout: the `Legion-Daemon-Contract` header states the contract
  *   that label's plugin speaks, and `register_plan` runs its entry. Without it the header states
  *   this checkout's own.
@@ -158,7 +163,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]\n" +
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]\n" +
   "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--notices <launch answer>]";
 
 function refuse(message: string): never {
@@ -179,6 +184,7 @@ const [issue = "", role = "", repository = "", defaultBranch = "", phaseArg] = c
 const options: {
   tree?: string;
   issues?: string;
+  generation?: number;
   agentFile?: string;
   notices?: string;
   label?: string;
@@ -206,6 +212,14 @@ while (optionWords.length > 0) {
     case "--issues":
       options.issues = take(option);
       break;
+    case "--generation": {
+      const value = take(option);
+      const generation = Number(value);
+      if (!Number.isSafeInteger(generation) || generation < 1)
+        refuse(`--generation ${value} is no positive whole number`);
+      options.generation = generation;
+      break;
+    }
     case "--label":
       options.label = take(option);
       break;
@@ -250,6 +264,8 @@ const ROLE_TOKEN = controller
 const SESSION_SECRET = fixtureSecret("reg");
 /** The root of the claim's tree. */
 const TREE = options.tree ?? issue;
+/** The generation the daemon records the claim's issue at; every other issue stands at 1. */
+const GENERATION = options.generation ?? 1;
 
 const startedAt = new Date().toISOString();
 /** The phase the issue is in and the word of the handoff record it ends with, empty when none: the
@@ -407,7 +423,7 @@ const stateParse = LegionStateResponse.safeParse({
       each.key,
       {
         key: each.key,
-        generation: 1,
+        generation: each.key === issue ? GENERATION : 1,
         phase: each.phase,
         status: each.status,
         tree: each.tree,

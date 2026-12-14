@@ -14,23 +14,27 @@
 # Pi runs in in place of $R/cwd: an owner-cases run's case checkout (owner-cases.sh owner_cases_session).
 # rpc_session, empty unless the caller sets it, is the id Oh My Pi starts its session under
 # (`--session-id`) in place of one it makes: an owner-cases run's replay's session, whose reads of
-# itself the replay's Dispatch answers.
+# itself the replay's Dispatch answers. rpc_sessions, empty unless the caller sets it, is the
+# directory Oh My Pi keeps its session in (`--session-dir`) in place of $R/sessions: an owner-cases
+# question turn's, the owner's run's sessions/, where Oh My Pi finds the owner's transcript under
+# rpc_session and resumes it.
 # A controller sets rpc_reports_activity=0 in its run; other claims report activity.
 # rpc_part_done, empty unless the caller sets it, is a command, as a bash array, that exits 0 once
 # the planning part of a notice-started turn is done, 1 while it is not, and at each look prints
 # where the part ends: an owner-cases owner's check that each planned issue made its act, which
 # prints the lines of the run's records that are the part's (owner-cases.sh owner_cases_session,
-# `owner-cases.ts acts-made`). launch_rpc ends that turn there (rpc_part), and keeps what the look
-# that ended the part printed.
+# acts-made.ts). launch_rpc ends that turn there (rpc_part), and keeps what the look that ended the
+# part printed.
 
 # launch_rpc's clock: the most seconds between two looks at a run's end (a turn's agent_end wakes
 # the look sooner, rpc_rest), and the bound on the claim's claims/ready.
 rpc_poll=10
 rpc_ready_bound=300
-# The directory Oh My Pi runs in, when it is not $R/cwd, and the id of its session, when it does not
-# make one (the header).
+# The directory Oh My Pi runs in, when it is not $R/cwd, the id of its session, when it does not
+# make one, and the directory of its session, when it is not $R/sessions (the header).
 rpc_cwd=''
 rpc_session=''
+rpc_sessions=''
 rpc_reports_activity=1
 rpc_part_done=()
 # The rig's end of $R/rpc.wake, which launch_rpc opens and rpc_end closes (rpc_rest).
@@ -308,13 +312,14 @@ rpc_end() {
 
 # launch_rpc BOUND [START...] -- [THEN...] runs the label's Oh My Pi as the runtime starts a
 # pane: `--model @default --mode rpc --append-system-prompt $R/system-prompt.md`, with the run's
-# --session-dir (and `--session-id $rpc_session` when it is set), in $R/cwd (rpc_cwd when it is
-# set) under $R/pane.env alone. The pane's variables reach Oh My Pi through the launch file's
-# environment, never through process arguments: an owner's pane can carry the launch answer's NATS
-# URL, including a credential. The file starts itself again with an empty environment,
-# exports each pane line, and execs Oh My Pi with the pane's lines as its whole environment. The
-# frame loop takes TZ=UTC for itself alone. Once the stand-in's log shows claims/ready, it sends
-# each START file's text as one RPC prompt, and then each THEN file's once the turn before it ended.
+# --session-dir (rpc_sessions when it is set, and `--session-id $rpc_session` when that is set),
+# in $R/cwd (rpc_cwd when it is set) under $R/pane.env alone. The pane's variables reach Oh My Pi
+# through the launch file's environment, never through process arguments: an owner's pane can carry
+# the launch answer's NATS URL, including a credential. The file starts itself again with an empty
+# environment, exports each pane line, and execs Oh My Pi with the pane's lines as its whole
+# environment. The frame loop takes TZ=UTC for itself alone. Once the stand-in's log shows
+# claims/ready, it sends each START file's text as one RPC prompt, and then each THEN file's once
+# the turn before it ended.
 # A run with no start task waits for a notice turn, and with rpc_part_done set ends that turn at
 # the end of its planning part (rpc_part) before the THEN files. Each turn has BOUND seconds. Its
 # last out.txt line is `exit=0` once the last turn ended, or `exit=bound` (rpc_bound).
@@ -354,7 +359,7 @@ export -n PWD OLDPWD
 mapfile -t vars <$(printf %q "$R/pane.env")
 for var in "\${vars[@]}"; do export "\$var"; done
 { exec env -u SHLVL $(printf %q "$omp") --model @default --mode rpc --append-system-prompt $(printf %q "$R/system-prompt.md") \
-  --session-dir $(printf %q "$R/sessions")$session; } <$(printf %q "$R/rpc.in") 2>>$(printf %q "$R/omp-stderr.txt") |
+  --session-dir $(printf %q "${rpc_sessions:-$R/sessions}")$session; } <$(printf %q "$R/rpc.in") 2>>$(printf %q "$R/omp-stderr.txt") |
   {
     export TZ=UTC
     while IFS= read -r frame || [ -n "\$frame" ]; do

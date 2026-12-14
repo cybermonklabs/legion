@@ -177,13 +177,25 @@ export const SubOwnerStart = z
   });
 export type SubOwnerStart = z.infer<typeof SubOwnerStart>;
 
+/** The owner's question turn, which a run that starts sub-owners asks after the last of them
+ * (owner-cases-run.ts): the owner's session resumed in the run's `question/`, the first line of
+ * `case/dispatch-writes.jsonl` it could write, and how it ended, its out.txt's last line
+ * (`exit=0` or `exit=bound`). */
+export const QuestionTurn = z.strictObject({
+  writesFrom: positive,
+  exit: z.enum(["0", "bound"]),
+});
+export type QuestionTurn = z.infer<typeof QuestionTurn>;
+
 /** What `case.json` names of a run's sub-owners, where the original source head holds sub-owners:
- * the one way they start otherwise than Legion's (SUB_OWNER_START), and each sub-owner the run
- * started, in the order it started them, each task once. */
+ * the one way they start otherwise than Legion's (SUB_OWNER_START), each sub-owner the run
+ * started, in the order it started them, each task once, and the owner's question turn after
+ * them, where the run asked one. */
 const SubOwners = z
   .strictObject({
     start: z.literal(SUB_OWNER_START),
     started: z.array(SubOwnerStart),
+    question: QuestionTurn.optional(),
   })
   .superRefine(({ started }, context) => {
     const tasks = started.map((start) => `${start.issue} ${start.task}`);

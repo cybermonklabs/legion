@@ -90,11 +90,11 @@ export function registeredPlans(
   });
 }
 
-/** Where an owner-cases owner's planning part ended (rpc.sh rpc_part, `owner-cases.ts
- * acts-made`): how many lines of `case/dispatch-writes.jsonl` are the part's (`writes`), and,
- * where the part ends at the owner's register_plan of each planned issue, how many lines of its
- * `daemon.log` are (`registrations`). The lines after them are the owner's after its part ended,
- * which are no part of the case. */
+/** Where an owner-cases owner's planning part ended (rpc.sh rpc_part, acts-made.ts): how many
+ * lines of `case/dispatch-writes.jsonl` are the part's (`writes`), and, where the part ends at the
+ * owner's register_plan of each planned issue, how many lines of its `daemon.log` are
+ * (`registrations`). The lines after them are the owner's after its part ended, which are no part
+ * of the case. */
 export const PartEnd = z.strictObject({
   writes: z.number().int().nonnegative(),
   registrations: z.number().int().nonnegative().optional(),
@@ -103,12 +103,11 @@ export type PartEnd = z.infer<typeof PartEnd>;
 
 /**
  * Where the owner's planning part ended in the run's directory `dir`: `part-end.json`, which
- * rpc.sh rpc_part writes beside `part-ended.txt` from the look of `owner-cases.ts acts-made` that
- * ended the part (PartEnd). Undefined for a directory that holds no part-ended.txt: a sub-owner's,
- * a run whose owner's turn met its bound before its part ended, or one from before the part was,
- * each of whose owner's writes and registrations is the part's, so it is read as such a run always
- * was. A part-ended.txt with no part-end.json beside it, or one that is no PartEnd, is the rig's
- * fault, thrown with the file named.
+ * rpc.sh rpc_part writes beside `part-ended.txt` from the look of acts-made.ts that ended the part
+ * (PartEnd). Undefined for a directory that holds no part-ended.txt: a sub-owner's, or a run whose
+ * owner's turn met its bound before its part ended, each of whose owner's writes and registrations
+ * is the part's. A part-ended.txt with no part-end.json beside it, or one that is no PartEnd, is
+ * the rig's fault, thrown with the file named.
  */
 export function partEndOf(dir: string): PartEnd | undefined {
   if (!existsSync(path.join(dir, "part-ended.txt"))) return undefined;

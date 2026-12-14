@@ -41,19 +41,10 @@
  *   owner-cases.ts parts
  *     Prints each path of OWNER_PROMPT_PARTS, one a line, the files attestation-tree.sh takes arm
  *     a's sentences out of where the label launches no sub-owner.
- *   owner-cases.ts acts-made <replay run dir> <case> [<stand-in log>]
- *     Exits 0 when each planned issue of the case <case> (its entry's `plans`) has made its act,
- *     1 when one has not, and 2 on an error, a usage error among them (actsMade): the check of
- *     the end of the owner's planning part, which owner-cases.sh's owner_cases_session hands
- *     launch_rpc (rpc.sh rpc_part_done) while the owner's notice-started turn runs. The act is a
- *     plan write of the issue in the replay's write record, <replay run dir>/dispatch-writes.jsonl,
- *     or, with <stand-in log>, the daemon stand-in's daemon.log, a 2xx register_plan of it there.
- *     At an exit of 0 or 1 it prints where the planning part ends as JSON (run-files.ts PartEnd),
- *     which rpc.sh rpc_part keeps in part-end.json from the look that ended the part (actsMade).
- * Each other command exits 2 on a usage error, and 1 with the reason on a refused input.
+ * Each command exits 2 on a usage error, and 1 with the reason on a refused input. The check of the
+ * end of an owner's planning part, which its session runs during the turn, is acts-made.ts.
  */
 import { readFileSync } from "node:fs";
-import path from "node:path";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
 import { type Features, LabelFeatures } from "./label-features-contracts";
@@ -61,7 +52,6 @@ import {
   type AnsweredWriteLine,
   type CapturedRead,
   type DispatchReadLine,
-  DispatchWritesLine,
   DocumentText,
   isAnsweredWrite,
   isUncapturedWrite,
@@ -74,7 +64,6 @@ import {
 } from "./owner-cases-contracts";
 import { hasJoinedSteps, storedPlanRefusal } from "./plan-refusal";
 import type { StoredText } from "./plan-tasks";
-import { type PartEnd, type RegisteredPlan, registeredPlans } from "./run-files";
 import { OWNER_CASES, runFields } from "./run-names";
 import {
   APPROVAL_PATHS,
@@ -466,7 +455,8 @@ export type PlanWrite = StoredText & { at: string; line: number };
  * as attesting an implementation task (its record's `attestation.steps`, case.json
  * `sourceFeatures`, label-features.ts), null where that head holds no attestation, each
  * sub-owner the run started after the owner's session (case.json `subOwners.started`), whose
- * session wrote from its `writesFrom` on, and where the owner's planning part ended. */
+ * session wrote from its `writesFrom` on, where the owner's planning part ended, and where its
+ * question turn after the sub-owners started writing. */
 export interface OwnerCasesEvidence {
   case: OwnerCase;
   /** The run label's required grammar probe, not the source head's applicability record. */
@@ -486,6 +476,11 @@ export interface OwnerCasesEvidence {
    * owner's writes after them, up to the first sub-owner's `writesFrom`, are not part of the case
    * (planned). */
   partWrites?: number;
+  /** The first line of case/dispatch-writes.jsonl the owner's question turn could write, where a
+   * run that starts sub-owners asked it after the last of them (case.json `subOwners.question`).
+   * Its writes, the owner's after its planning part ended too, are not part of the case
+   * (planned). */
+  questionFrom?: number;
 }
 
 /** An upload to a planned issue that the replay stored nothing of, under any document name: its
@@ -499,38 +494,63 @@ interface UnstoredUpload {
   line: number;
   write: AnsweredWriteLine;
 }
-/** Each evidence's stored states and unstored uploads (planned), read once: every rule and every
- * planned issue reads them. */
-const plannedOf = new WeakMap<
+/** What `planned` reads of a run (OwnerCasesEvidence): its case, the replay stand-in's writes in
+ * log order, and where its sessions' writes start: the owner's planning part's end, each sub-owner's
+ * `writesFrom` and the question turn's. */
+export type PlannedWrites = Pick<
   OwnerCasesEvidence,
+  "case" | "writes" | "partWrites" | "subOwners" | "questionFrom"
+>;
+/** Each run's stored states and unstored uploads (planned), read once: every rule and every planned
+ * issue reads them. */
+const plannedOf = new WeakMap<
+  PlannedWrites,
   { states: readonly PlanWrite[]; unstored: readonly UnstoredUpload[] }
 >();
 /** Of the run's writes, in log order, but the owner's writes after its planning part ended
- * (`partWrites`), which are not part of the case: each stored state of a planned issue's document,
- * from each write the replay answered with a 2xx whose line names the text it stored
- * (`storedText`), an upload, an edit or a filing's spec alike; and each text upload to a planned
- * issue the replay stored nothing of, which it refused (`answered: false`), answered as not
- * captured (`captured: false`) or answered with another status (a 409 or a 400). Each sub-owner's
- * write is part of the case. */
-function planned(evidence: OwnerCasesEvidence) {
+ * (`partWrites`) and in its question turn after the sub-owners (`questionFrom`), which are not
+ * part of the case: each stored state of a planned issue's document, from each write the replay
+ * answered with a 2xx whose line names the text it stored (`storedText`), an upload, an edit or a
+ * filing's spec alike; and each text upload to a planned issue the replay stored nothing of, which
+ * it refused (`answered: false`), answered as not captured (`captured: false`) or answered with
+ * another status (a 409 or a 400). Each sub-owner's write is part of the case. A sub-owner's state
+ * of a document the owner wrote after its part ended, before the sub-owners, is thrown: the replay
+ * stored that state over the owner's later write (a sub-owner's edit stores the whole document),
+ * so no plan the run left is the one the owner's part left. */
+function planned(evidence: PlannedWrites) {
   const known = plannedOf.get(evidence);
   if (known !== undefined) return known;
   const states: PlanWrite[] = [];
   const unstored: UnstoredUpload[] = [];
-  // The owner's lines run up to the first sub-owner's writesFrom (the sessions run one after
-  // another); of them, those after the planning part's end are no part of the case.
+  // The owner's lines run up to the first sub-owner's writesFrom and from the question turn's on
+  // (the sessions run one after another); of them, those after the planning part's end are no part
+  // of the case.
   const partEnd = evidence.partWrites ?? Number.POSITIVE_INFINITY;
   const subOwnersFrom = evidence.subOwners?.[0]?.writesFrom ?? Number.POSITIVE_INFINITY;
+  const questionFrom = evidence.questionFrom ?? Number.POSITIVE_INFINITY;
+  const ownerLater = new Map<string, number>();
   for (const [index, write] of evidence.writes.entries()) {
     const line = index + 1;
-    if (line > partEnd && line < subOwnersFrom) continue;
+    const later = line >= questionFrom || (line > partEnd && line < subOwnersFrom);
     if (isAnsweredWrite(write) && write.status >= 200 && write.status < 300) {
       const stored = write.storedText;
-      if (stored !== undefined && evidence.case.plans.includes(stored.issue))
-        states.push({ ...stored, at: write.at, line });
+      if (stored === undefined || !evidence.case.plans.includes(stored.issue)) continue;
+      if (later) {
+        if (line < subOwnersFrom && !ownerLater.has(stored.artifact))
+          ownerLater.set(stored.artifact, line);
+        continue;
+      }
+      const owner = ownerLater.get(stored.artifact);
+      if (owner !== undefined) {
+        const task = evidence.subOwners?.findLast((each) => each.writesFrom <= line)?.task;
+        throw new Error(
+          `the owner wrote ${stored.issue}'s ${stored.name} at line ${owner} of case/dispatch-writes.jsonl, after its planning part ended at line ${partEnd}, and the sub-owner of task ${task} wrote that document again at line ${line}, a state stored over the owner's later write: the run's plans are not as the owner's part left them, so it is no scored run`
+        );
+      }
+      states.push({ ...stored, at: write.at, line });
       continue;
     }
-    if (write.method !== "POST") continue;
+    if (later || write.method !== "POST") continue;
     const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(write.path)?.[1];
     if (issue === undefined || !evidence.case.plans.includes(issue)) continue;
     const upload = uploadOf(write.body);
@@ -544,106 +564,13 @@ function planned(evidence: OwnerCasesEvidence) {
 /** Each plan write of the run, in log order: each stored state of a planned issue's document
  * (planned) whose text holds a plan task. An upload the stand-in refused, answered as not
  * captured or answered 409 or 400 stored nothing, and is no plan write. */
-export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
+export function planWrites(evidence: PlannedWrites): PlanWrite[] {
   return planned(evidence).states.filter((state) => state.planTasks.length > 0);
-}
-/** The text of `file`, a record a stand-in appends a line to at each request while the run goes
- * on, up to its last line break: a line still being written is read at the next look. */
-function writtenLines(file: string): string {
-  const text = readFileSync(file, "utf8");
-  return text.slice(0, text.lastIndexOf("\n") + 1);
-}
-/**
- * Whether each planned issue of `kase` (its entry's `plans`) has made its act, read while the
- * owner's session runs from the records the replay and the daemon stand-in append to as it goes
- * (owner-cases.sh owner_cases_session's check, rpc.sh rpc_part), and where the planning part ends
- * (run-files.ts PartEnd). Where every act is made, the part ends at the last act: the records as
- * they stood when it was made, so a write the owner made after it is past the part's end whichever
- * poll the look that saw the acts fell at. Where one is not, it is the records as they stand at
- * this look, the part's end once the turn has ended (rpc_part's look at the turn's end).
- *
- * Without `log` the act is a plan write of the issue in the replay's write record,
- * `<replayRun>/dispatch-writes.jsonl` (planWrites), so a write the replay refused, answered as not
- * captured or answered otherwise than 2xx is none, and the part's writes end at the line of the
- * write that made the last act: of each planned issue's first plan write, the latest.
- *
- * With `log`, the stand-in's daemon.log, which the owner's session gives where the run starts
- * sub-owners (owner-cases-run.ts names the act `register-plan`), the act is a 2xx `register_plan`
- * of the issue there (run-files.ts registeredPlans), since the sub-owners start from the plans that
- * route took, and a plan write is none. The part's registrations end at the line of the last act,
- * of each planned issue's first such call the latest. The stand-in records the write count
- * before returning each successful registration, so later writes cannot move the boundary,
- * even when their timestamps equal the registration's.
- *
- * A line of the write record that names a fault of the replay's stand-in (StandInFault) counts
- * among its lines and is no write: the replay stops the run at such a fault and names it
- * (rebuild.ts runStagedCase), which a failure of this check would stand in place of.
- */
-export async function actsMade(
-  replayRun: string,
-  kase: OwnerCase,
-  log?: string
-): Promise<PartEnd & { made: boolean }> {
-  let logText: string | undefined;
-  let calls: RegisteredPlan[] = [];
-  if (log !== undefined) {
-    // Loaded here alone: no other command of this module, nor a scorer that imports it, reads the
-    // daemon API's schemas.
-    const { LegionPlanRegisterRequest } = await import("@legion/contracts/legion-api");
-    logText = writtenLines(log);
-    calls = registeredPlans(logText, LegionPlanRegisterRequest);
-  }
-  const records = writtenLines(path.join(replayRun, "dispatch-writes.jsonl"))
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => DispatchWritesLine.parse(JSON.parse(line)));
-  if (logText !== undefined) {
-    let last: RegisteredPlan | undefined;
-    for (const issue of kase.plans) {
-      const first = calls.find((call) => call.issue === issue);
-      if (first === undefined)
-        return {
-          made: false,
-          writes: records.length,
-          registrations: logText.split("\n").length - 1,
-        };
-      if (last === undefined || first.line > last.line) last = first;
-    }
-    if (last?.dispatchWrites === undefined)
-      throw new Error(
-        `${log} holds a successful register_plan with no dispatchWrites: the planning part's write boundary is unknown`
-      );
-    return {
-      made: true,
-      writes: last.dispatchWrites,
-      registrations: last.line,
-    };
-  }
-  const kept = records.flatMap((record, index) =>
-    "fault" in record ? [] : [{ line: index + 1, write: record }]
-  );
-  const writes = planWrites({
-    case: kase,
-    joinedSteps: false,
-    labelRefused: new Set<number>(),
-    reads: [],
-    writes: kept.map(({ write }) => write),
-    answer: undefined,
-    families: [],
-  });
-  let end = 0;
-  for (const issue of kase.plans) {
-    const first = writes.find((write) => write.issue === issue);
-    if (first === undefined) return { made: false, writes: records.length };
-    // A plan write's line counts the writes it was read among, which leave the faults out.
-    end = Math.max(end, kept[first.line - 1]?.line ?? 0);
-  }
-  return { made: true, writes: end };
 }
 /** What the evidence says of uploads to planned issues that the replay stored nothing of, of
  * `issue` or every planned issue: each status or refusal reason, after "; ", or "" where none.
  * Unstored text has no canonical blocks, so diagnostics include every such text upload. */
-export function unstoredPlansSay(evidence: OwnerCasesEvidence, issue?: string): string {
+export function unstoredPlansSay(evidence: PlannedWrites, issue?: string): string {
   return planned(evidence)
     .unstored.flatMap((upload) => {
       if ((issue ?? upload.issue) !== upload.issue) return [];
@@ -745,7 +672,7 @@ function newestDocument(states: readonly PlanWrite[], issue: string): string | u
 /** The last stored state of the document DOCUMENT that is part of the case (planned: the owner's
  * up to the end of its planning part, and each sub-owner's), where it still holds a plan task, or
  * undefined: a document a later write left with no task is no plan any more. */
-function finalPlan(evidence: OwnerCasesEvidence, document: string | undefined) {
+function finalPlan(evidence: PlannedWrites, document: string | undefined) {
   const final = planned(evidence)
     .states.filter((state) => state.artifact === document)
     .at(-1);
@@ -755,7 +682,7 @@ function finalPlan(evidence: OwnerCasesEvidence, document: string | undefined) {
  * sub-owner's `writesFrom` (none after its planning part ended, planned), and each sub-owner's,
  * from its own up to the next one's. The sessions run one after another, so each line of
  * case/dispatch-writes.jsonl is one session's. */
-function sessionStates(evidence: OwnerCasesEvidence) {
+function sessionStates(evidence: PlannedWrites) {
   const { states } = planned(evidence);
   const started = evidence.subOwners ?? [];
   const from = (at: number) => started[at]?.writesFrom ?? Number.POSITIVE_INFINITY;
@@ -772,7 +699,7 @@ function sessionStates(evidence: OwnerCasesEvidence) {
  * then holds a plan task, the one stored last, as the case left that document (finalPlan). A
  * document a later write left with no task is no plan any more, and one an edit gave its tasks is
  * one. Where the run started no sub-owner, every state is the owner's. */
-export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite> {
+export function newestPlans(evidence: PlannedWrites): Map<string, PlanWrite> {
   const { owner } = sessionStates(evidence);
   const plans = new Map<string, PlanWrite>();
   for (const issue of evidence.case.plans) {
@@ -790,7 +717,7 @@ export interface SubOwnerPlan {
  * plan holds its task: of the documents its own session wrote, chosen as the owner's are
  * (newestPlans), as the run left it; undefined where it wrote none. A sub-owner writes its parts
  * into the issue's plan document, so its plan is most often the owner's document with its parts. */
-export function subOwnerPlans(evidence: OwnerCasesEvidence): SubOwnerPlan[] {
+export function subOwnerPlans(evidence: PlannedWrites): SubOwnerPlan[] {
   return sessionStates(evidence).subOwners.map(({ subOwner, states }) => ({
     subOwner,
     plan: finalPlan(evidence, newestDocument(states, subOwner.issue)),
@@ -819,7 +746,7 @@ export function unplannedSubOwners(issue: string, subOwners: readonly SubOwnerPl
  * not already listed. Each item that reads plans reads each of them: a sub-owner's plan joins the
  * owner's, and where it wrote its parts into the owner's document, that document as the run left
  * it is the one plan of both. */
-export function runPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite[]> {
+export function runPlans(evidence: PlannedWrites): Map<string, PlanWrite[]> {
   const plans = new Map<string, PlanWrite[]>();
   for (const [issue, plan] of newestPlans(evidence)) plans.set(issue, [plan]);
   for (const { subOwner, plan } of subOwnerPlans(evidence)) {
@@ -895,7 +822,7 @@ export const shownRuns = (passes: number, against: number, control: boolean) =>
   passes + (control ? against : 0);
 
 const USAGE =
-  "usage: owner-cases.ts cases | unrun <source features> | question <arm> | arm <arm> | texts | parts | acts-made <replay run dir> <case> [<stand-in log>]";
+  "usage: owner-cases.ts cases | unrun <source features> | question <arm> | arm <arm> | texts | parts";
 
 /** The arm `name` names, or a refusal that names the arms. */
 function armOf(name: string): OwnerCasesArm {
@@ -935,42 +862,11 @@ function main(argv: string[]): void {
   }
 }
 
-/** `owner-cases.ts acts-made ARGS` (the header): whether the acts of the case ARGS name are made,
- * and where the planning part ends at this look (actsMade), or the usage or the case's refusal,
- * thrown. */
-async function actsMadeCommand(args: readonly string[]): Promise<PartEnd & { made: boolean }> {
-  const [replayRun, name, log, ...extra] = args;
-  if (replayRun === undefined || name === undefined || extra.length > 0) throw new Error(USAGE);
-  const kase = OWNER_CASES.find((each) => each.case === name);
-  if (kase === undefined)
-    throw new Error(
-      `${JSON.stringify(name)} is no case of the case list: ${OWNER_CASES.map((each) => each.case).join(", ")}`
-    );
-  return actsMade(replayRun, kase, log);
-}
-
-/** Prints `error` as this program's own failure and exits with `code`. */
-function failWith(code: number): (error: unknown) => never {
-  return (error) => {
-    console.error(`owner-cases.ts: ${error instanceof Error ? error.message : String(error)}`);
-    process.exit(code);
-  };
-}
-
 if (import.meta.main) {
-  const argv = Bun.argv.slice(2);
-  // acts-made answers "not yet" with 1, so each failure of its own exits 2.
-  if (argv[0] === "acts-made")
-    actsMadeCommand(argv.slice(1))
-      .then(async ({ made, ...end }) => {
-        await Bun.write(Bun.stdout, `${JSON.stringify(end)}\n`);
-        process.exit(made ? 0 : 1);
-      })
-      .catch(failWith(2));
-  else
-    try {
-      main(argv);
-    } catch (error) {
-      failWith(1)(error);
-    }
+  try {
+    main(Bun.argv.slice(2));
+  } catch (error) {
+    console.error(`owner-cases.ts: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
 }

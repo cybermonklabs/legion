@@ -570,7 +570,9 @@
 # launch publishes and <run>/task.txt records; the turn ends at the end of its planning part
 # (rpc.sh rpc_part, <run>/part-ended.txt and <run>/part-end.json, after whose lines of the
 # replay's write record and of daemon.log the owner's acts are no part of the case), and arms h
-# and n then answer <run>/questions.txt. Once the session ends, owner-cases-run.ts writes
+# and n then answer <run>/questions.txt: in that session, or, where the run starts sub-owners, in
+# the owner's question turn once they have planned, the owner's session resumed from
+# <run>/question. Once the sessions end, owner-cases-run.ts writes
 # <run>/case.json and <run>/captured-reads.json, which the scorer reads and the agent never sees.
 # It has no Dispatch of its own and no `seed.ts capture-scored`. Its two blind panels each judge in
 # a directory of their own (`score.ts panels`), never in the run's.
@@ -4615,11 +4617,12 @@ batch_case_cell() {
 # by name, the places the run's credentials can be, without reading what is in them: every
 # directory named secrets (the daemon stand-in's boot token, the owner's Envoy token and gh
 # configuration), every directory named home (the label's HOME, copied, which every pane of the
-# run runs under, since the daemon moves no pane's home or XDG directory), pane.env and the
-# launch's texts/launch-request.json and texts/launch-answer.json, which can carry the batch's NATS
-# URL with its credential. The scorer reads none of them. The pack keeps daemon-request.json,
-# which the scorer reads: it names neither the batch's NATS nor its Postgres, which the label's
-# entry gets in its environment alone (daemon_request).
+# run runs under, since the daemon moves no pane's home or XDG directory), and every pane.env and
+# launch's texts/launch-request.json and texts/launch-answer.json, at any depth, since an
+# owner-cases sub-owner and question turn write their own beside the owner's: each can carry the
+# batch's NATS URL with its credential. The scorer reads none of them. The pack keeps
+# daemon-request.json, which the scorer reads: it names neither the batch's NATS nor its Postgres,
+# which the label's entry gets in its environment alone (daemon_request).
 
 # store_scored_run NAME stores the run NAME when RT_STORE is set. It resolves $maps/runs/NAME once
 # to the run's directory under $work/runs (map_run). The pack keeps that directory and its service
@@ -4661,9 +4664,9 @@ store_scored_run() {
   trees=("$run_tree")
   [ ! -d "$work/$log_tree" ] || trees+=("$log_tree")
   # The run's writable tree cannot supply a file at a service log's archive path.
-  prune=( \( -type d \( -name home -o -name secrets \) -o -path "$run_tree/pane.env"
+  prune=( \( -type d \( -name home -o -name secrets \) -o -name pane.env
     -o -path "$run_tree/tmp/case-repository.git"
-    -o -path "$run_tree/texts/launch-request.json" -o -path "$run_tree/texts/launch-answer.json"
+    -o -path '*/texts/launch-request.json' -o -path '*/texts/launch-answer.json'
     -o -path "$run_tree/built-from" )
   for entry in "${run_log_members[@]}"; do prune+=( -o -path "$run_tree/$entry" ); done
   prune+=( \) -prune )

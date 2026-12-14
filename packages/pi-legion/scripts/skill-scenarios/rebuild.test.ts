@@ -22,12 +22,12 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { BLOCK_SCHEMA_ROUTE, blockSchemaRead, stagedBlockSchema } from "./block-schema";
-import { type Checkout, checkoutFrom, gitEnvironment } from "./case-patch";
+import { type Checkout, checkoutFrom, gitEnvironment, MainAtRefusal } from "./case-patch";
 import { readCatchUpCard } from "./catch-up-capture";
 import { scanForCredentials, scanWithLeakGuard } from "./credential-scans";
 import { DAEMON_MODULE } from "./daemon-pane";
 import { ENVOY_MODULE, isRefusal, KEPT_PARSERS } from "./dispatch-blocks";
-import { captureDispatch, SEARCH_TIMEOUT } from "./dispatch-capture";
+import { captureDispatch, type PresentAnswer, SEARCH_TIMEOUT } from "./dispatch-capture";
 import {
   builtParserCheck,
   capturedAnswer,
@@ -2403,7 +2403,7 @@ const LAST_CATCH_UP = "2026-11-30T23:00:00.000Z";
  */
 const HISTORY: readonly Observed[] = [
   ["DEMO-1", "tree", "DEMO-1", "2026-11-10T00:00:00Z"],
-  ["DEMO-1", "phase", "awaiting_children", "2026-11-10T00:00:00Z"],
+  ["DEMO-1", "phase", "planning", "2026-11-10T00:00:00Z"],
   ["DEMO-2", "tree", "DEMO-2", "2026-11-10T00:00:00Z"],
   ["DEMO-20", "tree", "DEMO-1", "2026-11-10T00:00:01Z"],
   ["DEMO-20", "phase", "admitted", "2026-11-10T00:00:01Z"],
@@ -2496,11 +2496,16 @@ function envoyCard(id: string, timestamp: string, card: string): string {
 }
 
 /** The Envoy card of a catch-up on `owner` at `generation`, as a session holds it (Toon text,
- * envoy-client's delivery.ts renderInbound), its catch-up's gates the lines `gates`. */
+ * envoy-client's delivery.ts renderInbound), its catch-up's gates the lines `gates`, its reason
+ * `reason`, and the lines `stated` of its catch-up before its gates. */
 function catchUpCard(
   owner: string,
   generation: number,
-  gates: readonly string[] = ["gates: []"]
+  gates: readonly string[] = ["gates: []"],
+  {
+    reason = `the tree of ${owner} at generation ${generation} as the daemon records it now`,
+    stated = [],
+  }: { reason?: string; stated?: readonly string[] } = {}
 ): string {
   return [
     "envoy:",
@@ -2511,13 +2516,32 @@ function catchUpCard(
     "  message:",
     "    kind: catch-up",
     "    role: architect",
-    `    reason: "the tree of ${owner} at generation ${generation} as the daemon records it now"`,
+    `    reason: ${JSON.stringify(reason)}`,
     "    catch_up:",
     `      generation: ${generation}`,
     "      launch: 1",
+    ...stated.map((line) => `      ${line}`),
     ...gates.map((line) => `      ${line}`),
     "      issues[1]{key,title,phase,status}:",
     `        ${owner},Title of ${owner},planning,in_progress`,
+  ].join("\n");
+}
+
+/** The Envoy card of the daemon's resting-root notice on `ancestor`, as a session holds it: a
+ * root's spec step came to rest on the approval of `ancestor`'s spec. */
+function restingRootCard(ancestor: string): string {
+  return [
+    "envoy:",
+    "  from: agent",
+    '  at: "2026-11-30T23:30:00Z"',
+    "  id: 89abcdef0123456789abcdef01234567",
+    `  summary: resting-root on ${ancestor}`,
+    "  message:",
+    "    kind: resting-root",
+    "    role: architect",
+    "    version: 2",
+    `    ref: "dispatch://${ancestor}/spec"`,
+    `    reason: "An ancestor's approval opened the spec step of DEMO-50. DEMO-50 rests on this approval."`,
   ].join("\n");
 }
 
@@ -2592,36 +2616,45 @@ const CATCH_UP_DOCUMENTS: Readonly<Record<string, CatchUpDocument>> = {
   "art-0": { key: "DEMO-0", name: "spec.md", primary: true, approval: approval("approved", 2, 2) },
 };
 
-/** How stageCatchUp stages a catch-up case: the daemon's recorded history; the case's session;
- * by the cut, each document's approval by its id where it is not the one CATCH_UP_DOCUMENTS
- * gives it, null for none, and the documents absent from their lists; and main at the case's
- * time. */
+/** How stageCatchUp stages a catch-up case: the daemon's recorded history; each answer of
+ * Dispatch's present as `presentOver` gives it from the one presentDispatch gives, its route's URL
+ * beside it, where it throws the read failing; the case's session; by the cut, each document's
+ * approval by its id where it is not the one CATCH_UP_DOCUMENTS gives it, null for none, the
+ * documents absent from their lists, and the routes Dispatch answers 404 (`notFound`); each issue's
+ * parent where it is not the one CATCH_UP_PARENTS gives it; and main at the case's time, or the
+ * error its read throws. */
 type CatchUpStaging = {
   history?: readonly Observed[];
+  presentOver?: (url: URL, answer: PresentAnswer) => PresentAnswer;
   session?: readonly string[];
   approvals?: Readonly<
     Record<string, Readonly<Record<string, ReturnType<typeof approval> | null>>>
   >;
   absent?: Readonly<Record<string, readonly string[]>>;
-  main?: string;
+  notFound?: Readonly<Record<string, readonly string[]>>;
+  parents?: Readonly<Record<string, string | null>>;
+  main?: string | Error;
 };
 
 /**
  * `input`, a catch-up case, staged over the catch-up world: Dispatch's present over `history`
  * (presentDispatch); Dispatch at a cut, which answers each issue's read in progress, with its
- * title, under its parent (CATCH_UP_PARENTS), each issue's documents list with its documents of
- * CATCH_UP_DOCUMENTS but those `absent` names for the cut, each at the approval `approvals` gives
- * it for the cut and else at its own, and every other read with an empty list; and the case's
- * session, its lines `session`. It answers what the stage threw and staged, its record, each read
- * of the present, each capture with its cut, and the commits it fetched.
+ * title, under its parent (`parents`, else CATCH_UP_PARENTS), each issue's documents list with
+ * its documents of CATCH_UP_DOCUMENTS but those `absent` names for the cut, each at the approval
+ * `approvals` gives it for the cut and else at its own, and every other read with an empty list;
+ * and the case's session, its lines `session`. It answers what the stage threw and staged, its
+ * record, each read of the present, each capture with its cut, and the commits it fetched.
  */
 async function stageCatchUp(
   input: RebuildCase,
   {
     history = HISTORY,
+    presentOver = (_url, answer) => answer,
     session = OWNER_SESSION,
     approvals = {},
     absent = {},
+    notFound = {},
+    parents = {},
     main = planningKase.commit,
   }: CatchUpStaging = {}
 ) {
@@ -2637,9 +2670,13 @@ async function stageCatchUp(
       ...deps,
       async mainAt(at) {
         expect(at).toBe(input.at);
+        if (main instanceof Error) throw main;
         return main;
       },
-      present: presentDispatch(history, presentReads),
+      async present(env, route) {
+        const answer = await presentDispatch(history, presentReads)(env, route);
+        return presentOver(new URL(route, "http://dispatch.invalid"), answer);
+      },
       async dispatch(_env, paths, cut) {
         captures.push({ cut, paths });
         const answer = (route: string): unknown => {
@@ -2662,10 +2699,19 @@ async function stageCatchUp(
             title: `Title of ${key}`,
             status: "in_progress",
           };
-          return dispatchIssue(key, CATCH_UP_PARENTS[key] ?? null, fields);
+          return dispatchIssue(key, { ...CATCH_UP_PARENTS, ...parents }[key] ?? null, fields);
         };
         return {
-          answers: paths.map((route) => capturedAnswer(route, answer(route))),
+          answers: paths.map((route) =>
+            notFound[cut]?.includes(route)
+              ? {
+                  path: route,
+                  status: 404,
+                  contentType: "application/json",
+                  body: JSON.stringify({ error: "not found", code: "NOT_FOUND" }),
+                }
+              : capturedAnswer(route, answer(route))
+          ),
           uncaptured: [],
         };
       },
@@ -2701,20 +2747,20 @@ test("a staged bundle holds the stored task where world.task is stored, and its 
   const record = {
     issues: [
       {
-        key: "DEMO-1",
-        title: "The root",
-        parent: null,
-        tree: "DEMO-1",
-        status: "in_progress",
-        phase: "implementing",
-      },
-      {
         key: "DEMO-20",
         title: "The owner's issue",
         parent: "DEMO-1",
         tree: "DEMO-1",
         status: "in_progress",
         phase: "planning",
+      },
+      {
+        key: "DEMO-21",
+        title: "The owner's child",
+        parent: "DEMO-20",
+        tree: "DEMO-1",
+        status: "in_progress",
+        phase: "implementing",
       },
     ],
     gates: [],
@@ -2759,7 +2805,7 @@ test("a staged bundle holds the stored task where world.task is stored, and its 
     "stored, a record": refusals(bundle("stored", { task: "The stored task.", catchUp: record })),
     "no world.task, a record": refusals(bundle(undefined, { catchUp: record })),
     "a record without the owner's issue": refusals(
-      bundle("catch-up", { catchUp: { ...record, issues: record.issues.slice(0, 1) } })
+      bundle("catch-up", { catchUp: { ...record, issues: record.issues.slice(1) } })
     ),
     "catch-up at another moment": refusals({
       ...bundle(undefined, { task: "The stored task." }),
@@ -2773,6 +2819,137 @@ test("a staged bundle holds the stored task where world.task is stored, and its 
     "no world.task, a record": refused("catchUp"),
     "a record without the owner's issue": refused("catchUp.issues", "DEMO-20"),
     "catch-up at another moment": refused("world.task"),
+  });
+});
+
+/** A spec step of a root's catch-up, gated and not registered yet. */
+const UNREGISTERED_SPEC_GATE = { step: "spec", gated: true, unregistered: true, open: false };
+
+// Catches: a staged catch-up bundle that holds what the stage never writes (catch-up-capture.ts
+// catchUpRecord, rebuild.ts) taken: an issue at no phase, or at a phase the stage refuses, the head
+// daemon's virtual `integrating` or `step`, whose step role the world does not seed; an issue the
+// owner does not own (a child owner's root or sibling, an issue of another tree) or one named twice;
+// gates on a child owner's record, a registered gate with no document or version, or a pending one
+// whose basis names no approval request; or a patch beside world.task catch-up, in the bundle or at
+// the stage's input. Each refusal names its member. The controls: a child owner's record of its own
+// subtree, and a root owner's of its whole tree, a member under another parent included, with its
+// gates.
+test("a staged catch-up bundle holds only a record the stage writes, and no patch", () => {
+  const child = {
+    issues: [listed("DEMO-20", "DEMO-1", "planning"), listed("DEMO-21", "DEMO-20", "admitted")],
+    gates: [],
+    generation: 3,
+  };
+  const root = {
+    issues: [
+      listed("DEMO-1", null, "planning"),
+      listed("DEMO-20", "DEMO-1", "planning"),
+      listed("DEMO-40", "DEMO-2", "planning"),
+    ],
+    gates: [UNREGISTERED_SPEC_GATE],
+    generation: 3,
+  };
+  /** planningKase's staged catch-up bundle of the owner OWNER, its record RECORD, with OVER over it. */
+  const bundle = (owner: string, record: unknown, over: Record<string, unknown> = {}) => ({
+    version: 1,
+    id: planningKase.id,
+    issue: planningKase.issue,
+    commit: planningKase.commit,
+    at: planningKase.at,
+    catchUp: record,
+    dispatch: [],
+    world: { ...planningKase.world, owner, task: "catch-up", acts: CATCH_UP_ACTS },
+    ...over,
+  });
+  /** Each member VALUE is refused for by SCHEMA, with its refusal; none where it parses. */
+  const refusals = (schema: typeof StagedCase | typeof RebuildCase, value: unknown) => {
+    const parsed = schema.safeParse(value);
+    return parsed.success
+      ? []
+      : parsed.error.issues.map((issue) => ({ member: issue.path.join("."), why: issue.message }));
+  };
+  const staged = (owner: string, record: unknown, over?: Record<string, unknown>) =>
+    refusals(StagedCase, bundle(owner, record, over));
+  const refused = (member: string, named: string) => [
+    { member, why: expect.stringContaining(named) },
+  ];
+  const atPhase = (phase: string | null) => ({
+    ...child,
+    issues: [child.issues[0], { ...child.issues[1], phase }],
+  });
+  const patch = "diff --git a/README.md b/README.md\n";
+  expect({ child: staged("DEMO-20", child), root: staged("DEMO-1", root) }).toEqual({
+    child: [],
+    root: [],
+  });
+  expect({
+    "an issue at no phase": staged("DEMO-20", atPhase(null)),
+    "an issue in integrating": staged("DEMO-20", atPhase("integrating")),
+    "an issue at step": staged("DEMO-20", atPhase("step")),
+    "a child owner's root": staged("DEMO-20", {
+      ...child,
+      issues: [listed("DEMO-1", null, "planning"), ...child.issues],
+    }),
+    "a child owner's sibling": staged("DEMO-20", {
+      ...child,
+      issues: [...child.issues, listed("DEMO-40", "DEMO-1", "planning")],
+    }),
+    "an issue of another tree": staged("DEMO-1", {
+      ...root,
+      issues: [...root.issues, { ...listed("DEMO-50", "DEMO-1", "planning"), tree: "DEMO-2" }],
+    }),
+    "an issue named twice": staged("DEMO-20", {
+      ...child,
+      issues: [...child.issues, child.issues[1]],
+    }),
+    "gates on a child owner's record": staged("DEMO-20", {
+      ...child,
+      gates: [UNREGISTERED_SPEC_GATE],
+    }),
+    "a registered gate with no document or version": staged("DEMO-1", {
+      ...root,
+      gates: [{ step: "spec", gated: true, open: false }],
+    }),
+    "a pending gate whose basis names no approval request": staged("DEMO-1", {
+      ...root,
+      gates: [
+        {
+          step: "spec",
+          gated: true,
+          artifact: "art-1",
+          version: 3,
+          open: false,
+          pending: true,
+          basis: { issue: "DEMO-0", artifact: "art-0", version: 2 },
+        },
+      ],
+    }),
+    "a patch beside catch-up in the bundle": staged("DEMO-20", child, { patch }),
+    "a patch beside catch-up at the stage's input": refusals(RebuildCase, {
+      ...planningKase,
+      patch,
+      session: { path: planningKase.session.path },
+      world: { ...planningKase.world, task: "catch-up", acts: CATCH_UP_ACTS },
+    }),
+  }).toEqual({
+    "an issue at no phase": refused("catchUp.issues.1.phase", "phase"),
+    "an issue in integrating": refused("catchUp.issues.1.phase", "phase"),
+    "an issue at step": refused("catchUp.issues.1.phase", "phase"),
+    "a child owner's root": refused("catchUp.issues.0", "DEMO-1"),
+    "a child owner's sibling": refused("catchUp.issues.2", "DEMO-40"),
+    "an issue of another tree": refused("catchUp.issues.3", "DEMO-50"),
+    "an issue named twice": refused("catchUp.issues", "DEMO-21"),
+    "gates on a child owner's record": refused("catchUp.gates", "DEMO-20"),
+    "a registered gate with no document or version": refused(
+      "catchUp.gates.0",
+      "spec gate is registered and names no document or no version"
+    ),
+    "a pending gate whose basis names no approval request": refused(
+      "catchUp.gates.0",
+      "spec gate is pending but names no basis approval request"
+    ),
+    "a patch beside catch-up in the bundle": refused("patch", "catch-up"),
+    "a patch beside catch-up at the stage's input": refused("patch", "catch-up"),
   });
 });
 
@@ -2829,12 +3006,94 @@ test("a catch-up case uses main at its moment, and refuses a different commit wi
   expect((await stageCatchUp(input, { main: input.commit })).result).toBeUndefined();
 });
 
+// The read of main fails once as GitHub's record leaves main's tip at the moment unknown
+// (MainAtRefusal), and once as a read that fails otherwise. Controls: rebuild rethrows an error of
+// mainAt with no row; and rebuild records every error of mainAt as refused.
+test("a catch-up case whose main at its moment cannot be read is not staged, and its commit row names the reason", async () => {
+  const input = catchUpKase();
+  const reason = `GitHub's activity of main reaches back only to its push at 2026-12-01T00:00:01Z, after the moment ${input.at}`;
+  for (const [error, result] of [
+    [new MainAtRefusal(reason), "refused"],
+    [new Error(reason), "unavailable"],
+  ] as const) {
+    const refused = await stageCatchUp(input, { main: error });
+    expect(refused.staged).toBeUndefined();
+    expect(String(refused.result)).toContain(
+      `case ${input.id} commit ${input.commit} cannot be checked against main at its moment ${input.at}: ${reason}`
+    );
+    expect(refused.record).toEqual([
+      { case: input.id, event: "commit", result, at: input.at, commit: input.commit, reason },
+    ]);
+  }
+});
+
+/** The route of DEMO's observations of `field` from `offset`, as the stage of a catch-up case at
+ * CATCH_UP_AT reads them for its tree. */
+const observationsRoute = (field: string, offset: number) =>
+  `/api/v2/projects/DEMO/legion/observations?from=2026-11-03T00%3A00%3A00Z&to=2026-12-01T00%3A00%3A00.000001Z&field=${field}&limit=1000&offset=${offset}`;
+
+/** Each read of Dispatch's present that fails a catch-up case's stage: how Dispatch answers it in
+ * place of presentDispatch's answer (CatchUpStaging `presentOver`), the read's route, and the
+ * reason its row names. */
+const PRESENT_FAILURES: [string, CatchUpStaging["presentOver"], string, string][] = [
+  [
+    "an act's version that answers 404",
+    (url, answer) =>
+      url.pathname === "/api/v1/issues/DEMO-22/artifacts/plan-md/versions/2"
+        ? { status: 404, body: JSON.stringify({ error: "not found", code: "NOT_FOUND" }) }
+        : answer,
+    "/api/v1/issues/DEMO-22/artifacts/plan-md/versions/2",
+    "answered 404",
+  ],
+  [
+    "a read of the observations that fails",
+    (url, answer) => {
+      if (url.searchParams.get("field") === "tree") throw new Error("connection refused");
+      return answer;
+    },
+    observationsRoute("tree", 0),
+    "failed: connection refused",
+  ],
+  // The tree's first page holds no row of DEMO-20, so a short answer would refuse the case as one
+  // whose owner has no recorded tree.
+  [
+    "a page of the observations that holds no row before its total",
+    (url, answer) =>
+      url.searchParams.get("field") === "tree" && url.searchParams.get("offset") !== "0"
+        ? { status: 200, body: JSON.stringify({ ...JSON.parse(answer.body), items: [] }) }
+        : answer,
+    observationsRoute("tree", 2),
+    "answered no rows at offset 2, short of its total of 10",
+  ],
+];
+
+// Catches: a catch-up case whose read of Dispatch's present failed stopped with no row of its
+// record, or with one that names no read; or the pages of the daemon's observations read up to an
+// empty page before their total, a short answer taken as the whole record.
+test.each(PRESENT_FAILURES)(
+  "a catch-up case with %s is not staged, and its present row names the read",
+  async (_failure, presentOver, route, reason) => {
+    const { result, staged, record } = await stageCatchUp(catchUpKase(), { presentOver });
+    expect(staged).toBeUndefined();
+    expect(String(result)).toContain(
+      `case planning-case cannot read Dispatch's present: Dispatch GET ${route} ${reason}`
+    );
+    expect(record.at(-1)).toEqual({
+      case: "planning-case",
+      event: "present",
+      result: "unavailable",
+      path: route,
+      reason,
+    });
+  }
+);
+
 // Catches: a catch-up record of other issues than those whose newest tree at the moment is the
 // owner's root, or at another phase than each one's newest then: an issue whose tree moved away
 // or that left the daemon's state before the moment listed, a change after the moment (a tree
 // joined, a phase moved on) seen, a row at the moment itself missed, a planned issue the daemon
 // recorded no tree of listed, a page of the record left unread, a title, status or parent not
-// the member's read at the cut, a root given its parent, or a member's read the bundle lacks.
+// the member's read at the cut, or a member's read the bundle lacks.
 test("a catch-up record lists the owner and its descendants at their newest recorded phases, and the bundle serves each one's read", async () => {
   const { result, staged } = await stageCatchUp(catchUpKase());
   expect(result).toBeUndefined();
@@ -2869,6 +3128,29 @@ test("a catch-up record's generation and gate are those of the owner's newest ca
   });
 });
 
+// Under a deployment that gates no criteria step, the daemon approves the step's row at its
+// registration (workflow/gate.go), whatever Dispatch shows of the document, so the card's approval
+// of an ungated step is no person's approval to compare with Dispatch.
+// Control: cardDiffers compares the approval of an ungated entry too.
+test("a catch-up case whose card approves an ungated step at its registration is staged", async () => {
+  const { result, staged } = await stageCatchUp(catchUpKase("DEMO-1"), {
+    session: rootSession([
+      "gates[2]{step,gated,artifact,version,approved,open}:",
+      "  spec,true,art-1,2,2,true",
+      "  criteria,false,art-criteria,3,3,true",
+    ]),
+  });
+  expect(result).toBeUndefined();
+  expect(staged?.catchUp?.gates).toContainEqual({
+    step: "criteria",
+    gated: false,
+    artifact: "art-criteria",
+    version: 3,
+    approved: 3,
+    open: true,
+  });
+});
+
 // Control: remove `if (!owned.has(issue.key)) continue` in catchUpRecord.
 test("a child owner's phase requirement excludes its root and siblings, including an observed empty phase", async () => {
   const history: Observed[] = [
@@ -2876,9 +3158,54 @@ test("a child owner's phase requirement excludes its root and siblings, includin
     ["DEMO-40", "tree", "DEMO-1", "2026-11-30T23:30:00Z"],
     ["DEMO-40", "phase", "", "2026-11-30T23:30:00Z"],
   ];
-  const { result, staged } = await stageCatchUp(catchUpKase(), { history });
+  const { result, staged } = await stageCatchUp(catchUpKase(), {
+    history,
+    parents: { "DEMO-40": "DEMO-1" },
+  });
   expect(result).toBeUndefined();
   expect(staged?.catchUp?.issues.map(({ key }) => key)).toEqual(["DEMO-20", "DEMO-21", "DEMO-23"]);
+});
+
+/** DEMO-40 at `phase` in the tree of DEMO-1 at the moment, which the parents of a staging put
+ * under DEMO-2 in Dispatch: admission keeps an issue a person moved under another parent in its
+ * tree. */
+const reparented = (phase: string): Observed[] => [
+  ["DEMO-40", "tree", "DEMO-1", "2026-11-30T23:30:00Z"],
+  ["DEMO-40", "phase", phase, "2026-11-30T23:30:00Z"],
+];
+
+/** A session of DEMO-1's owner whose last catch-up states the spec step gated and unregistered. */
+const ROOT_SESSION = rootSession(UNREGISTERED_SPEC);
+
+// Catches: a root owner's record that lists only the members whose Dispatch parent chain reaches
+// the root, where the head daemon lists every member of the root's tree. Control: catchUpRecord
+// walks the Dispatch parent chain from a root owner as it does from a child's.
+test("a root owner's catch-up record lists every member of its recorded tree, whatever each one's Dispatch parent", async () => {
+  const { result, staged } = await stageCatchUp(catchUpKase("DEMO-1"), {
+    history: [...HISTORY, ...reparented("planning")],
+    session: ROOT_SESSION,
+    parents: { "DEMO-40": "DEMO-2" },
+  });
+  expect(result).toBeUndefined();
+  expect(staged?.catchUp?.issues).toEqual([
+    listed("DEMO-1", null, "planning"),
+    listed("DEMO-20", "DEMO-1", "planning"),
+    listed("DEMO-21", "DEMO-20", "admitted"),
+    listed("DEMO-23", "DEMO-20", "planning"),
+    listed("DEMO-40", "DEMO-2", "planning"),
+  ]);
+});
+
+// Catches: a root's Dispatch parent left out of its record, where the head daemon lists the parent
+// it recorded of the root, as a root nested under an issue of another tree has one. Control:
+// memberIssue gives the root no parent.
+test("a root owner's catch-up record keeps the root's Dispatch parent at the moment", async () => {
+  const { result, staged } = await stageCatchUp(catchUpKase("DEMO-1"), {
+    session: ROOT_SESSION,
+    parents: { "DEMO-1": "DEMO-0" },
+  });
+  expect(result).toBeUndefined();
+  expect(staged?.catchUp?.issues[0]).toEqual(listed("DEMO-1", "DEMO-0", "planning"));
 });
 
 /** DEMO-0's spec, art-0, at both cuts while the request ask-1 asks a person to approve its
@@ -3042,12 +3369,28 @@ const pythonKeywords = (args: Readonly<Record<string, unknown>>) =>
 const registerGateRefusal = (form: string) =>
   `the owner's own register_gate call between its last catch-up and the moment: the session called it at 2026-11-30T23:30:00.000Z ${form}, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z`;
 
-/** A change of DEMO-20's architect claim into a launch state after its last catch-up. */
-const RELAUNCH: Observed = ["DEMO-20", "claim.architect", "launching", "2026-11-30T23:30:00Z"];
+/** A change of DEMO-20's architect claim into the launch state `state` after its last catch-up. */
+const relaunch = (state: string): Observed => [
+  "DEMO-20",
+  "claim.architect",
+  state,
+  "2026-11-30T23:30:00Z",
+];
 
 /** DEMO-20's architect claim ready again after it settled (`working`, HISTORY) after its last
  * catch-up: a new launch whose earlier states Dispatch did not record. */
 const READY_AGAIN: Observed = ["DEMO-20", "claim.architect", "ready", "2026-11-30T23:40:00Z"];
+
+/** The reason of DEMO-1's catch-up while DEMO-50, a root of another tree, rests on the approval of
+ * DEMO-20's spec, as the head daemon writes it (workflow's restingClause). */
+const RESTING_REASON =
+  "the tree of DEMO-1 at generation 3 as the daemon records it now; start or resume it as your role says; resting on the approval of DEMO-20 and still in the workflow: DEMO-50 (its spec step, in planning) (the daemon refuses the sign-off and the close of DEMO-20, and holds its retro where its task has no acceptance step, while any of them is; each root's own architect, or a person, moves it)";
+
+/** A session of DEMO-1's owner whose last catch-up states `options` (catchUpCard) beside the
+ * spec step gated and unregistered. */
+const rootSessionStating = (options: Parameters<typeof catchUpCard>[3]) => [
+  envoyCard("card-3", LAST_CATCH_UP, catchUpCard("DEMO-1", 3, UNREGISTERED_SPEC, options)),
+];
 
 /** Each case whose catch-up cannot be written as of its moment: what it lacks, its owner's
  * issue, how it is staged, and the reason its record names. */
@@ -3071,11 +3414,79 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
       `case planning-case: issue DEMO-21 has observed phase ${JSON.stringify(phase)}: the head daemon cannot represent that phase`,
     ]
   ),
+  // Control: catchUpRecord walks the Dispatch parent chain from a root owner as it does from a
+  // child's.
+  [
+    "a member of a root owner's tree off the root's Dispatch parent chain whose observed phase the head daemon cannot represent",
+    "DEMO-1",
+    {
+      history: [...HISTORY, ...reparented("")],
+      session: ROOT_SESSION,
+      parents: { "DEMO-40": "DEMO-2" },
+    },
+    'case planning-case: issue DEMO-40 has observed phase "": the head daemon cannot represent that phase',
+  ],
+  // Control: catchUpRecord refuses no owned issue at step.
+  [
+    "an owned descendant at step",
+    "DEMO-20",
+    { history: [...HISTORY, ["DEMO-21", "phase", "step", "2026-12-01T00:00:00Z"]] },
+    `case planning-case: issue DEMO-21 has observed phase "step": the head daemon's catch-up states the role of its running step (stepRole), which the world does not seed`,
+  ],
+  // Control: catchUpRecord refuses no owned issue in accepting.
+  [
+    "an owned descendant in accepting",
+    "DEMO-20",
+    { history: [...HISTORY, ["DEMO-21", "phase", "accepting", "2026-12-01T00:00:00Z"]] },
+    `case planning-case: issue DEMO-21 has observed phase "accepting": whether the head daemon's catch-up asks the owner to accept it rests on the tree's architect claims (awaitingAcceptance), which the world does not seed`,
+  ],
+  // Control: catchUpRecord refuses no owned issue in awaiting_person.
+  [
+    "a root in awaiting_person",
+    "DEMO-1",
+    {
+      history: [...HISTORY, ["DEMO-1", "phase", "awaiting_person", "2026-11-30T23:30:00Z"]],
+      session: ROOT_SESSION,
+    },
+    `case planning-case: issue DEMO-1 has observed phase "awaiting_person": the head daemon's store holds an issue in that phase only with the wait it holds (issues_awaiting_shape), which the world does not seed`,
+  ],
+  // Control: catchUpRecord refuses no owned issue in awaiting_children.
+  [
+    "a root in awaiting_children",
+    "DEMO-1",
+    {
+      history: [...HISTORY, ["DEMO-1", "phase", "awaiting_children", "2026-11-30T23:30:00Z"]],
+      session: ROOT_SESSION,
+    },
+    `case planning-case: issue DEMO-1 has observed phase "awaiting_children": the head daemon's store holds an issue in that phase only with the wait it holds (issues_children_wait_shape), which the world does not seed`,
+  ],
   [
     "no tree of the owner's issue",
     "DEMO-20",
     { history: HISTORY.filter(([issue, field]) => issue !== "DEMO-20" || field !== "tree") },
     "the daemon recorded no tree of the owner's issue DEMO-20 at the moment 2026-12-01T00:00:00Z",
+  ],
+  // Control: recordedTree takes the owner's root as recorded whatever tree the daemon recorded of
+  // the root itself.
+  [
+    "no tree of the root as the root itself",
+    "DEMO-20",
+    { history: HISTORY.filter(([issue, field]) => issue !== "DEMO-1" || field !== "tree") },
+    "the daemon recorded no tree of DEMO-1, the root of DEMO-20's tree, as itself at the moment 2026-12-01T00:00:00Z, so the record would hold no root",
+  ],
+  // Control: catchUpRecord takes an owned issue with no recorded phase to its phase check.
+  [
+    "an owned descendant with no recorded phase",
+    "DEMO-20",
+    { history: HISTORY.filter(([issue, field]) => issue !== "DEMO-21" || field !== "phase") },
+    "case planning-case: the daemon recorded no phase of DEMO-21 at the moment 2026-12-01T00:00:00Z",
+  ],
+  // Control: memberIssue takes the issue of a read that holds none.
+  [
+    "a member whose issue read at the moment answers 404",
+    "DEMO-20",
+    { notFound: { [CATCH_UP_AT]: ["/api/v1/issues/DEMO-23"] } },
+    "Dispatch's read of DEMO-23, an issue of the tree of DEMO-1, at the moment 2026-12-01T00:00:00Z answered 404",
   ],
   [
     "no catch-up before the moment",
@@ -3083,12 +3494,15 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
     { session: [envoyCard("card-4", "2026-12-01T00:02:00.000Z", catchUpCard("DEMO-20", 4))] },
     "the session holds no catch-up before the moment",
   ],
-  [
-    "a launch of the owner after its last catch-up",
-    "DEMO-20",
-    { history: [...HISTORY, RELAUNCH] },
-    "a new launch of the owner between its last catch-up and the moment: the daemon recorded DEMO-20's claim.architect launching at 2026-11-30T23:30:00Z, after the catch-up of 2026-11-30T23:00:00.000Z",
-  ],
+  // Control: LAUNCH_STATES lacks the row's state.
+  ...(["launch_uncertain", "launching", "shim_connected", "registered"] as const).map(
+    (state): [string, string, CatchUpStaging, string] => [
+      `a launch of the owner after its last catch-up, recorded as ${state}`,
+      "DEMO-20",
+      { history: [...HISTORY, relaunch(state)] },
+      `a new launch of the owner between its last catch-up and the moment: the daemon recorded DEMO-20's claim.architect ${state} at 2026-11-30T23:30:00Z, after the catch-up of 2026-11-30T23:00:00.000Z`,
+    ]
+  ),
   [
     "a ready of the owner after its claim settled after its last catch-up",
     "DEMO-20",
@@ -3326,6 +3740,21 @@ await tool.write({path: device, content: ${JSON.stringify(JSON.stringify(REGISTE
         evalCell(
           "js",
           'await tool.legion({op: "register_plan", toJSON: () => ({op: "register_gate"})});'
+        ),
+      ],
+    },
+    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
+  ],
+  // Control: fields reads the other fields of an object beside a __proto__ key.
+  [
+    "the owner's eval call after its last catch-up whose object has a __proto__ key",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "js",
+          'await tool.legion({op: "register_plan", __proto__: {op: "register_gate"}});'
         ),
       ],
     },
@@ -3608,6 +4037,89 @@ await tool.legion({"op": "register_plan", **gate})`
     },
     "the catch-up's gates have a form the stage does not read",
   ],
+  // Control: catchUpGates takes a card with no gates as one whose gates the stage does not read.
+  [
+    "a last catch-up whose card holds no gates",
+    "DEMO-20",
+    { session: [envoyCard("card-3", LAST_CATCH_UP, catchUpCard("DEMO-20", 3, []))] },
+    "the catch-up's card holds no gates",
+  ],
+  // Control: readCatchUpCard reads any number as a generation.
+  [
+    "a last catch-up whose card names generation 0",
+    "DEMO-20",
+    { session: [envoyCard("card-3", LAST_CATCH_UP, catchUpCard("DEMO-20", 0))] },
+    "the catch-up's card names no generation the stage reads",
+  ],
+  // Control: recordedGates refuses the gates of no owner.
+  [
+    "gates a child's last catch-up states",
+    "DEMO-20",
+    { session: [envoyCard("card-3", LAST_CATCH_UP, catchUpCard("DEMO-20", 3, UNREGISTERED_SPEC))] },
+    "the catch-up of DEMO-20, an issue under DEMO-1, states gates, which a child's catch-up never does",
+  ],
+  // Control: gateFault takes a registered entry with no document or version.
+  [
+    "a registered gate its last catch-up states with no document or version",
+    "DEMO-1",
+    { session: rootSession(["gates[1]{step,gated,open}:", "  spec,true,false"]) },
+    "the catch-up's spec gate is registered and names no document or no version",
+  ],
+  // The documents of both cuts agree with the card, so the gate's own form alone refuses the case.
+  // Control: gateFault takes a pending entry whose basis names no approval request.
+  [
+    "a pending basis its last catch-up states with no approval request",
+    "DEMO-1",
+    {
+      session: rootSession(basisGates(true).filter((line) => line !== "      ask: ask-1")),
+      approvals: BASIS_AWAITING,
+    },
+    "the catch-up's spec gate is pending but names no basis approval request",
+  ],
+  // Control: documentsAt passes over a root's documents list it cannot read, as it passes over a
+  // basis issue's.
+  [
+    "a root's documents list that answers 404 at its last catch-up",
+    "DEMO-1",
+    {
+      session: ROOT_SESSION,
+      notFound: { [LAST_CATCH_UP]: ["/api/v1/issues/DEMO-1/artifacts"] },
+    },
+    "Dispatch's documents list of the root DEMO-1 at 2026-11-30T23:00:00.000Z answered 404 with no list it reads, so its spec then is unknown",
+  ],
+  // Control: readCatchUpCard reads no handed_over of the card's catch-up.
+  [
+    "a hand-over its last catch-up states",
+    "DEMO-1",
+    { session: rootSessionStating({ stated: ["handed_over: true"] }) },
+    "the catch-up's card states handed_over true: a hand-over, which the head daemon states from its record of the hand-over (ArchitectCarried) and the world does not seed",
+  ],
+  // Control: readCatchUpCard reads a hand-over from handed_over alone.
+  [
+    "a carried gate its last catch-up states",
+    "DEMO-1",
+    { session: rootSessionStating({ stated: ["carried: true"] }) },
+    "the catch-up's card states carried true: a hand-over, which the head daemon states from its record of the hand-over (ArchitectCarried) and the world does not seed",
+  ],
+  // Control: readCatchUpCard reads no clause of the card's reason.
+  [
+    "a root resting on an owned issue that its last catch-up names",
+    "DEMO-1",
+    { session: rootSessionStating({ reason: RESTING_REASON }) },
+    "the catch-up's reason names a root resting on the approval of an issue the owner owns (restingClause), and the world seeds no other root",
+  ],
+  // Control: sessionMarks keeps no resting-root notice.
+  [
+    "a resting-root notice after its last catch-up",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        envoyCard("card-r", "2026-11-30T23:30:00.000Z", restingRootCard("DEMO-21")),
+      ],
+    },
+    "a resting-root notice to the owner between its last catch-up and the moment: the session received resting-root on DEMO-21 at 2026-11-30T23:30:00.000Z, after the catch-up of 2026-11-30T23:00:00.000Z, and the world seeds no root resting on an issue the owner owns",
+  ],
 ];
 
 // Catches: a catch-up case staged though its catch-up cannot be written from the record as of its
@@ -3694,6 +4206,20 @@ test("rebuild stages a catch-up case whose owner's ready Dispatch recorded after
         : row
   );
   const { result, staged } = await stageCatchUp(catchUpKase(), { history: late });
+  expect(result).toBeUndefined();
+  expect(staged?.catchUp?.generation).toBe(3);
+});
+
+// Catches: a resting-root notice delivered before the owner's last catch-up, whose reason names
+// any root still resting then, refused as a change after it. Control: sessionMarks keeps the
+// resting-root notices before the newest catch-up.
+test("rebuild stages a catch-up case whose resting-root notice came before the owner's last catch-up", async () => {
+  const { result, staged } = await stageCatchUp(catchUpKase(), {
+    session: [
+      envoyCard("card-r", "2026-11-30T22:30:00.000Z", restingRootCard("DEMO-21")),
+      ...OWNER_SESSION,
+    ],
+  });
   expect(result).toBeUndefined();
   expect(staged?.catchUp?.generation).toBe(3);
 });

@@ -3622,6 +3622,62 @@ scored_attempt forward-only head retro-defect 1`,
     expect(existsSync(path.join(bare, "stored"))).toBe(false);
   });
 
+  // Catches: a pack that leaves out the files that can carry the batch's NATS credential at the
+  // run's top alone, so each owner-cases sub-owner's and the owner's question turn's pane.env and
+  // launch request and answer, which their sessions write in their own directories, are packed and
+  // uploaded. The control: in rig.sh store_scored_run, the prune of `pane.env` and of the launch's
+  // texts put back to the run's top alone (`-path "$run_tree/pane.env"` and its two texts).
+  test("a pack leaves out pane.env and the launch's request and answer at every depth of the run, and keeps the session's other files", () => {
+    const store = plantStore();
+    const pod = freshDir("store-nested");
+    const name = "owner-cases-infra6680-h-claude-head-1";
+    const id = "0123456789abcdef";
+    const dir = path.join(pod, "runs", id);
+    const secret = "NATS_URLS=nats://user:secret@nats.invalid:4222\n";
+    for (const session of ["", "sub-owners/INFRA-6680/build", "question"]) {
+      mkdirSync(path.join(dir, session, "texts"), { recursive: true });
+      writeFileSync(path.join(dir, session, "pane.env"), secret);
+      for (const text of ["launch-request.json", "launch-answer.json"])
+        writeFileSync(
+          path.join(dir, session, "texts", text),
+          `{"natsUrls":["${secret.trim()}"]}\n`
+        );
+      writeFileSync(path.join(dir, session, "texts", "world-request.json"), "{}\n");
+      writeFileSync(path.join(dir, session, "out.txt"), "exit=0\n");
+    }
+    writeFileSync(path.join(dir, "row.json"), JSON.stringify({ outcome: "scored", run: name }));
+    mkdirSync(path.join(pod, "maps", "runs"), { recursive: true });
+    mkdirSync(path.join(pod, "maps", "built-from"), { recursive: true });
+    symlinkSync(`../../runs/${id}`, path.join(pod, "maps", "runs", name));
+    writeFileSync(path.join(pod, "maps", "built-from", name), "checkout /checkouts/head\n");
+    const stored = bash(
+      `${defs("note", "fail")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
+      [pod, name],
+      { RT_STORE: store.bin }
+    );
+    expect({ code: stored.code, stderr: stored.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(members(path.join(store.bucket, "runs", `${name}.tar.gz`))).toEqual(
+      [
+        `${name}/`,
+        `${name}/built-from`,
+        `${name}/out.txt`,
+        `${name}/row.json`,
+        `${name}/texts/`,
+        `${name}/texts/world-request.json`,
+        `${name}/question/`,
+        `${name}/question/out.txt`,
+        `${name}/question/texts/`,
+        `${name}/question/texts/world-request.json`,
+        `${name}/sub-owners/`,
+        `${name}/sub-owners/INFRA-6680/`,
+        `${name}/sub-owners/INFRA-6680/build/`,
+        `${name}/sub-owners/INFRA-6680/build/out.txt`,
+        `${name}/sub-owners/INFRA-6680/build/texts/`,
+        `${name}/sub-owners/INFRA-6680/build/texts/world-request.json`,
+      ].sort()
+    );
+  });
+
   // Catches: a pack that follows a link of the run's tree. find lists the run's regular files and
   // directories, and a process still running can swap a listed file for a link to a credential
   // before tar packs it; a tar that follows every listed path (--dereference) then packs and

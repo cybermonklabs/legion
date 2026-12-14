@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ControllerP0Intake, EnvoyTool, UnreadableEnvoy } from "./controller-p0";
 import type { TranscriptCall, TranscriptCallWindow } from "./controller-p0-intake";
 import { javascriptCell, pythonCell } from "./eval-cell";
-import { parsedJson } from "./json-text";
+import { memberOf, parsedJson } from "./json-text";
 import { parseInstant } from "./production-dispatch";
 import type { EnvoySentLine } from "./scored-runs-contracts";
 
@@ -25,14 +25,8 @@ function deviceTool(path: unknown): EnvoyTool | undefined {
   return target.startsWith("xd://") ? envoyTool(target.slice("xd://".length)) : undefined;
 }
 
-function field(value: unknown, key: string): unknown {
-  return typeof value === "object" && value !== null && Object.hasOwn(value, key)
-    ? (value as Record<string, unknown>)[key]
-    : undefined;
-}
-
 function jsonMessage(content: unknown): unknown {
-  return typeof content === "string" ? field(parsedJson(content), "message") : undefined;
+  return typeof content === "string" ? memberOf(parsedJson(content), "message") : undefined;
 }
 
 function javascriptCalls(code: string): EvalCalls {
@@ -177,17 +171,6 @@ def access(node, receiver):
         if len(lookup) in (2, 3) and not node.keywords:
             return literal(lookup[1])
 
-def named_reference(node):
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    if isinstance(node, ast.Subscript):
-        return literal(node.slice)
-    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-        return node.id
-    lookup = getattr_arguments(node)
-    if lookup:
-        return literal(lookup[1])
-
 calls = []
 devices = []
 references = set()
@@ -209,8 +192,9 @@ for node in ast.walk(tree):
             if isinstance(content, ast.Call) and access(content.func, 'json') == 'dumps' and len(content.args) == 1 and not content.keywords:
                 payload = dictionary(content.args[0])
             calls.append({'name': name, 'path': literal(args.get('path')), 'content': literal(content), 'message': literal(payload.get('message'))})
-    if node not in direct_callees:
-        reference = named_reference(node)
+    # A name the cell binds is no reference: a call through it reads the name, which counts.
+    if node not in direct_callees and not (isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)):
+        reference = named(node)
         if reference in ('envoy_send', 'envoy_publish'):
             references.add(reference)
     if isinstance(node, ast.Dict):
@@ -251,15 +235,15 @@ function readMessages(
   record: (tool: EnvoyTool, text: unknown) => void
 ): void {
   const native = envoyTool(name);
-  if (native !== undefined) record(native, field(args, "message"));
+  if (native !== undefined) record(native, memberOf(args, "message"));
   else if (name === "write") {
-    const tool = deviceTool(field(args, "path"));
-    if (tool !== undefined) record(tool, jsonMessage(field(args, "content")));
+    const tool = deviceTool(memberOf(args, "path"));
+    if (tool !== undefined) record(tool, jsonMessage(memberOf(args, "content")));
   } else if (name === "eval") {
-    const code = field(args, "code");
+    const code = memberOf(args, "code");
     if (typeof code !== "string") return;
     const { calls, devices, references } =
-      field(args, "language") === "py" ? pythonCalls(code) : javascriptCalls(code);
+      memberOf(args, "language") === "py" ? pythonCalls(code) : javascriptCalls(code);
     for (const call of calls) {
       if (call.name !== "write") record(call.name, call.message);
       else if (typeof call.path === "string") {
