@@ -243,14 +243,7 @@ func newSentQuestionMapServer(t *testing.T) sentQuestionMapServer {
 	recorded := storetest.SentStore(t, database, sent)
 	counted := storetest.Reopened(t, recorded, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = &questionMapTracer{}
-		dial := config.ConnConfig.DialFunc
-		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := dial(ctx, network, address)
-			if err != nil {
-				return nil, err
-			}
-			return &questionMapWire{Conn: conn}, nil
-		}
+		dialQuestionMapWires(config)
 	})
 	handler, _, _ := newTestServer(t, testServerOptions{store: counted, identity: headerIdentity(database)})
 	return sentQuestionMapServer{handler: handler, database: database, sent: sent}
@@ -346,7 +339,7 @@ func resultBytes(statements []storetest.SentStatement) int {
 // one before, none naming a document. The comment route stores every reply under its thread's
 // head, so no route writes such a chain; a reply's scope is its parent's all the same, up to the
 // root. It answers the comments by their depth, the root at 0.
-func replyChain(t *testing.T, database *store.Store, issueKey, anchor string, depth int) []string {
+func replyChain(t testing.TB, database *store.Store, issueKey, anchor string, depth int) []string {
 	t.Helper()
 	ctx := context.Background()
 	chain := make([]string, depth+1)
@@ -627,9 +620,10 @@ func (q *questionMapTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceRele
 	hold.read.held += released.Sub(hold.at)
 }
 
-// questionMapWire is a connection of a sentQuestionMapServer's pool, which counts the round trips
-// it sends while a counted read holds it (questionMapRead.sent): from the end of the pool's
-// acquire, after any ping of an idle connection, to the start of its release.
+// questionMapWire is a connection of a pool dialQuestionMapWires configures, which counts the round
+// trips it sends while a counted read holds it (questionMapRead.sent): from the end of the pool's
+// acquire, after any ping of an idle connection, to the start of its release. The read's tracer
+// points the connection at its counter for that span (questionMapTracer, cookieMapTracer).
 type questionMapWire struct {
 	net.Conn
 	read atomic.Pointer[questionMapRead]
@@ -640,6 +634,17 @@ func (w *questionMapWire) Write(p []byte) (int, error) {
 		read.sent(p)
 	}
 	return w.Conn.Write(p)
+}
+
+func dialQuestionMapWires(config *pgxpool.Config) {
+	dial := config.ConnConfig.DialFunc
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &questionMapWire{Conn: conn}, nil
+	}
 }
 
 // questionMapReadCost is what one read of a question map cost (sentQuestionMapServer.readCost): the
