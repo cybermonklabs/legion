@@ -3764,7 +3764,8 @@ The daemon serves a ready, idle or working stale claim's calls until that relaun
 
 The lane asks its worker nothing and opens no round (`refreshPlugin` in `packages/daemon/internal/supervise/plugin.go`).
 At a new contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with the next task the daemon hands it.
-The boot pass and each orphan sweep post only the managed controller and a claim in a turn that began before this daemon process started or carries a confirmed task (`refreshStalePlugins` in `packages/daemon/internal/daemon/daemon.go`, `RelaunchesWithoutATask` in `internal/supervise/`).
+The boot pass and each orphan sweep post only the managed controller, a claim registered and not yet ready, and a claim in a turn that began before this daemon process started or carries a confirmed task (`refreshStalePlugins` in `packages/daemon/internal/daemon/daemon.go`, `RelaunchesWithoutATask` in `internal/supervise/`).
+A registered claim is relaunched at once: the daemon refuses its ready, and no task reaches a claim before it is ready.
 A turn a message or a catch-up starts after the daemon's start raises no relaunch, and that claim moves with its next task.
 An idle stale claim's next task raises its relaunch instead of being sent to the old process (`sendPending`, `StaleTask`).
 The new process receives that task in the same prompt as the record of the relaunch.
@@ -3776,9 +3777,9 @@ The pod update round is untouched by all this: it replaces a pod and its disk, s
 Where `worker_wakes_per_minute` sets a rate, these relaunches share the daemon's wake pacing with every launch and catch-up.
 With no rate set, a relaunch runs when it is raised.
 No separate gate or credit bounds the stale-plugin lane.
-The lane's turn-end relaunch waits under `plugin-refresh`, while a relaunch a task or registration raises uses `launch`.
+The lane's own relaunches, at a turn's end and of a registered claim, wait under `plugin-refresh`, while a relaunch a task or registration raises uses `launch`.
 The state's `wakesWaiting` lists only wakes that wait in the pacing.
-Its `claimsToRefresh` counts what the lane still has to relaunch without a task: the managed controller and stale claims in a turn that began before this daemon process started or carries a confirmed task.
+Its `claimsToRefresh` counts what the lane still has to relaunch without a task: the managed controller, stale claims registered and not yet ready, and stale claims in a turn that began before this daemon process started or carries a confirmed task.
 An idle or ready stale claim is not counted, since its next task relaunches it.
 A relaunch held for a turn's end holds no wake in `wakesWaiting`, so the count can be nonzero while that list is empty.
 
@@ -11088,6 +11089,7 @@ each issue's pod (every role of it alike) and the image probe's.
 
   - At its start, the daemon writes `wake: restored a held catch-up into the pacing` for each held catch-up that its restore gives a place in the pacing, or, with no rate set, makes due at once.
     The line names the `row`, its `issue` and `heldFrom`, the moment the row's hold began.
+    A row whose payload this daemon cannot decode is restored all the same, and its line carries `payloadError` in place of `heldFrom`.
     It comes before `legion daemon started`, and the catch-up's `supervise: wake ran` line names the same `row`, so a reader of a restart's log can tell the wakes the restart inherited from the ones it caused.
     A row that a newer catch-up dropped before its join writes none.
 

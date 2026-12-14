@@ -1218,9 +1218,9 @@ The log's `joinedAt` and `turnsWaited` count from the original join.
 
 A daemon restart forgets each waiting wake's place.
 The launches it finds unfinished, a claim launching with no process, and the relaunches of processes the previous daemon found dead go back into the pacing's two queues, each queue in one order, the order their tasks were queued, the oldest first, so among those a claim that waited before the restart goes ahead of work owed after it.
-At a new plugin contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
+At a new plugin contract the daemon relaunches its managed controller and a session registered and not yet ready at once, a session in a turn when that turn ends, and an idle session with its next task.
 The controller is exempt from the pacing; the other relaunches are paced only where a rate is set.
-The stale-plugin pass posts only the managed controller and stale claims in a turn that began before this daemon process started or carries a confirmed task.
+The stale-plugin pass posts only the managed controller, stale claims registered and not yet ready, and stale claims in a turn that began before this daemon process started or carries a confirmed task.
 Its relaunches take their places as they reach the gate, and while the project is paused the unfinished launches wait for the resume instead.
 A relaunch that reaches its gate an interval or more after the pacing let out the place the boot took for it — its admission waits behind every other launch's — joins its queue afresh, at the back unless the pacing has drained.
 The daemon logs `supervise: this launch reached the wake gate an interval or more after the pacing let out the place its caller took` with the moment it is now `due`.
@@ -1255,6 +1255,7 @@ A `catch-up` that waited names the same fields, its work starting when the outbo
 It names `letOutAt` but no `joinedAt`, since its notice records no join.
 Every `catch-up` line names `row`, the outbox row the pacing held, which for a copy that a re-hold queued is the row it copies.
 A restart writes `wake: restored a held catch-up into the pacing` for each held catch-up its boot restores, before `legion daemon started`, naming that `row`, its `issue` and `heldFrom`, the moment the row's hold began.
+A row whose payload this daemon cannot decode is restored all the same, and its line carries `payloadError` in place of `heldFrom`.
 The catch-up's `supervise: wake ran` line names the same `row`, so the restart's log tells the wakes it inherited from the ones it caused.
 To see why one claim waits, read its lines in the daemon's log: `supervise: this launch waits for
 its turn in the wake pacing` when it joined, with the turns and both queues ahead of it, and
@@ -1323,7 +1324,7 @@ The stale-plugin lane's remaining relaunches without a task are counted in `.cla
 legion state --config legion.yaml --json | jq '.claimsToRefresh'
 ```
 
-The count includes the daemon-managed controller and stale sessions in a turn that began before this daemon process started or carries a confirmed task.
+The count includes the daemon-managed controller, stale sessions registered and not yet ready, and stale sessions in a turn that began before this daemon process started or carries a confirmed task.
 It excludes idle and ready stale sessions: each moves to the current plugin with its next task.
 That task reaches the new process in the same prompt as the record of the relaunch.
 Until then the daemon serves the session's calls as a current session's, except its registration, which raises its relaunch at once and is refused 409.

@@ -2545,10 +2545,9 @@ type Machine struct {
 	// launch that started was handed the process it replaces (start).
 	stopUnconfirmed bool
 	// relaunch is the relaunch relaunchLater left waiting, tried again when TimerRelaunch fires,
-	// with the kind of the launch it retries, and nil for none (waitingRelaunch). It lives as long
-	// as that timer: relaunchAgain takes it as the timer fires, and letGo disarms the timer and
-	// clears it. It is memory only, as the timer is: a restart launches that
-	// claim again as an unfinished launch.
+	// and nil for none (waitingRelaunch). It lives as long as that timer: relaunchAgain takes it
+	// as the timer fires, and letGo disarms the timer and clears it. It is memory only, as the
+	// timer is: a restart launches that claim again as an unfinished launch.
 	relaunch *waitingRelaunch
 	// bootRelaunchOwed is whether the boot released this claim's uncertain launch
 	// (ReleaseUncertainLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
@@ -6971,8 +6970,9 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 			return err
 		}
 		// Only a hello or a live reading sends otherwise, and a stale process the runtime
-		// cannot read may give neither: its waiting task would never raise its relaunch.
-		if m.relaunchReplacesStalePlugin(ctx) {
+		// cannot read may give neither: its waiting task would never raise its relaunch. The
+		// pending task is asked first, since the rule can read the store.
+		if p := m.claim.Pending; p != nil && p.ConfirmedAt.IsZero() && m.relaunchReplacesStalePlugin(ctx) {
 			return m.sendPending(ctx)
 		}
 		return nil
@@ -7914,14 +7914,17 @@ func HoldsCapability(state ClaimState) bool {
 
 // RelaunchesWithoutATask is whether the stale-plugin lane relaunches the stale claim c without
 // waiting for a task, for a daemon process that began at started (Deps.Started). It holds for
-// two claims. The project controller's, at once in every state: its pod holds no issue
+// three claims. The project controller's, at once in every state: its pod holds no issue
 // workspace, so it has no turn to wait out, and a live controller claim is the daemon's own,
 // since a daemon under `controller: operator` retires one at boot (internal/daemon's
-// stopLaunchedController). And a claim in a turn, at that turn's end, where the turn began
-// before started or carries a confirmed pending task: a turn in flight at a boot on a new
-// contract, or a task's turn. A turn a message or a catch-up started after started is no such
-// turn, so that claim stays on its plugin until the daemon next hands it a task. Every other
-// stale claim, idle or ready, is relaunched by its next task (StaleTask).
+// stopLaunchedController). A claim registered and not yet ready, at once: internal/api refuses
+// its ready, its plugin does not send it again and stops, and no task reaches a claim before it
+// is ready (sendPending), so without this relaunch it would only be charged its death or its
+// registration deadline. And a claim in a turn, at that turn's end, where the turn began before
+// started or carries a confirmed pending task: a turn in flight at a boot on a new contract, or
+// a task's turn. A turn a message or a catch-up started after started is no such turn, so that
+// claim stays on its plugin until the daemon next hands it a task. Every other stale claim, idle
+// or ready, is relaunched by its next task (StaleTask).
 //
 // The turn is read from the working state as well as the claim's turn times: an idle or ready
 // claim's times can still show a turn open, since a stall backstop, a death charged nothing and
@@ -7932,7 +7935,7 @@ func HoldsCapability(state ClaimState) bool {
 // (internal/daemon's refreshStalePlugins), and refreshPlugin's own re-check of a working claim,
 // since a post can reach the machine after the turn it was made for has ended.
 func RelaunchesWithoutATask(c Claim, started time.Time) bool {
-	if claim.IsController(c.Role, c.Issue, c.Tree) {
+	if claim.IsController(c.Role, c.Issue, c.Tree) || c.State == StateRegistered {
 		return true
 	}
 	start, open := c.OpenTurn()

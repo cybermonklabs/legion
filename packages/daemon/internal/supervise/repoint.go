@@ -605,8 +605,8 @@ func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOf
 // here with the claim's process kept, nothing relaunched and no wake raised (interrupted). A
 // stale-plugin relaunch that ends there is raised again by what raised it, which reads the claim as
 // stale as it left it: for an idle claim's task, the next send of that task (sendPending,
-// StaleTask); for the controller and a claim in a turn that began before this daemon started, the
-// next pass (refreshStalePlugins in internal/daemon). A take-back that lands marks
+// StaleTask); for the controller and a registered claim, the next pass (refreshStalePlugins in
+// internal/daemon); for a claim whose turn has ended, its next task. A take-back that lands marks
 // the task as taken from that process's turn, which the let-go that follows records
 // (Machine.cutTurnOf), here or at the parked launch's turn.
 func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string) error {

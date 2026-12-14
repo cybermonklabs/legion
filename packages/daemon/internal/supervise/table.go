@@ -266,11 +266,12 @@ type Timer struct {
 
 // StalePlugin is a re-adopted claim found still speaking a plugin contract this daemon does not,
 // posted by the daemon's pass at boot and again at every orphan sweep (refreshStalePlugins in
-// internal/daemon) for each such claim the lane relaunches without a task: the controller, and a
-// claim in a turn that began before this daemon process started or carries a confirmed task
-// (RelaunchesWithoutATask). The sweep is the one periodic pass that already reads every claim, so
-// a relaunch the tree lifecycle or the store refuses — which leaves the claim live, its contract
-// unchanged, and nothing else re-tried — rides that same pass rather than a timer of its own.
+// internal/daemon) for each such claim the lane relaunches without a task: the controller, a
+// claim registered and not yet ready, and a claim in a turn that began before this daemon process
+// started or carries a confirmed task (RelaunchesWithoutATask). The sweep is the one periodic pass
+// that already reads every claim, so a relaunch of a claim it posts that the tree lifecycle or the
+// store refuses — which leaves the claim live, its contract unchanged, and nothing else re-tried —
+// rides that same pass rather than a timer of its own.
 // Trigger says which pass posted it — "boot" or "sweep" — for the log line the relaunch writes; a
 // claim still launching is left to its own registration, which decides the comparison the moment
 // it arrives.

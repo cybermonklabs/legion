@@ -313,7 +313,7 @@ func TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow(t *testing.T)
 // exists — a lane that lost its refreshes to `launch` there would under-count exactly the
 // claims whose refresh is in trouble, while the count of what the lane has left still named
 // them, and the two numbers an operator reads a wave by would disagree in the one case they are
-// read for (dispatch://INFRA-2712 R4, api.State.ClaimsToRefresh). The mark follows the intent
+// read for (api.State.ClaimsToRefresh). The mark follows the intent
 // and is written by the launch that starts the process replacing the stale one, and by nothing
 // before it: the refusal marks nothing, and the retry's own launch marks the claim as it starts
 // (launchNow, commitPluginRelaunch).
@@ -445,7 +445,7 @@ func refreshRetryArmed(t *testing.T) (*harness, runtime.Locator) {
 // (retryHolding, reserveWake). Counted by its kind, a refresh that lost its wake to `launch`
 // here is a claim the lane is still working through that an operator reading the wave cannot
 // see it working through, which is the one disagreement the kind exists to prevent
-// (dispatch://INFRA-2712 R4, api.State.ClaimsToRefresh).
+// (api.State.ClaimsToRefresh).
 //
 // The wake that retry parks waits over a claim that records no process, which is the window
 // the case above can only put a claim in: this one reaches it from a stale idle claim and the
@@ -473,7 +473,7 @@ func TestTheRetryOfARefreshWhoseLaunchWriteFailedWaitsUnderTheLanesOwnKind(t *te
 // Machine.unlock). So the next launch of this claim is counted as the launch it is, and not as
 // one of the lane's. An intent left standing would mark that launch for a contract no relaunch
 // of it was made for and count it into the lane an operator reads the wave by
-// (commitPluginRelaunch, dispatch://INFRA-2712 R4), and the relaunch the claim still owes is not
+// (commitPluginRelaunch), and the relaunch the claim still owes is not
 // lost by that: its next task raises it again (sendPending, StaleTask).
 //
 // The refusal here is the tree's cleanup reserved, which suspends the claim for the daemon

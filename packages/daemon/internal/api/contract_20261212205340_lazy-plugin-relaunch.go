@@ -15,10 +15,10 @@ package api
 // does not register again is served until the daemon's next task to it, which relaunches it".
 //
 // `claimsToRefresh` in `GET /legion/v1/state` counts the claims the stale-plugin lane relaunches
-// without a task: the daemon-managed controller, and the claims in a turn that began before the
-// daemon started or carry a confirmed task. No key, request or answer changes its shape and no
-// code is added or removed, so DaemonAPIFloor does not move: a plugin below this entry reads every
-// answer it is now served as it read a current claim's.
+// without a task: the daemon-managed controller, a claim registered and not yet ready, and the
+// claims in a turn that began before the daemon started or carry a confirmed task. No key,
+// request or answer changes its shape and no code is added or removed, so DaemonAPIFloor does not
+// move: a plugin below this entry reads every answer it is now served as it read a current claim's.
 const lazyPluginRelaunchContract = 20261212205340
 
 func init() {

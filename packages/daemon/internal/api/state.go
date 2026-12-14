@@ -70,8 +70,9 @@ type State struct {
 	WakesWaiting []WakeWaiting `json:"wakesWaiting"`
 	// ClaimsToRefresh is how many claims the stale-plugin lane still has to relaunch onto this
 	// daemon's plugin: the stale claims its pass posts, which it relaunches without a task — the
-	// daemon-managed controller, and a claim in a turn that began before the daemon started or
-	// that carries a confirmed task (daemon's claimsToRefresh, supervise.RelaunchesWithoutATask).
+	// daemon-managed controller, a claim registered and not yet ready, and a claim in a turn that
+	// began before the daemon started or that carries a confirmed task (daemon's
+	// claimsToRefresh, supervise.RelaunchesWithoutATask).
 	// A stale claim is one with a recorded session, whose process holds a capability, whose
 	// recorded plugin contract is not DaemonAPIVersion, that is in no pod update round, and whose
 	// launch installs a plugin. An idle or ready stale claim is not counted: it moves to the

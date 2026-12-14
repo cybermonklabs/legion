@@ -2247,7 +2247,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   issue, launches the claim sooner.
 
   `legion state --json | jq .claimsToRefresh` is how many sessions the stale-plugin lane still has to relaunch without a task.
-  It counts the daemon-managed controller and stale sessions in a turn that began before this daemon process started or carries a confirmed task.
+  It counts the daemon-managed controller, stale sessions registered and not yet ready, and stale sessions in a turn that began before this daemon process started or carries a confirmed task.
   It does not count an idle or ready stale session: its next task relaunches it and reaches the new process with the record of that relaunch in one prompt.
   The daemon serves that session's calls until then, except its registration, which raises its relaunch and is refused.
   A relaunch held for a turn's end holds no wake in `wakesWaiting`, so the count can be nonzero while the plain line is absent.

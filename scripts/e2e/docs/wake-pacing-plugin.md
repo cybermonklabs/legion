@@ -86,7 +86,7 @@ Its named steps check:
 4. Successful old-plugin activity, owed and turn-outcome calls before the idle session's next task, every call the old plugin's message turn makes included.
    In the registration case the old plugin first starts an owned job that outlives its message turn.
    Its own activity report that the job runs reaches the daemon after the daemon recorded that turn's end, while the daemon reads the claim idle on the same old process, and the daemon must serve it.
-   The claim reads just before that report and just after its answer show the same process, session, generation and turn; the job's end then starts a turn of its own, which the driver waits out.
+   The claim reads just before that report and just after its answer show the same process, session, generation and turn; the job's end then starts a turn of its own, which the driver waits out before it requires every call of the step served.
    A separate registration case resumes an idle session once more on the genuine old bundles after enabling the current plugin source.
    The observer keeps that plugin's 409 registration answer, including the new sentence, and the driver checks that the refused process ends and its replacement registers on the current contract.
 

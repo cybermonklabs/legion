@@ -768,6 +768,15 @@ func wakePluginIdleActivity(r *rig, observer *wakePluginHTTP, token claim.Token,
 		r.fails("owned-job-ended", "%s's old plugin reported no end of its job %q; its calls: %+v", token, job, observer.callsSince(since, session))
 	}
 	wakePluginQuiet(r, token)
+	// Every call of the step is judged once the job's own turn has ended: the message turn's, the
+	// running-job report's and the job end's alike.
+	calls := observer.callsSince(since, session)
+	wakePluginEvidence(r, evidence+"-calls.json", map[string]any{"claim": token, "session": session, "calls": calls})
+	for _, c := range calls {
+		if c.Status < 200 || c.Status >= 300 {
+			r.fails("every-idle-old-call-served", "%s's %s at contract %d was answered %d %s; its calls: %+v", token, c.Route, c.Contract, c.Status, c.Body, calls)
+		}
+	}
 }
 
 // wakePluginClaimRead is one read of a claim from the daemon, with when it began and ended.

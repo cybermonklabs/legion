@@ -243,7 +243,9 @@ func (p *catchUpPacing) estimate(id int64) time.Time {
 // pacing` with the row, its issue and the moment its hold began (record.Notice.PacedFrom), so a
 // reader of a restart's log can tell the wakes the restart inherited from the ones it caused; the
 // catch-up's wake line names the same row when it runs (the outbox's wakeRan). A row gone by its
-// join writes none.
+// join writes none. The payload is decoded for that moment alone, and the join reads none of it:
+// a row this daemon cannot decode is restored all the same, and its line carries the decode error
+// in place of the moment, since one such row must not stop the daemon's start.
 func (p *catchUpPacing) restore(ctx context.Context, records record.Store, project string) error {
 	rows, err := store.ReadOnly(ctx, p.pool, "read held catch-ups", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
 		return records.WaitingNotices(ctx, tx, project, record.CatchUpHeldAt.Add(-time.Microsecond))
@@ -255,18 +257,20 @@ func (p *catchUpPacing) restore(ctx context.Context, records record.Store, proje
 		if !record.CatchUpIsHeld(row.NextAt) {
 			continue
 		}
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			return fmt.Errorf("restore held catch-up %d: %w", row.ID, err)
-		}
-		notice, _ := payload.(record.Notice)
 		restored, err := p.join(ctx, row.ID, row.Issue)
 		if err != nil {
 			return fmt.Errorf("restore held catch-up %d: %w", row.ID, err)
 		}
-		if restored {
-			p.log.Info("wake: restored a held catch-up into the pacing", "row", row.ID, "issue", row.Issue, "heldFrom", notice.PacedFrom)
+		if !restored {
+			continue
 		}
+		attrs := []any{"row", row.ID, "issue", row.Issue}
+		if payload, err := record.DecodeOutboxPayload(row); err != nil {
+			attrs = append(attrs, "payloadError", err.Error())
+		} else if notice, ok := payload.(record.Notice); ok {
+			attrs = append(attrs, "heldFrom", notice.PacedFrom)
+		}
+		p.log.Info("wake: restored a held catch-up into the pacing", attrs...)
 	}
 	return nil
 }

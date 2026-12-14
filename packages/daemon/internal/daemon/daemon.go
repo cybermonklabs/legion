@@ -2907,9 +2907,16 @@ type supervision struct {
 	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
 	// stream listens. The worker stream and the reach keeper will open their lines through it.
 	alerts *fleetalert.Writer
-	// These readers share the launch's resolution of roles from an issue's plan, so a deployment
-	// role with the same name cannot change its harness, stall bound or pod-update slot.
+	// backends is the harness a role runs on for a claim of an issue (roleBackends), for the two
+	// readers that hold no resolution of the claim's role: the stale-plugin rule (noPluginInstall)
+	// and the API's compaction route (api.Options.Backend). The launch resolves the role itself
+	// (resolveClaimRole). Nil, in a supervision a test builds by hand, reaches the API as nil, which
+	// answers Oh My Pi for every role; only noPluginInstall reads worker_backends alone for it.
 	backends roleBackend
+	// planRole is the reader of a role an issue's plan defines that run builds (planRoleOf), which
+	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
+	// and the pod-update walk for a start that waits in a slot of another name (readPodPlanRoles);
+	// nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
 	// afterPauseHoldsRead is a test's seam right after each read of the project pause's holds
 	// returns from the store (podPauseHolds), run on the reader's goroutine once the read's
@@ -3832,7 +3839,8 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 
 // refreshStalePlugins posts StalePlugin to each live claim whose recorded plugin contract is not
 // this daemon's (staleForTheLane) and which the lane relaunches without a task
-// (supervise.RelaunchesWithoutATask): the project controller, and a claim in a turn that began
+// (supervise.RelaunchesWithoutATask): the project controller, a claim registered and not yet
+// ready, which no task can reach and whose ready is refused, and a claim in a turn that began
 // before this daemon process started (plan.started) or carries a confirmed task, whose machine
 // holds the relaunch for that turn's end. No idle or ready claim is posted: each moves to the
 // current plugin when the daemon next hands it a task, which relaunches it and reaches the new
@@ -3971,8 +3979,9 @@ func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall fun
 // daemon's plugin, for a daemon process that began at started (plan.started), which the state
 // serves as `claimsToRefresh` (api.State.ClaimsToRefresh, contract 73): the claims the lane's own
 // pass posts, a stale claim (staleForTheLane) the lane relaunches without a task
-// (supervise.RelaunchesWithoutATask). Those are the project controller, and a claim in a turn that
-// began before started or carries a confirmed task, whose relaunch is raised at that turn's end.
+// (supervise.RelaunchesWithoutATask). Those are the project controller, a claim registered and
+// not yet ready, and a claim in a turn that began before started or carries a confirmed task,
+// whose relaunch is raised at that turn's end.
 // An idle or ready stale claim is not counted: the lane has no relaunch of it left to do, since it
 // moves to the current plugin when the daemon next hands it a task (supervise's sendPending,
 // StaleTask). The count is what `wakesWaiting` alone cannot say: a stale claim whose relaunch waits

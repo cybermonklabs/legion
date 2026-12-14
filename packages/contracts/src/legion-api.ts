@@ -2050,7 +2050,8 @@ const legionPaused = z.object({
  * learns nothing about which wakes wait; it is never a daemon older than this plugin, whom the
  * boot gate and `legion probe-image` refuse. `claimsToRefresh` is how many claims the stale-plugin
  * lane still has to relaunch onto the daemon's plugin, a number and never null, 0 when the lane has
- * nothing left (contract 73): the daemon-managed controller, and the claims on another contract in
+ * nothing left (contract 73): the daemon-managed controller and a claim on another contract that
+ * is registered and not yet ready, each relaunched at once, and the claims on another contract in
  * a turn that began before the daemon started or that carries a confirmed task, each relaunched at
  * that turn's end. An idle or ready claim on another contract is not counted, since the daemon's
  * next task to it relaunches it, and its calls are served until then (entry 20261212205340). It is

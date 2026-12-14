@@ -65,8 +65,10 @@ const PodUpdateContract = 46
 // Nothing here is charged: the process did nothing wrong, it predates this daemon's plugin. A
 // registration that still speaks the old contract after the relaunch is staleRegistration's, which
 // charges it. relaunchStale can refuse the relaunch it starts (a tree lifecycle cleanup already
-// reserved, a moved epoch, a transient store error), and a refused attempt changes nothing: the
-// next post or turn's end decides the claim again.
+// reserved, a moved epoch, a transient store error), and a refused attempt changes nothing. The
+// pass posts the controller and a registered claim again at the next sweep. A worker whose
+// turn-end relaunch was refused is posted by no pass, since its turn has ended: it stays on its
+// plugin, served as any idle stale claim is, until its next task raises the relaunch (StaleTask).
 func (m *Machine) refreshPlugin(ctx context.Context, trigger string) error {
 	if m.claim.PluginContract == m.deps.PluginContract {
 		return nil
@@ -79,9 +81,7 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string) error {
 	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
 	if m.claim.State == StateWorking && !controller {
-		c := m.claim
-		c.Compacting = m.compacting != nil
-		if RelaunchesWithoutATask(c, m.deps.Started) {
+		if RelaunchesWithoutATask(m.current(), m.deps.Started) {
 			m.holdStaleRelaunch(trigger)
 		}
 		return nil

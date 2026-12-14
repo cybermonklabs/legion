@@ -70,19 +70,20 @@ func refreshCountState(t *testing.T, cfg config.Config, st *store.Store, view *s
 // (refreshStalePlugins, claimsToRefresh): a stale claim — a recorded session, a process that holds
 // a capability, a recorded contract that is not this daemon's, no pod update round and a launch
 // that installs a plugin — that the lane relaunches without a task. That is the project
-// controller, and a claim in a turn that began before this daemon process started or that carries
-// a confirmed task (supervise.RelaunchesWithoutATask).
+// controller, a claim registered and not yet ready, whose plugin is refused its ready and has no
+// task to wait for, and a claim in a turn that began before this daemon process started or that
+// carries a confirmed task (supervise.RelaunchesWithoutATask).
 //
 // Each claim the count leaves out is here for a reason of its own, because the lane leaves it
-// out for a reason of its own: an idle, ready or registered claim moves to the current plugin
-// when its next task relaunches it, so the lane has no relaunch of it to do; a turn begun after
-// the start with no confirmed task runs on the old plugin and leaves the claim idle on it. The
-// rest are each in a turn begun before the start, so the one reason named is the one that leaves
-// it out: a claim already at this contract has nothing to refresh; a suspended one has no process
-// to replace, and the one its next launch starts speaks this contract by itself; a claim in a pod
-// round is passed over by the pass, which leaves it to the replacement that round is carrying; a
-// claim whose launch installs no plugin can never be refreshed by a relaunch at all; and a claim
-// with no recorded session has no process the lane could read a contract from.
+// out for a reason of its own: an idle or ready claim moves to the current plugin when its next
+// task relaunches it, so the lane has no relaunch of it to do; a turn begun after the start with
+// no confirmed task runs on the old plugin and leaves the claim idle on it. The rest are each in a
+// turn begun before the start, so the one reason named is the one that leaves it out: a claim
+// already at this contract has nothing to refresh; a suspended one has no process to replace, and
+// the one its next launch starts speaks this contract by itself; a claim in a pod round is passed
+// over by the pass, which leaves it to the replacement that round is carrying; a claim whose
+// launch installs no plugin can never be refreshed by a relaunch at all; and a claim with no
+// recorded session has no process the lane could read a contract from.
 //
 // A claim in a plugin round is counted, because the pass posts it: the boot's own de-round pass
 // has taken such a claim out of that round a moment before, and one machine's inbox is FIFO, so
@@ -123,7 +124,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		{issue: cfg.Project + "-1", role: claim.RoleImplementer, state: supervise.StateIdle},
 		{issue: cfg.Project + "-2", role: claim.RoleImplementer, state: supervise.StateReady},
 		{issue: cfg.Project + "-3", role: claim.RoleImplementer, state: supervise.StateWorking, counted: true, shape: inTurn(before)},
-		{issue: cfg.Project + "-4", role: claim.RoleImplementer, state: supervise.StateRegistered},
+		{issue: cfg.Project + "-4", role: claim.RoleImplementer, state: supervise.StateRegistered, counted: true},
 		{issue: cfg.Project + "-5", role: claim.RoleImplementer, state: supervise.StateWorking,
 			shape: and(inTurn(before), func(c *supervise.Claim) { c.PluginContract = api.DaemonAPIVersion() })},
 		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateSuspended, shape: inTurn(before)},
@@ -377,12 +378,12 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 }
 
 // The stale-plugin pass posts StalePlugin only to a stale claim the lane relaunches without a
-// task (supervise.RelaunchesWithoutATask): the controller the daemon manages, idle or working, and
-// a claim in a turn that began before this daemon process started or that carries a confirmed
-// task. No idle claim is posted, whatever its turn times show, and neither is a turn begun after
-// the start with no confirmed task, a compaction, which the store holds working with its turn
-// closed, or a claim no longer stale. Each row restores one claim on a bare supervisor, runs the
-// pass over it, and reads what reached the claim's machine.
+// task (supervise.RelaunchesWithoutATask): the controller the daemon manages, idle or working, a
+// claim registered and not yet ready, and a claim in a turn that began before this daemon process
+// started or that carries a confirmed task. No idle claim is posted, whatever its turn times show,
+// and neither is a turn begun after the start with no confirmed task, a compaction, which the
+// store holds working with its turn closed, or a claim no longer stale. Each row restores one
+// claim on a bare supervisor, runs the pass over it, and reads what reached the claim's machine.
 func TestThePassPostsTheControllerAndAStaleClaimInATurnThatBeganBeforeTheStartOrCarriesAConfirmedTask(t *testing.T) {
 	t.Parallel()
 	started := time.Now()
@@ -410,6 +411,7 @@ func TestThePassPostsTheControllerAndAStaleClaimInATurnThatBeganBeforeTheStartOr
 		posted bool
 	}{
 		{name: "an idle stale claim", claim: stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateIdle)},
+		{name: "a registered claim, not yet ready", posted: true, claim: stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateRegistered)},
 		{name: "a working claim in a turn begun before the start", posted: true,
 			claim: inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), before)},
 		{name: "a working claim in a turn begun after the start, with no confirmed task",
