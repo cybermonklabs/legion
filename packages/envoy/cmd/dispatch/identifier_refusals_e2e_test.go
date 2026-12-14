@@ -1963,6 +1963,38 @@ const identifierSessionReapLead = 2 * time.Minute
 
 type identifierSessionWindows struct{ horizon, reapInterval time.Duration }
 
+// reapBound is how long a session may stay owed from the read that first found it owed: the lead,
+// within which its record reaches the gone horizon, two reaper passes past that, and a margin.
+func (w identifierSessionWindows) reapBound() time.Duration {
+	return identifierSessionReapLead + 2*w.reapInterval + 30*time.Second
+}
+
+// identifierOwedReaps is each session a wait for the reaper holds owed, by the moment a read first
+// found it owed. Each is bounded from that moment and not from the wait's start: sessions
+// registered minutes apart come within the lead minutes apart, and the wait reads the next of them
+// owed only once the reaps before it are made, so a run of them outlasts one session's bound while
+// the reaper takes each on time.
+type identifierOwedReaps map[string]time.Time
+
+// hold holds each session of owed it does not hold yet, as found owed at now.
+func (o identifierOwedReaps) hold(owed map[string]bool, now time.Time) {
+	for id := range owed {
+		if _, held := o[id]; !held {
+			o[id] = now
+		}
+	}
+}
+
+// longest is the session held longest and how long it has been held at now, "" while none is.
+func (o identifierOwedReaps) longest(now time.Time) (id string, held time.Duration) {
+	for each, since := range o {
+		if waited := now.Sub(since); id == "" || waited > held {
+			id, held = each, waited
+		}
+	}
+	return id, held
+}
+
 // identifierSessionReapReading is what one read of a session found: whether the session bucket
 // holds its record and when that record was last written (zero for a record that holds no time),
 // and whether its consumer stands on the stream.
@@ -1992,7 +2024,8 @@ func identifierSessionReapOwed(r identifierSessionReapReading, now time.Time, ho
 // refreshed, as each session a case or the stack's start registers is, reaches the listener's gone
 // horizon that long after it registered, and its reap publishes on the stack's notification stream
 // although no request made it. Each owed session is waited for until it registered again, or until
-// its record and its consumer are both gone. It answers whether it waited, so the caller settles
+// its record and its consumer are both gone, for at most the stack's reapBound from the read that
+// first found it owed (identifierOwedReaps). It answers whether it waited, so the caller settles
 // the stack's other writers again.
 func (s *identifierRoleStack) awaitSessionReaps(t *testing.T, label string) bool {
 	t.Helper()
@@ -2000,11 +2033,11 @@ func (s *identifierRoleStack) awaitSessionReaps(t *testing.T, label string) bool
 		return false
 	}
 	windows := s.listenerSessionWindows(t)
-	owed := s.sessionReapsOwed(t, windows.horizon)
+	owed := identifierOwedReaps{}
+	owed.hold(s.sessionReapsOwed(t, windows.horizon), time.Now())
 	if len(owed) == 0 {
 		return false
 	}
-	began := time.Now()
 	testwait.Until(t, label+": the session reaper of "+s.Role+"'s listener to make the reaps it owes", func() (string, bool) {
 		kv := s.sessionBucket(t)
 		for id := range owed {
@@ -2013,13 +2046,13 @@ func (s *identifierRoleStack) awaitSessionReaps(t *testing.T, label string) bool
 			}
 		}
 		if len(owed) == 0 {
-			if owed = s.sessionReapsOwed(t, windows.horizon); len(owed) == 0 {
+			if owed.hold(s.sessionReapsOwed(t, windows.horizon), time.Now()); len(owed) == 0 {
 				return "no reap owed", true
 			}
 		}
-		if waited := time.Since(began); waited > identifierSessionReapLead+2*windows.reapInterval+30*time.Second {
-			t.Fatalf("%s: %s's listener still owes %d session reap(s) after %s, two reaper passes past the lead",
-				label, s.Role, len(owed), waited.Round(time.Second))
+		if id, held := owed.longest(time.Now()); held > windows.reapBound() {
+			t.Fatalf("%s: %s's listener still owes session %s a reap %s after a read first found it owed, two reaper passes past the lead (%+v)",
+				label, s.Role, id, held.Round(time.Second), s.readSessionReap(t, kv, id))
 		}
 		return fmt.Sprintf("%d reap(s) owed", len(owed)), false
 	})
@@ -2187,6 +2220,37 @@ func TestIdentifierSessionReapOwedDecision(t *testing.T) {
 				t.Errorf("owed=%v, want %v", got, c.owed)
 			}
 		})
+	}
+}
+
+// TestIdentifierOwedReapsBoundsEachSessionFromItsOwnRead replays a wait over sessions registered
+// minutes apart, as a stack's start and the cases after it register them. The wait finds the
+// stack's sessions owed; once the reaper has taken them, a pass past their horizon, it finds owed a
+// case's session that was not owed when the wait began. Each is held from the read that found it
+// owed, so one bound past the wait's start the case's session is still within its bound, and a
+// session the reaper never takes is past it once its own bound has run.
+func TestIdentifierOwedReapsBoundsEachSessionFromItsOwnRead(t *testing.T) {
+	windows := identifierSessionWindows{horizon: time.Hour, reapInterval: time.Minute}
+	began := time.Date(2026, 12, 14, 19, 49, 1, 0, time.UTC)
+	reaped := began.Add(2*time.Minute + 41*time.Second)
+	caseSession := identifierSessionReapReading{record: true, updatedAt: began.Add(-56*time.Minute - 5*time.Second), consumer: true}
+	if identifierSessionReapOwed(caseSession, began, windows.horizon, identifierSessionReapLead) ||
+		!identifierSessionReapOwed(caseSession, reaped, windows.horizon, identifierSessionReapLead) {
+		t.Fatal("the case's session must come within the lead after the wait began and before the stack's sessions are reaped")
+	}
+
+	owed := identifierOwedReaps{}
+	owed.hold(map[string]bool{"stack-shared": true, "stack-broker": true}, began)
+	delete(owed, "stack-shared")
+	delete(owed, "stack-broker")
+	owed.hold(map[string]bool{"case": true}, reaped)
+	owed.hold(map[string]bool{"case": true}, reaped.Add(time.Minute))
+
+	if id, held := owed.longest(began.Add(windows.reapBound() + time.Second)); id != "case" || held > windows.reapBound() {
+		t.Errorf("one bound past the wait's start: %q held %s, want the case's session within the %s bound", id, held, windows.reapBound())
+	}
+	if id, held := owed.longest(reaped.Add(windows.reapBound() + time.Second)); id != "case" || held <= windows.reapBound() {
+		t.Errorf("one bound past the case's first read: %q held %s, want the case's session past the %s bound", id, held, windows.reapBound())
 	}
 }
 
@@ -2412,6 +2476,21 @@ func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCre
 	return h
 }
 
+// resignProof signs h's DPoP proof again for method and path, with the token its DPoP
+// Authorization presents. A proof is dated and spent once: Dispatch refuses one whose iat is more
+// than ciphertoken.ProofLifespan plus ProofClockSkew old, or one it has accepted before, 401
+// BROKER_TOKEN_PROOF_INVALID.
+func (s *identifierRoleStack) resignProof(t *testing.T, method, path string, h http.Header) {
+	t.Helper()
+	token, ok := strings.CutPrefix(h.Get("Authorization"), "DPoP ")
+	if !ok {
+		t.Fatalf("headers carry a DPoP proof but no DPoP Authorization")
+	}
+	signed := s.Rig.agentCaller.Signed(t, method, idRefCanonicalOrigin+path, token)
+	h.Set("Authorization", signed.Header.Get("Authorization"))
+	h.Set("DPoP", signed.Header.Get("DPoP"))
+}
+
 func (s *identifierRoleStack) sendBuilt(t *testing.T, req identifierBuiltRequest) (httpAnswer, identifierTimeWindow, []string) {
 	t.Helper()
 	ans, _, win, lines, _ := s.sendBuiltWitnessed(t, req)
@@ -2437,7 +2516,9 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		t.Fatalf("%s App entry group exceeded its 10m rate-reading window", s.Role)
 	}
 	// The capture's waits come before the credential is signed, so a DPoP proof is as fresh as
-	// the request it signs.
+	// the request it signs. A builder signs the proof it puts in req.Headers when the case is
+	// built, before the caller's quiesce, whose wait for owed session reaps can outlast the
+	// proof's window, so that proof is signed again here.
 	if req.inventoryEffects != nil {
 		capture := s.beginInventoryEffectCapture(req.ExtraTables, req.Credential == credBrokerPerson)
 		defer func() {
@@ -2447,6 +2528,9 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	h := s.credentialHeaders(t, req.Credential, req.Method, req.Path)
 	for k, vals := range req.Headers {
 		h[k] = slices.Clone(vals)
+	}
+	if req.Headers.Get("DPoP") != "" {
+		s.resignProof(t, req.Method, req.Path, h)
 	}
 	if req.UserAgent != "" {
 		h.Set("User-Agent", req.UserAgent)

@@ -253,13 +253,7 @@ func famKeyedReplayHeaders(t *testing.T, stack *identifierRoleStack, method, pat
 	t.Helper()
 	h := famKeyedCloneHeaders(stored)
 	if h.Get("DPoP") != "" {
-		token, ok := strings.CutPrefix(h.Get("Authorization"), "DPoP ")
-		if !ok {
-			t.Fatalf("stored headers carry a DPoP proof but no DPoP Authorization")
-		}
-		signed := stack.Rig.agentCaller.Signed(t, method, idRefCanonicalOrigin+path, token)
-		h.Set("Authorization", signed.Header.Get("Authorization"))
-		h.Set("DPoP", signed.Header.Get("DPoP"))
+		stack.resignProof(t, method, path, h)
 	}
 	if key != "" {
 		h.Set(contracts.IdempotencyKeyHeader, key)

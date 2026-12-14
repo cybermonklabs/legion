@@ -1056,8 +1056,12 @@ func actRowBindMarkRow(
 		var lt, rt time.Time
 		lErr := lPool.QueryRow(ctx, `SELECT read_through FROM user_threads WHERE login = $1 AND thread_id::text = $2`, idRefPersonEmail, lRec.MarkTargetID).Scan(&lt)
 		rErr := rPool.QueryRow(ctx, `SELECT read_through FROM user_threads WHERE login = $1 AND thread_id::text = $2`, idRefPersonEmail, rRec.MarkTargetID).Scan(&rt)
+		// The case restores the thread (actRowBuildMark sends dismissed false alone), and a restore
+		// clears dismissed_at and nothing else (inboxRestoreThreads), so read_through is what the
+		// trigger of the seeded comment stored for its writer (user_threads_record) before the
+		// request ran.
 		if lErr == nil && rErr == nil {
-			actRowBindExactTS(built, lRoot, rRoot, "$.read_through", "user_threads.read_through", &lt, &rt, false)
+			actRowBindExactTS(built, lRoot, rRoot, "$.read_through", "user_threads.read_through", &lt, &rt, true)
 		}
 	case "message":
 		actRowBindExactID(built, binder, lRoot, rRoot, "$.id", "messages.id", lRec.MarkTargetID, rRec.MarkTargetID)
