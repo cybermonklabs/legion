@@ -251,6 +251,7 @@ export const LEGION_FAILURE_CAUSES = [
   "prompt_retires_exhausted",
   "provider_error",
   "cyber_policy",
+  "assigned_head_moved",
   "unrecorded",
 ] as const;
 
@@ -3642,8 +3643,10 @@ export const LegionChildRequest = z.strictObject({
  * number; and `head`, the full commit ID the reviewer reviews. The daemon records it in place of
  * the issue's last one, at the issue's generation and its tree's run, and while the issue's own pull
  * request is not open, its reviewer launches at that head; a push to the pull request needs another
- * assignment, which also retries a reviewer that failed on the moved head. It takes an architect of
- * the issue's tree alone (`ARCHITECT_REQUIRED`, `ISSUE_OUTSIDE_TREE`), and refuses, among others, a
+ * assignment, which also retries a reviewer that failed on the moved head (cause
+ * `assigned_head_moved`), answering 503 `DAEMON_STOPPING`, the assignment recorded, where the
+ * daemon's stop refused that retry. It takes an architect of the issue's tree alone
+ * (`ARCHITECT_REQUIRED`, `ISSUE_OUTSIDE_TREE`), and refuses, among others, a
  * head that is no full commit ID (`INVALID_HEAD`), a repository other than the issue's
  * (`REVIEW_REPOSITORY_MISMATCH`), an issue whose own pull request is open (`OWN_PULL_REQUEST_OPEN`),
  * a pull request an issue records or links (`PULL_REQUEST_RECORDED`), one GitHub does not know

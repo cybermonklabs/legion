@@ -41,14 +41,16 @@ const reviewAssignCaller = "review_assign"
 // pull request is not open (the daemon's recordedReviewPR), and answers the empty object. It
 // replaces the issue's last assignment, and nothing else updates it after a push to the pull
 // request: a launch at a head GitHub no longer answers waits for the architect's next assignment,
-// for at most the bound of a first message's keep, and then fails (the daemon's readReviewBase).
-// Once it records the assignment it retries a reviewer of the issue that failed on that refusal,
-// and no other failed reviewer (retryFailedReviewer), so the assignment the failure names is the
-// whole fix; it answers once that retry's launch is written, not once its start has ended. A
-// process the reviewer runs at another head is started again at the assigned one at the end of its
-// turn, and before the daemon hands it a task or a message the daemon holds for it (supervise's
-// reviewHeadHolds); a message an architect sends the reviewer through Envoy reaches the process it
-// runs then. Its refusals record nothing; among them:
+// for at most the bound of a first message's keep, and then fails under its own cause
+// (supervise.CauseAssignedHeadMoved; the daemon's readReviewBase). Once it records the assignment
+// it retries a reviewer of the issue that failed under that cause, and no other failed reviewer
+// (retryFailedReviewer), so the assignment the failure names is the whole fix; it answers once that
+// retry's launch is written, not once its start has ended, and answers 503 DAEMON_STOPPING, the
+// assignment recorded, where the daemon's stop refused that retry, so the architect assigns it
+// again once the daemon is back. A process the reviewer runs at another head is started again at
+// the assigned one at the end of its turn, and before the daemon hands it a task or a message the
+// daemon holds for it (supervise's reviewHeadHolds); a message an architect sends the reviewer
+// through Envoy reaches the process it runs then. Its refusals record nothing; among them:
 //   - a grant that is no architect's (ARCHITECT_REQUIRED), the reviewer's own among them, so no
 //     reviewer chooses its own commits, and an architect of another tree (ISSUE_OUTSIDE_TREE);
 //   - a head that is no full commit ID (INVALID_HEAD), and no pull request (INVALID_PULL_REQUEST);
@@ -138,7 +140,12 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("api: an architect assigned a review", "issue", issue.Key, "repo", assigned.Repo,
 		"pullRequest", assigned.Number, "head", assigned.Head, "architect", assigned.AssignedBy)
-	s.retryFailedReviewer(r, issue.Key, grant.Claim)
+	if stopping := s.retryFailedReviewer(r, issue.Key, grant.Claim); stopping != "" {
+		s.writeFailure(w, r, http.StatusServiceUnavailable, "DAEMON_STOPPING", fmt.Sprintf(
+			"%s's assignment of %s#%d at %s is recorded, and its reviewer, which failed on a moved head, was not started again (%s): assign it again once the daemon is back",
+			issue.Key, assigned.Repo, assigned.Number, assigned.Head, stopping))
+		return
+	}
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
 }
 
@@ -182,48 +189,53 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 
 // retryFailedReviewer retries the reviewer of issue where its claim failed on the refusal of a
 // launch whose assigned pull request GitHub answers at another head (the daemon's readReviewBase),
-// once architect's assignment is recorded: that failure ends with the clause that names this
-// assignment as its fix (reviewround.FailedOnMovedHead), and the architect's other retry,
-// retry_or_escalate, reaches only a held issue, which a reviewer outside its issue's phase never
-// holds. A claim that is not failed, a retired one included, and one that failed for any other
-// cause are left as they stand: emptying any failed claim's window would let repeated assignments
-// restart a crash-looping reviewer around the hour's limit. The claim's window of failed launches
-// is emptied first (supervise.Machine.ForgetLaunchFailures, naming architect), so the workflow's
-// retry (supervise.RequestRetry) launches it at its turn of the pacing rather than at the hour's
-// end, on the assignment just recorded. The retry is a start a route asks for, so it is posted as
-// every such start is (startUnderWay): the route goes on once the launch is written rather than
-// once the start has ended, and a daemon that is stopping begins none. A retry that is refused or
-// fails is logged and leaves the assignment recorded and the answer as it is.
-func (s *server) retryFailedReviewer(r *http.Request, issue string, architect claim.Token) {
+// once architect's assignment is recorded, and answers the daemon's stop's refusal where the stop
+// refused that retry, "" otherwise. The claim records that failure as its cause
+// (supervise.CauseAssignedHeadMoved), which the machine reads off the refusal's type and never off
+// its text, since a launch error can quote any text a repository author writes (a role file's
+// mode, which prompts.ParseRepositoryRole quotes). The architect's other retry, retry_or_escalate,
+// reaches only a held issue, which a reviewer outside its issue's phase never holds. A claim that
+// is not failed, a retired one included, and one that failed under any other cause are left as
+// they stand: emptying any failed claim's window would let repeated assignments restart a
+// crash-looping reviewer around the hour's limit. The claim's window of failed launches is emptied
+// first (supervise.Machine.ForgetLaunchFailures, naming architect), so the workflow's retry
+// (supervise.RequestRetry) launches it at its turn of the pacing rather than at the hour's end, on
+// the assignment just recorded. The retry is a start a route asks for, so it is posted as every
+// such start is (startUnderWay): the route goes on once the launch is written rather than once the
+// start has ended, and a daemon that is stopping begins none, which the caller answers. A retry
+// that the machine refuses or that fails is logged and leaves the assignment recorded and the
+// answer as it is.
+func (s *server) retryFailedReviewer(r *http.Request, issue string, architect claim.Token) (stopping string) {
 	token, err := s.workerToken(r.Context(), issue, claim.RoleReviewer)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the reviewer an assignment retries", "issue", issue)
-		return
+		return ""
 	}
 	m, ok := s.supervisor.Machine(token)
 	if !ok {
-		return
+		return ""
 	}
-	if c := m.View().Claim; c.State != supervise.StateFailed || !reviewround.FailedOnMovedHead(c.Failure) {
-		return
+	if c := m.View().Claim; c.State != supervise.StateFailed || c.FailureCause != supervise.CauseAssignedHeadMoved {
+		return ""
 	}
 	ctx, decided := s.decision(r, token)
 	err = m.ForgetLaunchFailures(ctx, string(architect))
 	decided()
 	if err != nil {
 		s.logRequestFailure(r, err, "api: empty the failed launches of the reviewer an assignment retries", "claim", token)
-		return
+		return ""
 	}
 	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestRetry{Claim: token})
 	switch {
 	case stopping != "":
 		s.log.Info("api: the daemon's stop refused the retry of the reviewer an assignment names", "issue", issue, "claim", token, "refusal", stopping)
-		return
+		return stopping
 	case err != nil:
 		s.logRequestFailure(r, err, "api: retry the reviewer an assignment names", "claim", token)
-		return
+		return ""
 	}
 	s.log.Info("api: an assignment retried the issue's failed reviewer", "issue", issue, "claim", token, "architect", architect, "underWay", underWay)
+	return ""
 }
 
 // assignmentRefusal is a refusal of an assignment the record answers (assignmentRefusalOf).

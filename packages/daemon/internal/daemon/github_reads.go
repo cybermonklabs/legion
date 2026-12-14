@@ -243,9 +243,9 @@ const firstMessageKeepBound = 3*time.Hour + 5*time.Minute
 // or where the claim records no raise, it is a refusal the launch budget charges. Either names the
 // head GitHub answers and the architect's fix, an assignment of that head (assign_review), which
 // the architect's notice of the claim's failure carries; the refusal ends with
-// reviewround.MovedHeadFix, and the route that records the assignment retries a reviewer whose
-// failure carries that clause and no other failed reviewer (api's reviewAssign), so the fix needs
-// no other step.
+// reviewround.MovedHeadFix, and it is a supervise.AssignedHeadMoved, so a launch whose budget it
+// spends fails under supervise.CauseAssignedHeadMoved, the one failure the route that records the
+// assignment retries (api's reviewAssign): the fix needs no other step.
 func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequest, assigned bool, raised time.Time) (string, error) {
 	if !reviewround.IsHead(pr.HeadSHA) {
 		return "", fmt.Errorf("pull request #%d records no full head commit ID, %q", pr.Number, pr.HeadSHA)
@@ -267,8 +267,8 @@ func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequ
 			return "", fmt.Errorf("%s; the launch waits until %s for its architect to assign the head GitHub answers (assign_review): %w",
 				moved, ends.UTC().Format(time.RFC3339), supervise.ErrLaunchWaits)
 		}
-		return "", fmt.Errorf("%s, and no new assignment came within %s of the launch, so the reviewer does not launch: %s",
-			moved, firstMessageKeepBound, reviewround.MovedHeadFix)
+		return "", &supervise.AssignedHeadMoved{Refusal: fmt.Sprintf("%s, and no new assignment came within %s of the launch, so the reviewer does not launch: %s",
+			moved, firstMessageKeepBound, reviewround.MovedHeadFix)}
 	case pull.Head.SHA != pr.HeadSHA:
 		return "", fmt.Errorf("GitHub answers pull request #%d at head %q, and the record holds %s: %w", pr.Number, pull.Head.SHA, pr.HeadSHA, supervise.ErrLaunchWaits)
 	}

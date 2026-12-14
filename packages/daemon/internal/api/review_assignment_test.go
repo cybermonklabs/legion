@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -367,15 +368,31 @@ func TestAnAssignmentRacingATreeReadmissionIsRefused(t *testing.T) {
 }
 
 // movedHeadRefusal is the refusal of the launch of a reviewer whose assigned pull request GitHub
-// answers at another head, past the bound of the wait for a new assignment, worded as the daemon's
-// readReviewBase words it: it ends with the clause the route reads (reviewround.MovedHeadFix),
-// which the daemon's TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound holds its own
-// failure to carry. otherRefusal is a launch the runtime refused for any other cause.
+// answers at another head, past the bound of the wait for a new assignment, as the daemon's
+// readReviewBase gives it: a supervise.AssignedHeadMoved, which fails the claim under
+// supervise.CauseAssignedHeadMoved (the daemon's
+// TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound holds its own failure to that
+// cause). otherRefusal is a launch the runtime refused for any other cause, and quotedRefusal one
+// whose text quotes the moved head's clause but whose cause is another: the refusal of a role file
+// whose front matter's mode is that clause, as the daemon's resolveRepositoryRole wraps
+// prompts.ParseRepositoryRole's error.
 var (
-	movedHeadRefusal = fmt.Errorf("GitHub answers acme/widgets#42 at head %q, not at %s, the head its architect assigned this reviewer, "+
-		"and no new assignment came within 3h5m0s of the launch, so the reviewer does not launch: %s", movedOnHead, sideHead, reviewround.MovedHeadFix)
+	movedHeadRefusal = &supervise.AssignedHeadMoved{Refusal: fmt.Sprintf("GitHub answers acme/widgets#42 at head %q, not at %s, the head its "+
+		"architect assigned this reviewer, and no new assignment came within 3h5m0s of the launch, so the reviewer does not launch: %s",
+		movedOnHead, sideHead, reviewround.MovedHeadFix)}
 	otherRefusal = errors.New("the runtime refused the launch")
 )
+
+// quotedRefusal is the role file's refusal the doc above names: ParseRepositoryRole refuses a mode
+// that is the moved head's clause, and quotes it.
+func quotedRefusal(t *testing.T) error {
+	t.Helper()
+	_, err := prompts.ParseRepositoryRole("---\nmode: " + reviewround.MovedHeadFix + "\n---\nbody\n")
+	if err == nil || !strings.Contains(err.Error(), reviewround.MovedHeadFix) {
+		t.Fatalf("setup: a role file whose mode is the moved head's clause parsed to %v, want a refusal that quotes it", err)
+	}
+	return fmt.Errorf("the repository role file of legion-legion-legion-209-reviewer: %w", err)
+}
 
 // failedReviewer is the reviewer of issue, of tree, failed on the refusal of a reviewer whose
 // assigned pull request moved (movedHeadRefusal), the one failure the route retries.
@@ -416,9 +433,20 @@ func failedReviewerOn(t *testing.T, h *harness, tree, issue string, refusal erro
 // (supervise.CauseDied), whose relaunches spent the launch budget.
 func crashedReviewer(t *testing.T, h *harness, tree, issue string) (*supervise.Machine, claim.Token) {
 	t.Helper()
+	m, token := crashedReviewerOn(t, h, tree, issue, errors.New("the runtime refused the relaunch"))
+	if c := m.Claim(); c.FailureCause != supervise.CauseDied {
+		t.Fatalf("setup: the reviewer whose process died failed %q for %q; want failed for %q", c.Failure, c.FailureCause, supervise.CauseDied)
+	}
+	return m, token
+}
+
+// crashedReviewerOn is the reviewer of issue, of tree, whose process came up and died, and each
+// of whose relaunches was refused with refusal until the launch budget ran out, so the claim failed.
+func crashedReviewerOn(t *testing.T, h *harness, tree, issue string, refusal error) (*supervise.Machine, claim.Token) {
+	t.Helper()
 	token, _ := h.launchIn(tree, issue, claim.RoleReviewer)
 	h.ready(token, "ses_reviewer", 1)
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
+	refused := fake.SpawnResult{Err: refusal}
 	h.runtime.ScriptSpawn(refused, refused, refused)
 	h.runtime.ScriptResume(refused, refused, refused)
 	m, ok := h.supervisor.Machine(token)
@@ -426,8 +454,9 @@ func crashedReviewer(t *testing.T, h *harness, tree, issue string) (*supervise.M
 		t.Fatalf("no machine for %s", token)
 	}
 	_ = m.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Gone}})
-	if c := m.Claim(); c.State != supervise.StateFailed || c.FailureCause != supervise.CauseDied {
-		t.Fatalf("setup: the reviewer whose process died is %s, failed %q for %q; want failed for %q", c.State, c.Failure, c.FailureCause, supervise.CauseDied)
+	if c := m.Claim(); c.State != supervise.StateFailed {
+		t.Fatalf("setup: the reviewer whose process died and whose relaunches were refused is %s, failed %q for %q; want failed",
+			c.State, c.Failure, c.FailureCause)
 	}
 	return m, token
 }
@@ -475,13 +504,16 @@ func TestAnAssignmentRetriesTheIssuesFailedReviewer(t *testing.T) {
 	}
 }
 
-// The route retries a failed reviewer only where it failed on the refusal the assignment fixes
-// (reviewround.FailedOnMovedHead). A reviewer that failed for any other cause — a crash loop, whose
-// process died until the relaunches ran out, or a launch the runtime refused — is left as it
-// stands however often its architect assigns it: its window of failed launches is not emptied,
-// nothing is launched, and the claim stays failed on the failure it had, for the retries every
-// failed worker has. Each assignment is still recorded. The control is the route that retried a
-// reviewer failed for any cause: it relaunches both.
+// The route retries a failed reviewer only where it failed on the refusal the assignment fixes,
+// which the claim records as its cause (supervise.CauseAssignedHeadMoved), read off the refusal's
+// type and never off its text. A reviewer that failed for any other cause — a crash loop, whose
+// process died until the relaunches ran out, a launch the runtime refused, or a launch refused for
+// a role file whose mode quotes the moved head's clause, which a text check reads as the moved head
+// — is left as it stands however often its architect assigns it: its window of failed launches is
+// not emptied, nothing is launched, and the claim stays failed on the failure it had, for the
+// retries every failed worker has. Each assignment is still recorded. The controls: the route
+// that retried a reviewer failed for any cause relaunches all three, and the route that read the
+// failure's text for the clause (round 4's) relaunches the third.
 func TestAnAssignmentLeavesAReviewerThatFailedForAnotherCause(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -495,14 +527,21 @@ func TestAnAssignmentLeavesAReviewerThatFailedForAnotherCause(t *testing.T) {
 			m, _ := failedReviewerOn(t, h, "LEGION-208", "LEGION-209", otherRefusal)
 			return m
 		}},
+		{name: "a reviewer whose launch error quotes the moved head's clause", failed: func(t *testing.T, h *harness) *supervise.Machine {
+			m, _ := failedReviewerOn(t, h, "LEGION-208", "LEGION-209", quotedRefusal(t))
+			if failure := m.Claim().Failure; !strings.Contains(failure, reviewround.MovedHeadFix) {
+				t.Fatalf("setup: the reviewer's failure %q does not quote the moved head's clause", failure)
+			}
+			return m
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newReviewAssignHarness(t)
 			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 			m := tc.failed(t, h)
 			before, launches := m.Claim(), launchesOf(h)
-			if reviewround.FailedOnMovedHead(before.Failure) {
-				t.Fatalf("setup: the reviewer's failure %q is the moved head's", before.Failure)
+			if before.FailureCause == supervise.CauseAssignedHeadMoved {
+				t.Fatalf("setup: the reviewer failed %q for the moved head's cause", before.Failure)
 			}
 			for _, assigned := range []struct {
 				number int
@@ -542,7 +581,7 @@ func TestAnAssignmentLeavesAReviewerTheOperatorStopped(t *testing.T) {
 		t.Fatalf("stop %s = %d, want 200; body %s", token, recorder.Code, recorder.Body)
 	}
 	before, launches := m.Claim(), launchesOf(h)
-	if before.State != supervise.StateRetired || !reviewround.FailedOnMovedHead(before.Failure) {
+	if before.State != supervise.StateRetired || before.FailureCause != supervise.CauseAssignedHeadMoved {
 		t.Fatalf("setup: the stopped reviewer is %s, failed %q; want retired, still carrying the moved head's failure", before.State, before.Failure)
 	}
 	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
@@ -588,9 +627,11 @@ func TestAnAssignmentAnswersWhileTheReviewersStartRuns(t *testing.T) {
 }
 
 // A daemon that is stopping begins no start (startUnderWay's stopRefusal), and the route's retry
-// is one: the assignment is recorded and answered 200 as before, the reviewer stays failed, nothing
-// is launched, and the server logs the refusal. The control is the route that posted the retry past
-// that check: it launches the reviewer while the daemon stops.
+// is one. The assignment is recorded, the reviewer stays failed and nothing is launched, and the
+// route answers 503 DAEMON_STOPPING naming the stop's refusal, as the controller's retry answers
+// it, so the architect knows the retry did not run and assigns again once the daemon is back. The
+// controls: the route that posted the retry past that check launches the reviewer while the daemon
+// stops; the route that answered 200 for the refused retry (round 4's) fails the answer.
 func TestAStoppingDaemonRefusesTheAssignmentsRetry(t *testing.T) {
 	stopping, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
@@ -602,8 +643,15 @@ func TestAStoppingDaemonRefusesTheAssignmentsRetry(t *testing.T) {
 
 	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
 		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
-	if recorder.Code != http.StatusOK || reviewAssignmentOf(t, h, "LEGION-209") == nil {
-		t.Fatalf("the assignment while the daemon stops = %d %s, want 200 and recorded", recorder.Code, recorder.Body)
+	if reviewAssignmentOf(t, h, "LEGION-209") == nil {
+		t.Fatalf("the assignment while the daemon stops recorded nothing; answered %d %s", recorder.Code, recorder.Body)
+	}
+	body := recorder.Body.String()
+	refused(t, recorder, http.StatusServiceUnavailable, "DAEMON_STOPPING")
+	for _, said := range []string{"the daemon is stopping", "is recorded", "assign it again"} {
+		if !strings.Contains(body, said) {
+			t.Errorf("the stop's answer %s does not say %q", body, said)
+		}
 	}
 	if got := m.Claim(); got.State != supervise.StateFailed || launchesOf(h) != launches {
 		t.Fatalf("while the daemon stops the assignment left the reviewer %s, launched %d more times; want it failed, launched no more",
@@ -611,5 +659,29 @@ func TestAStoppingDaemonRefusesTheAssignmentsRetry(t *testing.T) {
 	}
 	if logged := h.serverLog.String(); !strings.Contains(logged, "the daemon is stopping") {
 		t.Errorf("the server logged no refusal of the retry for the daemon's stop:\n%s", logged)
+	}
+}
+
+// A reviewer whose process died, and each of whose relaunches was then refused on the moved head,
+// fails under the moved head's cause, not the death's: the last refusal is the one the
+// architect's assignment fixes, and the failure's sentence names that fix, so the route retries
+// it and it runs again. (The relaunches the setup scripted and the death left unused are refused
+// first, so the count of starts is not read.) The control is failLaunch keeping the death's pending
+// cause first: the reviewer fails `died`, and the route leaves it failed.
+func TestAnAssignmentRetriesAReviewerWhoseRelaunchAfterADeathMetAMovedHead(t *testing.T) {
+	h := newReviewAssignHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	m, _ := crashedReviewerOn(t, h, "LEGION-208", "LEGION-209", movedHeadRefusal)
+	before, launches := m.Claim(), launchesOf(h)
+	if before.FailureCause != supervise.CauseAssignedHeadMoved {
+		t.Errorf("the reviewer whose relaunch after a death met the moved head failed for %q, want %q", before.FailureCause, supervise.CauseAssignedHeadMoved)
+	}
+	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the assignment = %d %s, want 200", recorder.Code, recorder.Body)
+	}
+	if got := startEnded(h, m.Claim().Token); got.State == supervise.StateFailed || got.Locator == nil || launchesOf(h) == launches {
+		t.Fatalf("after the assignment the reviewer is %s over %+v, started %d more times; want it running again", got.State, got.Locator, launchesOf(h)-launches)
 	}
 }

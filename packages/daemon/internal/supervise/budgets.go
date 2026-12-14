@@ -138,6 +138,14 @@ const (
 	// CauseProviderError. The word stays in the API's closed set of causes (contract entry
 	// 20261125174608, cyber-policy), which plugins of that contract read.
 	CauseCyberPolicy FailureCause = "cyber_policy"
+	// CauseAssignedHeadMoved: a reviewer's launch was refused because GitHub answers the pull
+	// request its architect assigned at another head than the one assigned, past the bound of the
+	// launch's wait for a new assignment (the daemon's readReviewBase), until the launch budget ran
+	// out. failLaunch chooses it from the refusal's type (AssignedHeadMoved), never from its text,
+	// and over any cause pending for the relaunch. It is the one failure an architect's assignment
+	// of the head GitHub answers retries (internal/api's retryFailedReviewer). It arrived at
+	// contract entry 20261213110235, review-assignment.
+	CauseAssignedHeadMoved FailureCause = "assigned_head_moved"
 	// CauseUnrecorded: the claim failed before the daemon recorded a cause. No live path writes
 	// it; the migration that adds the column writes it for every stored failure whose sentence
 	// does not say which event wrote it.
@@ -162,6 +170,7 @@ var FailureCauses = []FailureCause{
 	CausePromptRetiresExhausted,
 	CauseProviderError,
 	CauseCyberPolicy,
+	CauseAssignedHeadMoved,
 	CauseUnrecorded,
 }
 

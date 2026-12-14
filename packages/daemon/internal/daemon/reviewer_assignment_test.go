@@ -261,11 +261,13 @@ func TestAnAssignedReviewerWhosePullRequestMovedWaitsForANewAssignment(t *testin
 // The wait for a new assignment has the bound of a first message's keep (firstMessageKeepBound),
 // measured from when the launch was raised (supervise.Claim.OwedStartSince): a try a minute inside
 // it still waits, charging nothing, and the first try past it is refused and charged, so the claim
-// fails once its launch budget runs out. Its failure, which the architect's notice of it carries,
-// names the head GitHub answers, the head assigned and the whole fix: assign that head again
-// (assign_review), which retries the reviewer's claim (api's reviewAssign). Nothing is launched at
-// either head until the fix is made, and then the retry the assignment route makes (the launch
-// window forgotten, then the workflow's retry) launches once at the new head.
+// fails once its launch budget runs out, under the moved head's own cause
+// (supervise.CauseAssignedHeadMoved), the one failure the assignment route retries. Its failure,
+// which the architect's notice of it carries, names the head GitHub answers, the head assigned and
+// the whole fix: assign that head again (assign_review), which retries the reviewer's claim (api's
+// reviewAssign). Nothing is launched at either head until the fix is made, and then the retry the
+// assignment route makes (the launch window forgotten, then the workflow's retry) launches once at
+// the new head.
 func TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound(t *testing.T) {
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedMovedHead))
@@ -290,17 +292,15 @@ func TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound(t *testing.
 	if got.State != supervise.StateFailed {
 		t.Fatalf("past the bound the reviewer is %s, last refused %q; want failed once its launch budget ran out", got.State, got.LastStartFailure)
 	}
-	if got.FailureCause != supervise.CauseLaunchRefused || got.Budgets.LaunchFailures != 2 {
-		t.Errorf("the reviewer failed with cause %q after %d charged launches, want %q after 2", got.FailureCause, got.Budgets.LaunchFailures, supervise.CauseLaunchRefused)
+	if got.FailureCause != supervise.CauseAssignedHeadMoved || got.Budgets.LaunchFailures != 2 {
+		t.Errorf("the reviewer failed with cause %q after %d charged launches, want %q after 2: the cause the assignment route retries",
+			got.FailureCause, got.Budgets.LaunchFailures, supervise.CauseAssignedHeadMoved)
 	}
 	for _, said := range []string{"launch failures ran out", assignedMovedHead, assignedHead, "assign_review",
-		"which retries the reviewer's claim"} {
+		reviewround.MovedHeadFix} {
 		if !strings.Contains(got.Failure, said) {
 			t.Errorf("the reviewer's failure %q does not say %q", got.Failure, said)
 		}
-	}
-	if !reviewround.FailedOnMovedHead(got.Failure) {
-		t.Errorf("the reviewer's failure %q is not one the assignment route retries (reviewround.FailedOnMovedHead): the fix it names would launch nothing", got.Failure)
 	}
 	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 0 {
 		t.Fatalf("the reviewer whose assigned pull request moved was launched %+v, want never", spawns)
