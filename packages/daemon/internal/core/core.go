@@ -29,6 +29,12 @@ const (
 	NoticeBound Bound = "notice"
 )
 
+// WorkflowNoticeSubject and DeliveryNoticeSubject distinguish independently minted notice
+// obligations that otherwise have the same subject and episode.
+func WorkflowNoticeSubject(issue, task string) string { return "workflow:" + issue + "/" + task }
+
+func DeliveryNoticeSubject(agent, notice string) string { return "delivery:" + agent + "/" + notice }
+
 // Open creates the obligation (Kind, Subject, Episode), owed by Owner. Its work limit is the Bound
 // WorkLimit when Until is 0. A nonzero Until is the time the work limit ends, for a limit the event
 // names itself, such as a declared wait's.

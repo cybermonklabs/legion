@@ -112,11 +112,14 @@ type TaskEnded struct {
 	Assignment Assignment
 }
 
-// NoticeCarried says a turn of Agent's launch carried Notice.
+// NoticeCarried says a turn of Agent's launch carried Notice. Subject and Episode name the local
+// notice obligation, or are empty and zero when this notice opened none.
 type NoticeCarried struct {
-	Notice string
-	Agent  string
-	Launch int64
+	Notice  string
+	Agent   string
+	Launch  int64
+	Subject string
+	Episode int64
 }
 
 type Need struct {
