@@ -3076,6 +3076,22 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		uploadDocument(t, srv.handler, "/api/v1/issues/"+open.issue, "verification.md", twoChecks)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 			values ('acme/veiled', 98, $1, 'feature/98', 'veiled-secret', 'open', $2)`, sha, veil.issue)
+		// Earlier subtests of this shared world attribute pull requests of acme/widgets, HUSH's
+		// repository, to OPEN-1. bob sees those heads by their issue but not their repository, so a
+		// record of his would take acme/widgets for an attributed repository it cannot read, which
+		// proves no absence and admits any commit. They are OPEN-1's again once this subtest ends.
+		detached, err := w.database.Pool.Query(ctx, `update pull_request_heads set issue_key = null
+			where issue_key = $1 returning repo || '#' || number`, open.issue)
+		if err != nil {
+			t.Fatalf("detach the heads earlier subtests attributed to %s: %v", open.issue, err)
+		}
+		earlierHeads, err := pgx.CollectRows(detached, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("detach the heads earlier subtests attributed to %s: %v", open.issue, err)
+		}
+		testcleanup.Add(t, func() {
+			seed(t, `update pull_request_heads set issue_key = $1 where repo || '#' || number = any($2::text[])`, open.issue, earlierHeads)
+		})
 		testcleanup.Add(t, func() {
 			unlink(t, open.issue)
 			seed(t, `delete from pull_request_link_reads where repo = 'acme/veiled' and number = 98`)
