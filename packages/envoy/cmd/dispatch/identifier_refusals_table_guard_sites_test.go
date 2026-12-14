@@ -657,6 +657,12 @@ func identifierNamesResource(member, leaf string) bool {
 	return err != nil
 }
 
+// identifierUTCDay reports whether s is a date as Postgres writes a date column: YYYY-MM-DD.
+func identifierUTCDay(s string) bool {
+	day, err := time.Parse(time.DateOnly, s)
+	return err == nil && day.Format(time.DateOnly) == s
+}
+
 // identifierLeaves calls leaf with the text of each scalar of v at any depth (a string, a number as
 // JSON writes it, a boolean) and the name of the member that holds it, or of the nearest member
 // above an array.
