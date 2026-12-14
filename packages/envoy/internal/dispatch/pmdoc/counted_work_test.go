@@ -41,12 +41,14 @@ const countedMark = "pmdoc counted run: "
 // actual input units and body length. The operation returns its outcome, including any refusal,
 // encoded length, or failed result check that the parent must judge. seriesEnd is the largest
 // size an engine cost row's series reaches (engineCostSeries), where the input has a bound of its
-// own below the most a document may hold; zero where it has none.
+// own below the most a document may hold; zero where it has none. seriesFromTop makes the series
+// halve down from sizes[1] rather than double up from sizes[0], so that it holds sizes[1] exactly.
 type countedShape struct {
 	countedLeaf
 	shape, operation string
 	sizes            [2]int
 	seriesEnd        int
+	seriesFromTop    bool
 	prepare          func(t *testing.T, size int) (units, characters int, run func() countedResult)
 	// engineScanFloor and engineBytesCeiling, where nonzero, hold an engine cost leaf across its
 	// recorded sizes to at least engineScanFloor engine scan bytes and at most engineBytesCeiling

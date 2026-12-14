@@ -19,7 +19,7 @@ import (
 //
 // Each leaf holds an operation's thread CPU time through the engine's adapter, as the caller
 // pays it (runEngineCostRow): from the leaf's recorded sizes, doubled to the most a document may
-// hold, each doubling may cost at most engineCostGrowth times the CPU time of the size before.
+// hold, each size may cost at most engineCostGrowth times the CPU time of a quarter of it.
 
 // TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter holds the
 // write's parse from the cap on, the refused parses, and the rendering reads, each to its verdict
@@ -106,21 +106,25 @@ func heavyBodyWriteShapes() []countedShape {
 	return leaves
 }
 
-// The parse at the cap starts at the full builder size because the cap is the claim. The bracket
-// run starts parse and write at the full builder size too. Read and whole write start at Grown
-// divided by the operation's divisor; parse and write at an eighth of Grown divided by theirs.
+// The parse at the cap holds the full builder size exactly because the cap is the claim. The plain
+// list, the bracket run and the typed fence's bracket run start at Grown divided by cap, halving
+// down from Grown: their parse is refused for its elements at twice or four times the cap, so a
+// series from the cap would hold no size four times another for the verdict to judge
+// (engineCostSeries). The bracket run starts parse and write at the full builder size too. Read and
+// whole write start at Grown divided by the operation's divisor; parse and write at an eighth of
+// Grown divided by theirs.
 var heavyBodySizeDivisors = map[string]struct {
-	parse, write, read, wholeWrite int
+	cap, parse, write, read, wholeWrite int
 }{
-	"plain-list":                           {parse: 1, write: 4, read: 8, wholeWrite: 8},
+	"plain-list":                           {cap: 4, parse: 1, write: 4, read: 8, wholeWrite: 8},
 	"lazy-quote":                           {parse: 2, write: 2, read: 8, wholeWrite: 8},
 	"lazy-list-item":                       {parse: 2, write: 2, read: 8, wholeWrite: 8},
-	"bracket-run":                          {parse: 1, write: 1, read: 8, wholeWrite: 8},
+	"bracket-run":                          {cap: 2, parse: 1, write: 1, read: 8, wholeWrite: 8},
 	"nested-49-items-then-blank-lines":     {parse: 4, write: 4, read: 8, wholeWrite: 8},
 	"markers-49-then-blank-lines":          {parse: 8, write: 8, read: 8, wholeWrite: 8},
 	"nested-100-items-then-blank-lines":    {parse: 4, read: 4},
 	"marker-chain":                         {parse: 8, read: 8},
-	"callout-bracket-run":                  {parse: 8, read: 8},
+	"callout-bracket-run":                  {cap: 2, parse: 8, read: 8},
 	"footnote-references-then-definitions": {parse: 1, write: 1, read: 8, wholeWrite: 8},
 	"bangs-before-carets":                  {parse: 8, write: 8, read: 8, wholeWrite: 8},
 }
@@ -132,7 +136,8 @@ func heavyBodyLeaf(shape heavybodies.Shape, operation string) countedShape {
 	divisors := heavyBodySizeDivisors[shape.ID]
 	switch operation {
 	case "parse at the cap":
-		leaf.sizes = [2]int{shape.Grown, shape.Grown}
+		leaf.sizes = [2]int{shape.Grown / max(divisors.cap, 1), shape.Grown}
+		leaf.seriesFromTop = true
 	case "read":
 		leaf.sizes = [2]int{shape.Grown / divisors.read, checkLengthOf(shape) * shape.Grown / divisors.read}
 	case "whole write":
