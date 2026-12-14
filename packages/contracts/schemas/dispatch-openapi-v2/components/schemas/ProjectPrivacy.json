@@ -1,0 +1,57 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "closing_since": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "confirmations": {
+      "items": {
+        "$ref": "#/components/schemas/ClosingConfirmation"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "public_since": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "return_confirmations": {
+      "items": {
+        "$ref": "#/components/schemas/ReturnConfirmation"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "state": {
+      "enum": [
+        "public",
+        "closing",
+        "private"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "state",
+    "closing_since",
+    "confirmations",
+    "public_since",
+    "return_confirmations"
+  ],
+  "type": "object"
+}

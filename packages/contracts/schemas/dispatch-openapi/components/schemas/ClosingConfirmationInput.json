@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "closing_since": {}
+  },
+  "required": [
+    "closing_since"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "confirmed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "public_since": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "stopper": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "stopper",
+    "public_since",
+    "confirmed_at"
+  ],
+  "type": "object"
+}

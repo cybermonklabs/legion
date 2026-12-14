@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "closing_since": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "confirmed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "stopper": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "stopper",
+    "closing_since",
+    "confirmed_at"
+  ],
+  "type": "object"
+}

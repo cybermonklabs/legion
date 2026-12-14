@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "public_since": {}
+  },
+  "required": [
+    "public_since"
+  ],
+  "type": "object"
+}

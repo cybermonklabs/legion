@@ -35,9 +35,6 @@
         "null"
       ]
     },
-    "private_before_full_switch": {
-      "type": "boolean"
-    },
     "project": {
       "type": "string"
     },
