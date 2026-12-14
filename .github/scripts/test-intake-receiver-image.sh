@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build and check the normal receiver image before testing an actual-listener image control.
 set -euo pipefail
+source .github/scripts/nonworker-image-source.sh
 usage='usage: test-intake-receiver-image.sh IMAGE_PREFIX LISTENER --file DOCKERFILE'
 image_prefix=${1:?$usage}
 listener=${2:?$usage}
@@ -11,6 +12,8 @@ out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the test output directory}
 checker=.github/scripts/check-intake-receiver-image.sh
 scratch=$(mktemp -d "${TMPDIR:-${TEST_TMPDIR:?}}/intake-image-control.XXXXXXXX")
 image="$image_prefix-${scratch##*/}"
+nats_source_images=()
+nats_source_context=.
 cleanup() {
   local status=$? cidfile container control_image
   for cidfile in "$scratch/mutation.cid" "$scratch/control.cid"; do
@@ -23,7 +26,9 @@ cleanup() {
     control_image=$(<"$scratch/control.image")
     docker image rm "$control_image" >/dev/null || status=1
   fi
-  docker image rm "$image" >/dev/null || status=1
+  for control_image in "${nats_source_images[@]}" "$image"; do
+    docker image rm "$control_image" >/dev/null || status=1
+  done
   rm -rf "$scratch" || status=1
   exit "$status"
 }
@@ -47,9 +52,13 @@ check_image() {
 }
 
 # The unique tag belongs to this invocation. Never replace or remove a caller's existing tag.
-docker buildx build --load --provenance=false --tag "$image" --file "$dockerfile" .
+nats_source_prepare "$scratch" "$out/source"
+docker buildx build --load --provenance=false --tag "$image" --file "$dockerfile" "$nats_source_context"
 check_image "$image" "$out/normal"
 test "$checker_status" -eq 0
+if [ -n "${NATS_IMAGE_SOURCE_JSON:-}" ]; then
+  nats_source_inspect intake-receiver "$image" "$out/source/candidate"
+fi
 
 docker create --cidfile "$scratch/mutation.cid" "$image" >/dev/null
 mutation_container=$(<"$scratch/mutation.cid")
@@ -70,3 +79,6 @@ check_image "$control_image" "$out/control"
 test "$checker_status" -eq 65
 grep -Fx 'receiver-image-check: unexpected Envoy binaries' "$out/control/checker.log" >/dev/null
 printf 'actual-listener image control: rejected as expected\n'
+if [ -n "${NATS_IMAGE_SOURCE_JSON:-}" ]; then
+  nats_source_upstream_control intake-receiver "$image" "$dockerfile" "$out/source/upstream-control"
+fi

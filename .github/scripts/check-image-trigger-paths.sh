@@ -105,8 +105,10 @@
 #     gets "", and a run of a trigger with no inputs (`push`, `pull_request`) has it null,
 #     which GitHub compares equal to '' (both coerce to 0), so the build runs on every run
 #     whose starter leaves the input out. worker-image.yaml's build job runs only on
-#     `inputs.attest_digest == ''`, so release.yaml's attest-only call, which sets
-#     attest_digest, skips it. The caller picks that value, not the change, and every caller's
+#     `inputs.attest_digest == '' && inputs.nats_source_candidate == ''`, two such terms, so
+#     release.yaml's attest-only call, which sets attest_digest, and a dispatch of its
+#     nonpublishing source proof, which sets nats_source_candidate, skip it. The caller picks
+#     those values, not the change, and every caller's
 #     triggers and gates are traced below as triggers of this workflow anyway. That shape is
 #     the one this check admits, because it knows it to be '' wherever no starter sets it; the
 #     check does not model GitHub's number coercion beyond it, so every other test of an input

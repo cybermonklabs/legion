@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build and check the normal processor image before testing an actual-receiver image control.
 set -euo pipefail
+source .github/scripts/nonworker-image-source.sh
 usage='usage: test-intake-processor-image.sh IMAGE_PREFIX RECEIVER --file DOCKERFILE'
 image_prefix=${1:?$usage}
 receiver=${2:?$usage}
@@ -11,7 +12,8 @@ out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the test output directory}
 checker=.github/scripts/check-intake-processor-image.sh
 scratch=$(mktemp -d "${TMPDIR:-${TEST_TMPDIR:?}}/intake-processor-image-control.XXXXXXXX")
 image="$image_prefix-${scratch##*/}"
-image_built=0
+nats_source_images=()
+nats_source_context=.
 cleanup() {
   local status=$? cidfile container control_image
   for cidfile in "$scratch/mutation.cid" "$scratch/control.cid"; do
@@ -24,9 +26,9 @@ cleanup() {
     control_image=$(<"$scratch/control.image")
     docker image rm "$control_image" >/dev/null || status=1
   fi
-  if [ "$image_built" -eq 1 ]; then
-    docker image rm "$image" >/dev/null || status=1
-  fi
+  for control_image in "${nats_source_images[@]}" "$image"; do
+    docker image rm "$control_image" >/dev/null || status=1
+  done
   rm -rf "$scratch" || status=1
   exit "$status"
 }
@@ -50,10 +52,13 @@ check_image() {
 }
 
 # The unique tag belongs to this invocation. Never replace or remove a caller's existing tag.
-docker buildx build --load --provenance=false --tag "$image" --file "$dockerfile" .
-image_built=1
+nats_source_prepare "$scratch" "$out/source"
+docker buildx build --load --provenance=false --tag "$image" --file "$dockerfile" "$nats_source_context"
 check_image "$image" "$out/normal"
 test "$checker_status" -eq 0
+if [ -n "${NATS_IMAGE_SOURCE_JSON:-}" ]; then
+  nats_source_inspect intake-processor "$image" "$out/source/candidate"
+fi
 
 docker create --cidfile "$scratch/mutation.cid" "$image" >/dev/null
 mutation_container=$(<"$scratch/mutation.cid")
@@ -74,3 +79,6 @@ check_image "$control_image" "$out/control"
 test "$checker_status" -eq 65
 grep -Fx 'processor-image-check: unexpected Envoy binaries' "$out/control/checker.log" >/dev/null
 printf 'actual-receiver image control: rejected as expected\n'
+if [ -n "${NATS_IMAGE_SOURCE_JSON:-}" ]; then
+  nats_source_upstream_control intake-processor "$image" "$dockerfile" "$out/source/upstream-control"
+fi

@@ -15,10 +15,10 @@ name: CI job test
 #
 # The two are the halves of what was one job, and no step of either reads the event or a label:
 # each step runs wherever its job runs.
-# tooling-checks builds and checks this repository's own tooling: the Claude Code plugin build and
-# its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
-# script directories that are no workspace. Those are build, lint and typecheck checks, which run
-# on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
+# tooling-checks checks this repository's own tooling: the Claude Code plugin build and
+# its build-input list, the changelog fold, the guides' layout, script lint and typecheck,
+# and the image-source helpers' isolated staging, BuildInfo and cleanup regressions.
+# test runs the native tests: the `*.test.sh` harness of each
 # script under .github/scripts (and of scripts/daemon-contract-order.sh, scripts/red-at-base.sh
 # and scripts/e2e/leak-guard-image-job.sh), the Bun suites of scripts/ and the live proofs'
 # libraries. .github/ci/pull-request-held-back.json does not hold the native test caller.
@@ -355,9 +355,19 @@ jobs:
       # The fragment fold renders this checkout's own fragments with changie.
       - uses: ./.github/actions/install-changie
 
+      # The source inspector regressions compile fixtures and read real Go BuildInfo.
+      - name: Set up Go for image-source helper regressions
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
+          export-go-env: 'true'
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}

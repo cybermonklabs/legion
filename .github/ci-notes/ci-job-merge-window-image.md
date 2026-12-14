@@ -47,3 +47,64 @@ On a native runner with Docker, `bazel test --config=ci --test_env=INTAKE_PROCES
 `INTAKE_PROCESSOR_IMAGE` supplies a tag prefix to the native test; the release workflow runs `check-intake-processor-image.sh IMAGE` directly on each native leg before exporting the OCI archive.
 It needs Docker, so it does not run in an issue pod.
 Its result is a dependency of `ci-ok`, and it pushes nothing.
+
+## Candidate image source proof
+
+The reusable workflow accepts optional string `nats-source-candidate`, defaulting to empty.
+With an empty value, each existing configured-plan `bazel-test` action and `ci-ok` report keeps its normal path.
+The existing Worker Image manual entry can supply the JSON only in its nonpublishing source-proof mode.
+Its `job: intake-images` call runs the four existing native intake jobs; its separate `job: merge-window-image` call runs the existing merge-window job.
+There is no new workflow, runner, selector or publishing route.
+
+With candidate JSON, each job invokes `nonworker-image-source-ci.sh` with its named image profile instead of asking the immutable configured-plan action to accept arbitrary arguments.
+The helper runs the existing image Bazel target with `--config=ci`, the image tag's `--test_env` and `--test_env=NATS_IMAGE_SOURCE_JSON=<the supplied JSON bytes>`.
+The targets declare the source helper, root `go.work` and checksum file, and all three consuming modules' `go.mod` and `go.sum` pairs in data.
+No permanent candidate pin is set.
+
+The intake scripts stage a disposable complete candidate context through `nats-image-source.py stage`.
+They build the unchanged standalone module-mode Dockerfile from that context and run the same inventory, entrypoint and `--help` checker.
+The final `/usr/local/bin/envoy-intake-receiver` or `/usr/local/bin/envoy-intake-processor` must contain the candidate NATS dependency in its actual image BuildInfo.
+The canonical Bazel listener/receiver wrong-binary image control still runs and must receive the existing inventory refusal with exit 65.
+
+Each candidate intake target also builds its original, unreplaced Dockerfile from the original checkout into a separate disposable image.
+The source inspector must extract that image's actual final binary, parse its BuildInfo and refuse its effective source with exit 65.
+The retained report must identify `source-selection-refusal` and show exactly one original `github.com/nats-io/nats.go` dependency at `v1.55.0` with no replacement.
+A Docker, extraction, Go or cleanup failure does not count as that refusal.
+The assertion is written to `source/upstream-control/upstream-v1.55.0.json`; no fabricated image label, dependency list or build-stage executable is used.
+
+The merge-window target uses its existing Dockerfile in the same disposable-context mode.
+Its entire final product census is `/usr/local/bin/envoy-merge-window`.
+The source inspector must parse that actual binary's BuildInfo and observe no NATS dependency.
+This is an explicit absence assertion, not an inferred source adoption.
+
+Each Bazel undeclared-output directory retains `source/stage`, `source/candidate` and, for intake, `source/upstream-control`, alongside all preexisting checker/control evidence.
+Each inspection keeps `report.json`, image identity, extracted binary hashes and raw/parsed Go BuildInfo, plus `inspector.log` and `inspector.exit`.
+The scripts write that evidence before removing their own staged context, temporary containers and intake images.
+The CI helper copies complete testlogs beside each BEP file under `$RUNNER_TEMP/bazel-test/nats-source-${{ github.job }}`.
+The workflow uploads `bazel-bep-nats-source-${{ github.job }}-1` even on failure.
+Candidate mode emits no configured-plan `ci-ok` report and pushes no image.
+
+On native CI runners with Docker, the smallest named invocations are:
+
+```sh
+NATS_IMAGE_SOURCE_JSON="$candidate_json" \
+WORKFLOW_FILE=.github/workflows/ci-job-merge-window-image.yaml \
+INTAKE_RECEIVER_IMAGE=legion-intake-receiver:source-proof \
+bash .github/scripts/nonworker-image-source-ci.sh intake-receiver "$RUNNER_TEMP/bazel-test/nats-source-receiver"
+
+NATS_IMAGE_SOURCE_JSON="$candidate_json" \
+WORKFLOW_FILE=.github/workflows/ci-job-merge-window-image.yaml \
+INTAKE_PROCESSOR_IMAGE=legion-intake-processor:source-proof \
+bash .github/scripts/nonworker-image-source-ci.sh intake-processor "$RUNNER_TEMP/bazel-test/nats-source-processor"
+
+NATS_IMAGE_SOURCE_JSON="$candidate_json" \
+WORKFLOW_FILE=.github/workflows/ci-job-merge-window-image.yaml \
+MERGE_WINDOW_IMAGE=legion-merge-window:source-proof \
+bash .github/scripts/nonworker-image-source-ci.sh merge-window "$RUNNER_TEMP/bazel-test/nats-source-merge-window"
+```
+
+Run each intake profile on both existing native architectures.
+The candidate paths have no measured p90 or duration; they retain the existing job deadlines and add work only when the manual caller supplies JSON.
+They add no automatic event run.
+The hosted-runner billing statement above applies to them too.
+Docker verification runs in CI, never in an issue pod or public remote-test.

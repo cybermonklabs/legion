@@ -10,9 +10,9 @@ name: CI job envoy-smoke
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# The configured-CI path ends with ci-ok for its caller: on a merge-group run this job's own
+# result decides, so it posts the failing ci-ok at once (.github/actions/ci-ok-report).
+# Candidate source proofs retain artifacts instead of reporting a configured-plan verdict.
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -26,10 +26,15 @@ on:
     inputs:
       ci-ok-changes:
         description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+          `.github/workflows/ci.yaml#toJSON(needs.changes)` for configured CI and its ci-ok
+          report; pass an empty string for a candidate source proof, which reports no ci-ok.
         type: string
         required: true
+      nats-source-candidate:
+        description: Candidate NATS source JSON for a nonpublishing image proof; empty keeps configured CI unchanged.
+        type: string
+        required: false
+        default: ""
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -113,12 +118,27 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
+      # why: .github/ci-notes/ci-job-envoy-smoke.md#candidate-image-source-proof
+      - name: Prove candidate source in final Envoy, compose and held-port images
+        if: inputs.nats-source-candidate != ''
+        env:
+          NATS_IMAGE_SOURCE_JSON: ${{ inputs.nats-source-candidate }}
+          WORKFLOW_FILE: ${{ job.workflow_file_path }}
+        run: bash .github/scripts/nonworker-image-source-ci.sh envoy "$RUNNER_TEMP/bazel-test/nats-source-${{ github.job }}"
+      - name: Keep candidate image source evidence
+        if: always() && inputs.nats-source-candidate != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-bep-nats-source-${{ github.job }}-1
+          path: ${{ runner.temp }}/bazel-test/nats-source-${{ github.job }}
+          include-hidden-files: true
+          if-no-files-found: error
       # Build the smoke image first: both the smoke test and the held-port image read
       # ENVOY_SMOKE_IMAGE from Docker. When smoke-image itself was reached, run it through
       # bazel-test; otherwise build it so the reached downstream tests find the image on this
       # fresh runner.
       - name: Build the listener image the smoke test runs against
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] != null
+        if: inputs.nats-source-candidate == '' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] != null
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -126,11 +146,12 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: smoke-image
       - name: Build the listener image for downstream reached tests
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] == null
+        if: inputs.nats-source-candidate == '' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] == null
         run: bazel test --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
       # The image's programs (packages/envoy/docker/Dockerfile): ls lists each in the container
       # built above, and fails the step when the listener or the probe is absent.
       - name: List the image's listener and probe programs
+        if: inputs.nats-source-candidate == ''
         run: |
           docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l \
             /usr/local/bin/envoy-listener /usr/local/bin/envoy-probe
@@ -141,6 +162,7 @@ jobs:
       # (packages/envoy/internal/dispatch/writingcheck/plainwords/skill/LICENSE), and fails the
       # step when no line of the notices names ce-noslop.
       - name: List the image's third-party notices
+        if: inputs.nats-source-candidate == ''
         run: |
           docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l \
             /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
@@ -149,7 +171,7 @@ jobs:
       # 5m bounds only what the test does: pull NATS, start both containers behind the test's
       # own 60 s health wait, and assert.
       - name: Container smoke test (testcontainers)
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke'] != null
+        if: inputs.nats-source-candidate == '' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke'] != null
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -159,7 +181,7 @@ jobs:
       # Build the held-port image when heldport-image or pulumi-host is reached (it layers on top
       # of ENVOY_SMOKE_IMAGE above).
       - name: Build the held-port listener image the envoy-infra live tests run
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] != null
+        if: inputs.nats-source-candidate == '' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] != null
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -167,13 +189,14 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: heldport-image
       - name: Build the held-port listener image for reached pulumi-host tests
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] == null && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
+        if: inputs.nats-source-candidate == '' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] == null && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         run: bazel test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image
       # YAML programs with the pinned Pulumi CLI (.github/actions/install-pulumi) against this
       # runner's Docker, on the held-port image built above and on the docker provider the plugin's
       # first consumer pins. Each download is checked against its SHA-256 before it is unpacked or
       # installed.
       - name: Install the Pulumi CLI
+        if: inputs.nats-source-candidate == ''
         uses: ./.github/actions/install-pulumi
       # The `pulumi-docker` row of .github/ci-tools.yaml pins the version and the sha256 of that
       # tarball, and .github/scripts/check-ci-tools.sh holds the row's version to
@@ -185,7 +208,7 @@ jobs:
       # PULUMI_HOME of their own, so the CLI downloads none.
       - name: Download the docker provider plugin the live tests install
         id: docker-plugin
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
+        if: inputs.nats-source-candidate == '' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         uses: ./.github/actions/install-docker-plugin
       # The live tests build container images on this runner's disk, and a job that runs out of
       # space says only that it did. The pair around the step measures it, and measures the two
@@ -199,10 +222,10 @@ jobs:
       # share their state through a file under $RUNNER_TEMP rather than $GITHUB_ENV, which every
       # later step of the job would inherit.
       - name: Start the machine watch over the live tests
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
+        if: inputs.nats-source-candidate == '' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         run: .github/scripts/disk_watch.py start --path /tmp --state "$RUNNER_TEMP/disk-watch.json"
       - name: Live tests of envoy-infra's host:Listener
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
+        if: inputs.nats-source-candidate == '' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         env:
           ENVOY_INFRA_DOCKER_PLUGIN: ${{ steps.docker-plugin.outputs.tarball }}
         uses: ./.github/actions/bazel-test
@@ -212,13 +235,14 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: pulumi-host
       - name: Report what the live tests ran on
-        if: always() && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
+        if: always() && inputs.nats-source-candidate == '' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         run: .github/scripts/disk_watch.py report --state "$RUNNER_TEMP/disk-watch.json"
       # The schema carries both of the things the release build stamps into the plugin: the
       # version, and the download URL .github/scripts/repo-paths.sh derives from the repository
       # the run is in (release-envoy-infra.yaml's "Derive the plugin's download URL" and its
       # build step).
       - name: The envoy-infra plugin's schema carries the version and the download URL it was built with
+        if: inputs.nats-source-candidate == ''
         run: |
           url=$(GITHUB_REPOSITORY=cybermonklabs/legion ../../../.github/scripts/repo-paths.sh plugin_download_url)
           go build -ldflags "-X main.version=1.2.3 -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$url'" -o "$RUNNER_TEMP/pr" ./cmd/pulumi-resource-envoy-infra
@@ -226,7 +250,7 @@ jobs:
           pulumi package get-schema "$RUNNER_TEMP/pr" | jq -e '.version == "1.2.3" and .pluginDownloadURL == "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"'
         working-directory: packages/envoy/infra
       - name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.nats-source-candidate == ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-smoke

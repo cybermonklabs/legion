@@ -1,0 +1,10 @@
+kind: Added
+body: >-
+  The worker image workflow accepts an opt-in, non-publishing NATS source proof.
+  It stages a reviewed replacement in a disposable build context and retains
+  the final image binaries, their hashes and their actual Go build information.
+  Kind proofs ignore non-publishing runs and require a successful published
+  digest before using a worker image.
+time: 2026-12-14T03:59:13.466266Z
+custom:
+    Issue: nats-image-source-proof

@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  The existing intake, Envoy, held-port, buckets and merge-window image checks
+  accept an opt-in NATS candidate without changing production module pins or
+  publishing images. They retain actual final-binary build information and
+  require the reviewed replacement or an explicitly observed absence. The intake
+  proof also rejects an actual unreplaced image while preserving the existing
+  wrong-binary inventory controls.
+time: 2026-12-14T03:59:13.466266Z
+custom:
+    Issue: nats-image-source-proof

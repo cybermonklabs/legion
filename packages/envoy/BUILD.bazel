@@ -1001,6 +1001,17 @@ exports_files(
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
+# keep
+filegroup(
+    name = "nonworker_image_source_inputs",
+    srcs = [
+        "//.github/scripts:nats-image-source.py",
+        "//.github/scripts:nonworker-image-source.sh",
+        "//:go_work",
+    ],
+    visibility = ["//packages/envoy/infra/host/heldportwrapper:__pkg__"],
+)
+
 # Job merge-window-image: its step "Build the merge window worker's image"
 # (.github/workflows/ci-job-merge-window-image.yaml), its image target, which runs that
 # step's build: the root context through its .dockerignore, this Dockerfile, loaded into the
@@ -1016,23 +1027,21 @@ step_test(
     name = "merge_window_image",
     timeout = "long",
     command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--tag",
+        "bash",
+        ".github/scripts/build-nonworker-image.sh",
+        "merge-window",
         "$${MERGE_WINDOW_IMAGE}",
         "--file",
         "packages/envoy/docker/merge-window.Dockerfile",
-        ".",
     ],
     data = [
         "docker/merge-window.Dockerfile",
         "go.mod",
         "go.sum",
         ":merge_window_go_srcs",
+        ":nonworker_image_source_inputs",
         "//:.dockerignore",
+        "//.github/scripts:build-nonworker-image.sh",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
     ],
@@ -1062,6 +1071,7 @@ step_test(
         "go.mod",
         "go.sum",
         ":intake_processor_go_srcs",
+        ":nonworker_image_source_inputs",
         "//:.dockerignore",
         "//.github/scripts:check-intake-processor-image.sh",
         "//.github/scripts:test-intake-processor-image.sh",
@@ -1094,6 +1104,7 @@ step_test(
         "go.mod",
         "go.sum",
         ":intake_receiver_go_srcs",
+        ":nonworker_image_source_inputs",
         "//:.dockerignore",
         "//.github/scripts:check-intake-receiver-image.sh",
         "//.github/scripts:test-intake-receiver-image.sh",
@@ -1126,23 +1137,21 @@ step_test(
     name = "smoke_image",
     timeout = "eternal",
     command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--tag",
+        "bash",
+        ".github/scripts/build-nonworker-image.sh",
+        "envoy",
         "$${ENVOY_SMOKE_IMAGE}",
         "--file",
         "packages/envoy/docker/Dockerfile",
-        ".",
     ],
     data = [
         "docker/Dockerfile",
         # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
         # internal/dispatch/pmdoc/schema/blocks.json among it.
         ":tree",
+        ":nonworker_image_source_inputs",
         "//:.dockerignore",
+        "//.github/scripts:build-nonworker-image.sh",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",

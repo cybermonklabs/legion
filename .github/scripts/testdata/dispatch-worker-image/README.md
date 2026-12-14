@@ -109,9 +109,16 @@ The stand-in answers each list as the jobs of the dispatched run, 47550988866, s
 
 The other jobs files were made by hand from jobs-47589722506.json.
 The implementer read the same list of run 47589722506 through `gh api` three times before that capture, at 00:54:42Z, 01:21:35Z and 01:25:12Z, and saved none of those answers.
-jobs-build-queued.hand-made.json and jobs-build-success-attest-queued.hand-made.json each list the jobs one of those reads listed, with the status and conclusion that read gave each, and the `total_count` of each is the number of those jobs; every other field is the capture's.
+jobs-build-queued.hand-made.json and jobs-build-success-attest-queued.hand-made.json each list the jobs one of those reads listed, with the status and conclusion that read gave each, and the `total_count` of each is the number of those jobs; every other field is the capture's, but for the `steps` below.
 jobs-build-in-progress.hand-made.json mirrors no read: it holds the `build` job as it stood between its `started_at`, 01:03:29Z, and its `completed_at`, 01:11:39Z, which GitHub's list of the run's jobs gave once the run had ended, before GitHub listed `attest`, which it created at 01:11:39Z.
 jobs-none.hand-made.json mirrors no read: it is the capture with every job taken out and `total_count` 0, and stands for a queued run whose jobs GitHub lists none of yet, or a run that ended before GitHub listed a `build` job.
+
+The captures kept no `steps`, which `.github/scripts/dispatch-worker-image.sh` reads for the `build` job's "Record digest" step: a build job published the image only where that step completed with success.
+So each file below that stands for a build that published gives its `build` job one step, `{"conclusion":"success","name":"Record digest","number":10,"status":"completed"}`, made by hand, as worker-image.yaml's build job records the digest it pushed or kept.
+jobs-47589722506-published.hand-made.json is jobs-47589722506.json with that step, and jobs-build-success-attest-queued.hand-made.json carries it too.
+jobs-build-success-unpublished.hand-made.json is jobs-47589722506.json with that step skipped and `attest` completed skipped, as a dispatch with `publish: false` leaves them.
+jobs-build-skipped-source.hand-made.json is the `build` job of jobs-47589722506.json completed skipped, with no step and no other job, as a dispatch with `nats_source_candidate` lists its build job.
+The other captured files, and every other hand-made one, hold a `build` job with no step, which reads as one that published nothing.
 
 | File | The read it holds | Its jobs, with each one's status and conclusion | Its other fields from |
 | --- | --- | --- | --- |
@@ -119,6 +126,9 @@ jobs-none.hand-made.json mirrors no read: it is the capture with every job taken
 | jobs-46778929729.json | the capture, 01:49:14Z | `build` (143111673261) completed, failure; `attest` (143112817740) completed, skipped | the capture |
 | jobs-build-queued.hand-made.json | the read at 00:54:42Z | `build` queued, null; no `attest` listed | the `build` job of jobs-47589722506.json |
 | jobs-build-in-progress.hand-made.json | none: the `build` job from 01:03:29Z to 01:11:39Z | `build` in_progress, null; no `attest` listed | the `build` job of jobs-47589722506.json |
-| jobs-build-success-attest-queued.hand-made.json | the read at 01:21:35Z | `build` completed, success; `attest` queued, null | the `build` and `attest` jobs of jobs-47589722506.json |
+| jobs-build-success-attest-queued.hand-made.json | the read at 01:21:35Z, with the hand-made Record digest step | `build` completed, success, Record digest completed, success; `attest` queued, null | the `build` and `attest` jobs of jobs-47589722506.json |
 | jobs-build-cancelled.hand-made.json | none: the `build` job as GitHub ends one it cancelled while pending, when a newer run of its commit queued its own | `build` completed, cancelled; no `attest` listed | the `build` job of jobs-47589722506.json |
 | jobs-none.hand-made.json | none | no job | jobs-47589722506.json's keys, with no job in its list |
+| jobs-47589722506-published.hand-made.json | none: the capture, with its `build` job's Record digest step | `build` completed, success, Record digest completed, success; `attest` completed, success | jobs-47589722506.json |
+| jobs-build-success-unpublished.hand-made.json | none: a dispatch with `publish: false` | `build` completed, success, Record digest completed, skipped; `attest` completed, skipped | jobs-47589722506.json |
+| jobs-build-skipped-source.hand-made.json | none: a dispatch with `nats_source_candidate` | `build` completed, skipped; no other job | the `build` job of jobs-47589722506.json |

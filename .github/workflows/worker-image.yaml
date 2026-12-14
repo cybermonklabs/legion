@@ -17,6 +17,11 @@ on:
         type: boolean
         required: false
         default: true
+      nats_source_candidate:
+        description: Optional candidate JSON for local image-source proof only; requires publish false and cannot attest
+        type: string
+        required: false
+        default: ""
       legion_version:
         description: The legion version this run's release decided (legion_build's version), which becomes the image's org.opencontainers.image.version label on main; empty when legion releases nothing
         type: string
@@ -74,6 +79,11 @@ on:
         type: boolean
         required: false
         default: true
+      nats_source_candidate:
+        description: Optional candidate JSON for local image-source proof only; requires publish false and also checks the existing intake, merge-window and Envoy image jobs
+        type: string
+        required: false
+        default: ""
       pi_legion_version:
         description: Optional resolved @sjawhar/pi-legion version to link into the smoke-tested binary and to set as /opt/legion/pi-legion's manifest version in the image; a dispatch whose commit's sha- tag already names an image keeps that image and links nothing it passed
         type: string
@@ -97,7 +107,7 @@ permissions:
 jobs:
   build:
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
-    if: ${{ inputs.attest_digest == '' }}
+    if: ${{ inputs.attest_digest == '' && inputs.nats_source_candidate == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
@@ -118,7 +128,8 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       kept: ${{ steps.kept.outputs.kept }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BUILT_SHA }}
           # This job never pushes with git.
@@ -166,7 +177,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-contract-order-step-keeps-its-pre-cutover-branch
-      - name: Read the contract entries' merge order
+      - &contract_order
+        name: Read the contract entries' merge order
         id: contract_order
         run: |
           if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then
@@ -181,7 +193,8 @@ jobs:
           fi
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - &buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
           cleanup: false
@@ -304,7 +317,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
   attest:
     needs: build
-    if: ${{ !cancelled() && inputs.publish && github.event_name != 'merge_group' && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    if: ${{ !cancelled() && inputs.publish && inputs.nats_source_candidate == '' && github.event_name != 'merge_group' && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:
@@ -317,3 +330,130 @@ jobs:
         with:
           subject-name: ${{ inputs.image || needs.build.outputs.image }}
           subject-digest: ${{ inputs.attest_digest || needs.build.outputs.digest }}
+
+  # why: .github/ci-notes/ci-job-worker-image.md#why-source-proof-cannot-publish-or-attest
+  source-input:
+    if: inputs.nats_source_candidate != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Refuse a source proof that could publish or attest
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          ATTEST_DIGEST: ${{ inputs.attest_digest }}
+          ATTEST_IMAGE: ${{ inputs.image }}
+        run: |
+          if [ "$PUBLISH" != false ] || [ -n "$ATTEST_DIGEST" ] || [ -n "$ATTEST_IMAGE" ]; then
+            echo "::error::nats_source_candidate requires publish false, no attest_digest and no image"
+            exit 64
+          fi
+
+  # why: .github/ci-notes/ci-job-worker-image.md#why-source-proof-loads-and-inspects-the-candidate-worker-image
+  source-worker-image:
+    needs: source-input
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # the Bazel cache
+    env:
+      BUILT_SHA: ${{ github.sha }}
+    steps:
+      - *checkout
+      - *contract_order
+      - *buildx
+      - name: Set up Go for image source inspection
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      - name: Prove NATS source in the worker image
+        env:
+          NATS_IMAGE_SOURCE_JSON: ${{ inputs.nats_source_candidate }}
+          LEGION_REVISION: ${{ github.sha }}
+          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+          PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
+          PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
+          OUT: ${{ runner.temp }}/bazel-test/worker-image-source-1
+        run: |
+          # Bazel records its client's environment in the retained build events.
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          mkdir -p "$OUT"
+          LEGION_TEST_RUNTIME_ID=$(sha256sum -- .github/workflows/worker-image.yaml .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
+          export LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
+          bazel test --config=ci --test_timeout=1800 --test_env=HOME \
+            --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER \
+            --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION \
+            --test_env="NATS_IMAGE_SOURCE_JSON=$NATS_IMAGE_SOURCE_JSON" \
+            --nozip_undeclared_test_outputs --nobuild_event_json_file_path_conversion \
+            --build_event_json_file="$OUT/bep.json" \
+            --execution_log_compact_file="$OUT/execution-log.binpb.zst" \
+            //packages/daemon:worker_image
+      - name: Keep the proof's test log and image evidence beside its build events
+        if: always()
+        env:
+          OUT: ${{ runner.temp }}/bazel-test/worker-image-source-1
+        run: |
+          [ -f "$OUT/bep.json" ] || exit 0
+          jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri | ltrimstr("file://")' "$OUT/bep.json" |
+            while IFS= read -r log; do
+              dir=$(dirname -- "$log")
+              [ -d "$dir" ] || continue
+              relative=${dir#*/testlogs/}
+              mkdir -p "$OUT/testlogs/$relative"
+              cp -RL -- "$dir/." "$OUT/testlogs/$relative/"
+            done
+      - name: Upload the worker source proof evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-bep-worker-image-source-1
+          path: ${{ runner.temp }}/bazel-test/worker-image-source-1
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # why: .github/ci-notes/ci-job-worker-image.md#why-source-proof-cannot-publish-or-attest
+  source-intake-images:
+    needs: source-input
+    permissions: &source_call_permissions
+      contents: read
+      id-token: write # the Bazel cache
+    uses: ./.github/workflows/ci-job-merge-window-image.yaml
+    with:
+      job: intake-images
+      ci-ok-changes: ""
+      nats-source-candidate: ${{ inputs.nats_source_candidate }}
+    secrets: &source_call_secrets
+      LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
+      LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
+      LEGION_CACHE_WRITER_ROLE: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+
+  # why: .github/ci-notes/ci-job-worker-image.md#why-source-proof-cannot-publish-or-attest
+  source-merge-window-image:
+    needs: source-input
+    permissions: *source_call_permissions
+    uses: ./.github/workflows/ci-job-merge-window-image.yaml
+    with:
+      job: merge-window-image
+      ci-ok-changes: ""
+      nats-source-candidate: ${{ inputs.nats_source_candidate }}
+    secrets: *source_call_secrets
+
+  # why: .github/ci-notes/ci-job-worker-image.md#why-source-proof-cannot-publish-or-attest
+  source-envoy-smoke:
+    needs: source-input
+    permissions: *source_call_permissions
+    uses: ./.github/workflows/ci-job-envoy-smoke.yaml
+    with:
+      ci-ok-changes: ""
+      nats-source-candidate: ${{ inputs.nats_source_candidate }}
+    secrets: *source_call_secrets

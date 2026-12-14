@@ -9,51 +9,46 @@ all_files()
 # its image target. Its data are the Dockerfile, the .dockerignore that shapes the
 # context (the root's), and every source a COPY, ADD or RUN bind mount of the Dockerfile reads, a
 # directory by its tree, so a change to any of them reaches this target;
-# .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile. A directory whose
+# .github/scripts/check-image-trigger-paths.sh finds the target by the `--file` its args name and
+# holds the list to the Dockerfile. A directory whose
 # Go test files or testdata the .dockerignore drops is held by its context_tree (bazel/go/defs.bzl,
 # context_files), so a change to those alone reaches no image target, as it reaches no build's
 # context. The job keeps its step for the build, which pushes on every run but a merge group's:
 # the same workflow pushes release.yaml's images, and that step's provenance, metadata and cache
-# settings guard what a release pins. This target runs the same build (the context, the
-# Dockerfile, the platform, the four build arguments) with no output, so it proves the build;
+# settings guard what a release pins. This target runs, through
+# .github/scripts/build-worker-image.py, the same build (the context, the Dockerfile, the
+# platform, the four build arguments) with no output, so it proves the build;
 # after that step, on the job's builder (--test_env=HOME), it reads that build's cache.
 # The unit passes the build arguments with --test_env, as the step computes them: the built
 # commit, the contract entries' merge order (scripts/daemon-contract-order.sh over git history,
 # an input no file holds) and the two plugin versions.
+# worker-image.yaml's source-worker-image job passes NATS_IMAGE_SOURCE_JSON too: the helper then
+# stages the candidate with .github/scripts/nats-image-source.py, which edits the daemon, Envoy and
+# infra manifests of its copy of the context, and builds, loads and inspects the candidate image
+# alone. So the data hold both scripts and //:go_work, the workspace files and every module's
+# go.mod and go.sum, infra's and tools' among them.
 # keep
 step_test(
     name = "worker_image",
     timeout = "eternal",
     command = [
-        "docker",
-        "buildx",
-        "build",
+        "python3",
+        ".github/scripts/build-worker-image.py",
         "--file",
         "packages/daemon/docker/worker.Dockerfile",
-        "--platform",
-        "linux/amd64",
-        "--provenance=false",
-        "--build-arg",
-        "LEGION_REVISION",
-        "--build-arg",
-        "LEGION_CONTRACT_ORDER",
-        "--build-arg",
-        "PI_LEGION_VERSION",
-        "--build-arg",
-        "PI_ENVOY_VERSION",
-        ".",
     ],
     data = [
         "docker/worker.Dockerfile",
         # packages/daemon, its docker/ directory among it.
         ":context_tree",
+        "//.github/scripts:build-worker-image.py",
+        "//.github/scripts:nats-image-source.py",
         "//:.dockerignore",
         "//:.omp-pin",
         # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
         # workspace manifest the install stage copies.
         "//:bun_install_inputs",
-        "//:go.work",
-        "//:go.work.sum",
+        "//:go_work",
         "//packages/cipher-client:tree",
         "//packages/claude-envoy:tree",
         "//packages/contracts:context_files",
@@ -69,8 +64,6 @@ step_test(
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:third-party-notices.ts",
         "//skills:tree",
-        "//tools:go.mod",
-        "//tools:go.sum",
         # tools/moves/cmd and tools/moves/internal, which the go-source stage copies for
         # legion-carry, by the context_files of each package the .dockerignore keeps: not
         # internal/testrepo or internal/splittest, the test-only packages it drops.

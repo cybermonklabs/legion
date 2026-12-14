@@ -19,9 +19,9 @@ name: CI jobs merge-window-image and intake-images
 # receiver and processor for amd64 and arm64 on native runners. Each image is held to its one
 # binary and entrypoint and started with --help.
 #
-# Each job's last step reports ci-ok for its caller: on a merge-group run its own result
-# decides, so it posts a failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for them.
+# The configured-CI path ends with ci-ok for its caller: on a merge-group run each job's own
+# result decides, so it posts a failing ci-ok at once (.github/actions/ci-ok-report).
+# Candidate source proofs retain artifacts instead of reporting a configured-plan verdict.
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -41,10 +41,15 @@ on:
         required: true
       ci-ok-changes:
         description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+          `.github/workflows/ci.yaml#toJSON(needs.changes)` for configured CI and its ci-ok
+          report; pass an empty string for a candidate source proof, which reports no ci-ok.
         type: string
         required: true
+      nats-source-candidate:
+        description: Candidate NATS source JSON for a nonpublishing image proof; empty keeps configured CI unchanged.
+        type: string
+        required: false
+        default: ""
 
 jobs:
   merge-window-image:
@@ -60,6 +65,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - &source_go
+        name: Set up Go for candidate image BuildInfo
+        if: inputs.nats-source-candidate != ''
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -70,15 +84,31 @@ jobs:
       # checkout (its command is `docker buildx build --load --provenance=false`, tagged
       # MERGE_WINDOW_IMAGE), with every file it copies in its data; the job publishes nothing.
       - name: Build the merge window worker's image
+        if: inputs.nats-source-candidate == ''
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: merge-window-image
           changes: ${{ inputs.ci-ok-changes }}
           unit: merge-window-image
+      - name: Prove candidate source in final nonpublishing images
+        if: inputs.nats-source-candidate != ''
+        env: &source_env
+          NATS_IMAGE_SOURCE_JSON: ${{ inputs.nats-source-candidate }}
+          WORKFLOW_FILE: ${{ job.workflow_file_path }}
+        run: bash .github/scripts/nonworker-image-source-ci.sh merge-window "$RUNNER_TEMP/bazel-test/nats-source-${{ github.job }}"
+      - &source_artifact
+        name: Keep candidate image source evidence
+        if: always() && inputs.nats-source-candidate != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-bep-nats-source-${{ github.job }}-1
+          path: ${{ runner.temp }}/bazel-test/nats-source-${{ github.job }}
+          include-hidden-files: true
+          if-no-files-found: error
 
       - name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.nats-source-candidate == ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: merge-window-image
@@ -97,6 +127,7 @@ jobs:
       CONFIGURED_GROUP: intake-images/processor-amd64
     steps:
       - *checkout
+      - *source_go
       - &intake_setup_bazel
         name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -104,15 +135,22 @@ jobs:
       # The target checks the normal image before adding the canonical Bazel receiver to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
       - name: Check the processor image and actual-receiver image control
+        if: inputs.nats-source-candidate == ''
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: intake-images
           changes: ${{ inputs.ci-ok-changes }}
           unit: processor-amd64
+      - &processor_source_proof
+        name: Prove candidate source in final nonpublishing images
+        if: inputs.nats-source-candidate != ''
+        env: *source_env
+        run: bash .github/scripts/nonworker-image-source-ci.sh intake-processor "$RUNNER_TEMP/bazel-test/nats-source-${{ github.job }}"
+      - *source_artifact
       - &intake_report
         name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.nats-source-candidate == ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: intake-images
@@ -130,17 +168,21 @@ jobs:
       CONFIGURED_GROUP: intake-images/processor-arm64
     steps:
       - *checkout
+      - *source_go
       - *intake_setup_bazel
       # why: .github/ci-notes/ci-job-merge-window-image.md#the-intake-processors-image
       # The target checks the normal image before adding the canonical Bazel receiver to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
       - name: Check the processor image and actual-receiver image control
+        if: inputs.nats-source-candidate == ''
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: intake-images
           changes: ${{ inputs.ci-ok-changes }}
           unit: processor-arm64
+      - *processor_source_proof
+      - *source_artifact
       - *intake_report
 
   intake-images-amd64:
@@ -155,20 +197,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *source_go
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
       # why: .github/ci-notes/ci-job-merge-window-image.md#the-intake-receivers-image
       # The target checks the normal image before adding the canonical Bazel listener to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
       - name: Check the receiver image and actual-listener image control
+        if: inputs.nats-source-candidate == ''
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: intake-images
           changes: ${{ inputs.ci-ok-changes }}
           unit: amd64
+      - &receiver_source_proof
+        name: Prove candidate source in final nonpublishing images
+        if: inputs.nats-source-candidate != ''
+        env: *source_env
+        run: bash .github/scripts/nonworker-image-source-ci.sh intake-receiver "$RUNNER_TEMP/bazel-test/nats-source-${{ github.job }}"
+      - *source_artifact
       - name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.nats-source-candidate == ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: intake-images
@@ -187,20 +237,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *source_go
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
       # why: .github/ci-notes/ci-job-merge-window-image.md#the-intake-receivers-image
       # The target checks the normal image before adding the canonical Bazel listener to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
       - name: Check the receiver image and actual-listener image control
+        if: inputs.nats-source-candidate == ''
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: intake-images
           changes: ${{ inputs.ci-ok-changes }}
           unit: arm64
+      - *receiver_source_proof
+      - *source_artifact
       - name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.nats-source-candidate == ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: intake-images

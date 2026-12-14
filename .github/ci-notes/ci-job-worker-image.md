@@ -32,7 +32,7 @@ build on each push of a pull request was waste.
 
 The event term in the job's `if:` keeps the build off pull requests and ordinary dispatches of ci.yaml.
 The output is not narrowed by event: check-image-trigger-paths.sh refuses that for a job whose called workflow publishes an image.
-worker-image.yaml still publishes for `release.yaml` and for a dispatch of worker-image.yaml itself, whose `publish` input defaults to true.
+worker-image.yaml still publishes for `release.yaml` and for a dispatch of worker-image.yaml itself, whose `publish` input defaults to true, when `nats_source_candidate` is empty.
 The checker reads the event term (`.github/scripts/check-image-trigger-paths.sh#gate_outputs`) and holds the admitted triggers to the build's inputs.
 
 The re-run term. `github.run_attempt == '1'` is the form rule 13 of check-workflow-files.sh gives a
@@ -123,8 +123,9 @@ A failed or cancelled attest-only call remains refused even with `kept=true`, as
 The CI calls set `publish: false`, so the kept step skips and they push and attest nothing.
 A `workflow_dispatch` run also leaves both inputs unset and keeps the default `publish: true`, unless the caller changes it.
 A dispatch attests only an image it built and pushed; when it keeps an existing image it attests nothing.
-The build job runs when `attest_digest` is empty, including `release.yaml`'s build-only call.
-`.github/scripts/check-image-trigger-paths.sh` admits this call-mode term.
+The build job runs when `attest_digest` and `nats_source_candidate` are both empty, including `release.yaml`'s build-only call.
+A source-proof dispatch sets `nats_source_candidate`, so the build job, and with it every push, kept read and digest record, skips ([its section](#why-source-proof-cannot-publish-or-attest)).
+`.github/scripts/check-image-trigger-paths.sh` admits these two call-mode terms.
 
 ## Why the workflow declares these permissions
 
@@ -369,8 +370,10 @@ The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `
 
 `.github/ci/configurations.json` declares `worker-image/worker-image`, whose targets are the image target `//packages/daemon:worker_image` and the job's step files `//.github/ci/jobs:worker-image_steps`.
 The changes job sets the `worker_image` output from that configured population ([its section](#why-the-job-runs-on-merge-groups-and-the-daily-full-run)).
-The image target runs the same build as the build step (the context, the Dockerfile, the platform, the four build arguments) with no output, and its data hold every file the build copies, so the change that reached it is the one the build step built.
-The steps "Set up Bazel" and "Build the image target with Bazel" run only where the changes job's `bazel_units` output lists that unit, which `ci.yaml`'s merge-group and daily calls pass in `ci-ok-changes`; `release.yaml`'s calls and a dispatch run no Bazel.
+`.github/scripts/build-worker-image.py --file packages/daemon/docker/worker.Dockerfile` is the target's command, and `check-image-trigger-paths.sh` finds the target by that `--file`.
+With `NATS_IMAGE_SOURCE_JSON` empty or unset, the helper runs the same Docker command the target always ran, with no output: the context, Dockerfile, platform and four build arguments match the build step.
+Its data hold every file the build copies, so the change that reached it is the one the build step built.
+The steps "Set up Bazel" and "Build the image target with Bazel" run only where the changes job's `bazel_units` output lists that unit, which `ci.yaml`'s merge-group and daily calls pass in `ci-ok-changes`; `release.yaml`'s calls and a dispatch run no Bazel in the build job.
 They run after the build step, on the job's builder (`--test_env=HOME`, where setup-buildx-action left it), so the target reads that build's cache, and the unit hands it the build arguments the build step computed (`--test_env`).
 The build step stays the image's build: its provenance, metadata and cache settings guard what a release pins.
 
@@ -423,12 +426,21 @@ No pull request builds that image now.
 The router's job runs on merge groups and the daily full run ([its section](#why-the-job-runs-on-merge-groups-and-the-daily-full-run)), and neither call pushes an image ([its section](#why-a-merge-group-pushes-and-attests-nothing)).
 A branch commit may have no published `sha-` tag.
 The e2e run of a kind proof makes sure a build of its own commit runs, whether or not the tag exists: it waits on a dispatched build of that commit that is queued, in progress or has succeeded, and dispatches one when there is none.
-When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which reads worker-image.yaml's dispatched runs of the run's commit (`github.sha`), dispatches worker-image.yaml on the run's branch (`github.ref_name`) when none of them can be reused, and waits for the success of the `build` job of the run it took.
+When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which reads worker-image.yaml's dispatched runs of the run's commit (`github.sha`), dispatches worker-image.yaml on the run's branch (`github.ref_name`) when none of them can be reused, and waits for the `build` job of the run it took to publish the image.
 That job builds the image, runs `legion probe-image` on it and pushes its tag, or keeps the image the tag already names, which the build that pushed it probed ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
 The script does not wait for the run's `attest` job, which gives the proof nothing it reads: the proof reads the `sha-` tag by digest and verifies no attestation.
-While the run's jobs list a `build` job that has not started, that job waits in its commit's build group or for a runner, and a run of `$SHA` listed completed with success, or the success of the `build` job of the oldest other run of `$SHA` queued or in progress that the script has not waited on, ends the wait with success too, as the end of this section says.
+While the run's jobs list a `build` job that has not started, that job waits in its commit's build group or for a runner, and a run of `$SHA` listed whose `build` job published, or the publishing `build` job of the oldest other run of `$SHA` queued or in progress that the script has not waited on, ends the wait with success too, as the end of this section says.
 The proof job's `if:` is `!cancelled() && needs.select.result == 'success' && (needs.head-worker-image.result == 'success' || needs.head-worker-image.result == 'skipped')`.
-Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful `build` job of its commit built.
+Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no `build` job of its commit published.
+
+A `build` job published the image only where it completed with success and so did its "Record digest" step.
+That step runs only where `publish` is true outside a merge group, and fails unless the build step pushed a digest or the kept step read the one the commit's tag names, so a kept image counts and a run with `publish: false` does not.
+A run with `nats_source_candidate` skips its `build` job and completes with success all the same.
+The script reads the step from each job list it already reads, the `build` job's `steps`, and reads the jobs of each listed run that completed with success before it takes that run.
+A run whose `build` job completed without publishing is passed over: the script takes it neither as a success, nor as a holder, nor as a run to wait on.
+If the script had already begun waiting on a reused run when its `build` job skipped or succeeded without publishing, it passes that run over, reads the complete list once again and uses the same selection: an existing publishing run, an untried live run, or its one dispatch.
+A run the script dispatched itself that records no digest still fails the wait: the script never dispatches a second replacement or treats missing publication as success.
+Only cancelled builds count toward the three cancellation moves; passing over a manual proof does not consume one.
 
 Only a row that is `dispatch_only` may carry the key, and the selector refuses it on any other row.
 A label run checks out a pull request's merge commit and the nightly main's head, and neither is a branch to dispatch the build on.
@@ -436,8 +448,8 @@ A label run checks out a pull request's merge commit and the nightly main's head
 Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
 Before selecting a reusable run, `.github/scripts/workflow-run-pages.jq` checks that every page gives the same nonnegative integer `total_count`, that the distinct run IDs account for that count, and that no ID occurs twice.
 It refuses a count of 1,000 or more, GitHub's cap for a filtered workflow-run list, even when every returned row has a different ID.
-The worker-image script waits on one of the listed runs that completed with success, else on the oldest that is queued or in progress, and dispatches nothing.
-A run of `$SHA` that ended any other way is not reused, since the run whose `build` job the proof waits for must also end in success, and the script dispatches a new build once, as below.
+The worker-image script takes the newest listed run whose `build` job published, else waits on the oldest that is queued or in progress, and dispatches nothing.
+A run of `$SHA` that ended any other way, a success that published nothing among them, is not reused, since the run whose `build` job the proof waits for must publish, and the script dispatches a new build once, as below.
 It prints which case it took, the reused run's id and URL or the dispatched run's, so the e2e log names the build the proof waited on.
 When GitHub refuses every read of that list, the script cannot tell whether a build of `$SHA` already runs, and exits 1 without dispatching.
 An incomplete, capped or otherwise invalid list fails with its reason, without a retry or dispatch.
@@ -446,7 +458,7 @@ In particular, an omitted build of `$SHA` is not evidence that the build must be
 Only a run of `$SHA` itself can stand in for the build.
 A build pushes the `sha-` tag of the commit it checked out, and the proof reads the tag of its own commit, so a run of any other commit, an older head of the branch or main's, builds an image the proof never reads.
 The list query names `$SHA` as its `head_sha`, and the run's `head_sha` check below holds a reused run, and one the script moves to after a cancelled build, to `$SHA` as it holds a dispatched one.
-A success the list names after the script has taken its run, and the success of the holder's `build` job (the end of this section), are taken on the list query's `head_sha=$SHA` filter alone, since no read of that run follows them.
+A published run the list names after the script has taken its run, and the holder's `build` job publishing (the end of this section), are taken on the list query's `head_sha=$SHA` filter and that run's jobs, since no read of the run itself follows them.
 
 Two proofs at one head dispatched within the same few seconds can both find no run and both dispatch a build.
 [`scripts/e2e/docs/issue-pod-start-kind.md`](../../scripts/e2e/docs/issue-pod-start-kind.md) therefore dispatches the second proof at a head only once the first e2e run's `head-worker-image` job has printed its build run, which the second then finds and waits on.
@@ -482,10 +494,114 @@ The build job's concurrency group is the built commit ([above](#why-the-build-is
 A kind proof dispatched on main is such a dispatch beside `release.yaml`'s build of main's head, and that section says how the two end.
 
 That wait can outlast the step's limit, and the run that holds the group completes only after its `attest` job, so the script does not wait for that run to complete.
-Once the run's jobs list a `build` job that has not started, the script reads the list of runs again: a run of `$SHA` there completed with success ends the wait, and else the script takes the holder, the oldest one there queued or in progress that it has not waited on, since a successful `build` job of `$SHA` built or kept its image.
+Once the run's jobs list a `build` job that has not started, the script reads the list of runs again: a run of `$SHA` there whose `build` job published ends the wait, and else the script takes the holder, the oldest one there queued or in progress that it has not waited on or passed over, since a `build` job of `$SHA` that published built or kept its image.
 The holder's build need not hold the group: a `build` job queued for a runner holds its commit's group, so when the script's own run is the oldest live run of `$SHA`, its own build holds the group while it waits for a runner, and the holder's waits behind it.
-From the next round the script reads the holder's jobs instead of the list, and the success of the holder's `build` job ends the wait with success, whatever the holder's own status, naming the holder and the job.
-That job's end without success, or jobs that list no `build` job, send the script back to the list.
+From the next round the script reads the holder's jobs instead of the list, and the holder's `build` job publishing ends the wait with success, whatever the holder's own status, naming the holder and the job.
+That job's end without success, or jobs that list no `build` job, send the script back to the list, and its success without publishing, or its skip, passes the holder over too.
 While the run's jobs list no `build` job, none waits in the group yet, and the script reads the run alone, to tell whether it ended.
-So each round reads the run's jobs and at most one more, the run, the list or the holder's jobs, except a round that reads the `build` job completed cancelled: that round reads the list again up to `MOVE_READS` times, `WAIT_SECONDS` apart, then the run it moves to once, if it moves to one.
+So each round reads the run's jobs and at most one more, the run, the list or the holder's jobs, and the jobs of each run the list names completed with success that it has not passed over, except a round that reads the `build` job completed cancelled: that round reads the list again up to `MOVE_READS` times, `WAIT_SECONDS` apart, then the run it moves to once, if it moves to one.
+Passing over a reused nonpublishing run makes one complete-list read, followed by the selected run's head read, with the existing first-dispatch read bounds where it starts a run.
+Unknown or incomplete lists still fail without a dispatch.
+The shared selection step reads the head before it accepts a completed publishing run or waits on a live or newly dispatched run.
+
+## Why source proof cannot publish or attest
+
+Both `workflow_call` and `workflow_dispatch` accept `nats_source_candidate`, an optional JSON string whose default is `""`.
+No candidate identity is a production default.
+With it empty, the `build` and `attest` jobs run as they always did, and the five source jobs below skip.
+`publish` still defaults to `true`, so a source-proof dispatch sets `publish: false` explicitly.
+
+A candidate skips the `build` job outright: its `if:` requires `nats_source_candidate == ''` beside `attest_digest == ''`.
+No registry login, kept read, publishing build or digest record runs, and the call's `ref`, `image`, `digest` and `kept` outputs stay empty.
+The `attest` job also requires the input empty, so a candidate passed to an attest-only call attests nothing either.
+
+The `source-input` job runs only with a candidate, holds no permissions, and exits 64 unless `publish` is `false` and `attest_digest` and `image` are empty.
+So a candidate beside `publish: true`, or beside an attest-only call's inputs, fails the run instead of skipping it quietly.
+The other source jobs `needs:` it, so none of them starts after a refusal, and none runs when the input is empty.
+The JSON itself is checked by the shared staging helper before any image build.
+
+With a valid candidate, `source-worker-image` proves the worker image, and three jobs call existing reusable workflows: `ci-job-merge-window-image.yaml` with `job: intake-images`, the same file with `job: merge-window-image`, and `ci-job-envoy-smoke.yaml`.
+Each call passes the candidate as its typed string input `nats-source-candidate`, an empty `ci-ok-changes`, and the cache secrets.
+Each grants only `contents: read` and the `id-token: write` its Bazel cache sign-in needs, so no source job holds `packages: write` or `attestations: write`.
+These are explicit image proofs: no new runner, workflow file, pull-request or merge-group selector, or dispatch of the whole of ci.yaml.
+The three calls still leave their called files under rule 12 of `check-workflow-files.sh`: `ci_workflow_rules.py#dispatch_only_calls` reads a call that `needs:` only a job whose `if:` is exactly `inputs.<name> != ''`, on an input only a dispatch can set, as a call made on a dispatch alone, which adds no push to the file's runs.
+
+The candidate reaches a step only through `env:` (`NATS_IMAGE_SOURCE_JSON`) and Bazel's quoted `--test_env="NATS_IMAGE_SOURCE_JSON=$NATS_IMAGE_SOURCE_JSON"`, and a reusable workflow only through its typed input.
+No JSON is interpolated into shell source.
+
+A source proof's run completes with success while its `build` job skips, and `.github/scripts/dispatch-worker-image.sh` takes no such run as a kind proof's image build ([its section](#why-a-kind-proof-dispatches-the-build-of-its-own-head-first)).
+
+## Candidate source input
+
+`nats_source_candidate` is a JSON object encoded as one string, not a configuration-file path.
+It requires these fields from the reviewed candidate's source record:
+
+- `importpath`: `github.com/nats-io/nats.go`, preserving the original import identity.
+
+- `required_version`: the original module version being replaced.
+
+- `replacement_path` and `replacement_version`: the exact versioned replacement module.
+
+- `replacement_commit` and `candidate_tree`: full Git object IDs from the reviewed source.
+
+- `sum` and `go_mod_sum`: the module zip and `go.mod` `h1:` checksums.
+
+Staging verifies the downloaded zip and `go.mod` checksums, checks Go's origin commit when supplied, and records the supplied source identities.
+It does not reconstruct a Git tree from the module zip.
+Each final binary's observed dependency must match the original version and replacement path, version and zip checksum.
+
+The shared CLI is `.github/scripts/nats-image-source.py stage --candidate-json JSON --source CHECKOUT --dest CONTEXT --out EVIDENCE` or `inspect --candidate-json JSON --image IMAGE --out EVIDENCE --binary /final/path`.
+Repeat `--binary` for the complete product census; `--require-sdk` and `--no-sdk` annotate those same paths.
+An extracted and parsed binary with the wrong source receives exit 65 and `source-selection-refusal`.
+Invalid arguments receive exit 64; build, extraction, parsing and cleanup failures are not source-selection controls.
+
+The `tooling-checks` unit also runs the helper regressions.
+Its Go setup reads `go.work`, and the staging/BuildInfo tests use real fixture modules from an isolated file proxy without a Docker service or network download.
+The separate worker cleanup regression checks a failed partial export's owned tag.
+
+## Why source proof loads and inspects the candidate worker image
+
+`source-worker-image` runs the existing `//packages/daemon:worker_image` target directly with `--config=ci`, the candidate and the four build arguments, and keeps its build events beside the test log and outputs in the `bazel-bep-worker-image-source-1` artifact.
+It does not hand arbitrary arguments to `.github/actions/bazel-test`, which still runs only an immutable configured-group plan.
+It reuses the `build` job's checkout, contract-order step and BuildKit setup through YAML aliases, so it builds the same commit with the same stamp on the same pinned builder.
+It keeps the `build` job's 30 minutes and the target's test timeout at 1800 s; a measured run would justify any other bound.
+The target's data include both helpers, the Docker context and `//:go_work`, which holds all three consuming manifest pairs, the root workspace files and the unchanged tools manifest pair.
+
+`.github/scripts/build-worker-image.py` first calls `.github/scripts/nats-image-source.py stage` to copy a disposable context and apply the same verified versioned replacement in Envoy, daemon and infra.
+Staging changes no manifest in the checkout, no Dockerfile and no tools pin.
+The worker recipe keeps its root workspace: its go-modules stage drops only `./packages/envoy/infra`, retaining daemon, Envoy and tools.
+The same download, notices and final compile stages read those staged manifests.
+The existing revision, contract-order and plugin-version build arguments reach the candidate build unchanged.
+
+The helper builds one image, the candidate, from the staged context with the existing worker Dockerfile, `linux/amd64`, `--provenance=false` and `--load`, never `--push`.
+Its private local tag is unique to the helper's scratch directory.
+The helper disables build metadata provenance in source mode and writes the build's command, log, image ID and metadata to the target's undeclared outputs.
+It adds no candidate cache export or release record.
+With the input empty the target's build has no output, and the workflow's production tags, stamp and plugin inputs, layer-cache settings, kept-image decisions and attestation rules are unchanged.
+
+The final runtime `COPY` destinations, rather than the Go build-stage paths or a presumed `/usr/local/bin` path, define the product binary census:
+
+| Final runtime file | Build source | Source assertion |
+| --- | --- | --- |
+| `/opt/legion/bin/legion` | `packages/daemon/cmd/legion` | NATS must be present and use the candidate replacement. |
+| `/opt/legion/bin/agent-secrets` | `packages/envoy/cmd/cipher` | Record actual NATS presence or absence; any present dependency must use the candidate replacement. |
+| `/opt/legion/bin/legion-carry` | `tools/moves/cmd/legion-carry` | NATS must be absent. |
+
+The inspector call lists all three binaries.
+The shared inspector reads the actual loaded image, creates a container without starting it, extracts the final runtime files and retains their SHA-256 values and raw/parsed `go version -m -json` BuildInfo.
+It checks any observed original NATS dependency against the candidate replacement path, version and h1 sum.
+Third-party tools that do not build from this checkout are not product binaries in this census.
+No image binary is executed by the inspector; the Dockerfile's existing runtime probes still gate the build.
+
+This job proves the candidate worker image's selection and nothing more: it builds no unreplaced worker image and runs no worker-specific negative.
+The image-level negative of the source proof is the intake receiver's and processor's upstream control (`nonworker-image-source.sh#nats_source_upstream_control`): an actual unreplaced image's actual binary must reach the inspector's exit-65 `source-selection-refusal`, beside the shared inspector's own regression tests.
+
+The `bazel-bep-worker-image-source-1` artifact retains `bep.json`, the execution log, the target's `test.xml` and `test.log`, and its undeclared outputs.
+Those outputs contain `build-inputs.json`, `proof.json`, `stage.log`, `stage/`, and `candidate/`: `build-command.json`, `build.log`, `image.id`, `build-metadata.json`, `inspector.log`, `inspector.exit` and `inspect/`.
+The inspector's `inspect/binaries/000/`, `001/` and `002/` directories retain the extracted binaries and their raw/parsed BuildInfo beside `inspect/report.json`.
+Source, candidate, manifest-before/after and actual-staged-change receipts come from staging; final binary hashes and the actual image identity come from inspection.
+The artifact collection runs after failure too, before the runner is discarded.
+The helper registers its unique local tag before starting the build, so cleanup attempts that tag even when an export loads it and then fails before writing an image ID or metadata.
+Build/setup failures remain exit 1, including a Docker build that returns 65; only a shared-inspector source refusal can supply source exit 65.
+It removes no caller-owned tag, and its scratch context stays under `TMPDIR` or `TEST_TMPDIR`.
 

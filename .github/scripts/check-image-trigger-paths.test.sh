@@ -548,6 +548,37 @@ call_modes "$root" "if: \"!cancelled() && Inputs.MODE == ''\"" ""
 run_check "$root"
 check "any letter case reads the same, as GitHub compares" "$(is "$status" 0)"
 
+# worker-image.yaml's shape: its build job runs only where neither the attest-only call's input
+# nor the source proof's is set, the second a workflow_dispatch input too, and a job beside it
+# that builds nothing tests that input in a way no gate of a build may.
+root=$(fixture call-mode-two-inputs)
+call_modes "$root" "if: \${{ inputs.mode == '' && inputs.candidate == '' }}" ""
+python3 - "$root/.github/workflows/image.yaml" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+text = text.replace(
+    '        default: ""\n',
+    '        default: ""\n      candidate:\n        type: string\n        required: false\n        default: ""\n',
+    1,
+)
+text = text.replace(
+    "  pull_request:\n",
+    '  workflow_dispatch:\n    inputs:\n      candidate:\n        type: string\n        default: ""\n  pull_request:\n',
+    1,
+)
+text += "  proof:\n    if: inputs.candidate != ''\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo proof\n"
+open(path, "w").write(text)
+PY
+run_check "$root"
+check "a build job gated on two call modes passes" "$(is "$status" 0)"
+check "  and still checks the call that leaves both unset" "$(contains "$out" 'against .github/workflows/release.yaml on.push.paths (jobs.build)$')"
+sed -i "s|inputs.mode == '' && inputs.candidate == ''|inputs.mode == '' \|\| inputs.candidate != ''|" \
+  "$root/.github/workflows/image.yaml"
+run_check "$root"
+check "  while the build gated on the source input being set is refused" "$(is "$status" 1)"
+check "  quoting that disjunction" "$(contains "$out" "jobs.docker builds or calls an image, and its if: is narrowed by \`inputs.mode == '' || inputs.candidate != ''\`")"
+
 # A build job whose call mode stands beside the closed and draft event terms, as worker-image.yaml's
 # build job's did while pull requests called it. The draft term still needs every pull request
 # trigger that runs the build to list ready_for_review.

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for rules 12 to 19 of `check-workflow-files.sh`, the rules of `ci_workflow_rules.py` that
 # hold ci.yaml's router and the workflows beside it: no push condition in a job or step condition of
-# ci.yaml or a file only ci.yaml calls (12), the re-run term in every job's `if:` (13), the cache
+# ci.yaml or a file only ci.yaml and another workflow's dispatch-only calls call (12), the re-run
+# term in every job's `if:` (13), the cache
 # key and path
 # pairs between the fill workflows and every restore (14), no merge-group workflow but ci.yaml
 # (15), the job shapes ci-ok's accounting reads, and the verdict jobs' cancellation condition (16),
@@ -715,6 +716,87 @@ replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 
   "    if: needs.changes.outputs.app == 'true' && github.ref_name != 'main' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') &&"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
+
+# source_proof <root>: the suite call of calls_workflow, a step of suite.yaml's rows job gated on a
+# push, and proof.yaml, dispatched with an input candidate, whose source-suite job calls suite.yaml
+# behind source-input, a job that runs only where candidate is set, the shape of
+# worker-image.yaml's source-proof calls of ci.yaml's job files.
+source_proof() {
+  local root=$1
+  calls_workflow "$root"
+  replace "$root/.github/workflows/suite.yaml" "      - name: Build the app" \
+    $'      - name: Build the app\n        if: github.event_name == \'push\''
+  cat > "$root/.github/workflows/proof.yaml" <<'YAML'
+name: Proof
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        type: string
+        default: ""
+jobs:
+  source-input:
+    if: inputs.candidate != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the candidate
+        run: echo checked
+  source-suite:
+    needs: source-input
+    uses: ./.github/workflows/suite.yaml
+    with:
+      ci-ok-changes: ""
+YAML
+}
+
+echo "case: a step of a file ci.yaml alone calls gated on a push"
+root=$(fixture push-gated-called)
+calls_workflow "$root"
+replace "$root/.github/workflows/suite.yaml" "      - name: Build the app" \
+  $'      - name: Build the app\n        if: github.event_name == \'push\''
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the called file and ci.yaml" \
+  "$(has "$out" "job rows step \"Build the app\" has \`if: github.event_name == 'push'\`, which tests \`github.event_name == 'push'\`: .github/workflows/suite.yaml runs only as part of .github/workflows/ci.yaml, which runs on no push")"
+
+echo "case: the same file called besides by a job that runs on another workflow's dispatch alone"
+root=$(fixture push-gated-called-dispatch-only)
+source_proof "$root"
+run_check "$root"
+check "still fails" "$(is "$status" 1)"
+check "names the dispatch that also reaches the file" \
+  "$(has "$out" ".github/workflows/suite.yaml runs only as part of .github/workflows/ci.yaml and of a dispatch of .github/workflows/proof.yaml, which runs on no push")"
+
+# A workflow that passes the input in a call of proof.yaml, on a push, runs source-suite on that
+# push, so the gated step of suite.yaml runs there and decides something: the rule leaves the file.
+echo "case: the same input passed in a call made on a push"
+root=$(fixture push-gated-called-input-passed)
+source_proof "$root"
+replace "$root/.github/workflows/proof.yaml" $'on:\n' $'on:\n  workflow_call:\n    inputs:\n      candidate:\n        type: string\n        default: ""\n'
+cat > "$root/.github/workflows/pusher.yaml" <<'YAML'
+name: Pusher
+on:
+  push:
+    branches: [main]
+jobs:
+  proof:
+    uses: ./.github/workflows/proof.yaml
+    with:
+      candidate: '{}'
+YAML
+run_check "$root"
+check "passes: suite.yaml runs on that push too" "$(is "$status" 0)"
+check "  and its push condition is refused nowhere" "$(is "$(has "$out" "which tests \`github.event_name == 'push'\`")" false)"
+
+# Without the dispatch gate the call runs whatever starts proof.yaml.
+echo "case: the same call with no job holding it to the dispatch input"
+root=$(fixture push-gated-called-ungated)
+source_proof "$root"
+replace "$root/.github/workflows/proof.yaml" $'    needs: source-input\n' ""
+replace "$root/.github/workflows/proof.yaml" $'on:\n' $'on:\n  push:\n    branches: [main]\n'
+run_check "$root"
+check "passes: suite.yaml runs on proof.yaml's push" "$(is "$status" 0)"
+check "  and its push condition is refused nowhere" "$(is "$(has "$out" "which tests \`github.event_name == 'push'\`")" false)"
 
 # cache_workflow <root>: the shape .github/workflows/ci-caches.yaml and ci.yaml have here - a fill
 # job that looks the family's key up, builds only on a miss and saves the entry, and a restore of

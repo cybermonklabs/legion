@@ -31,6 +31,7 @@ from pathlib import Path
 
 import yaml
 
+from workflow_conditions import ConditionError, condition_text
 from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
                                   interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
@@ -408,45 +409,119 @@ def directory_workflows() -> dict:
         return _PRELOADED_WORKFLOWS
     return _read_directory_workflows()
 
+# A call of a reusable workflow that a job of another workflow makes only on that workflow's own
+# workflow_dispatch adds no push, and no event but a dispatch, to the called file's runs, so the
+# push-condition rule still reads the called file. One shape is read so, worker-image.yaml's
+# source-proof calls: the calling job has no `if:` of its own, and its `needs:` names a job whose
+# `if:` is exactly `inputs.<name> != ''`, on an input the workflow's workflow_dispatch declares,
+# that its workflow_call declares as a string with no default or `default: ""`, or not at all,
+# and that no job of a workflow of this repository passes in a call of it. Every other trigger
+# leaves that input null and every such call leaves it "", which `!= ''` reads as false, so the
+# needed job skips there, and the calling job, which has no `if:` that could run past a skipped
+# need, skips with it.
+DISPATCH_GATE = re.compile(r"inputs\.([A-Za-z_][\w-]*) != ''")
+
+
+def dispatch_only_calls(path: str, document: dict, workflows: dict) -> set:
+    """The ids of the jobs of `document`, the workflow at `path`, that call a reusable workflow on
+    a workflow_dispatch of `document` alone (the comment above). `workflows` is every workflow of
+    this repository, read for the inputs its calls of `path` pass."""
+    found = events(document)
+    dispatch, call = found.get("workflow_dispatch"), found.get(WORKFLOW_CALL)
+    dispatched = dispatch.get("inputs") if isinstance(dispatch, dict) else None
+    dispatched = {str(name).lower() for name in dispatched} if isinstance(dispatched, dict) else set()
+    declared = call.get("inputs") if isinstance(call, dict) else None
+    declared = {str(name).lower(): spec for name, spec in declared.items()} if isinstance(declared, dict) else {}
+    passed: set = set()
+    for other in workflows.values():
+        for job in (other.get("jobs") or {}).values():
+            given = (job or {}).get("with")
+            if str((job or {}).get("uses", "")) == f"./{path}" and isinstance(given, dict):
+                passed |= {str(name).lower() for name in given}
+
+    def gates(job_id) -> bool:
+        gate = (document.get("jobs") or {}).get(job_id)
+        try:
+            match = DISPATCH_GATE.fullmatch(condition_text((gate or {}).get("if")))
+        except ConditionError:
+            return False
+        if not match:
+            return False
+        name = match.group(1).lower()
+        spec = declared.get(name, {"type": "string"})
+        return (name in dispatched and name not in passed and isinstance(spec, dict)
+                and spec.get("type") == "string" and spec.get("default", "") == "")
+
+    calls = set()
+    for job_id, job in (document.get("jobs") or {}).items():
+        job = job or {}
+        if not str(job.get("uses", "")).startswith(LOCAL_WORKFLOW) or "if" in job:
+            continue
+        needs = job.get("needs") or []
+        needs = [needs] if isinstance(needs, str) else needs
+        if isinstance(needs, list) and any(isinstance(need, str) and gates(need) for need in needs):
+            calls.add(job_id)
+    return calls
+
+
+def dispatch_only_callers() -> dict:
+    """Every reusable workflow of this repository a dispatch-only call reaches, as {its
+    repository-relative path: the workflows whose dispatch-only calls reach it}."""
+    workflows = directory_workflows()
+    callers: dict = {}
+    for path, document in workflows.items():
+        calls = dispatch_only_calls(path, document, workflows)
+        for called, jobs in workflow_callers(document).items():
+            if any(job in calls for job in jobs):
+                callers.setdefault(called, []).append(path)
+    return callers
+
+
 def ci_only_documents(documents: dict) -> dict:
-    """Of the document set, the files whose every run is a run of ci.yaml: ci.yaml itself, and
-    each workflow it calls that no other workflow of this repository calls and whose `on:`
-    declares workflow_call and nothing else.
+    """Of the document set, the files whose every run is a run of ci.yaml or a workflow_dispatch:
+    ci.yaml itself, and each workflow it calls whose `on:` declares workflow_call and nothing else,
+    and that no other workflow of this repository calls but in a dispatch-only call
+    (dispatch_only_calls).
 
     The rule below is about conditions that decide nothing because the workflow they are in has no
-    push trigger, and that reason carries to a called file only when ci.yaml is the only way
-    into it. A reusable workflow runs inside its caller's run and under its caller's event, so a
-    file two workflows call is live under each caller's events, and a file with a trigger of its
-    own has runs no caller starts at all. Both cases are in this repository today:
-    .github/workflows/docs-site.yaml is called by docs-pages.yaml as well, which runs on a push
-    to main, and docs-site.yaml's cache save step carries `github.event_name == 'push'` for that
-    caller; .github/workflows/worker-image.yaml is called by release.yaml twice. The
-    .github/workflows/ci-job-*.yaml files, which hold the steps of one ci.yaml job each, are the
-    other case: nothing else calls them and they run on workflow_call alone, so a push condition
-    in one of them decides nothing, as in ci.yaml."""
+    push trigger, and that reason carries to a called file only when ci.yaml, or a dispatch of
+    another workflow, is the only way into it. A reusable workflow runs inside its caller's run
+    and under its caller's event, so a file two workflows call is live under each caller's events,
+    and a file with a trigger of its own has runs no caller starts at all. Both cases are in this
+    repository today: .github/workflows/docs-site.yaml is called by docs-pages.yaml as well, which
+    runs on a push to main, and docs-site.yaml's cache save step carries `github.event_name ==
+    'push'` for that caller; .github/workflows/worker-image.yaml is called by release.yaml twice.
+    The .github/workflows/ci-job-*.yaml files, which hold the steps of one ci.yaml job each, are the
+    other case: they run on workflow_call alone, and nothing calls them but ci.yaml and
+    worker-image.yaml's source-proof jobs, which run on a dispatch of worker-image.yaml alone, so a
+    push condition in one of them decides nothing, as in ci.yaml."""
     called_elsewhere: set = set()
-    for path, document in directory_workflows().items():
+    workflows = directory_workflows()
+    for path, document in workflows.items():
         if path != WORKFLOW:
-            called_elsewhere |= set(called_workflows(document))
+            calls = dispatch_only_calls(path, document, workflows)
+            called_elsewhere |= {called for called, jobs in workflow_callers(document).items()
+                                 if any(job not in calls for job in jobs)}
     return {path: document for path, document in documents.items()
             if path == WORKFLOW
             or (path not in called_elsewhere and set(events(document)) == {WORKFLOW_CALL})}
 
 
 def check_push_conditions(documents: dict, problems: list) -> None:
-    """A job or a step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event,
-    or on github.ref being a branch ref, is refused. A push condition decides nothing: the
-    workflow has no push trigger. A github.ref one decides nothing on a pull request or
-    in the queue, where github.ref is the pull request's merge ref or the queue's own branch and
-    never the ref the comparison names; on a dispatch, of a branch or a tag, and on the daily
-    scheduled run, the changes job's ref step, whose shell test reads case, is what an if: reads
-    to tell whether the run is of main (the comment above). Dead code
+    """A job or a step of ci.yaml, or of a workflow only ci.yaml and dispatch-only calls call,
+    gated on a push event, or on github.ref being a branch ref, is refused. A push condition
+    decides nothing: the workflow has no push trigger. A github.ref one decides nothing on a pull
+    request or in the queue, where github.ref is the pull request's merge ref or the queue's own
+    branch and never the ref the comparison names; on a dispatch, of a branch or a tag, and on the
+    daily scheduled run, the changes job's ref step, whose shell test reads case, is what an if:
+    reads to tell whether the run is of main (the comment above). Dead code
     that reads as live is worse than none - a step held back by `if: github.event_name ==
     'push'` runs in no run of this workflow while its text says it runs on main - so a later pull
     request may not bring one back. Read off the if: text, one comparison at a time: a committer
     who writes the same test as a function call is the review's to catch. Which files it reads,
     and why it is not every file ci.yaml calls, is ci_only_documents above; each refusal names
     the file the condition is in."""
+    dispatchers = dispatch_only_callers()
     for path, document in ci_only_documents(documents).items():
         for job_id, job in (document.get("jobs") or {}).items():
             job = job or {}
@@ -454,8 +529,9 @@ def check_push_conditions(documents: dict, problems: list) -> None:
             for step, condition in refs:
                 for found in dict.fromkeys(m.group(0) for m in PUSH_CONDITION.finditer(condition)):
                     where = where_if(job_id, step)
+                    also = "".join(f" and of a dispatch of {caller}" for caller in dispatchers.get(path, []))
                     runs = (f"{WORKFLOW} runs" if path == WORKFLOW
-                            else f"{path} runs only as part of {WORKFLOW}, which runs")
+                            else f"{path} runs only as part of {WORKFLOW}{also}, which runs")
                     if PUSH_EVENT.fullmatch(found):
                         why = f"{runs} on no push"
                     else:

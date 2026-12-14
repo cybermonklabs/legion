@@ -1112,6 +1112,34 @@ harness_test(
     ],
 )
 
+# Job tooling-checks: the image-source helper's isolated manifests, real Go BuildInfo and error attribution.
+harness_test(
+    name = "nats_image_source_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "nats_image_source_test",
+    ],
+    data = [
+        "nats-image-source.py",
+        "nats_image_source_test.py",
+    ],
+    tags = ["no-sandbox"],
+)
+
+harness_test(
+    name = "build_worker_image_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "build_worker_image_test",
+    ],
+    data = [
+        "build-worker-image.py",
+        "build_worker_image_test.py",
+    ],
+)
+
 # Job tooling-checks: every changelog fragment renders (release-push.sh fold-check over the
 # packages .github/changelog-packages lists). Not a harness: the check, over the fragments each
 # listed package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
@@ -1274,6 +1302,8 @@ exports_files(
 exports_files(
     [
         "build-envoy-command.sh",
+        "build-nonworker-image.sh",
+        "build-worker-image.py",
         "bun_test_record.py",
         "bun_test_run.py",
         "check-ci-images.sh",
@@ -1333,6 +1363,9 @@ exports_files(
         "install-frozen-bun.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
+        "nats-image-source.py",
+        "nonworker-image-source-ci.sh",
+        "nonworker-image-source.sh",
         "pg-connection-ceiling.sh",
         "post-check-run.sh",
         "postgres-roundtrips.sh",
@@ -1363,6 +1396,7 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
+        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
     ],
 )
 
