@@ -15,8 +15,8 @@ package supervise
 // here too: an answer for
 // the claim's own round counts, one for any other round is refused, and a round that replaces
 // another under a turn in flight — a late turn, a restart's turn, a turn the daemon sent nothing
-// for — switches all the same. The stale-plugin lane is here as well: a stale claim, the
-// controller's among them, and a stale registration are each relaunched at once, whatever
+// for — switches all the same. The stale-plugin lane is here as well: a stale claim is relaunched
+// at its next task, and the controller out of a turn and a stale registration at once, whatever
 // contract the claim records, since that lane asks its worker nothing. The last group is the
 // claim the daemon started again in another pod while its pod round ran: the launch writes which
 // round the claim left, and the answer it had given by then, if any, is the one it gave in the

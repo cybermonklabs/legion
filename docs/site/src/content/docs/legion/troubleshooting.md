@@ -1216,7 +1216,7 @@ With no key, or a value of 0, a restart's wakes leave when they are due.
 Where a rate is set, it bounds the wakes the daemon causes a minute, with `worker_wake_burst` (1 by default) bounding how many may leave at once.
 A tree whose process has not come back yet may then be waiting its turn.
 A deployment sets its rate from a measurement of its own waves of wakes.
-A wave sustains about two thirds of the rate, because each wake waits its turn and then a random part of up to one interval more.
+Each paced wake leaves exactly one interval after the one before it, so a long wave keeps the rate.
 A wake for a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue wait in a first queue that the pacing lets out ahead of the rest, which keep one turn in four ([legion.yaml](/legion/legion/running-legion/#legionyaml)).
 The line `supervise: wake ran` of a wake that queue let out names its current `reason` (`message`,
 `death` or `sign-off`) when one stands; a restored first-queue position whose old reason cleared

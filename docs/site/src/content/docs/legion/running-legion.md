@@ -1244,12 +1244,12 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
-- **`worker_wakes_per_minute`** bounds the wakes the daemon causes a minute: the role processes it starts, and the tasks and notices it queues to wake a session that already runs.
+- **`worker_wakes_per_minute`** bounds the wakes the daemon causes a minute: the role processes it starts.
   The pacing is off unless a rate is set.
   With no key, or a value of 0, every wake leaves when it is due.
   **`worker_wake_burst`** (1 by default) is how many wakes may leave at once before the rate holds the next one back.
   A deployment sets its rate from a measurement of its own waves of wakes; the rate is per daemon.
-  The rate is a ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one interval more, so a long wave sustains about two thirds of the rate.
+  The rate is the spacing a wave keeps: each paced wake leaves exactly one interval after the one before it.
   Each paced wake waits in one of two queues.
   The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
