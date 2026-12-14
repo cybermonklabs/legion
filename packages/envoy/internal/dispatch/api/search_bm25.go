@@ -227,9 +227,7 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // While the all-kind index is missing, each body scan supplies its own kind's score from its
 // ordered scan (bm25_get_current_score), which is such an index score; a title-only candidate is
 // scored from its text on its kind's text index if that index exists, and has no text score
-// otherwise. With k1=1.2, b=0.75 and an average length of 300, a 95-token document's index and
-// text scores differ by about 1.3%, and a 2,500-token document's by about 6%. The list's other
-// keys (written_at, kind, id) order equal scores.
+// otherwise. The list's other keys (written_at, kind, id) order equal scores.
 //
 // The body list holds the candidates the body scans found, by their text's score. The title list
 // holds every candidate whose name holds every word of the query, whichever scan found it, by its
