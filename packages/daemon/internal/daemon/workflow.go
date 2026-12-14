@@ -983,7 +983,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.issueLocks = &issuelock.Locks{}
 	engineCfg.IssueLocks = w.issueLocks
 	w.engine = workflow.New(w.records, engineCfg, log)
-	w.runner = workflowcore.Runner(w.pool, workflowcore.New(w.records, w.engine)).WithClock(w.engine)
+	adapter := workflowcore.New(w.records, w.engine)
+	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine)
+	w.engine.UseCoreEvents(workflowcore.NewEvents(w.pool, w.runner, adapter))
 	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
