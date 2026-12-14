@@ -40,12 +40,12 @@ import (
 // poller never saw - a write phase that is one batch can hold its xid for less than a poll
 // interval - is judged from its statements alone; one that wrote nothing by either source holds
 // no xid to judge, and an operation none of whose transactions held one is a rig problem. Inside
-// the window the rig checks three things. Two of them read no clock and hold in every build. Its
-// shape: the window holds at most the statements the measurement declared (XidShape), and nothing
-// else. And its collaborators: none is called inside it (storetest/collabtest). For that one the
-// tracer opens the window on the transaction's own context the moment a statement's result says
-// it wrote, inline or in a batch (store.OpenXidWindow, until the transaction ends), which a
-// collaborator's decorator reads off the context of the call. The third holds where the build
+// the window the rig checks two things. Its shape reads no clock and holds in every build: the
+// window holds at most the statements the measurement declared (XidShape), and nothing else. The
+// tracer also opens the window on the transaction's own context the moment a statement's result
+// says it wrote, inline or in a batch (store.OpenXidWindow, until the transaction ends), so a
+// decorator of a collaborator can read off the context of a call that the call is inside it
+// (store.InXidWindow); no rig wraps a collaborator today. The second check holds where the build
 // judges a window's time at all (XidJudgesGaps), D6 of the INFRA-636 plan: every statement-free
 // gap is at most its bound (XidGap.Bound), and the gaps together take no longer than the
 // statements do and the time their CPUs' device softirqs may hold. A gap's bound is XidMaxGap,
@@ -81,23 +81,22 @@ import (
 // XidSoftirqGapHold of a gap's CPU time beside a counted device softirq is not counted against
 // the code (XidGap.SoftirqHold).
 //
-// What the two clock-free checks cannot see is Go work inside a window that runs no statement and
-// calls no collaborator, and the work after a write whose own result does not say it wrote. Where
-// the build judges gaps, D6 holds each of these to a gap's bound, as it holds any time of the
-// code's in the window; the race build sees none of them:
+// What the clock-free check cannot see is Go work inside a window that runs no statement, and the
+// work after a write whose own result does not say it wrote. Where the build judges gaps, D6 holds
+// each of these to a gap's bound, as it holds any time of the code's in the window; the race build
+// sees none of them:
 //   - Go work of the transaction's own goroutine or of one it hands work to and waits for: document
 //     work, a sort, a diff, a JSON encode of a large value, a hash, or a wait on a lock or channel
 //     of this process, between two statements of the window;
 //   - a write whose command tag is SELECT - a writing CTE that ends in a select (refs/blocks.go's
-//     writeWindows), a writing function called through select - opens no window for the
-//     collaborator check (xidAssigned reads the tag), so a call after it, before the
-//     transaction's next tagged write or its COMMIT, is not reported. Such a write is not always
+//     writeWindows), a writing function called through select - opens no window on the
+//     transaction's context (xidAssigned reads the tag), so store.InXidWindow answers false after
+//     it, before the transaction's next tagged write or its COMMIT. Such a write is not always
 //     its transaction's last statement: api/ask_snooze.go's snooze, a writing CTE that ends in a
 //     select, reads the ask and appends the snooze's event after it, and
 //     docs/conditional_edit_queue.go's admission, a deleting CTE that ends in a count, writes its
 //     own row after it. What runs in those spans today is their statements and the Go that builds
-//     them, no collaborator call, so no report is missed there; a call a later change put into
-//     such a span would go unreported.
+//     them.
 //
 // Which transactions are judged is decided by context, not guessed from timing: the caller marks
 // the context its operation runs under (MarkXid) and the tracer marks every statement whose
@@ -174,7 +173,7 @@ type xidSpanKey struct{}
 // statement run under it, or under a context derived from it, is the operation's. It also gives
 // ctx the pool's hold mark (store.WithTransactionTracking, a no-op on a context that has one, as
 // every request and every background entry point of production does), which is where the tracer
-// opens a transaction's xid window for its collaborator check.
+// opens a transaction's xid window (store.OpenXidWindow).
 func MarkXid(ctx context.Context) context.Context {
 	return context.WithValue(store.WithTransactionTracking(ctx), xidMarkKey{}, true)
 }
@@ -232,8 +231,8 @@ func (c xidThreadClock) stamp() time.Time {
 // XidTracer is a pgx QueryTracer, BatchTracer and CopyFromTracer that records the statements each
 // backend runs while Measure or Record runs. Install it on a pool with Traced. Whether either runs
 // or not, it opens each transaction's xid window on that transaction's context at the first
-// statement whose own result says it wrote (store.OpenXidWindow), which the collaborator check
-// reads (storetest/collabtest).
+// statement whose own result says it wrote (store.OpenXidWindow), which a rig's decorator of a
+// collaborator reads (store.InXidWindow).
 type XidTracer struct {
 	mu sync.Mutex
 	// recording is read at the start of every statement, before the statement's Start, so it is

@@ -1,3 +1,5 @@
+/** @stack real the draw and drawing-age rows read the wall clock against last_seen, which a
+ *  recording freezes */
 import { setLiveSessions } from "./agents";
 import {
   assertPaneProportions,

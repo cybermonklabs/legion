@@ -30,7 +30,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -207,17 +207,26 @@ func roomURL(base *url.URL, artifact string) string {
 	return room.String()
 }
 
-// typePeer connects one peer, waits until it holds the room's document, and types until ctx ends,
-// recording what it did in r.
+// typePeer connects one peer, authenticates it at the schema version, waits until it holds the
+// room's document, and types until ctx ends, recording what it did in r.
 func typePeer(ctx context.Context, cfg config, room string, header http.Header, random *rand.Rand, r *result) {
 	connectCtx, cancelConnect := context.WithTimeout(ctx, cfg.connectTimeout)
 	defer cancelConnect()
-	peer, err := docstest.DialContext(connectCtx, room, header, r.artifact, crdt.New())
+	peer, err := docspeer.DialContext(connectCtx, room, header, r.artifact, crdt.New())
 	if err != nil {
 		r.err = err
 		return
 	}
 	defer peer.Close()
+	scope, err := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), cfg.connectTimeout)
+	if err != nil {
+		r.err = fmt.Errorf("authenticate with the room: %w", err)
+		return
+	}
+	if scope != "read-write" {
+		r.err = fmt.Errorf("the room admitted the peer %q, want read-write", scope)
+		return
+	}
 	if err := peer.AskForDocument(); err != nil {
 		r.err = fmt.Errorf("ask for the room's document: %w", err)
 		return
@@ -254,7 +263,7 @@ func typePeer(ctx context.Context, cfg config, room string, header http.Header, 
 			return
 		case <-ticker.C:
 		}
-		update := docstest.Transact(peer.Doc, func(txn *crdt.Transaction) { keystroke(txn, fragment, random, cfg.protect) })
+		update := docspeer.Transact(peer.Doc, func(txn *crdt.Transaction) { keystroke(txn, fragment, random, cfg.protect) })
 		if update == nil {
 			r.skipped++
 			continue

@@ -43,29 +43,53 @@ const LeasePoolName = "loop leases"
 // not a lease or a hold that needs one.
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
-// because the other process holds the lease holds a connection for that round trip too. These
-// names are leased - the document compaction, the keyed writes' maintenance sweep
-// (api.RunMaintenanceSweep, which keeps the lease name suggestion-outcomes the suggestion sweep
-// carried that work under), the reference-excerpt reconciliation, the block-index reconciliation,
-// the reference forms drain (docs.RefsFormsLease, beside the block index on a goroutine of its
-// own), the term-statistics refresh, the GitHub webhook redelivery sweep, the CI reconcile pass
-// (cireconcile.Lease), the CI verify loop (cireconcile.VerifyLease, taken only by a pass with a
-// verify request to answer, beside a reconcile pass that holds its own for minutes), the
-// architecture import, the delivery reconcile, the edit-notice sweep, the
-// document settlement resumption (docs.Service.RunSettlementResumption), the repair of closed and
-// reopened issues' asks (api.RunIssueAskRepair), the per-issue Legion facts (legionfacts.Lease, a
-// pass on each of its three feeds' wakes, one PassRetry after a pass that failed and one soon
-// after a pass whose safe horizon held an event back), one per durable for its intake's take-over
-// (delivery.consumerLease, a name each for delivery-events, delivery-jobs and the Legion state
-// intake's legion-state-events) and the server process registry's prune (processes.RunPrune), the
-// embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the search items fill
-// (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
-// (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
-// merge-window-reconcile), the merge window's evaluator (mergewindow.Run, lease merge-window) and
-// R25's one-time fix of parents' statuses at boot
-// (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one caller each, since each intake
-// takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
-// at once. The two fills are the ones that are no loop of a cadence: the embeddings fill labels
+// because the other process holds the lease holds a connection for that round trip too.
+// Twenty-five names are leased. The thirteen timer loops also record each pass in duty_passes
+// (migration 0115), in a row per lease and period:
+//   - delivery-reconcile: the delivery reconcile.
+//   - architecture-import: the architecture import.
+//   - webhook-redelivery: the GitHub webhook redelivery sweep.
+//   - ci-reconcile: the CI reconcile pass (cireconcile.Lease), beside the redelivery sweep in
+//     what it recovers.
+//   - document-compaction: the hourly document compaction sweep
+//     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
+//   - block-index: the block-index reconciliation.
+//   - refs-forms-result: the reference forms drain (docs.RefsFormsLease), at the block index's
+//     pace, on a goroutine of its own, one lease for its four queues and one pass of each active
+//     queue per tick.
+//   - search-term-stats: the term-statistics refresh.
+//   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
+//   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
+//   - settlement-resumption: the document settlement resumption
+//     (docs.Service.RunSettlementResumption).
+//   - server-processes: the server process registry's prune (processes.RunPrune).
+//   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
+//
+// The three leased woken loops bring those loops' names to sixteen:
+//   - reference-excerpts: the reference-excerpt reconciliation.
+//   - edit-notices: the edit-notice sweep.
+//   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
+//     one PassRetry after a pass that failed and one soon after a pass whose safe horizon held an
+//     event back.
+//
+// The other leased names are:
+//   - ci-verify: the CI verify loop (cireconcile.VerifyLease), taken only by a pass that lists a
+//     request to answer, beside a reconcile pass that holds its own for minutes.
+//   - delivery-consumer-delivery-events, delivery-consumer-delivery-jobs and
+//     delivery-consumer-legion-state-events: one per durable for its intake's take-over
+//     (delivery.consumerLease), the two delivery durables and the Legion state intake's
+//     legion-state-events.
+//   - embeddings-project-key-fill: the embeddings project_key fill
+//     (api.RunEmbeddingProjectKeyFill).
+//   - search-items-fill: the search items fill (api.RunSearchItemsFill).
+//   - parent-status-fix: the boot's one-time fix of parents' statuses
+//     (api.RunParentStatusFixAtBoot).
+//   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
+//   - merge-window: the merge window's evaluator (mergewindow.Run).
+//
+// Each name has one caller; each intake takes its own durable's name from its own goroutine,
+// so each of them can be inside Exclusive at once.
+// The two fills are the ones that are no loop of a cadence: the embeddings fill labels
 // in a single pass of one to two hours and the search items fill writes the row of every
 // searchable item in a single pass, each holds its connection for the whole of its pass, tries
 // for its lease again every five minutes while another process makes that pass, and gives the
@@ -112,7 +136,7 @@ const LeasePoolName = "loop leases"
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
-// (store.LeaseCallers.For, cmd/dispatch/main.go), and the server refuses to serve unless the
+// (store.LeaseCallers.For, cmd/dispatch/startup_leases.go), and the server refuses to serve unless the
 // reservations are exactly LeasePoolSize (store.LeaseCallers.Complete). So a leased loop or a hold
 // added without a connection here, and a connection added here without a caller, stops the
 // process at its start rather than leaving a renewal to wait behind a pass that runs for
@@ -123,6 +147,21 @@ const LeasePoolName = "loop leases"
 // to a second consumer, take a connection nothing counted, and the count still matches: each
 // caller that can hold a connection while another does needs a reservation of its own.
 const LeasePoolSize = 33
+
+// LeasePoolMinSize is the fewest connections the lease pool serves its callers with, the floor a
+// test process's connection budget scales it to (store.Purpose.MinSize): an intake's take-over
+// holds its consumer lease's connection while its SetToken takes a second, and the three intakes -
+// the two delivery intakes and the Legion state intake, which runs with or without the GitHub App -
+// take their durables over independently, so three connections can be held while all three
+// take-overs wait for a fourth. Every other caller holds one at a time.
+const LeasePoolMinSize = 4
+
+// trackedLeases is implemented by the serving store's lease pool. It may detach a session
+// while the callback runs, when the callback has no access to the connection with its lock.
+type trackedLeases interface {
+	StartLeasePass(context.Context, *pgxpool.Conn) bool
+	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
+}
 
 // leaseNamespace is the first key of every loop lease ("LOOP"), and the reason a lease is taken in
 // the two-key form at all: Postgres keeps the two-key space apart from the single-key one, which
@@ -136,9 +175,8 @@ const LeasePoolSize = 33
 // DISPATCH_TEST_HOOKS), a person's marks' (the api package's personMarksLockNamespace, "MARK"),
 // a conditional edit's admission's
 // (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
-// lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
-// lockDeploymentIssueDependencies) and the boot's repository rename pass's
-// (store.repoRenameLockNamespace, "RNAM"), each a first key of its own, so a lease's second key,
+// lockProjectIssueDependencies) and the deployment's own issue dependencies' (api's
+// lockDeploymentIssueDependencies), each a first key of its own, so a lease's second key,
 // its name's hashtext, separates the leases from each other and from nothing else.
 const leaseNamespace int32 = 0x4C4F4F50
 
@@ -322,10 +360,13 @@ func periodBoundary(due time.Time, period time.Duration) time.Time {
 const leaseCallTimeout = 5 * time.Second
 
 // LeaseCall is the context of one statement on a session lock's own connection: a lease's, any
-// lock FreeSessionLock gives back, and the rollback a room's batch of browser updates sends on
-// that connection before its unlock (internal/dispatch/docs, appendRoomTx), which must be bounded
-// for the same reason the unlock is (leaseCallTimeout). Three statements outside that set also
-// use it to run detached and bounded by leaseCallTimeout: a CI reconcile pass's start write
+// lock FreeSessionLock gives back, the unlock of the migration key the store's runner sends on a
+// concurrent build's connection before it closes it, and of the search index build's key on its
+// builds' connection (internal/dispatch/store, freeKeyThenClose), and the rollback a room's batch
+// of browser updates sends on its lock's connection before its unlock (internal/dispatch/docs,
+// appendRoomTx), which must be bounded for the same reason the unlock is (leaseCallTimeout). Three
+// statements outside that set also use it to run detached and
+// bounded by leaseCallTimeout: a CI reconcile pass's start write
 // (internal/dispatch/cireconcile, beginPass), and its end write and the prune of old rows that
 // follows it on the same context (endPass). None may run on the pass's context, which a shutdown
 // cancels. Its timeout runs on clock.Real().
@@ -386,10 +427,9 @@ type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases,
 // pass has not already done. Nothing here is leadership: no process holds the loop, and a process
 // that dies mid-pass costs that loop one period rather than a hand-over.
 //
-// It opens no transaction. A pass runs for as long as its work takes, and the pre-deploy census
-// refuses a session holding a lock on a table a pending migration touches whose transaction has
-// been open a minute (cmd/dispatch/README.md, "Pre-deploy census"), so a pass that held its lease
-// inside a transaction would fail a deploy taken while it ran.
+// It opens no transaction. A pass runs for as long as its work takes, and a pass that held its
+// lease inside a transaction could hold a lock a booting migration waits behind until that
+// migration's lock timeout ends its attempt.
 //
 // Because the lock belongs to the session, Postgres drops it when that session's backend exits: a
 // process killed in the middle of a pass - a task replaced by a deploy, an out-of-memory kill -
@@ -428,9 +468,20 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name)
 		return false
 	}
-	// Deferred, so a pass that panics gives its lease back on the way out rather than holding it
-	// for as long as the connection lives.
-	defer freeLeaseOn(c, logger, conn, name)
+	// Panic still gives the lease back. A detached session stays locked until the callback
+	// has returned or unwound; it then closes without touching the former pooled connection.
+	var detached *pgx.Conn
+	defer func() {
+		if detached == nil {
+			freeLeaseOn(c, logger, conn, name)
+			return
+		}
+		closeCtx, cancel := LeaseCallOn(c)
+		defer cancel()
+		if err := detached.Close(closeCtx); err != nil {
+			reportFailure(logger, name, "dispatch duty: close the detached lease session", err)
+		}
+	}()
 	// Shutdown came while the lease was being taken: the period read would only delay giving the
 	// lease back.
 	if ctx.Err() != nil {
@@ -471,8 +522,18 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return false
 	}
-	pass(ctx)
-	if ctx.Err() != nil {
+	if tracked, ok := leases.(trackedLeases); ok && ctx.Done() != nil {
+		if !tracked.StartLeasePass(ctx, conn) {
+			return false
+		}
+		func() {
+			defer func() { detached = tracked.FinishLeasePass(conn) }()
+			pass(ctx)
+		}()
+	} else {
+		pass(ctx)
+	}
+	if detached != nil || ctx.Err() != nil {
 		// Shutdown cut this pass short, so what it did is a part of a pass and not one: the
 		// period is left unserved deliberately, and whichever process is up at the next tick
 		// makes the pass. A record here would be a period served by work that did not finish -

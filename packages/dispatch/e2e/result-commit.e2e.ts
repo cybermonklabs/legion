@@ -1,3 +1,4 @@
+/** @stack real the result line is read in the document margin's Pinned tab */
 import {
   createIssue,
   createIssueArtifact,

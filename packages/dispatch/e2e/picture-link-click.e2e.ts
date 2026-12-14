@@ -1,3 +1,4 @@
+/** @stack real the link is clicked inside the live document editor */
 import { createIssue, createIssueArtifact, createProject, editArtifact } from "./api";
 import { documentEditor, openSpec } from "./editor";
 import { expect, test } from "./test";

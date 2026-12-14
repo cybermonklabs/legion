@@ -75,6 +75,13 @@ const DialPoolSize = 1
 // counts these rather than DialPoolSize, since the pool holds none of them.
 const ListenerConnections = 5
 
+// TestHooksListenerConnections is the listener connection a Dispatch process holds beyond
+// ListenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
+// (api/test_hooks_fanout.go). No deployment sets the hooks, so ListenerConnections leaves it out; a
+// connection budget is only ever a test process's, which runs with them, so a budget counts it
+// (testlimits.ConnectionsPerTestProcess).
+const TestHooksListenerConnections = 1
+
 // Listener holds one LISTEN connection of its own (LEGION-690): it dials, listens on Channels,
 // reports each notification, pings the connection when it is idle, and redials on any error. Run
 // is the whole of it, and nothing is opened until it is called.

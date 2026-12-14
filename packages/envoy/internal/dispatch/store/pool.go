@@ -111,9 +111,11 @@ func HoldsPooledConnection(ctx context.Context) bool { return holdsConnection(ct
 
 // InXidWindow reports whether ctx's caller holds one of this pool's connections and its
 // transaction is inside its xid window: a test's statement tracer saw a statement of it write
-// (OpenXidWindow), so it holds a transaction id from there until it ends. The xid window rigs'
-// collaborator check (storetest/collabtest) reads it. Nothing in production opens a window, so
-// there it is always false, and nothing in production reads it.
+// (OpenXidWindow), so it holds a transaction id from there until it ends. storetest.XidTracer's
+// openWindow reads it before it opens a window (store.OpenXidWindow), and a rig that wraps a
+// collaborator can read it to refuse a call made inside the window; no rig wraps one today.
+// Nothing in production opens a window, so there it is always false, and nothing in production
+// reads it.
 func InXidWindow(ctx context.Context) bool {
 	state, ok := ctx.Value(holdingKey{}).(*holding)
 	return ok && state.connection.Load() && state.wrote.Load()
@@ -273,7 +275,10 @@ type Decorator func(Conn) Conn
 type PoolOption func(*poolOptions)
 
 type poolOptions struct {
-	decorators []Decorator
+	decorators         []Decorator
+	budget             Budget
+	maxConnIdleTime    time.Duration
+	hasMaxConnIdleTime bool
 }
 
 // WithDecorator wraps the Pool's Conn in decorate. Each decorator wraps the Conn the ones given
@@ -300,7 +305,9 @@ type contextChecker interface {
 	CheckContext(ctx context.Context, method string) error
 }
 
-// NewPool wraps an open pgx pool, under the decorators that opts give (WithDecorator).
+// NewPool wraps an open pgx pool, under the decorators that opts give (WithDecorator). The pool's
+// opener chose its size and its idle time, so NewPool reads no other option (WithBudget,
+// WithMaxConnIdleTime).
 func NewPool(pool *pgxpool.Pool, opts ...PoolOption) *Pool {
 	var options poolOptions
 	for _, option := range opts {
@@ -409,6 +416,13 @@ const SharedPoolSize = 64
 // unbounded case whenever the connection was already open.
 const healthProbeTimeout = 2 * time.Second
 
+// HealthProbeTimeout is healthProbeTimeout, for cmd/dispatch: its shutdown's health probes each
+// run within it (shutdownProbes), its boot refuses a test process's
+// DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT longer than it, and a row of its tests
+// (TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound) holds that it ends a
+// probe over an open connection, the warm case above.
+const HealthProbeTimeout = healthProbeTimeout
+
 // ErrPoolClosed is a connection asked for after the pool was released.
 var ErrPoolClosed = errors.New("connection pool is closed")
 
@@ -418,10 +432,15 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 // processes.HealthPurpose, events.HorizonPurpose and the others), and opens it through a
 // PurposePool, the one way store opens one.
 type Purpose struct {
-	// Name names the pool in the error of an open that failed.
+	// Name names the pool in the error of an open that failed, and in a Budget.
 	Name string
-	// Size is the most connections the pool opens (pgxpool's MaxConns).
+	// Size is the most connections the pool opens (pgxpool's MaxConns) at production's size, which
+	// every deployment runs; a test process's connection budget can open it smaller (Budget.Of).
 	Size int32
+	// MinSize is the fewest connections at which the pool still serves each of its callers without
+	// a deadlock: the floor a test process's connection budget scales it to, and never below
+	// (NewBudget). Its user argues it beside Size. A pool no budget scales leaves it zero.
+	MinSize int32
 	// ApplicationName is how the pool's connections name themselves in pg_stat_activity, so a
 	// reader of the database's sessions can tell the pool's work from a request; empty keeps the
 	// shared pool's name.
@@ -432,7 +451,8 @@ type Purpose struct {
 // at its first Open, from a copy of the shared pool's configuration, and closed by its owner, the
 // caller that made it. The copy keeps the shared pool's tracer and its AfterConnect, so the pool's
 // connections give back a large statement's arguments on release (argumentReleaser) and carry
-// sessionSettings, as the shared pool's do. A purpose pool is outside the shared pool's
+// sessionSettings, as the shared pool's do, and keeps any MaxConnIdleTime and HealthCheckPeriod
+// configured on the shared pool (WithMaxConnIdleTime). A purpose pool is outside the shared pool's
 // nested-acquire guard (ErrNestedAcquire): a connection that belongs to no shared-pool caller
 // cannot close the cycle the guard prevents. A statement sent on it goes through none of the
 // shared pool's decorators; a user that serves under them wraps the opened pool in NewPool with
@@ -518,13 +538,95 @@ func (p *PurposePool) Close() {
 	}
 }
 
+// SharedPurpose is the shared pool in the terms a test process's connection budget scales pools
+// in (NewBudget): SharedPoolSize connections, never fewer than two. A caller that holds a
+// connection asks for no second one on the same context (ErrNestedAcquire), except the decisions
+// step, which holds one for its session lock while its pass's statements and transactions take
+// another, one at a time (docs.DecisionStep, acquireStepConn), and the search index build, whose
+// lock watch reads on a second while its builds run on the first. The watch runs independently
+// while a build's statement runs, and a holder's diagnosis after a timed-out wait acquires the
+// second only within a bound (searchIndexWatchConn), so two connections serve every caller. Open
+// opens the shared pool at the size a budget gives it (WithBudget); no PurposePool opens it.
+var SharedPurpose = Purpose{Name: "shared", Size: SharedPoolSize, MinSize: 2}
+
+// Budget is the size each pool of a test process opens at under that process's connection budget
+// (NewBudget), by the Name of the pool's Purpose: what a process that DISPATCH_TEST_POOL_BUDGET
+// gives a budget opens its pools at, so that the Dispatch processes a test suite starts fit a test
+// server too small for production's sizes. The zero Budget is no budget, which every deployment
+// runs: each pool opens at its Purpose's Size.
+type Budget struct {
+	sizes map[string]int32
+}
+
+// Of is spec at the size b gives its pool, or as declared where b gives a pool of its name none.
+func (b Budget) Of(spec Purpose) Purpose {
+	if size, ok := b.sizes[spec.Name]; ok {
+		spec.Size = size
+	}
+	return spec
+}
+
+// MinBudget is the fewest connections NewBudget spreads over pools: every pool at its MinSize,
+// beside the fixed connections no budget scales.
+func MinBudget(fixed int, pools ...Purpose) int {
+	least := fixed
+	for _, pool := range pools {
+		least += int(pool.MinSize)
+	}
+	return least
+}
+
+// NewBudget is the Budget of a test process that may open budget connections to Postgres in all:
+// fixed of them are what it opens outside pools whatever its budget, and pools, each of a Name of
+// its own, are the pools the budget scales, declared at production's sizes. Every pool starts at
+// its MinSize; what the budget leaves beyond the minimums and fixed is shared among the pools in
+// proportion to what each gives up from its production size, rounded down, and the connections the
+// rounding leaves go one each to the pools it took most from, so the sizes use the whole budget. A
+// budget that holds production's sizes gets exactly them. A budget below MinBudget is refused.
+func NewBudget(budget, fixed int, pools ...Purpose) (Budget, error) {
+	least := MinBudget(fixed, pools...)
+	if budget < least {
+		return Budget{}, fmt.Errorf("a budget of %d connections is below the %d one Dispatch process opens with every pool at its smallest (store.MinBudget)",
+			budget, least)
+	}
+	sizes := make(map[string]int32, len(pools))
+	givenUp := 0
+	for _, pool := range pools {
+		sizes[pool.Name] = pool.Size
+		givenUp += int(pool.Size - pool.MinSize)
+	}
+	spare := budget - least
+	if spare >= givenUp {
+		return Budget{sizes: sizes}, nil
+	}
+	handed := 0
+	remainders := make([]int, len(pools))
+	for i, pool := range pools {
+		share := spare * int(pool.Size-pool.MinSize)
+		sizes[pool.Name] = pool.MinSize + int32(share/givenUp)
+		handed += share / givenUp
+		remainders[i] = share % givenUp
+	}
+	// The order the pools are given in breaks a tie, so one budget always gives the same sizes.
+	order := make([]int, len(pools))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return remainders[b] - remainders[a] })
+	for _, i := range order[:spare-handed] {
+		sizes[pools[i].Name]++
+	}
+	return Budget{sizes: sizes}, nil
+}
+
 // Healthy reports the highest schema migration Postgres has applied, read within
 // healthProbeTimeout on a connection of health, a pool nothing else uses (processes.HealthPurpose);
 // the read is the reachability probe too, so an error means the database did not answer. /healthz
-// asks it, and it must never queue behind a writer: proving the shared pool has a free connection
-// is the wrong question, because during a busy period it legitimately has none. Like every purpose
-// pool the health pool is outside the nested-acquire guard, because a separate pool cannot close
-// the cycle the guard prevents.
+// makes this read through HealthyOnBy on clock.Real, under the end its handler is given (the zero
+// value, healthProbeTimeout, in a deployment), and it must never queue behind a writer: proving the
+// shared pool has a free connection is the wrong question, because during a busy period it
+// legitimately has none. Like every purpose pool the health pool is outside the nested-acquire
+// guard, because a separate pool cannot close the cycle the guard prevents.
 //
 // The version is read from schema_migrations on every call rather than remembered from this
 // process's own Migrate, so it reports what the database holds: a deploy check compares it with
@@ -550,7 +652,7 @@ func HealthyOn(ctx context.Context, health *PurposePool, c clock.Clock) (int, er
 	return HealthyOnBy(ctx, health, c, clock.Deadline{})
 }
 
-// HealthyOnBy is HealthyOn with its bound the end a test process gave it (d, a clock.Deadline) in
+// HealthyOnBy is HealthyOn with its bound the end a test gave it (d, a clock.Deadline) in
 // healthProbeTimeout's place, armed on c as d.WithTimeout arms it: the zero value keeps
 // healthProbeTimeout, a moment bounds the read there on c, and no end arms nothing, so only the
 // caller's context bounds the read. A deployment passes the zero value.
@@ -672,41 +774,48 @@ func hijack(ctx context.Context, dial *PurposePool) (*pgx.Conn, error) {
 // reservation, and a reservation passed to a second consumer, are both outside what Complete can
 // see.
 type LeaseCallers struct {
-	pool *pgxpool.Pool
-	// size is how many connections the pool has: the count Complete holds the reservations to.
+	pool LeasePool
+	// purpose is the lease pool's declaration, which Close closes.
+	purpose *PurposePool
+	// size is how many connections the callers reserve: the count Complete holds the reservations
+	// to.
 	size int
-	// mu guards the reserved names: the server takes them one at a time from the goroutine
-	// that wires it, and a caller reserving from a goroutine of its own must not be lost from
-	// the count.
+	// mu guards the reserved names and the exit: the server takes the names one at a time from the
+	// goroutine that wires it, and a caller reserving from a goroutine of its own must not be lost
+	// from the count.
 	mu       sync.Mutex
 	reserved []string
+	// exit is serving shutdown's exit deadline (ArmExit), which bounds Close's wait for a cancelled
+	// lease callback; zero is none.
+	exit time.Time
 }
 
-// NewLeaseCallers opens pool, a lease pool of size connections, and returns the registry of its
-// callers. Every caller that reserves through one registry is counted in the same place, so a
-// process makes one for its lease pool and hands it to every caller it wires.
+// NewLeaseCallers opens pool, a lease pool whose callers reserve size connections, and returns the
+// registry of its callers, which closes pool (Close). Every caller that reserves through one
+// registry is counted in the same place, so a process makes one for its lease pool and hands it to
+// every caller it wires.
 func NewLeaseCallers(pool *PurposePool, size int) (*LeaseCallers, error) {
 	opened, err := pool.Open()
 	if err != nil {
 		return nil, err
 	}
-	return &LeaseCallers{pool: opened, size: size}, nil
+	return &LeaseCallers{pool: LeasePool{pool: opened}, purpose: pool, size: size}, nil
 }
 
-// For reserves a connection of the lease pool for the caller named name and returns the pool it
-// takes that connection from: a *pgxpool.Pool is the duty.Leases a lease is taken on and the
-// duty.Holds a hold's statements run on. Every caller that can be inside a lease or a hold
-// statement while another is reserves a name of its own - one intake's hold is two callers, its
-// renewal goroutine and the intake's own - and a name reserved already is refused, since two
-// callers cannot share one connection.
-func (c *LeaseCallers) For(name string) (*pgxpool.Pool, error) {
+// For reserves a connection of the lease pool for name and returns the pool it comes from: the
+// duty.Leases a lease is taken on and the duty.Holds a hold's statements run on. Each caller that
+// can hold a connection while another does reserves its own name - one intake's hold is two
+// callers, its renewal goroutine and the intake's own - and a name reserved already is refused,
+// since two callers cannot share one connection. The pool tracks callbacks run under
+// duty.Exclusive so serving shutdown can stop waiting for them (Close).
+func (c *LeaseCallers) For(name string) (*LeasePool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if slices.Contains(c.reserved, name) {
 		return nil, fmt.Errorf("%q has reserved a connection of the lease pool already: each caller that can hold one while another does reserves a name of its own", name)
 	}
 	c.reserved = append(c.reserved, name)
-	return c.pool, nil
+	return &c.pool, nil
 }
 
 // ForAll reserves a connection of the lease pool for each caller of names, in order (For), and
@@ -714,6 +823,9 @@ func (c *LeaseCallers) For(name string) (*pgxpool.Pool, error) {
 // holder and its renewal goroutine, reserves them here at once. The error of a name For refuses
 // names that caller, and the names before it stay reserved. No name at all is refused too, since
 // a caller reaches the pool only through a reservation.
+//
+// These callers use the underlying pool directly: shutdown joins the intakes and keyword fill
+// before closing the pool, and hold statements are not leased callbacks.
 func (c *LeaseCallers) ForAll(names ...string) (*pgxpool.Pool, error) {
 	if len(names) == 0 {
 		return nil, errors.New("reserve the lease pool: no caller named")
@@ -723,7 +835,7 @@ func (c *LeaseCallers) ForAll(names ...string) (*pgxpool.Pool, error) {
 			return nil, fmt.Errorf("reserve the lease pool for %s: %w", name, err)
 		}
 	}
-	return c.pool, nil
+	return c.pool.pool, nil
 }
 
 // Reserved is the names that have reserved a connection, in the order they took it.
@@ -737,7 +849,11 @@ func (c *LeaseCallers) Reserved() []string {
 // and names them when they are not. The server calls it once every reservation is taken and
 // before it starts any loop, and refuses to serve on its error: a caller short of a connection
 // waits for one for as long as the longest pass, which is minutes for the compaction, and a
-// connection short of a caller is one the process opens and nothing uses.
+// connection short of a caller is one the process counts (testlimits.ConnectionsPerProcess) and
+// nothing uses: the pool sets no minimum and dials only on an acquire, so that connection is never
+// opened. It holds the callers to size, production's (duty.LeasePoolSize), in a test process whose
+// connection budget opened the pool smaller (Budget) too: what it checks is the wiring a deployment
+// runs, and that process's callers take turns at the connections its budget left them.
 func (c *LeaseCallers) Complete() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -746,6 +862,90 @@ func (c *LeaseCallers) Complete() error {
 	}
 	return fmt.Errorf("%d callers reserved a connection of the lease pool and it has %d: it holds one connection per caller that can be inside a lease or a hold statement at the same moment, so a caller added here is a connection added to the size the pool is declared with (duty.LeasePoolSize); reserved: %s",
 		len(c.reserved), c.size, strings.Join(c.reserved, ", "))
+}
+
+// ArmExit gives serving shutdown's exit deadline to Close. It bounds only Close's wait for
+// cancelled callbacks still running under duty.Exclusive, not its wait for database statements.
+func (c *LeaseCallers) ArmExit(deadline time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.exit = deadline
+}
+
+// Close closes the lease pool (NewLeaseCallers) and returns once every connection of it in use has
+// come back, except for cancelled lease callbacks still running at the exit deadline ArmExit
+// armed: at that moment it detaches their sessions (LeasePool), so the close stops waiting for
+// them. A reservation's Acquire after it fails, as the pool is closed.
+func (c *LeaseCallers) Close() {
+	c.mu.Lock()
+	exit := c.exit
+	c.mu.Unlock()
+	if !exit.IsZero() {
+		timer := time.AfterFunc(time.Until(exit), c.pool.detachStoppedPasses)
+		defer timer.Stop()
+	}
+	c.purpose.Close()
+}
+
+// LeasePool is the pool handed to a named lease caller. SQL runs on an acquired connection;
+// duty.Exclusive registers that connection while running its pass.
+type LeasePool struct {
+	pool *pgxpool.Pool
+
+	mu         sync.Mutex
+	exitPassed bool
+	active     map[*pgxpool.Conn]leasePass
+}
+
+type leasePass struct {
+	ctx      context.Context
+	detached *pgx.Conn
+}
+
+func (p *LeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
+	return p.pool.Acquire(ctx)
+}
+
+func (p *LeasePool) Stat() *pgxpool.Stat { return p.pool.Stat() }
+
+// StartLeasePass registers the session only for the callback, which does not use conn.
+// A cancelled callback that has not started by the exit deadline must not start one now.
+func (p *LeasePool) StartLeasePass(ctx context.Context, conn *pgxpool.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.exitPassed && ctx.Err() != nil {
+		return false
+	}
+	if p.active == nil {
+		p.active = make(map[*pgxpool.Conn]leasePass)
+	}
+	p.active[conn] = leasePass{ctx: ctx}
+	return true
+}
+
+// FinishLeasePass stops tracking conn before the caller can touch it again. A non-nil return
+// hands the caller the detached session to close instead of recording or unlocking through conn.
+func (p *LeasePool) FinishLeasePass(conn *pgxpool.Conn) *pgx.Conn {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pass := p.active[conn]
+	delete(p.active, conn)
+	return pass.detached
+}
+
+func (p *LeasePool) detachStoppedPasses() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.exitPassed = true
+	for conn, pass := range p.active {
+		if pass.ctx.Err() == nil {
+			continue
+		}
+		// Hijack removes the session from pgxpool's close wait without using the socket or
+		// unlocking. Only the callback's return (or process exit) may end the session.
+		pass.detached = conn.Hijack()
+		p.active[conn] = pass
+	}
 }
 
 // Close closes the shared pool and returns once every connection in use has come back. It closes
@@ -969,7 +1169,10 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // writes none of the request's own work: the document rooms' conditional-edit queue takes its
 // bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
 // the request's write and a crash between the two must leave the key for the repeat to run rather
-// than answer it KEY_COMMITTED for a write nobody made.
+// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
+// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
+// of the request's write and no part of that write, so its transaction must not take the step
+// that marks the request's key committed.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }

@@ -13,10 +13,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -50,7 +49,7 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 	writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 		Kind:  docs.MarkSuggestion,
 		ID:    "m-insert",
-		Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+		Attrs: browserSuggestionAttrs("m-insert", "user:alice", "insert"),
 	}, insertedWords+" ")
 	specInsert := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "Add this word.",
@@ -61,7 +60,7 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 	writeBrowserMark(t, database, documentService, notes.ID, docs.MarkSpec{
 		Kind:  docs.MarkSuggestion,
 		ID:    "m-notes-insert",
-		Attrs: pmdoc.Attrs{"id": "m-notes-insert", "by": "user:alice", "kind": "insert"},
+		Attrs: browserSuggestionAttrs("m-notes-insert", "user:alice", "insert"),
 	}, insertedWords+" ")
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/comments", map[string]any{
 		"body":       "Add this word.",
@@ -109,7 +108,7 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 const deleteLatencyRuns = 20
 
 // latencySpec is a spec of a realistic size: sixteen sections, each a heading and nine paragraphs
-// of 42 words of the load harness's vocabulary (docstest.SpecSentence), 160 blocks and about 38 KB.
+// of 42 words of the load harness's vocabulary (crafted.SpecSentence), 160 blocks and about 38 KB.
 // BenchmarkDeleteOfAPendingInsertSettle adds a paragraph for each insert it deletes, which brings
 // it to about 200 blocks and 40 KB.
 func latencySpec() string {
@@ -118,7 +117,7 @@ func latencySpec() string {
 	for section := 1; section <= 16; section++ {
 		fmt.Fprintf(&b, "## Section %d\n\n", section)
 		for range 9 {
-			b.WriteString(docstest.SpecSentence(r, 42) + ".\n\n")
+			b.WriteString(crafted.SpecSentence(r, 42) + ".\n\n")
 		}
 	}
 	return b.String()
@@ -148,7 +147,7 @@ func latencySpec() string {
 // build Job without -race; on 2026-11-21 15:02Z, that this is a measurement and not a CI
 // assertion, since a wall-clock bound on a shared runner is a test defect (the class
 // dispatch://INFRA-3904 removes). Nothing here asserts a time, and no CI step runs it: none passes
-// -bench, and .github/scripts/go-test-step-expansion.py refuses a step that would (:732-734).
+// -bench.
 // Run it from packages/envoy against the Postgres DISPATCH_TEST_DATABASE_URL names (storetest.Open
 // skips without it):
 //
@@ -195,7 +194,7 @@ func BenchmarkDeleteOfAPendingInsertSettle(b *testing.B) {
 					writeBrowserMark(b, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 						Kind:  docs.MarkSuggestion,
 						ID:    mark,
-						Attrs: pmdoc.Attrs{"id": mark, "by": "user:alice", "kind": "insert"},
+						Attrs: browserSuggestionAttrs(mark, "user:alice", "insert"),
 					}, words(run)+" ")
 					comment := createThreadComment(b, handler, issue.Key, map[string]any{
 						"body":       "Add this word.",

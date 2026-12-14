@@ -1,17 +1,19 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { displayTree } from "../../__tests__/display-trees";
+import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
+import { stepPageTasks } from "../../__tests__/page-tasks";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { NOTHING_PUBLISHED } from "../refs/reference-names";
+import { NOTHING_PUBLISHED, ReferenceNamesProvider } from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
+import { RowText } from "./RowText";
 import { AppProviders } from "./slots/stage-fixtures";
 
 /**
@@ -180,5 +182,177 @@ test("a row's marked reference link is one stop of the f key", async () => {
   } finally {
     getIssueSummary.mockRestore();
     view.unmount();
+  }
+});
+
+function renderRowText(row: ReactNode) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const wrap = (children: ReactNode) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(wrap(row));
+  return {
+    rerender: (next: ReactNode) => view.rerender(wrap(next)),
+    unmount: () => {
+      view.unmount();
+      client.clear();
+    },
+    view,
+  };
+}
+
+test("a row drawn from the page's parse keeps its body container when a server tree arrives", async () => {
+  const markdown = "Read [the plan](https://example.com/plan) and keep **every word**.";
+  const tree = displayTree(markdown);
+  expect(tree, "the engine refused the row's words").toBeDefined();
+  const drawn = renderRowText(<RowText markdown={markdown} tabStops />);
+  let parses: EngineParses | undefined;
+  try {
+    const body = await waitFor(() => {
+      const element = drawn.view.container.querySelector<HTMLElement>(".dispatch-markdown");
+      expect(element?.querySelector("strong")?.textContent).toBe("every word");
+      return element as HTMLElement;
+    });
+    const links = () =>
+      [...body.querySelectorAll("a[href]")].map((link) => [
+        link.textContent,
+        link.getAttribute("href"),
+      ]);
+    expect(body.textContent).toBe("Read the plan and keep every word.");
+    expect(links()).toEqual([["the plan", "https://example.com/plan"]]);
+
+    parses = countEngineParses();
+    await act(async () => {
+      drawn.rerender(<RowText markdown={markdown} tabStops tree={tree} />);
+    });
+    expect(drawn.view.container.querySelector(".dispatch-markdown")).toBe(body);
+    expect(parses.count(), "the row parsed when given a server tree").toBe(0);
+    expect(body.querySelector("strong")?.textContent).toBe("every word");
+    expect(body.textContent).toBe("Read the plan and keep every word.");
+    expect(links()).toEqual([["the plan", "https://example.com/plan"]]);
+  } finally {
+    parses?.restore();
+    drawn.unmount();
+  }
+});
+
+test("unchanged excerpt markdown receiving a richer server tree draws the server tree in place", async () => {
+  const excerpt = "Read the plan";
+  const serverMarkdown = "Read [the plan](https://example.com/plan) and keep **every word**.";
+  const serverTree = displayTree(serverMarkdown);
+  expect(serverTree, "the engine refused the server words").toBeDefined();
+  const drawn = renderRowText(<RowText markdown={excerpt} tabStops />);
+  let parses: EngineParses | undefined;
+  try {
+    const body = await waitFor(() => {
+      const element = drawn.view.container.querySelector<HTMLElement>(".dispatch-markdown");
+      expect(element?.textContent).toBe("Read the plan");
+      return element as HTMLElement;
+    });
+    expect(body.querySelector("a[href]")).toBeNull();
+
+    parses = countEngineParses();
+    await act(async () => {
+      drawn.rerender(<RowText markdown={excerpt} tabStops tree={serverTree} />);
+    });
+    expect(drawn.view.container.querySelector(".dispatch-markdown")).toBe(body);
+    expect(parses.count(), "the row parsed when given a server tree").toBe(0);
+    expect(body.querySelector("strong")?.textContent).toBe("every word");
+    expect(body.querySelector("a[href]")?.getAttribute("href")).toBe("https://example.com/plan");
+  } finally {
+    parses?.restore();
+    drawn.unmount();
+  }
+});
+
+test("a large row refreshed with a new equal-content tree stays complete without pending slices", async () => {
+  const paragraphs = Array.from({ length: 520 }, (_, index) => `Paragraph ${index + 1}.`);
+  const markdown = paragraphs.join("\n\n");
+  const tree = displayTree(markdown);
+  expect(tree, "the engine refused the large row's words").toBeDefined();
+  const drawn = renderRowText(<RowText markdown={markdown} tabStops tree={tree} />);
+  let restoreTasks: (() => void) | undefined;
+  try {
+    await waitFor(() => {
+      expect(
+        [...drawn.view.container.querySelectorAll(".dispatch-markdown p")].map(
+          (paragraph) => paragraph.textContent
+        )
+      ).toEqual(paragraphs);
+      expect(drawn.view.container.querySelector(".dispatch-markdown")).not.toHaveAttribute(
+        "data-markdown-pending"
+      );
+    });
+
+    const clock = stepPageTasks();
+    restoreTasks = clock.restore;
+    act(() => {
+      drawn.rerender(<RowText markdown={markdown} tabStops tree={tree && { ...tree }} />);
+    });
+    expect(
+      [...drawn.view.container.querySelectorAll(".dispatch-markdown p")].map(
+        (paragraph) => paragraph.textContent
+      )
+    ).toEqual(paragraphs);
+    expect(drawn.view.container.querySelector(".dispatch-markdown")).not.toHaveAttribute(
+      "data-markdown-pending"
+    );
+    expect(clock.pending(), "an equal-content refresh scheduled sliced continuation tasks").toBe(0);
+  } finally {
+    drawn.unmount();
+    restoreTasks?.();
+  }
+});
+
+test("a large row transitioning from client parse to server tree on unchanged markdown paints in slices", async () => {
+  const markdown = Array.from({ length: 520 }, (_, index) => `Paragraph ${index + 1}.`).join(
+    "\n\n"
+  );
+  const serverMarkdown = Array.from(
+    { length: 520 },
+    (_, index) => `Server paragraph ${index + 1}.`
+  ).join("\n\n");
+  const serverTree = displayTree(serverMarkdown);
+  expect(serverTree, "the engine refused the large row's words").toBeDefined();
+  const drawn = renderRowText(<RowText markdown={markdown} tabStops />);
+  let restoreTasks: (() => void) | undefined;
+  try {
+    const body = await waitFor(() => {
+      const element = drawn.view.container.querySelector<HTMLElement>(".dispatch-markdown");
+      expect(element?.querySelectorAll("p").length).toBe(520);
+      return element as HTMLElement;
+    });
+
+    const clock = stepPageTasks();
+    restoreTasks = clock.restore;
+    act(() => {
+      drawn.rerender(<RowText markdown={markdown} tabStops tree={serverTree} />);
+    });
+    expect(drawn.view.container.querySelector(".dispatch-markdown")).toBe(body);
+    expect(
+      clock.pending(),
+      "large tree transition scheduled no sliced continuation task"
+    ).toBeGreaterThan(0);
+    expect(
+      body.textContent,
+      "large tree transition replaced all 520 paragraphs synchronously"
+    ).not.toContain("Server paragraph 520.");
+
+    clock.stepUntil(() => {
+      const count = body.querySelectorAll("p").length;
+      return count > 0 && count < 520;
+    });
+    clock.stepUntil(() => clock.pending() === 0);
+    expect(body.querySelectorAll("p").length).toBe(520);
+    expect(body.textContent).toContain("Server paragraph 520.");
+  } finally {
+    drawn.unmount();
+    restoreTasks?.();
   }
 });

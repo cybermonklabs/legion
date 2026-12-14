@@ -27,7 +27,7 @@ func TestAfterMergeRunsBetweenMergeAndWrite(t *testing.T) {
 	var calls int
 	saved := afterMerge
 	t.Cleanup(func() { afterMerge = saved })
-	afterMerge = append(slices.Clone(saved), func(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, merged gitx.MergeResult, _ io.Writer) (gitx.MergeResult, error) {
+	afterMerge = append(slices.Clone(saved), func(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, _ splitSides, merged gitx.MergeResult, _ io.Writer) (gitx.MergeResult, error) {
 		calls++
 		if now, err := r.Commit(ctx, "HEAD"); err != nil || now != head {
 			t.Errorf("HEAD is %s (%v) when the step runs, want the unwritten branch head %s", now, err, head)

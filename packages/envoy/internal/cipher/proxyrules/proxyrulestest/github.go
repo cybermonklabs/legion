@@ -1,16 +1,18 @@
 // packages/envoy/internal/cipher/proxyrules/proxyrulestest/github.go
-// The GitHub stand-in a Service answers as: the App endpoints a github-app profile's release is
-// made and given back over, the repository read one of its tokens is spent at, and the three
-// routes that answer by the permissions a token holds. It is a value holding what it answers and
-// what it was asked, as the stand-ins of stands.go are, and it installs its Answer on a
-// Service (Service.AnswerWith), so it may play a host of its own in the command and it may play
-// the bound host of a row that already has a service. It is in a file of its own because it is
-// the longest of the stand-ins by far — seven routes, and a record of what each token it minted
-// reaches and holds — and a person who changes another stand-in has no reason to read it.
+// The GitHub stand-in a Service answers as: the App endpoints, routes that mint and revoke
+// installation tokens, and routes that answer by the repositories and permissions a token holds.
+// It records what it was asked and installs its Answer on a Service (Service.AnswerWith), so
+// it can be a host of its own in the command or the bound host of a test's existing service.
 package proxyrulestest
 
 import (
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -22,8 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 )
 
+// GitHubOptions describes the App and installations the stand-in serves.
 type GitHubOptions struct {
 	Installations map[string]int64
+	// AppKey verifies a bearer for GET or HEAD /app. A stand-in with no key refuses them.
+	AppKey *rsa.PublicKey
+	// Repositories lists the repositories an uncut token reaches, by installation account.
+	Repositories map[string][]string
 	// Token is the installation token every answer carries, and "" is a token of each owner's
 	// own, ghs_standin_<owner>, so a row that mints for two owners can tell the two apart. A
 	// request that named repositories is answered that token and the names it asked for, since
@@ -138,7 +145,7 @@ const widerPermission, widerPermissionLevel = "administration", "write"
 // (github_commit_sha), so a check script writes a status a caller can be granted.
 const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 
-// GitHubStand is the seven routes a github-app profile's release is made, spent and given back
+// GitHubStand serves nine routes. A github-app profile's installation token is made and spent
 // over: GET /app/installations, which answers the installations it was given; POST
 // /app/installations/{id}/access_tokens, which answers that installation's token, its expiry and
 // what the token holds, read from the body the request sent; GET /repos/{owner}/{repo}, the
@@ -146,14 +153,14 @@ const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 // whose scope holds that repository; DELETE /installation/token, the revoke the minter makes
 // of a token it minted and will not release; and the three routes a check reads what a token
 // holds at (answerHeld): GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations and POST
-// /repos/{owner}/{repo}/statuses/{sha}. Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a
-// Service answering as one is what makes a github-app secret mint against this process.
+// /repos/{owner}/{repo}/statuses/{sha}. GET and HEAD /app take the App's own signed token, and
+// GET /installation/repositories lists the repositories an installation token reaches.
+// Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a Service answering as one makes a github-app
+// secret mint against this process.
 //
-// It remembers what each token it minted reaches and holds, since that is the whole of what the
-// repository route and the three others decide on, and one stand-in answers several callers of a
-// stack at once, so that record is held under a lock, as the Microsoft stand-in holds its
-// exchanges. The answer its token route gives is held under that same lock, since a check sets
-// it while the stand serves (Answers).
+// It remembers what each token it minted reaches and holds, since the installation's routes
+// decide on that scope. The stand serves several callers at once, so it holds the record and
+// the current token-route answer under the same lock.
 type GitHubStand struct {
 	options GitHubOptions
 
@@ -184,10 +191,19 @@ func (s githubScope) reaches(owner, repository string) bool {
 		slices.ContainsFunc(s.repositories, func(name string) bool { return strings.EqualFold(name, repository) })
 }
 
+// NewGitHubStand makes a stand-in for the given App and installations.
 func NewGitHubStand(o GitHubOptions) *GitHubStand {
 	answer := o.Answer
 	if answer.Mode == "" {
 		answer.Mode = GitHubTokensOrdinary
+	}
+	if o.Repositories != nil {
+		o.Repositories = maps.Clone(o.Repositories)
+		for owner, names := range o.Repositories {
+			names = slices.Clone(names)
+			slices.Sort(names)
+			o.Repositories[owner] = names
+		}
 	}
 	return &GitHubStand{options: o, answer: answer, scopes: map[string]githubScope{}}
 }
@@ -278,7 +294,9 @@ func (g *GitHubStand) token(owner string, repositories []string) string {
 func (g *GitHubStand) remember(token, owner string, repositories []string, permissions map[string]string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.scopes[token] = githubScope{owner: owner, repositories: slices.Clone(repositories), permissions: maps.Clone(permissions)}
+	names := slices.Clone(repositories)
+	slices.Sort(names)
+	g.scopes[token] = githubScope{owner: owner, repositories: names, permissions: maps.Clone(permissions)}
 }
 
 func (g *GitHubStand) scopeOf(token string) (githubScope, bool) {
@@ -296,11 +314,19 @@ func (g *GitHubStand) forget(token string) bool {
 	return minted
 }
 
-// Answer is GitHub's answer to each of the seven routes, and a 404 naming anything else: a caller
+// Answer is GitHub's answer to each of the nine routes, and a 404 naming anything else: a caller
 // that called a route this stand-in does not serve reads which one rather than an empty answer.
 func (g *GitHubStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
 	w.Header().Set("Content-Type", "application/json")
 	switch route := g.route(seen); route.name {
+	case "app":
+		scheme, token, ok := strings.Cut(seen.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || !validAppJWT(g.options.AppKey, strings.TrimSpace(token)) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+			break
+		}
+		w.WriteHeader(http.StatusOK)
 	case "installations":
 		installations := []map[string]any{}
 		for _, owner := range g.owners() {
@@ -315,14 +341,76 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, _ *http.Request, seen Reques
 		g.answerToken(w, seen, route.owner)
 	case "repository":
 		g.answerRepository(w, githubCredential(seen), route.owner, route.repository)
+	case "installation-repositories":
+		g.answerInstallationRepositories(w, githubCredential(seen))
 	case "revoke":
 		g.answerRevoke(w, githubCredential(seen))
 	case "keys", "org-installations", "statuses":
 		g.answerHeld(w, seen, route)
 	default:
-		http.Error(w, "the GitHub stand-in serves GET /app/installations, POST /app/installations/{id}/access_tokens, GET /repos/{owner}/{repo}, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations and POST /repos/{owner}/{repo}/statuses/{sha}, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
+		http.Error(w, "the GitHub stand-in serves GET and HEAD /app, GET /app/installations, POST /app/installations/{id}/access_tokens, GET /repos/{owner}/{repo}, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations and POST /repos/{owner}/{repo}/statuses/{sha}, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
 	}
 	return true
+}
+
+// validAppJWT reports whether key verifies an RS256 token signed for at most ten minutes.
+func validAppJWT(key *rsa.PublicKey, token string) bool {
+	_, signedFor, err := AppJWTClaims(key, token)
+	return err == nil && signedFor > 0 && signedFor <= 10*time.Minute
+}
+
+// AppJWTClaims reads token as the App's JSON Web Token: three parts, a header that names RS256,
+// claims that name an iat and an exp, and a signature that key verifies. It answers the issuer,
+// iss, and how long the token is signed for, its exp less its iat, and an error, which never
+// holds the token, where it is no such token. It holds the token to no window: a caller holds
+// signedFor to its own.
+func AppJWTClaims(key *rsa.PublicKey, token string) (issuer string, signedFor time.Duration, err error) {
+	if key == nil {
+		return "", 0, errors.New("there is no App key to verify the token with")
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", 0, fmt.Errorf("the token has %d parts; want 3", len(parts))
+	}
+	var header struct {
+		Algorithm string `json:"alg"`
+	}
+	if err := decodeJWTPart(parts[0], &header); err != nil {
+		return "", 0, fmt.Errorf("the token's header: %w", err)
+	}
+	if header.Algorithm != "RS256" {
+		return "", 0, fmt.Errorf("the token's alg is %q; want RS256", header.Algorithm)
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return "", 0, fmt.Errorf("the token's signature: %w", err)
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature); err != nil {
+		return "", 0, fmt.Errorf("the App's key does not verify the token: %w", err)
+	}
+	var claims struct {
+		Issuer    string `json:"iss"`
+		IssuedAt  int64  `json:"iat"`
+		ExpiresAt int64  `json:"exp"`
+	}
+	if err := decodeJWTPart(parts[1], &claims); err != nil {
+		return "", 0, fmt.Errorf("the token's claims: %w", err)
+	}
+	if claims.IssuedAt <= 0 {
+		return "", 0, errors.New("the token's claims name no iat")
+	}
+	return claims.Issuer, time.Duration(claims.ExpiresAt-claims.IssuedAt) * time.Second, nil
+}
+
+// decodeJWTPart reads part, one dot-separated part of a JSON Web Token, base64url without padding,
+// as the JSON it holds into into.
+func decodeJWTPart(part string, into any) error {
+	raw, err := base64.RawURLEncoding.DecodeString(part)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, into)
 }
 
 // answerToken is GitHub's answer to one access_tokens request: the token, its expiry and what
@@ -423,6 +511,37 @@ func (g *GitHubStand) answerRepository(w http.ResponseWriter, credential, owner,
 		"owner":     map[string]string{"login": owner},
 		"private":   true,
 	})
+}
+
+// answerInstallationRepositories lists the named repositories of a cut token or the configured
+// repositories of an uncut token. It refuses a credential the stand did not mint or revoked.
+func (g *GitHubStand) answerInstallationRepositories(w http.ResponseWriter, credential string) {
+	scope, minted := g.scopeOf(credential)
+	if !minted {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+		return
+	}
+	names := scope.repositories
+	if len(names) == 0 {
+		names = g.options.Repositories[scope.owner]
+	}
+	type repository struct {
+		FullName string            `json:"full_name"`
+		Name     string            `json:"name"`
+		Owner    map[string]string `json:"owner"`
+	}
+	repositories := make([]repository, len(names))
+	if len(names) > 0 {
+		owner := map[string]string{"login": scope.owner}
+		for i, name := range names {
+			repositories[i] = repository{FullName: scope.owner + "/" + name, Name: name, Owner: owner}
+		}
+	}
+	_ = json.NewEncoder(w).Encode(struct {
+		TotalCount   int          `json:"total_count"`
+		Repositories []repository `json:"repositories"`
+	}{TotalCount: len(repositories), Repositories: repositories})
 }
 
 // answerHeld answers one of the three routes that read what a token holds, as GitHub does: 401
@@ -529,16 +648,18 @@ type githubRoute struct {
 	permission, level      string
 }
 
-// route reads which of the seven routes a request is: the installations list; a token request,
-// with the owner whose installation id it names; a repository read, with the account and the
-// repository it names; the revoke of a token, which names nothing but itself, in its
-// Authorization header; and the three routes that read what a token holds (heldRoute). An
-// installation id no owner holds is no route of this stand-in's: a minter that asked for a token
-// of an installation nothing was configured for reads the 404 above rather than a token of
-// nobody's.
+// route identifies one of the stand's nine routes, with its account, repository or required
+// permission where it has one. A token request for an installation id no owner holds is
+// unrecognized, so the minter reads a 404 rather than a token belonging to nobody.
 func (g *GitHubStand) route(seen Request) githubRoute {
+	if (seen.Method == http.MethodGet || seen.Method == http.MethodHead) && seen.Path == "/app" {
+		return githubRoute{name: "app"}
+	}
 	if seen.Method == http.MethodGet && seen.Path == "/app/installations" {
 		return githubRoute{name: "installations"}
+	}
+	if seen.Method == http.MethodGet && seen.Path == "/installation/repositories" {
+		return githubRoute{name: "installation-repositories"}
 	}
 	if seen.Method == http.MethodDelete && seen.Path == "/installation/token" {
 		return githubRoute{name: "revoke"}

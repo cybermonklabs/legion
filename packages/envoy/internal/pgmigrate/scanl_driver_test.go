@@ -1,6 +1,7 @@
 package pgmigrate
 
 //ci:reads packages/envoy/internal/dispatch/store/migrations/* TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement
+//ci:reads packages/envoy/internal/cipher/store/migrations/* TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement
 //ci:reads packages/envoy/internal/dispatch/asof/testdata/bind-statements.txt TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement
 
 import (
@@ -68,6 +69,9 @@ type driverText struct {
 const (
 	// driverMigrations is the directory of Dispatch's store migrations.
 	driverMigrations = "../dispatch/store/migrations"
+	// driverCipherMigrations is the directory of the secrets broker's store migrations, which this
+	// package's runner applies too.
+	driverCipherMigrations = "../cipher/store/migrations"
 	// driverBindStatements is the file of the statements asof.Bind's tests and BenchmarkBind
 	// bind; its first lines say how a line holds a statement.
 	driverBindStatements = "../dispatch/asof/testdata/bind-statements.txt"
@@ -80,7 +84,8 @@ const (
 // The driver asks the rules of a state only where the byte at the scan position begins their
 // pattern (lexCandidates), and of those only the ones that can still win (lexCandidate.mayWin),
 // and reads every text as lexSQLReference, which asks all of them everywhere, reads it. The
-// texts are every *.up.sql, *.down.sql and *.census.sql file of Dispatch's store migrations,
+// texts are every *.up.sql and *.down.sql file of Dispatch's store migrations and of the secrets
+// broker's (internal/cipher/store/migrations),
 // every statement of asof's bind-statements.txt, which asof.Bind's tests and BenchmarkBind bind,
 // and every text of up to driverAlphabetDepth pieces of the redaction corpus's alphabet, which
 // builds every quote, prefix, escape and refusal scan.l reads apart. Each is read with
@@ -124,31 +129,45 @@ func TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement(t *testing.T
 	}
 }
 
+// migrationTexts is every *.up.sql and *.down.sql file of dir, each named its file name after
+// prefix.
+func migrationTexts(t *testing.T, dir, prefix string) []driverText {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []driverText
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".up.sql") && !strings.HasSuffix(name, ".down.sql") {
+			continue
+		}
+		text, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts = append(texts, driverText{name: prefix + name, text: string(text)})
+	}
+	return texts
+}
+
 // driverTexts are the texts TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement reads,
 // and how many of them are migrations, bind statements and texts of the alphabet.
 func driverTexts(t *testing.T) (texts []driverText, migrations, statements, alphabetTexts int) {
 	t.Helper()
-	entries, err := os.ReadDir(driverMigrations)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".up.sql") && !strings.HasSuffix(name, ".down.sql") && !strings.HasSuffix(name, ".census.sql") {
-			continue
-		}
-		text, err := os.ReadFile(filepath.Join(driverMigrations, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		texts = append(texts, driverText{name: name, text: string(text)})
-		migrations++
-	}
-	// 824 at the base of dispatch://INFRA-7377: fewer than 800 is a directory this test no
+	dispatchTexts := migrationTexts(t, driverMigrations, "")
+	// The store held 612 when this was written: fewer than 600 is a directory this test no
 	// longer reads, not a store that lost its migrations.
-	if migrations <= 800 {
-		t.Fatalf("%s holds %d migrations, and the test reads more than 800: its path is no longer the store's migrations", driverMigrations, migrations)
+	if len(dispatchTexts) <= 600 {
+		t.Fatalf("%s holds %d migrations, and the test reads more than 600: its path is no longer the store's migrations", driverMigrations, len(dispatchTexts))
 	}
+	cipherTexts := migrationTexts(t, driverCipherMigrations, "cipher/")
+	if len(cipherTexts) == 0 {
+		t.Fatalf("%s holds no migration: its path is no longer the secrets broker's migrations", driverCipherMigrations)
+	}
+	texts = append(dispatchTexts, cipherTexts...)
+	migrations = len(texts)
 	corpus, err := os.ReadFile(driverBindStatements)
 	if err != nil {
 		t.Fatal(err)

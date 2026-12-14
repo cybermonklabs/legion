@@ -1,3 +1,5 @@
+/** @stack real the header's pin is written to Dispatch and read back from its stored state, and
+ *  every row opens on a view the relay builds from the session's replay */
 import { type FakeSession, setLiveSessions } from "./agents";
 import { getAgentStates, publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
@@ -24,8 +26,7 @@ import { asUser } from "./users";
  */
 
 /** The sessions these rows read, by id. Each is a UUID, which Dispatch's agent routes require,
- *  and each is this file's own: the relay's replay is process-global, so a session another spec
- *  seeded would carry that spec's frames into these rows. */
+ *  and each is this file's own. */
 const HEADER_ID = "01a0e812-0a06-7000-8000-000000000001";
 const ROW_ID = "01a0e812-0a06-7000-8000-000000000002";
 const HINT_ID = "01a0e812-0a06-7000-8000-000000000003";
@@ -294,13 +295,10 @@ test("the line under the box reads nothing at rest and carries a refused press's
   }
 });
 
-// R6. The question mark is where the rules the page used to print now live: what `!` does and
-// where its command runs - in this session, in the session's own working directory, which the
-// row under the message box shows - and that the session's turns are relayed while the page is
-// open and not stored, while the messages sent through Dispatch and its replies are kept.
-// Escape closes it.
+// The question mark opens help beside the session's working directory. Escape closes it.
+// The shell guidance itself is tested in agent-shell-help.e2e.ts.
 // SLOW(>=2s): a live view opened on the session's replay before the panel is opened and read.
-test("the question mark opens a panel naming what ! does, where a command runs and what is kept", async ({
+test("the question mark opens help without hiding the session's working directory", async ({
   browser,
 }) => {
   await setLiveSessions([session(HELP_ID, "Helper")]);
@@ -316,12 +314,6 @@ test("the question mark opens a panel naming what ! does, where a command runs a
 
     await question.click();
     await expect(panel).toBeVisible();
-    await expect(panel).toContainText("runs the rest as a shell command in this session");
-    // Where that command runs, which is what a person needs before they type one: the session's
-    // own working directory, and the row under the box is where the panel says it is shown.
-    await expect(panel).toContainText(
-      "runs in the session's own working directory, the one the row under the message box shows"
-    );
     await expect(footer(page).getByTestId("agent-footer-dir")).toBeVisible();
     await expect(panel).toContainText("at the session itself");
     await expect(panel).toContainText("relayed while this page is open and are not stored");

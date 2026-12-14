@@ -113,7 +113,7 @@ func TestAnAskEventCarriesEveryAskTextUnderItsPath(t *testing.T) {
 	ask, previous := askWithEveryText()
 	trees := eventDisplayTrees(model.Event{
 		Type:    "ask.edited",
-		Payload: model.NewAskEditEventPayload(ask, previous, model.Actor{}, model.ReferenceChanges{}),
+		Payload: model.NewAskEditEventPayload(ask, previous, model.Actor{}, model.ReferenceChanges{}, ""),
 	})
 	requireTreesOfAskTexts(t, "the event's trees map", trees)
 }

@@ -33,8 +33,9 @@ const CompactionPoolSize = 2
 // guard, because a separate pool cannot close the cycle the guard prevents. Its connections name
 // themselves dispatch-compaction in pg_stat_activity, as the room pools' do, so a reader of the
 // database's sessions - the load harness's count of the shared pool's share among them - tells a
-// compaction from a request.
-var CompactionPurpose = store.Purpose{Name: "document compaction", Size: CompactionPoolSize, ApplicationName: "dispatch-compaction"}
+// compaction from a request. A test process's connection budget keeps it at one connection at
+// least, which serves one compaction (store.Purpose.MinSize).
+var CompactionPurpose = store.Purpose{Name: "document compaction", Size: CompactionPoolSize, MinSize: 1, ApplicationName: "dispatch-compaction"}
 
 // compactTail is how long a stored row stays as it was written: no compaction folds or rewrites a
 // row created within it of the database's clock. A document being edited keeps appending rows, and

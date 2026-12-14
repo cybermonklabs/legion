@@ -13,6 +13,10 @@
 -- carries, and bookmarks the local bookmark names that pointed into the saved set, each with its
 -- commit: a bundle that only unbundles leaves every saved head out of jj's view, since jj's
 -- visible heads live in .jj/repo, which died with the pod, so the restore needs all three.
+--
+-- It carries no way back: the idle release it came with changes no table the earlier release
+-- reads, beyond the check 20261101201850_claim_suspended_by_released widens, so the database needs
+-- no restore to roll that release back.
 create table workspace_bundles (
     issue      text primary key,
     bundle     bytea       not null,

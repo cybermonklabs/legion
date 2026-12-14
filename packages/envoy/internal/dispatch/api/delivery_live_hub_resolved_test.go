@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // hubDeliverySeed is j-c-delivery's seed in project HUB, each issue filed through the API by
@@ -313,7 +314,7 @@ func (r *hubRig) heardEvent(t *testing.T, event model.Event) {
 func holdRecomputes(t *testing.T, pause *notePause) *pausePoint {
 	t.Helper()
 	point := pause.at(recomputeBegin(""))
-	t.Cleanup(point.proceed)
+	testcleanup.Add(t, point.proceed)
 	return point
 }
 
@@ -483,7 +484,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			seed.require(t, rig, "before the read", seed.low, false)
 			start := rig.mark()
 			point := pause.at(noteIs("recompute read"))
-			t.Cleanup(point.proceed)
+			testcleanup.Add(t, point.proceed)
 			upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-2*time.Hour)))
 			point.wait(t, "recompute read")
 			setOwnPriority(t, rig, seed.other, new(0))

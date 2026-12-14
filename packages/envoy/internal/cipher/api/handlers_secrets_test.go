@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -206,6 +207,18 @@ func TestRereadServesANewSecretAndDropsADeletedOne(t *testing.T) {
 	if status, body = ts.req(t, http.MethodPost, "/v1/secrets/"+tooLong+"/reread", nil, nil); status != http.StatusBadRequest || decode[wireError](t, body).Code != "SECRET_NAME_INVALID" {
 		t.Fatalf("over-long name: %d %s, want 400 SECRET_NAME_INVALID", status, body)
 	}
+	// A dotted name that breaks the rules of one names no secret either: a label that holds an
+	// underscore, and a name of 201 characters. The control is a dotted name no secret carries,
+	// which is a name, so a session's reread of it reads the store and answers it absent.
+	for _, name := range []string{"github.leg_ion", "github.alice." + strings.Repeat("a", 188)} {
+		if status, body = ts.req(t, http.MethodPost, "/v1/secrets/"+name+"/reread", nil, nil); status != http.StatusBadRequest || decode[wireError](t, body).Code != "SECRET_NAME_INVALID" {
+			t.Fatalf("the dotted name %s: %d %s, want 400 SECRET_NAME_INVALID", name, status, body)
+		}
+	}
+	status, body = ts.sessionReread(t, "github.alice")
+	if r := decode[wireReread](t, body); status != http.StatusOK || r.Served || r.Reason != policy.ReasonAbsent {
+		t.Fatalf("a dotted name no secret carries: %d %s, want 200 absent", status, body)
+	}
 }
 
 // TestARereadNamesTheTypeItServes: a reread's answer names the type the broker serves the secret
@@ -371,6 +384,44 @@ func TestARereadThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if want := `broker_answers_total{outcome="failed",code="HTTP_500",caller_class="session"} 1` + "\n"; !strings.Contains(scrape.Body.String(), want) || strings.Contains(scrape.Body.String(), `outcome="cancelled"`) {
 		t.Fatalf("the reread that outlasted its bound is counted\n%s\nwant %s and nothing cancelled", scrape.Body.String(), want)
+	}
+}
+
+// TestARereadOfAWordWhoseOwnReadFailsTellsThePeers: a session's reread of a name of an access
+// word's shape, whose App gets no words, reads the App and then the name itself. When the read of
+// the name fails after the App's reread has merged a change, the reread is the broker's failure, a
+// 500 INTERNAL and the ERROR line "broker: reread secret failed", and the other pods are told to
+// reread the name all the same, since this pod now serves the App's new state
+// (policy.ErrWordNameUnread).
+func TestARereadOfAWordWhoseOwnReadFailsTellsThePeers(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	verifier, sign := oneSession(t)
+	const owner = "alice@example.com"
+	local := memory.New(policytest.Secret("github.alice", owner, policy.TierAgent, "plain-v1"))
+	denied := secretstoretest.Failing{Store: local, DescribeErr: errors.New("operation error Secrets Manager: DescribeSecret, AccessDeniedException"), DescribeID: policytest.ID("github.alice.read")}
+	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(denied), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifier := &recordingNotifier{}
+	mux := http.NewServeMux()
+	api.Register(mux, api.Deps{PublicURL: oneSessionBroker, Proof: verifier, Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t), NotifyReread: notifier.notify})
+	logged := policytest.CaptureLog(t)
+
+	local.Put(policytest.Secret("github.alice", owner, policy.TierHuman, "plain-v2"))
+	path := "/v1/secrets/github.alice.read/reread"
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, nil)
+	request.Header.Set("Proof", sign(http.MethodPost, oneSessionBroker+path))
+	got := httptest.NewRecorder()
+	mux.ServeHTTP(got, request)
+	if got.Code != http.StatusInternalServerError || !strings.Contains(logged.String(), "broker: reread secret failed") {
+		t.Fatalf("a reread of a word whose own read failed: %d %s, logged %q; want 500 and the ERROR line", got.Code, strings.TrimSpace(got.Body.String()), logged.String())
+	}
+	if got := cur.Get().Secrets["github.alice"].Tier; got != policy.TierHuman {
+		t.Fatalf("the live github.alice's tier = %s; want human, which the App's reread merged", got)
+	}
+	if got, want := notifier.recorded(), []string{"github.alice.read"}; !slices.Equal(got, want) {
+		t.Fatalf("a reread of a word whose own read failed after its App merged notified %q, want %q", got, want)
 	}
 }
 

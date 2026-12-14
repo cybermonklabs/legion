@@ -19,8 +19,7 @@ import (
 // at once, as the server's pool bounds its callers'.
 const LeasePoolSize = 33
 
-// testLeaseCallers numbers the reservations Leases takes, so that two in one test are two
-// callers: the lease pool refuses one name twice.
+// testLeaseCallers numbers test reservations because the lease pool refuses a name used twice.
 var testLeaseCallers atomic.Uint64
 
 // LeaseCallers opens a lease pool of LeasePoolSize beside pool, as the server opens its own
@@ -38,18 +37,38 @@ func LeaseCallers(t testing.TB, pool *store.Pool) *store.LeaseCallers {
 	return callers
 }
 
-// Leases reserves a connection of a lease pool of its own beside pool (LeaseCallers) and returns
-// the pool it is taken from. The server reserves one per caller that can be inside a lease or a
-// hold statement at the same moment (store.LeaseCallers), and a test that takes a lease or a hold
-// is such a caller; the count the server checks is the server's own wiring, so a test reserves
-// whatever it needs.
-func Leases(t testing.TB, pool *store.Pool) *pgxpool.Pool {
+// Leases reserves one connection of a lease pool of its own beside pool (LeaseCallers) and returns
+// the tracked pool for a duty.Exclusive pass. The server reserves one per caller that can be
+// inside a lease or a hold statement at the same moment (store.LeaseCallers), and a test that
+// takes a lease or a hold is such a caller; the count the server checks is the server's own
+// wiring, so a test reserves whatever it needs.
+func Leases(t testing.TB, pool *store.Pool) *store.LeasePool {
 	t.Helper()
-	leases, err := LeaseCallers(t, pool).For(t.Name() + " " + strconv.FormatUint(testLeaseCallers.Add(1), 10))
+	callers, name := leaseCaller(t, pool)
+	leases, err := callers.For(name)
 	if err != nil {
 		t.Fatalf("reserve a connection of the lease pool: %v", err)
 	}
 	return leases
+}
+
+// RawLeases reserves one connection of a lease pool of its own beside pool (LeaseCallers) and
+// returns the underlying pool for hold or intake SQL.
+func RawLeases(t testing.TB, pool *store.Pool) *pgxpool.Pool {
+	t.Helper()
+	callers, name := leaseCaller(t, pool)
+	leases, err := callers.ForAll(name)
+	if err != nil {
+		t.Fatalf("reserve a connection of the lease pool: %v", err)
+	}
+	return leases
+}
+
+// leaseCaller is a lease pool of its own beside pool (LeaseCallers) and a name no other
+// reservation of the test binary takes.
+func leaseCaller(t testing.TB, pool *store.Pool) (*store.LeaseCallers, string) {
+	t.Helper()
+	return LeaseCallers(t, pool), t.Name() + " " + strconv.FormatUint(testLeaseCallers.Add(1), 10)
 }
 
 // listenerPurpose is the listener pool a test dials its LISTEN and dedicated connections from

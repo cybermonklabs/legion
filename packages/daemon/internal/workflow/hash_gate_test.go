@@ -1,7 +1,5 @@
 package workflow
 
-//ci:reads packages/contracts/fixtures/hash-gate/** hashGateFact reads the event fixtures through ../../../contracts
-
 import (
 	"context"
 	"encoding/json"

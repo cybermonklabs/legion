@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -132,7 +133,8 @@ func (i *installations) asks() []string {
 // without case, and installed for every other (the embedded Dispatch's answer). webhookAsked is
 // each repository it was asked the check for: the name each preparation read a repository under,
 // in GitHub's spelling (prepareName), and each repository a read of the live records added
-// (refreshLive).
+// (refreshLive). It answers the read-back of each event a test shelved before it published it
+// (events), and fails the test for any other, as the embedded Dispatch does.
 type repositoryDispatch struct {
 	outboxDispatch
 	mu             sync.Mutex
@@ -148,6 +150,11 @@ type repositoryDispatch struct {
 	// (holdListing), and heldListings is how many listings waited on a hold.
 	hold         chan struct{}
 	heldListings int
+	events       shelvedEvents
+}
+
+func (d *repositoryDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return d.events.readOr(ctx, key, id, d.outboxDispatch.IssueEvent)
 }
 
 func (d *repositoryDispatch) WebhookAppInstalled(_ context.Context, repo string) (bool, error) {
@@ -159,8 +166,8 @@ func (d *repositoryDispatch) WebhookAppInstalled(_ context.Context, repo string)
 func (d *repositoryDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *repositoryDispatch) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *repositoryDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 
 // webhookChecks is every repository Dispatch was asked the webhook App check for, sorted.
@@ -963,6 +970,50 @@ func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 			}
 			if got := len(installs.asks()) - asked; got != tc.reads {
 				t.Fatalf("the preparation of a todo issue on %s made %d installation reads of its own, want %d", tc.resolved, got, tc.reads)
+			}
+		})
+	}
+}
+
+// An unlabelled todo issue under a parent of another project is the top of a tree of its own, which
+// only its own legion label hands to Legion: admission records nothing of it, so its event is no
+// admission event (intake.DispatchIssue.AdmissionBound), and its preparation reads GitHub for
+// nothing and leaves no repository unread, after the boot or in its listing, since nothing would
+// ever record it and no recovery would ever let that repository go. An unlabelled todo issue under
+// a parent of its own project is a child its parent's tree records, and its preparation still
+// reads GitHub, here failing, so the repository is left unread for the recovery.
+func TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent(t *testing.T) {
+	t.Parallel()
+	const repo = "other/thing"
+	for _, tc := range []struct {
+		name, parent string
+		bound        bool
+	}{
+		{name: "under a parent of another project", parent: "OTHR-4"},
+		{name: "under a parent of its own project", parent: "LEGION-3", bound: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fact := intake.DispatchIssue{Key: "LEGION-7", Seq: 1, Status: "todo", Title: "todo", Rank: "A", Parent: tc.parent, ResolvedRepo: repo}
+			if got := fact.AdmissionBound(); got != tc.bound {
+				t.Errorf("AdmissionBound(%s under %s) = %v, want %v", fact.Key, tc.parent, got, tc.bound)
+			}
+			for _, boot := range []bool{false, true} {
+				installs := &installations{fail: errors.New("GitHub answered 502")}
+				w := &workflowRuntime{installs: installs, repositories: newRepositories("LEGION", ghrepo.Renames{}), dispatch: &repositoryDispatch{}, log: quietLogger()}
+				if _, err := w.prepareUnrecorded(context.Background(), fact, boot); err != nil {
+					t.Fatalf("prepare %s under %s (boot %v): %v", fact.Key, tc.parent, boot, err)
+				}
+				reads := 0
+				if tc.bound && !boot {
+					reads = len(appauth.Roles)
+				}
+				if got := installs.asks(); len(got) != reads {
+					t.Errorf("the preparation of %s under %s (boot %v) asked GitHub %v, want %d installation reads", fact.Key, tc.parent, boot, got, reads)
+				}
+				if got := w.repositoryUnread(repo); got != tc.bound {
+					t.Errorf("after the preparation of %s under %s (boot %v), %s unread = %v, want %v", fact.Key, tc.parent, boot, repo, got, tc.bound)
+				}
 			}
 		})
 	}

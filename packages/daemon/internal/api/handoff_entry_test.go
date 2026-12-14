@@ -45,7 +45,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 
 	// The implementer's round ends and the issue enters testing: the tester's first entry.
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: "handoff-1",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
 		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -70,7 +70,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	// The implementer's second round ends and the issue is in testing again: the tester's second
 	// entry, which its first task's turn knows nothing of.
 	takeStart(t, h, implementer.token, "LEGION-208", claim.RoleImplementer)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "covered the empty list", Commit: "handoff-2",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "covered the empty list", Commit: headSHA,
 		HandoffID: implementer.writeHandoff("implement", 2), HandoffVersion: 2}))
 	assertIssuePhase(t, h, phase.Testing)
 	_, secondStart := queuedStart(t, h, "LEGION-208", claim.RoleTester)
@@ -312,7 +312,7 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 
 	// The implementer's round ends and the tester takes the task of the testing phase's entry.
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: "handoff-1",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
 		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -607,9 +607,8 @@ func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
 }
 
 // The same answer holds for any further completion from that claim, not only a byte-for-byte
-// repeat. Every phase worker's prompt says a completion it reports for a phase it no longer works
-// is refused HANDOFF_NOT_CURRENT_PHASE (go/worker-common.md), and a level claim's further
-// completion naming a newer record of the phase is answered so. A behind completion taken at the
+// repeat. A level claim's further completion naming a newer record of the phase is answered
+// with HANDOFF_NOT_CURRENT_PHASE. A behind completion taken at the
 // recorded head leaves the claim serving the entry it was behind on, so a further completion that
 // names a newer record meets the entry fence in reviewing. It must not be answered
 // HANDOFF_STALE_ENTRY, which tells the worker the current entry's task is owed to it and the
@@ -745,8 +744,8 @@ func putEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int
 
 // queuedStart is the newest start the outbox holds for role on issue, with its row id: the row the
 // outbox runner would deliver next.
-// A phase worker's start is one row, which carries the task and its entry and waits for the
-// issue's admission slot (workflow.StartOrOwe). A start with no task is a role admission brings
+// A phase worker's start is one row, which carries the task and its entry and, in a phase that
+// keeps a slot (record.KeepsSlot), waits for the issue's admission slot (workflow.StartOrOwe). A start with no task is a role admission brings
 // back beside it and is of no entry, so it is not one of these.
 func queuedStart(t *testing.T, h *harness, issue string, role claim.Role) (int64, record.SuperviseRequest) {
 	t.Helper()
@@ -816,9 +815,10 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 
 // holdPhases wires the supervisor to the issue record the way daemon.go wires
 // workflowRuntime.phaseHolds in production, with the predicate that function answers with
-// (record.PhaseHolds): a task carries the phase and the run it was queued for, and one the issue
-// has left is dropped rather than sent. The harness wires none of its own, so every delivery
-// holds until a test asks for this.
+// (record.DeliveryHolds, which holds a start that brings a role back to its phase and run alone and
+// every other delivery to its role's place too): a task carries the phase and the run it was queued
+// for, and one the issue has left is dropped rather than sent. The harness wires none of its own,
+// so every delivery holds until a test asks for this.
 //
 // It must be called before the test creates its first claim: testSupervisor.Create copies deps
 // by value into each machine it makes (supervise.NewMachine), so a machine made before this call
@@ -834,7 +834,7 @@ func holdPhases(h *harness) {
 		}); err != nil {
 			return false, err
 		}
-		return record.PhaseHolds(issue, d.Phase, d.Generation), nil
+		return record.DeliveryHolds(issue, c.Role, d), nil
 	}
 }
 

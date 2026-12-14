@@ -3,6 +3,7 @@ import {
   type ComponentProps,
   memo,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -15,16 +16,9 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { artifactBlocksQuery } from "../../../api/queries";
-
+import { Chip } from "../../../components/Chip";
+import { pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../../theme/classes";
 import {
-  pageHairBorder,
-  pageInkBorder,
-  pagePaperBg,
-  textMutedOnCanvas,
-} from "../../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -46,10 +40,11 @@ import { focusedNodeOf, IssueTree, landOnRow, useReleaseFocus } from "../IssueTr
 import { heldBy, type NodeChip, type TreeNode } from "../issue-tree";
 import { useRowOnScreen } from "../NodeRow";
 import { lineOrKindWord, useNodeLine } from "../node-line";
-import type { FailedRead, OutlineReads } from "../outline-reads";
+import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import type { FailedRead } from "../tree-read-state";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
 import {
   needsChip,
@@ -70,7 +65,7 @@ export type PlanRead = "plan" | "statements";
 /** A read that failed before it first answered, with the press that asks that read alone again:
  *  whether it runs again (`retrying`), and which failure it is (`failure`), as the slot reads
  *  them (`slots/view-plan.tsx`). Those three mean what they mean on the outline's line
- *  (`outline-reads.ts`'s `FailedRead`); `read` says which of the view's two reads failed. */
+ *  (`tree-read-state.ts`'s `FailedRead`); `read` says which of the view's two reads failed. */
 export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> & {
   readonly read: PlanRead;
 };
@@ -231,12 +226,6 @@ export function PlanFilterBody({
     setTaken(revealed);
     setSteps(next);
   };
-  const view = (pressed: boolean): string =>
-    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${
-      pressed
-        ? `${pageInkFill} ${pageInkBorder}`
-        : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
-    }`;
   // A view with no task to draw - none in the view, or the reads not yet answered - draws no
   // switch, having nothing to switch between, and draws its own tree (below), with the line the
   // slot hands on (`emptyLine`) once the reads have answered.
@@ -310,26 +299,22 @@ export function PlanFilterBody({
           data-plan-switch=""
           role="group"
         >
-          <button
-            aria-pressed={!steps}
-            className={view(!steps)}
-            data-plan-view="chart"
+          <Chip
+            hooks={{ "data-plan-view": "chart" }}
             onClick={() => show(false)}
-            type="button"
-            {...pageChrome}
+            pageShape="pill"
+            selected={!steps}
           >
-            {PLAN_WORDS.chart}
-          </button>
-          <button
-            aria-pressed={steps}
-            className={view(steps)}
-            data-plan-view="steps"
+            <span {...pageChrome}>{PLAN_WORDS.chart}</span>
+          </Chip>
+          <Chip
+            hooks={{ "data-plan-view": "steps" }}
             onClick={() => show(true)}
-            type="button"
-            {...pageChrome}
+            pageShape="pill"
+            selected={steps}
           >
-            {PLAN_WORDS.steps}
-          </button>
+            <span {...pageChrome}>{PLAN_WORDS.steps}</span>
+          </Chip>
         </div>
       )}
       {empty ? (
@@ -372,6 +357,7 @@ export function PlanFilterBody({
         </>
       ) : (
         <PlanChart
+          {...(tree.addressActs === undefined ? {} : { addressActs: tree.addressActs })}
           entries={entries}
           holdsEscape={tree.holdsEscape}
           inView={inView}
@@ -388,7 +374,7 @@ export function PlanFilterBody({
 
 /** What the body says of each read that failed before it first answered: the outline's own
  *  words for that read, since the outline reads the same blocks and draws the same failure on
- *  load (`outline-reads.ts`), the plan for the plan document's blocks, which hold its tasks, and
+ *  load (`useIssueTree.ts`), the plan for the plan document's blocks, which hold its tasks, and
  *  the spec for the spec's blocks, which hold the statements. */
 const UNREADABLE_LINES: Readonly<Record<PlanRead, string>> = {
   plan: STATE_LINES.plan_unreadable,
@@ -572,6 +558,7 @@ interface DrawnPlace {
  * stays at the top of the page.
  */
 function PlanChart({
+  addressActs,
   entries,
   holdsEscape,
   inView,
@@ -580,6 +567,7 @@ function PlanChart({
   readings,
   reveal,
 }: {
+  addressActs?: RefObject<AbortController | undefined>;
   entries: readonly PlanEntry[];
   /** Whether the page takes Escape from a row before the chart is left: the words filter's,
    *  which comes first in the key table's order (`slots/view-plan.tsx`). */
@@ -652,9 +640,8 @@ function PlanChart({
   // row (Enter goes to the conversation), so no edit holds the focus.
   const leave = useCallback(() => setFocused(undefined), []);
   const releaseFocus = useReleaseFocus({ editing: false, onLeave: leave });
-  // An address that names a task puts the focus on its row, a cycle's included, and holds the
-  // row on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s
-  // `landOnRow`): the rows around it are still arriving and push it down the page.
+  // The chart passes the following's acts to its landing, including the frame before focus;
+  // see the module doc of `components/focus-place.ts`.
   const landingHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => landingHold.current?.abort(), []);
   useEffect(() => {
@@ -664,8 +651,8 @@ function PlanChart({
     );
     if (row == null) return;
     onLanded(land);
-    landOnRow(row, landingHold);
-  }, [land, onLanded, rows]);
+    landOnRow(row, landingHold, undefined, addressActs?.current?.signal);
+  }, [addressActs, land, onLanded, rows]);
 
   // The lines between a bar and the bars it needs, from where the browser laid the bars out:
   // from the end of the needed bar to the start of the one that needs it (the prototype's

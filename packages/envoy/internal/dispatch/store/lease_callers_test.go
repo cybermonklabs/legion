@@ -28,6 +28,7 @@ func reserveLeaseCallers(t *testing.T, callers *LeaseCallers, count int) []strin
 // duty.LeasePoolSize callers pass, one more (a leased loop added without a connection) and one
 // fewer (a connection added without a caller) fail, so neither can be merged in silently.
 func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
+	t.Parallel()
 	short := leaseCallersOfANewPool(t)
 	reserveLeaseCallers(t, short, duty.LeasePoolSize-1)
 	if err := short.Complete(); err == nil {
@@ -64,6 +65,7 @@ func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
 // Two callers cannot share one connection, so a name already reserved is refused: a second
 // reservation under one name would count two callers as one.
 func TestTheLeasePoolRefusesACallerNameTwice(t *testing.T) {
+	t.Parallel()
 	callers := leaseCallersOfANewPool(t)
 	if _, err := callers.For("document compaction"); err != nil {
 		t.Fatalf("reserve the first caller: %v", err)
@@ -79,6 +81,7 @@ func TestTheLeasePoolRefusesACallerNameTwice(t *testing.T) {
 // caller's connection counts against that pool's size: For and ForAll hand every caller the pool
 // the purpose pool opened, and the registry of a closed pool refuses to open.
 func TestTheLeasePoolHandsEveryCallerItsOnePool(t *testing.T) {
+	t.Parallel()
 	leases := NewPurposePool(openTestStore(t).Pool, testLeasePurpose)
 	t.Cleanup(leases.Close)
 	callers, err := NewLeaseCallers(leases, duty.LeasePoolSize)
@@ -97,8 +100,8 @@ func TestTheLeasePoolHandsEveryCallerItsOnePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reserve a group of callers: %v", err)
 	}
-	if first != opened || group != opened {
-		t.Errorf("the reservations hand out %p and %p, want the lease pool %p", first, group, opened)
+	if first.pool != opened || group != opened {
+		t.Errorf("the reservations hand out %p and %p, want the lease pool %p", first.pool, group, opened)
 	}
 	if got := callers.Reserved(); len(got) != 3 {
 		t.Errorf("the registry holds %q, want the three reservations taken", got)

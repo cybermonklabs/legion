@@ -34,7 +34,7 @@ func TestARollTickStatesGoneTheNodeOfADocumentThePreviousReleaseRemoved(t *testi
 	if tick := awaitedBlockIndexTick(t, service); tick.OrphansGone != 1 {
 		t.Errorf("the roll's next tick stated %d orphaned node(s) gone, want the removed document's", tick.OrphansGone)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("after the tick the node of %s is %+v (held %t, %v), want it gone", ref, node, held, err)
 	}
@@ -114,7 +114,7 @@ func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHori
 		t.Fatalf("after the tick before any horizon is proven this build holds a cursor row %t (%v), want none: the tick did not take the path before a horizon, and this test proves nothing",
 			cursorRow, err)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateLive {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateLive {
 		t.Fatalf("after the tick before any horizon is proven the node of %s is %+v (held %t, %v), want it live", ref, node, held, err)
 	}
 
@@ -134,7 +134,7 @@ func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHori
 	if proven.OrphansGone != 1 {
 		t.Errorf("the first tick with a proven horizon stated %d orphaned node(s) gone, want the removed document's", proven.OrphansGone)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("after the first tick with a proven horizon the node of %s is %+v (held %t, %v), want it gone", ref, node, held, err)
 	}
 	requireProjectComplete(t, database, nil, "after the first tick with a proven horizon stated the orphan gone")

@@ -24,6 +24,9 @@ const (
 	idleAfter   = 7 * 24 * time.Hour
 )
 
+// Rules names every rule a close attempt records, the words pull_request_closes.rule admits.
+var Rules = []string{ruleDone, ruleBacklog, ruleIdle}
+
 type candidate struct {
 	repo                              string
 	number                            int

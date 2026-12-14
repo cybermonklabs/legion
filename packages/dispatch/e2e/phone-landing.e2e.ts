@@ -1,3 +1,4 @@
+/** @stack real each row holds a conversation read open and continues it to a server */
 import { createAsk, createComment, createIssue, createMessage, createProject } from "./api";
 import { boxesApart } from "./layout";
 import { type BrowserContext, expect, type Locator, type Page, type Route, test } from "./test";
@@ -117,11 +118,17 @@ async function expectNewestInView(page: Page, card: Locator, label: string): Pro
 /** The three reads the Conversation's list is built from. */
 const READS = ["asks", "comments", "messages"] as const;
 
-/** Matches the Conversation's read `read` for `issueKey`. */
+/** Matches the Conversation's read `read` for `issueKey`. Its comments read is the paged one
+ *  (`order=activity`), which the margin's flat list of the issue's comments, on the same path,
+ *  is not: holding that one too would hold a read the Conversation does not wait on. */
 function conversationRead(issueKey: string, read: (typeof READS)[number]): (url: URL) => boolean {
-  return read === "asks"
-    ? asksThreadRead(issueKey)
-    : (url) => url.pathname === `/api/v1/issues/${issueKey}/${read}`;
+  if (read === "asks") return asksThreadRead(issueKey);
+  if (read === "comments") {
+    return (url) =>
+      url.pathname === `/api/v1/issues/${issueKey}/comments` &&
+      url.searchParams.get("order") === "activity";
+  }
+  return (url) => url.pathname === `/api/v1/issues/${issueKey}/${read}`;
 }
 
 /** Opens the Conversation on a fresh page with `last` held until the other two reads have
@@ -220,16 +227,18 @@ test("on a phone, the Conversation opens with its newest message in view whichev
   }
 });
 
-// INFRA-303's second path: a read that fails shows "Could not load the conversation." in the
-// list's place, and the first placement must not be spent on that text either. When a later
-// refetch brings the list without changing which conversation is newest, nothing else would
-// bring the reader to it. The refetch here is TanStack Query's own refetch on focus: the
-// `visibilitychange` this row dispatches on `document` bubbles to `window`, where its focusManager
-// listens, and a read in error holds no data, so it is stale and is fetched again (`main.tsx` sets
-// `refetchOnWindowFocus`). The live socket's gap no longer brings it: a drop of the tab's socket
-// resumes the event feed, which Dispatch replays in full (`replay_complete` on `events_start`), so
-// the page refreshes nothing for that gap (`api/event-feed.ts`). The row depends on the focus
-// path: if a focus stops refetching a read in error, this row stops seeing a refetch.
+// A read that fails does not take the list down - the Conversation draws
+// what the other reads returned and says which read failed ("Could not load the questions." for
+// the asks read here) - and the first placement is spent on the newest card of what it drew,
+// never on that line. When a later refetch brings the failed read without changing which
+// conversation is newest, nothing else would bring the reader to it. The refetch here is TanStack
+// Query's own refetch on focus: the `visibilitychange` this row dispatches on `document` bubbles
+// to `window`, where its focusManager listens, and a read in error holds no data, so it is stale
+// and is fetched again (`main.tsx` sets `refetchOnWindowFocus`). The live socket's gap no longer
+// brings it: a drop of the tab's socket resumes the event feed, which Dispatch replays in full
+// (`replay_complete` on `events_start`), so the page refreshes nothing for that gap
+// (`api/event-feed.ts`). The row depends on the focus path: if a focus stops refetching a read in
+// error, this row stops seeing a refetch.
 test("on a phone, a Conversation whose read failed opens on its newest message once a refetch brings the list @phone", async ({
   browser,
 }) => {
@@ -255,7 +264,7 @@ test("on a phone, a Conversation whose read failed opens on its newest message o
     });
     await page.goto(`/issues/${issue.key}/conversation`);
     // Shown once the app's own retries of the asks read have failed too.
-    await expect(page.getByText("Could not load the conversation.")).toBeVisible({
+    await expect(page.getByText("Could not load the questions.")).toBeVisible({
       timeout: 15_000,
     });
     expect(failed, "the asks read and each of its retries failed").toBeGreaterThan(0);

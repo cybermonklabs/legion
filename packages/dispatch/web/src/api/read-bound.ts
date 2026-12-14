@@ -153,6 +153,31 @@ function boundHoldsOf(client: QueryClient): BoundHolds {
   return store;
 }
 
+async function holdRead(
+  holds: BoundHolds,
+  hash: string,
+  row: string | undefined,
+  read: Promise<unknown>,
+  press: WritePress
+): Promise<void> {
+  const answered = holdHandOff(press);
+  try {
+    await holds.wait(hash, row, read);
+  } finally {
+    answered();
+  }
+}
+
+/** Start the shared hold for an explicit read key without depending on a mounted control. */
+export function holdReadThrough(
+  client: QueryClient,
+  readKey: QueryKey,
+  read: Promise<unknown>,
+  press: WritePress
+): Promise<void> {
+  return holdRead(boundHoldsOf(client), hashKey(readKey), undefined, read, press);
+}
+
 /**
  * The latest hold through the read `readKey` names, the query key of the read its caller holds
  * through (`BoundHold`), and the hold that caller takes (`holdThrough`). Every caller of one read,
@@ -185,11 +210,8 @@ function useUnsettledRead(
   );
   const latest = useSyncExternalStore(subscribe, () => holds.latest(hash));
   const holdThrough = useCallback(
-    async (row: string | undefined, read: Promise<unknown>, press: WritePress) => {
-      const answered = holdHandOff(press);
-      await holds.wait(hash, row, read);
-      answered();
-    },
+    (row: string | undefined, read: Promise<unknown>, press: WritePress) =>
+      holdRead(holds, hash, row, read, press),
     [hash, holds]
   );
   return [latest, holdThrough];
@@ -214,13 +236,15 @@ export function useReadBound(
 ): readonly [
   unsettled: string | undefined,
   holdThrough: (read: Promise<unknown>, press: WritePress) => Promise<void>,
+  holding: boolean,
 ] {
   const [latest, holdRowThrough] = useUnsettledRead(readKey);
   const holdThrough = useCallback(
     (read: Promise<unknown>, press: WritePress) => holdRowThrough(undefined, read, press),
     [holdRowThrough]
   );
-  return [latest?.row === undefined ? latest?.unsettled : undefined, holdThrough];
+  const own = latest?.row === undefined ? latest : undefined;
+  return [own?.unsettled, holdThrough, own?.holding ?? false];
 }
 
 /** A list's hold through its re-read, as each of its rows takes it (`useListReadBound`): it holds
@@ -235,7 +259,8 @@ export type ListReadHold = (
 /**
  * One hold through a list's re-read, `readKey`'s read, for every row of the list
  * (`useReadBound`), for a list whose rows each press a write that reads the whole list again and
- * that says why that read has not settled on the row whose press made it: the documents of an
+ * that says why that read has not settled on the row whose press made it: the expired requests of
+ * the Inbox's Credential requests section (`CredentialRequestsSection`), and the documents of an
  * issue, each of whose Remove takes the hold of the issue's one document list, on its row of the
  * Artifacts tab and in a document page's header alike (`RemoveDocument`). `holdThrough` takes the
  * row whose press made the read with the read (`ListReadHold`). Each press begins a new read of

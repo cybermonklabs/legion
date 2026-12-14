@@ -207,7 +207,7 @@ func TestARoleHolderInsideTheLiveWindowReadsLiveOnEveryRoleRoute(t *testing.T) {
 	awaitNoRelaySubscriber(t, rig.url, holder)
 	// The claim lands after the subscriber stopped. It renews the holder's record, as the claim
 	// route refreshes its claimant's registration, and starts the handover of the role's kept
-	// lane (runKeptRoleDrain), which the first row reads.
+	// lane (runTakenRoleDrain), which the first row reads.
 	rig.claimRole(t, holder, role)
 	entry := rig.entry(t, holder)
 	if entry.Delivery != session.DeliveryConsumer {

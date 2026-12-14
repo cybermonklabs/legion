@@ -1,9 +1,12 @@
 /**
- * The pin has to carry every fix the fork's `library` line carries, and `upstream/` — the
- * declarations tsc reads in its place (docs/upstream.md, "Resolving the modules") — has to be
- * what the pinned sources emit. Both otherwise fail silently: nothing in this repository reads
- * those editor modules until a browser renders a document with them, and a stale declaration is a
- * shape tsc believes and the runtime does not have.
+ * The pin has to carry every fix the fork's `library` line carries, and the tarball it is packed
+ * in has to hold what the pinned commit holds, plus an entry for each module this package
+ * imports: an `exports` key whose `types` names a declaration packed under `types/`, which tsc
+ * reads in place of the sources (docs/upstream.md, "Resolving the modules"), and whose `bun` and
+ * `default` name the source Bun and Vite run. Each otherwise fails silently: nothing in this
+ * repository reads those editor modules until a browser renders a document with them, a source the
+ * repack changed is a fork nobody reviewed, and a stale declaration is a shape tsc believes and the
+ * runtime does not have.
  *
  * Each fix case below is one member of that line. The proof-mark rendering fix is checked by
  * running the pinned modules: each mark rendered from the schema the headless engine builds, and
@@ -12,11 +15,20 @@
  * on a headless state, and the Mermaid diagram types fix by rendering one diagram of each type.
  * The Dark Reader fix has no exported seam a unit test could call, so it is read where it lives.
  * A cut that loses one passes every other check in the repository.
+ *
+ * The last three cases read the committed tarball itself, extracted once, rather than what Bun
+ * installed from it: its `src/**` and `LICENSE` against the digests of the pinned commit's sources
+ * (`upstream-sources.sha256.json`, rewritten only when the pin moves, docs/upstream.md), so a
+ * repack cannot change a source unseen, its `exports` against its members, and its `types/`
+ * against what the pinned sources emit now.
  */
 
-import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { beforeAll, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Ctx } from "@milkdown/kit/ctx";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { EditorState, Plugin } from "@milkdown/kit/prose/state";
@@ -36,7 +48,30 @@ import { withDomWindow } from "./dom-window";
 import { markedText } from "./mark-text";
 import { viewDouble } from "./view-double";
 
-const upstreamSrc = join(import.meta.dir, "..", "node_modules", "proof-sdk-upstream", "src");
+const packageDir = join(import.meta.dir, "..");
+const upstreamSrc = join(packageDir, "node_modules", "proof-sdk-upstream", "src");
+
+// This package's own manifest, written in this tree, as one-upstream-tarball.test.ts reads it.
+const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
+  dependencies: Record<string, string>;
+};
+/** The committed archive: what `dependencies["proof-sdk-upstream"]` names, `file:./<name>`. */
+const tarball = join(packageDir, manifest.dependencies["proof-sdk-upstream"].replace(/^file:/, ""));
+const pinned = JSON.parse(
+  readFileSync(join(import.meta.dir, "upstream-sources.sha256.json"), "utf8")
+) as { commit: string; files: Record<string, string> };
+
+// Reserved at this call, which registers the `beforeAll` that makes the directory before the one
+// below extracts into it.
+const extracted = temporaryDirectory("proof-sdk-pin");
+const packed = join(extracted, "package");
+
+beforeAll(() => {
+  const result = spawnSync("tar", ["--extract", "-z", `--file=${tarball}`, "-C", extracted], {
+    encoding: "utf8",
+  });
+  if (result.status !== 0) throw new Error(`tar could not extract ${tarball}: ${result.stderr}`);
+});
 
 test("the pinned dependency carries the Dark Reader fix", () => {
   const marks = readFileSync(join(upstreamSrc, "editor/plugins/marks.ts"), "utf8");
@@ -244,17 +279,48 @@ test("the pinned dependency renders every Mermaid diagram type with its own rend
   );
 });
 
-// The guard is explicit because the case runs a `bun` process that builds two TypeScript programs
-// over the whole upstream closure, with no time limit of its own, and that is the work, not a
-// hang. Under 8 busy loops on 2 CPUs it took 23.3 s (package.json's `"//"` note), about half the
-// package script's `--timeout`, where a timeout would read exactly like a stale `upstream/`.
-test("upstream/ is what the pinned sources emit", async () => {
-  const generator =
-    await Bun.$`bun ${join(import.meta.dir, "..", "scripts", "upstream-declarations.ts")} --check`
-      .cwd(join(import.meta.dir, ".."))
+test("the committed tarball's src/** and LICENSE are byte-identical to the pinned upstream commit", () => {
+  expect(basename(tarball)).toBe(`proof-sdk-${pinned.commit}.tgz`);
+  const digests: Record<string, string> = {};
+  for (const name of new Bun.Glob("**").scanSync({ cwd: packed, dot: true })) {
+    if (name === "LICENSE" || name.startsWith("src/")) {
+      digests[`package/${name}`] = createHash("sha256")
+        .update(readFileSync(join(packed, name)))
+        .digest("hex");
+    }
+  }
+  expect(digests).toEqual(pinned.files);
+});
+
+test("every exports entry in the committed tarball resolves to existing types (.d.ts) and runtime (.ts) members inside the archive", () => {
+  const packedManifest = JSON.parse(readFileSync(join(packed, "package.json"), "utf8")) as {
+    exports?: Record<string, Partial<Record<"types" | "bun" | "default", string>>>;
+  };
+  const entries = Object.entries(packedManifest.exports ?? {});
+  expect(entries.length).toBeGreaterThan(0);
+  const unresolved = entries.flatMap(([key, entry]) =>
+    (["types", "bun", "default"] as const).flatMap((condition) => {
+      const target = entry[condition];
+      const shape = condition === "types" ? /^\.\/types\/.+\.d\.ts$/ : /^\.\/src\/.+(?<!\.d)\.ts$/;
+      return target !== undefined && shape.test(target) && existsSync(join(packed, target))
+        ? []
+        : [`${key} ${condition}: ${target ?? "none"}`];
+    })
+  );
+  expect(unresolved).toEqual([]);
+});
+
+// The guard is explicit because the case runs a `bun` process that extracts the tarball and builds
+// two TypeScript programs over the whole upstream closure, with no time limit of its own, and that
+// is the work, not a hang; package.json's `"//"` note gives its readings. A timeout would read
+// exactly like stale declarations.
+test("the committed tarball's packed declarations match what the pinned sources emit", async () => {
+  const check =
+    await Bun.$`bun ${join(packageDir, "scripts", "build-upstream-tarball.ts")} --check ${tarball}`
+      .cwd(packageDir)
       .nothrow()
       .quiet();
-  const output = generator.stdout.toString() + generator.stderr.toString();
-  expect(output).toContain("matches the pin");
-  expect(generator.exitCode).toBe(0);
+  const output = check.stdout.toString() + check.stderr.toString();
+  expect(output).toContain("types/ and exports match the pinned sources");
+  expect(check.exitCode).toBe(0);
 }, 120_000);

@@ -16,5 +16,7 @@ const PoolSize = 2
 // queued behind them holds back every event behind it, or lets the hold lapse; on a pool of its own
 // it waits for none of them, and holds no connection a request could use. cmd/dispatch opens it
 // beside the shared pool, serves it under the shared pool's decorators (store.WithSameDecorators),
-// and closes it before the shared pool.
-var PoolPurpose = store.Purpose{Name: "events outbox", Size: PoolSize}
+// and closes it before the shared pool. A test process's connection budget keeps it at one
+// connection at least, on which the scan and the hold's renewal take turns; production's second is
+// what keeps a renewal from waiting behind a batch's statement (store.Purpose.MinSize).
+var PoolPurpose = store.Purpose{Name: "events outbox", Size: PoolSize, MinSize: 1}

@@ -148,18 +148,10 @@ func ListSettings(ctx context.Context, pool *store.Pool) ([]Settings, error) {
 	return listed, nil
 }
 
-// RowQueryer is the one call two readers of this package make of their connection. GetSettings
-// reads through the pool, or through a transaction a reader holds open so the setting answers the
-// moment its other reads of what the intake writes answer (api/legion_issue.go's readLegionIssue,
-// whose `configured` and state are one moment's). readPosition reads a project's setting and its
-// cursor through the pool outside any transaction (Intake.position), or through the transaction
-// that locks them (lockPosition).
-type RowQueryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // GetSettings is one project's setting, or ErrNoSettings when it has none.
-func GetSettings(ctx context.Context, db RowQueryer, project string) (Settings, error) {
+// A caller reading the setting alongside the intake's state passes its existing transaction
+// so both answers use the same snapshot (api/legion_issue.go's readLegionIssue).
+func GetSettings(ctx context.Context, db store.Queryer, project string) (Settings, error) {
 	settings, err := scanSettings(db.QueryRow(ctx, `select `+settingsColumns+` from legion_settings where project = $1`, project))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -335,6 +327,9 @@ const (
 	readKindEvents = "events"
 )
 
+// ReadKinds are the kinds of read recorded for the Legion board.
+var ReadKinds = []string{readKindRead, readKindEvents}
+
 // ReadRetention is how long legion_reads keeps a read of a daemon. The Legion board reads the
 // newest row of a project and nothing reads an older one, so the rest are a week of history for
 // whoever asks why a daemon stopped answering, or how late its events reached Dispatch
@@ -452,6 +447,45 @@ type Newest struct {
 // board's header (api/legion_board.go's readRecorded) and the metrics' observations (theirs).
 type Queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// AdmissionBlock is the newest admission block of a configured project, or nil if it has none.
+type AdmissionBlock struct {
+	Project    string     `json:"project"`
+	Admission  *Admission `json:"admission"`
+	ObservedAt *time.Time `json:"observed_at"`
+}
+
+// ListAdmissionBlocks reads the same projects as ListSettings and only their admission rows.
+func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, error) {
+	rows, err := db.Query(ctx, `
+		select s.project, c.value, c.observed_at
+		from legion_settings s
+		left join legion_current c on c.project = s.project
+			and c.issue_key = $1 and c.field = $2 and c.value <> 'null'::jsonb
+		order by s.project
+	`, AdmissionKey, FieldAdmission)
+	if err != nil {
+		return nil, fmt.Errorf("read Legion admission blocks: %w", err)
+	}
+	defer rows.Close()
+	projects := []AdmissionBlock{}
+	for rows.Next() {
+		var project AdmissionBlock
+		var value []byte
+		var observedAt *time.Time
+		if err := rows.Scan(&project.Project, &value, &observedAt); err != nil {
+			return nil, fmt.Errorf("scan a Legion admission block: %w", err)
+		}
+		if project.Admission = AdmissionOf(value); project.Admission != nil {
+			project.ObservedAt = observedAt
+		}
+		projects = append(projects, project)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read Legion admission blocks: %w", err)
+	}
+	return projects, nil
 }
 
 // Current is what project's legion_current holds as of the newest good read and every batch of

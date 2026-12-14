@@ -92,12 +92,10 @@ def split_dsn(dsn):
 
 
 def _valid(text):
-    """Whether every % of text starts a %XX escape other than %00, which libpq decodes."""
     return re.search(r"%(?![0-9A-Fa-f]{2})|%00", text) is None
 
 
 def _decode(text, what):
-    """text percent-decoded as libpq decodes it, as the str whose fsencode is those bytes."""
     if not _valid(text):
         _refuse(f"{what} holds a % that starts no %XX escape, or %00")
     return os.fsdecode(urllib.parse.unquote_to_bytes(text))

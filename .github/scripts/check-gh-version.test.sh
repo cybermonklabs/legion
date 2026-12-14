@@ -22,8 +22,6 @@ source "$script_dir/test-lib.sh"
 # ci_citations.py refuses wherever it stands under .github.
 colon=':'
 
-# fixture <name>: a tree that passes — the image pinning gh 2.98.0 and help saved from it. Echoes
-# its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then

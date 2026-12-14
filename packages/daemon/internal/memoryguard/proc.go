@@ -98,6 +98,19 @@ func (t *Table) Processes() []*Process {
 	return out
 }
 
+// unlistedUnread is how many pids of t.unread are not in t.byPID: the pids whose stat the scan
+// could not read, which no smaps or status read of t's listed processes reaches (Guard.sizeEvery,
+// Guest.sizeAll).
+func (t *Table) unlistedUnread() int {
+	n := 0
+	for pid := range t.unread {
+		if _, listed := t.byPID[pid]; !listed {
+			n++
+		}
+	}
+	return n
+}
+
 // Cwd is the working directory of pid, read when asked rather than by the scan: one rule of one
 // classifier needs it (the test database's), and the scan reads every process of the pod.
 func (t *Table) Cwd(pid int) (string, error) {

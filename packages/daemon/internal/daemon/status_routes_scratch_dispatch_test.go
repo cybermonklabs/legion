@@ -75,9 +75,8 @@ const (
 //     naming its caller and its code or error, and none for a call refused before its write.
 func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
-	// reconciles ENVOY_NOTIFICATIONS on it on its first connection, which the daemon then consumes
-	// from. The Dispatch handle is kept: row 10 stops the process and starts it again.
+	// testnats.URL empties the server of streams. The scratch fixture provisions
+	// ENVOY_NOTIFICATIONS before Dispatch starts. Row 10 restarts Dispatch on that same bus.
 	natsURL := testnats.URL(t)
 	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
 	baseURL := scratch.base

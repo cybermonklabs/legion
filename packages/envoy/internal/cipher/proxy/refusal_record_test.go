@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -51,6 +52,7 @@ const (
 	siteBoundValues      = "bound.go serveBound: a grant the release checks refuse"
 	siteBoundDecision    = "bound.go serveBound: a request the decision refuses"
 	siteAWSSignature     = "bound.go serveBound: an AWS call the airlock will not sign"
+	siteAppToken         = "bound.go serveBound: the App's JSON Web Token outside GET and HEAD under /app"
 	siteBoundCut         = "bound.go serveBound: a call whose grant ended before its service answered"
 	siteFederatedSwap    = "bound.go serveBound: the federated token outside an exchange"
 	siteAzureAssertion   = "azure.go exchangeToken: a token request that is not this grant's"
@@ -61,7 +63,7 @@ const (
 var refusalSites = []string{
 	siteNotAProxyRequest, siteCredential, siteGrantRefused, siteHeldConnection, siteConnectTarget,
 	siteConnectAddress, sitePlainBound, sitePlainAddress, siteBoundConnection, siteHeldRequest,
-	siteProtocolSwitch, siteBoundValues, siteBoundDecision, siteAWSSignature, siteBoundCut,
+	siteProtocolSwitch, siteBoundValues, siteBoundDecision, siteAWSSignature, siteAppToken, siteBoundCut,
 	siteFederatedSwap, siteAzureAssertion, siteAzureBound,
 }
 
@@ -343,6 +345,22 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 			status: http.StatusForbidden, code: codeAWSSignature,
 			reason: "refusing Signature Version 4a (" + sigV4aScheme + "): the airlock signs again with Signature Version 4 alone",
 			caller: boundCaller, secrets: []string{awsName}, host: boundHost, path: "/v1/things",
+		},
+		{
+			site: siteAppToken, name: "a POST under /app carrying the App's JSON Web Token's placeholder",
+			rig: func(t *testing.T) *rig {
+				r := newRig(t, Options{Answers: answers, GitHubAPIHost: boundHost})
+				r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
+					workerName: {Slots: map[string]string{requests.SlotValue: workerValue}, Type: "github-app", GitHubValue: githubname.ValueApp},
+				})
+				return r
+			},
+			drive: func(t *testing.T, r *rig) proxyAnswer {
+				return answeredBy(r.do(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+"/app/installations/1/access_tokens", "", "Authorization", "Bearer "+workerPlaceholder))
+			},
+			status: http.StatusForbidden, code: codeAppTokenRefused,
+			reason: "the App's JSON Web Token goes into GET and HEAD under /app on " + boundHost + " alone",
+			caller: boundCaller, secrets: []string{workerName}, host: boundHost, path: "/app/installations/1/access_tokens",
 		},
 		{
 			site: siteBoundCut, name: "a long poll whose grant ended while its service had not answered",

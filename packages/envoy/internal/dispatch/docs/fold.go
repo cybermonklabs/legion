@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // parks reports whether doc holds anything it cannot place: an item whose origin or predecessor
@@ -227,7 +229,7 @@ type updateSource func(use func([]byte) error) error
 
 // storedUpdates replays the room's stored updates through version, reading them one row at a time
 // through q, the transaction or connection the caller is inside (eachUpdateThrough).
-func storedUpdates(ctx context.Context, q Queryer, room string, version persistence.Version) updateSource {
+func storedUpdates(ctx context.Context, q store.Queryer, room string, version persistence.Version) updateSource {
 	return func(use func([]byte) error) error {
 		return eachUpdateThrough(ctx, q, room, version, use)
 	}
@@ -340,7 +342,7 @@ func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int) (*c
 	return doc, nil
 }
 
-func eachUpdateThrough(ctx context.Context, q Queryer, room string, version persistence.Version, use func([]byte) error) error {
+func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, version persistence.Version, use func([]byte) error) error {
 	rows, err := q.Query(ctx, `
 		select update from doc_updates
 		where artifact_id = $1 and version <= $2

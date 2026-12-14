@@ -11,8 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -39,8 +39,8 @@ func commentShownAt(t *testing.T, handler http.Handler, login, word, id string, 
 	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
 		t.Fatalf("GET %s as %s: %s is %q, want the cut %s", target, login, contracts.DispatchAsOfHeader, named, cut)
 	}
-	page := decodeBody[model.SearchResponse](t, response)
-	return slices.ContainsFunc(page.Results, func(hit model.SearchResult) bool { return hit.Kind == "comment" && hit.ID == id })
+	page := decodeBody[displaymodel.SearchResponse](t, response)
+	return slices.ContainsFunc(page.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "comment" && hit.ID == id })
 }
 
 // TestAReadAtACutSeesANodeByItsVisibilityNow: a read at a cut answers a node by the visibility the

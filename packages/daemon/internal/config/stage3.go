@@ -192,9 +192,10 @@ type GitHubApp struct {
 	Installations     map[string]string
 }
 
-// GitHubApps holds the two App identities Legion needs: the implement App acts for the implementer
-// and the merger, the review App for every other role, so a review never comes from the account
-// that wrote the change.
+// GitHubApps holds the two App identities Legion needs: the implement App acts for the implementer,
+// the merger, each role of the deployment whose github_app is implement and each role of an
+// issue's plan of the type implementation, the review App for every other role, so Legion's
+// reviewer never reviews as the account that wrote the change.
 type GitHubApps struct {
 	Implement GitHubApp
 	Review    GitHubApp
@@ -393,19 +394,18 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar, a role or role:key. An entry is split at white space as plan.ParseSteps splits a
-// plan's steps (strings.Fields), so white space around a step is no part of it (`"implementer "`
-// is the step implementer). The entry is read here and never handed to plan.ParseSteps, whose own
-// refusal quotes the word: a token pasted where a step goes is no word of the grammar. A step
-// whose role and key fit the role grammar (roleWordShape) fits the plan's word for each (plan's
-// nameWord), so the entry is the one step it names. The loader then holds the list to the checks
-// a plan of the one task `default` with those steps passes against Legion's own roles
-// (plan.Refusals), so the steps a task with none runs are steps this release carries out. A list
-// that is no list of non-empty strings, or that names no step, is refused naming the key
-// (readStrings, then the empty list); an entry of white space alone, one of more than one step, or
-// one whose role or key is no word of the role grammar, is refused by its place alone, with the
-// grammar (roleEntryAt); and a list plan.Refusals refuses is refused naming the key, then every
-// reason plan.Refusals gives, joined.
+// plan's grammar (plan.ParseSteps), a role or role:key. An entry is split at white space as
+// plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
+// of it (`"implementer "` is the step implementer). A list that is no list of non-empty strings, or
+// that names no step, is refused naming the key (readStrings, then the empty list); an entry of
+// white space alone, one of more than one step, or one whose role or key is no word of the role
+// grammar (roleWordShape), is refused by its place alone (roleEntryAt): a token pasted where a step
+// goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the entry
+// is never handed to it.
+// A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
+// the entry is the one step it names. It judges nothing else of the steps: the roles and types
+// they may name are the deployment's (`roles`, `role_types`), read in any order beside this key,
+// so checkDeploymentRoleKeys judges them once the whole file is read.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -425,15 +425,6 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
 		}
 		steps = append(steps, plan.Step{Role: role, Key: stepKey})
-	}
-	task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
-	refusals := plan.Refusals(task, plan.Deployment{Roles: plan.BuiltinRoles()})
-	if len(refusals) > 0 {
-		reasons := make([]string, len(refusals))
-		for i, refusal := range refusals {
-			reasons[i] = refusal.Reason
-		}
-		return nil, fmt.Errorf("%s: %s", key, strings.Join(reasons, " "))
 	}
 	return steps, nil
 }
@@ -526,6 +517,12 @@ func readGates(value *yaml.Node, key string) (*Gates, error) {
 // A step named twice is refused rather than collapsed, as a repeated merge rule is
 // (readPathPatterns): one gate record is kept for each step, so the second name is either a
 // mistake or an order the daemon cannot keep.
+//
+// The `decisions` step is refused by name (removedDecisionsStep), since a file written for a
+// release that gated it means a step that is gone rather than a word nobody ever meant: the
+// refusal says where a person's decisions are now and which step to gate for them. It is refused
+// because it is not one of record.DesignSteps, the list every step is checked against, and the
+// name only chooses the words.
 func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) {
 	names := record.StepWords()
 	refusal := fmt.Errorf("%s must be a list of %s, or 'root-issues' for the single step 'spec', or 'off' for no step", key, names)
@@ -548,6 +545,10 @@ func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) 
 		}
 		step := record.DesignStep(entry.Value)
 		if !step.Valid() {
+			if entry.Value == removedDecisionsStep {
+				return nil, fmt.Errorf("%s[%d] names the 'decisions' step, which is gone: decisions are nodes of the spec, "+
+					"so gate 'spec' to have a person approve them; %s[%d] must be %s", key, index, key, index, names)
+			}
 			return nil, fmt.Errorf("%s[%d] must be %s", key, index, names)
 		}
 		if slices.Contains(steps, step) {
@@ -557,6 +558,11 @@ func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) 
 	}
 	return steps, nil
 }
+
+// removedDecisionsStep is the `gates.design` step an earlier release gated on the root issue's
+// decisions document, which is gone: a person's decisions are nodes of the spec, and the spec
+// step's approval covers them (readDesignSteps).
+const removedDecisionsStep = "decisions"
 
 func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {

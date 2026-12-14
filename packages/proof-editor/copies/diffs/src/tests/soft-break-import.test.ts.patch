@@ -1,0 +1,64 @@
+# copy: src/tests/soft-break-import.test.ts
+# source: sjawhar/proof-sdk:src/tests/soft-break-import.test.ts
+# revision: 24a5fc94915cda5704897c497af6312c140db40d
+--- a/src/tests/soft-break-import.test.ts
++++ b/src/tests/soft-break-import.test.ts
+@@ -1,19 +1,5 @@
+ import { createHeadlessProof } from "../lib-headless.js";
+-
+-let passed = 0;
+-let failed = 0;
+-
+-async function test(name: string, fn: () => Promise<void> | void) {
+-  try {
+-    await fn();
+-    passed += 1;
+-    console.log(`  ✓ ${name}`);
+-  } catch (error) {
+-    failed += 1;
+-    console.error(`  ✗ ${name}`);
+-    console.error(`    ${(error as Error).message}`);
+-  }
+-}
++import { test } from "./harness.js";
+ 
+ function assert(condition: boolean, message: string): void {
+   if (!condition) throw new Error(message);
+@@ -36,6 +22,30 @@ await test("a CommonMark soft break imports as a single text node with a space",
+   );
+ });
+ 
++await test("with softBreaks 'line', a soft break imports as a hardbreak node between the lines", async () => {
++  const { parseMarkdown } = await createHeadlessProof();
++  const doc = parseMarkdown("First line\nsecond line\n\nNext paragraph", "line").toJSON();
++  const paragraph = doc.content[0];
++  assert(paragraph.type === "paragraph", "Expected a paragraph first");
++  const types = paragraph.content.map((node: { type: string }) => node.type);
++  assert(
++    types.join(",") === "text,hardbreak,text",
++    `Expected text/hardbreak/text, got ${JSON.stringify(types)}`
++  );
++  assert(
++    paragraph.content[0].text === "First line",
++    `Expected the first line kept, got ${JSON.stringify(paragraph.content[0].text)}`
++  );
++  assert(
++    paragraph.content[2].text === "second line",
++    `Expected the second line kept, got ${JSON.stringify(paragraph.content[2].text)}`
++  );
++  assert(
++    doc.content.length === 2 && doc.content[1].type === "paragraph",
++    "Expected the blank line to still start a new paragraph"
++  );
++});
++
+ await test("a fenced code block keeps its literal newlines", async () => {
+   const { parseMarkdown } = await createHeadlessProof();
+   const doc = parseMarkdown("```\nline one\nline two\n```").toJSON();
+@@ -66,6 +76,3 @@ await test("a hard break (two trailing spaces) still yields a hardbreak node", a
+     "Expected second text node unchanged by the hard break"
+   );
+ });
+-
+-console.log(`\n${passed} passed, ${failed} failed`);
+-if (failed > 0) process.exit(1);

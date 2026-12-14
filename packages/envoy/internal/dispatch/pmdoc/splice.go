@@ -13,27 +13,72 @@ import (
 // tree does not hold already (validateTransformed). The zero ValidDocument is a splice whose
 // shape cannot be read.
 func (d ValidDocument) Splice(r Range, with *Node) (*Node, error) {
+	out, _, err := d.SpliceCut(r, with)
+	return out, err
+}
+
+// CutRows records the rows a splice cut and shortened, as it built them (SpliceCut): the
+// remainders of the rows at its range's start and end, and the empty header row it gives a table
+// whose header row it removed, which stands for that header. Each is the row in the returned
+// tree, recorded only where it holds fewer cells than the row it stands for held, and nil
+// otherwise. Rows copied or inserted whole are not recorded, even when they move into a removed
+// row's position. The zero value records no rows.
+type CutRows struct {
+	start, end, header *Node
+}
+
+func (rows CutRows) holds(row *Node) bool {
+	return row == rows.start || row == rows.end || row == rows.header
+}
+
+// keepRow records in row out, the remainder a splice builds of node, where node is a row: the
+// boundary row at its range's start (CutRows.start) or end (CutRows.end). The splice changes out
+// no further once it keeps it, so out is recorded only where it holds fewer cells than node, and
+// row is nil otherwise (shortenedRow).
+func keepRow(row **Node, node, out *Node) {
+	if isTableRow(node) {
+		*row = shortenedRow(node, out)
+	}
+}
+
+func shortenedRow(original, out *Node) *Node {
+	if out != nil && len(out.Children) < len(original.Children) {
+		return out
+	}
+	return nil
+}
+
+func isTableRow(node *Node) bool {
+	return node.Type == "table_row" || node.Type == "table_header_row"
+}
+
+// SpliceCut is Splice with the rows it cut recorded for PadTables (CutRows). Each fitting attempt
+// records the nodes it builds; only a successful attempt supplies the returned CutRows.
+func (d ValidDocument) SpliceCut(r Range, with *Node) (*Node, CutRows, error) {
+	var cut CutRows
 	if err := spliceShape(d.doc, r, with); err != nil {
-		return nil, err
+		return nil, cut, err
 	}
 	doc := d.doc
 	if err := validateTransformed(with, doc); err != nil {
-		return nil, err
+		return nil, cut, err
 	}
 	if r.From == r.To {
-		return insertAt(doc, r.From, with)
+		out, err := insertAt(doc, r.From, with, &cut)
+		return out, cut, err
 	}
 	selection, err := selectRange(doc, r)
 	if err != nil {
-		return nil, err
+		return nil, cut, err
 	}
 	if out, ok, err := spliceInlineSelection(doc, selection, r, with); err != nil || ok {
-		return out, err
+		return out, cut, err
 	}
-	if out, ok, err := joinAcrossBoundary(doc, selection, r, with); err != nil || ok {
-		return out, err
+	if out, ok, err := joinAcrossBoundary(doc, selection, r, with, &cut); err != nil || ok {
+		return out, cut, err
 	}
-	return ascend(doc, selection, r, with)
+	out, err := ascend(doc, selection, r, with, &cut)
+	return out, cut, err
 }
 
 func spliceShape(doc *Node, r Range, with *Node) error {
@@ -56,27 +101,127 @@ var ErrReplacementDoesNotFit = errors.New("replacement does not fit document")
 // repaired.
 var ErrJoinEmptiesTypedBlock = errors.New("the range runs into a typed block from the text before it, and joining them would leave that block empty")
 
-// BlockBoundary is the document-level boundary before or after the block containing target, over
-// the tree d validated. The zero ValidDocument wants a document.
-func (d ValidDocument) BlockBoundary(target Range, after bool) (int, error) {
-	if d.doc == nil {
-		return 0, wantsDocument("BlockBoundary")
-	}
-	_, start, end, err := documentBlock(d.doc, target)
-	if err != nil {
-		return 0, err
-	}
-	if after {
-		return end, nil
-	}
-	return start, nil
+// Boundary is where an insert anchored on a block lands (ValidDocument.BlockBoundary,
+// ValidDocument.ListBoundary): Position, between two children of Holder, the block whose children
+// the insert joins - the innermost typed block, list item or blockquote holding the anchor, a
+// list for list content, or the document (Holder nil); Index, the place among those children
+// the inserted blocks take; and Parent, the block whose children hold Holder, the document for a
+// Holder at its level (nil with Holder), whose anchor a refusal of the write names where Parent
+// admits Holder after its content (OuterOf).
+type Boundary struct {
+	Position int
+	Index    int
+	Holder   *Node
+	Parent   *Node
 }
 
-// documentBlock is the index and the ProseMirror range of the document-level block holding target,
-// the first whose range holds it, over a document its caller has validated.
-func documentBlock(doc *Node, target Range) (index, start, end int, err error) {
-	position := 0
-	for index, block := range doc.Children {
+// BlockBoundary is the boundary before or after the block containing target among the children
+// of that block's own parent, over the tree d validated: the innermost typed block, list item or
+// blockquote whose content holds target, or the document where none does. An insert anchored on a
+// paragraph of a requirement, an ask or a callout lands in that typed block, beside the
+// paragraph; one anchored on a list item's text lands in the item, beside its text; and one
+// anchored on a quote's paragraph lands in the quote. One anchored on such a block's own range
+// lands beside that block, among its parent's children - a list item's beside its list, since a
+// list holds items alone - and one anchored in a table lands after the whole table, whose cells
+// hold one paragraph each. The zero ValidDocument wants a document.
+func (d ValidDocument) BlockBoundary(target Range, after bool) (Boundary, error) {
+	boundary, _, err := d.boundary("BlockBoundary", target, after, false)
+	return boundary, err
+}
+
+// ListBoundary is BlockBoundary for list content (ListContent), which joins the list its anchor
+// stands in: the boundary before or after the item holding target, among the children of that
+// item's list, so the content becomes a sibling of the item, or, where target is a list's own
+// block, the boundary inside that list before its first item or past its last, rather than beside
+// the list, where markdown would write a second list that reads back as one with it. It is the
+// same descent as BlockBoundary's, with a list as the parent where BlockBoundary takes the item,
+// so a typed block or a quote between the list and target holds the content, as it holds a
+// paragraph: list content anchored on a requirement's paragraph inside a list item stays in the
+// requirement, and one anchored on a quote's paragraph lands in the quote. Where no list holds
+// target inside its parent, ListBoundary is BlockBoundary. The zero ValidDocument wants a
+// document.
+func (d ValidDocument) ListBoundary(target Range, after bool) (Boundary, error) {
+	boundary, _, err := d.boundary("ListBoundary", target, after, true)
+	return boundary, err
+}
+
+// boundary is BlockBoundary, or ListBoundary where list is true, with the path of its Holder in
+// d's tree, nil for the document. It goes down the blocks holding target, each the first of its
+// parent's children whose range holds it (childBlock), until no child of the block holds it or the
+// block holds no children: each parent on the way whose children hold target moves the boundary in
+// among them (holdsInsert), so the last is the innermost's. For list content, a list the descent
+// stops at, target being that list's own block, takes the content as its first or last item.
+func (d ValidDocument) boundary(method string, target Range, after, list bool) (Boundary, []int, error) {
+	if d.doc == nil {
+		return Boundary{}, nil, wantsDocument(method)
+	}
+	index, start, end, err := childBlock(d.doc, 0, target)
+	if err != nil {
+		return Boundary{}, nil, err
+	}
+	boundary := besideChild(nil, index, start, end, after)
+	// path only grows, so a holder path taken from it keeps its elements as the descent goes on.
+	var holder []int
+	path := []int{index}
+	for node, from, to := d.doc.Children[index], start, end; !isOpaqueNodeType(node.Type); {
+		content := Range{From: from + 1, To: to - 1}
+		if index, start, end, err = childBlock(node, content.From, target); err != nil {
+			if list && isList(node) {
+				boundary, holder = insideList(node, content, after), path
+			}
+			break
+		}
+		if holdsInsert(node, list) {
+			boundary, holder = besideChild(node, index, start, end, after), path
+		}
+		node, from, to = node.Children[index], start, end
+		path = append(path, index)
+	}
+	if len(holder) > 0 {
+		boundary.Parent = nodeAtPath(d.doc, holder[:len(holder)-1])
+	}
+	return boundary, holder, nil
+}
+
+// holdsInsert reports whether node is a parent an insert anchored on one of its children joins:
+// a typed block or a blockquote, and a list item for blocks or a list for list content, which
+// joins the list rather than the item.
+func holdsInsert(node *Node, list bool) bool {
+	switch {
+	case node.Type == "blockquote":
+		return true
+	case node.Type == "list_item":
+		return !list
+	case isList(node):
+		return list
+	}
+	_, typed := typedBlock(node.Type)
+	return typed
+}
+
+// besideChild is the boundary before or after the child at index of holder, whose range is start
+// to end, among holder's children.
+func besideChild(holder *Node, index, start, end int, after bool) Boundary {
+	if after {
+		return Boundary{Position: end, Index: index + 1, Holder: holder}
+	}
+	return Boundary{Position: start, Index: index, Holder: holder}
+}
+
+// insideList is the boundary inside list, before its first item or, where after, past its last.
+func insideList(list *Node, content Range, after bool) Boundary {
+	if after {
+		return Boundary{Position: content.To, Index: len(list.Children), Holder: list}
+	}
+	return Boundary{Position: content.From, Holder: list}
+}
+
+// childBlock is the index and the ProseMirror range of the child of parent holding target, the
+// first whose range holds it, where parent's children start at from, over a document its caller
+// has validated; with the document as parent and 0 as from, the document-level block holding it.
+func childBlock(parent *Node, from int, target Range) (index, start, end int, err error) {
+	position := from
+	for index, block := range parent.Children {
 		end := position + nodeSize(block)
 		if target.From >= position && target.To <= end {
 			return index, position, end, nil
@@ -84,37 +229,6 @@ func documentBlock(doc *Node, target Range) (index, start, end int, err error) {
 		position = end
 	}
 	return 0, 0, 0, ErrTargetNotFound
-}
-
-// ListBoundary is the boundary inside a list where list content anchored on target belongs: the
-// boundary before or after the item holding target, so the content becomes a sibling of that item,
-// or, where target is a list's own block, the boundary inside that list before its first item or
-// past its last. inList is false where target lies in no list, and the caller takes the
-// document-level boundary (BlockBoundary) there, as it does for content that is no list content
-// (ListContent): an insert of a paragraph on a block inside a list still lands after the whole
-// list, and one on a block of a decision beside the decision. The zero ValidDocument wants a
-// document.
-func (d ValidDocument) ListBoundary(target Range, after bool) (position int, inList bool, err error) {
-	if d.doc == nil {
-		return 0, false, wantsDocument("ListBoundary")
-	}
-	found, ok := listAnchor(d.doc, target)
-	if !ok {
-		return 0, false, nil
-	}
-	if found.node.Type == "list_item" {
-		// An item's own edges are positions of its list, between two of its items.
-		if after {
-			return found.end, true, nil
-		}
-		return found.start, true, nil
-	}
-	// The list's own block: inside it, past its last item or before its first, rather than beside
-	// the list, where markdown would write a second list that reads back as one with it.
-	if after {
-		return found.end - 1, true, nil
-	}
-	return found.start + 1, true, nil
 }
 
 // listAnchorFound is where a list anchor stands: the node, its path and its ProseMirror range.
@@ -125,11 +239,12 @@ type listAnchorFound struct {
 	end   int
 }
 
-// listAnchor is the innermost list item or list holding target: the item a sibling item stands
-// beside, or the list an item joins where target is that list's own block. The innermost wins, so
-// a block of a nested item answers that item rather than the one holding its list, and a nested
-// list's own block answers the nested list. Containers of target are visited from the outermost in
-// (walk), so the last of them seen is the innermost. A target in no list has none.
+// listAnchor is the innermost list item or list holding target: the item a moved item stands
+// beside, or the list it joins where target is that list's own block (moveListItem). The
+// innermost wins, so a block of a nested item answers that item rather than the one holding its
+// list, and a nested list's own block answers the nested list. Containers of target are visited
+// from the outermost in (walk), so the last of them seen is the innermost. A target in no list
+// has none.
 func listAnchor(doc *Node, target Range) (listAnchorFound, bool) {
 	var found listAnchorFound
 	ok := false
@@ -159,11 +274,11 @@ func ListContent(fragment *Node) bool {
 }
 
 // BlockIndexes is the index of the document-level block holding target's start and of the one
-// holding its end, both by documentBlock's rule - the first block whose range holds the position -
-// found in one pass over the document's children. A write reads the blocks it changed from the
-// two, so it walks the document once rather than once an endpoint. Either endpoint lying in no
-// block is ErrTargetNotFound, as a lookup of that endpoint alone gives it, and the zero
-// ValidDocument wants a document.
+// holding its end, both by childBlock's rule over the document - the first block whose range
+// holds the position - found in one pass over the document's children. A write reads the blocks
+// it changed from the two, so it walks the document once rather than once an endpoint. Either
+// endpoint lying in no block is ErrTargetNotFound, as a lookup of that endpoint alone gives it,
+// and the zero ValidDocument wants a document.
 func (d ValidDocument) BlockIndexes(target Range) (first, last int, err error) {
 	if d.doc == nil {
 		return 0, 0, wantsDocument("BlockIndexes")
@@ -280,7 +395,7 @@ type insertionBoundary struct {
 // insertAt applies ProseMirror's point-insertion fitting. Textblock points
 // retain inline replacements and split around inserted blocks; other points
 // insert at the deepest block-container child boundary that accepts them.
-func insertAt(doc *Node, pos int, with *Node) (*Node, error) {
+func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 	var inline *nodeLocation
 	var boundaries []insertionBoundary
 	walk(doc, func(node *Node, path []int, start, end int) bool {
@@ -318,13 +433,13 @@ func insertAt(doc *Node, pos int, with *Node) (*Node, error) {
 			last:       *inline,
 			parentPath: append([]int(nil), inline.path[:len(inline.path)-1]...),
 		}
-		return ascend(doc, selection, Range{From: pos, To: pos}, with)
+		return ascend(doc, selection, Range{From: pos, To: pos}, with, rows)
 	}
 
 	for index := len(boundaries) - 1; index >= 0; index-- {
 		boundary := boundaries[index]
 		parent := nodeAtPath(doc, boundary.path)
-		replacement, fits := fitReplacement(parent, with, enclosingListItem(doc, boundary.path), false)
+		replacement, fits := fitReplacement(parent, with, enclosingListItem(doc, boundary.path), parent.Children[:boundary.index])
 		if !fits {
 			continue
 		}
@@ -403,15 +518,21 @@ func spliceInlineSelection(doc *Node, selection spliceSelection, r Range, with *
 	return out, true, nil
 }
 
-func ascend(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, error) {
+// ascend fits the replacement into the innermost parent of the range that holds it (fitContent),
+// recording in rows what that fit made of the rows it cut.
+func ascend(doc *Node, selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, error) {
 	openingItem := enclosingListItem(doc, selection.first.path)
 	for path := selection.parentPath; ; path = path[:len(path)-1] {
-		candidate, ok, err := fitContent(nodeAtPath(doc, path), selection, path, r, with, openingItem)
+		candidate, cut, ok, err := fitContent(nodeAtPath(doc, path), selection, path, r, with, openingItem)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
-			return replaceFittedContent(doc, path, candidate)
+			out, err := replaceFittedContent(doc, path, candidate)
+			if err == nil {
+				*rows = cut
+			}
+			return out, err
 		}
 		if len(path) == 0 {
 			return nil, fmt.Errorf("%w: %w", ErrSchema, ErrReplacementDoesNotFit)
@@ -419,27 +540,35 @@ func ascend(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, e
 	}
 }
 
-func sliceBoundaries(parent *Node, selection spliceSelection, path []int, r Range) (*Node, *Node, error) {
-	before, err := beforeRange(parent, selection.first.path[len(path):], selection.first.pos, r.From)
+func sliceBoundaries(parent *Node, selection spliceSelection, path []int, r Range, rows *CutRows) (*Node, *Node, error) {
+	before, err := beforeRange(parent, selection.first.path[len(path):], selection.first.pos, r.From, rows)
 	if err != nil {
 		return nil, nil, err
 	}
-	after, err := afterRange(parent, selection.last.path[len(path):], selection.last.pos, r.To)
+	after, err := afterRange(parent, selection.last.path[len(path):], selection.last.pos, r.To, rows)
 	if err != nil {
 		return nil, nil, err
 	}
 	return before, after, nil
 }
 
-// fitContent applies the target parent's permitted Proof content shape.
-func fitContent(parent *Node, selection spliceSelection, path []int, r Range, with, openingItem *Node) (*Node, bool, error) {
-	before, after, err := sliceBoundaries(parent, selection, path, r)
+// fitContent applies the target parent's permitted Proof content shape, with what it made of the
+// rows it cut. fitReplacement fits nothing into a table or a row, so each row that beforeRange or
+// afterRange records lies inside the fragments, which combineFragments places whole: each stands
+// in the candidate.
+func fitContent(parent *Node, selection spliceSelection, path []int, r Range, with, openingItem *Node) (*Node, CutRows, bool, error) {
+	var cut CutRows
+	before, after, err := sliceBoundaries(parent, selection, path, r, &cut)
 	if err != nil {
-		return nil, false, err
+		return nil, CutRows{}, false, err
 	}
-	replacement, fits := fitReplacement(parent, with, openingItem, preservedParagraph(before, parent))
+	var kept []*Node
+	if before != nil {
+		kept = before.Children
+	}
+	replacement, fits := fitReplacement(parent, with, openingItem, kept)
 	if !fits {
-		return nil, false, nil
+		return nil, CutRows{}, false, nil
 	}
 	candidate := cloneNode(parent)
 	candidate.Children = combineFragments(before, replacement, after)
@@ -447,18 +576,21 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 		candidate.Children = []*Node{{Type: "paragraph"}}
 	}
 	if err := candidate.Validate(); err != nil {
-		return nil, false, nil
+		return nil, CutRows{}, false, nil
 	}
-	return candidate, true, nil
+	return candidate, cut, true, nil
 }
 
+// combineFragments is the children a fit writes: the fragment before the range, the replacement,
+// and the fragment after it, each fragment built and normalized along the path it cut
+// (beforeRange, afterRange).
 func combineFragments(before *Node, replacement []*Node, after *Node) []*Node {
 	var children []*Node
-	if before = normalizeFragment(before); before != nil {
+	if before != nil {
 		children = append(children, before.Children...)
 	}
 	children = append(children, replacement...)
-	if after = normalizeFragment(after); after != nil {
+	if after != nil {
 		children = append(children, after.Children...)
 	}
 	return children
@@ -539,7 +671,7 @@ func replaceNodeAtPath(root *Node, path []int, replacement *Node) {
 
 // joinAcrossBoundary applies ProseMirror's close rule when an inline range
 // spans distinct textblocks.
-func joinAcrossBoundary(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, bool, error) {
+func joinAcrossBoundary(doc *Node, selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, bool, error) {
 	if !inlineDocument(with) || samePath(selection.first.path, selection.last.path) {
 		return nil, false, nil
 	}
@@ -552,7 +684,7 @@ func joinAcrossBoundary(doc *Node, selection spliceSelection, r Range, with *Nod
 	if err != nil || !ok {
 		return nil, ok, err
 	}
-	return joinSiblingsAtBoundary(doc, selection.parentPath, leftPath, rightPath, mergedTextblock)
+	return joinSiblingsAtBoundary(doc, selection.parentPath, leftPath, rightPath, mergedTextblock, rows)
 }
 
 // buildMergedTextblock forms the ProseMirror close node: the open (left)
@@ -584,15 +716,17 @@ func buildMergedTextblock(doc *Node, selection spliceSelection, r Range, with *N
 // joinSiblingsAtBoundary replaces the shared parent's open/close child range
 // with the merged node, followed by the close side's unconsumed remaining
 // children re-emitted as siblings (ProseMirror never drops content past the
-// close boundary that the selection did not cover).
-func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, mergedTextblock *Node) (*Node, bool, error) {
+// close boundary that the selection did not cover). It records in rows what it made of the rows it
+// cut, once the join stands: a parent that is a row holds both ends, and the join writes it again.
+func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, mergedTextblock *Node, rows *CutRows) (*Node, bool, error) {
+	var cut CutRows
 	parent := nodeAtPath(doc, parentPath)
 	leftIndex, rightIndex := leftPath[0], rightPath[0]
-	merged, ok := closeOpenSide(parent.Children[leftIndex], leftPath[1:], mergedTextblock)
+	merged, ok := closeOpenSide(parent.Children[leftIndex], leftPath[1:], mergedTextblock, &cut)
 	if !ok {
 		return nil, false, nil
 	}
-	closeRemainder := closeSideRemainder(parent.Children[rightIndex], rightPath[1:])
+	closeRemainder := closeSideRemainder(parent.Children[rightIndex], rightPath[1:], &cut)
 	if holdsEmptyTypedBlock(closeRemainder) {
 		return nil, false, fmt.Errorf("%w: %w", ErrSchema, ErrJoinEmptiesTypedBlock)
 	}
@@ -605,9 +739,12 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 	}
 	children = append(children, outParent.Children[rightIndex+1:]...)
 	outParent.Children = children
+	keepRow(&cut.start, parent, outParent)
+	keepRow(&cut.end, parent, outParent)
 	if err := out.Validate(); err != nil {
 		return nil, false, err
 	}
+	*rows = cut
 	return out, true, nil
 }
 
@@ -621,7 +758,7 @@ func holdsEmptyTypedBlock(node *Node) bool {
 	return found
 }
 
-func closeOpenSide(node *Node, path []int, replacement *Node) (*Node, bool) {
+func closeOpenSide(node *Node, path []int, replacement *Node, rows *CutRows) (*Node, bool) {
 	if len(path) == 0 {
 		return cloneNode(replacement), true
 	}
@@ -629,17 +766,18 @@ func closeOpenSide(node *Node, path []int, replacement *Node) (*Node, bool) {
 	if index >= len(node.Children) {
 		return nil, false
 	}
-	child, ok := closeOpenSide(node.Children[index], path[1:], replacement)
+	child, ok := closeOpenSide(node.Children[index], path[1:], replacement, rows)
 	if !ok {
 		return nil, false
 	}
 	out := cloneNode(node)
 	out.Children = out.Children[:index]
 	out.Children = append(out.Children, child)
+	keepRow(&rows.start, node, out)
 	return out, true
 }
 
-func closeSideRemainder(node *Node, path []int) *Node {
+func closeSideRemainder(node *Node, path []int, rows *CutRows) *Node {
 	if len(path) == 0 {
 		return nil
 	}
@@ -647,7 +785,7 @@ func closeSideRemainder(node *Node, path []int) *Node {
 	if index >= len(node.Children) {
 		return nil
 	}
-	child := closeSideRemainder(node.Children[index], path[1:])
+	child := closeSideRemainder(node.Children[index], path[1:], rows)
 	out := cloneNode(node)
 	out.Children = out.Children[:0]
 	if child != nil {
@@ -656,10 +794,13 @@ func closeSideRemainder(node *Node, path []int) *Node {
 	for _, sibling := range node.Children[index+1:] {
 		out.Children = append(out.Children, cloneNode(sibling))
 	}
-	return normalizeFragment(out)
+	if out = normalizeCut(out, node, rows); out != nil {
+		keepRow(&rows.end, node, out)
+	}
+	return out
 }
 
-func beforeRange(node *Node, path []int, textblockStart, cut int) (*Node, error) {
+func beforeRange(node *Node, path []int, textblockStart, cut int, rows *CutRows) (*Node, error) {
 	if len(path) == 0 {
 		if cut == textblockStart {
 			return nil, nil
@@ -675,7 +816,7 @@ func beforeRange(node *Node, path []int, textblockStart, cut int) (*Node, error)
 	index := path[0]
 	out := cloneNode(node)
 	out.Children = out.Children[:index]
-	child, err := beforeRange(node.Children[index], path[1:], textblockStart, cut)
+	child, err := beforeRange(node.Children[index], path[1:], textblockStart, cut, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -685,10 +826,12 @@ func beforeRange(node *Node, path []int, textblockStart, cut int) (*Node, error)
 	if len(out.Children) == 0 {
 		return nil, nil
 	}
+	out = normalizeCut(out, node, rows)
+	keepRow(&rows.start, node, out)
 	return out, nil
 }
 
-func afterRange(node *Node, path []int, textblockStart, cut int) (*Node, error) {
+func afterRange(node *Node, path []int, textblockStart, cut int, rows *CutRows) (*Node, error) {
 	if len(path) == 0 {
 		if cut == textblockStart+nodeSize(node) {
 			return nil, nil
@@ -704,7 +847,7 @@ func afterRange(node *Node, path []int, textblockStart, cut int) (*Node, error) 
 	index := path[0]
 	out := cloneNode(node)
 	out.Children = out.Children[index+1:]
-	child, err := afterRange(node.Children[index], path[1:], textblockStart, cut)
+	child, err := afterRange(node.Children[index], path[1:], textblockStart, cut, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -714,6 +857,8 @@ func afterRange(node *Node, path []int, textblockStart, cut int) (*Node, error) 
 	if len(out.Children) == 0 {
 		return nil, nil
 	}
+	out = normalizeCut(out, node, rows)
+	keepRow(&rows.end, node, out)
 	return out, nil
 }
 
@@ -723,7 +868,11 @@ func EmptyDocument(doc *Node) bool {
 	return len(doc.Children) == 1 && doc.Children[0].Type == "paragraph" && len(doc.Children[0].Children) == 0
 }
 
-func fitReplacement(parent, with, openingListItem *Node, hasPrefixParagraph bool) ([]*Node, bool) {
+// fitReplacement is with's blocks as parent holds them, where they land after kept, the children
+// of parent the splice keeps ahead of them: an insert's are the children before its boundary, and
+// a range replacement's the fragment of parent before the range (sliceBoundaries). It reports
+// false where parent holds no such blocks, so the fit climbs to the parent above.
+func fitReplacement(parent, with, openingListItem *Node, kept []*Node) ([]*Node, bool) {
 	var source []*Node
 	if !EmptyDocument(with) {
 		source = make([]*Node, 0, len(with.Children))
@@ -754,7 +903,12 @@ func fitReplacement(parent, with, openingListItem *Node, hasPrefixParagraph bool
 		}
 		return items, true
 	case "list_item":
-		if len(source) == 0 || source[0].Type == "paragraph" || hasPrefixParagraph {
+		// A list item opens with its text, a paragraph, and holds any block after it (paragraph
+		// block*). Blocks that land after that text, which kept opens with, are written as they
+		// are: an empty paragraph ahead of them would stand between the text and them, written
+		// as a line of indentation alone that a read of the markdown drops. Only blocks that open
+		// the item need a paragraph ahead of a first block that is none.
+		if len(source) == 0 || source[0].Type == "paragraph" || len(kept) > 0 && kept[0].Type == "paragraph" {
 			return source, true
 		}
 		return append([]*Node{{Type: "paragraph"}}, source...), true
@@ -782,7 +936,7 @@ func RewritesBlock(source []*Node, block *Node) bool {
 	rewrites := 0
 	for _, node := range source {
 		Walk(node, func(child *Node) bool {
-			if child.Type == block.Type && child.Attrs[BlockIDAttr] == block.Attrs[BlockIDAttr] {
+			if child.Type == block.Type && equalAttr(child.Attrs.BlockID, block.Attrs.BlockID) {
 				rewrites++
 			}
 			return rewrites < 2
@@ -795,53 +949,42 @@ func listItemAttrs(item *Node) Attrs {
 	if item != nil {
 		return cloneAttrs(item.Attrs)
 	}
-	return Attrs{"label": "•", "listType": "bullet", "spread": false}
+	core := tightListItemCore
+	core.Checked = Attr[bool]{}
+	return Attrs{Core: core}
 }
 
-func preservedParagraph(fragment, parent *Node) bool {
-	return parent.Type == "list_item" && fragment != nil && len(fragment.Children) > 0 && fragment.Children[0].Type == "paragraph"
-}
-
-func normalizeFragment(node *Node) *Node {
-	if node == nil {
-		return nil
-	}
-	children := node.Children[:0]
-	for _, child := range node.Children {
-		if child = normalizeFragment(child); child != nil {
-			children = append(children, child)
-		}
-	}
-	node.Children = children
-	switch node.Type {
-	case "blockquote", "bullet_list", "ordered_list", "footnote_definition":
-		if len(node.Children) == 0 {
+// normalizeCut is out, which a splice built from original by cutting it, as the content rules
+// hold it: nil for a quote, list, footnote definition, list item, table, body row or cell left
+// with nothing, and a list item that lost its opening paragraph given an empty one. A table that
+// lost its header row gets an empty one, which stands for the header row the splice removed: it
+// is that row with its cells cut away, and rows records it. Only out itself is read. Its children
+// are whole nodes it kept, which stay as they were, an empty body row among them, and the one child
+// built along the cut, which was normalized as it was built.
+func normalizeCut(out, original *Node, rows *CutRows) *Node {
+	switch out.Type {
+	case "blockquote", "bullet_list", "ordered_list", "footnote_definition", "table_row", "table_cell", "table_header":
+		if len(out.Children) == 0 {
 			return nil
 		}
 	case "list_item":
-		if len(node.Children) == 0 {
+		if len(out.Children) == 0 {
 			return nil
 		}
-		if node.Children[0].Type != "paragraph" {
-			node.Children = append([]*Node{{Type: "paragraph"}}, node.Children...)
+		if out.Children[0].Type != "paragraph" {
+			out.Children = append([]*Node{{Type: "paragraph"}}, out.Children...)
 		}
 	case "table":
-		if len(node.Children) == 0 {
+		if len(out.Children) == 0 {
 			return nil
 		}
-		if node.Children[0].Type != "table_header_row" {
-			node.Children = append([]*Node{{Type: "table_header_row"}}, node.Children...)
-		}
-	case "table_row":
-		if len(node.Children) == 0 {
-			return nil
-		}
-	case "table_cell", "table_header":
-		if len(node.Children) == 0 {
-			return nil
+		if out.Children[0].Type != "table_header_row" {
+			header := &Node{Type: "table_header_row"}
+			out.Children = append([]*Node{header}, out.Children...)
+			rows.header = shortenedRow(original.Children[0], header)
 		}
 	}
-	return node
+	return out
 }
 
 func inlineRange(block *Node, blockStart, from, to int) ([]*Node, error) {
@@ -966,24 +1109,13 @@ func cloneNode(node *Node) *Node {
 	return out
 }
 
-func cloneAttrs(attrs Attrs) Attrs {
-	if len(attrs) == 0 {
-		return nil
-	}
-	out := make(Attrs, len(attrs))
-	for key, value := range attrs {
-		out[key] = value
-	}
-	return out
-}
-
 func cloneMarks(marks []Mark) []Mark {
 	if len(marks) == 0 {
 		return nil
 	}
 	out := make([]Mark, len(marks))
 	for index, mark := range marks {
-		out[index] = Mark{Type: mark.Type, Attrs: cloneAttrs(mark.Attrs)}
+		out[index] = Mark{Type: mark.Type, Attrs: cloneMarkAttrs(mark.Attrs)}
 	}
 	return out
 }

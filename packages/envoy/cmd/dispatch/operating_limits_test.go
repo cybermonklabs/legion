@@ -1,0 +1,138 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/oplimit"
+)
+
+func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := runSubcommand(t.Context(), []string{"operating-limits"}, envGetter(nil), &stdout, &stderr); code != 0 {
+		t.Fatalf("envoy-dispatch operating-limits: exit %d, stderr %q", code, stderr.String())
+	}
+	var printed struct {
+		Limits []struct {
+			Package string `json:"package"`
+			Name    string `json:"name"`
+			Value   string `json:"value"`
+			Bounds  string `json:"bounds"`
+		} `json:"limits"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &printed); err != nil {
+		t.Fatalf("read operating limits: %v", err)
+	}
+
+	found := make(map[[2]string]string, len(printed.Limits))
+	for i, row := range printed.Limits {
+		key := [2]string{row.Package, row.Name}
+		found[key] = row.Value
+		if strings.TrimSpace(row.Bounds) == "" {
+			t.Errorf("%s: %q needs bounds", row.Package, row.Name)
+		}
+		if i > 0 {
+			prev := printed.Limits[i-1]
+			if prev.Package > row.Package || (prev.Package == row.Package && prev.Name > row.Name) {
+				t.Errorf("%s/%s printed before %s/%s out of order", prev.Package, prev.Name, row.Package, row.Name)
+			}
+		}
+	}
+
+	for _, group := range []struct {
+		pkg       string
+		durations bool
+		names     []string
+	}{
+		{"cmd/dispatch", false, []string{"connectionsPerProcess", "2 * connectionsPerProcess"}},
+		{"internal/dispatch/store", false, []string{"SharedPoolSize"}},
+		{"internal/dispatch/docs", false, []string{"RoomsPoolSize", "RoomAppendsPoolSize", "CompactionPoolSize"}},
+		{"internal/dispatch/duty", false, []string{"LeasePoolSize"}},
+		{"internal/dispatch/outbox", false, []string{"PoolSize"}},
+		{"internal/dispatch/texttreefill", false, []string{"PoolSize"}},
+		{"internal/dispatch/events", false, []string{"HorizonPoolSize"}},
+		{"internal/dispatch/processes", false, []string{"HealthPoolSize", "RegistryPoolSize"}},
+		{"internal/pglisten", false, []string{"ListenerConnections", "ListenerConnections - 1"}},
+		{"internal/dispatch/delivery", false, []string{"attributionCandidateBound"}},
+		{"internal/dispatch/delivery", true, []string{"intakeHoldTTL", "intakeHoldRenew", "durableBindInterval"}},
+		{"internal/dispatch/processes", true, []string{"HeartbeatInterval", "LiveWindow", "LiveWindow + HeartbeatInterval"}},
+		{"internal/pgmigrate", true, []string{"LockTimeout"}},
+	} {
+		for _, name := range group.names {
+			value, ok := found[[2]string{group.pkg, name}]
+			if !ok {
+				t.Errorf("%s: missing row %q", group.pkg, name)
+				continue
+			}
+			if group.durations {
+				if _, err := time.ParseDuration(value); err != nil {
+					t.Errorf("%s: %q = %q, want a duration: %v", group.pkg, name, value, err)
+				}
+			} else if count, err := strconv.Atoi(value); err != nil || count <= 0 {
+				t.Errorf("%s: %q = %q, want a positive integer", group.pkg, name, value)
+			}
+		}
+	}
+}
+
+func TestOperatingLimitsRefusesAnArgument(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	code := runSubcommand(t.Context(), []string{"operating-limits", "extra"}, envGetter(nil), &stdout, &stderr)
+	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), `"extra"`) {
+		t.Errorf("envoy-dispatch operating-limits extra: exit %d, stdout %q, stderr %q; want exit 2 naming the argument", code, stdout.String(), stderr.String())
+	}
+}
+
+// Each pool's row is the size its user declares, beside that pool's Purpose where it has one, and
+// the rows sum to the process's row: a pool's size moved without its row, or a pool added to the
+// process without a row, fails here.
+func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
+	t.Parallel()
+	rows := make(map[[2]string]string)
+	for _, row := range oplimit.All() {
+		rows[[2]string{row.Package, row.Name}] = row.Value
+	}
+	pools := []struct {
+		pkg, name string
+		size      int
+	}{
+		{"internal/dispatch/store", "SharedPoolSize", store.SharedPoolSize},
+		{"internal/dispatch/docs", "RoomsPoolSize", docs.RoomsPoolSize},
+		{"internal/dispatch/docs", "RoomAppendsPoolSize", docs.RoomAppendsPoolSize},
+		{"internal/dispatch/docs", "CompactionPoolSize", docs.CompactionPoolSize},
+		{"internal/dispatch/duty", "LeasePoolSize", duty.LeasePoolSize},
+		{"internal/dispatch/outbox", "PoolSize", outbox.PoolSize},
+		{"internal/dispatch/texttreefill", "PoolSize", texttreefill.PoolSize},
+		{"internal/dispatch/events", "HorizonPoolSize", events.HorizonPoolSize},
+		{"internal/dispatch/processes", "HealthPoolSize", processes.HealthPoolSize},
+		{"internal/dispatch/processes", "RegistryPoolSize", processes.RegistryPoolSize},
+		{"internal/pglisten", "ListenerConnections", pglisten.ListenerConnections},
+	}
+	sum := 0
+	for _, pool := range pools {
+		if got, want := rows[[2]string{pool.pkg, pool.name}], strconv.Itoa(pool.size); got != want {
+			t.Errorf("%s limit %q = %q, want %q", pool.pkg, pool.name, got, want)
+		}
+		sum += pool.size
+	}
+	if got, want := rows[[2]string{"cmd/dispatch", "connectionsPerProcess"}], strconv.Itoa(sum); got != want {
+		t.Errorf("the pool rows sum to %s, and cmd/dispatch's connectionsPerProcess row is %q", want, got)
+	}
+	if got, want := rows[[2]string{"internal/pglisten", "ListenerConnections - 1"}], strconv.Itoa(pglisten.ListenerConnections-1); got != want {
+		t.Errorf("internal/pglisten limit %q = %q, want %q", "ListenerConnections - 1", got, want)
+	}
+}

@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -25,7 +25,7 @@ import (
 // alone.
 func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	t.Parallel()
-	spec, _, _ := docstest.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
+	spec, _, _ := crafted.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
 
 	// The ask each case below starts from, as the document holds it before the upload: the id is
 	// the document's, and state is the only server attribute it names.
@@ -222,7 +222,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 		doc, frag, live := writeLiveDocument(t, parsed)
-		if got := fmt.Sprint(live.Children[1].Attrs["answer"]); got != "Ship REST first." {
+		if got := fmt.Sprint(live.Children[1].Attrs.Block["answer"]); got != "Ship REST first." {
 			t.Fatalf("the live ask holds answer %q, want the one it was written with", got)
 		}
 		markdown, err := Render(live)
@@ -347,7 +347,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 		repeated, _ := storedBlockID(parsed.Children[0])
-		parsed.Children[1].Attrs[BlockIDAttr] = repeated
+		parsed.Children[1].Attrs.BlockID = Some(repeated)
 		doc, frag, live := writeLiveDocument(t, parsed)
 		if id, _ := storedBlockID(live.Children[1]); id != repeated {
 			t.Fatalf("live's second paragraph has id %q, want the repeat %q", id, repeated)
@@ -691,7 +691,7 @@ func requireOnlyTheChangedLeafChangesID(t *testing.T, before, after *Node, wantT
 		}
 		if a.Type != "doc" && !isInlineNodeType(a.Type) {
 			blocks++
-			if idA, _ := storedBlockID(a); idA != fmt.Sprint(b.Attrs[BlockIDAttr]) {
+			if idA, _ := storedBlockID(a); idA != b.ID() {
 				changedIDs = append(changedIDs, fmt.Sprint(path))
 			}
 		}

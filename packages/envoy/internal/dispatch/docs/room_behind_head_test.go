@@ -19,6 +19,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1677,9 +1678,9 @@ type recordedClasses struct {
 // recordedClass is what the room recorded for one update, kept as the six facts its readers
 // decide on: origin, a label for the origin the room applied the update with -
 // publishedWriteClass for a *liveWriteOrigin, the string itself for a string origin, and the
-// origin's type otherwise; marginOnly, that *liveWriteOrigin's own tag (false for every other
-// origin); found, false when the room recorded no class for the update; and contentChanged,
-// durable and credited (class.credit != nil) from the class it recorded.
+// origin's type otherwise; seq, the commit position the room recorded the update's class at;
+// found, false when the room recorded no class for the update; and contentChanged, durable and
+// credited (class.credit != nil) from the class it recorded.
 //
 // The record keeps no pointer into the write or the room. An origin kept would keep the write's
 // forked document (liveWriteOrigin.shadow.doc), and a documentUpdateClass kept would keep two
@@ -1688,7 +1689,7 @@ type recordedClasses struct {
 // memory the test binary never gives back (dispatch://INFRA-1085).
 type recordedClass struct {
 	origin         string
-	marginOnly     bool
+	seq            uint64
 	found          bool
 	contentChanged bool
 	durable        bool
@@ -1718,7 +1719,7 @@ func recordClasses(t *testing.T, service *Service, artifactID string) (*recorded
 			var read recordedClass
 			switch published := origin.(type) {
 			case *liveWriteOrigin:
-				read.origin, read.marginOnly = publishedWriteClass, published.marginOnly
+				read.origin = publishedWriteClass
 			case string:
 				read.origin = published
 			default:
@@ -1727,7 +1728,7 @@ func recordClasses(t *testing.T, service *Service, artifactID string) (*recorded
 			if state := service.lockExistingState(room); state != nil {
 				for _, class := range state.updateClasses {
 					if bytes.Equal(class.update, update) {
-						read.found = true
+						read.found, read.seq = true, class.seq
 						read.contentChanged = class.contentChanged
 						read.durable = class.durable
 						read.credited = class.credit != nil
@@ -1770,36 +1771,40 @@ func (r *recordedClasses) latest(t *testing.T, what string, matches func(recorde
 	return recordedClass{}
 }
 
-// keptAndFreshRendering is the markdown the resident room's rendered replica keeps for the room's
-// latest commit - what the update observer measures the next update against
-// (updateChangesMarkdown) - and a fresh render of the room's document as of the same moment.
+// keptAndFreshRendering is the markdown the resident room keeps for its latest commit - what its
+// commit note measures the next commit against (roomRendering.note) - and a fresh render of the
+// room's document, both read inside one read of the room's document, so both are of one commit.
 func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (kept, fresh string) {
 	t.Helper()
 	live := service.srv.GetDoc(artifactID)
 	if live == nil {
 		t.Fatal("no room is resident")
 	}
-	copied, err := snapshotDocument(live)
-	if err != nil {
-		t.Fatalf("copy the room's document: %v", err)
+	_, listed := listedRendering(t, service, artifactID)
+	rendering := listed.Value()
+	if rendering == nil {
+		t.Fatal("the resident room's rendering state is gone")
 	}
-	if fresh, _, _, err = renderDocumentForUpdate(copied.GetXmlFragment(fragmentName)); err != nil {
-		t.Fatalf("render the room's document: %v", err)
+	held := false
+	var renderErr error
+	live.View(func(view *crdt.ApplyView) {
+		if rendering.rendering != nil {
+			kept, held = rendering.rendering.markdown, true
+		}
+		tree, err := pmdoc.ReadInView(view, rendering.fragment)
+		if err != nil {
+			renderErr = err
+			return
+		}
+		fresh, renderErr = documentMarkdown(tree)
+	})
+	if renderErr != nil {
+		t.Fatalf("render the room's document: %v", renderErr)
 	}
-	_, listed := listedReplica(t, service, artifactID)
-	replica := listed.Value()
-	if replica == nil {
-		t.Fatal("the resident room's rendered replica is gone")
+	if !held {
+		t.Fatal("the room keeps no rendering")
 	}
-	replica.mu.Lock()
-	defer replica.mu.Unlock()
-	if pending := replica.log.Pending(); pending > 0 {
-		t.Fatalf("the replica has %d committed updates it has not taken", pending)
-	}
-	if replica.rendering == nil {
-		t.Fatal("the replica keeps no rendering")
-	}
-	return replica.rendering.markdown, fresh
+	return kept, fresh
 }
 
 // A comment's margin write changes only the marks map, and the update it publishes carries only
@@ -1811,8 +1816,8 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 // which holds that deletion, and publishes into a room that does not. The publish brings the
 // margin record and nothing of the fork's text: the room keeps "Second." until the catch-up or its
 // settlement loads it again at the head. A cold fork carries no rendering of the room, so the
-// room's update observer renders the publish as it renders any other update: it records no
-// content change, and the rendering the replica keeps is the room's own. An observer that took
+// room's commit note renders the publish as it renders any other update: it records no
+// content change, and the rendering the room keeps is the room's own. A note that took
 // the fork's rendering, which lacks "Second.", for the room's would record the publish as a
 // content change and then measure the next browser update against that rendering: a browser's
 // margin note alone would count as a content change, credited to that browser's person and settled
@@ -1854,7 +1859,7 @@ func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testin
 		t.Fatalf("the room after the publish = %q, want it to keep \"Second.\": the margin write's update carries only its own transaction", fresh)
 	}
 	if kept != fresh {
-		t.Errorf("the replica keeps the rendering %q, want the room's %q", kept, fresh)
+		t.Errorf("the room keeps the rendering %q, want the room's %q", kept, fresh)
 	}
 
 	// A browser's margin note, made on a copy synced from the room as a browser's provider holds
@@ -1864,7 +1869,7 @@ func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testin
 		t.Fatalf("sync the browser from the room: %v", err)
 	}
 	marks := browser.GetMap(marksMapName)
-	note := docstest.Transact(browser, func(txn *crdt.Transaction) {
+	note := docspeer.Transact(browser, func(txn *crdt.Transaction) {
 		marks.Set(txn, "browser-note", map[string]any{"kind": "comment", "text": "a browser's note"})
 	})
 	if note == nil {
@@ -1879,13 +1884,14 @@ func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testin
 }
 
 // A margin write a transaction makes after its own text edit, on a fork warm-built from the room,
-// is published into that room right after the edit, and only the margin write's publish may keep
-// the rendering the replica has. The edit's update carries its deletion of "Second." and the margin
-// write's carries only its own transaction, the marks map, so the margin update changes no text
-// there (liveWriteOrigin.marginOnly). The edit's publish is a content change the observer has to
-// render: one that kept the rendering for it too - a tag on every update of a warm-forked
-// transaction rather than on its margin writes - would record the edit as no change and keep
-// "Second." in the rendering every later browser update is measured against.
+// is published into that room right after the edit, at the next commit position. The edit's update
+// carries its deletion of "Second." and the margin write's carries only its own transaction, the
+// marks map, so the margin update changes no text there and its note renders nothing. The edit's
+// publish is a content change: one classified as none - a margin write's class taken for every
+// update of a warm-forked transaction - would record the edit as no change and keep "Second." in
+// the rendering every later browser update is measured against. The test tells the two publishes
+// by the positions they land at, the margin write's right after the edit's, the order it writes
+// them in.
 func TestAMarginWriteFromAWarmForkKeepsTheRenderingOfTheRoomItWasForkedFrom(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1935,16 +1941,16 @@ func TestAMarginWriteFromAWarmForkKeepsTheRenderingOfTheRoomItWasForkedFrom(t *t
 		t.Error("the ask-block observer retained an author for a block absent from the edited room")
 	}
 	if kept != fresh {
-		t.Errorf("the replica keeps the rendering %q, want the room's %q", kept, fresh)
+		t.Errorf("the room keeps the rendering %q, want the room's %q", kept, fresh)
 	}
 	margin := classes.latest(t, "the margin write's publish", func(c recordedClass) bool {
-		return c.origin == publishedWriteClass && c.marginOnly
+		return c.origin == publishedWriteClass
 	})
 	if margin.contentChanged {
 		t.Error("the room recorded the margin write's publish as a content change")
 	}
 	edit := classes.latest(t, "the text edit's publish", func(c recordedClass) bool {
-		return c.origin == publishedWriteClass && !c.marginOnly
+		return c.origin == publishedWriteClass && c.seq == margin.seq-1
 	})
 	if !edit.contentChanged {
 		t.Error("the room recorded the text edit's publish, which deleted \"Second.\", as no content change")
