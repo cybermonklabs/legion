@@ -172,7 +172,8 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
 // stands. After the slot binding comes the time the issue's hold began (Hold.Since), read off
 // issue_holds, which only the engine's four moves into held write (MarkHoldBegan: a failed claim's
-// hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
+// hold, the stop of a task that leaves the issue held for another task's hold, a parent's hold
+// before its retro and the move of a task that leaves the
 // issue held for another task's hold); the lookup runs only where the copy names the phase the
 // hold came from (held_from), so a hold whose origin the record does not know, which began before
 // this release and which no move of it begins, reads no time an earlier hold left in the table
@@ -732,7 +733,8 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 // MarkHoldBegan records at as when key's hold began (Hold.Since), the time the slots reading
 // dates a held holder by. It is the one writer of issue_holds, and its callers are the engine's
 // four moves of an issue into held from a phase that is not held (workflow's holdBegan): a failed
-// claim's hold (claimFailed), the stop of a task (stopTask), a parent's hold before its retro
+// claim's hold (claimFailed), the stop of a task that leaves the issue held for another task's hold
+// (stopTask), a parent's hold before its retro
 // (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
 // (arrive), each in the transaction that writes the hold. A later hold of the same issue replaces
 // the time, so the row always dates the hold the issue stands in, and a hold's end deletes nothing,
