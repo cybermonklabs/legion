@@ -65,7 +65,8 @@ type Scope struct {
 	// unrecorded ancestor all hold (ProjectReadOfAncestors, the design_gates fence).
 	IssueKeys []string
 	// OwnProjectOnly drops, before the take, each optional issue of a project other than the
-	// transaction's own: a write that touches only its own project's rows (ForOwnIssueIfRecorded).
+	// transaction's own (ForOwnIssueIfRecorded). It drops no other part of the scope: heads,
+	// pull requests and trees of other projects stay.
 	OwnProjectOnly bool
 	// Sessions are agent sessions whose claims' trees the take holds: a session no claim of the
 	// project holds gives no tree, as an unknown claim gives none (ForClaims).
@@ -153,8 +154,10 @@ func ForIssueIfRecorded(issue string) Scope {
 }
 
 // ForOwnIssueIfRecorded is ForIssueIfRecorded of an issue of the transaction's own project, and no
-// tree for an issue of another project: a push to another project's issue branch writes nothing
-// (workflow's ownPullRequests leaves that project's pull requests out).
+// tree for an issue of another project (OwnProjectOnly filters OptionalIssues alone). It is the
+// issue half of a push to an issue's branch: the push also writes every pull request recorded on
+// that branch, of any project (workflow's pushedTo), whose trees its scope's OptionalHeads hold
+// (intake.ScopeOf).
 func ForOwnIssueIfRecorded(issue string) Scope {
 	return Scope{Kind: KindTrees, OptionalIssues: []string{issue}, OwnProjectOnly: true}
 }
