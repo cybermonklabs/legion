@@ -263,11 +263,14 @@ var readsWithoutAViewer = map[string]string{
 	"ReadItemIndex":       serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
-	"RecordExcerpts":   serverWork,
-	"RemovedBlockNode": nodeDetail,
-	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
-	"StillOwed":        serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"RecordExcerpts":    serverWork,
+	"RecordVersionSums": serverWork + " - the block-index reconciliation records the block sums of a retired document's version",
+	"RemovedBlockNode":  nodeDetail,
+	"RetiredUnsummedVersions": serverWork + " - the block-index reconciliation lists the versions of retired documents whose " +
+		"block sums it records",
+	"ScopeSources": serverWork,
+	"SourceText":   serverWork,
+	"StillOwed":    serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
 	"Unstamped": serverWork + " - a late index pass reads, inside the transaction that then stamps, whether its stamp has rows of the " +
 		"source to fill; it answers a yes or no and no node",
 	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +

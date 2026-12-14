@@ -66,12 +66,12 @@ type VersionTexts struct {
 	parsing singleflight.Group
 	parses  atomic.Uint64
 	// facts finds each held version's facts' element of factsOrder, the most recently read first,
-	// factsHeld is how many facts they hold together, and listingsOf names the listing sources
-	// held of each document (heldListings).
+	// factsHeld is how many facts they hold together, and sourcesOf names the sources held of
+	// each document (heldSourcesOf).
 	facts      map[factsKey]*list.Element
 	factsOrder list.List
 	factsHeld  int
-	listingsOf map[string]map[factsSource]struct{}
+	sourcesOf  map[string]map[factsSource]struct{}
 }
 
 // BlockText is the text of block blockID in version of document artifactID, as the block index's

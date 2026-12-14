@@ -327,6 +327,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_block_texts",
 		"document_indexed_versions",
 		"document_version_listings",
+		"document_version_sums",
 		"block_grammar_owed",
 		"refs_grammar_owed",
 		"refs_forms_owed",

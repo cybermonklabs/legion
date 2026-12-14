@@ -205,6 +205,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	return changes, stated, writeExec(ctx, tx, fmt.Sprintf("delete the block listings of %s below version %d", artifactID, version), `
+		with sums as (delete from document_version_sums where artifact_id = $1 and version <= $2)
 		delete from document_version_listings where artifact_id = $1 and version < $2
 	`, artifactID, version)
 }

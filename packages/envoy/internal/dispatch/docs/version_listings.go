@@ -129,8 +129,11 @@ func carriedRows(ctx context.Context, tx pgx.Tx, artifactID string, version int)
 }
 
 // deleteListingsThrough deletes the recorded listings of document $1 up to version $2, which the
-// block index holds now.
-const deleteListingsThrough = `delete from document_version_listings where artifact_id = $1 and version <= $2`
+// block index holds now, and the block sums recorded of its versions up to there
+// (document_version_sums), which no read reads once the index holds them.
+const deleteListingsThrough = `
+	with sums as (delete from document_version_sums where artifact_id = $1 and version <= $2)
+	delete from document_version_listings where artifact_id = $1 and version <= $2`
 
 // indexedThrough reports whether artifactID's block index holds version-1 or later, or no version
 // at all (refs.BlockIndex.IndexedThrough), as the transaction's own queued indexing of the document
@@ -182,10 +185,14 @@ func (s *Service) advanceBlockIndex(ctx context.Context, artifactID string) (boo
 	if owner.Retired {
 		return true, nil
 	}
-	if err := writeExec(queued, tx, fmt.Sprintf("delete the block listings %s holds no more", artifactID), `
+	if err := writeExec(queued, tx, fmt.Sprintf("delete the block listings and sums %s holds no more", artifactID), `
+		with indexed as (
+			select coalesce((select max(version) from document_indexed_versions where artifact_id = $1), 0) as version
+		), sums as (
+			delete from document_version_sums where artifact_id = $1 and version <= (select version from indexed)
+		)
 		delete from document_version_listings
-		where artifact_id = $1
-		  and version <= coalesce((select max(version) from document_indexed_versions where artifact_id = $1), 0)
+		where artifact_id = $1 and version <= (select version from indexed)
 	`, artifactID); err != nil {
 		return false, err
 	}
