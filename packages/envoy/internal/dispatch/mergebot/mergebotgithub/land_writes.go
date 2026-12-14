@@ -63,7 +63,6 @@ func (w LandWrites) CancelCI(ctx context.Context, repo string, run int64) error 
 	return w.client.CancelWorkflowRun(ctx, token, owner, name, run)
 }
 
-// checksWrite names repo and mints its checks-write token, with one check write reserved on it.
 func (w LandWrites) checksWrite(ctx context.Context, repo string) (context.Context, string, string, string, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -83,7 +82,6 @@ func (w LandWrites) checksWrite(ctx context.Context, repo string) (context.Conte
 	return ctx, owner, name, token, nil
 }
 
-// actionsWrite names repo and mints its actions-write token.
 func (w LandWrites) actionsWrite(ctx context.Context, repo string) (context.Context, string, string, string, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
