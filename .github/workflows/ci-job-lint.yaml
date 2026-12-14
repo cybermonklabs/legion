@@ -21,29 +21,19 @@ name: CI job lint
 # (.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
 # In lint, three groups of steps stay synchronous. Before the first command is queued: the
 # checkout, Setup Bun and the install (which give the checks node_modules), on a merge group the
-# step that finds main's commit under the group and fetches
-# it, the step that fetches each base commit the daemon API contract check, ShellCheck and
-# the quality report compare with that the checkout lacks, and setup-bazel, which puts bazel on
-# the PATH the Bazel commands take. Those two fetches are the job's only fetches
-# with a depth, which write the checkout's shallow file under a lock, so no second such fetch may
-# run beside either; after them none of those three fetches a commit. Before the three commands
-# that run go: setup-go and the go-notices restore, since each pooled command takes the PATH the
-# steps before it left, and no go command may write the module cache while the restore extracts
-# into it. After every pooled command is queued, and running while they do: the boundary step
-# (golangci-lint over Dispatch's server), the quality report's build and the worktree of HEAD
-# the report reads.
+# step that finds main's commit under the group and fetches it, the step that fetches each base
+# commit the daemon API contract check and ShellCheck compare with that the checkout lacks, and
+# setup-bazel, which puts bazel on the PATH the Bazel commands take. Those two fetches are the
+# job's only fetches with a depth, which write the checkout's shallow file under a lock, so no
+# second such fetch may run beside either; after them neither of those two checks fetches a
+# commit. Before the three commands that run go: setup-go and the go-notices restore, since each
+# pooled command takes the PATH the steps before it left, and no go command may write the module
+# cache while the restore extracts into it. After every pooled command is queued, and running
+# while they do: the boundary step (golangci-lint over Dispatch's server).
 # The Gazelle diff and the inventory cases ask Bazel about the tree in one pooled command, queued
 # with the commands that run go, since the Go name lists run go; the image trigger check and the
 # test inventory run in lint-fast
 # (.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
-# The boundary step ends before the report
-# is queued, since it replaces the directory the report runs golangci-lint from, and concurrent
-# runs contend for golangci-lint's execution lock; the report reads that worktree and writes
-# nothing in the checkout.
-# The report-only quality report runs in a second pool of its own, in
-# $RUNNER_TEMP/harness-pool/quality, a directory the job's pool does not read, with a wait of its
-# own under continue-on-error: it runs beside the required checks, and nothing it does, a failure,
-# a hang or the end of its bound, reaches their verdict, the job's result or ci-ok.
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
@@ -100,11 +90,9 @@ jobs:
   lint:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04-arm
-    # Above the sum of what its steps take: every step but the quality report took 10.3 min at
-    # most on green pull-request runs; the Gazelle diff, pooled below, took 1.8 min at most,
-    # cold; the inventory cases, pooled below, carry 10; and the report
-    # ends where it leaves the steps after it 3 minutes of the job's limit
-    # (tools/quality/cmd/quality's --job-timeout): 10.3 + 1.8 + 10 + 3 = 25.1, under 30.
+    # Above the sum of what its steps take: every step took 10.3 min at most on green
+    # pull-request runs; the Gazelle diff, pooled below, took 1.8 min at most, cold; and the
+    # inventory cases, pooled below, carry 10: 10.3 + 1.8 + 10 = 22.1, under 30.
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -138,26 +126,25 @@ jobs:
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      # The base commits three checks below compare the change with, each read as its reader reads
+      # The base commits two checks below compare the change with, each read as its reader reads
       # it: ShellCheck's BASE, which on a merge group is the base step's commit, the one the daemon
       # API contract check reads there too, as DAEMON_API_CONTRACT_BASE; on a pull request, HEAD's
       # first parent, off the header lines of git cat-file commit HEAD, as
-      # `.github/scripts/check-daemon-api-contract.sh#merge_ref_parent` and
-      # `tools/quality/cmd/quality/report.go#firstParent` read it,
-      # and only where HEAD has two parents or more: with fewer those two refuse by themselves,
-      # and this step fetches nothing for them. It fetches each missing commit once, one commit deep without
+      # `.github/scripts/check-daemon-api-contract.sh#merge_ref_parent` reads it, and only where
+      # HEAD has two parents or more: with fewer the contract check refuses by itself, and this
+      # step fetches nothing for it. It fetches each missing commit once, one commit deep without
       # blobs, in one fetch, before the pool's first command starts. A commit the checkout holds,
       # as it holds the base step's, is not fetched again: a fetch of it with a depth would cut the
       # history the base step fetched under it. The step exists because a fetch with a depth
       # writes .git/shallow under .git/shallow.lock, so two such fetches into one .git at once
-      # fail. The contract check (`.github/scripts/check-daemon-api-contract.sh#fetched`) and the
-      # report (`tools/quality/cmd/quality/report.go#ensureCommit`) fetch their base only when the
-      # checkout lacks it, and ShellCheck's own script fetches nothing, so after this step none of
-      # the three fetches a commit, and no pooled command of this job fetches with a depth. It
-      # writes no output: each of the three still reads its own base, and none takes it from here.
+      # fail. The contract check (`.github/scripts/check-daemon-api-contract.sh#fetched`) fetches
+      # its base only when the checkout lacks it, and ShellCheck's own script fetches nothing, so
+      # after this step neither of the two fetches a commit, and no pooled command of this job
+      # fetches with a depth. It writes no output: each of the two still reads its own base, and
+      # neither takes it from here.
       # Its condition admits a merge group; the job itself skips a pull request.
       # The checkout keeps no credentials, so the fetch is anonymous.
-      - name: Fetch the base commits the daemon API contract check, ShellCheck and the quality report read
+      - name: Fetch the base commits the daemon API contract check and ShellCheck read
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || steps.base.outputs.sha }}
@@ -425,42 +412,6 @@ jobs:
           if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
           exit "$status"
 
-      # A plain step after the go-notices restore, which runs while the pool works: it writes only
-      # the binary, which git ignores and the report step below alone runs, and Go's caches.
-      - id: quality-build
-        name: Build the quality report
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') && vars.QUALITY_REPORT != 'off' }}
-        continue-on-error: true
-        run: go -C tools/quality/cmd/quality build .
-
-      # why: .github/ci-notes/ci-job-lint.md#why-the-quality-report-reads-a-worktree-of-head
-      # It writes the worktree and .git/worktrees/quality-head, which no pooled command reads.
-      - id: quality-head
-        name: Make the worktree the quality report reads
-        if: ${{ !cancelled() && steps.quality-build.outcome == 'success' }}
-        continue-on-error: true
-        run: git worktree add --detach "$RUNNER_TEMP/quality-head" HEAD
-
-      # Queued in a pool of its own, in $RUNNER_TEMP/harness-pool/quality: the job's pool counts
-      # and judges only the entries of its own directory, so the report runs beside the required
-      # checks and only its own wait below, under continue-on-error, judges it. --minutes 15 is the
-      # report's bound. The command is single-quoted, so the pooled shell expands BASE and
-      # GITHUB_STEP_SUMMARY: the report then appends its summary to its entry's step summary, which
-      # that wait adds to the job summary, where the file this step's own shell names is read by
-      # the runner when this step ends.
-      - id: quality-report
-        name: Report each tool's findings on the base and the head
-        if: ${{ !cancelled() && steps.quality-head.outcome == 'success' }}
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          # The commit the changes job measured this run against: on a pull request the first
-          # parent of its merge commit, the report's own default, and on a dispatch that selects as
-          # a pull request, whose head is no merge commit, the commit its migration-base input
-          # names, else the merge base of its branch with main (.github/scripts/edited-migrations-base.sh).
-          BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
-        run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -c 'tools/quality/cmd/quality/quality report --repo "$RUNNER_TEMP/quality-head" ${BASE:+--base "$BASE"} --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"'
-
       # The verdict on the commands the steps above queued in the job's pool: it waits for the last
       # of them, prints each one's log in a group of its own with its wall and CPU seconds, and
       # fails naming each command that failed (.github/scripts/harness-pool.sh). A job that passed
@@ -469,9 +420,7 @@ jobs:
       # --allow-none keeps that from adding a second error to the first. `!cancelled()` rather than
       # `always()`: the runner signals a running step on a cancel only when its condition no longer
       # holds, and the wait answers that signal by naming each command still running with its log
-      # so far; `exec`, so the signal reaches the wait itself. It counts and judges the entries of
-      # $RUNNER_TEMP/harness-pool alone, so the quality report's pool, a directory below it, is no
-      # part of its verdict.
+      # so far; `exec`, so the signal reaches the wait itself.
       - id: harness-wait
         name: Wait for the script harnesses and judge them
         if: ${{ !cancelled() }}
@@ -487,63 +436,15 @@ jobs:
         if: cancelled() && steps.harness-wait.outcome == 'skipped'
         run: .github/scripts/harness-pool.sh wait --allow-none --now
 
-      # The quality report's own verdict, on its own pool: it waits for the report, prints its log
-      # with its wall and CPU seconds, adds the summary the report wrote to the job summary, and
-      # fails when the report failed, ran past its 15 minutes or left no status. It runs only where
-      # the report was queued, so it takes no --allow-none. `continue-on-error`, so no failure of
-      # the report reaches the job's result or ci-ok. `!cancelled()` and `exec` for the reason the
-      # job pool's wait above gives.
-      - id: quality-wait
-        name: Wait for the quality report and judge it
-        if: ${{ !cancelled() && steps.quality-report.outcome == 'success' }}
-        continue-on-error: true
-        run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" exec .github/scripts/harness-pool.sh wait
-      # A job cancelled, or past its timeout, before the step above began: name the quality report
-      # as it is, with its log so far. `continue-on-error`, as the step above has.
-      - name: Name the quality report a cancelled job left
-        if: cancelled() && steps.quality-report.outcome == 'success' && steps.quality-wait.outcome == 'skipped'
-        continue-on-error: true
-        run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh wait --allow-none --now
-
-      # After the quality report's wait: the report writes report.json in its pool.
-      - if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: quality-report
-          path: ${{ runner.temp }}/quality/report.json
-          retention-days: 30
-          if-no-files-found: error
-
-      # The report's conclusion is beside check-summary.md: success, neutral (a PARTIAL row and no
-      # FAILED one) or failure (a FAILED row, or a path with no class or an unknown one). A report
-      # its 15-minute bound ended wrote none, and is posted as failure. After the quality report's
-      # wait, so the report has ended, or been named unfinished, before this reads its conclusion.
-      - name: Post the quality-report check on the pull request's head
-        if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          CHECK_NAME: quality-report
-          SUMMARY_FILE: ${{ runner.temp }}/quality/check-summary.md
-          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          EXTERNAL_ID: quality-report:${{ github.run_id }}
-        run: |
-          CONCLUSION=$(cat "$RUNNER_TEMP/quality/conclusion" 2>/dev/null || echo failure)
-          case $CONCLUSION in success) TITLE='Report only';; neutral) TITLE='A tool did not read some changed files';; *) CONCLUSION=failure TITLE='A tool could not read its input, a path has no class, or the report did not finish';; esac
-          CONCLUSION=$CONCLUSION TITLE=$TITLE .github/scripts/post-check-run.sh
-
       # When each pooled command wrote each line of its log: the pool stamps every line of every
       # command's log with the time it was written, and this keeps that record for 90 days, the
-      # repository's default (.github/actions/harness-times-upload, docs/testing.md), with the
-      # quality report's pool's record under quality/ in the same artifact. GitHub stamps a job's
-      # log by the line and the waits above print each command's log at the end, so the job's own
-      # log says only when a wait printed it. `always()`, so a cancelled or timed-out job keeps
-      # what was stamped before it ended. `continue-on-error`, since nothing the pool records may
-      # change what a check decides: a failed upload is a red mark on this step alone, the job and
-      # its ci-ok report keep the commands' verdict, and the reader reports the lost record as
-      # UNKNOWN.
+      # repository's default (.github/actions/harness-times-upload, docs/testing.md). GitHub
+      # stamps a job's log by the line and the waits above print each command's log at the end, so
+      # the job's own log says only when a wait printed it. `always()`, so a cancelled or timed-out
+      # job keeps what was stamped before it ended. `continue-on-error`, since nothing the pool
+      # records may change what a check decides: a failed upload is a red mark on this step alone,
+      # the job and its ci-ok report keep the commands' verdict, and the reader reports the lost
+      # record as UNKNOWN.
       - name: Upload the harness case times
         if: always()
         continue-on-error: true

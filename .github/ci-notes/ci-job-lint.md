@@ -11,8 +11,8 @@ each multi-line script an exported shell function as in envoy-go-build, in two g
 Two are queued after checkout, Setup Bun, `bun install`, the base step, the base-commit fetch
 and setup-bazel: the install gives them node_modules; on a merge group the base
 step finds main's commit under the group and fetches it; the fetch step fetches each base commit
-the daemon API contract check, ShellCheck and the quality report compare with that the checkout
-lacks; and setup-bazel puts bazel on the PATH. The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
+the daemon API contract check and ShellCheck compare with that the checkout lacks; and
+setup-bazel puts bazel on the PATH. The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
 no pooled command fetches with a depth. Three are queued after setup-go and the `go-notices` restore,
 since every command that runs `go` takes the PATH and cache they leave. The daemon API contract
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
@@ -43,11 +43,7 @@ other step: on 40 pull-request runs they took 3.4 minutes at the median, the ima
 198 seconds of it.
 
 The steps after the commands that run go are queued are plain steps, and they run while the pool works.
-The boundary step, the quality report's build and the report's worktree step come next, and the
-report runs in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with
-its own `continue-on-error` wait after the job pool's wait, so it overlaps the required checks
-without entering their verdict.
-Both waits come after them, before the quality-report upload and check-run post.
+The boundary step comes next, and the pool's wait after it.
 
 ## Which checks run on a pull request
 
@@ -65,46 +61,12 @@ Two of them failed merge groups after the hold: the tree half of `.github/script
 The image trigger check failed `lint` in merge-group runs 49038972667, 49142183603 and 49143973464, each time on a path the worker image reads that its trigger did not cover; it took 169 s at the median and 278 s at most in lint's pull-request runs of 2026-12-10, and the test inventory 10 s and 16 s, so lint-fast stays well under 10 minutes with them.
 In the harness pool of 11 green pull-request runs of `lint` on 2026-12-10, each other command lint-fast runs took at most 25 seconds: the slowest were the image build inputs check (21 s at the median, 25 s at most), the names census (17 s, 18 s), the worker tar test (14 s, 15 s) and gofmt (7 s, 22 s).
 
-These stay in `lint`, each for a reason of its own: the daemon API contract check and ShellCheck, which compare with a base commit (41 s at the median, 310 s at most); the Gazelle diff and the inventory cases, which load Bazel's graph and run go after the `go-notices` restore (107 s and 181 s for the inventory cases); Biome over the whole tree (41 s, 104 s); the release notices and the release-path check, which read Go's module cache (the notices 261 s, 918 s); the boundary step (179 s); and the quality report.
-
-## Why the quality report reads a worktree of HEAD
-
-The quality report's tools write the tree they read: on a change that reaches the dashboard's
-composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans
-and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs
-`bun install --frozen-lockfile` and builds packages/contracts. In the job's checkout, which
-`tools/quality/cmd/quality/report.go#headTree` takes for the head side when HEAD is the head, as on
-a pull request, those writes would race the pooled required checks and the Bazel steps that read
-the checkout: the Bazel graph's `glob(["**"])` of each package's `all_files` reads every file under
-`packages/dispatch`, `packages/dispatch/.tsbuild/` among them once it exists. So the plain step
-`quality-head` makes a worktree of HEAD under `$RUNNER_TEMP/quality-head` before the report is
-queued, and the report reads it through `--repo`. The report takes the worktree for the head, since
-its HEAD is the head, and reads its base, the head's first parent, from the object store the two
-trees share. The step writes the worktree and `.git/worktrees/quality-head`, which no pooled command
-reads. The cost is the worktree's checkout of the tree, in that step, and, when tsc,
-dependency-cruiser or Knip run, an install into the worktree, in the report's pool.
-When tsc runs, it also copies each prepared side, including installed dependencies, into a sibling
-twin (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`).
-An order that held the report behind the Bazel steps would cover only the readers named today,
-and `.github/scripts/harness-pool.sh` holds no entry behind another.
+These stay in `lint`, each for a reason of its own: the daemon API contract check and ShellCheck, which compare with a base commit (41 s at the median, 310 s at most); the Gazelle diff and the inventory cases, which load Bazel's graph and run go after the `go-notices` restore (107 s and 181 s for the inventory cases); Biome over the whole tree (41 s, 104 s); the release notices and the release-path check, which read Go's module cache (the notices 261 s, 918 s); and the boundary step (179 s).
 
 ## Why the boundary step ends before the quality report starts
 
-The boundary step, "Dispatch reaches Envoy through public packages", and the quality report share the compatible cache key `golangci-lint-<version>-<goversion>` under `$RUNNER_TEMP/quality-cache`, so the report finds the binary the step left and builds none (`tools/quality/internal/run/env.go#DefaultCache` and `tools/quality/internal/tools/golangci.go#golangciInstall`).
-A version-only directory, or one for another Go version, would not be reused.
-
-Atomic installation prevents a partial binary: both installers rename a staging directory into place only after the build succeeds.
-If the two ran at once, either could still replace that directory before the other starts its binary, and golangci-lint does not allow concurrent runs without `--allow-parallel-runners`.
-Each run takes `golangci-lint.lock` in the temporary directory.
-A second run fails after 5 seconds with "parallel golangci-lint is running" (`acquireFileLock` in golangci-lint v2.15.0's `pkg/commands/run.go`).
-Neither the boundary step nor the quality report passes `--allow-parallel-runners`, so concurrent runs could fail the required step.
-The boundary step is a plain step after every pooled command is queued and before the worktree and report steps, as the report's build is: it runs while the pool works and ends before the report starts, running `prove` and then the lint.
-The pool holds no entry behind another (`.github/scripts/harness-pool.sh`), so a pooled step cannot enforce this order.
-
-On a pull request, the report starts later by the boundary step's duration.
-The step took 63 to 86 seconds in main's merge-group runs 47610493585, 47610495976 and 47607816069.
-Those timings measure the boundary step only, not the quality report.
-A merge group runs no report, so there the boundary step only overlaps the pool.
+The quality report no longer runs in this job.
+The boundary step still runs after the pooled commands are queued and before the pool's wait.
 
 ## Why every buildx step skips the builder's teardown
 

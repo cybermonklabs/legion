@@ -3,8 +3,8 @@
 # cross-builds the commands no other pull-request job builds for each of their targets, into the
 # directory it is given; it prints the line count of each file it wrote.
 #
-# Two jobs run it, and that is why it is one script: ci.yaml's lint job (its notices step), on
-# every pull request and merge group whose `go_notices` output is true (Bazel reached a target of
+# Two jobs run it, and that is why it is one script: ci.yaml's lint job (its notices step), in
+# every merge group and daily run whose `go_notices` output is true (Bazel reached a target of
 # lint's `lint/go-notices` unit), or whose `changes` job did not succeed, and
 # .github/workflows/ci-caches.yaml's notices job, on a push to main, to fill the go-notices cache
 # entry lint restores. The fill must build exactly what lint builds, or the entry warms nothing
@@ -19,7 +19,7 @@
 # (release-envoy-infra.yaml), over .github/envoy-infra-targets.json. Each build uses that
 # release build's own GOOS and GOARCH, and its CGO_ENABLED wherever the release sets one, so the
 # notices are the ones the release ships, and a module whose license cannot be determined fails
-# the pull request before a release does. The listener's release build sets none, so its notices
+# the merge group before a release does. The listener's release build sets none, so its notices
 # here are written with the default of the runner this script runs on, which on
 # ubuntu-24.04-arm is not the release's (the loop below says why that leaves them the same).
 # Writing notices loads packages without type-checking them, so the darwin agent-secrets client and
