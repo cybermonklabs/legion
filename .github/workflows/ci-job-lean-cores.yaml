@@ -72,6 +72,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}
+      # Before the first lake build. Lake checks each restored module by its traces, so an entry of
+      # another tree costs only the modules whose inputs differ.
+      # why: .github/ci-notes/ci-caches.md#the-lake-build-of-the-daemon-cores
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/daemon/internal/core/lean/.lake/build
+          key: lean-cores-lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}-${{ hashFiles('packages/daemon/internal/core/lean/**/*.lean', 'packages/daemon/internal/core/lean/entries/*.json') }}
+          restore-keys: lean-cores-lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}-
       - uses: ./.github/actions/install-elan
       - name: Install the Lean toolchain the Lake project pins
         working-directory: packages/daemon/internal/core/lean
@@ -158,6 +166,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}
+      # Before the first timed check, so the restore is no part of the entry's limit.
+      # why: .github/ci-notes/ci-caches.md#the-lake-build-of-the-daemon-cores
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/daemon/internal/core/lean/.lake/build
+          key: lean-cores-lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}-${{ hashFiles('packages/daemon/internal/core/lean/**/*.lean', 'packages/daemon/internal/core/lean/entries/*.json') }}
+          restore-keys: lean-cores-lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}-
       - uses: ./.github/actions/install-elan
       - name: Install the Lean toolchain the Lake project pins
         working-directory: packages/daemon/internal/core/lean

@@ -39,9 +39,10 @@ A push to main is what writes the default branch's cache scope; workflow_dispatc
 hand, after a Go bump, a move of the Lean toolchain or an eviction. No `paths:`: the families filled
 on every push hold the build of many packages of a module and of the modules it imports, so nearly
 any change to Go code is theirs, and a push that changes none of it compiles nothing on the restored
-entry; the other keys hold a Go version, that toolchain file's hash, a Dispatch release's commit
-or, for go-envoy-infra, the hash of the infra workspace's module files, not a file list,
-so what the push touched decides nothing for them.
+entry; the other keys hold a Go version, that toolchain file's hash, a Dispatch release's commit,
+for go-envoy-infra the hash of the infra workspace's module files, or, for lean-cores-lake, the hash
+of the daemon cores' Lean files, which each job's lookup compares itself, so a `paths:` filter
+would decide nothing for them.
 
 A release is tagged minutes after its push to main (release-envoy-listener.yaml builds first), so
 the push's own fill resolves the release before it, and the pull requests and merge groups after the
@@ -53,8 +54,9 @@ none of their keys.
 A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-units, bazel-repository and bazel-superseded jobs, which save only the Bazel repository cache.
 It fills that cache on a branch other than main before a measured run of ci.yaml on that branch, such as a run that times the jobs Bazel selects on a scratch branch.
 Such a run must restore the go-* and elan entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
+A dispatch with `only: lean-cores` runs the lean-cores-lake job alone, for the same kind of measured run on a branch whose Lean files are not main's ([The Lake build of the daemon cores](#the-lake-build-of-the-daemon-cores)); its entry is a few megabytes.
 A push counts as `all`.
-Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets; the Bazel jobs carry `inputs.only != 'dispatch-builds'`, and the Dispatch build jobs `inputs.only != 'bazel'` beside their `github.ref == 'refs/heads/main'`.
+Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets, and lean-cores-lake also `|| inputs.only == 'lean-cores'`; the Bazel jobs carry `inputs.only != 'dispatch-builds' && inputs.only != 'lean-cores'`, and the Dispatch build jobs `inputs.only != 'bazel' && inputs.only != 'lean-cores'` beside their `github.ref == 'refs/heads/main'`.
 envoy-infra-superseded calls no status function and needs envoy-infra, so it is skipped with it.
 
 ## One fill at a time per ref, and no cancellation
@@ -725,8 +727,9 @@ seven to ten minutes a leg.
 ## The entries that are no Go family
 
 The entries ci-caches.yaml fills outside the Go families include the elan home the formal-models
-job restores, keyed on the model's Lean toolchain pin, and the two earlier Dispatch builds
-dispatch-two-builds restores, each keyed on a release commit and the build script's hash.
+job restores, keyed on the model's Lean toolchain pin, the two earlier Dispatch builds
+dispatch-two-builds restores, each keyed on a release commit and the build script's hash, and the
+daemon cores' Lake build lean-cores restores (#the-lake-build-of-the-daemon-cores).
 The Bazel repository cache is described in #the-bazel-caches.
 The `changes` job restores the shared Bazel repository cache and starts no remote cache: its setup-bazel call passes no cache input.
 
@@ -918,6 +921,42 @@ toolchain into it on a miss, which is the whole of what is saved.
 The elan job runs on ubuntu-24.04-arm, the runner every reader uses at every depth.
 lean-cores installs the toolchain in a step of its own before its checks, so a miss costs the
 download outside the entry's limit.
+
+## The Lake build of the daemon cores
+
+Both jobs of ci-job-lean-cores.yaml, which ci.yaml's lean-cores calls, restore
+packages/daemon/internal/core/lean/.lake/build, where `lake build` writes each module's .olean,
+.ilean, C file and object and each archive, before their first `lake build`: a leg restores it
+before its first timed check, so the restore is no part of the entry's limit. The key is the
+runner's OS and architecture, the hash of the project's `lean-toolchain`, and one hash of every Lean
+file of the project (lakefile.lean among them) and the step entries (`entries/*.json`, which name
+the modules and archives the jobs build); lake-manifest.json is left out, since lake writes it and
+the project's .gitignore keeps it out of the tree. Its restore-keys end after the toolchain's hash,
+so a tree whose Lean files match no saved entry restores the newest entry of the same toolchain.
+
+The fallback costs a rebuild of what changed: Lake rebuilds a module when its trace, the hash of
+its inputs, differs from the one beside the restored output, whichever entry that output came
+from. A probe on a devbox (2026-12-14, the harness's targets `Cores.Codec
+Cores.Core.Link:archive`): from nothing, 3.4 s and six build steps; the directory
+restored as actions/cache restores it (a tar that keeps file times) into a fresh copy of the
+project whose sources were written after it, 0.8 s and nothing built; the same restore after a
+comment was added to Cores/Core/Link.lean, Cores.Core.Link alone built. The probe kept the
+project's path, as every job here checks the repository out at the same path.
+
+No job of ci.yaml's run saves it (#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main).
+ci-caches.yaml's lean-cores-lake job looks the key up, and on a miss installs elan, builds the
+harness's targets and each entry's modules and archive in one `lake build`, and saves under the key
+its lookup computed (#why-a-lookups-save-takes-the-lookups-key). The key changes only when the
+toolchain, a Lean file, the manifest or an entry does, so a push that changes none of them builds
+nothing; one that does builds from nothing, since a lookup downloads no older entry to build on.
+Each such push to main leaves one entry (2.7 MB for the harness alone), and no job deletes the old
+ones: GitHub evicts an entry no run has read for 7 days.
+
+A run on a branch reads its own branch's entries first and then main's: with no entry of its own,
+it restores main's under its exact key where its Lean files are main's, and by the prefix where they
+are not. A measured run that wants a warm Lake build of such a branch is dispatched after
+`gh workflow run ci-caches.yaml --ref <branch> -f only=lean-cores`, which runs lean-cores-lake alone
+and saves the branch's entry in the branch's scope, and nothing else there.
 
 ## The two fuzz corpus families
 
