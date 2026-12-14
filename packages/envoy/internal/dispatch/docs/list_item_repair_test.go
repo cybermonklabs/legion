@@ -303,7 +303,7 @@ func deletedIDs(t *testing.T, updates ...[]byte) *crdt.IDSet {
 	return all
 }
 
-func sameIDs(a, b *crdt.IDSet) bool {
+func sameIDSet(a, b *crdt.IDSet) bool {
 	clients := a.Clients()
 	if len(clients) != len(b.Clients()) {
 		return false
@@ -332,7 +332,7 @@ func requireOnlyRepairAdded(t *testing.T, before, after []byte, repairs int, fra
 	t.Helper()
 	was, is := liveIDs(t, before), liveIDs(t, after)
 	gone := crdt.ExcludeIDSet(was, is)
-	if want := crdt.IntersectIDSets(deletedIDs(t, frames...), was); !sameIDs(gone, want) {
+	if want := crdt.IntersectIDSets(deletedIDs(t, frames...), was); !sameIDSet(gone, want) {
 		t.Fatalf("the room lost items the frames did not delete, or kept ones they did: gone %v, the frames deleted %v", idSetText(gone), idSetText(want))
 	}
 	added := crdt.ExcludeIDSet(is, was)
@@ -882,7 +882,7 @@ func TestTheTypeRefusalStillRefusesInsideAnItem(t *testing.T) {
 	if !errors.As(r.a.ended, &closed) || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentUpdateRefusedCloseReason {
 		t.Fatalf("the page's socket ended with %v, want the type refusal's close", r.a.ended)
 	}
-	if after := crdt.EncodeStateAsUpdateV1(r.s.srv.GetDoc(r.room), nil); !sameIDs(liveIDs(t, after), liveIDs(t, r.base)) {
+	if after := crdt.EncodeStateAsUpdateV1(r.s.srv.GetDoc(r.room), nil); !sameIDSet(liveIDs(t, after), liveIDs(t, r.base)) {
 		t.Fatal("the refused frame, or a repair of it, changed the room")
 	}
 	if records := storedRepairRecords(t, r.s.store, r.room); len(records) != 0 {
