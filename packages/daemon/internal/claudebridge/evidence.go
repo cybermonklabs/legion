@@ -358,9 +358,10 @@ func (b *bridge) holdUndecided(d delivery) {
 // answerNotTaken answers d not taken: a pending request with errNotTaken, and a marked delivery
 // whose answer was given already with a refused line, the attempt's next refusal, once it is
 // durable (Journal.Receipts). This retires d's local held count; Dispatch clears the attempt only
-// when it records the outcome.
+// when it records the outcome. Output after its frame is not its own.
 func (b *bridge) answerNotTaken(d delivery) {
 	b.retireHeld(d)
+	b.notTaken(d)
 	if d.answer != nil || d.uuid == "" {
 		d.respond(errNotTaken)
 		return
@@ -406,8 +407,8 @@ func (b *bridge) answerTaken(d delivery, evidence string) {
 		if d.receipts && d.answer != nil {
 			d.refuse(codeTakeUnrecorded, recordUnrecorded("this delivery's take", err)+"; a settled line follows once it can")
 			d.answer, deferred = nil, true
-			b.hold(d, HeldRecordUnsaved)
 		}
+		b.hold(d, HeldRecordUnsaved)
 		return true
 	}
 	b.record(op)

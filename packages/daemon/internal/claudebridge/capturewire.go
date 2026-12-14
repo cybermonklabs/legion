@@ -19,10 +19,11 @@ import (
 // ANTHROPIC_BASE_URL.
 const anthropicDefault = "https://api.anthropic.com"
 
-// recordingBacklogLimit bounds what the loop reads of Claude Code's stdout while a hand-over's
-// record is made durable (bridge.backlog): the capture holds as much of one model answer
-// (captureHoldDefault), so a hand-over waiting for Claude Code to read that answer finds its
-// stdout read at least as far.
+// recordingBacklogLimit bounds what the loop holds of Claude Code's stdout not acted on
+// (bridge.backlog): while a hand-over's record is made durable, and while output waits for its
+// record (outputwire.go), past which Claude Code's writes wait on the pipe. The capture holds as
+// much of one model answer (captureHoldDefault), so a hand-over waiting for Claude Code to read
+// that answer finds its stdout read at least as far.
 const recordingBacklogLimit = captureHoldDefault
 
 // startCapture starts the capture (capture.go) on journal, open already, and answers what Claude

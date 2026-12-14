@@ -47,13 +47,28 @@ func journalRig(t *testing.T, files *journalFiles, clock Clock, extra []string, 
 // the restored transcript among it, before Run starts.
 func restartRig(t *testing.T, files *journalFiles, clock Clock, extra []string, seed []JournalRecord, prepare func(config string), args ...string) *rig {
 	t.Helper()
-	return startRigWith(t, extra, clock, func(cfg *Config) {
+	r := startRigWith(t, extra, clock, func(cfg *Config) {
 		cfg.journalFile = files.open
 		if prepare != nil {
 			prepare(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"))
 		}
 		seedJournal(t, *cfg, seed)
 	}, args...)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	return r
+}
+
+// freeHeldSyncs stops holding the journal's syncs and frees each one held. A test that ends with
+// one held, as one that stops reading at a held record does, lets its bridge end: the cleanup
+// runs before the rig's, which waits for Run to return.
+func freeHeldSyncs(files *journalFiles) {
+	files.mu.Lock()
+	files.hold = false
+	parked := files.parked
+	files.mu.Unlock()
+	for _, h := range parked {
+		h.free()
+	}
 }
 
 // seedJournal leaves the journal of cfg's session holding seed, as an earlier bridge did.

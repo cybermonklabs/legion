@@ -16,9 +16,11 @@ import (
 // a record waits in the loop's state, not in a call:
 //
 //   - a frame with a native UUID is written to Claude Code only once its handover record is
-//     durable, and while that record is being made durable the loop reads none of Claude Code's
-//     output and starts nothing else (recording);
+//     durable, and while that record is being made durable the loop acts on none of Claude
+//     Code's output and starts nothing else (recording);
 //   - a delivery is answered taken only once its take record is durable;
+//   - output of a turn that holds a hand-over is acted on only once its output record is durable
+//     (outputwire.go);
 //   - a marked delivery's late settled or refused line is written only once the journal holds it
 //     durable with its owed or undecided mark (Receipts).
 //
@@ -261,7 +263,7 @@ func (b *bridge) journaled(err error) {
 	case err == nil:
 		b.journalFlushing = false
 		if b.journalDown {
-			b.journalDown, b.journalErr = false, nil
+			b.journalDown, b.journalErr, b.outputHeldLogged = false, nil, false
 			b.log.Printf("the journal records again")
 		}
 		b.journalDurable(append(b.unconfirmed, ops...))
@@ -271,10 +273,12 @@ func (b *bridge) journaled(err error) {
 		// again before any later record, so they are made durable with Flush, never appended again.
 		b.journalFlushing = true
 		b.unconfirmed = append(b.unconfirmed, b.notifyUnwritable(ops, err)...)
+		b.markFailedWrite()
 		b.journalRetry = b.cfg.clock().After(rereadDelay)
 		return
 	default:
 		b.journalOps = append(b.notifyUnwritable(ops, err), b.journalOps...)
+		b.markFailedWrite()
 		b.journalRetry = b.cfg.clock().After(rereadDelay)
 		return
 	}

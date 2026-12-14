@@ -22,14 +22,15 @@ const otherUUID = "55555555-5555-4555-8555-555555555555"
 // queued_command attachment whose source_uuid is its UUID, and foldid one whose delivery_id alone
 // is; removed:<reason>[:other] the transcript's queue-operation that removes it, or with :other
 // another input, from Claude Code's queue with reason, or with none where reason is empty;
-// assistant an assistant line; gate:<name> waits for the test's release of name; model a model
+// assistant an assistant line; tool:<id> an assistant line of response msg_<id> whose one block is
+// a tool_use with id and name <id>; gate:<name> waits for the test's release of name; model a model
 // call to ANTHROPIC_BASE_URL (modelCall), model:hold one whose answer it leaves unread until
 // readmodel; flood:<n> n assistant lines of 1 KiB each; result:<names>:<turns>[:pc] a result whose
 // user_message_uuids lists self, other, both or empty (an empty list), or carries no list at all
 // (none), with num_turns turns, and with :pc the prompt_check error of a turn stopped before its
 // prompt was checked; and rec:<n> writes line n of native.stdout.3.jsonl of the E6 soak recording
 // (soakRecording) as it was recorded.
-func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(string)) bool {
+func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(string), read func() (fakeClaudeInput, error)) bool {
 	self := msg.UUID
 	for _, step := range strings.Split(spec, ",") {
 		name, arg, _ := strings.Cut(step, ":")
@@ -78,6 +79,50 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 		case "assistant":
 			emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant",
 				"content": []map[string]any{{"type": "text", "text": "done"}}}})
+		case "tool":
+			emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "id": "msg_" + arg,
+				"content": []map[string]any{{"type": "tool_use", "id": arg, "name": arg, "input": map[string]any{}}}}})
+		case "blob", "toolblob", "errorblob", "responseblob":
+			n, err := strconv.Atoi(arg)
+			if err != nil || n < 0 {
+				return false
+			}
+			prefix, suffix := `{"type":"user","message":{"content":[{"type":"tool_result","content":"`, "\"}]}}\n"
+			switch name {
+			case "toolblob":
+				prefix, suffix = `{"type":"assistant","message":{"id":"msg_big","content":[{"type":"tool_use","id":"toolu_big","name":"big_tool","input":{"value":"`, "\"}}]}}\n"
+			case "errorblob":
+				prefix = `{"type":"result","subtype":"error_during_execution","terminal_reason":"api_error","api_error_status":529,"is_error":true,"num_turns":1,"user_message_uuids":["` + self + `"],"errors":["`
+				suffix = "\"]}\n"
+			case "responseblob":
+				prefix, suffix = `{"type":"control_response","response":{"request_id":"`+interruptPrefix+`large-`, "\",\"subtype\":\"success\"}}\n"
+			}
+			if _, err := io.WriteString(os.Stdout, prefix); err != nil {
+				return false
+			}
+			part := strings.Repeat("x", 32<<10)
+			for n > 0 {
+				written, err := io.WriteString(os.Stdout, part[:min(n, len(part))])
+				if err != nil {
+					return false
+				}
+				n -= written
+			}
+			if _, err := io.WriteString(os.Stdout, suffix); err != nil {
+				return false
+			}
+			if fakeRecord(name+" complete") != nil {
+				return false
+			}
+		case "waitinterrupt":
+			input, err := read()
+			if err != nil || !input.isInterrupt() {
+				return false
+			}
+			if fakeRecord("interrupt observed") != nil {
+				return false
+			}
+			emit(map[string]any{"type": "control_response", "response": map[string]any{"request_id": input.RequestID, "subtype": "success"}})
 		case "gate":
 			released(arg)
 		case "model":

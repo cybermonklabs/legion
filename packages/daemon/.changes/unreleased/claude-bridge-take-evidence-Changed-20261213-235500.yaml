@@ -14,16 +14,25 @@ body: >-
   writing or answering it. Claude Code's model calls go through a capture the
   bridge starts (ANTHROPIC_BASE_URL, with 127.0.0.1 added to NO_PROXY and
   no_proxy), which records each answer in the journal before Claude Code reads
-  it. A restarted bridge takes an earlier frame whose take its journal holds, hands
-  one over again only on the capture's witness that no model response followed
-  it, and decides nothing while the Claude Code that took it may still run. With
+  it. Until the turn that holds a hand-over is sealed (a result naming it, or
+  Claude Code's drained exit), the bridge records Claude Code's first assistant
+  line and each new tool_use before acting on them, and acts on every later line
+  only after that record is durable. Unconfirmed bytes, including read-ahead and
+  partial lines, stop stdout reads at 8 MiB. Oversized whole lines use private
+  scratch files and bounded journal chunks; scratch alone authorizes no output.
+  A failed_write marker is written once recording resumes. A restarted bridge
+  takes an earlier frame whose take its
+  journal holds, hands one over again only on the capture's witness that no model
+  response followed it and with no output recorded after it, and decides nothing
+  while the Claude Code that took it may still run. With
   Config.Held set, the bridge reports to Dispatch each person's Send it holds
   (record_unsaved while its take cannot be recorded, behind_undecided while an
-  undecided frame holds it back) and the session's held count. A hold ends once
-  the bridge holds the Send no more (its take durable, or an answer that settles
-  it other than undecided); after a restart it reports each Send its journal
-  leaves unsettled held again, so the count includes it, and at its exit it
-  reports the count 0, which the reporter's Close sends within its bound.
+  undecided frame holds it back) and the session's held count. The bridge clears
+  an attempt hold only after a durable positive take. Other settlements retire
+  its local count; Dispatch clears the attempt hold in its settlement transaction.
+  After restart the bridge reports unsettled Sends held again. At exit it reports
+  a session count of 0 without clearing any attempt hold; Close gives that report
+  its own 3-second bound, separate from each report's 15-second request bound.
 time: 2026-12-13T23:55:00Z
 custom:
     Issue: claude-bridge-take-evidence

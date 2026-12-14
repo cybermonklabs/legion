@@ -217,10 +217,17 @@ func TestHeldSessionCountIsSerialAndCoalescesToTheNewestCount(t *testing.T) {
 	requireNoRequest(t, requests, "the 1000 counts were superseded before they were sent")
 }
 
-// heldClock hands the row each report's bound, which passes only when the row fires it.
-type heldClock struct{ bounds chan chan time.Time }
+// heldClock hands the row each report's bound, which passes only when the row fires it, and, where
+// asked is set, the length of each bound first.
+type heldClock struct {
+	bounds chan chan time.Time
+	asked  chan time.Duration
+}
 
-func (c heldClock) After(time.Duration) <-chan time.Time {
+func (c heldClock) After(d time.Duration) <-chan time.Time {
+	if c.asked != nil {
+		c.asked <- d
+	}
 	fires := make(chan time.Time, 1)
 	c.bounds <- fires
 	return fires
@@ -346,22 +353,27 @@ func TestHeldCloseSendsTheSessionsLastCount(t *testing.T) {
 	}
 }
 
-// A Dispatch that never answers the session's last count holds Close only until
-// heldReportTimeout passes on the reporter's clock, and nothing is logged of it.
+// A Dispatch that never answers the session's last count holds Close only until a bound of its
+// own, 3 s on the reporter's clock and shorter than a report's, so a hung Dispatch adds little to
+// the bridge's shutdown; nothing is logged of it.
 func TestHeldCloseWaitsForTheSessionsCountOnlyUntilItsBound(t *testing.T) {
 	t.Parallel()
 	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
-	clock := heldClock{bounds: make(chan chan time.Time, 8)}
+	clock := heldClock{bounds: make(chan chan time.Time, 8), asked: make(chan time.Duration, 8)}
 	logged := &heldLog{}
 	r := newTestHeldReporter(t, server, logged, clock)
 	r.Session(0, HeldNone)
 	testwait.Receive(t, "the count Dispatch holds", requests)
 	testwait.Receive(t, "the count's own bound", clock.bounds)
+	testwait.Receive(t, "the length of the count's own bound", clock.asked)
 	closed := make(chan struct{})
 	go func() {
 		r.Close()
 		close(closed)
 	}()
+	if got := testwait.Receive(t, "the length of Close's bound", clock.asked); got != 3*time.Second {
+		t.Errorf("Close waits %s for the session's last count, want 3s", got)
+	}
 	bound := testwait.Receive(t, "Close's bound", clock.bounds)
 	select {
 	case <-closed:

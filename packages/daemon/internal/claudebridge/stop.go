@@ -163,6 +163,7 @@ func (b *bridge) settleStop(p *turnStop) {
 	}
 	for _, d := range p.taking {
 		b.retireHeld(d)
+		b.notTaken(d)
 	}
 	answerAll(p.taking, errNotTaken)
 	b.forget(p.taking)
@@ -339,6 +340,7 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 		}
 		d.answer <- InboxAnswer{ID: d.id, Error: reason, Code: "withdrawn"}
 		b.retireHeld(d)
+		b.notTaken(d)
 		delete(b.handed, d.uuid)
 		// A redelivery that joined its delivery's wait (answeredNatively) names the same message.
 		if !slices.Contains(p.withdrawn, d.message) {

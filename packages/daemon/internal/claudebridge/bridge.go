@@ -102,6 +102,7 @@ type delivery struct {
 	id        string
 	uuid      string
 	legacy    string
+	derived   bool   // the bridge derived uuid from the inbox wire id
 	message   string // Dispatch message id; empty for agent and phase deliveries
 	content   string
 	blocks    []json.RawMessage
@@ -279,9 +280,9 @@ type bridge struct {
 	// batch's end, journalRetry the wait after a failure, journalDown whether the newest batch
 	// failed and journalErr why. rows is what the transcript's reads found, which the journal's
 	// rewrites read. recording is a handover record being made durable: what Claude Code writes
-	// meanwhile is read into backlog, backlogBytes long, and not acted on, so Claude Code never
+	// meanwhile is held in backlog, backlogBytes long, and not acted on, so Claude Code never
 	// blocks on its stdout while the capture's gate waits for it to read a model answer
-	// (WithForwardPaused).
+	// (WithForwardPaused); so is output waiting for its record (outputwire.go).
 	journal         *Journal
 	journalOpening  <-chan journalOpened
 	journalOps      []*journalOp
@@ -297,8 +298,26 @@ type bridge struct {
 	// recordingUUID is the native UUID of the frame whose handover record recording waits for:
 	// that frame is in no queue or list until its record is durable or fails.
 	recordingUUID string
-	backlog       [][]byte
-	backlogBytes  int
+	backlog       []*heldOutput
+	backlogBytes  int64
+	// readSeq counts the lines read from Claude Code's stdout and lineSeq is the place of the line
+	// being acted on; unsealed is each frame whose turn is not sealed and recordedTools the
+	// tool_use ids the output records of those turns name (outputwire.go). outputDrained is
+	// Claude Code's drained exit, which seals every turn.
+	readSeq, lineSeq  uint64
+	unsealed          []unsealedFrame
+	recordedTools     map[string]struct{}
+	outputDrained     bool
+	outputHeldLogged  bool
+	outputCapped      bool
+	failedWriteQueued bool
+	outputError       error
+	stopOutput        func()
+	outputChunkSeq    uint64
+	// Output hold contributions are session display metadata, independent of delivery holds.
+	outputBlocks      map[JournalAttempt]int
+	outputHoldBound   <-chan time.Time
+	outputHoldVisible bool
 	// attempts is what the durable journal holds of each attempt and what the restart decided of
 	// it (indexJournal, recoverJournal); recovered is the restart's decisions made, and
 	// recoverRetry the wait for an earlier Claude Code to end before they are.
@@ -314,7 +333,7 @@ type bridge struct {
 	claudeStart string
 	captureID   string
 	captureGate *CaptureGate
-	// heldSends is each person's Send reported held (heldwire.go), by attempt; heldCount and
+	// heldSends counts each retained frame, including agents, by attempt; heldCount and
 	// heldReason are the session's count last reported, where heldReported.
 	heldSends    map[JournalAttempt]heldLine
 	heldReported bool
@@ -341,10 +360,10 @@ type bridge struct {
 // end's timers need nothing of the loop, Claude Code is reaped by Grace after its SIGTERM, the loop
 // takes that exit at once, drainTimeout bounds what is left of Claude Code's stdout,
 // inboxFlushTimeout the answers the inbox's clients are owed, and flushTimeout what is left of the
-// shim's frames. Where Config.Held is set, its Close then adds at most heldReportTimeout, for the
-// session's held count of 0 to reach Dispatch (endHeld). The bounds count on what no reader of the
-// bridge's governs: Claude Code dying of SIGKILL, exec's Wait copying nothing (Claude Code's stderr
-// is a file, as a pane's is), and the log taking the loop's writes.
+// shim's frames. Where Config.Held is set, its Close then adds at most heldCloseTimeout, 3 s, for
+// the session's held count of 0 to reach Dispatch (endHeld). The bounds count on what no reader
+// of the bridge's governs: Claude Code dying of SIGKILL, exec's Wait copying nothing (Claude
+// Code's stderr is a file, as a pane's is), and the log taking the loop's writes.
 func Run(ctx context.Context, cfg Config) (int, error) {
 	logOut := cfg.Log
 	if logOut == nil {
@@ -410,6 +429,13 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		_ = childStdout.Close()
 		return 1, fmt.Errorf("read %s output: %w", cfg.Argv[0], err)
 	}
+	if cfg.outputLines != nil {
+		claudeOut.lines = cfg.outputLines
+	}
+	claudeOut.lines.onHold = func() {
+		b.log.Printf("Claude Code's output waits: unconfirmed native bytes reached its cap of %d, including reader look-ahead and the partial line", recordingBacklogLimit)
+	}
+	defer claudeOut.lines.close()
 	cmd.Stdout = childStdout
 	if err := cmd.Start(); err != nil {
 		_ = stdout.Close()
@@ -427,11 +453,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	b.toClaude = newOutput("Claude Code", stdin, stop, b.log)
 	// stalled is closed once Claude Code has stopped reading, and end ends Claude Code on it.
 	stalled := make(chan struct{})
-	b.toClaude.limit, b.toClaude.full = claudeQueueLength, func() { close(stalled) }
+	b.stopOutput = sync.OnceFunc(func() { close(stalled) })
+	b.toClaude.limit, b.toClaude.full = claudeQueueLength, b.stopOutput
 
 	// Claude Code's lines come on a channel of their own, so the loop can stop taking them alone.
-	claudeLines, pipeEnded := make(chan []byte), make(chan struct{})
-	go claudeOut.read(func(line []byte) bool { return send(claudeLines, stop, line) }, func() {
+	claudeLines, pipeEnded := make(chan *nativeLine), make(chan struct{})
+	go claudeOut.read(func(line *nativeLine) bool { return send(claudeLines, stop, line) }, func() {
 		_ = stdout.Close()
 		close(pipeEnded)
 	})
@@ -468,13 +495,20 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		drainBound, flushBound         <-chan time.Time
 	)
 	for {
-		if !b.recording && len(b.backlog) > 0 {
-			line := b.backlog[0]
-			b.backlog[0] = nil
-			b.backlog = b.backlog[1:]
-			b.backlogBytes -= len(line)
+		if l := b.nextOutput(); l != nil {
 			b.expireStopIfReady()
-			b.fromClaude(line)
+			b.actOn(l)
+			continue
+		}
+		if b.outputError != nil && b.claudeExited && drained == nil {
+			for _, l := range b.backlog {
+				l.line.close()
+			}
+			b.backlog, b.backlogBytes = nil, 0
+			return 1, b.outputError
+		}
+		if b.claudeExited && drained == nil && !b.outputDrained {
+			b.drainOutput()
 			continue
 		}
 		if !claudeDone && b.claudeExited && drained == nil && len(b.backlog) == 0 {
@@ -504,12 +538,19 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				flushBound = cfg.clock().After(flushTimeout)
 			}
 		}
-		claudeIn := (<-chan []byte)(claudeLines)
+		claudeIn := (<-chan *nativeLine)(claudeLines)
+		if b.backlogBytes < recordingBacklogLimit {
+			b.outputCapped = false
+		}
 		switch {
 		case claudeDone:
 			claudeIn = nil
-		case b.recording && b.backlogBytes >= recordingBacklogLimit:
+		case b.backlogBytes >= recordingBacklogLimit:
 			claudeIn = nil
+			if !b.outputCapped {
+				b.outputCapped = true
+				b.log.Printf("Claude Code's output waits: the bridge holds %d bytes of it not acted on, its cap, and reads no more until it can act on them", b.backlogBytes)
+			}
 		case !b.claudeExited && b.toShim.waiting() >= framesHighWater:
 			claudeIn = nil
 			if !b.heldBack {
@@ -525,8 +566,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			// empty before an interrupt delayed behind the shim can be sent.
 			select {
 			case line := <-claudeIn:
-				b.expireStopIfReady()
-				b.fromClaude(line)
+				b.readClaude(line)
 				continue
 			default:
 				unread, err := claudeOut.unread()
@@ -547,13 +587,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		}
 		select {
 		case line := <-claudeIn:
-			if b.recording {
-				b.backlog = append(b.backlog, line)
-				b.backlogBytes += len(line)
-				continue
-			}
-			b.expireStopIfReady()
-			b.fromClaude(line)
+			b.readClaude(line)
 		case e := <-b.expiries:
 			b.expireFrame(e)
 		case o := <-b.journalOpening:
@@ -562,6 +596,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.journaled(err)
 		case <-b.journalRetry:
 			b.retryJournal(ctx)
+		case <-b.outputHoldBound:
+			b.showOutputHold()
 		case <-b.recoverRetry:
 			b.recoverRetry = nil
 			b.recoverJournal()
@@ -634,6 +670,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			}
 		case <-drained:
 			drained, drainBound = nil, nil
+			claudeOut.mu.Lock()
+			readErr := claudeOut.failure
+			claudeOut.mu.Unlock()
+			if readErr != nil {
+				b.failOutput(readErr)
+			}
 		case <-drainBound:
 			drainBound, claudeDone = nil, true
 			b.log.Printf("Claude Code exited with status %d, and something it started still holds its stdout", status)
@@ -806,6 +848,13 @@ func (b *bridge) deliver(d delivery) {
 	if b.recovered && b.answeredFromJournal(&d) {
 		return
 	}
+	if d.derived {
+		same := func(q delivery) bool { return q.id == d.id && q.uuid == d.uuid }
+		if b.recordingUUID == d.uuid || slices.ContainsFunc(b.queue, same) || slices.ContainsFunc(b.taking, same) {
+			b.pending = append(b.pending, d)
+			return
+		}
+	}
 	if d.uuid != "" {
 		if b.native != nil {
 			answered := b.answeredNatively(d, b.queue)
@@ -938,6 +987,7 @@ func (b *bridge) handTo(d delivery, line []byte, written func()) {
 	b.handOver(d)
 	if d.uuid != "" {
 		b.offered[d.uuid] = struct{}{}
+		b.handedOver(d)
 	}
 	b.stepping, b.stepInitialized = true, false
 	b.toClaude.putThen(line, "", written)
@@ -963,6 +1013,7 @@ func (b *bridge) holdUnrecorded(d *delivery, err error) bool {
 		b.log.Printf("Envoy delivery %s waits unwritten: %s", d.id, why)
 	}
 	d.held = true
+	b.hold(*d, HeldRecordUnsaved)
 	return true
 }
 
@@ -1048,14 +1099,16 @@ func (b *bridge) fromClaude(line []byte) {
 	case "control_response":
 		b.controlResponse(head.Response.RequestID, head.Response.Subtype)
 	case "result":
+		inputs := readResultInputs(head.UserMessageUUIDs, head.NumTurns, head.Errors)
 		b.result(resultLine{
 			subtype:        head.Subtype,
 			isError:        head.IsError,
 			errors:         head.Errors,
 			httpStatus:     httpStatusOf(head.APIErrorStatus),
 			terminalReason: head.TerminalReason,
-			inputs:         readResultInputs(head.UserMessageUUIDs, head.NumTurns, head.Errors),
+			inputs:         inputs,
 		})
+		b.seal(inputs)
 	}
 }
 
@@ -1191,6 +1244,7 @@ func (b *bridge) systemInit(model string) {
 // contentBlock is one block of a stream-json message's content.
 type contentBlock struct {
 	Type  string          `json:"type"`
+	ID    string          `json:"id"`
 	Text  string          `json:"text"`
 	Name  string          `json:"name"`
 	Input json.RawMessage `json:"input"`
@@ -1530,17 +1584,25 @@ func (b *bridge) writeClaude(v any) {
 
 func (b *bridge) respond(r shimwire.Response) { b.emit(r) }
 
-// emit queues f for the shim, encoded and checked as shimwire's Writer writes a frame.
+// emit keeps the ordinary small-frame path and chunks a larger logical frame using the shim's
+// existing wire protocol. Large native errors must not disappear at the plain-frame limit.
 func (b *bridge) emit(f shimwire.Frame) {
 	if err := b.frames.WriteFrame(f); err != nil {
+		if errors.Is(err, shimwire.ErrLineTooLong) {
+			line, encodeErr := json.Marshal(f)
+			if encodeErr == nil {
+				b.emitChunks(line, f.FrameType())
+				return
+			}
+			err = encodeErr
+		}
 		b.log.Printf("could not write a %s frame to the shim: %v", f.FrameType(), err)
 		return
 	}
 	b.toShim.put(b.encoded.take(), f.FrameType())
 }
 
-// emitRaw queues v for the shim as one frame line; a line over the frame limit is a pane summary
-// the shim goes without.
+// emitRaw preserves tool arguments and error text beyond the plain-frame limit as well.
 func (b *bridge) emitRaw(v map[string]any) {
 	line, err := json.Marshal(v)
 	if err == nil {
@@ -1549,8 +1611,26 @@ func (b *bridge) emitRaw(v map[string]any) {
 	switch {
 	case err == nil:
 		b.toShim.put(b.encoded.take(), "")
-	case !errors.Is(err, shimwire.ErrLineTooLong):
+	case errors.Is(err, shimwire.ErrLineTooLong):
+		b.emitChunks(line, "")
+	default:
 		b.log.Printf("could not write to the shim: %v", err)
+	}
+}
+
+func (b *bridge) emitChunks(line []byte, kind string) {
+	b.outputChunkSeq++
+	chunks, err := shimwire.SplitChunks(fmt.Sprintf("claude-output-%d", b.outputChunkSeq), line)
+	if err != nil {
+		b.failOutput(fmt.Errorf("chunk native %s frame for the shim: %w", kind, err))
+		return
+	}
+	for _, chunk := range chunks {
+		if err := b.frames.WriteFrame(chunk); err != nil {
+			b.failOutput(fmt.Errorf("write native %s chunk for the shim: %w", kind, err))
+			return
+		}
+		b.toShim.put(b.encoded.take(), kind)
 	}
 }
 

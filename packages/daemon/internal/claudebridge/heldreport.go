@@ -29,6 +29,8 @@ const (
 	HeldNone            HeldReason = ""
 	HeldRecordUnsaved   HeldReason = "record_unsaved"
 	HeldBehindUndecided HeldReason = "behind_undecided"
+	// HeldOutputUnsaved is valid only for the session's distinct-union count.
+	HeldOutputUnsaved HeldReason = "output_unsaved"
 )
 
 // HeldAttempt is one Dispatch delivery attempt: the message and the attempt's number.
@@ -44,10 +46,10 @@ type HeldAttempt struct {
 //
 // Reports of one attempt, and of the session's count, go out one at a time in the order they
 // were asked for, and a report asked for while an earlier one is in flight replaces any report
-// still waiting behind it, so the newest state is always the last one sent. The caller decides
-// when a hold ends (once the bridge holds the Send no more: a durable take or another settling
-// answer, never an undecided one) and re-sends the current state of each attempt in its journal
-// after a restart; Dispatch takes a repeat as no change.
+// still waiting behind it, so the newest state is always the last one sent. The bridge clears an
+// attempt hold only after its positive take is durable. Other settlements retire the bridge's
+// local count; Dispatch clears their attempt holds in its settlement transaction. A session
+// count of zero clears no attempt hold. After restart the bridge reports its journal's state.
 type HeldReporter interface {
 	// Attempt reports a's hold, or clears it with HeldNone.
 	Attempt(a HeldAttempt, reason HeldReason)
@@ -63,7 +65,7 @@ type HeldReporter interface {
 	Message(message string, reason HeldReason)
 	// Close ends every attempt's and message's report in flight, drops those queued and sends
 	// nothing after; the session's count in flight or queued, the newest the bridge asked for,
-	// it gives until heldReportTimeout on the clock to be sent first. It returns once nothing of
+	// it gives until heldCloseTimeout on the clock to be sent first. It returns once nothing of
 	// the reporter's runs.
 	Close()
 }
@@ -83,6 +85,10 @@ type HeldReporterConfig struct {
 // call runs off the loop, so the bound is for a Dispatch that takes the request and never
 // answers, which would otherwise hold that attempt's later reports for good.
 const heldReportTimeout = 15 * time.Second
+
+// heldCloseTimeout bounds Close's wait for the session's last count: the bridge closes the
+// reporter as it exits, so a Dispatch that never answers adds at most this to its shutdown.
+const heldCloseTimeout = 3 * time.Second
 
 var errHeldReportTimeout = fmt.Errorf("no answer from Dispatch within the report's bound of %s", heldReportTimeout)
 
@@ -175,7 +181,7 @@ type heldSessionBody struct {
 }
 
 func (r *heldReports) Attempt(a HeldAttempt, reason HeldReason) {
-	if r == nil {
+	if r == nil || reason == HeldOutputUnsaved {
 		return
 	}
 	r.mu.Lock()
@@ -202,7 +208,7 @@ func (r *heldReports) Session(count int, reason HeldReason) {
 }
 
 func (r *heldReports) Message(message string, reason HeldReason) {
-	if r == nil {
+	if r == nil || reason == HeldOutputUnsaved {
 		return
 	}
 	r.mu.Lock()
@@ -250,8 +256,8 @@ func (r *heldReports) Close() {
 	}
 }
 
-// awaitSession waits until the session's chain has sent what it holds, or heldReportTimeout
-// passes on the clock.
+// awaitSession waits until the session's chain has sent what it holds, or heldCloseTimeout passes
+// on the clock.
 func (r *heldReports) awaitSession() {
 	sent := make(chan struct{})
 	go func() {
@@ -267,7 +273,7 @@ func (r *heldReports) awaitSession() {
 	}()
 	select {
 	case <-sent:
-	case <-r.clock.After(heldReportTimeout):
+	case <-r.clock.After(heldCloseTimeout):
 	}
 }
 

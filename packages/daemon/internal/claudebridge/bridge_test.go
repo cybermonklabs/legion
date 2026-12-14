@@ -397,7 +397,7 @@ func fakeClaude() int {
 			continue
 		}
 		if spec, ok := strings.CutPrefix(body, "script "); ok {
-			if !playScript(spec, msg, emit, released) {
+			if !playScript(spec, msg, emit, released, read) {
 				return 3
 			}
 			continue
@@ -844,13 +844,36 @@ func startRigWith(t *testing.T, extra []string, clock Clock, configure func(*Con
 	go func() {
 		scanner := bufio.NewScanner(outR)
 		scanner.Buffer(nil, 1<<20)
+		var chunks shimwire.Reassembler
 		for scanner.Scan() {
 			var frame map[string]any
 			if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
 				t.Errorf("the bridge wrote a line that is not JSON: %q", scanner.Text())
 				continue
 			}
+			if frame["type"] == "rpc_chunk" {
+				var chunk shimwire.RPCChunk
+				if err := json.Unmarshal(scanner.Bytes(), &chunk); err != nil {
+					t.Errorf("decode shim chunk: %v", err)
+					return
+				}
+				whole, err := chunks.Push(chunk)
+				if err != nil {
+					t.Errorf("reassemble shim frame: %v", err)
+					return
+				}
+				if whole == nil {
+					continue
+				}
+				if err := json.Unmarshal(whole, &frame); err != nil {
+					t.Errorf("decode reassembled shim frame: %v", err)
+					return
+				}
+			}
 			r.frames <- frame
+		}
+		if err := scanner.Err(); err != nil {
+			t.Errorf("read shim frames: %v", err)
 		}
 	}()
 	go func() {
