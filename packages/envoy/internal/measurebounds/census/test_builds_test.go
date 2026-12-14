@@ -123,7 +123,7 @@ func requestTest(line, pkg, name string) string {
 }
 
 // TestTheCensusReadsEachBuildOfATestFile holds census -tests' runs to the build lines of a small
-// module's test files (dispatch://INFRA-8447/comment/cc32878e-6002-435d-8e5e-6adad0220be2, A):
+// module's test files:
 // each file a run builds is read once, by the run its constraint needs, and a file no run builds
 // is listed, with its build line, as not read. Its module needs nats.go and that module's own
 // dependencies, at the versions this package's module selects, with that module's go.sum, so it

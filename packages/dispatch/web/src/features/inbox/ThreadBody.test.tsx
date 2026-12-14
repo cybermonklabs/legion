@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import type {
@@ -19,8 +20,12 @@ import type {
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { useKeymapScope } from "../shell/keymap";
 import { OrderPicker } from "../threads/order-picker-fixture";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
+import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { AskCard } from "./AskCard";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
@@ -63,6 +68,13 @@ const test = (name: string, body: () => Promise<void>): void =>
 
 function spy<K extends keyof typeof api>(name: K, value: unknown): void {
   restores.push(spyOn(api, name).mockResolvedValue(value as never));
+}
+
+function listed(agents: Agent[]): void {
+  restores.push(
+    spyOn(api, "listAgents").mockResolvedValue(agents),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf(agents))
+  );
 }
 
 const session: Agent = {
@@ -263,7 +275,7 @@ test("a thread opened at its first unread message is the page's own move", async
 });
 
 test("an Agent row's card draws the message, the session's reply and the composer", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -295,7 +307,7 @@ test("an Agent row's card draws the message, the session's reply and the compose
 });
 
 function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -352,7 +364,7 @@ test("a session the live list no longer holds says so and offers no composer", a
   // The reply is read as soon as the ended note shows, and only a loaded engine has drawn it by
   // then (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
-  spy("listAgents", []);
+  listed([]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -374,7 +386,7 @@ test("a session the live list no longer holds says so and offers no composer", a
 });
 
 test("a listed session that advertises no delivery mode warns above its composer", async () => {
-  spy("listAgents", [{ ...session, capabilities: [] }]);
+  listed([{ ...session, capabilities: [] }]);
   spy("listAgentMessages", [
     { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
   ]);
@@ -390,7 +402,7 @@ test("a listed session that advertises no delivery mode warns above its composer
 // A list that holds only capabilities that are no delivery mode takes no message either, and the
 // warning says that is why, not that the plugin cannot reach the conversation.
 test("a listed session whose capabilities hold no delivery mode warns the same way", async () => {
-  spy("listAgents", [{ ...session, capabilities: ["future-capability"] }]);
+  listed([{ ...session, capabilities: ["future-capability"] }]);
   spy("listAgentMessages", [
     { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
   ]);
@@ -521,7 +533,7 @@ test("a comment thread on a project document heads each turn with the document's
 });
 
 test("an Agent thread heads each turn with the author and the time, and names nothing it is on", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -648,7 +660,7 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
   expect(within(thread).queryAllByRole("button", { name: "Cancel reply" }).length).toBe(0);
   cleanup();
 
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -740,7 +752,7 @@ function cardOf(id: string): HTMLElement {
 // no refusal, no pending turn, no Retry that would send it as a reply there - and the refused
 // card's Retry replies under its own thread's newest message.
 test("an Agent card shows nothing of a reply refused in another card of its session", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy(
     "listAgentMessages",
     ["1", "2"].map(
@@ -796,23 +808,30 @@ test("an Agent card shows nothing of a reply refused in another card of its sess
   ]);
 });
 
-test("an Agent reply waits through early removal on a phone and refreshes its conversation and Replies once", async () => {
+// Dispatch keeps an Agent row in the Inbox after the person's own reply under it, and marks its
+// replies read: the reads around the reply list the row, the write's own read listing it read. The
+// row stays in the list, drawn read, and the reading view stays on it, while the write refreshes
+// its conversation and the Replies once.
+test("an Agent reply on a phone keeps its row, drawn read, and its reading view, and refreshes its conversation and Replies once", async () => {
   const phone = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
     innerWidth: number;
   };
   const oldWidth = phone.innerWidth;
   phone.happyDOM.setViewport({ width: 390 });
-  const first = plannerAgentRow({ unread: false, unread_count: 0, unread_reply_ids: [] });
+  const first = plannerAgentRow();
   const next = agentRow("message-2", {
     ...first,
     reply: { ...first.reply, created_at: "2026-10-12T00:30:00Z", id: "reply-2" },
     thread_id: "message-2",
+    unread: false,
+    unread_count: 0,
+    unread_reply_ids: [],
   });
   let served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
   spy("getCredentialPending", { pending: [] });
-  spy("listAgents", [session]);
+  listed([session]);
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     { message: message("message-1", "Question one"), replies: [] },
     { message: message("message-2", "Question two"), replies: [] },
@@ -831,6 +850,8 @@ test("an Agent reply waits through early removal on a phone and refreshes its co
   const { queryClient, unmount } = renderInbox();
   const invalidate = spyOn(queryClient, "invalidateQueries");
   const user = userEvent.setup();
+  const readingRow = () =>
+    screen.getByTestId("inbox-reading-view").getAttribute("data-inbox-reading-row");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]));
     const inboxThreadReads = () =>
@@ -838,37 +859,34 @@ test("an Agent reply waits through early removal on a phone and refreshes its co
     expect(inboxThreadReads()).toBe(1);
     await user.click(shortRow("agent:message-1"));
     const view = within(await screen.findByTestId("inbox-reading-view"));
-    await user.click(await view.findByRole("textbox", { name: "Comment" }));
+    const box = await view.findByRole("textbox", { name: "Comment" });
+    await user.click(box);
     await user.paste("Another thought");
     const send = view.getByRole("button", { name: "Send" });
     await user.click(send);
     await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
-    served = [next];
+    // A live read while the reply is out still lists the row.
     await act(async () =>
       queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey })
     );
-    await waitFor(() => expect(rowIds()).toEqual(["agent:message-2"]));
-    expect(screen.getByTestId("inbox-reading-view")).toHaveAttribute(
-      "data-inbox-reading-row",
-      "agent:message-1"
-    );
+    await waitFor(() => expect(inboxThreadReads()).toBe(2));
+    expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
+    expect(readingRow()).toBe("agent:message-1");
     expect(send).toHaveFocus();
     expect(send).toHaveAttribute("aria-disabled", "true");
-    expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
+    expect(shortRow("agent:message-1").querySelector('[aria-label="Unread"]')).not.toBeNull();
+    served = [{ ...first, unread: false, unread_count: 0, unread_reply_ids: [] }, next];
     await act(async () =>
       sent.resolve(message("own-reply", "Another thought", { in_reply_to: "message-1" }))
     );
 
-    await waitFor(() =>
-      expect(screen.getByTestId("inbox-reading-view")).toHaveAttribute(
-        "data-inbox-reading-row",
-        "agent:message-2"
-      )
-    );
+    await waitFor(() => expect(inboxThreadReads()).toBe(3)); // The write's own read.
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(readingRow()).toBe("agent:message-1");
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
-    expect(rowIds()).toEqual(["agent:message-2"]);
+    expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
+    expect(shortRow("agent:message-1").querySelector('[aria-label="Unread"]')).toBeNull();
     expect(getInbox).toHaveBeenCalledTimes(1);
-    expect(inboxThreadReads()).toBe(3); // Initial read, live read, and the write's own read.
     expect(
       invalidate.mock.calls.filter(
         ([filters]) =>
@@ -889,7 +907,7 @@ test("an Agent reply waits through early removal on a phone and refreshes its co
 // refusal has no Retry there, and the box says what it can do: Discard, to write a reply to the
 // newer message - never "reply to that message again", which it offers no way to do.
 test("an Agent card whose thread moves on under a refused reply says what its box can do", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   const answer = (id: string, body: string, at: string) =>
     message(id, body, {
       author: { id: "planner", kind: "session" },
@@ -926,6 +944,70 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
   expect(createAgentMessage).toHaveBeenCalledTimes(1);
+});
+
+test("a selection in an Agent card's turns offers Quote reply and q puts it in the composer", async () => {
+  listed([session]);
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Which checks have you read?"),
+      replies: [
+        message("reply-1", "Both hold: the mirror keeps **one lease per shard**.", {
+          author: { id: "planner", kind: "session" },
+          created_at: "2026-10-12T01:00:00Z",
+          in_reply_to: "message-1",
+        }),
+      ],
+    } satisfies MessageRead,
+  ]);
+  const user = userEvent.setup();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+
+  function InboxHost(): ReactNode {
+    useKeymapScope("inbox");
+    useSelectionBarKeys("inbox");
+    return (
+      <>
+        <ThreadRowCard thread={plannerAgentRow()} />
+        <SelectedWordsBar />
+      </>
+    );
+  }
+
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <InboxHost />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  const composer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+  const threadBody = await screen.findByTestId("inbox-thread-agent");
+  const replyTurn = threadBody.querySelector(
+    '[data-inbox-thread-turn="reply-1"] .dispatch-markdown'
+  );
+  if (replyTurn === null) throw new Error("reply turn not drawn");
+  const range = document.createRange();
+  range.selectNodeContents(replyTurn);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  act(() => {
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+
+  const bar = await screen.findByRole("toolbar", { name: "Selected words" });
+  expect(within(bar).getByRole("button", { name: /Quote reply/ })).toBeTruthy();
+
+  await user.keyboard("q");
+  await waitFor(() =>
+    expect(composer.value).toBe("> Both hold: the mirror keeps **one lease per shard**.\n\n")
+  );
+  expect(document.activeElement).toBe(composer);
 });
 
 // The reading pane's thread opens at its first unread reply under Oldest first. An order picked

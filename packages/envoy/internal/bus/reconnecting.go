@@ -165,17 +165,39 @@ func alreadyWatched(ctx context.Context) bool {
 // watchedRequest takes no pre-send reconnect wait: nats.go still refuses a request made while it
 // reconnects at once, and namedOn keeps that refusal ErrReconnecting. Both the watch's reads of
 // nats.go and the call run beside the wait, so a held handshake cannot hold the caller past ctx.
+//
+// The connection's life is taken before the send, on the caller's goroutine, when something
+// already follows the connection (followedLife), which reads no state of nats.go's. The goroutine
+// beside the call that takes the rest of the watch can run only after the call has sent its
+// request and the connection has dropped. Without that life it found the drop already made, took
+// the connection for one down before the send, and left a request the drop had lost to wait out
+// its own bound. A connection nats.go is connecting when that goroutine runs is still read as one
+// that has no in-flight request to lose, so the call is waited for with no watch (in particular,
+// a bucket lookup's pre-send version check keeps its existing reconnect name), unless the life
+// taken before the send has ended by then: the drop came after it, and the call is waited for
+// beside that life alone, so its end is the loss. Otherwise the watch the goroutine takes follows
+// that life. A connection nothing follows yet is followed by the watch itself (watchConnection),
+// since following it waits for nats.go's connection lock.
 func watchedRequest[T any](j namedRequests, ctx context.Context, call func() (T, error)) (T, error) {
-	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil || clientOwning(j.conn) == nil {
+	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil {
 		return call()
 	}
+	owner := clientOwning(j.conn)
+	if owner == nil {
+		return call()
+	}
+	life := followedLife(j.conn)
 	value, _, err := boundedBeside(ctx, func() connWatch {
-		// A connection already down has no in-flight request to lose. In particular, a bucket
-		// lookup's pre-send version check must keep its existing reconnect name.
 		if connecting(j.conn) {
-			return connWatch{}
+			if life == nil || lifeCurrent(life) {
+				return connWatch{}
+			}
+			return connWatch{client: owner, conn: j.conn, life: life}
 		}
 		watch, _ := watchOwnedConnection(j.conn)
+		if life != nil && watch.conn == j.conn {
+			watch.life = life
+		}
 		return watch
 	}, call)
 	// The outer wait can reach ctx's end before the inner named request does. Keep that
@@ -303,6 +325,16 @@ func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOp
 func (j namedRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 		return j.JetStreamContext.StreamInfo(stream, opts...)
+	})
+}
+
+// StreamNameBySubject reads the name of the stream whose subjects capture subject, a STREAM.NAMES
+// request filtered by subject: sendStored's read of whether a stream will take a send no stream
+// took (streamAssigned). Promoted from the legacy context, it would wait out its own bound through
+// a drop that lost its reply. A refusalReads context passes it through to this method.
+func (j namedRequests) StreamNameBySubject(subject string, opts ...nats.JSOpt) (string, error) {
+	return namedRead(j, opts, func(opts ...nats.JSOpt) (string, error) {
+		return j.JetStreamContext.StreamNameBySubject(subject, opts...)
 	})
 }
 
@@ -489,10 +521,8 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // and waits for its answer until ctx ends. answered is false when read has not answered by then.
 // nats.go holds that lock for microseconds to read or write a frame, and through a whole reconnect
 // attempt, its dial and its handshake, up to the attempt's connect timeout (connectTimeout, 5 s).
-// So each caller takes a read that has not answered when ctx ends for one made during a
-// reconnect's handshake, and answers as for a reconnect. A write to a slow socket also holds the
-// lock, for as long as the write takes, and a read that such a write keeps waiting past ctx is
-// answered the same way: nothing tells the two apart without the lock.
+// A write to a slow socket also holds the lock, for as long as the write takes, and without the
+// lock nothing tells a read held past ctx by such a write from one held by a reconnect's handshake.
 //
 // It is the one rule for every read of a connection's state that a caller's ctx bounds: Bounded's
 // and BoundedOn's (awaitConnected, endedUnsent), the client's wait for a connection
@@ -500,7 +530,10 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // confirmPublished), a window request's read before its send, which its own deadline bounds
 // (window.observeToSend), a request's read of the connection it watches for a loss and its
 // registration of that connection's status listener (watchConnectionWithin: requestConfirmed,
-// RequestCore, RequestOnConnection), and the read that names a request's error (namedOn).
+// RequestCore, RequestOnConnection), the read that names a request's error (namedOn), and the read
+// of the connection's advertised max payload (advertisedMaxPayload) by a publish before its send
+// (checkEnvelopePayload) and by the early check of an envelope past the cached limit
+// (TooLargeToPublish).
 //
 // The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after

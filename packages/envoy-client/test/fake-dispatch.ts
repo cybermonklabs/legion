@@ -271,8 +271,8 @@ export function recordNotFound(name: string): DispatchServiceError {
 }
 
 /** What the client throws when a write of its own ended with no definitive answer while Dispatch
- *  may still be running it: its keyed retry window ran out, or the call's deadline did. `key` is
- *  the write's `Idempotency-Key`. */
+ *  may still be running it, once its keyed retry window ran out (no `running`: a named deadline
+ *  ending the wait is not modelled here). `key` is the write's `Idempotency-Key`. */
 function unsettled(key: string): DispatchWriteUnsettledError {
   return new DispatchWriteUnsettledError(
     new DispatchServiceError(

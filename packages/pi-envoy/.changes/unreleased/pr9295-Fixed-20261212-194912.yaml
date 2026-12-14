@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A Legion controller receives the requests other agents address to it again: a session's Envoy
+  message sent to the controller's session or published on its role topic, and a Dispatch message,
+  comment or ask answer an agent wrote (as its own session, or with a person's credential) that
+  targets, mentions or names the controller's role or session. The inbound filter that came with
+  the rebuilt roles dropped each of them before any card, and it answered an agent's targeted
+  Dispatch message or mention with "The message was not sent: a Legion controller takes only a
+  person's requests and the daemon's wakes and escalations." The plugin no longer sends that
+  refusal. A controller still drops GitHub events, Envoy's own notices, a bot's Slack post, and an
+  agent's message or Dispatch event that is not addressed to it.
+time: 2026-12-12T19:49:12Z
+custom:
+  Issue: pr9295

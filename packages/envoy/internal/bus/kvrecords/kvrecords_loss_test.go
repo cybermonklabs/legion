@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// H2 (INFRA-8447, c-request-sites): the operator's records copy, on the operator's connection
+// The operator's records copy, on the operator's connection
 // behind a proxy, holding exactly Operator(OperatorPhaseReleased) and reconnecting as a client
 // does after a drop, sends its first request, the stream's STREAM.INFO, while the proxy freezes
 // the server's replies, so its answer is withheld, and the proxy then cuts the connection. The copy

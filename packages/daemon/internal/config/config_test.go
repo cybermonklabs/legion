@@ -272,11 +272,16 @@ func defaultsFor(port int) Config {
 }
 
 func TestLoadMinimalFileAppliesDefaults(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
+	path := writeConfigFile(t, minimalFile)
+	cfg, err := Load(path, noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if want := defaultsFor(13370); !reflect.DeepEqual(cfg, want) {
+	want := defaultsFor(13370)
+	// The file holds postgres_dsn and both App keys, so the file itself is one of the keys the
+	// daemon reads, and the loader records where it is (DaemonKeyFiles).
+	want.ConfigFile = path
+	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
 	}
 }
@@ -372,6 +377,9 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	}
 
 	want := defaultsFor(14000)
+	// The file holds postgres_dsn and both App keys, so the loader records where it is
+	// (DaemonKeyFiles).
+	want.ConfigFile = path
 	want.DaemonURL = "http://127.0.0.1:14000"
 	want.OmpInvocation = "mise x github:acme/omp@1 -- omp"
 	want.OmpLaunchPrefix = []string{"env", "OMP_PROFILE=legion", "--", "env", "OMP_PROFILE=legion", "--"}
@@ -2103,17 +2111,17 @@ func TestLoadRefuses(t *testing.T) {
 			want: "nats_nkey_seed_file must not be empty",
 		},
 		{
-			// `secrets` in a pane reads its config and sops's age identity from the pane's own XDG
-			// home, which is the daemon's isolated one: it cannot decrypt there, and handing it the
-			// age identity would hand every pane every agent-tier secret on the box.
+			// A pane runs `secrets` with no terminal and no session token, which is what secretsd
+			// scopes a request by: it decrypts nothing there. A provider key reaches OMP through
+			// provider_keys instead.
 			name: "omp_launch_prefix running secrets",
 			body: minimalFile + "omp_launch_prefix: [secrets, ANTHROPIC_API_KEY, --]\n",
-			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (its XDG home is isolated); name the keys in provider_keys instead`,
+			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`,
 		},
 		{
 			name: "omp_launch_prefix running secrets by its path",
 			body: minimalFile + "omp_launch_prefix: [/home/legion/.local/bin/secrets, ANTHROPIC_API_KEY, --]\n",
-			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (its XDG home is isolated); name the keys in provider_keys instead`,
+			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`,
 		},
 		{
 			// A deployment names each secret per environment (GEMINI_API_KEY_TESTS) while OMP reads
@@ -2299,12 +2307,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: `runtime.tmux.pane_env entry 2: its key must be an environment variable name (letters, digits, and underscores, not starting with a digit)`,
 		},
 		{
-			// The runtime composes every pane's PATH: the daemon's own behind its launcher directory.
-			name: "runtime.tmux.pane_env naming PATH",
-			body: minimalFile + "runtime: {tmux: {pane_env: {PATH: /usr/bin}}}\n",
-			want: "runtime.tmux.pane_env names PATH, which the runtime composes for every pane (the daemon's own PATH behind its launcher directory)",
-		},
-		{
 			// A value on tmux's command line is visible to every process on the host; a secret
 			// reaches a pane as a file.
 			name: "runtime.tmux.pane_env naming a credential",
@@ -2434,9 +2436,9 @@ func TestLoadRefuses(t *testing.T) {
 			want: "hooks[0].roles names no role: the hook puts its words in front of the roles it names",
 		},
 		{
-			name: "a hook naming a role that is not a Legion role",
+			name: "a hook naming a role no hook takes",
 			body: aHook("{name: stuck, on: work_back, every: 1, roles: [reviewr], prompt: Words.}"),
-			want: `hooks[0].roles names "reviewr", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger)`,
+			want: `hooks[0].roles names "reviewr", which is not a role a hook takes (planner, implementer, tester, reviewer, merger)`,
 		},
 		{
 			name: "a hook naming the architect",
@@ -2461,7 +2463,7 @@ func TestLoadRefuses(t *testing.T) {
 		{
 			name: "a hook naming a move the daemon does not count",
 			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, testing-testing], roles: [tester], prompt: Words.}"),
-			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two different workflow phases`,
+			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`,
 		},
 		{
 			name: "a hook with both prompt and prompt_file",
@@ -2670,7 +2672,9 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		key   string
 		line  string
 		class string
-		want  string
+		// want is the refusal, or a warned key's warning; a warned row with none holds only the
+		// one warning that names its key.
+		want string
 		// wantPrefix, where set, replaces want: the refusal must start with it, and the reason that
 		// follows is the message's own wording.
 		wantPrefix string
@@ -2686,6 +2690,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 
 		{key: "daemon_url", line: "daemon_url: http://127.0.0.1:13370", class: modelled},
 		{key: "instructions", line: "instructions: /etc/legion/instructions.md", class: modelled},
+		{key: "plan_guidance", line: "plan_guidance: /etc/legion/plan-guidance.md", class: modelled},
 		{key: "omp_invocation", line: "omp_invocation: mise x github:acme/omp@1 -- omp", class: modelled},
 		{key: "omp_launch_prefix", line: "omp_launch_prefix: [env, OMP_PROFILE=legion]", class: modelled},
 		{key: "worker_stream_port", line: "worker_stream_port: 13371", class: modelled},
@@ -2720,10 +2725,8 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "review_round_cap", line: "review_round_cap: 3", class: modelled},
 		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
-		{
-			key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned,
-			want: "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue, sends the architect a pr-blocked notice and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
-		},
+		// The row holds the one warning for the key; its words are warnedKeys' own.
+		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
@@ -2782,7 +2785,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 				if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], tc.key) {
 					t.Fatalf("Load warned %+v, want the one warning for %s", cfg.Warnings, tc.key)
 				}
-				if line := cfg.Warnings[0]; line != tc.want {
+				if line := cfg.Warnings[0]; tc.want != "" && line != tc.want {
 					t.Errorf("the warning reads %q, want %q", line, tc.want)
 				}
 			default:

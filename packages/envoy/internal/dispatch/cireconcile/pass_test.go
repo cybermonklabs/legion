@@ -745,10 +745,10 @@ func TestASameRepositoryHeadsBotReviewWaitDoesNotHoldItsSettlement(t *testing.T)
 }
 
 // A head no webhook recorded whose read has more check runs than the record's bound is written as
-// an empty record marked overflowed (cistore's write), which carries its head (CarriesHead): no
+// an empty record marked overflowed (cistore's write), which carries its head (ReadHead): no
 // later read mends an overflow, so the pass stamps the head and reads it no more. The control is a
-// CarriesHead that leaves out the overflow, under which the pass leaves the head unread and reads
-// it again at each wait, each read refused as the first was.
+// ReadHead whose Carriage leaves out the overflow, under which the pass leaves the head unread and
+// reads it again at each wait, each read refused as the first was.
 func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -805,12 +805,13 @@ func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 	}
 }
 
-// A row a rename pair maps is stored lower-cased, while the listener keys a webhook's record by
-// GitHub's own case. The pass keys by the name the head's read answers -- each check suite carries
-// its repository's full_name -- so the head's webhook record is the one it finds and writes, and
-// it stamps the head; it remembers the name, so the row's next head is found with no GitHub read.
-// The control is a pass keyed by the row's name, which writes a second record under the
-// lower-case key and finds no webhook record.
+// A row can be stored under a lower-cased name (a read-through keys its rows by the repository a
+// check's issue resolves to, which Dispatch stores lowercased), while the listener keys a
+// webhook's record by GitHub's own case. The pass keys by the name the head's read answers -- each
+// check suite carries its repository's full_name -- so the head's webhook record is the one it
+// finds and writes, and it stamps the head; it remembers the name, so the row's next head is found
+// with no GitHub read. The control is a pass keyed by the row's name, which writes a second record
+// under the lower-case key and finds no webhook record.
 func TestAPassKeysRecordsByTheNameGitHubGivesTheRepository(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

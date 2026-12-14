@@ -203,7 +203,7 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		proxy.FreezeServerReplies()
 		answered := make(chan jetStreamPlaceAnswer, 1)
 		go func() {
-			forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-publish", jetStreamPlaceWait)
+			forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-publish", jetStreamPlaceWait, Keep{})
 			if forward != nil {
 				// Every returned forward must be waited for, but its wait cannot stand in for
 				// the publish's answer in this row.
@@ -220,7 +220,7 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		subject := contracts.LegacyAgentSubject("ses_forward_wait")
 		client, proxy, hold := forwardClient(t)
 		held := hold.Hold(subject)
-		forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-wait", jetStreamPlaceWait)
+		forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-wait", jetStreamPlaceWait, Keep{})
 		if err != nil {
 			t.Fatal(err)
 		}

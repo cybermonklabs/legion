@@ -90,7 +90,7 @@ func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
 	before := slots(t, pool)
 
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}})
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 
 	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
 		t.Fatalf("the root at its gate's opening = %#v, want its first phase started on the row it already held", got)

@@ -1472,8 +1472,7 @@ func TestApplyOperationsUnresolvedQuoteErrorsNameTheQuoteNotThePackage(t *testin
 
 // Whether HTML opens a block depends on where the replacement lands, so the refusal is decided on
 // the document the replace produces: a replacement whose markdown the parser then refuses is
-// refused. These land where HTML starts a block - the whole of a paragraph, a list item's start,
-// the line after a hard break.
+// refused. These land where HTML starts a block - the whole of a paragraph, a list item's start.
 func TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ document, find, with string }{
@@ -1481,7 +1480,6 @@ func TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands(t *testing.
 		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<!-- note -->"},
 		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<br>"},
 		{document: "- Body.\n", find: "Body.", with: "<div>x</div>"},
-		{document: "Intro.\n\nfoo Body. bar\n", find: "Body.", with: "x  \n<div>y</div>"},
 	} {
 		t.Run(test.document+test.with, func(t *testing.T) {
 			tree, err := parseInput(test.document)
@@ -1501,11 +1499,12 @@ func TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands(t *testing.
 }
 
 // The positive control for that refusal: the same HTML where it opens no block - inside a line, in
-// a table cell, in a heading - is kept, and the document reads back as written.
+// a table cell, in a heading, or on the line a hard break opens, which the writer writes four
+// columns in - is kept, and the document reads back as written.
 func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T) {
 	t.Parallel()
 	const paragraph, cell, heading = "Intro.\n\nfoo Body. bar\n", "| h |\n| --- |\n| Body. |\n", "# Body.\n"
-	for _, test := range []struct{ document, with string }{
+	for _, test := range []struct{ document, with, writes string }{
 		{document: "Intro.\n\nBody.\n", with: "before <b>x</b> after"},
 		{document: "Intro.\n\nBody.\n", with: `<span class="x">text</span>`},
 		{document: "Intro.\n\nBody.\n", with: "<br>after"},
@@ -1516,6 +1515,7 @@ func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T
 		{document: paragraph, with: `<img src="i.png" width="16">`},
 		{document: paragraph, with: "<!-- c --> tail"},
 		{document: paragraph, with: "<b>x</b>\n<div>y</div>"},
+		{document: paragraph, with: "x  \n<div>y</div>", writes: "x\\\n    <div>y</div>"},
 		{document: cell, with: "<ul><li>a</li><li>b</li></ul>"},
 		{document: cell, with: "<br>"},
 		{document: cell, with: "<img src=x>"},
@@ -1539,7 +1539,11 @@ func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(test.with, "\n") && !strings.Contains(markdown, test.with) {
+			if test.writes != "" {
+				if !strings.Contains(markdown, test.writes) {
+					t.Fatalf("%q does not hold the HTML as the writer writes it, %q", markdown, test.writes)
+				}
+			} else if !strings.Contains(test.with, "\n") && !strings.Contains(markdown, test.with) {
 				t.Fatalf("%q does not hold the HTML as written, %q", markdown, test.with)
 			}
 			back, err := parseInput(markdown)

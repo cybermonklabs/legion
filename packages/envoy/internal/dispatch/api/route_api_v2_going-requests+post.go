@@ -14,13 +14,15 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: fmt.Sprintf("Ask a question of what Dispatch holds: records the question and "+
 			"answers 201 with its run - whose ends_at is the %s "+
 			"the run has to answer in - and answers it behind that, each frame of the answer stored for GET "+
-			"/api/v2/going-requests/{id}/stream to carry. words is required (400 GOING_INPUT when it is blank) and at "+
+			"/api/v2/going-requests/{id}/stream to carry. A caller that sent Dispatch-Trees: 1 is also given "+
+			"words_tree, the words as the tree a reader is shown. words is required (400 GOING_INPUT when it is blank) and at "+
 			"most %d characters (400 CAP_EXCEEDED); project is the project key the question is asked of, empty "+
 			"asking of every project (400 INVALID_PROJECT when it is not a key), and a credential scoped to one "+
 			"project may ask of any project or of every project. Such a credential gets 404 PROJECT_NOT_FOUND, and "+
 			"records nothing, for a project that does not exist and for a private project that it does not name. The run belongs to the credential that asked it, which the stream "+
 			"compares its reader with, so a credential that names nobody - the deployment's shared token - is "+
-			"refused 403 %s and records nothing. With no model configured the run is recorded all the same and its "+
+			"refused 403 %s and records nothing. Each search the run makes finds only items of the projects that "+
+			"credential may read when the search runs. With no model configured the run is recorded all the same and its "+
 			"stream carries the error frame %s.", contracts.GoingRunWindow, contracts.GoingWordsMax,
 			apicode.GoingAskerNamesNobody.Name(), contracts.GoingErrorNoModelConfigured),
 		Handler:  s.createGoingRequestV2,

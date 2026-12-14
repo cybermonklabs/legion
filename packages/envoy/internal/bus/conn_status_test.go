@@ -64,8 +64,8 @@ func TestARequestDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	// A give-up leaves the hold's release to proxiedClient's cleanup, which runs before the
 	// client's close.
 	err := testwait.Receive(t, "an answer of a request made during the held handshake (one that waits for nats.go's connection lock, which the handshake holds, gives none)", answered)
-	if !errors.Is(err, ErrRequestLostWithConnection) || !requestUnsent(err) || sends.Load() != 0 {
-		t.Fatalf("a request made during the held handshake answered %v (unsent: %t) after %d sends, want ErrRequestLostWithConnection, unsent, and no send", err, requestUnsent(err), sends.Load())
+	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || sends.Load() != 0 {
+		t.Fatalf("a request made during the held handshake answered %v (unsent: %t) after %d sends, want ErrRequestLostWithConnection, unsent, and no send", err, RequestUnsent(err), sends.Load())
 	}
 	select {
 	case <-hold.Ended():
@@ -108,7 +108,8 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	filter := []string{contracts.AgentSubject(contracts.NoProject, sessionID)}
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
-	if _, err := consumers.Ensure(ctx, sessionID, filter, 0); err != nil {
+	start, err := consumers.Ensure(ctx, sessionID, filter, 0)
+	if err != nil {
 		t.Fatalf("create the session's consumer: %v", err)
 	}
 
@@ -122,7 +123,7 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 		{"a filter write", func(ctx context.Context) error { return consumers.UpdateFilter(ctx, sessionID, filter) }},
 		{"a consumer list", func(ctx context.Context) error { _, err := consumers.ListSessionConsumers(ctx); return err }},
 		{"a pull", func(ctx context.Context) error {
-			pull, err := consumers.Pull(ctx, sessionID)
+			pull, err := consumers.Pull(ctx, sessionID, start.Name)
 			if err == nil {
 				pull.Stop()
 			}

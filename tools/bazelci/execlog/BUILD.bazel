@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_test(
+    name = "execlog_test",
+    srcs = ["execlog_test.go"],
+    data = [
+        # Bazel's captured execution logs and build event files (testdata/bazel).
+        "//tools:bazelci_testdata",  # keep
+    ],
+    deps = [
+        ":execlog",
+        "@com_github_klauspost_compress//zstd",
+        "@org_golang_google_protobuf//encoding/protowire",
+    ],
+)
+
+go_library(
+    name = "execlog",
+    srcs = ["execlog.go"],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/execlog",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_klauspost_compress//zstd",
+        "@org_golang_google_protobuf//encoding/protowire",
+    ],
+)

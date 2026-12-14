@@ -9,12 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestMain runs the package's tests through the Dispatch harness's Main inside cmdtest.Run, which
-// makes the directory the dispatch-seed binary store_drives_test.go builds is written into and
-// removes it once the tests end. It has a past-time answer that names what it may not leave out
-// fail its test (api.PanicOnMisnamedAbsentForTest), as in every test binary that links
-// internal/dispatch/api. It is the external test package's, since internal/dispatch/api imports
-// this package, so none of the package's own tests can import it.
+// TestMain enables misnamed-answer panics and runs the store harness inside cmdtest.Run.
+// cmdtest.Run creates the directory for store_drives_test.go's dispatch-seed binary and removes
+// it once the tests end. This external package can import api without a cycle through docs and
+// graphcensus.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	os.Exit(cmdtest.Run(func() int { return storetest.Main(m) }))

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -11,6 +12,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// snapshotNames says whether issue's merge snapshot names pull request number of repo: the same
+// number in the same repository, compared under the configured renames and without case
+// (sameRepository), since one issue's set can hold that number in two repositories. A snapshot
+// that names no repository is a release before's, which kept the issue's own merge alone, so its
+// repository is the issue's own (record.Issue.GitHubRepo, else Repo); where the record names none
+// either, the number alone decides.
+func (e *Engine) snapshotNames(issue record.Issue, repo string, number int) bool {
+	if !issue.Merge.Merged() || issue.Merge.Number != number {
+		return false
+	}
+	named := cmp.Or(issue.Merge.Repo, issue.GitHubRepo, issue.Repo)
+	return named == "" || e.sameRepository(named, repo)
+}
+
 // completeSnapshotFromRow fills the fields issue's merge snapshot lacks (record.Merge.Complete)
 // from pr, the merged row of its task that merges. A release before recorded a merge made outside
 // merging on the pull request's row alone and wrote no snapshot, so an entry into verifying on that
@@ -20,12 +35,13 @@ import (
 // basis on the merge's branch its commit, base and repository (record.CloseFacts.mergeBranchBasis).
 // It takes nothing from a row that records no merge of the issue (record.IssueMerged: nil, not
 // merged, or merged into another issue's branch) or that is of another pull request than the
-// snapshot names, and nothing where the snapshot is complete; the store replaces no field the
-// snapshot names (record.Store.CompleteMergeSnapshot). Where it wrote, it sets issue.Merge alone,
-// to the snapshot the store answers: the caller's copy carries changes of its own not written yet
-// (closeMerged's clear of a hold among them), which a whole copy read back would drop.
+// snapshot names (snapshotNames: another number, or another repository), and nothing where the
+// snapshot is complete; the store replaces no field the snapshot names
+// (record.Store.CompleteMergeSnapshot). Where it wrote, it sets issue.Merge alone, to the snapshot
+// the store answers: the caller's copy carries changes of its own not written yet (closeMerged's
+// clear of a hold among them), which a whole copy read back would drop.
 func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *record.Issue, pr *record.PullRequest) error {
-	if !record.IssueMerged(pr) || issue.Merge.Complete() || (issue.Merge.Number != 0 && issue.Merge.Number != pr.Number) {
+	if !record.IssueMerged(pr) || issue.Merge.Complete() || (issue.Merge.Merged() && !e.snapshotNames(*issue, pr.Repo, pr.Number)) {
 		return nil
 	}
 	merge, written, err := e.store.CompleteMergeSnapshot(ctx, tx, issue.Key, pr.MergeSnapshot())
@@ -44,12 +60,14 @@ func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *
 // (record.Store.CompleteMergeSnapshot), so that read of the checks, and the close judged on it,
 // read the merge at its head and its commit. It writes nothing for an issue with no record, of
 // another generation than the read began at, or whose snapshot is complete now. Nor does it write
-// where the snapshot names another pull request now, where GitHub does not answer the pull
-// request merged, where its head branch is no branch of the issue (claim.BranchIssue, the rule the
-// record keeps a pull request of the issue by, issueForBranch), so the number read names another
-// issue's pull request, or where its base is another issue's branch (OtherIssueBase), a merge
-// that is no merge of the issue; each of these is logged with its reason, and the snapshot stays
-// as it stands.
+// where the snapshot names another pull request now (snapshotNames: another number, or another
+// repository), where GitHub does not answer the pull request merged, where the pull request is no
+// pull request of the issue's set, so the one read is another issue's: its head branch is no
+// branch of the issue (claim.BranchIssue, the rule the record keeps a pull request of the issue's
+// tasks by, issueForBranch) and the issue holds no link to it that the daemon took (linkOf, the
+// rule a linked pull request of any branch is the issue's by), or where its base is another
+// issue's branch (OtherIssueBase), a merge that is no merge of the issue; each of these is logged
+// with its reason, and the snapshot stays as it stands.
 // It queues nothing: the close read that carried the fact reads the checks right after it.
 func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.MergeSnapshotRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
@@ -57,9 +75,9 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 		return intake.Result{}, err
 	}
 	number := fact.Merge.Number
-	if !issue.Merge.Merged() || issue.Merge.Number != number {
+	if !e.snapshotNames(*issue, fact.Merge.Repo, number) {
 		e.logOnCommit(ctx, "workflow: GitHub's answer is of another pull request than the incomplete merge snapshot names now; the snapshot stays as it stands",
-			"issue", issue.Key, "pullRequest", number, "snapshot", issue.Merge.Number)
+			"issue", issue.Key, "pullRequest", number, "repo", fact.Merge.Repo, "snapshot", issue.Merge.Number, "snapshotRepo", issue.Merge.Repo)
 		return intake.Result{}, nil
 	}
 	if !fact.Merged {
@@ -68,9 +86,15 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 		return intake.Result{}, nil
 	}
 	if key, ok := claim.BranchIssue(fact.Branch); !ok || key != issue.Key {
-		e.warnOnCommit(ctx, "workflow: GitHub answers the pull request of an incomplete merge snapshot from a branch that is not the issue's; the snapshot stays as it stands",
-			"issue", issue.Key, "pullRequest", number, "reason", fmt.Sprintf("GitHub answers pull request #%d from branch %q, which is no branch of %s", number, fact.Branch, issue.Key))
-		return intake.Result{}, nil
+		link, err := e.linkOf(ctx, tx, fact.Merge.Repo, number)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if link == nil || link.Refused != "" || link.Issue != issue.Key {
+			e.warnOnCommit(ctx, "workflow: GitHub answers the pull request of an incomplete merge snapshot from a branch that is not the issue's; the snapshot stays as it stands",
+				"issue", issue.Key, "pullRequest", number, "reason", fmt.Sprintf("GitHub answers pull request #%d from branch %q, which is no branch of %s", number, fact.Branch, issue.Key))
+			return intake.Result{}, nil
+		}
 	}
 	base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, &record.PullRequest{Issue: issue.Key, Repo: fact.Merge.Repo, Base: fact.Merge.Base})
 	if err != nil {

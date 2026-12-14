@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -171,7 +172,7 @@ func heldBucket(t *testing.T, client *Client, bucket string) KeyValue {
 // each do what their caller needs of them: a start's create of a bucket (createBucketStream), its
 // lookup of one, its read of one it found, its open of the bucket's handle (ensureKeyValue, its
 // read and its wrapKeyValue), the setting of a bucket's age (SetKeyValueMaxAge), a keeper's read of
-// the stream (keepStream) and of a bucket it raises (raiseReplicas) send nothing while the
+// the stream (keepStream) and of a bucket it raises (readBucketStream) send nothing while the
 // connection is down and send again once it is back, where the step is answered; a read of the
 // deployed stream's subjects (readStreamSubjects, under readDeployedSubjects) keeps the subjects the
 // client held, and the next read keeps the new ones; and a bucket's open with one send (OpenKeyValue,
@@ -258,12 +259,21 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 				t.Fatalf("the keeper's pass whose read the drop lost restored %v (%v), want the stream read once the connection was back and found needing nothing", restored, err)
 			}
 		}},
-		{"raiseReplicas", func(t *testing.T, client *Client, hold *testnats.ReplyHold) {
+		{"readBucketStream, then raiseStream", func(t *testing.T, client *Client, hold *testnats.ReplyHold) {
 			heldBucket(t, client, bucket)
+			var info *nats.StreamInfo
 			err := answeredOnceBack(t, hold, "a keeper's read of a bucket it raises", heldNow(hold, streamRead), runHeld(func() error {
-				_, err := raiseReplicas(testwait.Context(t), client.log(), client.JS(), bucket, 2)
+				ctx := testwait.Context(t)
+				var err error
+				if info, err = readBucketStream(ctx, client.log(), client.JS(), bucket); err != nil {
+					return err
+				}
+				_, err = raiseStream(ctx, client.log(), client.JS(), info, 2)
 				return err
 			}))
+			if info == nil || info.Config.Name != "KV_"+bucket {
+				t.Fatalf("the keeper's read of a bucket it raises whose reply the drop lost = %+v (%v), want the bucket's stream read once the connection was back", info, err)
+			}
 			// The server is no cluster, so the raise the read leads to is refused: the read was
 			// sent again once the connection was back and answered, and the raise is the
 			// server's own answer, naming the setting.
@@ -562,6 +572,114 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 		hold.Cut()
 		if !watcherEnds(t, built.watcher) {
 			t.Fatal("the watcher the refused watch built was still running at the test's deadline, with its stop's reply lost")
+		}
+		hold.Restore()
+	})
+}
+
+// readLossPublisher is a countedPublisher whose reads of the stream after a send no stream took
+// (streamWillNotTake: StreamInfo, then StreamNameBySubject for a stream not found) hand their
+// answers to reads, and whose stream read turns the off switch off, so a send after it goes to the
+// publish's own subject.
+type readLossPublisher struct {
+	*countedPublisher
+	reads chan error
+}
+
+func (p readLossPublisher) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	info, err := p.countedPublisher.JetStreamContext.StreamInfo(stream, opts...)
+	p.off.Store(false)
+	p.reads <- err
+	return info, err
+}
+
+func (p readLossPublisher) StreamNameBySubject(subject string, opts ...nats.JSOpt) (string, error) {
+	name, err := p.countedPublisher.JetStreamContext.StreamNameBySubject(subject, opts...)
+	p.reads <- err
+	return name, err
+}
+
+// A stored publish's read of the stream after a send no stream took (sendStored's willNotTake,
+// streamWillNotTake) whose reply the drop of its connection lost answers the loss while the client
+// is still disconnected. A lost read of the stream says nothing against sending again, so the
+// publish is sent again once the connection is back and stored; a lost read of the stream names
+// for a stream the read found missing (streamAssigned) stops the resend, and the publish answers
+// "no response from stream", which says nothing was stored. The hold withholds the read's reply,
+// then cuts the connection and refuses every reconnect until the read has answered. The run's read
+// limit (firstReadLimitKey) is past the test's wait, so a read the drop did not end never answers
+// and the row gives up.
+func TestAStoredSendsStreamReadWhoseReplyTheDropLostAnswersTheLossAtTheDrop(t *testing.T) {
+	t.Parallel()
+	rig := func(t *testing.T) (*Client, *testnats.ReplyHold, readLossPublisher) {
+		t.Helper()
+		hold := testnats.StartReplyHold(t, testnats.URL(t))
+		t.Cleanup(hold.Restore)
+		client, err := ConnectOwningStream([]string{hold.URL()}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(10*time.Millisecond))
+		if err != nil {
+			t.Fatalf("connect through the hold: %v", err)
+		}
+		t.Cleanup(client.Close)
+		publisher := readLossPublisher{countedPublisher: &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}, reads: make(chan error, 4)}
+		client.mu.Lock()
+		client.js = publisher
+		client.mu.Unlock()
+		return client, hold, publisher
+	}
+	envelope := offSubjectEnvelope
+	envelope.DedupeKey = "dispatch.event.stored_read_loss"
+	publishCtx := func(t *testing.T) context.Context {
+		return context.WithValue(testwait.Context(t), firstReadLimitKey{}, time.Hour)
+	}
+	lostRead := func(t *testing.T, client *Client, publisher readLossPublisher) {
+		t.Helper()
+		err := testwait.Receive(t, "the stored path's read whose reply the drop lost", publisher.reads)
+		if client.Connection().IsConnected() {
+			t.Fatalf("the read answered %v only once the client was connected again, want it answered while the client was disconnected", err)
+		}
+		if !errors.Is(err, ErrRequestLostWithConnection) {
+			t.Fatalf("the stored path's read whose reply the drop lost answered %v, want ErrRequestLostWithConnection", err)
+		}
+	}
+
+	t.Run("the stream read", func(t *testing.T) {
+		t.Parallel()
+		client, hold, publisher := rig(t)
+		publisher.off.Store(true)
+		held := heldNow(hold, streamInfoSubject)
+		var ack StoredAck
+		published := runHeld(func() error {
+			var err error
+			ack, err = client.PublishStoredAck(publishCtx(t), envelope.Topic, envelope, "")
+			return err
+		})
+		awaitWithheld(t, "the stored path's stream read after a send no stream took", held, noFlush, published)
+		hold.Cut()
+		lostRead(t, client, publisher)
+		hold.Restore()
+		if err := testwait.Receive(t, "the publish sent again once the connection was back", published); err != nil || ack.Sequence == 0 {
+			t.Fatalf("the publish whose stream read the drop lost = %+v, %v; want it sent again and stored", ack, err)
+		}
+	})
+
+	t.Run("the stream names read", func(t *testing.T) {
+		t.Parallel()
+		client, hold, publisher := rig(t)
+		if err := publisher.DeleteStream(Stream); err != nil {
+			t.Fatalf("delete the stream: %v", err)
+		}
+		held := heldNow(hold, jsAPI("STREAM.NAMES"))
+		published := runHeld(func() error {
+			_, err := client.PublishStoredAck(publishCtx(t), envelope.Topic, envelope, "")
+			return err
+		})
+		awaitWithheld(t, "the stored path's read of the stream names after a stream read found none", held, noFlush, published)
+		if err := testwait.Receive(t, "the stored path's stream read", publisher.reads); !errors.Is(err, nats.ErrStreamNotFound) {
+			t.Fatalf("the stored path's stream read answered %v, want the stream not found", err)
+		}
+		hold.Cut()
+		lostRead(t, client, publisher)
+		if err := testwait.Receive(t, "the publish whose names read the drop lost", published); !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
+			t.Fatalf("the publish whose names read the drop lost = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
 		}
 		hold.Restore()
 	})

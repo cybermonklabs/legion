@@ -217,7 +217,7 @@ func TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect(t *testing.T) {
 			role := "guard-loss-" + strings.ToLower(handover.name)
 			holder := "ses_guard_loss_" + strings.ToLower(handover.name)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
-			if _, err := keepRoleMessage(harness.config, role, item); err != nil {
+			if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 				t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 			}
 			claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})

@@ -24,32 +24,44 @@ const holdSigningKey = "spec-vector-hold"
 // version whole in any case. It writes a server_processes row as this build registers one, with
 // the columns processes.Register writes, this build's document schema numbers
 // (pmdoc.SchemaVersion, pmdoc.SchemaCreatable), owner lock protocol (store.OwnerLockProtocol) and
-// Legion state intake (processes.LegionStateIntake), that it reads the excerpts a document owes
-// from the document's row (processes.ExcerptsOwedByDocument), no embedder and no bucket, but with
-// keyword_spec_vectors 0, the one column that may differ: a row at 0 in the fleet columns reads
-// as a build before them, which holds every document read-only
-// (processes.Process.PredatesFleetColumns). The row's heartbeat is its insert's now(), which the
-// fleet read counts for store.OwnerLockLegacyWindow, longer than any test.
+// Legion state intake (processes.LegionStateIntake), and its excerpt registration row, so it reads
+// the excerpts a document owes from the document's row (processes.Process.ExcerptsOwedByDocument),
+// with no embedder and no bucket. It writes no keyword registration row, so its keyword reading
+// is 0. Its document schema numbers remain this build's: a row at 0 in those fleet columns would
+// hold every document read-only (processes.Process.PredatesFleetColumns). The row's heartbeat is
+// its insert's now(), which the fleet read counts for store.OwnerLockLegacyWindow, longer than
+// any test.
 //
-// It answers release, which deletes the row at once so the pass writes again; the test's cleanup
-// deletes it otherwise, and a second delete does nothing.
+// It answers release, which deletes both rows at once so the pass writes again; the test's
+// cleanup deletes them otherwise, and a second delete does nothing.
 func HoldSpecVectors(t testing.TB, database *store.Store) (release func()) {
 	t.Helper()
 	var instance string
 	if err := database.Pool.QueryRow(t.Context(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, schema_version,
-			schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake,
-			excerpts_owed_by_document, keyword_spec_vectors)
-		values (gen_random_uuid(), '', '', $1, $2, $3, '', false, $4, $5, $6, 0)
-		returning instance::text`,
+		with registered as (
+			insert into server_processes (instance, commit, dashboard_build, signing_keys, schema_version,
+				schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake)
+			values (gen_random_uuid(), '', '', $1, $2, $3, '', false, $4, $5)
+			returning instance
+		), registration as (
+			insert into server_process_excerpts_owed_by_document (instance)
+			select instance from registered
+		)
+		select instance::text from registered`,
 		[]string{holdSigningKey}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol,
-		processes.LegionStateIntake, processes.ExcerptsOwedByDocument).Scan(&instance); err != nil {
+		processes.LegionStateIntake).Scan(&instance); err != nil {
 		t.Fatalf("write a server process that holds the keyword spec vector pass: %v", err)
 	}
 	var once sync.Once
 	release = func() {
 		once.Do(func() {
-			if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1::uuid`, instance); err != nil {
+			if _, err := database.Pool.Exec(context.Background(), `
+				with removed as (
+					delete from server_processes where instance = $1::uuid
+					returning instance
+				)
+				delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`,
+				instance); err != nil {
 				t.Errorf("delete the server process that holds the keyword spec vector pass: %v", err)
 			}
 		})

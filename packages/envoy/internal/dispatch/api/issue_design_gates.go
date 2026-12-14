@@ -115,7 +115,7 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 			strings.Join(model.GatedStepsKnown, ", ")))
 		return
 	}
-	gates, err := validDesignGates(*input.Gates)
+	gates, err := validDesignGates(r, *input.Gates)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -176,7 +176,7 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 // away. The answer is never nil, so an empty publish stays the publish that clears the set. Both
 // versions' writes of the set read their body's entries here, PUT
 // /api/v1/issues/{key}/design-gates and PATCH /api/v2/issues/{key}'s design_gates.
-func validDesignGates(published []issueDesignGateInput) ([]issueDesignGate, error) {
+func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issueDesignGate, error) {
 	gates := make([]issueDesignGate, 0, len(published))
 	for _, entry := range published {
 		gates = append(gates, issueDesignGate(entry))
@@ -195,6 +195,7 @@ func validDesignGates(published []issueDesignGateInput) ([]issueDesignGate, erro
 			return nil, errorf(apicode.InvalidIssue,
 				"%q names no document: artifact_id is the document that step's gate recorded", gate.Step)
 		}
+		warnOfALoneCR(r, "artifact_id", gate.ArtifactID)
 	}
 	// kept for one release: steps-write-admits
 	gates = slices.DeleteFunc(gates, func(gate issueDesignGate) bool { return gate.Step == retiredDecisionsStep })

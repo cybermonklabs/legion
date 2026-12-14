@@ -23,7 +23,7 @@ import (
 // takeOverFinishWithin, so the try after the reconnect still fits.
 const takeOverLossOutage = 4 * takeOverFirstRetry
 
-// F2 (INFRA-8447, t-callers): a take-over step whose try the drop of its connection lost
+// A take-over step whose try the drop of its connection lost
 // (bus.ErrRequestLostWithConnection) waits for that connection, holding nothing, and is tried
 // again the moment it is back (retryHeld), so it sends nothing while the connection is down. The
 // step is the take-over's delete of the durable (finishTakeOver): the delete reaches the server,

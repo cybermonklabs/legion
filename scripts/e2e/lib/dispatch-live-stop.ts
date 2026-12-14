@@ -65,6 +65,7 @@ import {
 type LiveStopRig = Omit<Rig, "models" | "defaultLevel" | "unkeyedModel"> & {
   readonly basePlugin: string;
   readonly oldDispatchUrl: string;
+  readonly releasedPlugin: string;
   readonly queueControlPlugin: string;
   readonly noResponderDispatchUrl: string;
   readonly claude?: ClaudeInputs;
@@ -1911,13 +1912,34 @@ interface ClaudeTurn {
   sent: Promise<StoredMessage>;
 }
 
+type ClaudeStartAttempt = { turn: ClaudeTurn } | { refused: string | null };
+
+/** Starts a script step's turn, and sends the step once more when the model refuses it. */
 async function claudeStart(
   proof: Proof,
   host: ClaudeHost,
   name: string,
-  early = false,
-  replyToken?: string
+  early = false
 ): Promise<ClaudeTurn> {
+  let attempt = await claudeStartAttempt(proof, host, name, early, 1);
+  if ("refused" in attempt) {
+    attempt = await claudeStartAttempt(proof, host, name, early, 2);
+  }
+  if ("refused" in attempt) {
+    fail(
+      `The model refused the ${name} step twice; its last reply began ${JSON.stringify(attempt.refused?.slice(0, 200) ?? null)}`
+    );
+  }
+  return attempt.turn;
+}
+
+async function claudeStartAttempt(
+  proof: Proof,
+  host: ClaudeHost,
+  name: string,
+  early: boolean,
+  attempt: number
+): Promise<ClaudeStartAttempt> {
   const frames = proof.frames.get(host.id)?.length ?? 0;
   const events = host.events.length;
   const rows = host.rows().length;
@@ -1941,19 +1963,35 @@ async function claudeStart(
   await proof.nc.flush();
   const startedAt = Date.now();
   const prompt = host.slowPrompt(name);
-  const literal = replyToken
-    ? `${prompt}\nInclude the token ${replyToken} in your answer.`
-    : prompt;
-  const sent = claudeSend(proof, host, literal);
+  const sent = claudeSend(proof, host, prompt);
   void sent.catch((error: unknown) => running.reject(error));
   try {
     const frame = await running.promise;
     // The early case does not wait for a stored-thread poll or a model/tool event before Stop.
     if (!early) {
-      await sent;
-      await host.toolStarted(name);
+      const stored = await sent;
+      // Null once the script has started; the turn's completion once the model has refused it.
+      const refused = await until("the actual foreground tool to start", CLAUDE_MS, () =>
+        host.scriptStarted(name) ? null : host.turnEndedWithoutTool(events)
+      );
+      if (refused !== null) {
+        const reply = host.turnReply(refused, events) ?? null;
+        recordClaude(host, "model-refused", {
+          step: name,
+          attempt,
+          sent: stored.id,
+          turn: refused.turnId,
+          stopReason: refused.stopReason,
+          reply,
+        });
+        note(`${host.label}: the model refused the ${name} step on attempt ${attempt}`);
+        // The rig reads turn-complete before the plugin publishes the idle frame, so the next
+        // attempt's frame baseline must come after that frame.
+        await claudeIdle(proof, host, frames);
+        return { refused: reply };
+      }
     }
-    return { ...frame, events, frames, rows, startedAt, early, sent };
+    return { turn: { ...frame, events, frames, rows, startedAt, early, sent } };
   } finally {
     clearTimeout(timeout);
     subscription.unsubscribe();

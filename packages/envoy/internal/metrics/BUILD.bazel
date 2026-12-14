@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "metrics",
+    srcs = ["metrics.go"],
+    importpath = "github.com/sjawhar/envoy/internal/metrics",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "metrics_test",
+    srcs = [
+        "metrics_test.go",
+        "stalled_scrape_test.go",
+    ],
+    embed = [":metrics"],
+)

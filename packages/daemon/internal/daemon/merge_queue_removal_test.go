@@ -49,7 +49,7 @@ const (
 
 // dequeueWait bounds each wait of this test on the daemon's own work: an event through the
 // intake, a read of GitHub, a fact, and an outbox row's tries, the longest of whose waits here is
-// the four seconds before a row's fourth try (the outbox's backoff, record.RetryBackoff). It is
+// the four seconds before a row's fourth try (the outbox's backoff, fault.Backoff). It is
 // the bound a fault is reported at, far above that, so a slow machine is not a failure and a row
 // that never finishes fails its case in seconds rather than at the package's deadline.
 // dequeuePoll is how often a wait asks: each question is a read of the database or of the
@@ -392,7 +392,16 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 
 	t.Run("a read queued before the record holds another pull request for the issue reads nothing", func(t *testing.T) {
 		rig.queuedBeforeItLeft(t, renumbered, func(t *testing.T, issue dequeueIssue) {
-			rig.recordPullRequest(t, issue, func(pr *record.PullRequest) { pr.Number += 1000 })
+			// Each pull request is a row of its own (dispatch://INFRA-5910 D1), so the record holds
+			// another pull request for the issue once the earlier row is gone beside the new one.
+			var repo string
+			var number int
+			rig.recordPullRequest(t, issue, func(pr *record.PullRequest) { repo, number, pr.Number = pr.Repo, pr.Number, pr.Number+1000 })
+			if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return rig.records.DeletePullRequest(ctx, tx, repo, number)
+			}); err != nil {
+				t.Fatalf("delete %s's earlier pull request %s#%d: %v", issue.key, repo, number, err)
+			}
 		}, "the record holds pull request")
 	})
 

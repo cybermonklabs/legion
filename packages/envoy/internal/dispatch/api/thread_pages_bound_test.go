@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // R7's measurement: the seven first pages Threads reads, on the issue that holds production's
@@ -132,7 +133,7 @@ func openBoundDatabase(t *testing.T, databaseURL string) *store.Store {
 	if err != nil {
 		t.Fatalf("open the measurement database: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the measurement database: %v", err)
 	}

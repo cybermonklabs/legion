@@ -77,7 +77,8 @@ func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 	filter := []string{contracts.AgentSubject(contracts.NoProject, sessionID)}
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
-	if _, err := consumers.Ensure(ctx, sessionID, filter, 0); err != nil {
+	start, err := consumers.Ensure(ctx, sessionID, filter, 0)
+	if err != nil {
 		t.Fatalf("create the session's consumer: %v", err)
 	}
 
@@ -102,7 +103,7 @@ func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 		{"a filter write", func(ctx context.Context) error { return consumers.UpdateFilter(ctx, sessionID, filter) }},
 		{"a consumer list", func(ctx context.Context) error { _, err := consumers.ListSessionConsumers(ctx); return err }},
 		{"a pull", func(ctx context.Context) error {
-			pull, err := consumers.Pull(ctx, sessionID)
+			pull, err := consumers.Pull(ctx, sessionID, start.Name)
 			if err == nil {
 				pull.Stop()
 			}

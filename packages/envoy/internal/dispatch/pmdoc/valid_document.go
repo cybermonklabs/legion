@@ -3,9 +3,10 @@ package pmdoc
 import "fmt"
 
 // ValidDocument is a document tree that has been validated once (Validate), so that several reads
-// of it pay for one validation rather than one each. ValidateDocument and ReadUnshared make one,
-// after the validation passes. The contract is the holder's: nothing changes the tree after it was
-// validated, and every method reads the tree without validating it again.
+// of it pay for one validation rather than one each. ValidateDocument, ReadUnshared and
+// ValidateReadDocument make one after the validation passes. The contract is the holder's:
+// nothing changes the tree after it was validated, and every method reads the tree without
+// validating it again.
 //
 // Most of what this type answers has no other form: a caller holding a plain tree validates it
 // first (ValidateDocument) and reads it through the value that gives. Where an exported function

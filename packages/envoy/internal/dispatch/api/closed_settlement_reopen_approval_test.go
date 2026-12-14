@@ -18,7 +18,7 @@ import (
 
 // A close withdraws the spec's approval request and a reopen restores it with the turn it had, so
 // a person who was asked to approve the spec is asked again after the reopen, as before the close
-// (prepareRestoration, recordRestoredAsksTx). The settlements the closed period and the reopen
+// (prepareRestoration, recordRestoredAsksTx, queueRestoredAskEvents). The settlements the closed period and the reopen
 // leave owed each write one version, whose only change is the server-owned attributes of the
 // withdrawn and restored asks' blocks (R3): neither is a change the request's agent made to the
 // text it handed the person, so R5's turn rule keeps the request with the person across both
@@ -149,6 +149,9 @@ func describeApproval(read approvalRead) string {
 	if approval.Reason != nil {
 		described += fmt.Sprintf(", reason %q", *approval.Reason)
 	}
+	if approval.CarriesVersion != nil {
+		described += fmt.Sprintf(", carrying version %d", *approval.CarriesVersion)
+	}
 	return described
 }
 
@@ -259,7 +262,8 @@ func TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack(t *
 	carried := read.Approval
 	if carried == nil || carried.State != "approved" || carried.LatestVersion != closed || carried.Version == nil || *carried.Version != closed ||
 		carried.By == nil || carried.By.ID != "alice" || carried.Reason == nil ||
-		!strings.HasPrefix(*carried.Reason, fmt.Sprintf("Carried forward from the approval of version %d:", approved.Version)) {
+		!strings.HasPrefix(*carried.Reason, fmt.Sprintf("Carried forward from the approval of version %d:", approved.Version)) ||
+		carried.CarriesVersion == nil || *carried.CarriesVersion != approved.Version {
 		t.Fatalf("approval after the reopen = %s, want approved at version %d by alice, carried from her approval of version %d",
 			describeApproval(read), closed, approved.Version)
 	}

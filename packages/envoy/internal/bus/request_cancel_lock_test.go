@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -18,7 +17,7 @@ import (
 // checked. nats.go's RequestWithContext then waits for the lock to remove its reply entry, but
 // RequestOnConnection must not wait for that callback to return.
 func TestARequestOnConnectionAnswersCancellationWhileNatsLockIsHeld(t *testing.T) {
-	// Not parallel: the answer has the wall-clock bound heldBound plus heldMargin.
+	t.Parallel()
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
@@ -43,14 +42,8 @@ func TestARequestOnConnectionAnswersCancellationWhileNatsLockIsHeld(t *testing.T
 	thaw := hold.HoldWriteLock(t, conn)
 	defer thaw()
 	cancel()
-	// This span is the answer bound under test, as in the held-handshake rows: cleanup that
-	// waits for nats.go's connection lock cannot answer before thaw, which is deferred.
-	select {
-	case err := <-answers:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("answered %v, want the caller's cancellation", err)
-		}
-	case <-time.After(heldBound + heldMargin):
-		t.Fatal("RequestOnConnection did not answer its caller's cancellation while nats.go's connection lock was held")
+	err := testwait.Receive(t, "RequestOnConnection to answer its caller's cancellation while nats.go's connection lock is held", answers)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("answered %v, want the caller's cancellation", err)
 	}
 }

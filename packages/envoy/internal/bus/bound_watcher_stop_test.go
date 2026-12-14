@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -21,10 +22,11 @@ import (
 // C-jetstream-watcher-stop: a watcher's stop (bus.KeyWatcher.Stop) sends the delete of the ordered
 // consumer nats.go created for the watch, whose reply the hold withholds; the cut then loses it.
 // Each row is one path a stop is made on: the stop itself, KeyValue.firstDelivery (ReadHistory),
-// and the three direct callers, cistore's Writer.ReadRequests, kvwatch's scan (drainScan) and
-// kvwatch's End (subscription.stop). Each must answer within 100 ms of nats.go's report of the drop,
-// while the client is still disconnected: the stop with ErrRequestLostWithConnection, and every
-// caller with the answer it gives once its stop has returned, which none of them reads as a
+// and the three direct callers, cistore's Writer.ReadRequests, kvwatch's scan (drainScan, whose
+// stop its caller joins through kvwatch.ScanStops, since the scan returns before it) and
+// kvwatch's End (subscription.stop). Each must answer within 100 ms of nats.go's report of the
+// drop, while the client is still disconnected: the stop with ErrRequestLostWithConnection, and
+// every caller with the answer it gives once its stop has returned, which none of them reads as a
 // failure. At the base each stop waits out the delete's own bound, the 5 s of the legacy JetStream
 // context nats.go sends it through, and its caller with it.
 func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
@@ -71,7 +73,9 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 		}, false},
 		{"kvwatch.ScanExistingKeys (drainScan)", bucket, func(t *testing.T, _ *bus.Client, kv bus.KeyValue) func(context.Context) error {
 			return func(ctx context.Context) error {
-				_, err := kvwatch.ScanExistingKeys(ctx, kv, jetstream.AllKeys, "watcher stop", kvwatch.ScanIdleTimeout, quiet, func(kvwatch.Entry) error { return nil })
+				var stops kvwatch.ScanStops
+				_, err := kvwatch.ScanExistingKeys(stops.Context(ctx), kv, jetstream.AllKeys, "watcher stop", kvwatch.ScanIdleTimeout, quiet, func(kvwatch.Entry) error { return nil })
+				stops.Wait()
 				return err
 			}
 		}, false},
@@ -93,6 +97,7 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 				t.Fatalf("connect through the hold: %v", err)
 			}
 			t.Cleanup(client.Close)
+			bustest.Fixture(client.Connection())
 			kv, err := bus.EnsureKeyValue(testwait.Context(t), client.Connection(), client.JS(), &natsgo.KeyValueConfig{Bucket: row.bucket, Storage: natsgo.MemoryStorage})
 			if err != nil {
 				t.Fatalf("open the bucket: %v", err)

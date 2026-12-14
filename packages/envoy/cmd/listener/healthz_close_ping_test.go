@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -52,6 +53,8 @@ func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 		t.Fatalf("connect the listener's bus through the hold: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// The stores below create the buckets they find missing, on a fixture's connection.
+	bustest.Fixture(client.Conn)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	ctx := testwait.Context(t)
 	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
@@ -77,7 +80,7 @@ func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 	pinged := checkedBucket{watcher: kvwatch.New("pinged", kv, discardingCache{})}
 	var state atomic.Pointer[listenerDeps]
 	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "pinged", cache: pinged}}, consumer: consumer})
-	handler := healthzHandler(&state, nil)
+	handler := healthzHandler(&state, nil, nil, nil)
 	read := func(recorder *httptest.ResponseRecorder) (int, map[string]any) {
 		var body map[string]any
 		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
@@ -101,7 +104,7 @@ func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 	t.Logf("/healthz with its ping cut off by the close of a running client's connection: %d %v", code, body["error"])
 }
 
-// M7 (INFRA-8447, t-callers): a /healthz whose read of the durable consumer the connection's drop
+// A /healthz whose read of the durable consumer the connection's drop
 // cut off answers 503 unhealthy. The read goes through the client's JetStream context
 // (bus.Client.JS), which takes the connection's watch, so the drop answers it
 // bus.ErrRequestLostWithConnection while its context still runs: the read reached the server, and
@@ -125,7 +128,7 @@ func TestADurableHealthReadLostWithItsConnectionIsUnhealthy(t *testing.T) {
 	t.Cleanup(client.Close)
 	var state atomic.Pointer[listenerDeps]
 	state.Store(openHealthzDeps(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }))
-	handler := healthzHandler(&state, nil)
+	handler := healthzHandler(&state, nil, nil, nil)
 	read := func(recorder *httptest.ResponseRecorder) (int, map[string]any) {
 		var body map[string]any
 		_ = json.Unmarshal(recorder.Body.Bytes(), &body)

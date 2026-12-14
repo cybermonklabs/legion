@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
 
@@ -101,17 +102,19 @@ const ClaudeCodeLock = `{
 }
 `
 
-// ClaudeRoot writes the claude-envoy root the worker image carries under a fresh directory and
-// returns it: its manifest declaring contract (a daemon API version, as the manifest writes it),
-// the built channel server a worker runs as its MCP server, and the generated Legion plugin's
-// manifest.
+// ClaudeRoot creates a scratch plugin tree for boot probes at the given daemon API contract.
 func ClaudeRoot(t testing.TB, contract string) string {
 	t.Helper()
-	return writeTree(t, map[string]string{
-		"package.json":                      `{"name":"@sjawhar/claude-envoy","version":"1.0.0","legion":{"daemonApiVersion":` + contract + `}}`,
-		"dist/envoy-channel.js":             "// the channel server\n",
-		"legion/.claude-plugin/plugin.json": `{"name":"legion"}`,
-	})
+	files := map[string]string{
+		"package.json":          `{"name":"@sjawhar/claude-envoy","version":"1.0.0","legion":{"daemonApiVersion":` + contract + `}}`,
+		"dist/envoy-channel.js": "// the channel server\n",
+	}
+	for _, file := range claudelaunch.PluginFiles() {
+		if file != "dist/envoy-channel.js" {
+			files[file] = `{"name":"` + filepath.Base(filepath.Dir(filepath.Dir(file))) + `"}`
+		}
+	}
+	return writeTree(t, files)
 }
 
 // ClaudeCodePin writes the image's Claude Code pin, ClaudeCodePackageJSON and ClaudeCodeLock,

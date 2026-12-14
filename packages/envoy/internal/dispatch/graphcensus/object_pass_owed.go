@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // EventsOweObjectPass answers whether an event with an id in (after, through] leaves the store
@@ -33,9 +34,10 @@ import (
 //
 // The read collects the ids the events name, kind by kind, and reads only those rows and their
 // nodes, through each row's unique key and the node's, so a tick whose events name only rows that
-// hold their nodes, and removals this build's own removal stated gone, reads no table whole and
+// hold their nodes, and removals whose node is gone or whose row still stands - this build's
+// delete keeps the row, marks it deleted and appends artifact.removed - reads no table whole and
 // writes nothing.
-func EventsOweObjectPass(ctx context.Context, q graphstore.Queryer, after, through int64) (bool, error) {
+func EventsOweObjectPass(ctx context.Context, q store.Queryer, after, through int64) (bool, error) {
 	var owed bool
 	if err := q.QueryRow(ctx, eventsOweObjectPass, after, through).Scan(&owed); err != nil {
 		return false, fmt.Errorf("read whether an event after %d leaves a row with no node or a node with no row: %w", after, err)

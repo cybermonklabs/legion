@@ -24,8 +24,8 @@ import { blockNodeId } from "../statement-rules";
  *
  * Today's reads hold no position of their own. `needs` is a `block[]` attribute of the plan's
  * own blocks (`packages/envoy/internal/dispatch/pmdoc/schema/blocks.json:123-127`), which the
- * tree draws as a chip on the task's row (`tree-drafts.ts`'s `placeBlocks`), and no read gives a
- * task its position. So the order is worked out here, from the edges the model does hold, and a
+ * tree draws as a chip on the task's row (`tree-drafts.ts`'s `servePlacements`), and no read gives
+ * a task its position. So the order is worked out here, from the edges the model does hold, and a
  * task whose `needs` names a task this plan does not hold waits on nothing: its row says the
  * target is gone or names an address nothing answers to (`NodeRow.tsx`'s `Chip`), and the order
  * is the plan's own.
@@ -51,7 +51,7 @@ export interface PlanCycle {
 /** One place in the plan's order: a step, or a cycle the page draws as one line. */
 export type PlanEntry = PlanCycle | PlanStep;
 
-/** The document part of a block node's id, `<slug>#b-<block id>` (`tree-drafts.ts`'s
+/** The document part of a block node's id, `<slug>#b-<block id>` (`statement-rules.ts`'s
  *  `blockNodeId`), and `""` for a node that is no block of a document. */
 function documentOf(id: string): string {
   const at = id.lastIndexOf("#b-");
@@ -61,7 +61,7 @@ function documentOf(id: string): string {
 /**
  * The ids of the nodes `task` needs, as this issue addresses them: one per task its block's
  * `needs` pointers name, each once. The tree draws each pointer as a chip that says it is a need
- * (`tree-drafts.ts`'s `placeBlocks`, `NodeChip.label`), which is what tells it from a chip for
+ * (`tree-drafts.ts`'s `servePlacements`, `NodeChip.label`), which is what tells it from a chip for
  * anything else the task names - a document its words cite, a statement it is also under - so a
  * chip naming a block of another document is no need, whatever that block's id is.
  *

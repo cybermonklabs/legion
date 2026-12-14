@@ -22,7 +22,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -35,12 +37,12 @@ var (
 )
 
 // markTargetRefusals are the refusals of a mark's {kind}/{id}, beside a query key the route does
-// not declare: a kind that is none of the kinds, and the 404s of its target, by kind, which must
-// exist, but for an agent mark's session, which keeps the answer /api/v1 gives it
-// (dispatch://INFRA-4071/spec R7).
+// not declare: a kind that is none of the kinds, the 404s of its target, by kind, which must
+// exist, but for an agent mark's session, which keeps the answer /api/v1 gives it, and the 410 of
+// a document its delete marked (requireArtifactV2).
 func markTargetRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, threadMissingRefusal,
+		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, documentDeletedRefusal, threadMissingRefusal,
 		messageMissingRefusal, askMissingRefusal,
 		{Condition: apicode.MarkKindUnknown, Code: apicode.InvalidKind},
 	}
@@ -245,17 +247,21 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset)
+	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
 	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
-		var first model.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0)
+		var first displaymodel.MyAnswersResponse
+		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
 		answers.Total = first.Total
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(answers.Rows, answers.Total, query))
+	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
+	for index, row := range answers.Rows {
+		items[index] = row.MyAnswerItem
+	}
+	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
 }
 
 // markV2 is one mark of the caller's (the route map's section (e)): its kind, its target's id, and
@@ -502,12 +508,17 @@ func defaultMark(kind, id string) markV2 {
 }
 
 // The caller's stored marks of a kind but agent's, each read from the kind's own table: $1 the
-// caller's login, and $2 the one target to read, every target where it is null, by target id.
+// caller's login, and $2 the one target to read, every target where it is null, by target id. A
+// document's mark is left out while its delete marks the document, as every list of documents
+// leaves it out, and comes back with its restore, since the delete keeps it; a read or a write of
+// one such mark by its id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
 const (
 	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
-	documentMarksQuery = `select artifact_id::text, version, read_at from user_document_reads
-		where login = $1 and ($2::text is null or artifact_id::text = $2) order by artifact_id`
+	documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
+		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
+		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)
+		order by r.artifact_id`
 	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
 		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
 	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
@@ -900,6 +911,10 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		slices.Sort(rows.seenUnread)
 		rows.seenUnread = slices.Compact(rows.seenUnread)
 	}
+	// Whether the request asked to dismiss or restore, read off the rows it named before step 2
+	// drops those it did not take: a request that asked and found nothing to write still names
+	// its count, 0.
+	asked := dismissals.dismiss.named() || dismissals.restore.named()
 	threads := slices.Concat(dismissals.read, dismissals.dismiss.threads, dismissals.restore.threads)
 	slices.Sort(threads)
 	threads = slices.Compact(threads)
@@ -926,6 +941,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	dismissals.dismiss.roots = roots
 	updated := 0
+	dismissed := 0
 	var events []model.Event
 	for _, pass := range []struct {
 		rows    inboxDismissRows
@@ -934,11 +950,12 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if !pass.rows.named() {
 			continue
 		}
-		changed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
+		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
 			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
 		if err != nil {
 			return 0, nil, err
 		}
+		dismissed += newlyDismissed
 		updated += changed
 		events = append(events, announced...)
 	}
@@ -968,6 +985,9 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
+	}
+	if asked {
+		accesslog.NoteInboxDismissed(ctx, dismissed)
 	}
 	return updated, appended, nil
 }
@@ -1076,6 +1096,9 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 		if err := lastReadSeqRefusal(input.LastReadSeq); err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, false
+		}
+		if input.PinnedItems != nil {
+			warnOfALoneCR(r, "pinned_items", (*input.PinnedItems)...)
 		}
 		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Dismissed: input.PinnedItems, Seq: input.Seq}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {

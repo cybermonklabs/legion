@@ -132,6 +132,10 @@ async function runSession(binary: string, disabled?: "environment" | "file"): Pr
         DISPATCH_TOKEN,
         DISPATCH_STATE_DIR: path.join(root, "dispatch-state"),
         ...(disabled === "environment" ? { ENVOY_ASK_NUDGE: "off" } : {}),
+        // The turn-end stale-ask check (`../src/stale-asks-stop`) reads the same open asks at the
+        // stop, under a switch of its own, which these switches do not reach: it is off here, so
+        // each open-asks read counted below is the self-check's.
+        ENVOY_STALE_ASK_HOURS: "0",
       },
       onFrame: (frame) => {
         if (!("type" in frame)) return;

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Claude Code and Codex sessions now check the open Dispatch asks they authored at a turn's end through a `Stop` hook (`dist/session-hook.js stop-open-asks`, with `--host codex` for Codex, 20 s timeout). When at least one open ask is at or past the threshold (24 hours by default; `ENVOY_STALE_ASK_HOURS` in hours overrides both the threshold and the per-ask cooldown stored in `stale-asks.json`, and `0` turns the check off) and outside its cooldown, the hook continues the turn once with a reminder listing the session's open asks and their ages (and Codex's `dispatch` MCP tool wording under Codex). The hook stays quiet before resolving Dispatch, running `!` token commands, or making HTTP requests whenever `stop_hook_active` is `true`, whenever `ENVOY_STALE_ASK_HOURS` is `0`, and whenever a Claude Code Legion pane has answered `ready_for_update` (`update-answered` marker, cleared at the next `UserPromptSubmit`).
+time: 2026-12-04T10:00:00Z
+custom:
+    Issue: INFRA-7771

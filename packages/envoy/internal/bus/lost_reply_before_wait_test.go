@@ -38,10 +38,11 @@ func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) 
 	const sessionID = "ses_lost_pull_before_wait"
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
-	if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.AgentSubject(contracts.NoProject, sessionID)}, 0); err != nil {
+	start, err := consumers.Ensure(ctx, sessionID, []string{contracts.AgentSubject(contracts.NoProject, sessionID)}, 0)
+	if err != nil {
 		t.Fatalf("create the session's consumer: %v", err)
 	}
-	pull, err := consumers.Pull(ctx, sessionID)
+	pull, err := consumers.Pull(ctx, sessionID, start.Name)
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}

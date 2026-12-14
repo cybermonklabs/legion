@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "provider",
+    srcs = [
+        "integers.go",
+        "provider.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/provider",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/aws",
+        "//packages/envoy/infra/gcp",
+        "//packages/envoy/infra/host",
+        "//packages/envoy/internal/bus",
+        "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
+        "@com_github_pulumi_pulumi_go_provider//infer",
+        "@com_github_pulumi_pulumi_sdk_v3//go/property",
+    ],
+)
+
+go_test(
+    name = "provider_test",
+    srcs = [
+        "integers_test.go",
+        "provider_test.go",
+    ],
+    embed = [":provider"],
+    deps = [
+        "//packages/envoy/infra/internal/pulumitest",
+        "//packages/envoy/internal/testnats",
+        "@com_github_blang_semver//:semver",
+        "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
+        "@com_github_pulumi_pulumi_go_provider//integration",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/property",
+        "@com_github_stretchr_testify//require",
+    ],
+)

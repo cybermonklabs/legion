@@ -13,8 +13,10 @@ import type { HarnessListener } from "../harness-listeners";
 import { type Stack, startStacks, stopStacks } from "../harness-pool";
 import { stacksVariable } from "../harness-ports";
 import type { DispatchProcess } from "../harness-processes";
+import { startHarness } from "../harness-start";
 import {
   controlPortVariable,
+  killProcess,
   restoreProcesses,
   startProcess,
   stopProcess,
@@ -271,6 +273,63 @@ test(
 );
 
 test(
+  "kill sends SIGKILL without SIGTERM, waits for exit, and leaves the process restorable",
+  async () => {
+    const workDir = makeWorkDir();
+    const termSeen = join(workDir, "term-seen.json");
+    // The harness itself rather than the pool's stack, so the row holds the harness's own
+    // `firstExit()`, which an exit nobody asked for rejects, and its process control, which the
+    // stack's control server runs `/kill` through.
+    const harness = await startHarness({
+      listeners: twoProcessStandIns({ a: { STANDIN_TERM_SEEN: termSeen } }),
+    });
+    let reported: string | undefined;
+    harness.firstExit().catch((error: Error) => {
+      reported = error.message;
+    });
+    try {
+      const control = harness.processControl;
+      if (control === undefined) throw new Error("the two stand-ins started no process control");
+      const proxyPort = harness.env.DISPATCH_E2E_PORT;
+      const before = await infoFrom(proxyPort, "a");
+      expect(before.name).toBe("a");
+      expect(processAlive(before.pid)).toBe(true);
+      const killed = harness.processes.find((entry) => entry.listener.key === "dispatchA");
+      expect(killed?.child.pid).toBe(before.pid);
+
+      await control.kill("a");
+      expect(processAlive(before.pid)).toBe(false);
+      expect(killed?.child.signalCode).toBe("SIGKILL");
+      expect(existsSync(termSeen)).toBe(false);
+      expect((await infoFrom(proxyPort, "a")).name).toBe("b");
+      // The Supervisor reads an exit before `killOne` returns from it, so a report would be here.
+      expect(reported).toBeUndefined();
+
+      // Killing an already stopped process is safe, and restore keeps its original socket.
+      await control.kill("a");
+      await control.restore();
+      const restored = await infoFrom(proxyPort, "a");
+      expect(restored.name).toBe("a");
+      expect(restored.port).toBe(before.port);
+      expect(restored.pid).not.toBe(before.pid);
+      expect(reported).toBeUndefined();
+
+      // The same promise rejects for an exit nobody asked for, so its silence above is not a
+      // dead watch.
+      process.kill(restored.pid, "SIGKILL");
+      await eventually(
+        "the harness to report the unexpected exit of restored Dispatch A",
+        () => reported !== undefined
+      );
+      expect(reported).toBe("Dispatch A exited SIGKILL while the harness was up");
+    } finally {
+      await harness.stop();
+    }
+  },
+  rowLimit("short")
+);
+
+test(
   "start serves on the same kept port and answers once /healthz answers 200",
   async () => {
     const workDir = makeWorkDir();
@@ -437,6 +496,14 @@ test(
     expect(badProcessStart.status).toBe(400);
     expect(await badProcessStart.text()).toContain("z");
 
+    const badProcessKill = await fetch(`${controlUrl}/kill/c`, { method: "POST" });
+    expect(badProcessKill.status).toBe(400);
+    expect(await badProcessKill.text()).toContain("c");
+
+    const killBody = await fetch(`${controlUrl}/kill/a`, { body: "{}", method: "POST" });
+    expect(killBody.status).toBe(400);
+    expect(await killBody.text()).toContain("takes no request body");
+
     const badPath = await fetch(`${controlUrl}/unknown`, { method: "POST" });
     expect(badPath.status).toBe(400);
     expect(await badPath.text()).toContain("/unknown");
@@ -470,6 +537,7 @@ test(
     delete process.env[controlPortVariable];
     process.env.DISPATCH_E2E_REUSE_SERVERS = "1";
     await expect(stopProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
+    await expect(killProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
     await expect(startProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
     await expect(restoreProcesses()).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
 

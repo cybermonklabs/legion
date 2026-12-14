@@ -69,9 +69,9 @@ var chunkLossRecord = []byte(`{"topics":["` + strings.Repeat("x", 3*kvchunktest.
 
 // write writes chunkLossRecord under key, its head a put.
 func (r *chunkLossRig) write(key string) (kvchunk.Written, error) {
-	return kvchunk.Write(r.ctx, r.kv, key, chunkLossRecord, nil, kvchunk.Layout{}, func(head []byte) (uint64, error) {
+	return kvchunk.Write(r.ctx, r.kv, key, chunkLossRecord, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
 		return r.kv.Put(key, head)
-	}, time.Now, slog.Default(), "record")
+	}, time.Now, slog.Default(), "record", nil)
 }
 
 // stored writes chunkLossRecord under key and requires it stored in chunks.
@@ -184,7 +184,7 @@ func TestEveryChunkCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			keys := r.stored(t, "deleted").Layout.Keys()
 			logs := &logtest.Buffer{}
 			if err := r.lose(t, chunks(r), func() error {
-				kvchunk.Delete(r.ctx, r.kv, keys, slog.New(slog.NewTextHandler(logs, nil)), "record", "deleted")
+				kvchunk.Delete(r.ctx, r.kv, keys, slog.New(slog.NewTextHandler(logs, nil)), "record", "deleted", nil)
 				return nil
 			}); err != nil {
 				t.Fatalf("Delete answered %v", err)
@@ -193,7 +193,7 @@ func TestEveryChunkCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 				!strings.Contains(lines, bus.ErrRequestLostWithConnection.Error()) {
 				t.Fatalf("a delete whose chunk delete the drop lost logged %q, want a WARN naming %q", logs.String(), bus.ErrRequestLostWithConnection)
 			}
-			if collected, err := kvchunk.Collect(r.ctx, r.kv, keys); err != nil || collected != len(keys) {
+			if collected, err := kvchunk.Collect(r.ctx, r.kv, keys, nil); err != nil || collected != len(keys) {
 				t.Fatalf("the collection once the connection was back collected %d of %d chunks (%v)", collected, len(keys), err)
 			}
 		}},
@@ -202,13 +202,13 @@ func TestEveryChunkCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			collected := -1
 			requireLoss(t, "a collection whose chunk delete the drop lost", r.lose(t, chunks(r), func() error {
 				var err error
-				collected, err = kvchunk.Collect(r.ctx, r.kv, keys)
+				collected, err = kvchunk.Collect(r.ctx, r.kv, keys, nil)
 				return err
 			}))
 			if collected != 0 {
 				t.Fatalf("the collection whose first delete the drop lost reported %d collected, want 0", collected)
 			}
-			if collected, err := kvchunk.Collect(r.ctx, r.kv, keys); err != nil || collected != len(keys) {
+			if collected, err := kvchunk.Collect(r.ctx, r.kv, keys, nil); err != nil || collected != len(keys) {
 				t.Fatalf("the collection made again once the connection was back collected %d of %d chunks (%v)", collected, len(keys), err)
 			}
 			if live := kvchunktest.LiveChunkKeys(t, r.raw); len(live) != 0 {

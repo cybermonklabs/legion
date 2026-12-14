@@ -33,7 +33,7 @@ func (r *readsWhileDown) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 // after the reconnect still comes inside its wait.
 const updateLossOutage = 40 * bucketAppliedInterval
 
-// F3 (INFRA-8447, t-callers): an update whose answer the drop of its connection lost
+// An update whose answer the drop of its connection lost
 // (ErrRequestLostWithConnection) is read back once the connection is back (updateStream,
 // awaitReconnect), and the step succeeds on the stream that holds the update. The update reaches
 // the server, which takes it and answers it, and the hold withholds that answer; the cut then

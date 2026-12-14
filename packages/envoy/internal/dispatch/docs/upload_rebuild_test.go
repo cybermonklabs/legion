@@ -15,7 +15,6 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,10 +44,10 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	// The test service runs no room sync, so it is no member. With no member at all, a live
 	// process of this build outnumbers the members, and one of another build is refused for the
 	// deploy.
-	gone := liveProcess(t, service, service.buildCommit)
+	gone := registerProcess(t, service.store, service.buildCommit)
 	refused("a live process that is no member", attemptUploadRebuild(service, artifactID, func() {}), roomUnanswered, uploadAfterAnswer)
 	gone()
-	gone = liveProcess(t, service, service.buildCommit+"-next")
+	gone = registerProcess(t, service.store, service.buildCommit+"-next")
 	refused("a live process of another build", attemptUploadRebuild(service, artifactID, func() {}), roomOtherBuild, uploadAfterDeploy)
 	gone()
 
@@ -146,8 +145,8 @@ func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T
 	runRoomSync(t, newRoomSync(service))
 	history := historyCountOf(t, service, artifactID)
 	listenerConnection(t, service, service.ProcessID())
-	liveProcess(t, service, service.buildCommit)
-	liveProcess(t, service, service.buildCommit)
+	registerProcess(t, service.store, service.buildCommit)
+	registerProcess(t, service.store, service.buildCommit)
 	rebuildRefused(t, service, artifactID, "a live process hidden by a stale listener connection",
 		attemptUploadRebuild(service, artifactID, func() {}), roomUnanswered, uploadAfterAnswer, history)
 }
@@ -294,27 +293,6 @@ func listenerConnection(t *testing.T, service *Service, id string) func() {
 			}
 			return !listed
 		})
-	}
-}
-
-// liveProcess writes the registry row of a live server process of build commit, as
-// processes.Register does (this build's owner lock protocol, document schema and owed row of a
-// document's excerpts, so it changes nothing else a write reads), and answers the function that
-// deletes it.
-func liveProcess(t *testing.T, service *Service, commit string) func() {
-	t.Helper()
-	var instance string
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, excerpts_owed_by_document)
-		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4, true)
-		returning instance::text`,
-		commit, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
-		t.Fatalf("add a live server process of build %q: %v", commit, err)
-	}
-	return func() {
-		if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes where instance = $1`, instance); err != nil {
-			t.Errorf("delete the live server process of build %q: %v", commit, err)
-		}
 	}
 }
 

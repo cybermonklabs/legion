@@ -51,6 +51,12 @@ func isLegionHandoffSubject(subject string) bool {
 // registry for the role's newest session. The check runs only if the role's project answers. A
 // false result stops the hand-off. The publish route uses it to confirm from the buckets' stream
 // leaders that the role still has no live holder (roleSend.missConfirmed).
+// read is where answeringAgent records its read of the session's registry entry, whatever the
+// session's project answers, for the wake its caller raises when nothing was handed off, which
+// takes its project from that read and makes none of its own (agentWakeProject): the send route's
+// (sendHandler) and the agent delivery's (offerAgentDeliveryToLegion). nil records nothing, and a
+// hand-off that reads no entry, one it does not attempt (mayHandOff) or one on a registry that is
+// not open, records nothing either.
 type legionHandoffTarget struct {
 	envelope    contracts.Envelope
 	session     string
@@ -58,6 +64,7 @@ type legionHandoffTarget struct {
 	stampSender bool
 	optedOut    bool
 	confirmMiss func() bool
+	read        *legionEntryRead
 }
 
 // legionHandoff hands a stopped Legion agent's message to its daemon. A nil one hands nothing off.
@@ -154,7 +161,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if !h.mayHandOff(target) {
 		return nil, nil
 	}
-	agent, err := h.answeringAgent(ctx, target)
+	agent, answers, err := h.answeringAgent(ctx, target)
 	if err != nil {
 		// The topic names a role-marked send's target session and not its role, so the line names
 		// the session or the role token the registry was read for as well.
@@ -169,7 +176,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		h.logger.Warn("listener legion hand-off could not read the registry; answering as without one", attrs...)
 		return nil, nil
 	}
-	if agent == nil {
+	if agent == nil || !answers {
 		return nil, nil
 	}
 	// The hand-off takes the message away from the session on a miss, so its session read is the
@@ -334,12 +341,16 @@ func (r handoffCopies) NextStoredMessage(ctx context.Context, subject string, se
 	return stored, nil
 }
 
-// answeringAgent is the registry's entry for target whose project last said it answers, nil when
-// the registry names no session for it (a session id the registry would not hold included), when
-// its project said otherwise, and while the registry's bucket is not open, which the routes
-// answer 503 and this answers as it answers a registry naming no session. A role token that is
-// not a Legion workflow role's never reaches it (mayHandOff). Whether a project answers is
-// legionProjectAnswers' rule, the one the registry's reads answer each entry's answering by.
+// answeringAgent is the registry's entry for target and whether its project last said it answers,
+// which handOffToLegion hands off to alone: nil when the registry names no session for it (a
+// session id the registry would not hold included), and while the registry's bucket is not open,
+// which the routes answer 503 and this answers as it answers a registry naming no session. A
+// session addressed by id is answered its entry whatever its project answers, false where the
+// project said otherwise, and the read of that entry is recorded in target.read for the wake its
+// caller raises when nothing was handed off (agentWakeProject), so that wake makes no second read.
+// A role token that is not a Legion workflow role's never reaches it (mayHandOff). Whether a
+// project answers is legionProjectAnswers' rule, the one the registry's reads answer each entry's
+// answering by.
 //
 // A role token names its project (legionagents.RoleTokenParts), the one every entry a write stores
 // under it carries (legionagents.Validate), so that project's flag is read first: a role whose
@@ -357,7 +368,9 @@ func (r handoffCopies) NextStoredMessage(ctx context.Context, subject string, se
 // entry is logged at WARN, as Store.list logs an entry it passes over: the role token, the entry's
 // session, the token's project and the entry's project, with the message's topic and event_id,
 // and no other field of the entry. A session addressed by id is read first, and its entry names
-// the project whose flag is read after it, the two under one bound.
+// the project whose flag is read after it, the two under one bound. An error is a read that
+// failed; where the session's own read answered and its project's flag read failed, it comes with
+// the entry that read found.
 //
 // A role token is answered for by its newest entry, whether that entry's issue has left the
 // workflow or not: a worker that failed, or that the workflow, an operator or an idle release
@@ -373,10 +386,10 @@ func (r handoffCopies) NextStoredMessage(ctx context.Context, subject string, se
 // for by this rule rather than the session's (handOffOrKeepRoleSend). A role a session holds live
 // is that holder's - a session that took the role over among them - so its message is kept for
 // that holder and never offered here.
-func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoffTarget) (*legionagents.Entry, error) {
+func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoffTarget) (entry *legionagents.Entry, answers bool, err error) {
 	agents := h.agents.store()
 	if agents == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	if target.roleToken != "" {
 		project, _ := legionagents.RoleTokenParts(target.roleToken)
@@ -384,43 +397,100 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		answers, err := legionProjectAnswers(readCtx, agents, project)
 		cancel()
 		if err != nil || !answers {
-			return nil, err
+			return nil, false, err
 		}
 		if target.confirmMiss != nil && !target.confirmMiss() {
-			return nil, nil
+			return nil, false, nil
 		}
 		readCtx, cancel = clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 		defer cancel()
 		held, err := agents.ByRoleToken(readCtx, target.roleToken)
 		if err != nil || len(held) == 0 {
-			return nil, err
+			return nil, false, err
 		}
 		if held[0].LegionProject != project {
 			h.logger.Warn("listener legion hand-off passed over a role's newest registry entry that names another project than its role token; answering as without one",
 				slog.String("role_token", target.roleToken), slog.String("session_id", held[0].SessionID),
 				slog.String("token_project", project), slog.String("entry_project", held[0].LegionProject),
 				slog.String("topic", target.envelope.Topic), slog.String("event_id", target.envelope.EventID))
-			return nil, nil
+			return nil, false, nil
 		}
-		return &held[0].LegionAgentEntry, nil
+		return &held[0].LegionAgentEntry, true, nil
 	}
 	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 	defer cancel()
 	agent, err := agents.Get(ctx, target.session)
+	read := entryRead(agent, err)
+	if target.read != nil {
+		*target.read = read
+	}
 	if errors.Is(err, legionagents.ErrNotFound) || errors.Is(err, legionagents.ErrInvalid) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if answers, err := legionProjectAnswers(ctx, agents, agent.LegionProject); err != nil || !answers {
-		return nil, err
+	answers, err = legionProjectAnswers(ctx, agents, agent.LegionProject)
+	return read.entry, answers, err
+}
+
+// handsOffSession is the handoff field of a registry lookup's 404 for sessionID
+// (listenerwire.NoLiveSessionRefusal.Handoff): whether a send to that session, which the lookup
+// found in state, would now be handed to its Legion daemon rather than refused. It is the send's
+// own test (handOffToLegion) with no message to judge: a hand-off service, which main wires on no
+// edge listener, a session gone from envoy_sessions, which one within the gone horizon is not
+// (notGone: its messages are stored for it, and it is never handed off), and the registry's entry
+// for the session whose project last said it answers (answeringAgent). It reads nothing for a
+// session that is not gone, and a registry whose bucket is not open answers false, as it answers
+// the send. A registry it cannot read answers false too, logged at WARN with the session as the
+// send's hand-off logs it, so the lookup answers as it did before the field and never with an
+// error of the registry's.
+func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, state session.State) bool {
+	target := legionHandoffTarget{session: sessionID}
+	if notGone(state) || !h.mayHandOff(target) {
+		return false
 	}
-	return &agent.LegionAgentEntry, nil
+	_, answers, err := h.answeringAgent(ctx, target)
+	if err != nil {
+		h.logger.Warn("listener could not read the legion agent registry for a session lookup's handoff; answering it false",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return false
+	}
+	return answers
+}
+
+// roleAnswers is the answering field of GET /v1/roles/<role>'s 404 (listenerwire.RoleRefusal.
+// Answering): whether role is a Legion workflow role's token (legionagents.ValidateRoleToken, as
+// mayHandOff holds a role send's) whose project last said that its daemon answers
+// (legionProjectAnswers), the flag a role send's hand-off reads before anything else
+// (answeringAgent), under the same bound. It is the project's flag, so a role the registry holds
+// no session of answers it too. A listener with no hand-off service, which main wires on no edge
+// listener, answers false and reads nothing, and so does one whose registry bucket is not open. A
+// flag it cannot read answers false, logged at WARN with the role token, so the lookup answers as
+// it did before the field and never with an error of the registry's.
+func (h *legionHandoff) roleAnswers(ctx context.Context, role string) bool {
+	if h == nil || legionagents.ValidateRoleToken(role) != nil {
+		return false
+	}
+	agents := h.agents.store()
+	if agents == nil {
+		return false
+	}
+	project, _ := legionagents.RoleTokenParts(role)
+	readCtx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
+	defer cancel()
+	answers, err := legionProjectAnswers(readCtx, agents, project)
+	if err != nil {
+		h.logger.Warn("listener could not read the legion project's answering record for a role lookup's answering; answering it false",
+			slog.String("role_token", role), slog.String("error", err.Error()))
+		return false
+	}
+	return answers
 }
 
 // legionRegistryReadBound bounds each read of the Legion agent registry a hand-off makes
-// (answeringAgent): legionagents.ReadTimeout, or storeRequestWait in a test build that set
+// (answeringAgent), and the answering record's read of a role lookup (roleAnswers):
+// legionagents.ReadTimeout, or storeRequestWait in a test build that set
 // storeRequestWaitBuild (storeRequestWaitOr), the wait that build gives the registry's own reads.
 func legionRegistryReadBound() time.Duration {
 	return storeRequestWaitOr(legionagents.ReadTimeout)
@@ -479,16 +549,19 @@ const legionHandedOffDeliveryStatus = "handed_off"
 // It answers false when nothing was handed off - no registry entry for the session, a project
 // that does not answer, a session that is not gone, a message that opted out, a registry that
 // could not be read (handOffToLegion) - having recorded nothing and finalized nothing, and the
-// caller reports the session's wake (reportNoRecordWake).
+// caller reports the session's wake (reportNoRecordWake). Beside it, it answers the hand-off's read
+// of the session's registry entry (legionHandoffTarget.read), which that wake takes its project
+// from, and which is not made where the hand-off was not attempted.
 //
 // The decision answers no request, so the hand-off takes a context of its own,
 // cfg.handoffWindow(), rather than none: its publish is made again for as long as a clustered
 // stream refuses it as still in process under an earlier attempt (publishPastInProcess), and a
 // refusal that outlives the window is a hand-off that failed, answered as any other is.
-func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
+func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) (bool, legionEntryRead) {
 	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
-	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID})
+	var read legionEntryRead
+	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID, read: &read})
 	switch {
 	case err != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
@@ -513,9 +586,9 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 		})
 		message.finalize(false)
 	default:
-		return false
+		return false, read
 	}
-	return true
+	return true, read
 }
 
 // handoffClock is the clock for handoffWindow, or the real clock when none is configured.

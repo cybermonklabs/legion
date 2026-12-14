@@ -7,7 +7,7 @@ refer to that file.
 
 ## What this workflow checks, and why only it holds the list
 
-A pull request's head and its text (title, body, branch name, commits, issue comments, reviews
+A pull request's head and its text (title, body, branch name, commit messages, issue comments, reviews
 and review comments) name no private deployment repository, company, internal host, tailnet
 host, term of the deployment's own list or issue key of its projects
 (.github/scripts/check-private-names.sh's six rules, and check-pr-text.sh over the text).
@@ -69,8 +69,7 @@ as main has it: a pull request runs its own copy of the rule, and a name built a
 holds back a hostile one.
 ci.yaml's job of that name runs on a merge group's first attempt, and on the daily run as
 `private-names (schedule)`, and on every other run GitHub skips it and its check run carries its
-name expression's text
-(.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). So once main's ruleset requires
+name expression's text. So once main's ruleset requires
 `private-names`, a term this job finds holds the pull request out of the merge queue, and so does
 a run that never starts, since the required check is then missing rather than passed by another
 workflow's row. Under the name `pr-title`, which ci.yaml's and pr-title.yaml's public-only jobs
@@ -86,7 +85,7 @@ passes. .github/scripts/private-names-sweep.sh, run with --dry-run before the ru
 name and without it right after, lists the open pull requests into main whose ready,
 same-repository head carries no `private-names` check run and edits each body once (an HTML
 comment appended, or removed where the body ends with it). That `edited` event runs this
-workflow, pr-title.yaml and large-pr-label.yaml (whose job skips), not ci.yaml, so no suite runs
+workflow and pr-title.yaml, not ci.yaml, so no suite runs
 again and no pull request leaves the queue. It passes over a pull request on a `legion/<KEY>`
 branch, the one a Legion daemon tracks, until it is approved: a new check run there wakes or
 messages that issue's Legion roles, and such a pull request takes the check at the push or edit
@@ -111,7 +110,7 @@ list is checked against it.
 
 ## What is checked when
 
-The head's files and the pull request's title, body, branch name, commits, issue comments,
+The head's files and the pull request's title, body, branch name, commit messages, issue comments,
 reviews and review comments are checked at each of the types above. An issue comment, review or
 review comment posted after the last of those events is not checked against the list before the
 merge: `pull_request_target` does not run on a comment or a review, and ci.yaml's merge-group

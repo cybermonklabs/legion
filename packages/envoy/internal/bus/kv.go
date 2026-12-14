@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -21,16 +22,30 @@ import (
 // allows, or whitespace) is ErrInvalidSubject, each refused before anything is sent. nats.go's own
 // refusal of a key outside its alphabet is named the ErrInvalidKey it is (invalidKey), so every
 // key a call refuses however often it is named is an ErrRefused. A write (Put, PutString, Create,
-// Update) is held to the longest subject any call on its key builds, a watcher's create request, so
-// a key written through it stays readable, watchable and deletable, and a value the bus refuses for
-// its size, past the server's max payload or the bucket's largest value, is ErrTooLarge naming the
-// size and the bound (tooLarge). Any other call is held only to the subject it builds itself, so
-// a key an earlier build stored past the write bound still lists and deletes, and still reads
-// while its get fits: a store serves it or skips it, and a reaper removes it.
+// Update, CreateWithin, UpdateWithin, PutWithin) is held to the longest subject any call on its key
+// builds, a watcher's create request, so a key written through it stays readable, watchable and
+// deletable, and a value the bus refuses for its size, past the server's max payload or the
+// bucket's largest value, is ErrTooLarge naming the size and the bound (tooLarge). Any other call
+// is held only to the subject it builds itself, so a key an earlier build stored past the write
+// bound still lists and deletes, and still reads while its get fits: a store serves it or skips it,
+// and a reaper removes it.
+//
+// A write the server answers "no response from stream" while the bucket's stream is there is sent
+// again within its bound (writtenOn, sentAgainWhileNoStream), since a stream whose leader has just
+// taken the lead answers so until it serves: a legacy write (Put, PutString, Create, Update,
+// Delete, Purge) for up to the handle's noStreamWait, and a write under its caller's context
+// (CreateWithin, UpdateWithin, PutWithin, DeleteWithin) within that and its caller's context too.
+// On a stream-not-found answer to the bucket's STREAM.INFO, which a lagging member holding the
+// assignment can also give before building its local copy, the meta leader's $JS.API.STREAM.NAMES
+// tells an applied recreation from a deletion, falling back to stop if refused or unanswered
+// (streamGone).
 //
 // Every read and write goes through the bucket's legacy nats.KeyValue, except these. What
 // nats.go runs as a watcher, a watch of the bucket (WatchKeys, WatchFilteredKeys) and a key's
-// history (ReadHistory), goes through the same bucket's jetstream.KeyValue instead.
+// history (ReadHistory), goes through the same bucket's jetstream.KeyValue instead, and so do the
+// reads and writes a caller bounds by a context of its own (GetWithin, CreateWithin, UpdateWithin,
+// PutWithin and DeleteWithin, and DeleteAt's and DeleteAtRead's deletes, which are DeleteWithin's),
+// since the legacy handle's take none and wait out its JetStream MaxWait.
 // ReadStreamState, tooLarge's read of the bucket's largest value and internal/kvchunk's
 // PurgeMarkers, which purges chunk markers, reach the bucket's stream through the connection's
 // jetstream context (streams), while Status reads the stream through the legacy handle. The
@@ -62,14 +77,19 @@ import (
 // EnsureKeyValue and OpenKeyValue are how the listener and Dispatch open every bucket, and
 // WrapKeyValue pairs a legacy handle a caller already holds with its connection. A test that
 // injects faults builds its handle with NewKeyValue, from the legacy handle (Legacy), the jetstream
-// one (WatchHandle) and the jetstream context (Streams) it wraps. A zero KeyValue has none of them
-// and is a programming error: every call on it panics.
+// one (WatchHandle) and the jetstream context (Streams) it wraps. A write fault goes into both
+// handles: a write under its caller's context (CreateWithin, UpdateWithin, PutWithin,
+// DeleteWithin) goes through the jetstream handle, so a test that wraps the legacy handle alone
+// misses every such write. A zero KeyValue has none of them and is a programming error: every call
+// on it panics.
 type KeyValue struct {
-	// legacy is the bucket's legacy handle, which every checked read and write goes through. It is
-	// not embedded, so none of its watcher calls is promoted.
+	// legacy is the bucket's legacy handle, which every checked read goes through, and every write
+	// a caller does not bound by its context. It is not embedded, so none of its watcher calls is
+	// promoted.
 	legacy nats.KeyValue
-	// watch is the same bucket as a jetstream handle, the one every watch of the bucket and every
-	// read of a key's history go through.
+	// watch is the same bucket as a jetstream handle, the one every watch of the bucket, every
+	// read of a key's history and every call a caller bounds by its context (GetWithin and the
+	// rest) go through.
 	watch jetstream.KeyValue
 	// streams is the same connection's jetstream context. ReadStreamState, tooLarge's read of the
 	// bucket's largest value and internal/kvchunk's PurgeMarkers (through Streams) reach the
@@ -81,6 +101,9 @@ type KeyValue struct {
 	// built (clientOwning), whose record of the server's refusals the handle's calls read
 	// (refusedOn, refusedAfterOn, watchRefused); nil on a connection no client owns.
 	owner *Client
+	// noStreamWait is how long a write the server answers "no response from stream" is sent again
+	// (writtenOn): RequestTimeout when zero, as every constructor leaves it. A test sets its own.
+	noStreamWait time.Duration
 }
 
 // RequestTimeout bounds a JetStream request or call where its caller sets it: one send of a
@@ -95,7 +118,9 @@ type KeyValue struct {
 // the client that owns the connection (WithClock, clientOwning), through clock.WithShownTimeout so
 // nats.go still reads a deadline, and on the wall clock for a connection no client owns. A client
 // that set WithBucketReadTimeout bounds each such send by that bound instead
-// (ownBucketReadTimeout).
+// (ownBucketReadTimeout). The one exception is the span a write no stream took is sent again over
+// (noStreamWait, writtenOn), which RequestTimeout sets too: the bus arms it on the wall clock,
+// where the legacy handle's own wait runs, whatever clock the owning client holds.
 const RequestTimeout = 10 * time.Second
 
 // WithBucketReadTimeout sets the bound the bus arms itself, on the client's clock, in place of
@@ -129,8 +154,7 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 // ErrPublishDenied and the subject, `bus: NATS denied the publish to
 // "$JS.API.STREAM.INFO.KV_<bucket>": ...`, where the server's silence would otherwise read as a
 // bare timeout at the end of js's MaxWait. So a caller that opens a bucket its grant may not cover
-// - the listener's task relay, which reads a bucket only some listener users may read - names the
-// subject the grant is missing.
+// names the subject the grant is missing.
 func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
@@ -238,8 +262,10 @@ func NewKeyValue(kv nats.KeyValue, watch jetstream.KeyValue, streams jetstream.J
 	return KeyValue{legacy: kv, watch: watch, streams: streams, owner: owner}
 }
 
-// Legacy is the legacy handle kv's checked reads and writes go through, for a test that wraps it to
-// inject a fault (NewKeyValue). Production code calls kv's own methods, which check the key first.
+// Legacy is the legacy handle kv's checked reads go through, and the writes a caller does not bound
+// by its context, for a test that wraps it to inject a fault (NewKeyValue): a write under its
+// caller's context goes through WatchHandle instead, so a write fault needs a twin there too.
+// Production code calls kv's own methods, which check the key first.
 func (kv KeyValue) Legacy() nats.KeyValue {
 	return kv.legacy
 }
@@ -250,7 +276,9 @@ func (kv KeyValue) Opened() bool {
 	return kv.legacy != nil
 }
 
-// WatchHandle is the jetstream handle kv's watches go through.
+// WatchHandle is the jetstream handle kv's watches and its calls under a context (GetWithin,
+// CreateWithin, UpdateWithin, PutWithin, DeleteWithin, and so DeleteAt's and DeleteAtRead's
+// deletes) go through, for a test that wraps it to inject a fault (NewKeyValue).
 func (kv KeyValue) WatchHandle() jetstream.KeyValue {
 	return kv.watch
 }
@@ -280,17 +308,25 @@ func (kv KeyValue) Bucket() string {
 // subscription's life to ctx, which it uses for the consumer's create request (js.go:1970-1973)
 // and subscription lifetime (js.go:2072-2077). The watcher ends at ctx's deadline, so one that
 // follows the bucket takes a ctx without one, and the caller cancels ctx once it has stopped the
-// watcher, or the goroutine nats.go parks on ctx.Done() outlives the watch. A ctx without a
-// deadline still bounds the create by the JetStream request wait of the handle's legacy push
-// context, 5 s (js.go:303, jsm.go:1844-1846). The watcher sends a nil entry once it has delivered
-// every existing key, and closes its updates only once its subscription has ended; whoever stops it
-// keeps reading it until then, since nats.go's delivery blocks on a full 256-entry buffer. The
-// watcher is the bus's own (KeyWatcher), whose Stop ends at its connection's loss.
+// watcher, or the goroutine nats.go parks on ctx.Done() outlives the watch. On a connection whose
+// owning client set a request wait (WithRequestWait), that wait bounds the create, on the client's
+// clock, and ends nothing once the create has returned (watchWithin). Otherwise a ctx without a
+// deadline bounds the create by the JetStream request wait of the handle's legacy push context,
+// 5 s (js.go:303, jsm.go:1844-1846).
+//
+// A nil entry ends only the watch's first delivery. If another client writes a key again during
+// that delivery, its new message can come after the nil entry even if the watch did not deliver
+// the old one. A reader that must see every key reads the stream's key list (StoredKeys), as
+// kvwatch.ScanExistingKeys does. The watcher closes its updates only when its subscription ends.
+// Whoever stops it keeps reading until then, since nats.go's delivery blocks on a full 256-entry
+// buffer. The watcher is the bus's own (KeyWatcher), whose Stop ends at its connection's loss.
 func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (*KeyWatcher, error) {
 	if err := kv.check(keys, watchOverhead(kv.Bucket())); err != nil {
 		return nil, err
 	}
-	watcher, err := kv.watchRefused(kv.watchCreate([]string{keys}), func() (jetstream.KeyWatcher, error) { return kv.watch.Watch(ctx, keys, opts...) })
+	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
+		return kv.watch.Watch(ctx, keys, opts...)
+	})
 	return watcher, kvAnswer(keys, err)
 }
 
@@ -304,8 +340,53 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 			return nil, err
 		}
 	}
-	watcher, err := kv.watchRefused(kv.watchCreate(keys), func() (jetstream.KeyWatcher, error) { return kv.watch.WatchFiltered(ctx, keys, opts...) })
+	watcher, err := kv.watchRefused(ctx, kv.watchCreate(keys), func(ctx context.Context) (jetstream.KeyWatcher, error) {
+		return kv.watch.WatchFiltered(ctx, keys, opts...)
+	})
 	return watcher, kvAnswer(keys, err)
+}
+
+// watchWithin runs create under ctx, held to the request wait of the client that owns kv's
+// connection (WithRequestWait), on that client's clock (WithClock). nats.go sends the consumer
+// create under the context it is given and ends the subscription with it (WatchKeys), and no option
+// reaches the push context the create goes through (jetstream/kv.go:891-903). So the wait is a
+// timer that ends that context only while the create is in flight, and the context is shown a
+// deadline (clock.WithShownDeadline), so nats.go adds no five seconds of its own.
+//
+// A watcher the create returns before the wait passes lives until ctx ends. One it returns after
+// ctx ended goes to the caller to retire, as it does with no wait, and a context error is then
+// ctx's own. Once the wait has passed under a live ctx the answer is an error that wraps
+// context.DeadlineExceeded, which unanswered reads as no answer, and a watcher the create still
+// returned is this function's to retire (retireWatcher), on a goroutine of its own. Any other
+// error is the create's own, a context error it ends with under a live ctx before the wait passes
+// among them: only the wait's end makes a timeout of a cancellation. A create that fails releases
+// its context. A client with no request wait, as every deployed client is, and a connection no
+// client owns run create under ctx as it is.
+func (kv KeyValue) watchWithin(ctx context.Context, create func(context.Context) (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
+	wait := kv.owner.RequestWait()
+	if wait <= 0 {
+		return create(ctx)
+	}
+	life, end := context.WithCancel(ctx)
+	guard := kv.owner.ownClock().AfterFunc(wait, end)
+	shown, _ := clock.WithShownDeadline(life) // the view arms nothing, so its function releases nothing
+	watcher, err := create(shown)
+	answered := guard.Stop()
+	if err == nil && (answered || ctx.Err() != nil) {
+		return watcher, nil
+	}
+	end()
+	switch {
+	case err == nil:
+		go kv.retireWatcher(watcher)
+	case !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded):
+		return nil, err
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case answered:
+		return nil, err
+	}
+	return nil, fmt.Errorf("bus: the create of a watcher of KV bucket %s drew no answer within %s: %w", kv.Bucket(), wait, context.DeadlineExceeded)
 }
 
 // The subjects nats.go builds from a key of bucket, each as the bytes it puts around the key. A put
@@ -340,12 +421,16 @@ func (kv KeyValue) write(key string) error {
 	return kv.check(key, watchOverhead(kv.Bucket()))
 }
 
+func (kv KeyValue) deleteCheck(key string) error {
+	return kv.check(key, putOverhead(kv.Bucket()))
+}
+
 // invalidKey names nats.go's refusal of a key outside its key alphabet (nats.ErrInvalidKey, or
 // jetstream.ErrInvalidKey on a watch through the jetstream handle) as the ErrInvalidKey it is,
 // naming key. nats.go checks the alphabet before it sends anything (an exact key on a read, write
 // or delete, a search key on a watch), so every call through the handle reads its answer rather
-// than repeat its check. RefusesRead and RefusesWrite are the exceptions: they answer without
-// calling nats.go, so they repeat the check as natsKeyValid, which must follow nats.go's validKeyRe
+// than repeat its check. RefusesRead, RefusesWrite and RefusesDelete are the exceptions: they answer
+// without calling nats.go, so they repeat the check as natsKeyValid, which must follow nats.go's validKeyRe
 // on every upgrade.
 func invalidKey(key any, err error) error {
 	if errors.Is(err, nats.ErrInvalidKey) || errors.Is(err, jetstream.ErrInvalidKey) {
@@ -541,9 +626,10 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // ErrRequestLostWithConnection rather than waiting out ctx. nats.go's KV calls wait on its
 // shared response subscription until its own MaxWait and fail no request its connection drops
 // (it fails only the pending flushes, and only ForceReconnect and a close clear the requests),
-// while the server dropped the request or its answer with that connection, so no answer will
-// come; the caller sends it again on the connection once it is back. A ForceReconnect and a close
-// of the connection clear the requests, and nats.go fails the waiting call itself, with
+// and the server holds the old connection's subscriptions, the answer's route among them, until
+// it reads that connection's close, so the caller cannot tell whether an answer will come; the
+// caller sends it again on the connection once it is back. A ForceReconnect and a close of the
+// connection clear the requests, and nats.go fails the waiting call itself, with
 // nats.ErrDisconnected or nats.ErrConnectionClosed, before it reports the event: on a running
 // client that call is lost with its connection too, and BoundedOn answers it so, unanswered,
 // whichever of nats.go's answer and the watch's loss comes first (closedUnder). Two closes answer
@@ -564,13 +650,19 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // connection is not answered either, unless an answer of the call's own, and not nats.go's answer
 // for the loss, is ready when the loss is seen: the server may have taken it before its answer was
 // lost. A call answered nats.ErrConnectionClosed, a stopped client's or a replaced handle's, may
-// have been taken by the server too. The one difference is a ctx that can never end: Bounded runs
+// have been taken by the server too. Two things differ. A ctx that can never end: Bounded runs
 // call in the caller's goroutine then, with no wait for the connection, and BoundedOn waits for it
-// from another, since the connection can still end the wait. A call made under a context its caller
-// marks as made under a lock (WithLockHeld), on a connection a client owns, waits for no
-// connection: while that connection is down it starts nothing and answers false with the loss
-// at once, unsent, naming that client, so the caller lets its lock go before it waits for the
-// connection (awaitConnectedFor, Reconnected).
+// from another, since the connection can still end the wait. And an answer that is ctx's end alone,
+// once ctx has ended, is ctx's end rather than an answer (endedOnly): answered is false, with ctx's
+// error, as when the wait saw ctx end first. A call handed ctx, such as a read from the stream's
+// leader (ReadFromLeader, GetFromLeader), ends with that error at the moment ctx ends, so which of
+// the two the wait sees first is chance, and its caller's refusal reads the same either way. An
+// answer that carries another cause beside ctx's error, such as `bus: NATS is reconnecting:
+// context deadline exceeded`, is answered as before. A call made under a context its caller marks
+// as made under a lock (WithLockHeld), on a connection a client owns, waits for no connection:
+// while that connection is down it starts nothing and answers false with the loss at once, unsent,
+// naming that client, so the caller lets its lock go before it waits for the connection
+// (awaitConnectedFor, Reconnected).
 //
 // The watch is the one of the client that owns the connection kv was opened on (watchConnection);
 // a handle whose connection no client serves with - one a test opened on its own, or one its
@@ -622,7 +714,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // client's answers nats.ErrConnectionClosed (closedIfStopped). A connection no client owns is
 // waited for as awaitConnected waits, since no client of this process dials its replacement.
 func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
-	if lockHeld(ctx) {
+	if LockHeld(ctx) {
 		if owner := clientOwning(conn); owner != nil {
 			return closedIfStopped(owner.connForRequest(ctx))
 		}
@@ -636,35 +728,38 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 // its handle inside the read it bounds), or any other JetStream call. A client with no connection
 // is waited for as Bounded waits.
 //
-// call starts only once client's connection can take it, as BoundedOn's does: a call made while
-// nats.go reconnects that connection, or while the client replaces a closed one, waits for the
-// connection within ctx (Client.ensureConnWithContext), and a ctx that ends in that wait starts no
-// call and answers false with `bus: NATS is reconnecting` and ctx's error; on a stopped client it
-// answers false with nats.ErrConnectionClosed. The wait reads the connection's state within ctx
-// (readWithin), and that read waits for nats.go's connection lock, which nats.go holds through a
-// reconnect's dial and handshake: a roles.Buckets read made during a held handshake begins no
-// bucket's open and answers its caller at its own bound
+// call starts only once client's connection can take it. A call made while nats.go reconnects that
+// connection waits for it within ctx (Client.ensureConnWithContext), as BoundedOn's does, and a ctx
+// that ends in that wait starts no call and answers false with `bus: NATS is reconnecting` and
+// ctx's error. A call made on a closed connection starts once the client has replaced it with one
+// dialled within ctx (connectWithContext), where BoundedOn's call starts at once and fails on its
+// own (awaitConnected). A replacement that fails answers false with its own error: ctx's error when
+// ctx ends during the dial (connectTrying), or the dial's error. On a stopped client whose
+// connection is no longer live it answers false with errStopped and nats.ErrConnectionClosed
+// (closedIfStopped). The wait reads the connection's state within ctx (readWithin), and that read
+// waits for nats.go's connection lock, which nats.go holds through a reconnect's dial and
+// handshake: a roles.Buckets read made during a held handshake begins no bucket's open and answers
+// its caller at its own bound
 // (TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock). A ctx that can
 // never end waits for no connection, as BoundedOn's does. On a client that answers a request made
-// while its connection is down with the loss at once (withLossAtOnce), a call made then starts
-// nothing and answers false with the loss, unsent, rather than wait (connForRequest). A connection
-// that drops again after the wait refuses the call itself, which a KeyValue call names
-// ErrReconnecting (kvAnswer).
+// while its connection is down with the loss at once (withLossAtOnce), and under a context its
+// caller marks as made under a lock (WithLockHeld), a call made then starts nothing and answers
+// false with the loss, unsent, rather than wait (connForRequest). A connection that drops again
+// after the wait refuses the call itself, which a KeyValue call names ErrReconnecting (kvAnswer).
 //
 // Once the call has started, as BoundedOn does, it reads no state of nats.go's on the caller's
 // goroutine: the watch's reconnect count and its connection's life (watchConnection) and each read
 // of whether the connection is lost at a connection event (connWatch.lostAtEvent) wait for
-// nats.go's connection lock. So the watch is taken on a goroutine of its own
-// beside call and read on another (connWatch.bound), and the wait ends at ctx's end
-// however long nats.go holds that lock. The cost
-// is the order of the watch and the send: a drop or a reconnect after call sent its request and
-// before the watch took the life and the count is not seen, and the call is then waited for until
-// ctx ends, as Bounded waits. That window is the time from the send to the watch's read, which only
-// nats.go's lock stretches. The one caller, roles.Buckets, hands it within's ctx: readTimeout (2 s)
-// from the read's start, or the caller's own deadline when that is sooner (Dispatch's outbox
-// resolving a role's holder, roles.ResolveHolder: one such read of the claim and one of the
-// holder's session). So a loss missed that way costs one read at most 2 s, where a loss seen costs
-// it the wait for the connection to be back.
+// nats.go's connection lock. So the watch is taken on a goroutine of its own beside call and read
+// on another (connWatch.bound), and the wait ends at ctx's end however long nats.go holds that
+// lock. The cost is the order of the watch and the send: a drop or a reconnect after call sent its
+// request and before the watch took the life and the count is not seen, and the call is then
+// waited for until ctx ends, as Bounded waits. That window is the time from the send to the
+// watch's read, which only nats.go's lock stretches. The one caller, roles.Buckets, hands it
+// within's ctx: readTimeout (2 s) from the read's start, or the caller's own deadline when that is
+// sooner (Dispatch's outbox resolving a role's holder, roles.ResolveHolder: one such read of the
+// claim and one of the holder's session). So a loss missed that way costs one read at most 2 s,
+// where a loss seen costs it the wait for the connection to be back.
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
 	if ctx.Done() != nil && client.Connection() != nil {
 		if err := client.connForRequest(ctx); err != nil {
@@ -699,6 +794,13 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // the value call panicked with, so a caller that recovers it reads the value it always read. Once
 // the wait has ended without call's answer (ctx's end, or the loss), a panic in call is a panic of
 // call's own goroutine, as it is for any goroutine, and ends the process.
+//
+// An answer that is ctx's end alone, once ctx has ended, is no answer (answered, endedOnly): it
+// is the answer of a call handed ctx, which ends with ctx's error at the moment the wait's own
+// case for ctx's end becomes ready, so the select can take either. The wait answers false with
+// ctx's error for both, as when it sees ctx end first, so its caller's refusal reads the same
+// either way (store.Registry's claim read from the stream's leader, roleClaimToWrite). An answer
+// that carries a cause or a class of its own beside ctx's error is an answer, as any other is.
 func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func() (T, error)) (T, bool, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
@@ -779,14 +881,18 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 		}
 		return zero, false, err
 	}
-	// answered is call's own answer, but for nats.go's answer for a close of the followed
-	// connection once that connection was lost (closedUnder), which is the loss, unanswered: the
-	// server may have taken the call. A close answer that came before the watch was taken waits
-	// for it within ctx, so closedUnder reads the connection the call went out on. An inner call's
-	// loss is returned as it is.
+	// answered is call's own answer, but for ctx's end alone once ctx has ended (endedOnly), which
+	// is ctx's end, and for nats.go's answer for a close of the followed connection once that
+	// connection was lost (closedUnder), which is the loss, unanswered: the server may have taken
+	// the call. A close answer that came before the watch was taken waits for it within ctx, so
+	// closedUnder reads the connection the call went out on. An inner call's loss is returned as it
+	// is.
 	answered := func(got answer) (T, bool, error) {
 		if got.panicked != nil {
 			raise(got)
+		}
+		if ended := ctx.Err(); ended != nil && endedOnly(got.err, ended) {
+			return zero, false, ended
 		}
 		var inner *connectionLost
 		if errors.As(got.err, &inner) {
@@ -837,6 +943,26 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 	}
 }
 
+// wordsOnly is the type of fmt.Errorf's error for a format with one %w: an error that adds words
+// to the one error it wraps, and no cause, class or type of its own.
+var wordsOnly = reflect.TypeOf(fmt.Errorf("%w", context.Canceled))
+
+// endedOnly reports whether err is ended, the error a ctx ended with, and nothing else: ended
+// itself, or ended under words alone (wordsOnly), such as the leader read's `read key <key> of KV
+// bucket <bucket> from its stream's leader: context deadline exceeded`. An error that carries
+// anything beside ended is not: another cause (fmt.Errorf with two %w, errors.Join,
+// reconnectingSend, reconnectWaitEnded's ErrReconnecting beside ctx's error), a type a caller can
+// read with errors.As, or an end at another error.
+func endedOnly(err, ended error) bool {
+	for err != ended {
+		if reflect.TypeOf(err) != wordsOnly {
+			return false
+		}
+		err = errors.Unwrap(err)
+	}
+	return true
+}
+
 // RequestOnConnection makes request, a JetStream request on client's connection that waits on the
 // context it is handed (a nats.Context option of the legacy JetStream context), and answers
 // request's own answer, ctx's error when ctx ends first, and an error wrapping
@@ -855,10 +981,11 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // lock once that context ends, to take its reply wait out of nats.go's request map
 // (nats.go@v1.55.0 context.go:75-79). nats.go holds that lock through a reconnect's dial and
 // handshake, and through a write to a socket whose peer has stopped reading. The request then
-// returns on its own once nats.go lets the lock go, and its answer is dropped. It takes no deadline
-// of its own: a deadline ctx carries is request's bound, and a request on a context without one
-// waits the JetStream context's MaxWait, as it does without this. A client with no connection hands
-// request ctx itself, on the caller's goroutine.
+// returns on its own once nats.go lets the lock go, and its answer is dropped, so request must not
+// change state its caller can then read or reuse. It takes no deadline of its own: a deadline ctx
+// carries is request's bound, and a request on a context without one waits the JetStream
+// context's MaxWait, as it does without this. A client with no connection hands request ctx
+// itself, on the caller's goroutine.
 //
 // request is made only once client's connection can take it: a request made while nats.go
 // reconnects that connection, or while the client replaces a closed one, waits for the connection
@@ -867,28 +994,44 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // client it answers nats.ErrConnectionClosed. A request nats.go refuses while it reconnects the
 // connection, which drops between that wait and the send, sent nothing, and is made again the same
 // way (sentNothingWhileDown). On a client that answers a request made while its connection is down
-// with the loss at once (withLossAtOnce), such a request, made at first or again, sends nothing and
-// answers the loss, unsent, rather than wait (connForRequest). The watch's read of the connection
-// waits for nats.go's connection lock, so it is made within ctx (watchConnectionWithin): a read ctx
-// ends first sends nothing and answers as a wait for a reconnecting connection that ctx ended.
+// with the loss at once (withLossAtOnce), and under a context its caller marks as made under a
+// lock (WithLockHeld), such a request, made at first or again, sends nothing and answers the loss,
+// unsent, rather than wait (connForRequest). The watch's read of the connection waits for
+// nats.go's connection lock, so it is made within ctx (watchConnectionWithin): a read ctx ends
+// first sends nothing and answers as a wait for a reconnecting connection that ctx ended.
 func RequestOnConnection[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	for {
-		value, err := requestOnConnectionOnce(ctx, client, request)
+		if client.Connection() != nil {
+			if err := client.connForRequest(ctx); err != nil {
+				var zero T
+				return zero, closedIfStopped(err)
+			}
+		}
+		value, err := RequestOnConnectionWithoutWait(ctx, client, request)
 		if !sentNothingWhileDown(ctx, err) || client.Connection() == nil {
 			return value, err
 		}
 	}
 }
 
-// requestOnConnectionOnce is one send of RequestOnConnection's request, once client's connection
-// can take it.
-func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+// RequestOnConnectionWithoutWait makes one request under the same pre-send connection watch as
+// RequestOnConnection, without its admission wait or retry of a send nats.go refused while
+// reconnecting. A caller holding a consumer lease uses it to release that lease at the refusal or
+// loss, before waiting for a reconnect outside the lease. The request's native reconnect refusal
+// is returned unchanged; a request lost in flight keeps RequestOnConnection's loss error, which
+// names the client a retry waits for (Reconnected). A connection already down when the send is
+// due, nats.go connecting or reconnecting it (connecting), has no request of this call's in flight
+// to lose, so the request follows nothing then and answers what nats.go answers it, its refusal of
+// a send while it reconnects among them, as a bus JetStream context's request does
+// (watchedRequest): RequestOnConnection's loop sends that one again once the connection is back
+// (sentNothingWhileDown). A watch whose life ended with that drop would otherwise race nats.go's
+// refusal and could answer a request nothing sent as lost in flight. A request whose connection
+// is up when the send is due follows the watch taken before the send hook, so a reconnect or a
+// close since then is the loss. Watch acquisition and the read of the connection's status still
+// read nats.go's connection lock within ctx, so this is not a guarantee of immediate return while
+// a reconnect handshake holds that lock.
+func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
-	if client.Connection() != nil {
-		if err := client.connForRequest(ctx); err != nil {
-			return zero, closedIfStopped(err)
-		}
-	}
 	if client.jetStreamWatchTaken != nil {
 		client.jetStreamWatchTaken()
 	}
@@ -898,6 +1041,16 @@ func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request
 	}
 	if watch.conn == nil {
 		return request(ctx)
+	}
+	if client.beforeRequestSend != nil {
+		client.beforeRequestSend()
+	}
+	down, read := readWithin(ctx, func() bool { return connecting(watch.conn) })
+	if !read {
+		return zero, reconnectWaitEnded(ctx)
+	}
+	if down {
+		watch = connWatch{}
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
@@ -1025,9 +1178,9 @@ func (kv KeyValue) RefusesRead(key string) error {
 	return nil
 }
 
-// RefusesWrite answers the refusal a Put, PutString, Create or Update of key through this handle
-// would answer before anything is sent, and nil when a write of key would reach the bucket. It
-// sends nothing itself.
+// RefusesWrite answers the refusal a Put, PutString, Create, Update, CreateWithin, UpdateWithin or
+// PutWithin of key through this handle would answer before anything is sent, and nil when a write
+// of key would reach the bucket. It sends nothing itself.
 //
 // It is for a caller that builds a key from text it does not control and must know, before it
 // acts, whether this build can ever write that key, rather than meet the refusal partway through
@@ -1048,12 +1201,29 @@ func (kv KeyValue) RefusesWrite(key string) error {
 	return nil
 }
 
+// RefusesDelete answers the refusal a Delete of key through this handle would answer before
+// anything is sent, and nil when a delete of key would reach the bucket. It sends nothing itself.
+//
+// A caller counting writes sent asks this before counting a delete, so a key refused locally takes
+// no count. A delete's bound (putOverhead) is wider than a write's (watchOverhead), so a key
+// RefusesWrite refuses may still be deleted. TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers
+// pins this answer against the refusal a real Delete answers, including nats.go's key alphabet.
+func (kv KeyValue) RefusesDelete(key string) error {
+	if err := kv.deleteCheck(key); err != nil {
+		return err
+	}
+	if !natsKeyValid(key) {
+		return invalidKey(key, nats.ErrInvalidKey)
+	}
+	return nil
+}
+
 // natsKeyValid copies nats.go's keyValid, which every KV call there runs on
 // an exact key, refusing it locally without sending anything: a key is valid when it is not empty,
 // neither starts nor ends in a dot, and holds only `-`, `/`, `_`, `=`, `.`, a letter or a digit
 // (its `validKeyRe`). The copy exists because keyValid is unexported, so a caller that asks
-// what a read or a write would be refused for (RefusesRead, RefusesWrite) cannot ask nats.go
-// itself.
+// what a read, write or delete would be refused for (RefusesRead, RefusesWrite, RefusesDelete)
+// cannot ask nats.go itself.
 func natsKeyValid(key string) bool {
 	if key == "" || key[0] == '.' || key[len(key)-1] == '.' {
 		return false
@@ -1080,7 +1250,7 @@ func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.Put(key, value) }))
+	revision, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.Put(key, value) }))
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -1088,7 +1258,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.PutString(key, value) }))
+	revision, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.PutString(key, value) }))
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -1102,7 +1272,7 @@ func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.Create(key, value) }))
+	revision, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.Create(key, value) }))
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -1118,12 +1288,207 @@ func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error)
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := refusedAfterOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.Update(key, value, last) }))
-	if errors.Is(err, nats.ErrKeyRevisionMismatch) && !errors.Is(err, nats.ErrKeyExists) {
-		err = fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
-	}
-	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+	revision, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.Update(key, value, last) }))
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(err)))
 }
+
+// existsOnMismatch is an Update's refusal matching nats.ErrKeyExists whichever wrong-last-sequence
+// code the stream sent (Update).
+func existsOnMismatch(err error) error {
+	if errors.Is(err, nats.ErrKeyRevisionMismatch) && !errors.Is(err, nats.ErrKeyExists) {
+		return fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+	}
+	return err
+}
+
+// GetWithin is Get under ctx: the same read of key's latest value, made through the bucket's
+// jetstream handle, whose calls take a context, where Get's goes through the legacy handle, whose
+// calls take none and wait out its JetStream MaxWait on the wall clock. So the read ends with ctx,
+// and a caller that bounds each of its calls on a clock of its own hands that bound in, shown to
+// nats.go as a deadline it can read (clock.WithShownTimeout): the jetstream package bounds a call
+// whose context reports none by a wait of its own, on the wall clock. A ctx that has ended sends
+// nothing, and one that ends first is the read's error, context.DeadlineExceeded or
+// context.Canceled, which a refusal the server reported for the read replaces (refusedAfterOn).
+//
+// Everything else is Get's: the key's check before anything is sent, and the answer in Get's
+// vocabulary (legacyAnswer), a key the bucket does not hold, or whose newest entry is a delete or
+// purge marker, being nats.ErrKeyNotFound. A handle that reads every key from the stream's leader
+// (readsFromLeader, an edge listener's) reads it so here too, under ctx (GetFromLeader): the
+// jetstream handle, built from the stream's AllowDirect, would send a direct get, which that
+// listener's grant does not hold.
+func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if kv.readsFromLeader() {
+		return kv.GetFromLeader(ctx, key)
+	}
+	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
+		return nil, err
+	}
+	entry, err := refusedAfterOn(kv, kv.getSubjects(key), func() (jetstream.KeyValueEntry, error) {
+		return watchedOn(ctx, kv.owner, kv.Conn(), func() (jetstream.KeyValueEntry, error) { return kv.watch.Get(ctx, key) })
+	})
+	if err != nil {
+		return nil, kvAnswer(key, legacyAnswer(err))
+	}
+	return jetstreamEntry{entry}, nil
+}
+
+// CreateWithin is Create under ctx, made through the bucket's jetstream handle as GetWithin is
+// Get's: the jetstream package's Create is the legacy one's, a write at revision 0 and, when the
+// stream refuses it, a read of the key and a write over its delete or purge marker at the
+// marker's revision (nats.go@v1.55.0 jetstream/kv.go:1063-1094), and each of its requests ends
+// with ctx: noStreamMargin before ctx's deadline, or when ctx is canceled, and a create no stream
+// took is sent again within that bound and the handle's noStreamWait (writtenWithin). Its checks and
+// answers are Create's: the write bound on key, a value the bus refuses for its size named
+// ErrTooLarge (tooLarge), and a key holding a live value refused with nats.ErrKeyExists under
+// either wrong-last-sequence code, 10071 or 10164 (legacyAnswer), which IsCASConflict reads. A
+// handle that reads every key from the stream's leader (readsFromLeader) reads the marker from
+// the leader instead (createFromLeader), as its legacy Create does (streamMessageReads.Create).
+func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
+	if err := kv.write(key); err != nil {
+		return 0, err
+	}
+	create := func(sends context.Context) (uint64, error) {
+		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Create(sends, key, value) })
+	}
+	if kv.readsFromLeader() {
+		create = func(sends context.Context) (uint64, error) { return kv.createFromLeader(sends, key, value) }
+	}
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), create)
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
+}
+
+// createFromLeader is the jetstream handle's Create for a handle that reads every key from the
+// stream's leader, under ctx, as streamMessageReads.Create is the legacy one's: a write at
+// revision 0 and, when the stream refuses it, a write over the key's delete or purge marker at
+// the marker's revision, read from the leader (NewestFromLeader), never with the direct get the
+// jetstream package's Create sends. A key whose newest message is a live value is refused with
+// jetstream.ErrKeyExists beside the stream's wrong-last-sequence answer, as that Create refuses it.
+// Each write is waited for beside the watch of its connection (watchedOn); the marker read is the
+// leader read's own, which a read the server holds ends with ctx, and the Create then answers the
+// first write's refusal. A watch around the whole Create would end at ctx too, with ctx's error,
+// ahead of that answer.
+func (kv KeyValue) createFromLeader(ctx context.Context, key string, value []byte) (uint64, error) {
+	update := func(last uint64) (uint64, error) {
+		return watchedOn(ctx, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(ctx, key, value, last) })
+	}
+	revision, err := update(0)
+	if err == nil {
+		return revision, nil
+	}
+	if newest, readErr := kv.NewestFromLeader(ctx, key); readErr == nil && newest.Operation() != nats.KeyValuePut {
+		return update(newest.Revision())
+	}
+	// The jetstream package's Update names either wrong-last-sequence code its revision mismatch.
+	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
+		return 0, fmt.Errorf("%w: %w", err, jetstream.ErrKeyExists)
+	}
+	return 0, err
+}
+
+// UpdateWithin is Update under ctx, made through the bucket's jetstream handle as GetWithin is
+// Get's: a write of value under key only while the key's newest entry is the one at revision last,
+// and at last 0 only while the key has no entry at all (the jetstream package's Update sends
+// Nats-Expected-Last-Subject-Sequence for every revision, 0 included, as the legacy one does),
+// sent again while no stream takes it within ctx and the handle's noStreamWait, each send under a
+// context that ends noStreamMargin before ctx's deadline (writtenWithin). Its checks and answers are
+// Update's: the write bound on key, a value the bus refuses for its size named ErrTooLarge, and a
+// refusal matching nats.ErrKeyExists and nats.ErrKeyRevisionMismatch whichever wrong-last-sequence
+// code the stream sent.
+func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if err := kv.write(key); err != nil {
+		return 0, err
+	}
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) {
+		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+	})
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
+}
+
+// PutWithin is Put under ctx, made through the bucket's jetstream handle as GetWithin is Get's: a
+// write of value under key whatever the key holds, held to the write bound, and a value the bus
+// refuses for its size named ErrTooLarge (tooLarge). A put no stream took is sent again within
+// ctx and the handle's noStreamWait, each send under a context that ends noStreamMargin before
+// ctx's deadline (writtenWithin).
+func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uint64, error) {
+	if err := kv.write(key); err != nil {
+		return 0, err
+	}
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) {
+		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Put(sends, key, value) })
+	})
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
+}
+
+// readsFromLeader reports whether kv's legacy handle states that it reads every key from the
+// stream's leader (statedReads): an edge listener's (streamMessageReads, WithStreamMessageReads),
+// whose grant holds no direct get. The jetstream handle sends each read of a key of an AllowDirect
+// bucket as a direct get, so a call through it that reads a key (GetWithin, CreateWithin) reads
+// from the leader on such a handle. It is a type assertion, so a read pays nothing for it.
+func (kv KeyValue) readsFromLeader() bool {
+	stated, ok := kv.legacy.(statedReads)
+	return ok && !stated.readsDirectly()
+}
+
+// jetstreamEntry is an entry the bucket's jetstream handle read, as the nats.KeyValueEntry the
+// legacy handle's Get answers: the same bucket, key, value, revision, time and delta, and its
+// operation in the legacy package's type, whose values are the jetstream package's
+// (nats.go@v1.55.0 kv.go:309-315, jetstream/kv.go:455-470).
+type jetstreamEntry struct{ jetstream.KeyValueEntry }
+
+var _ nats.KeyValueEntry = jetstreamEntry{}
+
+func (e jetstreamEntry) Operation() nats.KeyValueOp {
+	return nats.KeyValueOp(e.KeyValueEntry.Operation())
+}
+
+// legacyAnswers are the jetstream package's errors for a call on a key that a caller of the legacy
+// handle matches under the legacy package's names, each beside that name.
+var legacyAnswers = [...]struct{ jetstream, legacy error }{
+	{jetstream.ErrKeyNotFound, nats.ErrKeyNotFound},
+	{jetstream.ErrKeyExists, nats.ErrKeyExists},
+	{jetstream.ErrKeyRevisionMismatch, nats.ErrKeyRevisionMismatch},
+}
+
+// legacyAnswer is err, the answer of a call through the bucket's jetstream handle, as it matches
+// the errors a caller of the legacy handle's calls matches: nats.ErrKeyNotFound for a key the
+// bucket does not hold, nats.ErrKeyExists for a create over a live value, which the jetstream
+// package names under either wrong-last-sequence code, nats.ErrKeyRevisionMismatch for an update
+// at another revision, and, for an answer the server sent (a *jetstream.APIError), a *nats.APIError
+// with the same status, code and description, so errors.As reads it and nats.ErrKeyExists (10071),
+// IsCASConflict (10071 and 10164) and tooLarge (10054) match it by its code. Its text is err's own,
+// which spells each of them as the legacy handle's answer does, and err stays in the chain, so a
+// caller that reads the jetstream package's error still finds it. Any other err - nil, a context's
+// end, a send the connection refused (Reconnecting), a key outside nats.go's alphabet
+// (invalidKey), a value past the server's max payload (nats.ErrMaxPayload, which the connection
+// answers on either handle) - is returned as it is.
+func legacyAnswer(err error) error {
+	if err == nil {
+		return nil
+	}
+	errs := []error{err}
+	// Place the server's API error before any sentinel: nats.ErrKeyExists unwraps to a bare
+	// 10071 *nats.APIError with no description, so putting it first would hide the server's
+	// code (such as 10164) and description from errors.As.
+	if apiErr, ok := errors.AsType[*jetstream.APIError](err); ok {
+		errs = append(errs, &nats.APIError{Code: apiErr.Code, ErrorCode: nats.ErrorCode(apiErr.ErrorCode), Description: apiErr.Description})
+	}
+	for _, known := range legacyAnswers {
+		if errors.Is(err, known.jetstream) {
+			errs = append(errs, known.legacy)
+		}
+	}
+	if len(errs) == 1 {
+		return err
+	}
+	return legacyNamed{errs: errs}
+}
+
+// legacyNamed is an answer of the jetstream handle, errs[0], beside the legacy errors it is
+// (legacyAnswer): its text is the answer's own, and it unwraps to every one of them.
+type legacyNamed struct{ errs []error }
+
+func (e legacyNamed) Error() string   { return e.errs[0].Error() }
+func (e legacyNamed) Unwrap() []error { return e.errs }
 
 // IsCASConflict reports whether err is JetStream's refusal of a conditional write over a record
 // another write moved, as opposed to a transport or storage failure: a Create of a key that is
@@ -1150,11 +1515,38 @@ func IsCASConflict(err error) bool {
 var wrongLastSequenceReplicated = &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
 
 func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
+	if err := kv.deleteCheck(key); err != nil {
+		return err
+	}
+	_, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) }))
+	return kvAnswer(key, err)
+}
+
+// DeleteWithin is Delete under ctx, made through the bucket's jetstream handle as GetWithin is
+// Get's: the key's check Delete makes before anything is sent, then a delete marker written under
+// key, sent again while no stream takes it within ctx and the handle's noStreamWait, each send
+// under a context that ends noStreamMargin before ctx's deadline, and at once when ctx is canceled
+// (writtenWithin). Its answer is Delete's (kvAnswer, legacyAnswer). It takes the jetstream
+// package's delete options, which the jetstream handle reads, since a nats.DeleteOpt cannot be read
+// outside nats.go to build them, and a caller uses it in one of two forms:
+//
+//   - DeleteWithin(ctx, key) deletes key whatever it holds, as Delete(key) does;
+//   - DeleteWithin(ctx, key, jetstream.LastRevision(revision)) deletes key only while its newest
+//     entry is still the one at revision, as Delete(key, nats.LastRevision(revision)) does. A
+//     delete the bucket refuses at that revision is a compare-and-swap conflict under either
+//     wrong-last-sequence code, 10071 or 10164, which IsCASConflict reads (legacyAnswer). It
+//     makes no second delete: a caller that may meet a record the server wrote deletes with
+//     DeleteAt, which sends each of its deletes through this form.
+func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
-	_, err := refusedAfterOn(kv, kv.keySubjects(key), watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) }))
-	return kvAnswer(key, err)
+	_, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (struct{}, error) {
+		return watchedOn(sends, kv.owner, kv.Conn(), func() (struct{}, error) {
+			return struct{}{}, kv.watch.Delete(sends, key, opts...)
+		})
+	})
+	return kvAnswer(key, legacyAnswer(err))
 }
 
 // ReadStored is key's newest record, read by a direct get and read again from the stream's leader
@@ -1187,7 +1579,8 @@ func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(val
 // sequence, at the sequence it is stored at, so it is deleted there like any other record. A delete
 // the bucket refuses at that revision is a write that landed between the read and the delete, and
 // the refusal stands, that writer's record kept (DeleteAt), unless DeleteAt's own leader read finds
-// a record the server wrote since, which it deletes and this answers as LeaderServerWritten. A
+// a record the server wrote since, which it deletes and this answers as LeaderServerWritten. If
+// DeleteAt's leader read fails, DeleteAtRead returns that read's error rather than the refusal. A
 // writer's put the leader answers can still be no record of key - a writer of the bucket can store
 // a copy of another key's value under it, another session's manifest among them - so a caller acts
 // on the value only behind a guard of its own (store's deleteInterest deletes chunks only for a
@@ -1204,11 +1597,16 @@ func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(val
 // that key is deleted at no revision, answered as the zero LeaderEntry, which removes a key an
 // earlier build stored past the write bound, and a key outside the alphabet is refused by the delete
 // too.
+//
+// Every delete it makes goes under ctx: the one after a refused read is DeleteWithin's unfenced
+// form, DeleteWithin(ctx, key), and the rest are DeleteAt's, so none of it is sent once ctx is
+// canceled, nor after ctx's deadline while the lag of a deadline's timer stays under
+// noStreamMargin (writtenWithin).
 func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, error) {
 	leader, err := kv.ReadFromLeader(ctx, key)
 	switch {
 	case errors.Is(err, ErrRefused):
-		return LeaderEntry{}, kv.Delete(key)
+		return LeaderEntry{}, kv.DeleteWithin(ctx, key)
 	case err != nil:
 		return LeaderEntry{}, err
 	case leader.Kind == LeaderAbsent || leader.Kind == LeaderMarker:
@@ -1227,28 +1625,31 @@ func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, e
 // revision the delete landed at. A delete the bucket refuses as a compare-and-swap conflict
 // (IsCASConflict: wrong last sequence, 10071, or 10164 from a replicated bucket whose winning write
 // is still being replicated) is followed by one read of the key from the stream's
-// leader: a record the server wrote (ReadFromLeader, LeaderServerWritten), which a direct get reports at another
+// leader: a failed leader read returns its own error with revision, not the preceding
+// compare-and-swap refusal, because the caller cannot judge a conflict it could not read; a record
+// the server wrote (ReadFromLeader, LeaderServerWritten), which a direct get reports at another
 // stream's sequence however its value reads, is deleted at the sequence it is stored at and that
 // sequence returned; any other compare-and-swap refusal is returned as its error with revision, a
-// write that landed between the read and the delete being kept. A failed leader read returns its
-// own error, not the preceding CAS refusal: its caller cannot judge a conflict it could not read.
-// A delete refused for any other reason is that error.
+// write that landed between the read and the delete being kept. A delete refused for any other
+// reason is that error. Each of its deletes, the first and the one after that read, is
+// DeleteWithin's fenced form under ctx, DeleteWithin(ctx, key, jetstream.LastRevision(revision)),
+// so none of it is sent once ctx is canceled, nor after ctx's deadline while the lag of a
+// deadline's timer stays under noStreamMargin (writtenWithin).
 func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (uint64, error) {
-	err := kv.Delete(key, nats.LastRevision(revision))
+	err := kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
 	if err == nil || !IsCASConflict(err) {
 		return revision, err
 	}
 	// A record the server wrote, which a direct get reports at another stream's sequence however
 	// its value reads (ReadFromLeader, LeaderServerWritten), is deleted at the sequence the leader
-	// reports it stored at, fenced there. Any other newest message - a writer's record, a marker,
-	// none - leaves the refusal standing for the caller to answer. A failed read says nothing of
-	// that newest message, and its failure must reach the caller rather than trigger a CAS retry.
+	// reports it stored at, fenced there. Any other newest message - a writer's record, a marker, none -
+	// leaves the refusal standing for the caller to answer.
 	leader, readErr := kv.ReadFromLeader(ctx, key)
 	if readErr != nil {
 		return revision, readErr
 	}
 	if leader.WrittenByServer() {
-		return leader.Revision, kv.Delete(key, nats.LastRevision(leader.Revision))
+		return leader.Revision, kv.DeleteWithin(ctx, key, jetstream.LastRevision(leader.Revision))
 	}
 	return revision, err
 }
@@ -1257,7 +1658,7 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
-	_, err := refusedAfterOn(kv, kv.keySubjects(key), watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) }))
+	_, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) }))
 	return kvAnswer(key, err)
 }
 
@@ -1304,13 +1705,14 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // intake's flush of its hand-backs (delivery's flushHandBacks). A read of roles.Buckets is not a
 // Bounded call: it is bounded on its client's connection (BoundedOnConnection), which waits for
 // that client's connection before it starts the read. The listener's flush that /healthz and
-// /readyz share passes a nil conn too (cmd/listener busAnswers): a flush takes nats.go's connection lock
-// before it waits on its context, and again to forget its PING once that context ends, so a
-// reconnect's handshake would otherwise hold the check past its budget. A call on a bucket
+// /readyz share passes a nil conn too (cmd/listener busAnswers): a flush takes nats.go's
+// connection lock before it waits on its context, and again to forget its PING once that context
+// ends, so a reconnect's handshake would otherwise hold the check past its budget. A call on a bucket
 // handle that must also end at its connection's loss is BoundedOn, which waits for the connection
 // as this does before it starts the call.
-// A stored JetStream publish (sendStored) and a legacy JetStream read (namedRead) pass a nil conn
-// too: nats.go takes its connection lock to remove the request's reply entry when ctx ends.
+// A stored JetStream publish (sendStored), a legacy JetStream read (namedRead) and the request
+// RequestOnConnection makes pass a nil conn too: nats.go takes its connection lock to remove the
+// request's reply entry when ctx ends.
 //
 // Once call has started, answered is false when ctx ended first, and err is then ctx's error; the
 // abandoned call runs on to its own end and its answer is dropped. So a write or a delete that was
@@ -1405,11 +1807,12 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 // ReadHistory reads every revision of key the bucket holds, oldest first, through a watch of the key
 // with its history included (WatchKeys), the watch nats.go's History runs on the legacy watcher
 // (KeyValue says why that one never runs), read through firstDelivery. ctx bounds the whole read,
-// the watch's create included: nats.go ends the watch's subscription when ctx ends. A key with no
-// revision is nats.ErrKeyNotFound, as nats.go's History answers. A watch that ends before it has
-// delivered every revision -- ctx ended, or its subscription did -- is an error rather than the
-// revisions that arrived, which is what nats.go's History would return: a caller that takes the
-// last one for the key's latest would take an older revision for it.
+// the watch's create included: nats.go ends the watch's subscription when ctx ends, and the read
+// answers ctx's end as it comes, whether or not the watcher's updates ever close (firstDelivery).
+// A key with no revision is nats.ErrKeyNotFound, as nats.go's History answers. A watch that ends
+// before it has delivered every revision -- ctx ended, or its subscription did -- is an error
+// rather than the revisions that arrived, which is what nats.go's History would return: a caller
+// that takes the last one for the key's latest would take an older revision for it.
 func (kv KeyValue) ReadHistory(ctx context.Context, key string) ([]jetstream.KeyValueEntry, error) {
 	var entries []jetstream.KeyValueEntry
 	complete, err := kv.firstDelivery(ctx, key, func(entry jetstream.KeyValueEntry) {
@@ -1435,14 +1838,20 @@ func (kv KeyValue) ReadHistory(ctx context.Context, key string) ([]jetstream.Key
 // delivery with. It is the one read of a watch's first delivery, ReadHistory's and newestWatched's
 // for HeldEntries, so the rules such a read keeps hold in one place. The watch runs in a context
 // derived from ctx and cancelled as the read returns, since nats.go parks a goroutine on the
-// watch's context until it ends (WatchKeys). At the nil entry the watch is stopped and read until
-// its updates close (DrainWatcher), on a goroutine of its own so the caller has its answer without
-// waiting for the subscription's end: nats.go's delivery blocks on a full 256-entry buffer holding
-// the watcher's lock, so a watcher stopped and left unread parks its subscription's goroutine for
-// good. It answers WatchKeys' error unchanged, and complete false with no error where the updates
-// close before the nil entry, because ctx ended or the watch's subscription did. The caller reads
-// its own ctx to tell the two apart, since the watch's context ends before the read returns only
-// when ctx does, and words its own error, naming what it read and how much of it arrived.
+// watch's context until it ends (WatchKeys). The nil entry makes the read complete.
+// A watcher stop sends a consumer delete under JetStream's own wait, which ctx cannot end.
+// Stop therefore runs separately. A completed read waits for it only while ctx remains live,
+// then returns its completed result. Its drain reads while Stop runs, joins the stop and
+// keeps the bounded tail (drainAfterStop).
+//
+// nats.go's delivery blocks on a full 256-entry buffer holding the watcher's lock, so a stopped
+// watcher left unread parks its subscription's goroutine for good. A watcher whose context
+// ended during creation can also leave updates that never close (AbandonedWatcherDrain).
+//
+// WatchKeys' error is returned unchanged. Before the nil entry, ctx ending or updates closing
+// returns complete false with no error. The caller reads its own ctx to distinguish those cases
+// and name its error. When ctx ends the read, retirement owns that incomplete watch and does not
+// hold the caller (retireRead).
 func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jetstream.KeyValueEntry), opts ...jetstream.WatchOpt) (complete bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -1450,24 +1859,108 @@ func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jet
 	if err != nil {
 		return false, err
 	}
-	for entry := range watcher.Updates() {
-		if entry != nil {
-			take(entry)
-			continue
+	updates := watcher.Updates()
+	for {
+		select {
+		case <-ctx.Done():
+			go kv.retireRead(watcher, updates)
+			return false, nil
+		case entry, open := <-updates:
+			switch {
+			case !open:
+				return false, nil
+			case entry != nil:
+				take(entry)
+			default:
+				stopped := stopAside(watcher)
+				go kv.drainAfterStop(updates, stopped)
+				select {
+				case <-stopped:
+				case <-ctx.Done():
+				}
+				return true, nil
+			}
 		}
-		_ = watcher.Stop()
-		go DrainWatcher(watcher)
-		return true, nil
 	}
-	return false, nil
 }
 
 // DrainWatcher reads watcher's updates until nats.go closes them, which it does once the
 // subscription a stop ended has delivered what it held: nats.go's delivery blocks holding the
 // watcher's lock on a full 256-entry buffer, so a watcher stopped and left unread parks its
-// subscription's goroutine for good. firstDelivery (the reads of ReadHistory and HeldEntries),
-// kvwatch's scans and the watchers kvwatch stops all read theirs through it.
+// subscription's goroutine for good.
 func DrainWatcher(watcher jetstream.KeyWatcher) {
 	for range watcher.Updates() {
+	}
+}
+
+// AbandonedWatcherDrain bounds how long the retirement of a watcher no caller keeps goes on reading
+// its entries after its stop returns: the bus's (drainAfterStop, for retireWatcher and
+// firstDelivery) and kvwatch's (retireWithin and scanFirstDelivery). nats.go closes a watcher's
+// updates once its subscription has delivered what it holds, which a stopped subscription does
+// well inside this.
+// But a watch whose context ended after the server answered its consumer's create and before
+// nats.go's WatchFiltered set the handler that closes the updates (jetstream/kv.go 1356-1368) gets
+// a watcher whose updates nothing ever closes, and a read that waited for their close would park
+// for the life of the process. No caller keeps such a watcher, so what it delivers is dropped
+// either way: the bound only ends the read (kvwatch's TestAnAbandonedWatchersDiscardEnds).
+const AbandonedWatcherDrain = time.Second
+
+// retireWatcher retires watcher, which no caller holds: a watch a refusal answered first
+// (watchRefused) or whose request wait passed first (watchWithin). It is retireRead of the
+// watcher's updates, taken on the retirement's own goroutine.
+func (kv KeyValue) retireWatcher(watcher jetstream.KeyWatcher) {
+	kv.retireRead(watcher, watcher.Updates())
+}
+
+// retireRead retires watcher, whose updates its caller has already taken from it (updates), so
+// no retirement takes them a second time: it stops the watcher on a goroutine of its own and reads
+// and drops updates while the stop runs and after it (drainAfterStop).
+func (kv KeyValue) retireRead(watcher jetstream.KeyWatcher, updates <-chan jetstream.KeyValueEntry) {
+	kv.drainAfterStop(updates, stopAside(watcher))
+}
+
+// A watcher stop sends its consumer delete under JetStream's own wait, not the read's context.
+// Running it separately lets the read honor cancellation while retirement still joins the stop.
+func stopAside(watcher jetstream.KeyWatcher) <-chan struct{} {
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = watcher.Stop()
+	}()
+	return stopped
+}
+
+// drainAfterStop drops updates while the stop runs, then drains the stopped watcher within its
+// bound. An updates channel that closes first still leaves this goroutine joining the stop.
+func (kv KeyValue) drainAfterStop(updates <-chan jetstream.KeyValueEntry, stopped <-chan struct{}) {
+	for {
+		select {
+		case _, open := <-updates:
+			if !open {
+				<-stopped
+				return
+			}
+		case <-stopped:
+			kv.drainStopped(updates)
+			return
+		}
+	}
+}
+
+// drainStopped drops the remaining updates after Stop returned. The existing abandoned-watcher
+// bound runs on the owning client's clock and also ends a channel that nats.go never closes.
+func (kv KeyValue) drainStopped(updates <-chan jetstream.KeyValueEntry) {
+	bound := kv.owner.ownClock().NewTimer(AbandonedWatcherDrain)
+	defer bound.Stop()
+	expired := bound.C()
+	for {
+		select {
+		case _, open := <-updates:
+			if !open {
+				return
+			}
+		case <-expired:
+			return
+		}
 	}
 }

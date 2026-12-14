@@ -23,6 +23,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun"
 import { nkeys } from "nats"
+import { z } from "zod"
 import codexMarketplace from "../../../.agents/plugins/marketplace.json" with { type: "json" }
 import marketplace from "../../../.claude-plugin/marketplace.json" with { type: "json" }
 import plugin from "../.claude-plugin/plugin.json" with { type: "json" }
@@ -54,6 +55,7 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
+import { recordTakenMessage } from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -71,6 +73,7 @@ import {
 } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { recordedTakes } from "./recorded-takes"
 import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -301,11 +304,12 @@ function listenerSend(
     readonly recipient: string
     readonly mode?: "steer" | "aside" | "btw"
     readonly body?: string
+    readonly issueKey?: string
   },
 ): string {
   const recipient = direct?.recipient ?? "ses_claude"
   const messageId = direct?.messageId ?? "33333333-3333-4333-8333-333333333333"
-  const issueKey = direct === undefined ? "CORE-1" : null
+  const issueKey = direct?.issueKey ?? (direct === undefined ? "CORE-1" : null)
   const mode = direct === undefined ? "aside" : (direct.mode ?? "steer")
   return JSON.stringify({
     event_id: `evt-${send}`,
@@ -376,37 +380,41 @@ async function paneSendHarness(
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: keyedLayer(async (request: Request) => {
-      const { pathname: path, search } = new URL(request.url)
-      if (request.method === "GET" && path === "/api/v1/agents/ses_claude/artifacts/picture") {
-        pictureReads.push(path)
-        await options.pictureGate
-        return new Response(null, { status: 404 })
-      }
-      const repliedTo = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(path)?.[1]
-      if (request.method === "POST" && repliedTo !== undefined) {
-        replies.push({ messageId: repliedTo, query: search, request: await request.json() })
-        await options.replyGate
-        return Response.json({})
-      }
-      const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
-      if (request.method !== "POST" || messageId === undefined) {
-        return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
-      }
-      const body: unknown = await request.json()
-      const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, identity.id))
-      accepts.push({ messageId, request: body, handled })
-      if (options.acceptGate?.messageId === messageId) await options.acceptGate.waiting
-      return Response.json({
-        message_id: messageId,
-        body:
-          options.acceptedBody ??
-          (options.pictureGate === undefined
-            ? `stored ${messageId}`
-            : `stored ${messageId} ![picture](dispatch://agent/ses_claude/artifact/picture@v1)`),
-        delivery: "steer",
-      })
-    }),
+    fetch: keyedLayer(
+      async (request: Request) => {
+        const { pathname: path, search } = new URL(request.url)
+        if (request.method === "GET" && path === "/api/v1/agents/ses_claude/artifacts/picture") {
+          pictureReads.push(path)
+          await options.pictureGate
+          return new Response(null, { status: 404 })
+        }
+        const repliedTo = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(path)?.[1]
+        if (request.method === "POST" && repliedTo !== undefined) {
+          const body = z.record(z.string(), z.unknown()).parse(await request.json())
+          replies.push({ messageId: repliedTo, query: search, request: body })
+          await options.replyGate
+          return Response.json({})
+        }
+        const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
+        if (request.method !== "POST" || messageId === undefined) {
+          return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
+        }
+        const body: unknown = await request.json()
+        const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, identity.id))
+        accepts.push({ messageId, request: body, handled })
+        if (options.acceptGate?.messageId === messageId) await options.acceptGate.waiting
+        return Response.json({
+          message_id: messageId,
+          body:
+            options.acceptedBody ??
+            (options.pictureGate === undefined
+              ? `stored ${messageId}`
+              : `stored ${messageId} ![picture](dispatch://agent/ses_claude/artifact/picture@v1)`),
+          delivery: "steer",
+        })
+      },
+      { judged: (response) => response.ok },
+    ),
   })
   try {
     process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
@@ -434,10 +442,11 @@ async function paneSendHarness(
         handoffPid,
         notifier,
         ...(options.host === "Codex" ? { userAgent: CODEX_ENVOY_USER_AGENT } : {}),
-        router: (state, reply) => {
+        router: (state, reply, taken) => {
           const shared = {
             dispatch: (ms: number) => userTurnDispatchClient(identity, configFile, ms),
             reply,
+            taken,
             sessionId: () => identity.id,
             state,
             warn: () => undefined,
@@ -455,7 +464,6 @@ async function paneSendHarness(
                   ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
                 })
               },
-              expect: () => undefined,
             })
           }
           return createUserTurnRouter({
@@ -586,7 +594,12 @@ for (const first of ["Send", "card"] as const) {
   })
 }
 
-function movedSendReply(messageId: string, recipient: string, body = MOVED_ACCEPTED_SEND_REPLY) {
+function movedSendReply(
+  messageId: string,
+  recipient: string,
+  body = MOVED_ACCEPTED_SEND_REPLY,
+  outcome?: "not_sent",
+) {
   return {
     messageId,
     query: "",
@@ -594,6 +607,7 @@ function movedSendReply(messageId: string, recipient: string, body = MOVED_ACCEP
       actor: { kind: "session", id: recipient },
       attempt: 1,
       body,
+      ...(outcome === undefined ? {} : { command_outcome: outcome }),
     },
   }
 }
@@ -811,44 +825,56 @@ for (const host of ["Claude Code", "Codex"] as const) {
       nats,
       replies,
       secondWrite,
+      sideTurns,
       stateDirectory,
       stop,
       writes,
-    } = await paneSendHarness({ host, acceptedBody: "/compact", replyGate: reply.promise })
+    } = await paneSendHarness({
+      host,
+      acceptedBody: "/compact",
+      replyGate: reply.promise,
+    })
     const recipient = "ses_claude"
-    // The frame says "Run the migration". Only Dispatch's accepted body is a command.
-    const command = listenerSend("command", { messageId: FIRST_SEND, recipient })
+    const key = handledAttemptKey(FIRST_SEND, 1)
+    const file = userTurnStateFile(stateDirectory, recipient)
+    // Dispatch's stored body decides whether the message is a command, not the frame.
+    const command = listenerSend("command", {
+      messageId: FIRST_SEND,
+      recipient,
+      body: "Run the migration",
+    })
     try {
       relayed(nats, 1, deliveryRaw)
       await waitFor(async () => writes.length === 1, "the old session's card to start writing")
       const storedAt = relayed(nats, 2, command)
-      await waitFor(async () => accepts.length === 1, "Dispatch to take the slash command accept")
-      expect(accepts[0]?.request).toEqual({
-        actor: { kind: "session", id: recipient },
-        ...expectedRelayTiming(accepts[0]?.request, storedAt),
-      })
+      await waitFor(
+        async () => (await readUserTurnState(file)).commands[0]?.[1] === "queued",
+        "the accepted slash command receipt to reach disk",
+      )
+      expect(accepts.map(({ request }) => request)).toEqual([
+        {
+          actor: { kind: "session", id: recipient },
+          ...expectedRelayTiming(accepts[0]?.request, storedAt),
+        },
+      ])
       expect(replies).toEqual([])
       expect(modCalls).toEqual([])
 
       await move("ses_new")
       await waitFor(async () => replies.length === 1, "the slash command refusal to reach Dispatch")
-      const refusal = {
-        messageId: FIRST_SEND,
-        query: "",
-        request: {
-          actor: { kind: "session", id: recipient },
-          attempt: 1,
-          body: "The message was not sent: this session closed before the command ran.",
-        },
-      }
+      const refusal = movedSendReply(
+        FIRST_SEND,
+        recipient,
+        "The message was not sent: this session closed before the command ran.",
+        "not_sent",
+      )
       expect(replies).toEqual([refusal])
       expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
+      expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
       expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
       reply.resolve()
       expect(await nats.settled("_INBOX.2")).toBe("done")
-      expect(
-        (await readUserTurnState(userTurnStateFile(stateDirectory, recipient))).commands,
-      ).toEqual([[handledAttemptKey(FIRST_SEND, 1), "answered"]])
+      expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
 
       await move(recipient)
       firstWrite.resolve()
@@ -860,6 +886,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
       expect(await nats.settled("_INBOX.4")).toBe("done")
       expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42", "evt-role-7"])
       expect(modCalls).toEqual([])
+      expect(sideTurns).toEqual([])
       expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
       expect(replies).toEqual([refusal])
     } finally {
@@ -877,7 +904,17 @@ for (const host of ["Claude Code", "Codex"] as const) {
         recipient,
         body: "/compact",
       })
-      const live = await paneSendHarness({ host, acceptedBody: "/compact" })
+      // A replay may lie about both the body and mode; neither can change the receipt.
+      const replay = listenerSend("command-restart", {
+        messageId: FIRST_SEND,
+        recipient,
+        body: "/",
+        mode: "aside",
+      })
+      const live = await paneSendHarness({
+        host,
+        acceptedBody: "/compact",
+      })
       const stateDirectory = scratchState()
       const restoredFile = userTurnStateFile(stateDirectory, recipient)
       try {
@@ -901,29 +938,32 @@ for (const host of ["Claude Code", "Codex"] as const) {
         }
         // Restore only what a hard stop leaves in the turn file, not the graceful-close
         // refusal or any delivery ledger that already records the frame as done.
-        const snapshot = await readFile(file, "utf8")
-        expect(JSON.parse(snapshot)).toEqual({
+        const snapshot = JSON.parse(await readFile(file, "utf8"))
+        expect(snapshot).toEqual({
           handled: [key],
           commands: [[key, status]],
           rows: [],
         })
         await mkdir(dirname(restoredFile), { recursive: true })
-        await writeFile(restoredFile, snapshot)
+        await writeFile(restoredFile, JSON.stringify(snapshot))
       } finally {
         await live.stop()
       }
 
-      const resumed = await paneSendHarness({ host, stateDirectory })
+      const resumed = await paneSendHarness({ host, stateDirectory, acceptedBody: "/compact" })
       try {
-        relayed(resumed.nats, 1, command, recipient, 2)
+        relayed(resumed.nats, 1, replay, recipient, 2)
         expect(await resumed.nats.settled("_INBOX.1")).toBe("done")
-        relayed(resumed.nats, 2, command, recipient, 3)
+        relayed(resumed.nats, 2, replay, recipient, 3)
         expect(await resumed.nats.settled("_INBOX.2")).toBe("done")
         expect(resumed.accepts).toEqual([])
         expect(resumed.modCalls).toEqual([])
+        expect(resumed.sideTurns).toEqual([])
         expect(resumed.writes).toEqual([])
         expect(resumed.replies).toEqual(
-          status === "queued" ? [movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL)] : [],
+          status === "queued"
+            ? [movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL, "not_sent")]
+            : [],
         )
         expect((await readUserTurnState(restoredFile)).commands).toEqual([
           [key, status === "queued" ? "answered" : "started"],
@@ -962,7 +1002,9 @@ test("a held slash command replay refusal does not delay the next Claude Code ho
 
     reply.resolve()
     expect(await nats.settled("_INBOX.1")).toBe("done")
-    expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL)])
+    expect(replies).toEqual([
+      movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL, "not_sent"),
+    ])
     expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
   } finally {
     reply.resolve()
@@ -1791,6 +1833,58 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
   }
 })
 
+test("a replacement Claude session posts the reply without the old command's outcome", async () => {
+  const sent: { readonly url: string; readonly body: unknown }[] = []
+  const server = Bun.serve({
+    port: 0,
+    fetch: keyedLayer(async (request: Request) => {
+      const { pathname, search } = new URL(request.url)
+      sent.push({ url: pathname + search, body: await request.json() })
+      return Response.json({})
+    }),
+  })
+  try {
+    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
+    process.env["DISPATCH_TOKEN"] = DISPATCH_TOKEN
+    const identity = new SessionIdentity("ses_claude", process.cwd())
+    const acceptingSessionId = identity.id
+    identity.set("ses_after_clear")
+    const id = "66666666-6666-4666-8666-666666666666"
+    const replyPath = `/api/v1/messages/${id}/reply`
+
+    await postDispatchReply(
+      identity,
+      sessionConfigFile("claude", process.env),
+      {
+        resource: "message",
+        id,
+        attempt: 1,
+        mode: "steer",
+        replyPath,
+        replyFields: {},
+        issueKey: null,
+        body: "/context",
+      },
+      { body: "Original output.", command_outcome: "ran", followUp: true },
+      CLAUDE_ENVOY_USER_AGENT,
+      acceptingSessionId,
+    )
+
+    expect(sent).toEqual([
+      {
+        url: `${replyPath}?follow_up=true`,
+        body: {
+          actor: { kind: "session", id: "ses_after_clear" },
+          attempt: 1,
+          body: "Original output.",
+        },
+      },
+    ])
+  } finally {
+    server.stop(true)
+  }
+})
+
 // A report Dispatch made and gave no copy of its answer for (`409 KEY_COMMITTED`, behind the keyed
 // layer, which names the report's key back on it) answered the attempt: its line says it landed,
 // never that it could not be reported.
@@ -2518,3 +2612,62 @@ test("a Legion pane takes Aside and Send from the start and gains BTW when its m
   expect(sessionCapabilities({ pane: true, mod: false })).toEqual(["aside", "steer"])
   expect(sessionCapabilities({ pane: true, mod: true })).toEqual(["aside", "steer", "btw"])
 })
+
+for (const outcome of ["taken", "stored", "failed"] as const) {
+  test(`a targeted issue-message card records a take only at its notifier's actual take (${outcome})`, async () => {
+    const stateDirectory = scratchState()
+    const recipient = "card-recipient"
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const writes: Promise<void>[] = []
+    const reach = async (): Promise<void> => {
+      reached.resolve()
+      await release.promise
+      if (outcome === "failed") throw new Error("host never took the card")
+    }
+    const delivery = createChannelDelivery({
+      identity: new SessionIdentity(recipient, "/tmp"),
+      notifier: {
+        notification:
+          outcome === "taken"
+            ? async () => {
+                await reach()
+                return "taken" as const
+              }
+            : reach,
+      },
+      taken: (take) => {
+        writes.push(recordTakenMessage(stateDirectory, take))
+      },
+      reply: async () => undefined,
+      stderr: () => undefined,
+    })
+    const written = delivery.enqueue(
+      {
+        subject: legacyAgentSubject(recipient),
+        // An issue message is a card, not an accepted person turn.
+        raw: listenerSend(`card-${outcome}`, {
+          recipient,
+          messageId: FIRST_SEND,
+          issueKey: "CORE-1",
+        }),
+      },
+      openDelivery,
+    )
+    const settled = written.catch(() => undefined)
+    try {
+      await reached.promise
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set())
+      release.resolve()
+      if (outcome === "failed") await expect(written).rejects.toThrow("host never took the card")
+      else await written
+      await Promise.all(writes)
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(
+        new Set(outcome === "taken" ? [FIRST_SEND] : []),
+      )
+    } finally {
+      release.resolve()
+      await settled
+    }
+  })
+}

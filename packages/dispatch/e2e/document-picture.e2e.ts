@@ -312,11 +312,7 @@ test("office paste: a 2x2 HTML table beside a PNG stores the cells without uploa
   await expect(table).toHaveCount(1);
   await expect(table.locator("tr").nth(0).locator("th, td")).toHaveText(["A1", "B1"]);
   await expect(table.locator("tr").nth(1).locator("th, td")).toHaveText(["A2", "B2"]);
-  await expectSaved(
-    page,
-    document,
-    "Before\n\n| A1 | B1 |\n| :--- | :--- |\n| A2 | B2 |\n\nAfter\n"
-  );
+  await expectSaved(page, document, "Before\n\n| A1 | B1 |\n| --- | --- |\n| A2 | B2 |\n\nAfter\n");
   await expect(documentEditor(page).getByRole("img")).toHaveCount(0);
   expect(uploads.posts()).toBe(0);
   expect((await artifacts(page, document)).map(({ id }) => id).sort()).toEqual(before);

@@ -37,9 +37,10 @@ const resumedName = "D"
 // durable's o.dat (filestore.go:13625) and applies it (consumer.go:1350-1353). nats-server
 // v2.10.29, which the package's second forced-order step hooks, orders its delete and create the
 // same way (consumer.go:5248 and 5283, filestore.go:10515, consumer.go:962-965). The take-over's
-// create step rests on this (heldDurable.finishTakeOver, internal/dispatch/delivery/held_durable.go):
-// it makes again a durable whose create answers a delivery, and this row fails once a nats-server
-// stops resuming, which is when that step's reason should be read again.
+// create step rests on this (heldDurable.finishTakeOver,
+// internal/dispatch/delivery/held_durable_takeover.go): it makes again a durable whose create
+// answers a delivery, and this row fails once a nats-server stops resuming, which is when that
+// step's reason should be read again.
 //
 // Each case makes a stream with two messages and a push durable that has delivered both, had the
 // first acknowledged and holds the second pending, that state in its o.dat

@@ -73,11 +73,13 @@ func storeRankOrder(t *testing.T, database *store.Store, project, setting string
 
 const idPrefixAuthor = `{"kind":"user","id":"alice"}`
 
-// seedAskOpenedEvent writes the ask.opened event every ask read looks the row up through
-// (events.OpenedEventIDs). The API appends it with the row; raw SQL has to write it too, or the
-// read that follows fails on an ask no event opened. The sequence comes from issues.last_seq,
-// which events.Append draws every event's from, so the next event the server appends to this
-// issue does not land on a sequence this seed already used.
+// seedAskOpenedEvent writes the ask.opened event every ask read resolves: api's loadAsk, the read
+// of one ask that GET /api/v1/asks/{id} makes, in the ask's own row statement
+// (events.AskOpenedEventIDSQL), and every other read by events.OpenedEventIDs's statement. The API
+// appends it with the row; raw SQL has to write it too, or the read that follows fails on an ask
+// no event opened. The sequence comes from issues.last_seq, which events.Append draws every
+// event's from, so the next event the server appends to this issue does not land on a sequence
+// this seed already used.
 func seedAskOpenedEvent(t *testing.T, database *store.Store, issueKey, id string) {
 	t.Helper()
 	seedExec(t, database, "an ask's opened event", `
@@ -540,26 +542,24 @@ func TestABlockPrefixUnderAUUIDSpellingTheRouteReadsIsResolvedToo(t *testing.T) 
 	}
 }
 
-// TestAWriteRouteThatParsesNoIDActsOnTheResolvedItem: POST /api/v1/comments/{id}/resolve reads
-// its id out of the path and parses none of it, so the whole id the layer left there is the
-// comment it resolves.
+// TestAWriteRouteThatParsesNoIDActsOnTheResolvedItem: POST /api/v1/messages/{id}/deliveries
+// sends the id it reads out of the path to its query as written and parses none of it
+// (retryMessageDelivery), so the whole id the layer left there is the message whose delivery it
+// retries. The message's id is drawn, and in the test's own database the first eight characters
+// of it name that one message.
 func TestAWriteRouteThatParsesNoIDActsOnTheResolvedItem(t *testing.T) {
 	t.Parallel()
-	fixture := newIDPrefixFixture(t)
-	resolved := dispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/comments/c0000001/resolve",
-		map[string]any{}, "alice")
-	if resolved.Code != http.StatusOK {
-		t.Fatalf("resolve by prefix: status=%d body=%s, want 200", resolved.Code, resolved.Body.String())
+	handler, database, root, _, _ := directConversationFrom(t, "alice")
+	prefix := root.ID[:8]
+	retried := retryDelivery(t, handler, prefix, "btw", "alice")
+	if retried.Code != http.StatusCreated {
+		t.Fatalf("retry by the prefix %s: status=%d body=%s, want 201", prefix, retried.Code, retried.Body.String())
 	}
-	read := dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/comments/"+chosenID("c0000001", 1), nil, "alice")
-	comment := decodeBody[struct {
-		Comment struct {
-			ID       string `json:"id"`
-			Resolved bool   `json:"resolved"`
-		} `json:"comment"`
-	}](t, read)
-	if !comment.Comment.Resolved {
-		t.Fatalf("the comment the prefix named = %+v, want it resolved", comment.Comment)
+	if attempt := decodeBody[model.MessageDelivery](t, retried); attempt.MessageID != root.ID || attempt.Attempt != 2 {
+		t.Fatalf("the retry by the prefix %s = %+v, want attempt 2 of message %s", prefix, attempt, root.ID)
+	}
+	if by := requester(t, database, root.ID, 2); by == nil || by.Kind != "user" || by.ID != "alice" {
+		t.Fatalf("attempt 2 of the message the prefix named records requester %+v, want alice", by)
 	}
 }
 
@@ -1082,7 +1082,7 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 // file's declaration states it, and a routeRow its IDs column - and the prefix layer answers a
 // prefix that names none with that code, copied there by hand (resolvePathValue). This drives
 // every resolving route of both versions with a whole uuid nothing carries - which the layer
-// leaves as written (text.IsIDPrefix), so the answer is the handler's own - and holds what the
+// leaves as written (mentions.IsIDPrefix), so the answer is the handler's own - and holds what the
 // handler writes to what the table claims, the {block_id} of the block routes with a document
 // that exists and a block id nothing carries. A /api/v1 route is sent a probe of its own; a /api/v2
 // route is sent the request of the route tour's step of it that sends that wildcard missing

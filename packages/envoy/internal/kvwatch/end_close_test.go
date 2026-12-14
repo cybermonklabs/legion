@@ -26,7 +26,7 @@ func TestAStopARunningClientsCloseCutOffIsLeftToTheServer(t *testing.T) {
 		t.Fatalf("connect through the hold: %v", err)
 	}
 	t.Cleanup(client.Close)
-	kv, err := bus.EnsureKeyValue(testContext(t), client.Connection(), client.JS(), &natsgo.KeyValueConfig{Bucket: bucket, Storage: natsgo.MemoryStorage})
+	kv, err := bus.EnsureKeyValue(testwait.Context(t), client.Connection(), client.JS(), &natsgo.KeyValueConfig{Bucket: bucket, Storage: natsgo.MemoryStorage})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
@@ -37,7 +37,7 @@ func TestAStopARunningClientsCloseCutOffIsLeftToTheServer(t *testing.T) {
 	held := hold.Hold("$JS.API.CONSUMER.DELETE.KV_" + bucket + ".")
 	ended := make(chan struct{})
 	go func() {
-		w.End(testContext(t))
+		w.End(testwait.Context(t))
 		close(ended)
 	}()
 	testwait.Receive(t, "the hold to withhold the consumer delete's reply", held.Withheld())

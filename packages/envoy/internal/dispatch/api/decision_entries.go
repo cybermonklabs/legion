@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -52,7 +53,8 @@ import (
 // changed, and changed_since_tie, true when the node's text changed after the tuple
 // (model.DecisionLink). readings are the `reading` nodes, at any state but gone, whose part_of
 // reaches this node, each with its node state and the far end of its authored_by tuple, null where
-// it holds none.
+// it holds none; a reading whose own document a delete marked is left out, its node and tuples
+// kept, so the restore lists it again.
 type decisionEntry struct {
 	Node     decisionEntryNode      `json:"node"`
 	Ref      string                 `json:"ref"`
@@ -67,8 +69,8 @@ type decisionEntry struct {
 	Text string `json:"text"`
 	// TextTree is Text read as the tree a reader is shown, present only for a caller that sent
 	// `Dispatch-Trees: 1`.
-	TextTree   model.DisplayTree `json:"text_tree,omitempty"`
-	TextSHA256 string            `json:"text_sha256"`
+	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	TextSHA256 string                   `json:"text_sha256"`
 
 	Question    *string           `json:"question"`
 	Options     []model.AskOption `json:"options"`
@@ -79,13 +81,13 @@ type decisionEntry struct {
 	// AnswerTree is Answer read as the tree a reader is shown, present only for a caller that
 	// sent `Dispatch-Trees: 1` and only where the ask holds an answer's text: the Decisions tab
 	// draws a person's decision by that text.
-	AnswerTree   model.DisplayTree    `json:"answer_tree,omitempty"`
-	Selected     []string             `json:"selected"`
-	AnsweredBy   *string              `json:"answered_by"`
-	AnsweredAt   *time.Time           `json:"answered_at"`
-	Resolution   *model.AskResolution `json:"resolution"`
-	Declined     bool                 `json:"declined"`
-	DeclinedNote *string              `json:"declined_note"`
+	AnswerTree   displaymodel.DisplayTree `json:"answer_tree,omitempty"`
+	Selected     []string                 `json:"selected"`
+	AnsweredBy   *string                  `json:"answered_by"`
+	AnsweredAt   *time.Time               `json:"answered_at"`
+	Resolution   *model.AskResolution     `json:"resolution"`
+	Declined     bool                     `json:"declined"`
+	DeclinedNote *string                  `json:"declined_note"`
 
 	Uncertainty       *string          `json:"uncertainty"`
 	UncertaintyReason *string          `json:"uncertainty_reason"`
@@ -157,9 +159,14 @@ var entryFactKinds = []string{
 // decisionEntriesRead is the statement decisionEntries reads an issue's entries with, bound to
 // the issue $1, the acting credential $2 (refs.VisibilityArg) and entryFactKinds $3. It reads no
 // node of another issue: the asks by asks.issue_key, and the decisions from the issue's own
-// documents (artifacts.issue_key), each document through its own rows. A document the block
-// index has indexed lists its decisions in its document_blocks rows (type `decision`); one that
-// owes that index (document_block_versions.version null) lists them as well in the nodes the
+// documents (artifacts.issue_key) that no delete has marked (artifact_deletions), each document through
+// its own rows, so a deleted document's decisions, and the readings inside them, are listed again
+// only once it is restored. A reading of any entry whose own document is deleted - one in a copy
+// of an answered ask on another document - is left out the same way (reading_document), the
+// document found by its ref_key, which opens the reading's address, as decisionread's nodesRead
+// finds a block node's. A document the block index has indexed lists its decisions in its
+// document_blocks rows (type `decision`); one that owes that index
+// (document_block_versions.version null) lists them as well in the nodes the
 // typed-node pass placed in it in the write's own transaction (refs.PlanDecisionNodes, written
 // by refs.DecisionIndexing.Queue): the current part_of tuples into the document's own node,
 // through graph_tuples_as_of_in, and the nodes its block_refs rows name (a decision's
@@ -173,6 +180,7 @@ func decisionEntriesRead() string {
 			select a.id, a.ref_key,
 			       not exists (select 1 from document_block_versions v where v.artifact_id = a.id and v.version is not null) as owed
 			from artifacts a where a.issue_key = $1 and a.kind = 'doc'
+			  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 		),
 		decision_nodes as (
 			select held.id from documents doc
@@ -245,7 +253,10 @@ func decisionEntriesRead() string {
 		`t.from_kind = r.kind and t.from_id = r.id and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `) held
 		        	where held.asserted order by held.seq desc limit 1
 		        ) author on true
-		        where part.asserted)
+		        where part.asserted
+		          and not exists (select 1 from artifacts reading_document
+		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
+		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null))
 		from members m
 		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
 		left join lateral (
@@ -269,15 +280,15 @@ func decisionEntriesRead() string {
 //     document opens no row of its own (its block's copied_from names the source), so it is no
 //     entry; a reading in it reads the source's ask and is answered under the source's entry.
 //   - each block node of the `decision` supertag, at any state but gone, in any document of the
-//     issue, found from that document alone (decisionEntriesRead), so a decision of a document that
-//     still owes its block index is listed.
+//     issue that no delete has marked, found from that document alone (decisionEntriesRead), so a
+//     decision of a document that still owes its block index is listed.
 //
 // An entry names the document that holds its node's block where a document_blocks row holds that
 // block - for an ask, a row of type ask at the ask's block id - or where the document owes its block
 // index and no row can say so yet: an answered ask whose block left its document keeps its row,
 // which still names that document, and names none, and so does one whose block id a block of
 // another type took, since that block is not the ask's.
-// kept_by and kept_text_sum are the Keep decisionread read (model.Decision's Kept), so they and
+// kept_by and kept_text_sum are the Keep decisionread read (displaymodel.Decision's Kept), so they and
 // `kept` are one read of the node.
 //
 // Open asks come first, oldest first, then every other entry by its time: an answer's, else a
@@ -287,11 +298,11 @@ func decisionEntriesRead() string {
 // decisionread refuses - is left out and logged, and the read goes on. reader is the answer's
 // own, and each entry registers its text with it once the slice has stopped growing.
 //
-// It answers too the Decisions read's old `decisions` member: decisionread's model.Decision of
+// It answers too the Decisions read's old `decisions` member: decisionread's displaymodel.Decision of
 // each entry that is a decision node or an answered ask, in the order of the entries, a `decision`
 // block a person decided and nobody kept answered kind `person` (compatDecision), so a page of the
 // release before reads what the store holds.
-func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []model.Decision, error) {
+func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []displaymodel.Decision, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
@@ -386,7 +397,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	if err := tx.Commit(ctx); err != nil {
 		return nil, nil, fmt.Errorf("close the read of the decisions of %s: %w", key, err)
 	}
-	byNode := make(map[decisionEntryNode]model.Decision, len(decided))
+	byNode := make(map[decisionEntryNode]displaymodel.Decision, len(decided))
 	for _, decision := range decided {
 		byNode[decisionEntryNode{Kind: decision.NodeKind, ID: decision.NodeID}] = decision
 	}
@@ -413,7 +424,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	entries = read
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
 	// kept for one release: compat-objects
-	decisions := []model.Decision{}
+	decisions := []displaymodel.Decision{}
 	// kept for one release: compat-objects
 	compatNodes := []decisionEntryNode{}
 	// kept for one release: compat-objects
@@ -423,6 +434,9 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 			compatNodes = append(compatNodes, entry.Node)
 		}
 	}
+	// An entry's text is read as a whole text (blockTreeSource.piece unset): an ask's is its
+	// question, read as every read of the question reads it, and a decision's is its block rendered
+	// alone (decisionread's ownWords), which opens with the block's own line.
 	called := s.entryFootnotes(ctx, entries, reader)
 	for index := range entries {
 		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text, called[entries[index].Node])
@@ -481,7 +495,7 @@ func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, re
 // entry keeps kind `agent`, the node's shape, with its decided_by beside it.
 //
 // kept for one release: compat-objects
-func compatDecision(entry decisionEntry, decision model.Decision) model.Decision {
+func compatDecision(entry decisionEntry, decision displaymodel.Decision) displaymodel.Decision {
 	if entry.Node.Kind == refs.BlockNodeKind && entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindPerson && decision.Kept == nil {
 		decision.Kind = "person"
 	}

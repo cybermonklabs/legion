@@ -1,17 +1,20 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// callerRow is one row of callerTable (Decision 6 of INFRA-8447's plan): a function that calls a
+// callerRow is one row of callerTable: a function that calls a
 // request helper, and what it does when the helper answers that the connection lost the request.
 type callerRow struct {
 	// Package is the caller's package, its directory relative to the module root (internal/bus),
@@ -49,6 +52,7 @@ func TestEveryCallerOfTheRequestHelperHasItsRecovery(t *testing.T) {
 		t.Fatalf("census -callers %s exited %d, want 0:\n%s\nits standard error:\n%s", root, code, census, stderr)
 	}
 	calls := map[callerKey][]string{}
+	var unwatched []string
 	for _, line := range strings.Split(strings.TrimSuffix(census, "\n"), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 4 && fields[0] == "LEFT" {
@@ -56,8 +60,13 @@ func TestEveryCallerOfTheRequestHelperHasItsRecovery(t *testing.T) {
 			t.Logf("%s", line)
 			continue
 		}
+		if len(fields) == 4 && fields[0] == "UNWATCHED" {
+			file, _, _ := strings.Cut(fields[1], ":")
+			unwatched = append(unwatched, fmt.Sprintf("%s %s calls %s (%s), a method of nats.go's legacy JetStream context that no wrapper declares, so no watch ends its wait at the drop", filepath.ToSlash(filepath.Dir(filepath.FromSlash(file))), fields[2], fields[3], fields[1]))
+			continue
+		}
 		if len(fields) != 4 || fields[0] != "CALL" {
-			t.Fatalf("census -callers printed %q, which is no CALL <file>:<line> <function> <helper> line and no LEFT line", line)
+			t.Fatalf("census -callers printed %q, which is no CALL <file>:<line> <function> <helper> line, no UNWATCHED line and no LEFT line", line)
 		}
 		file, _, _ := strings.Cut(fields[1], ":")
 		key := callerKey{Package: filepath.ToSlash(filepath.Dir(filepath.FromSlash(file))), Function: fields[2], Helper: fields[3]}
@@ -67,7 +76,7 @@ func TestEveryCallerOfTheRequestHelperHasItsRecovery(t *testing.T) {
 		t.Fatalf("census -callers %s printed no call of a request helper, so it judged nothing", root)
 	}
 
-	var problems []string
+	problems := unwatched
 	rows := map[callerKey]callerRow{}
 	for _, row := range callerTable {
 		key := callerKey{Package: row.Package, Function: row.Function, Helper: row.Helper}
@@ -108,6 +117,54 @@ func TestEveryCallerOfTheRequestHelperHasItsRecovery(t *testing.T) {
 	slices.Sort(problems)
 	for _, problem := range problems {
 		t.Error(problem)
+	}
+}
+
+// plantedUnwatched calls, on a legacy JetStream context, StreamInfo, which namedRequests declares,
+// and DeleteMsg, which no wrapper declares, so its call reaches the method nats.go's context
+// promotes and waits with no watch.
+const plantedUnwatched = `package bus
+
+import "github.com/nats-io/nats.go"
+
+func censusControlUnwatched(js nats.JetStreamContext) error {
+	if _, err := js.StreamInfo("S"); err != nil {
+		return err
+	}
+	return js.DeleteMsg("S", 1)
+}
+`
+
+// A call of a method of the legacy JetStream context that no wrapper declares prints UNWATCHED,
+// and the call of a method one declares beside it prints the call of the wrappers it is.
+func TestTheCallersCensusPrintsACallOfAMethodNoWrapperDeclaresAsUnwatched(t *testing.T) {
+	root := censusRoot(t)
+	tree := filepath.Join(t.TempDir(), filepath.Base(root))
+	copyFiles(t, root, tree, moduleFiles(t, root))
+	callers := func() []string {
+		t.Helper()
+		census, stderr, code := censusOf("-callers", tree)
+		if code != 0 {
+			t.Fatalf("census -callers %s exited %d, want 0:\n%s\nits standard error:\n%s", tree, code, census, stderr)
+		}
+		return strings.Split(strings.TrimSuffix(census, "\n"), "\n")
+	}
+	unplanted := callers()
+	const file = "internal/bus/census_control_unwatched.go"
+	planted := filepath.Join(tree, filepath.FromSlash(file))
+	if _, err := os.Lstat(planted); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s is in the tree already, so the plant cannot be its own file", planted)
+	}
+	if err := os.WriteFile(planted, []byte(plantedUnwatched), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	added, removed := lineChanges(unplanted, callers())
+	want := []string{
+		"CALL " + file + ":6 censusControlUnwatched " + wrappersLabel,
+		"UNWATCHED " + file + ":9 censusControlUnwatched nats.JetStreamManager.DeleteMsg",
+	}
+	if !slices.Equal(added, want) || len(removed) != 0 {
+		t.Errorf("census -callers of the planted tree adds %q and drops %q of the unplanted tree's lines, want it to add %q and drop none", added, removed, want)
 	}
 }
 

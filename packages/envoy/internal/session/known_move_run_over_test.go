@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -21,6 +22,7 @@ import (
 // store, arms the retry. The listener's hook reads the same rule for its WARN
 // (cmd/listener, TestTheKnownSessionHookLogsNothingForARunThatIsOver).
 func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// arrange puts the store's connection in the case's state and returns the move's context.
@@ -57,7 +59,12 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			srv, uri := testnats.Start(t)
+			// No store creates a bucket a listener copies: the server is given them first, as
+			// `envoy-infra buckets` gives a deployment's, so the store opens the bucket it finds and a
+			// move after the bucket is deleted fails.
+			bustest.ProvisionURL(t, uri, 1)
 			client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
 			if err != nil {
 				t.Fatalf("connect: %v", err)

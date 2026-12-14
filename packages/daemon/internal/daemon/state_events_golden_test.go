@@ -463,13 +463,16 @@ func TestStateEventsGolden(t *testing.T) {
 			architect = admitted
 		}},
 		{"the root's architect claim is working", func(t *testing.T) {
-			architect.State, architect.Session = supervise.StateWorking, "ses_legion_1_architect"
+			// The daemon dates the turn as it stores the claim working (supervise's beginTurn and
+			// startTurn: Claim.LastTurnStart).
+			architect.State, architect.Session, architect.LastTurnStart = supervise.StateWorking, "ses_legion_1_architect", r.now
 			if err := r.claims.PutClaim(ctx, architect); err != nil {
 				t.Fatalf("write the architect's claim: %v", err)
 			}
 		}},
 		{"the root's architect claim is idle", func(t *testing.T) {
-			architect.State = supervise.StateIdle
+			// The daemon ends the turn as the claim goes idle (supervise's turnEnded: Claim.LastTurnEnd).
+			architect.State, architect.LastTurnEnd = supervise.StateIdle, r.now
 			if err := r.claims.PutClaim(ctx, architect); err != nil {
 				t.Fatalf("write the architect's claim: %v", err)
 			}

@@ -1,0 +1,7 @@
+break review_program.py:5
+continue
+p ('before', value)
+next
+p ('after', value)
+continue
+quit

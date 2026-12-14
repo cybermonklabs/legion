@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -47,11 +46,11 @@ func HoldsStandIn(pidFile, seconds string) string {
 // KillRecordedHelper registers a cleanup that kills the helper pidFile names if it is still
 // running when the test ends, so a failure leaves nothing behind. It reads the file only then, so
 // it is registered before whatever starts the helper, and holds whichever check fails first.
+// On Linux it opens a pidfd before checking identity and signals only through that descriptor, so
+// a reused pid cannot make it kill a different process. A failed open sends no signal.
 func KillRecordedHelper(t *testing.T, pidFile, seconds string) {
 	t.Helper()
 	t.Cleanup(func() {
-		if pid, running := RecordedHelper(pidFile, seconds); running {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
+		killRecordedHelper(pidFile, seconds)
 	})
 }

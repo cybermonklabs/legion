@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -50,20 +51,41 @@ func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 	}
 }
 
-// A flush's own bound is a NATS timeout. A caller's cancellation or deadline stays the caller's
-// error. Each bound runs on the client's fake clock while a reply hold keeps the real PONG.
 func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
 	t.Parallel()
-	for _, ending := range []string{"client timeout", "window timeout", "caller cancel", "caller deadline"} {
+	t.Run("window timeout", func(t *testing.T) {
+		t.Parallel()
+		proxy := testnats.StartProxy(t, testnats.URL(t))
+		start := time.Now()
+		fake := clocktest.New(start)
+		const timeout = time.Second
+		client := serverClient(t, proxy.URL(), WithWindowClock(fake))
+		conn := client.Connection()
+		if err := conn.Publish("notifications.team.flush-timeout", []byte("{}")); err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+
+		proxy.FreezeServerReplies()
+		flushed := runCall(func() (struct{}, error) {
+			return struct{}{}, client.flushWithin(t.Context(), conn, timeout)
+		})
+		t.Cleanup(func() {
+			proxy.Restore()
+			flushed.await(t, "the flush goroutine to return")
+		})
+
+		endsOnlyAt(t, fake, start.Add(timeout), "the flush's window timeout", flushed.done)
+		_, err := flushed.await(t, "the flush to end at its window timeout")
+		if !errors.Is(err, nats.ErrTimeout) {
+			t.Fatalf("the flush answered %v, want %v", err, nats.ErrTimeout)
+		}
+	})
+	for _, ending := range []string{"client timeout", "caller cancel", "caller deadline"} {
 		t.Run(ending, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(time.Now())
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			options := []ConnectOption{WithClock(fake)}
-			if ending == "window timeout" {
-				options = append(options, WithWindowClock(fake))
-			}
-			client, err := ConnectOwningStream([]string{hold.URL()}, options...)
+			client, err := ConnectOwningStream([]string{hold.URL()}, WithClock(fake))
 			if err != nil {
 				t.Fatal(err)
 			}

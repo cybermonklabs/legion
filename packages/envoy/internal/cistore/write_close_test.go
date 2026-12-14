@@ -8,6 +8,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -42,7 +43,7 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 				t.Fatalf("connect through the hold: %v", err)
 			}
 			t.Cleanup(client.Close)
-			s := openStore(t, client.Conn)
+			s := openStore(t, bustest.Fixture(client.Conn))
 			fake, steps, start := onBackoffFake(s)
 			held := hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.CIStateBucket)
 			wrote := make(chan error, 1)

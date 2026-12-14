@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "nettimeout",
+    srcs = ["nettimeout.go"],
+    importpath = "github.com/sjawhar/envoy/internal/nettimeout",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "nettimeout_test",
+    srcs = ["nettimeout_test.go"],
+    embed = [":nettimeout"],
+)

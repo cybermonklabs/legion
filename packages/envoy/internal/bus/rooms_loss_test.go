@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// H3 (INFRA-8447, c-request-sites; Decision 7): a room request whose query reached its responder,
+// A room request whose query reached its responder,
 // past the flush of its confirmed publish, with the responder's reply withheld (the proxy freezes
 // what the server sends), ends with ErrRequestLostWithConnection, which does not match
 // nats.ErrConnectionClosed, when its connection goes while its client runs: in the row

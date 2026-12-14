@@ -99,9 +99,9 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 	}
 	if err := publish(msg); err != nil {
 		if c == nil {
-			return (&Client{}).refused(err, len(msg.Data))
+			return (&Client{}).refused(err, msg)
 		}
-		return c.refused(err, len(msg.Data))
+		return c.refused(err, msg)
 	}
 	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
 }

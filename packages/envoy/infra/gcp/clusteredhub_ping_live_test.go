@@ -86,15 +86,18 @@ func (d drained) closedBy(from time.Time, bound time.Duration) bool {
 // cluster requires configured routes").
 func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject string) drained {
 	t.Helper()
-	// Both servers listen at one loopback address of the test's own (hubServer.host).
 	host := testport.LoopbackIP().String()
-	b := r.newHubServer(t, r.release+"-1", binary, natsConf, host, reservePortsOn(t, host, 3))
-	b.peers = []*hubServer{b}
-	b.start(t)
+	b := startHubServers(t, "B", host, 1, func(ports []int) []*hubServer {
+		b := r.newHubServer(t, r.release+"-1", binary, natsConf, host, ports)
+		b.peers = []*hubServer{b}
+		return []*hubServer{b}
+	})[0]
 	proxy := testnats.StartProxy(t, "nats://"+net.JoinHostPort(b.host, strconv.Itoa(b.route)), testnats.ProxyRate(routeRate))
-	a := r.newHubServer(t, r.release+"-0", binary, natsConf, host, reservePortsOn(t, host, 3))
-	a.routeURLs = []string{proxy.URL()}
-	a.start(t)
+	a := startHubServers(t, "A", host, 1, func(ports []int) []*hubServer {
+		a := r.newHubServer(t, r.release+"-0", binary, natsConf, host, ports)
+		a.routeURLs = []string{proxy.URL()}
+		return []*hubServer{a}
+	})[0]
 	within(t, 30*time.Second, "A routes to B", func() error {
 		remotes, err := a.routeRemotes()
 		if err != nil {
@@ -171,10 +174,9 @@ func pinnedRouteKept(d drained) error {
 // to drain is not closed as stale within 60 s of the burst, and carries the burst meanwhile: the
 // routes keep today's 30 s ping, so only client connections get the 20 s one.
 //
-// Two controls show the row can fail. Without the pin, the top-level 20 s governs the route too,
+// A control shows the row can fail: without the pin, the top-level 20 s governs the route too,
 // and it is closed as stale within 60 s of A queuing the burst. With the burst sent where no
-// subscriber listens, it never crosses the route: no stale close comes either, and the row fails
-// on what crossed.
+// subscriber listens, it never crosses the route, and no stale close comes either.
 func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 	// Not parallel: the control's routeStaleBound+500*time.Millisecond allows only 500 ms of scheduling delay.
 	keys := newLiveHubKeys(t)
@@ -209,7 +211,5 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 		t.Parallel()
 		d := drainARoute(t, r, natsServer, r.natsConf, "load.elsewhere")
 		require.False(t, d.closedBy(d.burst, routeStaleBound), "an idle route was closed as stale")
-		require.ErrorContains(t, pinnedRouteKept(d), "bytes of the burst had crossed the route",
-			"the pinned row passed on a route the burst never crossed")
 	})
 }

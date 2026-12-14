@@ -74,7 +74,7 @@ func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) 
 
 func flushRoomConnection(t *testing.T, conn *nats.Conn) {
 	t.Helper()
-	require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
 
 func (rig roomConnectionTest) publish(t *testing.T, subject, data string) {
@@ -413,12 +413,11 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			flushRoomConnection(t, rig.admin)
 			var got result
 			if row.replace {
-				// R11: the replacement does not carry the request's reply subscription, so the
+				// The replacement does not carry the request's reply subscription, so the
 				// named reply sent on it cannot reach the request. The request goes through the
 				// client's confirmed publish and ends with ErrRequestLostWithConnection at the close
-				// of the connection it went out on, the client still running (INFRA-8447, Decision
-				// 7), where it used to wait out its 10 s deadline; the loss does not match
-				// nats.ErrConnectionClosed.
+				// of the connection it went out on, the client still running, rather than waiting
+				// out its 10 s deadline; the loss does not match nats.ErrConnectionClosed.
 				got = testwait.Receive(t, "the request's loss at the replacement", end)
 				require.ErrorIs(t, got.err, bus.ErrRequestLostWithConnection)
 				require.NotErrorIs(t, got.err, nats.ErrConnectionClosed)

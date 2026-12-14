@@ -1,7 +1,5 @@
 package delivery
 
-//ci:reads packages/envoy/scripts/fixtures/github/push.json pushEnvelope os.ReadFile(pushFixture)
-
 import (
 	"context"
 	"encoding/json"
@@ -102,7 +100,7 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	}
 	fake := newFakeGitHub(t)
 	pushes := &recordingPushes{}
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settings, unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settings, NewAttributor())
 	intake.pushes = pushes
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)

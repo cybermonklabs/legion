@@ -31,9 +31,10 @@ var handedLocks = map[string]string{
 	"sessionDelivery.registeredTarget":  "runs under the lock its callers hold (repairRegistered)",
 	"sessionDelivery.storedFilterStep":  "runs under the lock its callers hold (storedFilterWrite, settleFilter)",
 	"sessionRelays.settleFilter":        "runs under the lock and the turn a restart holds",
-	"handOverKeptRole":                  "runs under the role's guard its callers hold (drainKeptRole, handOverTakenRole, sweptLaneHandover)",
+	"handOverKeptRole":                  "runs under the role's guard its callers hold (drainKeptRole, handOverTakenRole)",
 	"handOverTakenRole":                 "runs under the role's guard runTakenRoleDrain holds",
-	"sweptLaneHandover":                 "runs under the role's guard the sweep took (handOverSweptLane)",
+	"sweptRoleHandover":                 "runs under the role's guard the sweep took (handOverSweptRole)",
+	"keptLaneHandover.pass":             "runs under the role's guard handOverKeptLanes's caller holds; handOverKeptLanes calls it on a lane's handover it reads from a slice, which the walk's name-based callee lookup cannot type",
 }
 
 // markedScopes are the functions whose calls under a lock are made under a context marked so
@@ -42,12 +43,12 @@ var handedLocks = map[string]string{
 // let go before the wait for the connection. Each must call bus.WithLockHeld itself.
 var markedScopes = map[string][]string{
 	"listenerDeps.registerPass":         {"listenerDeps.registerPass"},
-	"sessionDelivery.deleteConsumer":    {"sessionDelivery.deleteConsumer"},
+	"sessionDelivery.tryDelete":         {"sessionDelivery.tryDelete"},
 	"sessionDelivery.storedFilterWrite": {"sessionDelivery.storedFilterWrite"},
 	"sessionRelays.restart":             {"sessionRelays.restart"},
-	"handOverKeptRole":                  {"drainKeptRole", "runTakenRoleDrain", "handOverSweptLane"},
+	"handOverKeptRole":                  {"drainKeptRole", "runTakenRoleDrain"},
 	"handOverTakenRole":                 {"runTakenRoleDrain"},
-	"sweptLaneHandover":                 {"handOverSweptLane"},
+	"sweptRoleHandover":                 {"handOverSweptRole"},
 	"sweepKeptRoleLanes":                {"sweepKeptRoleLanes"},
 }
 
@@ -134,8 +135,8 @@ func TestNoContextMadeUnderALockIsFresh(t *testing.T) {
 			"topics, revision, err := storedTopics(context.TODO(), registry, sessionID)")
 		plantContext(t, overlay, "session_delivery.go", "entry, err := d.sessions.Refresh(ctx, sessionID)",
 			"entry, err := d.sessions.Refresh(context.Background(), sessionID)")
-		plantContext(t, overlay, "role_keep.go", "func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, head keptLaneHead, now func() time.Time) (roleKeepDrainResult, error) {\n",
-			"func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, head keptLaneHead, now func() time.Time) (roleKeepDrainResult, error) {\n\t_ = context.Background()\n")
+		plantContext(t, overlay, "role_keep.go", "func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLane keptLane, holder string, entry session.SessionEntry, head keptLaneHead, now func() time.Time) (roleKeepDrainResult, error) {\n",
+			"func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLane keptLane, holder string, entry session.SessionEntry, head keptLaneHead, now func() time.Time) (roleKeepDrainResult, error) {\n\t_ = context.Background()\n")
 		// A goroutine the delete starts runs outside the lock, so a fresh context in it is no
 		// context made under the lock, and the check must not name it.
 		plantContext(t, overlay, "session_consumer_delete.go", "\tlocked := bus.WithLockHeld(ctx)\n",
@@ -152,13 +153,13 @@ func TestNoContextMadeUnderALockIsFresh(t *testing.T) {
 			}
 		}
 		if started := slices.IndexFunc(found, func(fresh freshContext) bool {
-			return fresh.caller == "sessionDelivery.deleteConsumer"
+			return fresh.caller == "sessionDelivery.tryDelete"
 		}); started >= 0 {
 			t.Errorf("the check named %s, a fresh context in a goroutine the delete starts, which runs outside the lock", found[started])
 		}
 		var unmarked []string
 		requireLockScopesMarked(t, source, func(format string, args ...any) { unmarked = append(unmarked, fmt.Sprintf(format, args...)) })
-		if !slices.ContainsFunc(unmarked, func(line string) bool { return strings.Contains(line, "sessionDelivery.deleteConsumer") }) {
+		if !slices.ContainsFunc(unmarked, func(line string) bool { return strings.Contains(line, "sessionDelivery.tryDelete") }) {
 			t.Errorf("the check did not report the consumer delete with its mark taken out; it reported: %v", unmarked)
 		}
 	})

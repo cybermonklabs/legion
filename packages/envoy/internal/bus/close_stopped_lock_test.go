@@ -1,73 +1,53 @@
 package bus
 
 import (
+	"fmt"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// M10 (INFRA-8447, t-callers): the reconnect callback of a stopped client (closeStopped) reads
-// nats.go's reconnect count (nats.Conn.Stats), which waits for nats.go's connection lock, with the
-// client's own lock let go. nats.go holds its connection lock through a reconnect's dial and
-// handshake, so a callback that waited for it holding the client's lock held every caller of that
-// lock (Connection, JS, Close among them) for as long as the handshake was held. The row holds
-// nats.go's connection lock itself (testnats.HandshakeHold.HoldWriteLockUnfrozen), as a held
-// handshake does, runs closeStopped beside it, and waits until its goroutine is in nats.go's Stats,
-// which the row reads off every goroutine's stack; the client's lock must then be free. It polls
-// the lock until it takes it, and fails once the lock stays taken across three polls in a row,
-// which no caller that holds it only briefly does.
+// A stopped client's reconnect callback (closeStopped) reads nats.go's reconnect count with the
+// client's lock free. The test holds nats.go's connection lock, observes its own callback goroutine
+// waiting in Stats, and requires Connection to return the same connection before releasing the hold.
 //
-// The control is closeStopped reading the count under the client's lock: the row finds that lock
-// taken at every poll while closeStopped waits.
+// Control: reading Stats under the client's lock prevents Connection from returning, so the shared
+// wait fails while the test still holds nats.go's connection lock.
 func TestAStoppedClientsReconnectCallbackLetsItsLockGoBeforeItReadsTheReconnectCount(t *testing.T) {
-	// Not parallel: it reads back something the whole process shares, every goroutine's stack, to
-	// find closeStopped waiting in nats.go's Stats.
-	client, hold := heldHandshakeClient(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	t.Parallel()
+	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
-	release := hold.HoldWriteLockUnfrozen(t, conn)
+	release := hold.HoldWriteLock(t, conn)
+	ids := make(chan uint64, 1)
 	returned := make(chan struct{})
 	go func() {
+		ids <- goroutinetest.ID()
 		client.closeStopped(conn)
 		close(returned)
 	}()
-	testwait.Until(t, "closeStopped to wait for nats.go's connection lock in its read of the reconnect count (the last read is its goroutine)", func() (string, bool) {
-		select {
-		case <-returned:
-			t.Fatal("closeStopped returned while the row held nats.go's connection lock")
-		default:
+	id := testwait.Receive(t, "closeStopped's goroutine to start", ids)
+	header := fmt.Sprintf("goroutine %d [sync.Mutex.Lock", id)
+	testwait.Until(t, "closeStopped to wait for nats.go's connection lock in Stats as it reads the reconnect count", func() (string, bool) {
+		for _, trace := range goroutinetest.Traces() {
+			if strings.HasPrefix(trace, header) && strings.Contains(trace, ".(*Conn).Stats(") {
+				return trace, true
+			}
 		}
-		// The traceback names nats.go's package path with its dot escaped (nats%2ego), so the frame
-		// is matched by its method alone.
-		goroutine := goroutineOf("(*Client).closeStopped")
-		return goroutine, strings.Contains(goroutine, ".(*Conn).Stats(")
+		return "closeStopped's goroutine is not waiting for a lock in nats.Conn.Stats", false
 	})
-	taken := 0
-	testwait.UntilPolling(t, 5*time.Millisecond, "the client's lock to be free while closeStopped waits for nats.go's (the last read is across how many polls in a row it was taken)", func() (int, bool) {
-		if client.mu.TryLock() {
-			client.mu.Unlock()
-			return taken, true
-		}
-		taken++
-		if taken >= 3 {
-			release()
-			t.Fatalf("the client's lock stayed taken across %d polls while closeStopped waited for nats.go's connection lock in its read of the reconnect count, want it free", taken)
-		}
-		return taken, false
+	var got *nats.Conn
+	testwait.Returns(t, "client.Connection to return (the client's lock stayed taken while closeStopped waited for nats.go's connection lock)", func() {
+		got = client.Connection()
 	})
+	if got != conn {
+		t.Fatalf("client.Connection() returned %p while closeStopped waited in Stats, want %p", got, conn)
+	}
+	testnats.RequireLockHeld(t, conn)
 	release()
 	testwait.Receive(t, "closeStopped to return once the row let nats.go's connection lock go", returned)
-}
-
-// goroutineOf is the stack of the goroutine whose stack holds caller, read off every goroutine's
-// stack, or "" when none does.
-func goroutineOf(caller string) string {
-	for _, goroutine := range goroutinetest.Traces() {
-		if strings.Contains(goroutine, caller) {
-			return goroutine
-		}
-	}
-	return ""
 }

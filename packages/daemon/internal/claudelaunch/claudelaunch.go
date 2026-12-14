@@ -22,14 +22,15 @@ import (
 	"path/filepath"
 	"regexp"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // Paths are the absolute paths a Claude Code agent command names, each resolved by the caller: the
 // `legion` executable whose claude-bridge subcommand runs the worker's turns, the `claude`
-// executable it runs, and the claude-envoy plugin's package root, whose `legion/` directory is the
-// generated Legion plugin and whose `dist/envoy-channel.js` is the MCP server every worker runs
-// (MCPConfig).
+// executable it runs, and the claude-envoy plugin's package root. Current images hold generated
+// plugins under `legion/roles/<role>/` (RolePluginDirs); older images hold one `legion/` plugin.
+// The root's `dist/envoy-channel.js` is the MCP server every worker runs (MCPConfig).
 type Paths struct {
 	Legion, Claude, PluginDir string
 }
@@ -38,12 +39,52 @@ type Paths struct {
 // tools in Claude Code: `mcp__legion__legion`, `mcp__legion__envoy_publish`, …
 const MCPServer = "legion"
 
-// Args are what one launch of Claude Code names beyond its host's Paths: the path of the worker's
-// MCP document (MCPConfig's bytes), the session — Session, a fresh one's id, or with Resume the
-// one ResumeSession read — the file PromptFile the runtime wrote the system prompt to, and Model,
-// the model the launch runs (runtime.SpawnSpec.Model), "" naming none, so that Claude Code runs
-// its own default.
+// rolePlugins are the plugins claude-envoy's build writes for each row of the role skill table,
+// each in a directory of its own named for the plugin, under `legion/roles/<row>/`
+// (packages/claude-envoy/scripts/build.ts, buildLegionPlugin). `legion` is Legion's own: the
+// row's Legion skills, the task agents and the phase reminder's hooks. Each other is a community
+// package Legion pins, under the plugin name that package gives itself, holding the row's skills
+// of that package and its LICENSE and no other file of it: a community skill calls its siblings
+// by that name (`superpowers:writing-plans`), so each must load under it. A plugin holds the
+// skills of its row alone, since Claude Code loads a plugin's skills whole and a permission rule
+// can deny a skill but not hide it. The build writes every one for every row, so the launch needs
+// no table of which row has which; the release's check of a build
+// (.github/scripts/release-push.sh check-built) and the image probe
+// (capabilities.ClaudePluginFiles) hold a build to this same list.
+var rolePlugins = [...]string{"legion", "superpowers", "compound-engineering"}
+
+// RolePluginDirs selects the role's plugins under legion/roles/<row>, one per source.
+func RolePluginDirs(pluginDir string, row claim.Role) []string {
+	dirs := make([]string, len(rolePlugins))
+	for i, plugin := range rolePlugins {
+		dirs[i] = rolePluginDir(pluginDir, row, plugin)
+	}
+	return dirs
+}
+
+func rolePluginDir(pluginDir string, row claim.Role, plugin string) string {
+	return filepath.Join(pluginDir, "legion", "roles", string(row), plugin)
+}
+
+// PluginFiles are the slash-separated files a current Claude image must hold under the plugin
+// root: the channel server and every role plugin's manifest.
+func PluginFiles() []string {
+	files := []string{"dist/envoy-channel.js"}
+	for _, role := range claim.Roles {
+		for _, dir := range RolePluginDirs("", role) {
+			files = append(files, filepath.ToSlash(filepath.Join(dir, ".claude-plugin", "plugin.json")))
+		}
+	}
+	return files
+}
+
+// Args are what one launch of Claude Code names beyond its host's Paths: the Role, the path of
+// the worker's MCP document (MCPConfig's bytes), the session — Session, a fresh one's id, or with
+// Resume the one ResumeSession read — the file PromptFile the runtime wrote the system prompt to,
+// and Model, the model the launch runs (runtime.SpawnSpec.Model), "" naming none, so that Claude
+// Code runs its own default.
 type Args struct {
+	Role       claim.Role
 	MCPConfig  string
 	Session    string
 	Resume     bool
@@ -51,17 +92,22 @@ type Args struct {
 	Model      string
 }
 
-// Argv is the agent command a Legion phase worker's Claude Code runs under: `legion claude-bridge`
-// around `claude -p` in stream-json both ways, re-emitting each user message it takes from stdin
+// Argv is the current-layout agent command a Legion phase worker's Claude Code runs under.
+// Tmux uses it directly; sandbox uses Layouts to select from the worker's files after setup.
+// Both run `legion claude-bridge` around `claude -p` in stream-json both ways, re-emitting
+// each user message taken from stdin
 // (`--replay-user-messages`, which is how the bridge answers an Envoy delivery once Claude Code
 // has taken it), with its thinking summarized rather than withheld
 // (`--thinking-display summarized`, so a worker's thinking reaches the pane and the Agents page
 // as text; the default, `updates`, writes a thinking block with no text in it), with every
 // permission granted (a headless worker has no one to ask), only the MCP server args.MCPConfig
-// names (an operator's own servers never load), the claude-envoy plugin and the generated Legion
-// plugin for their skills, agents and the `dispatch` command, `--model` where args names a model,
-// the session — `--session-id` for a fresh one, `--resume` to continue one — and the system
-// prompt, `--append-system-prompt-file` naming args.PromptFile.
+// names (an operator's own servers never load), the claude-envoy plugin and the generated plugins
+// selected for the role for their skills, agents and the `dispatch` command,
+// `--model` where args names a model, the session — `--session-id` for a fresh one, `--resume`
+// to continue one — and the system prompt, `--append-system-prompt-file` naming args.PromptFile.
+// A `-p` session is offered no `AskUserQuestion` (measured on 2.1.310 and 2.1.311 by
+// packages/claude-envoy/tests/legion-phase-hook-claude.test.ts), so a role reaches its person
+// through Dispatch alone, and no flag takes that tool away.
 //
 // The prompt rides a file, under either runtime, for the reason an Oh My Pi launch's does
 // (runtime.SystemPromptFile). Claude Code sends the whole file as its appended system prompt and
@@ -69,6 +115,27 @@ type Args struct {
 // system prompt file not found"), measured on 2.1.310, the worker image's pin
 // (docker/claude-code), and on 2.1.311, `.claude-code-pin`'s.
 func Argv(paths Paths, args Args) []string {
+	command, _ := argv(paths, args, false)
+	return command
+}
+
+// Layout keeps a manifest paired with the command that loads its Legion plugin.
+type Layout struct {
+	Argv     []string
+	Manifest string
+}
+
+// Layouts supplies both plugin layouts so the sandbox can select from the worker's files after setup.
+func Layouts(paths Paths, args Args) (current, legacy Layout) {
+	var currentDir, legacyDir string
+	current.Argv, currentDir = argv(paths, args, false)
+	current.Manifest = filepath.Join(currentDir, ".claude-plugin", "plugin.json")
+	legacy.Argv, legacyDir = argv(paths, args, true)
+	legacy.Manifest = filepath.Join(legacyDir, ".claude-plugin", "plugin.json")
+	return current, legacy
+}
+
+func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 	flag := "--session-id"
 	if args.Resume {
 		flag = "--resume"
@@ -81,12 +148,29 @@ func Argv(paths Paths, args Args) []string {
 		"--permission-mode", "bypassPermissions",
 		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
 		"--plugin-dir", paths.PluginDir,
-		"--plugin-dir", filepath.Join(paths.PluginDir, "legion"),
+	}
+	var legionDir string
+	if legacy {
+		legionDir = filepath.Join(paths.PluginDir, "legion")
+		argv = append(argv, "--plugin-dir", legionDir)
+	} else if claim.IsDeploymentRole(args.Role) {
+		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
+		// phase hooks and task agents without loading another role's community skills.
+		legionDir = rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion")
+		argv = append(argv, "--plugin-dir", legionDir)
+	} else {
+		for _, plugin := range rolePlugins {
+			dir := rolePluginDir(paths.PluginDir, args.Role, plugin)
+			if plugin == "legion" {
+				legionDir = dir
+			}
+			argv = append(argv, "--plugin-dir", dir)
+		}
 	}
 	if args.Model != "" {
 		argv = append(argv, "--model", args.Model)
 	}
-	return append(argv, flag, args.Session, "--append-system-prompt-file", args.PromptFile)
+	return append(argv, flag, args.Session, "--append-system-prompt-file", args.PromptFile), legionDir
 }
 
 // MCPConfig is the worker's MCP document, the JSON `--mcp-config` reads: the claude-envoy server

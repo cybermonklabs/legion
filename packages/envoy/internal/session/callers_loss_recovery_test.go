@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -9,7 +10,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,6 +33,7 @@ func newSessionLossRig(t *testing.T) *sessionLossRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Connection())
 	return &sessionLossRig{client: client, hold: hold, ctx: testwait.Context(t)}
 }
 
@@ -62,12 +67,12 @@ func (r *sessionLossRig) lose(t *testing.T, subject string, call func() error) e
 // record. Reaper reads and deletes fail only that pass, and its next pass continues.
 func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"clearPrincipal", "writeWithin create", "writeWithin keep update", "writeWithin admission update", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
+	for _, name := range []string{"clearPrincipal", "writeWithin create", "writeWithin keep update", "writeWithin admission update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newSessionLossRig(t)
 			const sessionID = "ses_caller_loss"
-			if name == "clearPrincipal" || name == "writeWithin create" || name == "writeWithin keep update" || name == "writeWithin admission update" {
+			if name == "clearPrincipal" || name == "writeWithin create" || name == "writeWithin keep update" || name == "writeWithin admission update" || name == "touch" {
 				known := openKnownOn(t, r.client.Connection(), time.Now)
 				known.StopWatch() // Only the caller under test reads or writes this bucket now.
 				record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.first"}, Principal: "service-one", PrincipalRecorded: true}
@@ -87,6 +92,19 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 						t.Fatal(err)
 					}
 					call = func() error { return known.writeWithin(r.ctx, record, false, &admission) }
+				case "touch":
+					touchedAt := time.Now().Add(knownSessionTouchAge + time.Minute)
+					call = func() error { return known.touch(r.ctx, known.watch(), sessionID, touchedAt) }
+					if err := r.lose(t, "$KV."+bus.KnownSessionBucket+"."+sessionID, call); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+						t.Fatalf("touch answered %v, want the loss", err)
+					}
+					if got, found, err := known.Read(r.ctx, sessionID); err != nil || !found || got.LastSeen != touchedAt.UnixMilli() {
+						t.Fatalf("read back the lost touch: %+v, %v, %v; want last_seen %d", got, found, err, touchedAt.UnixMilli())
+					}
+					if err := call(); err != nil {
+						t.Fatalf("next pass's touch of the record the lost one moved: %v", err)
+					}
+					return
 				}
 				if err := r.lose(t, "$KV."+bus.KnownSessionBucket+"."+sessionID, call); !errors.Is(err, bus.ErrRequestLostWithConnection) {
 					t.Fatalf("known-session caller answered %v, want the loss", err)
@@ -232,4 +250,57 @@ func TestASessionRegistryWhoseInitialStatusLosesItsConnectionUsesItsConfiguredTT
 		ttl := got.registry.TTL()
 		return ttl, ttl == 2*time.Minute
 	})
+}
+
+// A known-session write the bucket's stream did not take reads that stream to tell a deleted bucket
+// from any other failure (writeRecord, knownBucketGone). A read whose reply the drop of its
+// connection lost answers the loss while the connection is still down, which names no missing
+// bucket, so the write answers its own failure, not ErrKnownSessionsUnavailable; once the
+// connection is back the next write's read finds the bucket and answers the same. The client's
+// clock stands still, so the read's own bound never ends it: a read that did not end at the loss
+// never answers, and the row gives up.
+func TestAKnownBucketReadLostWithItsConnectionAnswersTheWritesOwnFailure(t *testing.T) {
+	t.Parallel()
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	t.Cleanup(hold.Restore)
+	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond), bus.WithClock(clocktest.New(time.Now())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	bustest.Fixture(client.Connection())
+	known := openKnownOn(t, client.Connection(), time.Now)
+	known.StopWatch() // No probe of the watcher's may take the withheld stream read.
+	watcher := known.watch()
+	kv, epoch := watcher.Handle()
+	record := KnownSession{SessionID: "ses_known_bucket_read_loss", Topics: []string{"notifications.first"}}
+	buf, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := errors.New("the head's own refusal")
+	write := func() error {
+		_, err := known.writeRecord(testwait.Context(t), watcher, kv, epoch, record.SessionID, record, buf, nil, kvchunk.Layout{},
+			func(context.Context, []byte) (uint64, error) { return 0, refused }, nil)
+		return err
+	}
+	held := hold.Hold("$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket)
+	answered := make(chan error, 1)
+	go func() { answered <- write() }()
+	testwait.Receive(t, "the hold to withhold the bucket's stream read", held.Withheld())
+	hold.Cut()
+	err = testwait.Receive(t, "the write whose stream read the drop lost", answered)
+	if client.Connection().IsConnected() {
+		t.Fatalf("the write answered %v only once the client was connected again, want it answered while the connection was down", err)
+	}
+	if !errors.Is(err, refused) || errors.Is(err, ErrKnownSessionsUnavailable) {
+		t.Fatalf("the write whose stream read the drop lost answered %v, want its own failure and not ErrKnownSessionsUnavailable", err)
+	}
+	hold.Restore()
+	testwait.Until(t, "the session client to reconnect", func() (string, bool) {
+		return client.Connection().Status().String(), client.Connection().IsConnected()
+	})
+	if err := write(); !errors.Is(err, refused) || errors.Is(err, ErrKnownSessionsUnavailable) {
+		t.Fatalf("the write once the connection was back answered %v, want its own failure", err)
+	}
 }

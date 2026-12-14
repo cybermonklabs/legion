@@ -11,27 +11,45 @@ import {
 } from "./test";
 import { asUser } from "./users";
 
-// The rows of `unread-caret-keys.e2e.ts` and `unread-caret-remote.e2e.ts` act in the window
-// between a caret move the browser has made and ProseMirror's reading of it.
+// The rows that use this module act in the window between a caret move the browser has made
+// and ProseMirror's reading of it.
 //
 // The browser moves the caret at once on a key such as End or ArrowLeft, and tells ProseMirror
 // of the move later, in a `selectionchange` event (prosemirror-view's
 // `DOMObserver.onSelectionChange`). A person who types fast, or a page whose main thread is
 // busy, acts inside that window. The rows hold the window open the way a slow `selectionchange`
 // does: a listener in the window's capture phase stops each `selectionchange` before it reaches
-// the document's listeners, and the end of the hold delivers one. Nothing else is held: every key
-// handler of the editor runs, the browser's own key action runs, and a DOM change still reaches
-// ProseMirror's mutation observer.
+// the document's listeners, and the end of the hold delivers one. The hold stops nothing else:
+// every key handler of the editor runs, the browser's own key action runs, and a DOM change still
+// reaches ProseMirror's mutation observer.
 
 /** A ProseMirror transaction, as far as these rows read it. */
 interface KeptTransaction {
   getMeta(key: string): unknown;
 }
 
+/** The press ProseMirror follows, as far as these rows read it: whether a drag of the press has
+ *  put off ProseMirror's write of its selection to the page, and the press's end, which asks for
+ *  that write in a timer. */
+interface KeptMouseDown {
+  readonly delayedSelectionSync: boolean;
+  done: () => void;
+}
+
 /** The editor's ProseMirror view, as far as these rows read it. */
 interface KeptView {
-  readonly state: { readonly selection: { readonly head: number } };
+  readonly state: {
+    readonly selection: {
+      readonly empty: boolean;
+      readonly from: number;
+      readonly head: number;
+      readonly to: number;
+    };
+  };
   dispatch: (transaction: KeptTransaction) => void;
+  /** What ProseMirror keeps of the input it handles: the press it follows, or null. */
+  readonly input: { readonly mouseDown: KeptMouseDown | null };
+  posAtCoords(coords: { left: number; top: number }): { pos: number } | null;
   posAtDOM(node: Node, offset: number): number;
 }
 
@@ -42,6 +60,8 @@ type RemoteDispatch = "caret redraw" | "remote change";
 // What these rows keep on the page's window.
 declare global {
   interface Window {
+    /** The editor whose view `keepDocumentView` keeps, named for its DevTools protocol call. */
+    __unreadCaretEditor?: Element;
     /** The document editor's `EditorView` (`keepDocumentView`). */
     __unreadCaretView?: KeptView;
     /** The listener that holds `selectionchange` back (`holdSelectionReads`). */
@@ -147,14 +167,24 @@ export async function expectStored(
 }
 
 /**
- * Keeps the document editor's ProseMirror `EditorView` on the page's window, for the read of
+ * Keeps the ProseMirror `EditorView` of `editor` on the page's window, for the read of
  * ProseMirror's selection, which the page shows nowhere while it differs from the browser's.
+ * `editor` is the page's first document editor unless the row names another, such as a past
+ * version's or the Inbox reading pane's.
  * The page leaves the view one way open: the `selectionchange` listener that prosemirror-view's
  * `DOMObserver` binds to itself (`DOMObserver.connectSelection`). Chromium's DevTools protocol
  * reads that listener's bound `this`, the observer, whose `view` is the editor's. The rows that
  * read it run in Chromium alone.
  */
-export async function keepDocumentView(page: Page): Promise<void> {
+export async function keepDocumentView(
+  page: Page,
+  editor: Locator = page.locator('[role="textbox"][aria-label="Document editor"]').first()
+): Promise<void> {
+  // The editor each observer's view is compared with, named on the window where the protocol's
+  // call below reads it: the call runs in the page's own world, as this function does.
+  await editor.evaluate((element) => {
+    window.__unreadCaretEditor = element;
+  });
   const cdp = await page.context().newCDPSession(page);
   try {
     // A remote object of a named group: `DOMDebugger.getEventListeners` gives each listener's
@@ -177,8 +207,7 @@ export async function keepDocumentView(page: Page): Promise<void> {
       if (bound?.objectId === undefined) continue;
       const { result: kept } = await cdp.send("Runtime.callFunctionOn", {
         functionDeclaration: `function () {
-          const editor = document.querySelector('[role="textbox"][aria-label="Document editor"]');
-          if (editor === null || this.view === undefined || this.view.dom !== editor) return false;
+          if (this.view === undefined || this.view.dom !== window.__unreadCaretEditor) return false;
           window.__unreadCaretView = this.view;
           return true;
         }`,
@@ -187,7 +216,7 @@ export async function keepDocumentView(page: Page): Promise<void> {
       });
       if (kept.value === true) return;
     }
-    throw new Error("no selectionchange listener of the page is the document editor's");
+    throw new Error("no selectionchange listener of the page is the editor's");
   } finally {
     await cdp.detach();
   }
@@ -248,18 +277,19 @@ export function remoteDispatches(page: Page): Promise<RemoteDispatch[]> {
   });
 }
 
-/** Where the carets stand in a paragraph: the browser's and ProseMirror's (`readCarets`). */
+/** Where the carets stand in an element of the document editor: the browser's and
+ *  ProseMirror's (`readCarets`). */
 export interface Carets {
   browser: number | null;
   proseMirror: number;
 }
 
-/** Where the carets stand in paragraph `number` of `page`, as the number of characters a caret
- *  can enter before each: null for the browser's where its selection is not a caret in that
- *  paragraph, and ProseMirror's read against the paragraph's start, so a selection in another
- *  paragraph reads as an offset outside 0 to its length. */
-export function readCarets(page: Page, number: number): Promise<Carets> {
-  return paragraph(page, number).evaluate((element) => {
+/** Where the carets stand in `target`, an element of the document editor, as the number of
+ *  characters a caret can enter before each: null for the browser's where its selection is not
+ *  a caret in that element, and ProseMirror's read against the element's start, so a selection
+ *  outside the element reads as an offset outside 0 to its length. */
+export function readCarets(target: Locator): Promise<Carets> {
+  return target.evaluate((element) => {
     const view = window.__unreadCaretView;
     if (view === undefined) throw new Error("the document editor's view is not kept");
     const selection = window.getSelection();

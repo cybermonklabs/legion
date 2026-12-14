@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	gcpsdk "github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp"
 	randomsdk "github.com/pulumi/pulumi-random/sdk/v4/go/random"
@@ -126,8 +127,7 @@ func setInClusterNats(a *gcp.DispatchArgs) {
 	a.NatsUrl = pulumi.String(inClusterNatsURL)
 }
 
-// setNatsNumbers sets natsReplicas and streamMaxBytes, the two settings both NATS clients carry
-// in either mode.
+// setNatsNumbers sets the shared replica count and the listener's stream byte limit.
 func setNatsNumbers(a *gcp.DispatchArgs) {
 	a.NatsReplicas = pulumi.IntRef(dispatchNatsReplicas)
 	a.StreamMaxBytes = pulumi.IntRef(dispatchStreamMaxBytes)
@@ -293,12 +293,11 @@ func TestDispatchAppContainerDefaultsToOneCPUAnd4Gi(t *testing.T) {
 	require.Equal(t, appResources("1", "4Gi"), container["resources"])
 }
 
-// proxyContainer is the app pod template's cloud-sql-proxy native sidecar.
+// proxyContainer is the app pod template's cloud-sql-proxy native sidecar, which seed-stat runs
+// before in the seeded mode.
 func proxyContainer(t *testing.T, template map[string]any) map[string]any {
 	t.Helper()
-	proxy := template["spec"].(map[string]any)["initContainers"].([]any)[0].(map[string]any)
-	require.Equal(t, "cloud-sql-proxy", proxy["name"])
-	return proxy
+	return podInitContainer(t, template, "cloud-sql-proxy")
 }
 
 // Unset, proxyCpu and proxyMemory size the cloud-sql-proxy sidecar for one server pod's pools,
@@ -474,6 +473,12 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "no sign-in client ID", input: "signInClientId", edit: func(a *gcp.DispatchArgs) { a.SignInClientId = "" }, err: []string{"signInClientId", "required"}},
 		{name: "an invalid sign-in domain", input: "signInDomain", edit: func(a *gcp.DispatchArgs) { a.SignInDomain = "Example.COM" }, err: []string{"signInDomain", "lowercase DNS name"}},
 		{name: "an empty database version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("") }, err: []string{"databaseVersion", "empty"}},
+		{name: "a database version below PostgreSQL 17", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_16") }, err: []string{`databaseVersion "POSTGRES_16"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a PostgreSQL database version with a minor version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_9_6") }, err: []string{`databaseVersion "POSTGRES_9_6"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a non-PostgreSQL database version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("MYSQL_8_0") }, err: []string{`databaseVersion "MYSQL_8_0"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with an extra suffix", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_17_1") }, err: []string{`databaseVersion "POSTGRES_17_1"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with a signed major", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_+17") }, err: []string{`databaseVersion "POSTGRES_+17"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with a leading zero", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_017") }, err: []string{`databaseVersion "POSTGRES_017"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
 		{name: "an empty database tier", input: "databaseTier", edit: func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef("") }, err: []string{"databaseTier is empty", "leave it unset for db-custom-4-15360"}},
 		{name: "an invalid namespace", input: "namespace", edit: func(a *gcp.DispatchArgs) { a.Namespace = pulumi.StringRef("Dispatch") }, err: []string{"namespace", "DNS label"}},
 		{name: "an invalid allowed namespace", input: "allowedNamespaces", edit: func(a *gcp.DispatchArgs) { a.AllowedNamespaces = []string{"envoy", "Legion"} }, err: []string{"allowedNamespaces[1]", "DNS label"}},
@@ -894,6 +899,21 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeWindowQueueCaps = map[string]int{"owner-a/" + lower: 6}
+		}},
+		{"a seed in a merge bot mode's repository", "mergeBotModes", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotModes = map[string]string{"owner-a/" + lower: "print"}
+		}},
+		{"a seed as a merge bot mode's value", "mergeBotModes", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotModes = map[string]string{"owner-a/repo-a": lower}
+		}},
+		{"a seed in a merge bot group size's repository", "mergeBotGroupSizes", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotGroupSizes = map[string]int{"owner-a/" + lower: 4}
 		}},
 		{"a seed in a merge-group cancel entry", "mergeGroupCancels[1]", func(a *gcp.DispatchArgs) {
 			a.MergeGroupCancels = []string{"acme/widgets/ci.yaml", "acme/" + seed + "/ci.yaml"}
@@ -1526,6 +1546,20 @@ func podContainer(t *testing.T, template map[string]any, name string) map[string
 	return found[0]
 }
 
+// podInitContainer returns the pod template's single init container named name.
+func podInitContainer(t *testing.T, template map[string]any, name string) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	items, _ := template["spec"].(map[string]any)["initContainers"].([]any)
+	for _, item := range items {
+		if container := item.(map[string]any); container["name"] == name {
+			found = append(found, container)
+		}
+	}
+	require.Len(t, found, 1, "one init container named %s", name)
+	return found[0]
+}
+
 // containerEnv indexes a container's environment by name, as the kubelet does: a plain variable
 // maps to its value, and one from a Secret to its secretKeyRef.
 func containerEnv(t *testing.T, container map[string]any) map[string]any {
@@ -2096,12 +2130,11 @@ func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]a
 	}
 }
 
-// dispatchNatsSettings are the NATS settings one container's environment holds: of the five keys
-// the two clients share, the ones that are there, an absent key left out rather than read as an
-// empty value, so a key one side does not render never matches the other side's empty one.
+// dispatchNatsSettings selects the settings shared by both containers, leaving absent keys out
+// so a key one container omits never matches the other's empty value.
 func dispatchNatsSettings(env map[string]any) map[string]any {
 	settings := map[string]any{}
-	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES"} {
+	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS"} {
 		if value, ok := env[key]; ok {
 			settings[key] = value
 		}
@@ -2111,8 +2144,8 @@ func dispatchNatsSettings(env map[string]any) map[string]any {
 
 // With natsInCluster both NATS clients dial natsUrl themselves, so neither names the front door's
 // proxy at all: the key is absent, not empty, since ENVOY_NATS_SOCKS5_PROXY="" is a setting the
-// binaries would read as a proxy to use. The two JetStream numbers are independent of the mode and
-// reach both containers here.
+// binaries would read as a proxy to use. Both containers carry the replica count; only the
+// listener carries the stream byte limit.
 func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -2121,17 +2154,19 @@ func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 
-	for container, env := range dispatchNatsEnvs(t, m) {
+	envs := dispatchNatsEnvs(t, m)
+	for container, env := range envs {
 		require.Equal(t, inClusterNatsURL, env["NATS_URLS"], container)
 		require.Equal(t, "1", env["ENVOY_ALLOW_REMOTE_NATS"], container)
 		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
-		require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), env["ENVOY_STREAM_MAX_BYTES"], container)
 		require.NotContains(t, env, "ENVOY_NATS_SOCKS5_PROXY", "%s dials the hub itself", container)
 	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
 }
 
-// natsInCluster alone renders neither number: unset, each binary keeps one copy and sets no byte
-// limit (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes), which the variable's absence gives.
+// natsInCluster alone renders neither number: both binaries default to one copy and the
+// listener sets no byte limit (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
 func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -2141,12 +2176,12 @@ func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 
 	for container, env := range dispatchNatsEnvs(t, m) {
 		require.NotContains(t, env, "ENVOY_NATS_REPLICAS", "%s keeps one copy", container)
-		require.NotContains(t, env, "ENVOY_STREAM_MAX_BYTES", "%s sets no byte limit", container)
+		require.NotContains(t, env, "ENVOY_STREAM_MAX_BYTES", container)
 	}
 }
 
-// The two numbers are inputs of their own: with natsInCluster unset they reach both containers
-// beside ENVOY_NATS_SOCKS5_PROXY, the hub still being dialled through the front door's Service.
+// With natsInCluster unset, both containers carry the proxy and replica count, but the stream
+// byte limit still reaches only the listener.
 func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -2154,17 +2189,18 @@ func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 
-	for container, env := range dispatchNatsEnvs(t, m) {
+	envs := dispatchNatsEnvs(t, m)
+	for container, env := range envs {
 		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
-		require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), env["ENVOY_STREAM_MAX_BYTES"], container)
 		require.Equal(t, dispatchSocks5Proxy, env["ENVOY_NATS_SOCKS5_PROXY"], container)
 	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
 }
 
-// The app's NATS settings are a list written out by hand in appEnv and the listener's come out of
-// core.ListenerConfig.Env: two renderings of one deployment's bus, which this is what keeps from
-// drifting apart. Each mode is compared as the settings present with their values, so a key one
-// container leaves out never passes for the other's empty value.
+// The app's shared NATS settings are written out in appEnv and the listener's come from
+// core.ListenerConfig.Env. Compare the settings present in each mode so a key one container
+// omits never matches the other's empty value.
 func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -2172,8 +2208,8 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 		edit     func(*gcp.DispatchArgs)
 		settings int
 	}{
-		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 5},
-		{"dialling the hub in the cluster", setInClusterNats, 4},
+		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 4},
+		{"dialling the hub in the cluster", setInClusterNats, 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
@@ -2184,9 +2220,9 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 
 			envs := dispatchNatsEnvs(t, m)
 			app := dispatchNatsSettings(envs["envoy-dispatch"])
-			require.Len(t, app, row.settings, "the app carries every NATS setting this mode renders")
+			require.Len(t, app, row.settings, "the app carries every shared NATS setting this mode renders")
 			require.Equal(t, app, dispatchNatsSettings(envs["envoy-listener"]),
-				"the two NATS clients of one deployment carry the same settings")
+				"the two NATS clients of one deployment agree on the shared settings")
 		})
 	}
 }
@@ -2448,8 +2484,9 @@ func requirePodGolden(t *testing.T, m *pulumitest.Mocks, deployment, golden stri
 	require.Equal(t, readGolden(t, golden), string(got)+"\n")
 }
 
-// The app's pod holds envoy-dispatch and the cloud-sql-proxy native sidecar alone, and reaches the
-// front door's proxy and the listener at their Services.
+// The app's pod holds envoy-dispatch, the cloud-sql-proxy native sidecar and, before both, the
+// seed-stat init container alone, and reaches the front door's proxy and the listener at their
+// Services.
 func TestDispatchPodMatchesGolden(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)
@@ -2589,6 +2626,44 @@ func podProbes(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]
 	return containers
 }
 
+// requireAppAwaitCoversItsStart checks the app Deployment's Create and Update timeouts against the
+// rendered grace and startup probes, with the provider's ten minutes beside them, and requires its
+// Delete timeout unset, so a delete keeps the provider's default. Every other Deployment keeps the
+// provider's timeouts. No Deployment's own metadata and no pod template carries the timeout
+// annotation, which would stretch the delete's wait too and, on a pod template, roll the pods.
+func requireAppAwaitCoversItsStart(t *testing.T, m *pulumitest.Mocks) {
+	t.Helper()
+	const timeoutAnnotation = "pulumi.com/timeoutSeconds"
+	containers := podProbes(t, m, "example-dispatch")
+	startup := func(container string) float64 {
+		probe := containers[container]["startupProbe"].(map[string]any)
+		return max(probe["periodSeconds"].(float64), probe["timeoutSeconds"].(float64)) * probe["failureThreshold"].(float64)
+	}
+	grace, _ := appDrain(t, m)
+	budget := grace + startup("cloud-sql-proxy") + startup("envoy-dispatch") + 10*60
+	for _, r := range registrationsOf(m, deploymentType) {
+		timeouts := r.RPC.GetCustomTimeouts()
+		if r.Name == "example-dispatch" {
+			for op, value := range map[string]string{"create": timeouts.GetCreate(), "update": timeouts.GetUpdate()} {
+				wait, err := time.ParseDuration(value)
+				require.NoError(t, err, "the app Deployment's %s timeout", op)
+				require.GreaterOrEqual(t, wait.Seconds(), budget,
+					"the app's %s wait covers the old pod's grace, both startup windows and the provider's ten minutes", op)
+			}
+			require.Empty(t, timeouts.GetDelete(), "a delete of the app keeps the provider's timeout")
+		} else {
+			for _, value := range []string{timeouts.GetCreate(), timeouts.GetUpdate(), timeouts.GetDelete()} {
+				require.Empty(t, value, "%s keeps the provider's timeouts", r.Name)
+			}
+		}
+		metadata := normalizedProperty(r.Inputs["metadata"]).(map[string]any)
+		annotations, _ := metadata["annotations"].(map[string]any)
+		require.NotContains(t, annotations, timeoutAnnotation, r.Name)
+		templateAnnotations, _ := deploymentPodTemplate(t, m, r.Name)["metadata"].(map[string]any)["annotations"].(map[string]any)
+		require.NotContains(t, templateAnnotations, timeoutAnnotation, "%s's pod template", r.Name)
+	}
+}
+
 // A liveness probe restarts a container, so it fails only when the process does not answer at
 // all: Dispatch's /healthz answers 503 while Postgres is down and the listener's while NATS is, and run
 // those checks on every call, so a liveness or startup probe failing on that, or waiting on it,
@@ -2596,12 +2671,16 @@ func podProbes(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]
 // startup command passes curl -f (any short-option cluster holding f, or --fail), none is an
 // httpGet on /healthz, and none of the app's or the listener's commands names /healthz: they ask
 // /livez, which runs no check. Every serving container of the app and the listener has both
-// probes; the listener's readiness allows the 6 s its /healthz may take to answer; and the app's
+// probes; the listener's readiness allows the 6 s its /healthz may take to answer; the app's
 // startup probe allows 30 minutes, since envoy-dispatch migrates the database before it listens
-// and nothing bounds a migration's run time.
+// and nothing bounds a migration's run time; and the apply waits for the app's Deployment longer
+// than its pod may take to start (requireAppAwaitCoversItsStart), where the provider's default
+// ten minutes would fail a pod its startup probe still waits for.
 func TestDispatchLivenessFailsOnlyWhenAProcessDoesNotAnswer(t *testing.T) {
 	t.Parallel()
-	m, err := runDispatch(t, dispatchArgs(), true)
+	args := dispatchArgs()
+	args.MergeWindowImage = dispatchMergeWindowImage
+	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 
 	for _, workload := range dispatchWorkloads {
@@ -2652,6 +2731,7 @@ func TestDispatchLivenessFailsOnlyWhenAProcessDoesNotAnswer(t *testing.T) {
 	proxy := podProbes(t, m, "example-dispatch")["cloud-sql-proxy"]
 	require.Subset(t, proxy["args"], []any{"--health-check", "--http-address=0.0.0.0", "--http-port=9801"},
 		"the proxy serves the endpoints its probes call")
+	requireAppAwaitCoversItsStart(t, m)
 }
 
 // Pulumi's deletionProtection stops only a Pulumi delete; the instance's own setting stops the API
@@ -2684,7 +2764,8 @@ func TestDispatchInstanceRunsTheDatabaseVersion(t *testing.T) {
 		want    string
 	}{
 		{"unset", nil, "POSTGRES_18"},
-		{"POSTGRES_16", pulumi.StringRef("POSTGRES_16"), "POSTGRES_16"},
+		{"POSTGRES_17", pulumi.StringRef("POSTGRES_17"), "POSTGRES_17"},
+		{"POSTGRES_19", pulumi.StringRef("POSTGRES_19"), "POSTGRES_19"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
@@ -3272,10 +3353,12 @@ func appResources(cpu, memory string) map[string]any {
 	return map[string]any{"requests": values, "limits": values}
 }
 
-// appCpu and appMemory size the app's envoy-dispatch container and nothing else: the app's pod
-// template is the default's with that one container's resources changed, so cloud-sql-proxy keeps
-// its default 1 CPU and 2Gi, and the front door's and the listener's pods match their goldens.
-func TestDispatchAppResourcesReachEnvoyDispatchAlone(t *testing.T) {
+// appCpu and appMemory size the app's envoy-dispatch container and the seed-stat init container
+// that runs on envoy-dispatch's image, resources and security context, and nothing else: the app's
+// pod template is the default's with those two containers' resources changed, so cloud-sql-proxy
+// keeps its default 1 CPU and 2Gi, and the front door's and the listener's pods match their
+// goldens.
+func TestDispatchAppResourcesReachEnvoyDispatchAndItsSeedStat(t *testing.T) {
 	t.Parallel()
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -3289,6 +3372,7 @@ func TestDispatchAppResourcesReachEnvoyDispatchAlone(t *testing.T) {
 	require.Equal(t, appResources("2", "8Gi"), podContainer(t, got, "envoy-dispatch")["resources"])
 	want := deploymentPodTemplate(t, defaults, "example-dispatch")
 	podContainer(t, want, "envoy-dispatch")["resources"] = appResources("2", "8Gi")
+	podInitContainer(t, want, "seed-stat")["resources"] = appResources("2", "8Gi")
 	require.Equal(t, want, got)
 	require.Equal(t, appResources("1", "2Gi"), proxyContainer(t, got)["resources"])
 	requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
@@ -3403,10 +3487,12 @@ func TestDispatchAcceptsEphemeralStorageWithinAutopilotsBounds(t *testing.T) {
 	}
 }
 
-// Each ephemeral-storage input reaches its own container alone, beside the CPU and memory it had:
-// the app's pod template is the default's with that container's resources gaining it, the other
-// container still names none, and the front door's and the listener's pods match their goldens.
-func TestDispatchEphemeralStorageReachesItsContainerAlone(t *testing.T) {
+// Each ephemeral-storage input reaches its own containers and no other, beside the CPU and memory
+// they had: proxyEphemeralStorage the cloud-sql-proxy sidecar, and appEphemeralStorage
+// envoy-dispatch and the seed-stat init container, which takes envoy-dispatch's resources. The
+// app's pod template is the default's with those containers' resources gaining it, the other
+// containers still name none, and the front door's and the listener's pods match their goldens.
+func TestDispatchEphemeralStorageReachesItsOwnContainers(t *testing.T) {
 	t.Parallel()
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -3429,6 +3515,7 @@ func TestDispatchEphemeralStorageReachesItsContainerAlone(t *testing.T) {
 			require.Equal(t, row.proxy, proxyContainer(t, got)["resources"])
 			want := deploymentPodTemplate(t, defaults, "example-dispatch")
 			podContainer(t, want, "envoy-dispatch")["resources"] = row.app
+			podInitContainer(t, want, "seed-stat")["resources"] = row.app
 			proxyContainer(t, want)["resources"] = row.proxy
 			require.Equal(t, want, got)
 			requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")

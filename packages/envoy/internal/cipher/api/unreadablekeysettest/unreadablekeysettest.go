@@ -6,11 +6,10 @@
 // answers otherwise. A client's test replays the answer of its shape (Answer.Write) rather than a
 // body written by hand, so it reads what the broker sends. It is an ordinary package rather than a
 // _test.go file so the broker's test and every client's read one copy; Go cannot share test-only
-// code across packages. It imports the standard library alone, so a test of any package, one
-// inside a package the broker's own code imports included, imports it without a cycle.
+// code across packages. It imports the standard library and testcheckout alone, and testcheckout
+// imports the standard library alone, so a test of any package, one inside a package the broker's
+// own code imports included, imports it without a cycle.
 package unreadablekeysettest
-
-//ci:reads packages/envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json Read joins ../testdata/unreadable-key-set-answers.json from this file's own path and reads it for every client's test
 
 import (
 	"bytes"
@@ -20,6 +19,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Answers is the file: what it holds and how it was made (_comment, which a reader skips), and
@@ -91,7 +92,7 @@ func Read(t testing.TB) Answers {
 	if !ok {
 		t.Fatal("this test binary carries no path for unreadablekeysettest.go")
 	}
-	path := filepath.Join(filepath.Dir(self), "..", "testdata", "unreadable-key-set-answers.json")
+	path := filepath.Join(filepath.Dir(testcheckout.Runfile(self)), "..", "testdata", "unreadable-key-set-answers.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the broker's answers through an unreadable key set: %v", err)

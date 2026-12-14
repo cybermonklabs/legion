@@ -720,8 +720,19 @@ func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 				t.Fatalf("flush: %v", err)
 			}
 			testwait.Receive(t, "the message to reach the handler the row holds", held)
+			// Every request the client watches starts its connection's life check (lifeOf), whose
+			// ticker runs every lifeCheckEvery on the client's clock, the fake: its first tick is due
+			// at start+lifeCheckEvery, the moment the drain's own end is due at, so a wait for a
+			// timer due then could take the tick for the drain's and move the fake before the drain
+			// read its deadline off it. The row starts the check itself, waits for that tick, and
+			// moves the fake on a second before the drain, so the drain's ends are armed at
+			// now+row.end, apart from every tick.
+			lifeOf(client.Connection())
+			fake.AwaitArmedAt(t, "the connection's life check", start.Add(lifeCheckEvery))
+			now := start.Add(time.Second)
+			fake.Set(now)
 			drained := runCall(func() (struct{}, error) { return struct{}{}, client.Drain(timeout) })
-			endsOnlyAt(t, fake, start.Add(row.end), "the drain's "+row.name, drained.done)
+			endsOnlyAt(t, fake, now.Add(row.end), "the drain's "+row.name, drained.done)
 			if _, err := drained.await(t, "the drain that its "+row.name+" ended"); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("the drain ended with %v, want its deadline passed", err)
 			}

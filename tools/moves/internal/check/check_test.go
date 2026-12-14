@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
@@ -371,4 +372,31 @@ func TestMergedMoveMapImmutability(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A file split whose map names a joiner holds the split of its base to the join: a move made by
+// the map passes its map test, and one whose shipped joiner gives back other bytes than the
+// shared file of the move's base is refused as malformed-split, which is no regeneration mismatch.
+func TestMoveMapTestRefusesAJoinerThatDoesNotGiveTheBaseBack(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	x := newRepoOf(t, map[string]string{"docs/guide.md": "Read each entry.\n\nentry alpha\n  value 1\n\nentry beta\n  value 2\n", "README.md": "readme\n"})
+	good := splittest.JoinedMap(moveID, "docs/guide.md", "docs/guide", "^entry ")
+	moved := splittest.MoveTree(t, x.r, x.main+"^{tree}", good)
+	head := commitOn(t, x, moved, x.main)
+	if err := check.CheckRegenerates(ctx, x.r, head, x.main, loaded(t, x, head)); err != nil {
+		t.Fatalf("a split made by its own map, whose joiner gives its base back, fails its map test: %v", err)
+	}
+
+	shipped := good
+	shipped.Joiner = []string{"sh", "-c", `cat > /dev/null; printf '%s\0' 'not the guide' docs/guide/entry-alpha 1 docs/guide/entry-beta 1`}
+	tree, _ := splittest.WithRegistry(t, x.r, moved, shipped)
+	bad := commitOn(t, x, tree, x.main)
+	err := check.CheckRegenerates(ctx, x.r, bad, x.main, loaded(t, x, bad))
+	var refusal *refuse.Refusal
+	var mismatch *check.RegenerationMismatch
+	if !errors.As(err, &refusal) || refusal.Kind != "malformed-split" || errors.As(err, &mismatch) {
+		t.Fatalf("CheckRegenerates = %T %v, want a malformed-split refusal, not a regeneration mismatch", err, err)
+	}
+	testrepo.Contains(t, "the refusal", err.Error(), "the joiner of map "+moveID, "does not join the split of docs/guide.md", "differ from line 1 on")
 }

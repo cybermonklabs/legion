@@ -1,9 +1,9 @@
-// Command dispatch-seed fills an empty, migrated Dispatch database with the large, deterministic
-// data set INFRA-325's measurements are taken on: ten times production's row counts at --scale 1,
-// and that shape times --scale at any other. Every key, uuid and timestamp comes from one fixed
-// base time and one fixed random seed, and the block ids from a counter each version's render
-// holds (renderVersion), so two runs at one scale write the same rows: a measurement taken
-// before a change and one taken after it read the same data.
+// Command dispatch-seed fills an empty, migrated Dispatch database with a deterministic data set.
+// By default it writes ten times production's row counts at --scale 1, and that shape times
+// --scale at any other. The expert-press profile uses a recent production census for six route
+// traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
+// base time and one fixed random seed. The block ids come from a counter each version's render
+// holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
@@ -24,9 +24,17 @@
 // project_key fill, the text tree fill, the refs forms index and the coverage counts fill - and
 // none of them writes a document_search or search table row.
 //
+// Beside that data set it writes the Legion history of the largest project (write_legion.go): the
+// daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
+// facts row of each issue Legion worked with the project's whole-read record, and the filings
+// Legion's sessions made, whose sessions write their events, titled, in the event log. Those
+// figures are production's own, per issue Legion worked, rather than ten times them: they are
+// sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
+// least production INFRA's (sizes.admissionPage).
+//
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
 package main
 
 import (
@@ -55,6 +63,20 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// minScale and maxScale are the smallest and the largest --scale run takes. minScale is the
+// scale the command's tests seed under each profile (TestRunSeedsATinyScaleUnderEachProfile),
+// where each profile seeds two issues, neither of them with a parent. At 0.000075 and below the
+// default profile seeds a single issue: newSizes rounds its 20,000 issues times the scale to the
+// nearest row and holds the count at one (scaled), and the hub's first blocked_by link that
+// blockedByLinks plans names the issue after the hub, which is not there. At 0.00003
+// writeIssueLinks indexes past the end of the issues and the run panics after it has committed
+// the projects, their architecture and that one issue. run refuses a scale outside the two
+// before Seed connects, so such a run writes no row.
+const (
+	minScale float64 = 0.0001
+	maxScale float64 = 1000
+)
+
 // run parses the command's arguments, seeds the database they name and reports what it wrote on
 // stdout. Every refusal is written to stderr and answers a non-zero status, so a caller script
 // reads the status and a person reads the reason.
@@ -65,8 +87,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
-	scale := flags.Float64("scale", 1, "multiplier on every row count; 1 is ten times production, 0.01 is about 200 issues")
-	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
+	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
+	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
+	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
@@ -95,11 +118,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", pgdsn.ConnectError("--database-url", *databaseURL, err))
 		return 2
 	}
-	if !(*scale > 0) || *scale > 1000 {
-		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most 1000, not %v\n", *scale)
+	// The negated comparison also refuses NaN, for which every comparison is false.
+	if !(*scale >= minScale) || *scale > maxScale {
+		fmt.Fprintf(stderr, "dispatch-seed: --scale must be at least %g and at most %g, not %v\n", minScale, maxScale, *scale)
 		return 2
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	if !validProfile(*profile) {
+		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
+		return 2
+	}
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -152,6 +180,7 @@ var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 // (Scale), whether it brings the database to the current schema itself, and where it reports.
 type Options struct {
 	DatabaseURL string
+	Profile     string
 	Scale       float64
 	Migrate     bool
 	Out         io.Writer
@@ -160,16 +189,26 @@ type Options struct {
 // Seed fills the database Options names and reports every row count, distribution and measurement
 // subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
 // subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
-// data set it is building. --no-migrate leaves that to the caller, which is what the two-commit
-// measurement needs: the "before" side migrates from the release before this one and seeds with
-// this tool.
+// data set it is building, and then builds the search indexes as a server's boot does. --no-migrate
+// leaves both to the caller, which is what the two-commit measurement needs: the "before" side
+// migrates from the release before this one and seeds with this tool, and that release's schema
+// may hold no search_items or none of the indexes this release builds on it
+// (TestSeedWithoutMigratingBuildsNoSearchIndex).
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
-// release's own schema change - this change's ten migrations, 20261101182419 to 20261101182522,
-// which no release has run yet - to somebody else's database, and a refusal afterwards does not
-// take that back.
+// release's schema changes to somebody else's database, and a refusal afterwards does not take
+// that back.
 func Seed(ctx context.Context, options Options) error {
+	if !validProfile(options.Profile) {
+		return errors.New("profile must be empty or expert-press")
+	}
+	var s sizes
+	if options.Profile == expertPressProfile {
+		s = newExpertPressSizes(options.Scale)
+	} else {
+		s = newSizes(options.Scale)
+	}
 	out := options.Out
 	if out == nil {
 		out = io.Discard
@@ -186,16 +225,27 @@ func Seed(ctx context.Context, options Options) error {
 		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate database: %w", err)
 		}
+		// The search indexes, as a server's boot builds them after its migrations on a table
+		// this small (store.BuildSearchIndexes): the database is empty (refuseFilledDatabase), so
+		// the builds take about a second, and the seed's rows of search_items go into them as a
+		// server's own writes do. A server started on the seeded database then finds them built
+		// and serves a search of the present from its first request, where on the seeded table it
+		// would build them in the background first, for minutes.
+		if _, err := database.BuildSearchIndexes(ctx); err != nil {
+			return fmt.Errorf("build the search indexes: %w", err)
+		}
 	}
-	_, err = seed(ctx, database, options.Scale, out)
+	_, err = seed(ctx, database, s, out)
 	return err
 }
 
 // seed fills an open, migrated, empty database and answers the run, which holds the subjects the
 // report printed. The tests seed the database storetest gave them through it, which is the same
 // path Seed takes once it has opened and migrated one.
-func seed(ctx context.Context, database *store.Store, scale float64, out io.Writer) (*seedRun, error) {
-	sizes := newSizes(scale)
+func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer) (*seedRun, error) {
+	if sizes.expertPress {
+		fmt.Fprintln(out, "dispatch-seed: profile", expertPressProfile)
+	}
 	fmt.Fprintf(out, "dispatch-seed: scale %g, random seed %d, base time %s, server URL %s\n",
 		sizes.Scale, randomSeed, baseTime.Format(time.RFC3339), serverURL)
 	run := &seedRun{database: database, sizes: sizes, out: out, started: time.Now()}

@@ -172,17 +172,18 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			// that could not match either: the right end, which decided nothing here, is the same
 			// for each. The run is deleted and its replacements inserted in one call each, which
 			// writes what replacing them one at a time wrote - each replacement lands before the
-			// run's first deleted child. ygo's Delete and Insert each walk the fragment from its
-			// start to the index they are given (leftChildAt, deleteChildRange), so each run costs
-			// a walk to its index: a document whose replaced children stand apart, every other
-			// block changing type, costs a walk per replaced child, as it did before runs were
-			// batched.
+			// run's first deleted child. ygo's Delete and Insert find the child at the index they
+			// are given from the fragment's nearest search marker (crdt/yxml.go leftChildAt and
+			// deleteChildRange, in the pinned fork), which the calls for the run before this one
+			// left there, so each run costs its distance from that run: a document whose replaced
+			// children stand apart, every other block changing type, costs work in proportion to
+			// its blocks.
 			run := 1
 			for left+run < len(ychildren)-right && left+run < len(pchildren)-right && !sameKind(ychildren[left+run], pchildren[left+run]) {
 				run++
 			}
 			frag.Delete(txn, left, run)
-			updateWork.Add(uint64(left + run))
+			updateWork.Add(uint64(run))
 			if err := insertPChildren(txn, frag, left, pchildren[left:left+run]); err != nil {
 				return err
 			}
@@ -201,7 +202,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	}
 	if deleteCount > 0 {
 		frag.Delete(txn, left, deleteCount)
-		updateWork.Add(uint64(left + deleteCount))
+		updateWork.Add(uint64(deleteCount))
 	}
 	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right])
 }
@@ -265,14 +266,14 @@ func sameYjsAttribute(value, current any) bool {
 var emptyChildren = crdt.NewYXmlElement("paragraph").Children()
 
 // insertPChildren creates the Yjs type of each of children and inserts them into frag at index in
-// one call. ygo's fragment insert walks the fragment's children to index (leftChildAt), and an
-// element no document holds yet copies the children it buffers on every insert, so inserting a
-// fragment's n children one at a time took n walks, time quadratic in n (LEGION-465). One call
-// walks to index once, and writes what one insert per child at consecutive indexes wrote: each
-// child's origin is the child before it, and its right origin the child that stood at index. It is
-// how y-prosemirror writes a fragment's new children (updateYFragment's tail insert, and
-// createTypeFromElementNode's). A call still walks to index, so its cost grows with index as well
-// as with children.
+// one call. createTypeFromElementNode passes it an element no document holds yet, and such an
+// element copies the children it buffers on every insert, so an insert per child would copy them
+// again for each child. One call finds index once, and writes what one insert per child at
+// consecutive indexes would write: each child's origin is the child before it, and its right origin
+// the child that stood at index. It is how y-prosemirror writes a fragment's new children
+// (updateYFragment's tail insert, and createTypeFromElementNode's). The pinned fork's leftChildAt
+// finds index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker), so a
+// call costs its distance from that marker as well as its children.
 func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild) error {
 	if len(children) == 0 {
 		return nil
@@ -295,7 +296,6 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 		nodes = append(nodes, element)
 	}
 	frag.Insert(txn, index, nodes...)
-	updateWork.Add(uint64(index))
 	return nil
 }
 
@@ -587,11 +587,11 @@ func updateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error
 	index, remove, insert := simpleDiff(current.String(), desired.String())
 	if remove > 0 {
 		text.Delete(txn, index, remove)
-		updateWork.Add(uint64(index + remove))
+		updateWork.Add(uint64(remove))
 	}
 	if insert != "" {
 		text.Insert(txn, index, insert, nil)
-		updateWork.Add(uint64(index + len(insert)))
+		updateWork.Add(uint64(len(insert)))
 	}
 
 	actual, err := yTextDeltaInTransaction(text)

@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "measurebounds_test",
+    srcs = [
+        "main_test.go",
+        "measure_test.go",
+        "withheld_test.go",
+    ],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/testnats",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

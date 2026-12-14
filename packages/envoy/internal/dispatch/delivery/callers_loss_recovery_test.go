@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func newTakeOverLossRig(t *testing.T) *takeOverLossRig {
 		t.Fatalf("connect through the reply hold: %v", err)
 	}
 	t.Cleanup(client.Close)
-	intake := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), nil, events.NewBroker(), nil, unrenamed())
+	intake := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), nil, events.NewBroker(), nil, NewAttributor())
 	d := &intake.heldDurable
 	t.Cleanup(func() {
 		stopping, cancel := context.WithTimeout(context.Background(), intakeStopBudget)
@@ -128,7 +129,7 @@ func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(
 		}},
 		{"heldDurable.takeOver's read of the durable", func(t *testing.T, r *takeOverLossRig) {
 			ctx := testwait.Context(t)
-			if !r.d.takeHold(ctx) {
+			if r.d.takeHold(ctx); !r.d.holds() {
 				t.Fatal("take the intake's hold, though the test's database is its own")
 			}
 			r.lose(t, durableRead, func() { r.d.takeOver(ctx) })
@@ -140,7 +141,7 @@ func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(
 		}},
 		{"heldDurable.readStreamEnds", func(t *testing.T, r *takeOverLossRig) {
 			ctx := testwait.Context(t)
-			if !r.d.takeHold(ctx) {
+			if r.d.takeHold(ctx); !r.d.holds() {
 				t.Fatal("take the intake's hold, though the test's database is its own")
 			}
 			r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() { r.d.takeOver(ctx) })
@@ -155,5 +156,57 @@ func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(
 			t.Parallel()
 			row.run(t, newTakeOverLossRig(t))
 		})
+	}
+}
+
+// A take-over that keeps the durable (keepDurable) whose update (bus.Client.UpdateExistingConsumer)
+// the drop of its connection lost waits for that connection, holding nothing, and sends the same
+// update again the moment it is back (retryHeld), so the durable delivers on the kept subject. The
+// hold withholds the update's answer, then cuts the connection and lets it back once nats.go reads
+// it down. A try lost with its connection runs no retry hook (tuning.retrying); an update whose wait
+// the loss did not end waits out its call's bound and backs off, which runs it, and the row fails.
+func TestAKeptDurablesUpdateLostWithItsConnectionIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
+	t.Parallel()
+	r := newTakeOverLossRig(t)
+	ctx := testwait.Context(t)
+	if r.d.takeHold(ctx); !r.d.holds() {
+		t.Fatal("take the intake's hold, though the test's database is its own")
+	}
+	js := r.d.nats.JS()
+	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: r.d.name, DeliverSubject: r.conn.NewInbox(), AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
+		t.Fatalf("create the durable the take-over keeps: %v", err)
+	}
+	deployed, err := js.ConsumerInfo(bus.Stream, r.d.name)
+	if err != nil {
+		t.Fatalf("read the durable: %v", err)
+	}
+	kept := deployed.Config
+	kept.DeliverSubject = r.conn.NewInbox()
+	var backedOff atomic.Int32
+	retrying := func(*heldDurable, time.Duration) { backedOff.Add(1) }
+	r.d.tuning.retrying.Store(&retrying)
+
+	held := r.hold.Hold("$JS.API.CONSUMER.CREATE." + bus.Stream + "." + r.d.name)
+	kepts := make(chan struct{})
+	go func() {
+		defer close(kepts)
+		r.d.keepDurable(kept, deployed, deployed.AckFloor.Stream+1)
+	}()
+	testwait.Receive(t, "the hold to withhold the update's answer", held.Withheld())
+	r.hold.Cut()
+	testwait.Until(t, "nats.go to read the connection down through the cut", func() (bool, bool) {
+		connected := r.conn.IsConnected()
+		return connected, !connected
+	})
+	r.hold.Restore()
+	testwait.Receive(t, "the take-over that keeps the durable to end once the connection was back", kepts)
+	if n := backedOff.Load(); n != 0 {
+		t.Fatalf("the update whose answer the drop lost waited out %d backoffs, want it tried again at the reconnect", n)
+	}
+	if r.d.subject != kept.DeliverSubject {
+		t.Fatalf("the intake delivers on %q after the take-over, want the kept subject %q", r.d.subject, kept.DeliverSubject)
+	}
+	if info, err := js.ConsumerInfo(bus.Stream, r.d.name); err != nil || info.Config.DeliverSubject != kept.DeliverSubject {
+		t.Fatalf("the durable after the take-over = %+v (%v), want it delivering on %q", info, err, kept.DeliverSubject)
 	}
 }

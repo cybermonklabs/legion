@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -92,14 +91,11 @@ func capPromptReachesSecondClaim(t *testing.T) {
 					return engine.recordRound(t.Context(), tx, root, w, nil, nil)
 				})
 			}
-			topics := capTopicOf(t, root.Key, claim.RoleImplementer) + ", the implementer-2 at `" + notify.RoleTopicPrefix + string(second) + "`, " +
-				capTopicOf(t, root.Key, claim.RoleTester) + " and " + capTopicOf(t, root.Key, claim.RoleReviewer)
-			body := capPromptWords(root.Key, "a", topics, "the implementer or the implementer-2")
 			assertCapPrompts(t, pool, root.Key, []record.CapPrompt{
-				{Role: claim.RoleImplementer, Claim: own, Body: body},
-				{Role: claim.RoleImplementer, Claim: second, Body: body},
-				{Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)), Body: body},
-				{Role: claim.RoleReviewer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleReviewer)), Body: body},
+				{Role: claim.RoleImplementer, Claim: own},
+				{Role: claim.RoleImplementer, Claim: second},
+				{Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))},
+				{Role: claim.RoleReviewer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleReviewer))},
 			})
 		})
 	}
@@ -325,7 +321,12 @@ func retroEndSparesSecondClaim(t *testing.T) {
 	}
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		if err := records.MarkRetroStarted(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened); err != nil {
+		// A run the record holds no row of gets its start at the retro's first, on the line of the
+		// release before, as the workflow's markRunStartedAtRetro writes it; a row it holds keeps it.
+		if err := records.MarkRunStarted(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened, false); err != nil {
+			return err
+		}
+		if err := records.MarkRetroStarted(t.Context(), tx, child.Key, child.Generation, checkOpened); err != nil {
 			return err
 		}
 		return records.OpenRetroAfterClose(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened,
@@ -439,7 +440,7 @@ func leaveReachesSecondClaim(t *testing.T) {
 		Title: "child", Tree: "LEGION-208", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, child)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.leave(ctx, tx, child, "blocked")
+		return engine.leave(ctx, tx, child, "blocked", "a test")
 	}); err != nil {
 		t.Fatalf("the leave of %s: %v", child.Key, err)
 	}
@@ -468,7 +469,7 @@ func beginLingerReachesSecondClaim(t *testing.T) {
 		Title: "member", Tree: "LEGION-208", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, member)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.beginLinger(ctx, tx, root, "done", "")
+		return engine.beginLinger(ctx, tx, root, "done", retroClosePlan{}, "a test")
 	}); err != nil {
 		t.Fatalf("begin the linger of %s: %v", root.Key, err)
 	}

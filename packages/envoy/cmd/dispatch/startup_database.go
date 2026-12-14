@@ -21,13 +21,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// openServerStore opens the server's database (store.Open), applying any test-only pool options
+// boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithPoolBudget), whose scaled pool sizes
+// (store.PoolSizes) it logs so a test can read them, and DISPATCH_TEST_POOL_IDLE
+// (store.WithMaxConnIdleTime). When neither is set it passes no options and keeps production's
+// pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m.
+func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
+	var opts []store.OpenOption
+	if boot.PoolBudget > 0 {
+		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
+	}
+	if boot.PoolIdle > 0 {
+		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
+	}
+	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if boot.PoolBudget > 0 {
+		sizes := database.Pool.Sizes()
+		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
+			"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
+	}
+	return database, nil
+}
+
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	database, err := openServerStore(ctx, boot)
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
@@ -36,6 +61,11 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
+	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
+	// The indexes a search of the present reads on search_items are built here, after the
+	// migrations, where the table is small, and otherwise by a background task once the process
+	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
+	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 
 	// A test process told to creates the elements its manifest stages for the next version. The
 	// switch is set before the first install and is apart from the manifest, so no reinstall
@@ -70,34 +100,26 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved)
 	}
 
-	// The rename pairs are read once, here, before any part that reads them is built: the API,
-	// the delivery reconcile and intakes and the CI reconcile are each given this one value
-	// (refs.Renames). The delivery reconcile, the intakes and the merge window share the one
-	// Attributor built of it here (delivery.NewAttributor), and the API builds its own of the same
-	// pairs (api.NewDeps).
-	// A read that fails does not stop the boot: it is logged, it is one failure in the rename
-	// pass's summary (renameRepositories, which main runs after prepareServices), and the process
-	// serves with no pairs, so an old name reads as a repository of its own until a later boot
-	// reads the pairs.
-	renamesCtx, cancelRenames := context.WithTimeout(ctx, repoRenamesReadTimeout)
-	renamePairs, renamesErr := store.ReadRepoRenames(renamesCtx, database.Pool)
-	cancelRenames()
-	if renamesErr != nil {
-		slog.Error("dispatch: read the renamed repositories' pairs; serving with none", "error", renamesErr)
-	}
-	renames := refs.NewRenames(renamePairs)
 	// The repositories the merge window runs for: DISPATCH_MERGE_WINDOW_REPOS, and none where the
 	// App's key is missing, since the window then does not run (githubapp.New answers no client, and
 	// the same list starts the window in startGitHubLoops). Both Attributors take this one list,
 	// this process's and the API's (built.MergeWindowRepos), so every writer that marks a link owes
-	// the window the same reads, and a window that does not run is owed none. This process's also
+	// the window the same reads, and a window that does not run is owed none. The delivery
+	// reconcile, the intakes and the merge window share the one Attributor built here
+	// (delivery.NewAttributor), and the API builds its own (api.NewDeps). This process's also
 	// takes the window's approval check, none where the window does not run: its evaluator's
 	// snapshots read approval by it, and its intake asks the reconcile for reads of it.
 	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
 	if appCfg == nil || appCfg.PEM == "" {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
 	}
-	attributor := delivery.NewAttributor(renames).WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck)
+	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
+	if err != nil {
+		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
+		os.Exit(1)
+	}
+	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
+		WithMergeableReadSince(mergeableReadSince)
 
 	// document_search (migration 20261101182447) holds each document's latest search vector,
 	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
@@ -210,15 +232,14 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
 	}
 	startup.database = database
-	startup.renamePairs = renamePairs
-	startup.renamesErr = renamesErr
-	startup.renames = renames
 	startup.mergeWindow = mergeWindow
 	startup.approvalCheck = approvalCheck
+	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
 	startup.webDistDir = webDistDir
 	startup.dashboardBuild = dashboardBuild
 	startup.fileStore = fileStore
+	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
 }
 
@@ -266,34 +287,57 @@ func defaultWebDistDir(configured string) (string, error) {
 	return filepath.Join(cwd, "packages", "dispatch", "web", "dist"), nil
 }
 
-// explainMigrateError wraps a migration failure Postgres attributes to a missing CREATE
-// permission on the vector extension (0072_embeddings_core.up.sql's `create extension if not
-// exists vector`) with what that actually means operationally: the deployment's own bootstrap
-// (the cluster's master role, which this application's migration role is not) must create the
-// extension before this Dispatch ever boots against this database - a one-time ops dependency,
-// not a bug in the migration retried. Every other migration failure passes through unchanged.
+// explainMigrateError wraps a migration failure that means the database server lacks what
+// Dispatch's extensions need, with what that means operationally, and passes every other
+// migration failure through unchanged:
+//   - a missing CREATE permission on the vector extension (0072_embeddings_core.up.sql's `create
+//     extension if not exists vector`): the deployment's own bootstrap (the cluster's master role,
+//     which this application's migration role is not) must create the extension before this
+//     Dispatch ever boots against this database - a one-time ops dependency, not a bug in the
+//     migration retried;
+//   - pg_textsearch (20261208053027_pg_textsearch.up.sql) on a server that ships none (0A000,
+//     `extension "pg_textsearch" is not available`) or that does not preload its library (P0001,
+//     raised by the extension's own script: "pg_textsearch library not loaded"): the server must
+//     ship pg_textsearch and name it in shared_preload_libraries, which on Cloud SQL the flag
+//     cloudsql.enable_pg_textsearch does.
+//
 // Classified the same way the rest of this codebase classifies a specific Postgres failure
-// (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go and census.go's own
-// errors.As(..., &pgErr) checks): by the stable SQLSTATE code (42501, insufficient_privilege),
-// not by matching the fully wrapped error's text, which a locale or Postgres version could
-// change; pgErr.Message is Postgres's own unwrapped message, so the extension-name check still
-// narrows to this specific failure rather than every insufficient-privilege error any migration
-// could ever raise.
+// (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go's errors.As(..., &pgErr)
+// checks): by the stable SQLSTATE code, not by matching the fully wrapped error's text, which a
+// locale or Postgres version could change; pgErr.Message is Postgres's own unwrapped message, so
+// the extension-name check still narrows each code to its one failure rather than every error of
+// that code any migration could ever raise.
 func explainMigrateError(err error) error {
 	if err == nil {
 		return nil
 	}
 	var pgErr *pgconn.PgError
-	const insufficientPrivilege = "42501"
-	if !errors.As(err, &pgErr) || pgErr.Code != insufficientPrivilege || !strings.Contains(pgErr.Message, `extension "vector"`) {
+	if !errors.As(err, &pgErr) {
 		return err
 	}
-	return fmt.Errorf(
-		"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
-			"run as the cluster's master role, must install the vector extension before Dispatch boots "+
-			"against this database for the first time - not something retrying the migration fixes)",
-		err,
+	const (
+		insufficientPrivilege = "42501"
+		featureNotSupported   = "0A000"
+		raiseException        = "P0001"
 	)
+	switch {
+	case pgErr.Code == insufficientPrivilege && strings.Contains(pgErr.Message, `extension "vector"`):
+		return fmt.Errorf(
+			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
+				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
+				"against this database for the first time - not something retrying the migration fixes)",
+			err,
+		)
+	case pgErr.Code == featureNotSupported && strings.Contains(pgErr.Message, `extension "pg_textsearch"`),
+		pgErr.Code == raiseException && strings.Contains(pgErr.Message, "pg_textsearch library not loaded"):
+		return fmt.Errorf(
+			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
+				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+
+				"cloudsql.enable_pg_textsearch to on - not something retrying the migration fixes)",
+			err,
+		)
+	}
+	return err
 }
 
 // dashboardPublishTimeout bounds the boot's publish of its dashboard build and the prune after it.

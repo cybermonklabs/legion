@@ -36,12 +36,8 @@
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
--- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the
--- newest releases' ways back first, whatever their stamps: 20261203182606_release_suspends_claims,
--- then 20261203182604_pod_resume_claim, then this one, where the rollback runs them.
--- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
--- 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
--- 20261204085751_cap_prompt, then the older releases, in that order.
+-- release before starts, in its place among the ways back of the rollback ("The ways back a
+-- rollback runs" in docs/kubernetes.md), through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
 -- The update, the drops and the delete of this
 -- migration's row go together: the delete makes the version the store reports that release's own
 -- again, and the drops are owed to the roll-forward, which adds the columns again at their defaults;

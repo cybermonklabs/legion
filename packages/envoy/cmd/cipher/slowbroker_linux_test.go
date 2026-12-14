@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/slowbroker_linux_test.go
 //go:build linux
 
 // `agent-secrets enroll --helper` against a real helper and a real broker (ciphertest.NewRig)
@@ -60,6 +59,11 @@ func serveRealHelperWith(t *testing.T, brokerURL, operator string, client *http.
 	}
 	for _, apply := range tune {
 		apply(srv)
+	}
+	if srv.Clock == nil {
+		// Keep the exchange open past the test's client calls, including a client held between
+		// connect and write. Fake-clock rigs retain the five-second default.
+		srv.ExchangeBound = testwait.UntilGiveUp(t)
 	}
 	sock := filepath.Join(shortTempDir(t), "helper.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})

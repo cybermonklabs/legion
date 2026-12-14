@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -45,8 +46,8 @@ import (
 // holds the session the body names, which a bearer bound to a session cannot make another's (403
 // ACTOR_SESSION_MISMATCH); a credential that proves no session and acts for no person, such as
 // the shared agent token or a service account's, can name the session of the issue's project's
-// daemon and write, as the role-holders publish can while DISPATCH_LEGION_STATUS_SCOPE is off
-// (issue_role_holders.go). A credential that acts for a person cannot, a personal agent token
+// daemon and write, as the role-holders publish can (issue_role_holders.go). A credential that
+// acts for a person cannot, a personal agent token
 // among them, whatever scopes it holds, and a broker token that proves the daemon's session writes
 // only while it holds legion-status. Like the design gates'
 // publish the writes append no issue event and notify nobody, since an event would feed the
@@ -100,6 +101,7 @@ type stepRecordInput struct {
 	Session    *string            `json:"session"`
 	Model      *string            `json:"model"`
 	SetModel   *string            `json:"set_model"`
+	Profile    *string            `json:"profile"`
 	Answers    *[]stepAnswerInput `json:"answers"`
 	StartedAt  *time.Time         `json:"started_at"`
 	EndedAt    *time.Time         `json:"ended_at"`
@@ -122,7 +124,7 @@ type stepAnswerInput struct {
 // experiment route's body, which adds the experiment and the variant.
 func (input stepRecordInput) write() workflowstore.StepWrite {
 	write := input.identityWrite()
-	write.Session, write.Model, write.SetModel = input.Session, input.Model, input.SetModel
+	write.Session, write.Model, write.SetModel, write.Profile = input.Session, input.Model, input.SetModel, input.Profile
 	write.Result, write.Report, write.ReturnedTo = input.Result, input.Report, input.ReturnedTo
 	write.StartedAt, write.EndedAt = input.StartedAt, input.EndedAt
 	if input.Answers != nil {
@@ -224,7 +226,8 @@ func (s *server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 	write := input.write()
 	write.Rating = &workflowstore.StepRating{Rating: *input.Rating}
 	if input.RatingReason != nil {
-		write.Rating.Reason = *input.RatingReason
+		// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+		write.Rating.Reason = pmdoc.LineFeeds(*input.RatingReason)
 	}
 	s.writeIssueStep(w, r, write, actor, key, unmade, unchanged)
 }
@@ -286,6 +289,9 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a step record")
 	if !ok {
 		return
+	}
+	if input.FixCheck != nil {
+		warnOfALoneCR(r, "fix_check", *input.FixCheck)
 	}
 	write := input.identityWrite()
 	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
@@ -520,7 +526,7 @@ func stepRecord(step workflowstore.StepRead) model.StepRecord {
 	record := model.StepRecord{
 		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
 		Role: step.Role, Type: step.Type, Agent: step.Agent, Session: step.Session, Model: step.Model,
-		SetModel: step.SetModel, Generation: step.Generation, Attempt: step.Attempt,
+		SetModel: step.SetModel, Profile: textOrNull(step.Profile), Generation: step.Generation, Attempt: step.Attempt,
 		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
 		Report: textOrNull(step.Report), StartCommit: textOrNull(step.StartCommit),
 		EndCommit: textOrNull(step.EndCommit), FixCheck: textOrNull(step.FixCheck),

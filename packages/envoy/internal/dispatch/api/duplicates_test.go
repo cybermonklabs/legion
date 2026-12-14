@@ -455,7 +455,7 @@ func TestCreateIssueDuplicateIgnoresACitedIssueKey(t *testing.T) {
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
 	}))
-	// The new text shares nothing with the cited issue but its key, which `skill://dispatch-first`
+	// The new text shares nothing with the cited issue but its key, which `skill://using-dispatch`
 	// tells a filer to write down. The key is the rarest lexeme in the project, so a gate that
 	// scored it would refuse this create.
 	second := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{

@@ -93,23 +93,23 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon on that database stopped, since
 -- design_news_told and pending_task_deliveries are one table each for all their projects, and
--- before the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It drops
--- design_news_inherited first: the release before keeps no copy of a credit, and each credit copied
--- there still stands on its delivery, which the release before reads. It then folds
--- the records of each issue and audience into one row, at the highest version of each document any
--- of them took, owing the opening where any of them owed it, at the highest opening number, and
--- with no credit waiting (unreached): the one row the release before reads for every holder of the
--- issue, as it read it before this release, so an agent whose record took less than another's is
--- read as having taken the other's version, and is never told what it did not take: the
--- roll-forward gives that row to the agent that holds the issue's phase, and every other agent's
--- record starts from it or from the approved versions, so the loss is permanent. The way back then
--- drops the key (issue, audience, agent) and the three columns agent, session and opening_mark of
--- design_news_told, drops each function this migration creates and creates each function it
--- replaced as 20261119203047 wrote it, drops pending_task_deliveries.news_mark and carried_mark and
--- the sequence design_news_opening_marks they are drawn from, and deletes this migration's
--- row, which the roll-forward needs to run this file again. A delivery's items and openings keep
--- their `agent`, which the release before does not read, and the roll-forward names each item by its
--- delivery's claim again, and an architect's by none.
+-- before the release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. It drops design_news_inherited first: the release before keeps no copy of a
+-- credit, and each credit copied there still stands on its delivery, which the release before
+-- reads. It then folds the records of each issue and audience into one row, at the highest version
+-- of each document any of them took, owing the opening where any of them owed it, at the highest
+-- opening number, and with no credit waiting (unreached): the one row the release before reads for
+-- every holder of the issue, as it read it before this release, so an agent whose record took less
+-- than another's is read as having taken the other's version, and is never told what it did not
+-- take: the roll-forward gives that row to the agent that holds the issue's phase, and every other
+-- agent's record starts from it or from the approved versions, so the loss is permanent. The way
+-- back then drops the key (issue, audience, agent) and the three columns agent, session and
+-- opening_mark of design_news_told, drops each function this migration creates and creates each
+-- function it replaced as 20261119203047 wrote it, drops pending_task_deliveries.news_mark and
+-- carried_mark and the sequence design_news_opening_marks they are drawn from, and deletes this
+-- migration's row, which the roll-forward needs to run this file again. A delivery's items and
+-- openings keep their `agent`, which the release before does not read, and the roll-forward names
+-- each item by its delivery's claim again, and an architect's by none.
 --
 -- begin;
 -- drop table design_news_inherited;

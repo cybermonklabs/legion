@@ -89,7 +89,9 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	dropped := time.Now()
 	hold.Cut()
 	at := testwait.Receive(t, "the relay restart to give the session's lock up", locked)
-	if client.Connected() {
+	// nats.go's own status: client.Connected's flag moves only on the connection's callbacks,
+	// which can run after the restart's read was lost at nats.go's report of the drop.
+	if client.Connection().IsConnected() {
 		t.Fatalf("the session's lock was given up %s after the drop only once the listener was connected again, want it given up while the listener was disconnected", at.Sub(dropped))
 	}
 	t.Logf("the session's lock was given up %s after the drop, the listener still disconnected", at.Sub(dropped))

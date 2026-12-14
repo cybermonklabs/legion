@@ -12,7 +12,13 @@
 // A state the listener refuses a role publish for, because no live session holds the role, is
 // listed here before the listener gives it: the listener raises the refusal's exception only for a
 // reason IsNoHolderReason accepts.
+//
+// KeptRoleWindow and MaxRoleKeeps are in this public package, not in internal/bus, because the
+// depguard rule dispatch-reaches-envoy-through-public-packages (.golangci-boundaries.yml at the
+// module root) keeps Dispatch out of internal/bus. The listener reads KeptRoleWindow only.
 package roleholder
+
+import "time"
 
 // Unclaimed is the refusal of a publish to a role no claim names.
 const Unclaimed = "unclaimed"
@@ -27,3 +33,11 @@ const HolderLapsed = "holder_lapsed"
 func IsNoHolderReason(reason string) bool {
 	return reason == Unclaimed || reason == HolderLapsed
 }
+
+// KeptRoleWindow bounds forwarding a kept role copy by default and retries of a refused
+// role-marked send. Dispatch can ask the listener to use a different keep window for a copy, up
+// to bus.KeptRoleWindowMax.
+const KeptRoleWindow = time.Hour
+
+// MaxRoleKeeps is the most times Dispatch can keep a copy for one role, including its first keep.
+const MaxRoleKeeps = 3

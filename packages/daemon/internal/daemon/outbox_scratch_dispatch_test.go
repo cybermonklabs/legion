@@ -1,7 +1,5 @@
 package daemon
 
-//ci:builds packages/envoy ./cmd/dispatch startScratchDispatchOn starts the dispatch command testbuild.EnvoyBinary builds, which runs go build ./cmd/dispatch in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
-
 import (
 	"bytes"
 	"context"
@@ -29,10 +27,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -532,10 +530,9 @@ func startScratchDispatch(t *testing.T) (string, string) {
 }
 
 // startScratchDispatchWithNATS is startScratchDispatch with its events turned on: the same server,
-// publishing every issue event on natsURL, which is the NATS server the test holds
-// (testnats.URL). Dispatch reconciles the ENVOY_NOTIFICATIONS stream there on its first
-// connection, which it makes in the background once it starts, so the caller creates none — and
-// must take the NATS server before this call, since testnats.URL empties it of every stream.
+// publishing every issue event on natsURL. Take that server from testnats.URL first, since it
+// removes all streams; startScratchDispatchOn provisions ENVOY_NOTIFICATIONS before it boots
+// Dispatch.
 func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string) {
 	t.Helper()
 	if natsURL == "" {
@@ -573,6 +570,11 @@ type scratchDispatchOptions struct {
 	// for the run (scratchAppKey). The three settings go before env's, which may replace them.
 	// Empty runs the server with no App, so it reads no GitHub.
 	github string
+	// addressed, when set, is settings that name the server's own address, which the first start
+	// chooses: it is called once, with the base URL the server will serve at, before the server
+	// first starts, and its settings go after env's. A sign-in issuer's callback, which the issuer
+	// must know before the server reads the issuer, is one (architect_world_live_test.go).
+	addressed func(base string) []string
 }
 
 // scratchDispatch is a real Dispatch server a test runs: its binary, its own database, the
@@ -602,11 +604,22 @@ type scratchDispatch struct {
 	github string
 }
 
+func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
+	return &scratchDispatch{
+		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
+		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
+		token: scratchAgentToken, home: home,
+	}
+}
+
 // startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
-// Postgres (testdb.PlainDatabase: a child process reads it) and starts its Dispatch binary.
+// Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
+// binary. A server of this process's build (options.binary empty) gets a file copy of the database
+// that build's first boot migrated (scratchDispatchClone), so it serves without migrating. An
+// archived checkout's binary migrates a schema of another build, so its server gets an empty
+// database (testdb.PlainDatabase) and migrates it at its first start.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
-	database := testdb.PlainDatabase(t, "dispatch_scratch_test")
 	root := options.root
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
@@ -615,16 +628,14 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}
-	binary := options.binary
+	binary, database := options.binary, ""
 	if binary == "" {
-		binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+		binary, database = scratchDispatchClone(t, root)
+	} else {
+		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
-	d := &scratchDispatch{
-		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
-		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
-		natsURL: options.natsURL, token: scratchAgentToken, home: filepath.Join(t.TempDir(), "home"),
-		log: options.log, env: options.env, github: options.github,
-	}
+	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))
+	d.natsURL, d.log, d.env, d.github = options.natsURL, options.log, options.env, options.github
 	if d.github != "" {
 		d.env = append([]string{
 			"DISPATCH_GITHUB_API_BASE=" + d.github,
@@ -635,7 +646,19 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
-	t.Cleanup(d.stop)
+	if options.addressed != nil {
+		// The port is taken here rather than at the first start (start), so the settings that name
+		// the address can be made before the server reads them.
+		d.socket, d.port = ownPort(t)
+		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
+		d.env = append(d.env, options.addressed(d.base)...)
+	}
+	if d.natsURL != "" {
+		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
+			t.Fatalf("provision scratch Dispatch's bus: %v", err)
+		}
+	}
+	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
 }
@@ -646,7 +669,8 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
-	// Readiness is a server process starting, and at the first start migrating a fresh database.
+	// Readiness is a server process starting, and at the first start on an empty database (the
+	// template's own boot, or an archived checkout's server: startScratchDispatchOn) migrating it.
 	// The wait's deadline is two minutes from here, or ten seconds before the test's deadline when
 	// that is sooner; when the wait fails, the test fails with the server's output.
 	deadline := time.Now().Add(2 * time.Minute)
@@ -683,10 +707,7 @@ func (d *scratchDispatch) start() {
 			command.Env = append(command.Env, entry)
 		}
 	}
-	// The bus is the one difference between the two forms, startScratchDispatch and
-	// startScratchDispatchWithNATS: NATS off, or the test's own server, whose ENVOY_NOTIFICATIONS
-	// stream Dispatch reconciles on its first connection there, which it makes in the background,
-	// so start can return before it.
+	// Run with NATS off, or use the test's bus that startScratchDispatchOn already provisioned.
 	bus := "DISPATCH_NATS_DISABLED=1"
 	if d.natsURL != "" {
 		bus = "NATS_URLS=" + d.natsURL
@@ -828,40 +849,47 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 
 // stop interrupts the running server and waits for it to exit, killing it after ten seconds, and
 // reports a failed exit or a kill as a test error; then it clears SO_REUSEADDR and takes the socket
-// out of listening (ownPort), unless the socket is closed already (below). It returns at once when
-// d.command is nil: before a start set it, after a start whose server exited before it was ready,
-// and after a stop.
-func (d *scratchDispatch) stop() {
+// out of listening (ownPort), unless the socket is closed already (below). It answers whether it
+// reported no error, which the template's boot reads (scratchDispatchTemplate.build). It returns
+// true at once when d.command is nil: before a start set it, after a start whose server exited
+// before it was ready, and after a stop.
+func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
-		return
+		return true
 	}
 	command := d.command
 	d.command = nil
+	clean := true
 	_ = command.Process.Signal(os.Interrupt)
 	select {
 	case err := <-d.exited:
 		if err != nil {
 			d.t.Errorf("scratch Dispatch stopped: %v\n%s", err, d.output.String())
+			clean = false
 		}
 	case <-time.After(10 * time.Second):
 		_ = command.Process.Kill()
 		<-d.exited
 		d.t.Error("scratch Dispatch did not stop after SIGINT")
+		clean = false
 	}
 	// At the test's end the socket is closed already, since ownPortSocket's cleanup runs before
 	// this one, and both calls below answer EBADF, which they ignore.
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("keep scratch Dispatch's port %d from being shared: %v", d.port, err)
+		clean = false
 	}
 	if err := syscall.Shutdown(fd, syscall.SHUT_RD); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("stop listening on scratch Dispatch's port %d: %v", d.port, err)
+		clean = false
 	}
+	return clean
 }
 
 // createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
 // root issue of it carrying labels, as the person, and answers its key: an issue labelled legion
-// is one Legion runs, whose spec Dispatch lets only a person or an architect it names write.
+// is one Legion runs, whose status Dispatch hands to the Legion daemon.
 func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second}

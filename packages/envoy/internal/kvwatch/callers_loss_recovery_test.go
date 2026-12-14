@@ -18,10 +18,11 @@ import (
 )
 
 // A failed stream read leaves no confirmation waiter behind. The next probe or read
-// succeeds after reconnect; a scan whose stop lost its reply keeps its complete result.
+// succeeds after reconnect; a scan whose stream read lost its reply fails with the loss, and one
+// whose stop lost its reply keeps its complete result.
 func TestEveryWatcherCallLostWithItsConnectionAnswersWithoutWaitingForReconnect(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"Check", "WaitCaughtUp", "confirmStream", "watch", "drainScan"} {
+	for _, name := range []string{"Check", "WaitCaughtUp", "confirmStream", "watch", "drainScan's stream read", "drainScan"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -59,11 +60,20 @@ func TestEveryWatcherCallLostWithItsConnectionAnswersWithoutWaitingForReconnect(
 				call = func() error { timers.last(t, probeEvery).fire(); return nil }
 			case "watch":
 				call = func() error { return kvwatch.WatchUnder(w, ctx, kv) }
+			case "drainScan's stream read":
+				call = func() error {
+					_, err := kvwatch.ScanExistingKeys(ctx, kv, jetstream.AllKeys, "caller loss", time.Hour, slog.New(slog.NewJSONHandler(logs, nil)), func(kvwatch.Entry) error { return nil })
+					return err
+				}
 			case "drainScan":
 				prefix = "$JS.API.CONSUMER.DELETE.KV_" + kv.Bucket() + "."
+				// The scan returns before its watcher's stop; its ScanStops owner joins that stop,
+				// whose consumer delete is the request the hold withholds.
 				call = func() error {
+					var stops kvwatch.ScanStops
 					var err error
-					scanned, err = kvwatch.ScanExistingKeys(ctx, kv, jetstream.AllKeys, "caller loss", time.Hour, slog.New(slog.NewJSONHandler(logs, nil)), func(kvwatch.Entry) error { return nil })
+					scanned, err = kvwatch.ScanExistingKeys(stops.Context(ctx), kv, jetstream.AllKeys, "caller loss", time.Hour, slog.New(slog.NewJSONHandler(logs, nil)), func(kvwatch.Entry) error { return nil })
+					stops.Wait()
 					return err
 				}
 			}

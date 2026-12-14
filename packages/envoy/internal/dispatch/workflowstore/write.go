@@ -386,7 +386,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 	for _, field := range []struct {
 		name  string
 		value *string
-	}{{AttributeAgent, write.Agent}, {AttributeSession, write.Session}, {AttributeModel, write.Model}, {AttributeSetModel, write.SetModel}} {
+	}{{AttributeAgent, write.Agent}, {AttributeSession, write.Session}, {AttributeModel, write.Model}, {AttributeSetModel, write.SetModel}, {AttributeProfile, write.Profile}} {
 		if value := text(field.name, field.value); value != "" && !contracts.StepAgentTextHolds(value) {
 			return "", nil, refusal(ErrStepInput, "%s %q is not an agent's text: %s", field.name, value, contracts.StepAgentTextRule)
 		}
@@ -673,6 +673,7 @@ type stepAttributes struct {
 	Session      string        `json:"session"`
 	Model        string        `json:"model"`
 	SetModel     string        `json:"set_model"`
+	Profile      string        `json:"profile"`
 	Answers      *[]StepAnswer `json:"answers"`
 	StartedAt    *time.Time    `json:"started_at"`
 	EndedAt      *time.Time    `json:"ended_at"`
@@ -700,7 +701,7 @@ func stepFrom(id string, attributes []byte) (Step, error) {
 	step := Step{
 		ID: id, Issue: held.Issue, Project: held.Project, Task: held.Task, Kind: held.Kind,
 		Role: held.Role, Type: held.Type, Agent: held.Agent, Session: held.Session, Model: held.Model,
-		SetModel: held.SetModel, Answers: held.Answers, Result: held.Result, Report: held.Report,
+		SetModel: held.SetModel, Profile: held.Profile, Answers: held.Answers, Result: held.Result, Report: held.Report,
 		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
 		StartedAt: held.StartedAt, EndedAt: held.EndedAt,
 		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck,

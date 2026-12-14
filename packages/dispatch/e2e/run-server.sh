@@ -12,7 +12,7 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # cookie signing key, an Envoy token or a dashboard origin from other work.
 # Dispatch presents e2e/fake-listener-account-token as its identity at the fake
 # listener, which checks no bearer: a Dispatch with no identity refuses every
-# send for a role: route, and the rows mention roles.
+# send before it calls the listener.
 #
 # DATABASE_URL is the one required caller input. The harness has no fake
 # Postgres and e2e/seed.ts truncates the named database before every scenario,
@@ -248,6 +248,57 @@ if [ "${DISPATCH_E2E_EMBEDDER:-}" = "fake" ]; then
   )
 fi
 
+# Rewrite and Define's model group, read before the sweep below. A caller that sets
+# DISPATCH_REWRITE_DEFINE_MODEL_KIND gives the server its own group: every
+# DISPATCH_REWRITE_DEFINE_MODEL_* variable it set reaches the server as it set it (a relative
+# DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE made absolute against the caller's directory, since this
+# script changes directory below), and the server gets no stand-in, so Rewrite and Define call the
+# caller's model. That holds for an anthropic group, whose key file is its credential; an azure
+# group also needs the keyless Azure sign-in (DISPATCH_AZURE_*), which the sweep removes, so the
+# server refuses it at boot. Otherwise the group is the stand-in's: FAKE_MODEL_PORT names
+# e2e/fake-model.ts, which the harness starts beside the fake Envoy (e2e/harness-listeners.ts),
+# and the server takes it as DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so
+# every model group a run sets calls it, over plain HTTP and with no credential. The one group set
+# then is Rewrite and Define's, which a person chooses to use and which answers 503 with no group:
+# its calls name the deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts
+# script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
+# Define. A caller that sets neither (an acceptance script, the skill-scenarios rig) gives its
+# server no group, so it calls no model.
+#
+# With the stand-in, the server also ends a Define at 30s (DISPATCH_TEST_DEFINE_BOUND, under the
+# same DISPATCH_TEST_HOOKS=1) in place of its own 150 s (api.DefineBound,
+# internal/dispatch/api/definitions.go), and with a model of the caller's it keeps its own, since a
+# real model can take longer. The rows of e2e/ask-card-define-ends.e2e.ts hold a Define in the
+# database until Dispatch ends it, and move the page's clock (page.clock) through the page's own
+# 145-second bound, which a deployment sets 5 s under the server's so the page's reason comes
+# first; the server's bound is the one wait of theirs no page clock moves, so they wait it out.
+# Their page must answer before that bound ends the Define, two real-time events no order of
+# events can fix, so the bound is at least five times the slowest real time from the first press
+# to the answer of rows (e) and (h): 5,979 ms, (h) in a Legion pod under load. Every row reports
+# its own as the annotation define-answer-after-real-ms, and the slowest of rows (e) and (h) in a
+# CI run sets the margin from then on. No other row's Define comes near the bound: the stand-in
+# answers every Define at once unless a row holds it. A caller that set the variable itself keeps
+# its own value, as it does for the settle delay below.
+model_env=()
+if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
+  mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
+  for name in "${model_names[@]}"; do
+    value="${!name}"
+    if [ "$name" = DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE ] && [ -n "$value" ] && [[ "$value" != /* ]]; then
+      value="$PWD/$value"
+    fi
+    model_env+=("$name=$value")
+  done
+elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
+  model_env=(
+    DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
+    DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
+    DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT=stand-in-rewrite-define
+    DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE=1000000
+    DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-30s}"
+  )
+fi
+
 # The server binary, read before the sweep below: DISPATCH_E2E_SERVER_BIN names a prebuilt
 # envoy-dispatch this run executes instead of building one from this checkout
 # (scripts/e2e/dispatch-claimant-delivery.sh's DISPATCH_BIN is the precedent), which
@@ -315,6 +366,15 @@ unrecorded_mark_ttl="${DISPATCH_TEST_UNRECORDED_MARK_TTL:-4s}"
 # A caller that set the variable itself keeps its own value, as it does for the settle delay
 # above.
 listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
+
+# How long an idle Postgres connection stays open in the server's pools before pgxpool closes it,
+# read before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1. 15s in place of
+# DATABASE_URL's idle time, else pgxpool's 30 minutes, retires idle backends across a long browser
+# shard while leaving active connections pooled and pool sizes unchanged. No colon, as for
+# DISPATCH_E2E_SPEC_ROOTS above, so empty and unset differ: a caller that set the variable keeps
+# its value, and an empty value keeps DATABASE_URL's idle time and health-check period, else
+# pgxpool's 30m and 1m.
+pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
 # How often the delivery reconcile pass runs, read before the sweep below and passed under the
 # same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
@@ -407,7 +467,10 @@ fi
 # the only sender of what it publishes to each session's subject, so a run that proves those
 # starts a NATS and names it in DISPATCH_E2E_NATS_URLS, which this script hands the server as its
 # NATS_URLS and which turns the publisher on: the `chromium-bus` project's stacks each run a natsd
-# of their own for it (e2e/harness-bus.ts), and a driver of its own may name a `nats-server -js`.
+# of their own for it (e2e/harness-bus.ts), and a driver of its own names a bus that already holds
+# ENVOY_NOTIFICATIONS, since the server exits 1 on a bus that answers without it: natsd with
+# -envoy-stream once it logs `natsd: provisioned ENVOY_NOTIFICATIONS`, or the bus of a shared Envoy
+# listener once that listener's /readyz answers 200.
 # It is a variable of this rig's own rather than NATS_URLS itself because a developer's shell
 # exports NATS_URLS for the Envoy listener, and a server that took it would publish test
 # notifications to the bus that listener delivers to real sessions. Every NATS_* variable a shell
@@ -477,6 +540,7 @@ exec "${listen[@]}" env \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \
   "${fake_embedder_env[@]}" \
+  "${model_env[@]}" \
   "${signin_env[@]}" \
   "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \
@@ -495,6 +559,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_HOOKS=1 \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
+  DISPATCH_TEST_POOL_IDLE="$pool_idle" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \

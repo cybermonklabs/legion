@@ -15,7 +15,8 @@ import (
 // keyset order over issues that runs one statement over each batch of issue keys, recorded in a
 // singleton progress row whose migration_xid the pass first waits past. The fills of
 // priority_members (PriorityMembersFill), of the issue fields priority_members stores
-// (PriorityMembersFieldsFill) and of issue_resolved (IssueResolvedFill) are its instances; each SQL
+// (PriorityMembersFieldsFill), of the rank and creation time it stores (PriorityMembersOrderFill)
+// and of issue_resolved (IssueResolvedFill) are its instances; each SQL
 // text, log line and error text of the pass is built here from the instance's fields, and api's
 // boot loop (runUnleasedFill) names the fill, its progress table and its sentinel from them too
 // (Name, Table, Gone), so the fills cannot come to differ in anything but what those fields name.
@@ -44,12 +45,16 @@ type CursorFill struct {
 	last string
 	// The pass's five log lines.
 	beganLine, waitingLine, fillingLine, finishedLine, nothingLine string
-	// batchSize and progressEvery point at the package variables a test may set
-	// (setCursorFillPace): how many issues one batch recomputes, and how often a running pass logs
-	// where it has got to.
-	batchSize     *int
-	progressEvery *time.Duration
+	// batchSize is how many issues one batch recomputes, and progressEvery how often a running pass
+	// logs where it has got to: the fill's batch constant and cursorFillProgressEvery. A test makes
+	// the pass of a copy with both smaller, to see a pass of several batches and its progress lines
+	// over a small fixture.
+	batchSize     int
+	progressEvery time.Duration
 }
+
+// cursorFillProgressEvery is how often a running fill logs where it has got to.
+const cursorFillProgressEvery = 30 * time.Second
 
 // cursorFillXidPoll is how often a fill checks whether every transaction older than its progress
 // row's migration has ended before running its first batch.
@@ -113,12 +118,11 @@ func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {
 	}
 
 	started := time.Now()
-	batchSize := *f.batchSize
-	slog.Info(f.beganLine, "from_key", fromKey, "batch", batchSize)
+	slog.Info(f.beganLine, "from_key", fromKey, "batch", f.batchSize)
 	var processed, batches int64
 	said := started
 	for {
-		rows, finished, err := f.batch(ctx, s, batchSize)
+		rows, finished, err := f.batch(ctx, s)
 		if err != nil {
 			return processed, err
 		}
@@ -128,7 +132,7 @@ func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {
 			slog.Info(f.finishedLine, "issues", processed, "batches", batches, "duration", time.Since(started))
 			return processed, nil
 		}
-		if now := time.Now(); now.Sub(said) >= *f.progressEvery {
+		if now := time.Now(); now.Sub(said) >= f.progressEvery {
 			said = now
 			slog.Info(f.fillingLine, "issues", processed, "batches", batches, "elapsed", now.Sub(started))
 		}
@@ -166,10 +170,11 @@ func (f *CursorFill) waitForMigrationXid(ctx context.Context, s *Store) (cursor 
 	}
 }
 
-// batch runs one batch in a short transaction on the shared pool and commits it, answering how
-// many issues it recomputed and whether the fill is finished. The batch that finds no issue left
-// runs the fill's last statement, where it has one, in the transaction that records the fill done.
-func (f *CursorFill) batch(ctx context.Context, s *Store, batchSize int) (int64, bool, error) {
+// batch runs one batch of f.batchSize issues in a short transaction on the shared pool and commits
+// it, answering how many issues it recomputed and whether the fill is finished. The batch that
+// finds no issue left runs the fill's last statement, where it has one, in the transaction that
+// records the fill done.
+func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
 	ctx = WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -192,7 +197,7 @@ func (f *CursorFill) batch(ctx context.Context, s *Store, batchSize int) (int64,
 		return 0, true, nil
 	}
 
-	rows, err := tx.Query(ctx, fillNextKeysQuery, cursor, batchSize)
+	rows, err := tx.Query(ctx, fillNextKeysQuery, cursor, f.batchSize)
 	if err != nil {
 		return 0, false, fmt.Errorf("read the next batch of issues for %s: %w", f.name, err)
 	}

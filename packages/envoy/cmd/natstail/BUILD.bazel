@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "natstail_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/natstail",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/dispatch/config",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_binary(
+    name = "natstail",
+    embed = [":natstail_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "natstail_test",
+    srcs = ["main_test.go"],
+    embed = [":natstail_lib"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

@@ -12,3 +12,5 @@
 -- `issue_release` of its idle release would fail the upgrade, leaving a daemon that cannot boot
 -- until someone deleted the row. Nothing between here and that migration writes a `role_message`
 -- row: the kind reaches the outbox only from a daemon of this release, which carries both.
+--
+-- It carries no way back.

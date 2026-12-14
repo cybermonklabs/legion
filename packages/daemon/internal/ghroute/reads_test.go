@@ -1,7 +1,5 @@
 package ghroute
 
-//ci:reads packages/daemon/docker/worker.Dockerfile TestGhReadsAreProvenAgainstThePinnedCheck reads its ARG LEAK_CHECK_TAG through ../../docker/worker.Dockerfile
-
 import (
 	"maps"
 	"os"

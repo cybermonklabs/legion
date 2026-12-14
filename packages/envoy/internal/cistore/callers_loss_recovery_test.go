@@ -10,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -100,9 +101,12 @@ func ciGet(key string) string {
 // request's create (Store.requestRead) answers it, and the create made again is the conflict of
 // the one that landed; a verify request's put (Store.requestVerify) answers it; a verify request's
 // delete (Store.dropRequest) is logged at WARN, naming the loss; a record's read for Dispatch
-// (Writer.CarriesHead), a read request's and a verify request's delete (Writer.DoneReading,
+// (Writer.CarriesHead, Writer.ReadHead), and of a stopped record its stream read
+// (streamIdentity), a read request's and a verify request's delete (Writer.DoneReading,
 // Writer.DoneVerifying), the stream read of a marks read (Writer.ReadMarks) and of a verify
-// answer's stream check (streamIdentity, under Writer.MarkVerified) answer it; and a listing of the
+// answer's stream check (Writer.checkStream, under Writer.MarkVerified) answer it; a retirement's
+// stop (Writer.RetireVerify) and a stop's clear (Writer.ClearVerifyStop) answer it, and the call
+// made again reads the record the lost one landed; and a listing of the
 // read requests whose watch's stop the loss cut off (Writer.ReadRequests) answers its listing.
 // Each row's hold withholds one reply, then cuts the connection and refuses every reconnect until
 // the call has answered, so a call that waited for the reconnect never answers and the row gives
@@ -165,7 +169,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		{"Store.requestVerify", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
 			ask := func() error {
-				_, err := w.store.requestVerify(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 1)
+				_, err := w.store.requestVerify(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 1, "")
 				return err
 			}
 			requireLost(t, "a verify request whose put the drop lost", r.lose(t, ciWrites+verifyKeyPrefix+".", ask))
@@ -175,7 +179,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		}},
 		{"Store.dropRequest", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
-			revision, err := w.store.requestVerify(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 1)
+			revision, err := w.store.requestVerify(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 1, "")
 			if err != nil {
 				t.Fatalf("write the verify request: %v", err)
 			}
@@ -231,7 +235,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		{"Writer.DoneVerifying", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
 			head := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
-			revision, err := w.store.requestVerify(r.ctx, head, 1)
+			revision, err := w.store.requestVerify(r.ctx, head, 1, "")
 			if err != nil {
 				t.Fatalf("write the verify request: %v", err)
 			}
@@ -253,7 +257,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 				t.Fatalf("the marks read made again once the connection was back: %v", err)
 			}
 		}},
-		{"streamIdentity under Writer.MarkVerified", func(t *testing.T, r *ciLossRig) {
+		{"Writer.checkStream under Writer.MarkVerified", func(t *testing.T, r *ciLossRig) {
 			recorded(t, r.store)
 			w := dispatchWriter(t, r.conn)
 			stream, err := streamIdentity(r.ctx, w.store.kv())
@@ -267,6 +271,55 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			}))
 			if marked, err := w.MarkVerified(r.ctx, head, 1, stream); err != nil || !marked {
 				t.Fatalf("the verify answer made again once the connection was back marked %v (%v), want the record marked", marked, err)
+			}
+		}},
+		{"streamIdentity under Writer.ReadHead of a stopped record", func(t *testing.T, r *ciLossRig) {
+			putRecord(t, r.store, h, func(st *State) { st.VerifyStopped, st.VerifyStops = "caller loss", 1 })
+			w := dispatchWriter(t, r.conn)
+			requireLost(t, "a stopped record's read whose stream read the drop lost", r.lose(t, ciStreamRead, func() error {
+				_, err := w.ReadHead(h.owner, h.repo, h.number, h.sha)
+				return err
+			}))
+			if record, err := w.ReadHead(h.owner, h.repo, h.number, h.sha); err != nil || !record.Carriage.Stopped {
+				t.Fatalf("the read made again once the connection was back answered %+v (%v), want the stop", record.Carriage, err)
+			}
+		}},
+		{"Writer.RetireVerify's compare-and-swap", func(t *testing.T, r *ciLossRig) {
+			putRecord(t, r.store, h, func(st *State) {
+				st.Claim = &SettlementClaim{ID: "claim-loss", Hash: "claimed", Generation: 1, ClaimedAt: time.Now().UnixMilli(), Verify: true}
+			})
+			w := dispatchWriter(t, r.conn)
+			stream, err := streamIdentity(r.ctx, w.store.kv())
+			if err != nil {
+				t.Fatalf("read the bucket's stream: %v", err)
+			}
+			request := contracts.CIVerifyRequest{Head: State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), Revision: 1, Episode: 1, Stream: stream, ClaimID: "claim-loss"}
+			requireLost(t, "a retirement whose stop the drop lost", r.lose(t, ciWrites+h.key(), func() error {
+				_, _, err := w.RetireVerify(r.ctx, request)
+				return err
+			}))
+			if outcome, _, err := w.RetireVerify(r.ctx, request); err != nil || outcome != RetirementEnded {
+				t.Fatalf("the retirement made again once the connection was back answered %v (%v), want the episode the lost stop ended", outcome, err)
+			}
+		}},
+		{"Writer.ClearVerifyStop's write", func(t *testing.T, r *ciLossRig) {
+			putRecord(t, r.store, h, func(st *State) { st.VerifyStopped, st.VerifyStops = "caller loss", 1 })
+			w := dispatchWriter(t, r.conn)
+			read, err := w.ReadHead(h.owner, h.repo, h.number, h.sha)
+			if err != nil || !read.Carriage.Stopped {
+				t.Fatalf("read the stopped record: %+v (%v)", read.Carriage, err)
+			}
+			head := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
+			clearStop := func() error {
+				_, err := w.ClearVerifyStop(r.ctx, head, read.Carriage.Stop, read.Carriage.Stream)
+				return err
+			}
+			requireLost(t, "a clear whose write the drop lost", r.lose(t, ciWrites+h.key(), clearStop))
+			if record, err := w.ReadHead(h.owner, h.repo, h.number, h.sha); err != nil || record.Carriage.Stopped {
+				t.Fatalf("the record once the connection was back reads %+v (%v), want the stop the lost clear landed gone", record.Carriage, err)
+			}
+			if cleared, err := w.ClearVerifyStop(r.ctx, head, read.Carriage.Stop, read.Carriage.Stream); cleared || err != nil {
+				t.Fatalf("the clear made again once the connection was back answered %v (%v), want refused over the landed clear", cleared, err)
 			}
 		}},
 		{"Writer.ReadRequests' watch stop", func(t *testing.T, r *ciLossRig) {

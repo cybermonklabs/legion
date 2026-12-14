@@ -28,7 +28,7 @@ const (
 	roomStateSubject = RoomSubjectPrefix + "state-table.query"
 )
 
-// TestEachRequestFormAnswersEachConnectionEvent is the request's state table (INFRA-8447, R3): a
+// TestEachRequestFormAnswersEachConnectionEvent is the request's state table: a
 // subtest, <form>/<event>, for each cell of the table, the answer each form that a listener or a
 // relay sends a NATS request through gives at each event of the request's connection, and the
 // answer of Rooms.Request, the table's second column, which keeps its wait across a drop.
@@ -88,9 +88,10 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 // (publishConfirmed), whether it goes out on a handle its caller holds (a bucket's handle, a
 // JetStream context, a connection) rather than on the client's connection as it begins, whether
 // it is the form for a connection no client owns (RequestConfirmedOnConn), whether it is
-// Rooms.Request, the table's second column, and ask, the form's request for stateKey's value
-// under ctx, on the handle on where the form takes one, or for Rooms.Request the reply of
-// roomStateSubject's responder.
+// Rooms.Request, the table's second column, ask, the form's request for stateKey's value under
+// ctx, on the handle on where the form takes one, or for Rooms.Request the reply of
+// roomStateSubject's responder, and call, the form's request on any subject, for a form a client
+// builds itself whose reply wait the client's replyWaitBegins seam holds (replyAlreadyQueued).
 type requestForm struct {
 	name     string
 	flush    flushes
@@ -98,6 +99,7 @@ type requestForm struct {
 	unowned  bool
 	rooms    bool
 	ask      func(ctx context.Context, client *Client, on stateHandle) ([]byte, error)
+	call     func(ctx context.Context, client *Client, subject string) (*nats.Msg, error)
 }
 
 // stateForms is the table's forms: the core request on a reply inbox of its own (requestConfirmed,
@@ -116,6 +118,8 @@ func stateForms() []requestForm {
 				return nil, err
 			}
 			return reply.Data, nil
+		}, call: func(ctx context.Context, client *Client, subject string) (*nats.Msg, error) {
+			return client.requestConfirmed(ctx, subject, []byte("{}"))
 		}},
 		{name: "RequestConfirmedOnConn", flush: withFlush, onHandle: true, unowned: true, ask: func(ctx context.Context, _ *Client, on stateHandle) ([]byte, error) {
 			reply, err := RequestConfirmedOnConn(ctx, on.conn, stateSubject, nil)
@@ -130,6 +134,8 @@ func stateForms() []requestForm {
 				return nil, err
 			}
 			return reply.Data, nil
+		}, call: func(ctx context.Context, client *Client, subject string) (*nats.Msg, error) {
+			return client.RequestCore(ctx, subject, client.Connection().NewInbox(), probeHeader)
 		}},
 		{name: "BoundedOn", flush: noFlush, onHandle: true, ask: func(ctx context.Context, _ *Client, on stateHandle) ([]byte, error) {
 			entry, _, err := BoundedOn(ctx, on.kv, func() (nats.KeyValueEntry, error) { return on.kv.Get(stateKey) })
@@ -197,6 +203,9 @@ func (e connectionEvent) cell(form requestForm) func(*stateCell, *testing.T) {
 func stateEvents() []connectionEvent {
 	return []connectionEvent{
 		{name: "the reply arrives before any event", run: (*stateCell).replyArrives, rooms: (*stateCell).replyArrives},
+		// Only requestConfirmed and RequestCore are cells of this row: the cell holds the request as
+		// its reply wait begins, at the client's replyWaitBegins seam, which no other form runs.
+		{name: "reply_already_queued_when_connection_is_lost", of: func(f requestForm) bool { return f.call != nil }, run: (*stateCell).replyAlreadyQueued},
 		{name: "a drop that loses the reply, the reconnect held", run: (*stateCell).dropWithTheReconnectHeld, rooms: (*stateCell).roomsDropWithTheReconnectHeld},
 		{name: "a drop that loses the reply, the reconnect and nats.go's callbacks held", run: (*stateCell).dropWithTheCallbacksHeld, rooms: (*stateCell).roomsDropWithTheCallbacksHeld},
 		{name: "a reconnect in place after the reply was sent", run: (*stateCell).reconnectInPlace, rooms: (*stateCell).roomsReconnectInPlace},
@@ -233,8 +242,9 @@ func stateEvents() []connectionEvent {
 // handshake of each connection made from then on while it leaves the one in use open, so the
 // reconnect or the replacement that follows a drop, a ForceReconnect or a close waits, and whose
 // Withhold holds back a send; and a relay nearest the server (testnats.UnansweredRelay), which
-// counts the sends of stateSubject. at is the bucket's handle on the client's connection, and
-// room, for Rooms.Request's cells, the responder to roomStateSubject.
+// counts the sends of stateSubject. at is the bucket's handle on the client's connection, room,
+// for Rooms.Request's cells, the responder to roomStateSubject, and url the server's address, which
+// a responder of a cell's own dials straight (replyAlreadyQueued).
 type stateRig struct {
 	client *Client
 	hold   *testnats.ReplyHold
@@ -242,6 +252,7 @@ type stateRig struct {
 	sends  *testnats.UnansweredRelay
 	at     stateHandle
 	room   *roomResponder
+	url    string
 }
 
 // stateHandle is a connection, a JetStream context on it, and the bucket's handle opened through
@@ -283,7 +294,7 @@ func newStateRig(t *testing.T, url string) *stateRig {
 	if _, err := kv.Put(stateKey, []byte(stateValue)); err != nil {
 		t.Fatalf("write the key every cell reads: %v", err)
 	}
-	return &stateRig{client: client, hold: hold, proxy: proxy, sends: sends, at: stateHandle{conn: conn, js: js, kv: kv}}
+	return &stateRig{client: client, hold: hold, proxy: proxy, sends: sends, at: stateHandle{conn: conn, js: js, kv: kv}, url: url}
 }
 
 // openRooms readies the rig for Rooms.Request's cells: a Rooms on the rig's client (NewRooms),
@@ -463,6 +474,99 @@ func (c *stateCell) replyArrives(t *testing.T) {
 	got := testwait.Receive(t, "the answer of the request", c.ask(c.own, c.rig.at))
 	if got.err != nil || string(got.value) != stateValue {
 		t.Fatalf("the request through %s answered %q, %v; want the reply, %q", c.form.name, got.value, got.err, stateValue)
+	}
+}
+
+// replyAlreadyQueued: a responder of the cell's own answers the request, and the request is held as
+// its reply wait begins (replyWaitBegins) until that reply is queued in its inbox and the client's
+// reconnect hook has seen the reconnect a ForceReconnect made. The answer is the queued reply, not
+// the loss.
+func (c *stateCell) replyAlreadyQueued(t *testing.T) {
+	client := c.rig.client
+	conn := c.rig.at.conn
+
+	responder := testnats.Connect(t, c.rig.url)
+	t.Cleanup(responder.Close)
+
+	const subject = "queued-reply.request"
+	responded := make(chan struct{}, 1)
+	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) {
+		if err := msg.Respond([]byte(stateValue)); err == nil {
+			responded <- struct{}{}
+		}
+	}); err != nil {
+		t.Fatalf("subscribe responder: %v", err)
+	}
+	if err := responder.Flush(); err != nil {
+		t.Fatalf("flush responder subscription: %v", err)
+	}
+
+	waiting := make(chan struct{}, 1)
+	goOn := make(chan struct{})
+	release := sync.OnceFunc(func() { close(goOn) })
+	replyWait := func() {
+		waiting <- struct{}{}
+		<-goOn
+	}
+	client.replyWaitBegins.Store(&replyWait)
+	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
+
+	reqCtx, cancelReq := context.WithCancel(c.own)
+	call := runCall(func() (*nats.Msg, error) {
+		return c.form.call(reqCtx, client, subject)
+	})
+	t.Cleanup(func() {
+		release()
+		cancelReq()
+		testwait.Receive(t, "the request goroutine to return during cleanup", call.done)
+	})
+
+	awaitFact := func(what string, fact <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-fact:
+		case <-call.done:
+			t.Fatalf("control: %s returned early while waiting for %s: reply=%v err=%v", c.form.name, what, call.value, call.err)
+		case <-reqCtx.Done():
+			t.Fatalf("control: gave up waiting for %s at the request's own deadline", what)
+		}
+	}
+	awaitFact("request to begin reply wait", waiting)
+	awaitFact("responder to answer request", responded)
+
+	// The server delivers the responder's reply before answering the client's flush,
+	// so the reply bytes are queued in the request's inbox once both flushes pass.
+	if err := responder.Flush(); err != nil {
+		t.Fatalf("control: flush responder reply: %v", err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("control: flush client connection: %v", err)
+	}
+
+	beforeReconnects := conn.Stats().Reconnects
+	reconnected := make(chan struct{}, 1)
+	client.AddReconnectHook(func(_ context.Context, nc *nats.Conn) error {
+		if nc.Stats().Reconnects > beforeReconnects {
+			select {
+			case reconnected <- struct{}{}:
+			default:
+			}
+		}
+		return nil
+	})
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("control: force reconnect: %v", err)
+	}
+	awaitFact("client reconnect hook to observe the reconnect event", reconnected)
+
+	release()
+	reply, err := call.await(t, c.form.name+" to return queued reply")
+	var got []byte
+	if reply != nil {
+		got = reply.Data
+	}
+	if err != nil || string(got) != stateValue {
+		t.Fatalf("%s returned %q, %v when reply was already queued at connection loss; want %q, nil", c.form.name, string(got), err, stateValue)
 	}
 }
 

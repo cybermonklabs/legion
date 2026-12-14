@@ -175,7 +175,7 @@ func TestARequestWhoseReplyTheDropLostFailsAtTheDrop(t *testing.T) {
 			item := contracts.Envelope{Topic: contracts.AgentSubject(contracts.NoProject, "ses_lost_forward"), Source: "test", DedupeKey: "lost-reply"}
 			return func(ctx context.Context) error {
 				deadline, _ := ctx.Deadline()
-				forward, err := c.StartRequestStoredTo(item.Topic, item, "lost-reply", time.Until(deadline))
+				forward, err := c.StartRequestStoredTo(item.Topic, item, "lost-reply", time.Until(deadline), Keep{})
 				if err != nil {
 					return err
 				}
@@ -293,10 +293,11 @@ func TestAPullWhoseConnectionDropsEndsAtTheDrop(t *testing.T) {
 	const sessionID = "ses_lost_pull"
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
-	if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.AgentSubject(contracts.NoProject, sessionID)}, 0); err != nil {
+	start, err := consumers.Ensure(ctx, sessionID, []string{contracts.AgentSubject(contracts.NoProject, sessionID)}, 0)
+	if err != nil {
 		t.Fatalf("create the session's consumer: %v", err)
 	}
-	pull, err := consumers.Pull(ctx, sessionID)
+	pull, err := consumers.Pull(ctx, sessionID, start.Name)
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}

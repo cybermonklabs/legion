@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "docs": {
+      "type": "string"
+    },
+    "routes": {
+      "items": {
+        "$ref": "#/components/schemas/RouteIndexEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "docs",
+    "routes"
+  ],
+  "type": "object"
+}

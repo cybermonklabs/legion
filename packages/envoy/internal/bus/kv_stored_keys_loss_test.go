@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// H1 (INFRA-8447, c-request-sites): a page of a bucket's key list (KeyValue.StoredKeys, through
+// A page of a bucket's key list (KeyValue.StoredKeys, through
 // subjectsPageAt) whose STREAM.INFO reaches the server while the proxy freezes the server's
 // replies, so its answer is withheld, and whose connection the proxy then cuts, answers
 // ErrRequestLostWithConnection within 100 ms of nats.go's report of the drop, read from a status

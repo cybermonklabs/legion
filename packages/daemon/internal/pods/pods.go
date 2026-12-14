@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -49,8 +50,17 @@ const (
 // architect back to read it.
 const RetroWakeWindow = time.Hour
 
-// retroWakeInterval is RetroWakeWindow as a PostgreSQL interval.
-var retroWakeInterval = "interval '" + strconv.FormatInt(int64(RetroWakeWindow/time.Second), 10) + " seconds'"
+// builtSQL holds SQL built once at init. The linker's -X cannot set a variable of this defined
+// string type (the link fails), so no build flag can change these texts.
+type builtSQL string
+
+// retroWakeInterval is RetroWakeWindow as a PostgreSQL interval, built once at init.
+var retroWakeInterval = builtSQL(secondsInterval(RetroWakeWindow))
+
+// secondsInterval writes d in seconds as a PostgreSQL interval.
+func secondsInterval(d time.Duration) string {
+	return "interval '" + strconv.FormatInt(int64(d/time.Second), 10) + " seconds'"
+}
 
 // RetroWakeHoldsSQL is the predicate of a tree whose root's architect takes the wake of a retro's
 // finding, over root, an SQL expression of the tree root's key, and now, one of the moment it is
@@ -67,7 +77,7 @@ var retroWakeInterval = "interval '" + strconv.FormatInt(int64(RetroWakeWindow/t
 // its own clock (now()); the record's read is given the caller's.
 func RetroWakeHoldsSQL(root, now string) string {
 	return `exists (select 1 from run_retros rw where rw.tree = ` + root + ` and rw.opened_at is not null
-		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + retroWakeInterval + `))`
+		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
 }
 
 // IdleClaim is one claim of an issue's pod as the idle rule reads it. Every field comes from the
@@ -218,10 +228,23 @@ type IdlePhase struct {
 	StepTask string
 }
 
+// PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
+// view reads it: Role is the role of its step, Slot the slot its claim runs in (claim.Token.Slot),
+// the role's own where its row names no claim, and Branch the task branch it runs on, "" for the
+// issue's own. Two agents of one role (`implementer-2`, `implementer-3`) are two starts, and so are
+// two starts of one role on two task branches.
+type PodWaitingStart struct {
+	Role   claim.Role
+	Slot   claim.Agent
+	Branch string
+}
+
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
 // roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
 // cannot adopt that branch made the pod (taskBranchWaitsForItsPod), and operators read it there.
+// Every daemon reader of the wait tests the row's awaits_pod_since column (StartWaitsForPodSQL),
+// never this text.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
@@ -233,7 +256,7 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // says the row waits so, from when.
 //
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
-// view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
+// view, for its Waiting and its WaitingStarts, and the release's boundary and teardown
 // (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
 // (record.Postgres.StartsWaitingForPodSince). It lives here because store and record import neither
 // each other, and both import this package.
@@ -241,28 +264,44 @@ func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
 }
 
-// StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL
+// legionStepRoles is Legion's own roles of a step, the names plan.BuiltinRolesInOrder gives, as an
+// SQL list of literals built once at init (builtSQL). The names are written out here, since the
+// claims walk (internal/textcheck/claimwalk) reads a package list only where it can prove the
+// list's one initialization, and plan's list is a copy it cannot. Each runs as a phase of its own
+// (plan.RunsAs), and a step of any other role runs as step. Each name matches the role grammar, so
+// none needs an escape.
+var legionStepRoles = builtSQL("'" + strings.Join([]string{string(claim.RolePlanner), string(claim.RoleImplementer),
+	string(claim.RoleTester), string(claim.RoleReviewer), "acceptance"}, "', '") + "'")
+
+// StepRoleSQL is the role of the step an issue stands at, over key and generation, SQL
 // expressions of the issue's key and of its run's generation: the role of the plan_steps row at
-// the place of a task of the run whose place is a step (plan_tasks.running_kind 'step'), the first
-// in task id order that runs or is held there (a held task stands at its place as the running task
-// of a held issue does) and whose start was delivered, else the first that is stopped there, since
-// a stopped task keeps its place; and the empty string where the run has no plan rows or no such
-// task stands at a step: no act yet (a task that has not started, or that stopped before its first
-// step), its retro or its merge. A step that waits for its agent (plan_tasks.step_wait) is left
-// out, as the issue's running steps leave it out (RunningColumn): nothing of it has started, and
-// the role the state route serves is the role of the first running step at step, so a role read
-// from a step that waits would be one the route never served. The subquery finds one row at most
-// whatever the plan's count of tasks.
+// the place of a task of the run whose place is a step that runs as step (plan_tasks.running_kind
+// 'step', its role none of Legion's own roles of a step, legionStepRoles), the first in task id
+// order that runs or is held there (a held task stands at its place as the running task of a held
+// issue does) and whose start was delivered, else the first that is stopped there, since a stopped
+// task keeps its place; and the empty string where the run has no plan rows or no such task
+// stands at such a step: no act yet (a task that has not started, or that stopped before its first
+// step), a step of one of Legion's own roles, which runs as that role's phase, its retro or its
+// merge. So an issue at step records the role of the step of its own scope, the first running
+// step at step as the issue's running steps name it (record.Issue.WorkerAt), and never the role
+// of another task's step at a phase of Legion's own, which can come before it in task id order. A
+// step that waits for its agent (plan_tasks.step_wait) is left out, as the issue's running steps
+// leave it out (RunningColumn): nothing of it has started, and the role the state route serves is
+// the role of the first running step at step, so a role read from a step that waits would be one
+// the route never served. The subquery finds one row at most whatever the plan's count of tasks.
 //
 // It is the one statement of that rule, and its one reader embeds this text: the value each write
 // of an issue records in issues.observed_step_role (record.Postgres.PutIssue). The issue's own
 // record reads that stored value back (record.Issue.ObservedStepRole), the step role the state
 // route serves and the state events compare, and computes none; its running steps and the idle
-// view read each running step of the issue (RunningColumn).
+// view read each running step of the issue (RunningColumn). No statement of the store judges a
+// queued start by it: whether a start is the work of the step the task stands at is
+// record.Issue.HoldsQueued's one statement to say, which the workflow asks of the starts
+// store.PodRecords.SlotWaitingStarts reads.
 func StepRoleSQL(key, generation string) string {
 	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
-		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step'
+		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step' and s.role not in (` + string(legionStepRoles) + `)
 		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
 }
 
@@ -399,26 +438,30 @@ type IdleView struct {
 	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
 	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
 	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule
-	// reads only whether there is one, so the store reads only that.
+	// either: the pod cannot run it, so it is counted in WaitingStarts instead. The rule reads only
+	// whether there is one, so the store reads only that.
 	Waiting bool
-	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
-	// start waits for the issue's pod, built before the deployment defined them or, for a start on
-	// a task's own branch, by a daemon whose shim cannot adopt that branch (an outbox start row
-	// StartWaitsForPodSQL holds): only the pod's update round or its release lets them start.
-	StartsWaitingForPod []claim.Role
+	// WaitingStarts are the starts that wait for the issue's pod, each role, slot and task branch
+	// once, in the order their rows were queued (PodWaitingStart): built before the deployment
+	// defined their role or without their claim's slot, or, for a start on a task's own branch, by a
+	// daemon whose shim cannot adopt that branch (an outbox start row StartWaitsForPodSQL holds).
+	// Only the pod's update round or its release lets them start. The release of a pod no claim owns
+	// reads them for its notice of a held wait, which names what the pod lacks of each start, its
+	// role, its slot or its task branch, as the runtime reads the pod, and names no one cause of a
+	// start the runtime reads no lack of (internal/daemon's unownedPodWaiters).
+	WaitingStarts []PodWaitingStart
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
-	// deletes its Sandbox, its pod and its disk. CheckLookOpen is whether a look of the issue's
-	// production check is open: its bound row (record.CheckLook) still waits, and the look's end
-	// stops the checking role and deletes the Sandbox. The rule for the pod of an issue the
-	// workflow has taken out reads the three (workflow.LeftPodClose): each says a close of that
-	// pod is still under way or still to come, so the rule leaves the pod to it rather than
-	// stopping it a second time. The idle rule reads CheckLookOpen too, and hands that rule a pod
-	// that only RetroHolds keeps the workflow's while the look is open (workflow.IdleRelease).
+	// deletes its Sandbox, its pod and its disk. CheckLookOpen reads the open look from the
+	// production-check record, not a queued look-bound row: that row can outlive a pending
+	// report. An active look holds the pod of an issue that waits in verifying, and that of an
+	// issue out of the workflow or in a lingering tree (workflow.IdleRelease, LeftPodClose). It
+	// holds nothing of the pod of an issue that works a change again, whether a new run or its
+	// next change while the check stays open. Between looks an open check keeps the pod eligible
+	// for ordinary release, with its workspace and other-role safety checks.
 	RoleStopQueued     bool
 	IssueSuspendQueued bool
 	CheckLookOpen      bool
@@ -487,6 +530,11 @@ type IdleView struct {
 	// (Standing.RetroHolds), and the idle release, not a close, stops the architect once its turn
 	// ends. The store's idle view fills it.
 	RetroHolds bool
+	// CheckOpen keeps an issue's pod eligible for ordinary release while a production check
+	// remains open. It does not reopen the issue, and it makes no claim of the issue wakeable
+	// (Standing.CheckOpen). Where it alone keeps the pod eligible, a suspension the operator or the
+	// controller holds over any claim of the pod still keeps the pod (workflow.IdleRelease).
+	CheckOpen bool
 }
 
 // IsRoot is whether the issue is its tree's root, the one issue a root's own wait on a person
@@ -494,8 +542,8 @@ type IdleView struct {
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
 
 // Standing is where one issue stands in the plain fields the pod gate reads: its phase, its
-// Dispatch status, whether it lingers after a close, and whether a retro after its close holds its
-// pod.
+// Dispatch status, whether it lingers after a close, whether a retro after its close holds its
+// pod, and whether a production check of it is still open.
 type Standing struct {
 	Phase   phase.Phase
 	Status  string
@@ -504,11 +552,17 @@ type Standing struct {
 	// (IdleView.RetroHolds): it leaves InWorkflow as it is, and InWorkflowNotLingering reads it to
 	// say the pod is still a retro's.
 	RetroHolds bool
+	// CheckOpen is whether a production check of the issue is still open (IdleView.CheckOpen). Where
+	// the issue waits in verifying or has left the workflow, InWorkflowNotLingering reads it to say
+	// the pod is still eligible for release. That is the pod's eligibility, not a claim's: a wake
+	// after the issue's close reaches only the check's own worker between looks
+	// (workflow.CheckWakeOf).
+	CheckOpen bool
 }
 
 // Standing is the issue's own standing, and RootStanding its tree root's.
 func (v IdleView) Standing() Standing {
-	return Standing{Phase: v.Phase, Status: v.Status, Lingers: v.LingerUntil != nil, RetroHolds: v.RetroHolds}
+	return Standing{Phase: v.Phase, Status: v.Status, Lingers: v.LingerUntil != nil, RetroHolds: v.RetroHolds, CheckOpen: v.CheckOpen}
 }
 
 func (v IdleView) RootStanding() Standing {
@@ -533,16 +587,20 @@ func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 
 // InWorkflowNotLingering is whether an issue and its tree root are both still the workflow's to
 // run: neither is out of the workflow by status or phase (InWorkflow), and neither lingers after
-// its close. An issue whose pod a retro after a close holds (Standing.RetroHolds) is the
-// workflow's to run as well, whatever it and its root stand at: the retro runs after the close.
+// its close. An open production check or a retro after a close also keeps the pod eligible for
+// release. Wakes after a close separately check whether the particular claim serves that work.
 //
 // It is the one gate every path that acts on an idle or released pod reads — the idle rule, a
 // wake applied inside a fact, a wake the outbox takes for a delivery it holds, and the store's
 // own authorization of a release's teardown — because a pod whose tree has stopped being the
-// workflow's is a close's to stop, never a release's to take or a wake's to bring back. The store
-// is one of the four and sits below workflow, so the rule lives here, where both reach it.
+// workflow's is a close's to stop, never a release's to take or a wake's to bring back, unless an
+// open production check or a retro after the close still uses it. Such a pod is a release's to
+// take, and a wake brings back only the claim that serves that work: the check's worker between
+// looks (workflow.CheckWakeOf), or a claim the retro uses (workflow.RetroWakeOf). The store is
+// one of the four and sits below workflow, so the rule lives here, where both reach it.
 func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status string) bool) bool {
-	return issue.RetroHolds || issue.live(outOfWorkflow) && root.live(outOfWorkflow)
+	check := issue.CheckOpen && (issue.Phase == phase.Verifying || !issue.InWorkflow(outOfWorkflow))
+	return check || issue.RetroHolds || issue.live(outOfWorkflow) && root.live(outOfWorkflow)
 }
 
 // live is one issue's half of InWorkflowNotLingering.
@@ -577,46 +635,87 @@ func (v IdleView) NewestTurnStart() time.Time {
 	return newest
 }
 
-// The two reasons the idle release's check declines a release (store's idle_release_declines,
+// The three reasons the idle release's check declines a release (store's idle_release_declines,
 // internal/daemon's checkIssueWorkspace): the workspace holds work that no branch or tag on origin
-// holds, or the check could not read the workspace and so cannot say that it holds none.
+// holds; the check could not read the workspace and so cannot say that it holds none; or no path
+// of the pod can read the workspace at all (runtime.ErrNoWorkspaceReader), so no later read of the
+// same pod can say either.
 const (
-	DeclineUnpushedWork    = "unpushed_work"
-	DeclineWorkspaceUnread = "workspace_unread"
+	DeclineUnpushedWork      = "unpushed_work"
+	DeclineWorkspaceUnread   = "workspace_unread"
+	DeclineWorkspaceNoReader = "workspace_no_reader"
 )
 
 // DeclineUnreadRetry is how long a decline whose check could not read the workspace stands with
 // no turn and no start of a role. A failed read can have a cause that clears by itself (a role's
 // connection that was down, a git lock a later command clears), so such a pod is asked again after
 // an hour rather than held until a role acts; unpushed work does not go away by itself, so a
-// decline for it waits for the role.
+// decline for it waits for the role. A pod no path can read (DeclineWorkspaceNoReader) is not
+// asked again on a timer either: the same read of the same pod gets the same answer, so that
+// decline waits for a role to act or for a person's confirmation (IdleDecline.Confirmed).
 const DeclineUnreadRetry = time.Hour
+
+// ReleaseConfirmation is a person's confirmation that the workspace of a pod no path can read may
+// go (store's workspace_release_confirmations), as the idle view reads it: the record's ID, the pod
+// it is for, and the fence it was taken at, the newest start row of the issue's claims
+// (StartedRow) and their newest turn start (TurnStart, zero where no claim had a turn). The zero
+// ReleaseConfirmation is none.
+type ReleaseConfirmation struct {
+	ID         int64
+	PodUID     string
+	StartedRow int64
+	TurnStart  time.Time
+}
+
+// Holds is whether the confirmation lets an act over pod go on with claims as they stand now: it
+// is a confirmation of that very pod, and no claim was started (a start row above StartedRow) or
+// started a turn (a turn start after TurnStart) since the person gave it. A start or a turn can
+// change the workspace, so a person who confirmed before it did not see what it left. It is the
+// one predicate of a confirmation's fence, read by the idle rules (IdleDecline.Confirmed) and by
+// the store at an act's decision (store.Store.PodReleaseConfirmationNow). Beside it, a decline on
+// record that names work refuses every confirmation, since a person's word never deletes work a
+// read found, and the act's own fences still apply.
+func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
+	if c.ID == 0 || c.PodUID == "" || c.PodUID != pod {
+		return false
+	}
+	for _, held := range claims {
+		if held.LastStartRow > c.StartedRow || held.LastTurnStart.After(c.TurnStart) {
+			return false
+		}
+	}
+	return true
+}
 
 // IdleDecline is the idle release the daemon last declined for an issue, as the idle view reads it.
 // At is when the check first found the work the decline names, by the daemon's clock, and the
 // moment the role was told; CheckedAt is when a check last read the workspace, or tried to. Each is
 // the moment the read began, so a turn that starts while the read runs is a turn after it. Reason
-// is one of the two above. StartedRow is the newest start row of the issue's claims at the last
+// is one of the three above. StartedRow is the newest start row of the issue's claims at the last
 // check, and PodUID the pod the last check read, "" where the runtime could not say. Work is
 // whether the last read that could read the workspace found work that origin does not hold: a read
-// that failed keeps what the read before it found (store's recordDecline). The zero IdleDecline is
-// no decline.
+// that failed, or that found no path of the same pod that can read it, keeps what the read before
+// it found (store's recordDecline). Confirmation is the
+// newest confirmation a person gave for the release of PodUID (store's
+// workspace_release_confirmations), the zero ReleaseConfirmation where none stands; it counts only
+// for a decline of a pod no path can read (Confirmed). The zero IdleDecline is no decline.
 //
 // A check that reads the same work again through the same role (the same working-copy commit, the
 // same count of commits and the same change) keeps At and tells nobody (store's
 // DeclineIssueRelease): the role was told at At, and telling it again would start another turn for
 // nothing.
 type IdleDecline struct {
-	At         time.Time
-	CheckedAt  time.Time
-	Reason     string
-	StartedRow int64
-	PodUID     string
-	Work       bool
+	At           time.Time
+	CheckedAt    time.Time
+	Reason       string
+	StartedRow   int64
+	PodUID       string
+	Work         bool
+	Confirmation ReleaseConfirmation
 }
 
 // Stands is whether the decline still holds the pod at now, so that the pass marks no release,
-// writes no outbox row, asks no shim and sends no message. It ends at the first of four facts the
+// writes no outbox row, asks no shim and sends no message. It ends at the first of five facts the
 // pass reads without asking the pod anything:
 //
 //   - a live claim of the issue started a turn after the last check: a role changes its
@@ -627,9 +726,14 @@ type IdleDecline struct {
 //   - a claim's process was started again after the last check (a start row above StartedRow);
 //   - the runtime holds another pod for the issue than the one the last check read (podMoved):
 //     the disk the check read went with that pod, and with it the work the decline names;
-//   - for a read that failed, DeclineUnreadRetry has passed since the last check.
+//   - for a read that failed, DeclineUnreadRetry has passed since the last check;
+//   - for a pod no path can read, a person's confirmation that its workspace may go holds
+//     (Confirmed): the next pass marks the act again, and the act's check finds the confirmation.
+//
+// No time ends a decline of a pod no path can read: the same read of the same pod gets the same
+// answer, so the pod waits for a role to act, another pod or a confirmation.
 func (d IdleDecline) Stands(v IdleView, now time.Time) bool {
-	if d.At.IsZero() || d.podMoved(v) || d.RetryDue(now) {
+	if d.At.IsZero() || d.podMoved(v) || d.RetryDue(now) || d.Confirmed(v) {
 		return false
 	}
 	for _, c := range v.Claims {
@@ -648,7 +752,10 @@ func (d IdleDecline) Stands(v IdleView, now time.Time) bool {
 // turn since that read. The release of a pod no claim owns and the close of a left pod with no live
 // claim read it (workflow.UnownedPodRelease, LeftPodClose): such a pod runs no role to read
 // through, so the decline on record is the one word the daemon has of its disk. A read that failed
-// says nothing of the disk, so it ends nothing.
+// says nothing of the disk, so it ends nothing, and neither does a read that found no path of the
+// pod that can read it: its decline keeps the work an earlier read of the same pod found (store's
+// recordDecline), and holds the pod for that work as unowned_unpushed_work, so no person's
+// confirmation deletes it (Confirmed).
 //
 // A start of a claim's process after the last read (a start row above StartedRow), or a turn of a
 // claim that started after it, ends the hold, in whichever pod it ran: the process can have pushed
@@ -684,9 +791,23 @@ func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.Af
 func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.checked().Before(at) }
 
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and
-// DeclineUnreadRetry has passed at now since its last check (Stands).
+// DeclineUnreadRetry has passed at now since its last check (Stands). A decline of a pod no path
+// can read (DeclineWorkspaceNoReader) is never due: the same read gets the same answer.
 func (d IdleDecline) RetryDue(now time.Time) bool {
 	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.checked().Add(DeclineUnreadRetry))
+}
+
+// Confirmed is whether the decline is of a pod no path can read (DeclineWorkspaceNoReader), names
+// no work an earlier read of the pod found (Work), and a person's confirmation that its workspace
+// may go holds over the pod the view stands on: the confirmation is of the pod the decline's read
+// named, which is the pod the runtime holds now, and no claim of the issue was started or started a
+// turn since it was given (ReleaseConfirmation.Holds). A decline that names work is held for that
+// work (HoldsUnpushedWork) whatever a person said, and the store refuses a confirmation of it
+// (store.Store.ConfirmPodRelease). A view whose pod the runtime could not name confirms nothing: an
+// act over a pod it cannot name may delete another pod's disk.
+func (d IdleDecline) Confirmed(v IdleView) bool {
+	return d.Reason == DeclineWorkspaceNoReader && !d.Work && d.PodUID != "" && v.PodUID == d.PodUID &&
+		d.Confirmation.Holds(d.PodUID, v.Claims)
 }
 
 // podMoved is whether the runtime holds another pod for the issue than the one the decline's last

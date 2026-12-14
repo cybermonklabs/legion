@@ -31,7 +31,7 @@ import { control, controlRow, openFilterPanel } from "./filters";
 import { harnessPorts } from "./harness-ports";
 import { type KeyedWrite, keyedWrite, watchWrites } from "./keyed-writes";
 import { sessionIds } from "./session-ids";
-import { expandedState } from "./settled";
+import { clickExpandedControl, expandedState, setExpanded } from "./settled";
 
 export interface FakeSession {
   session_id: string;
@@ -93,6 +93,25 @@ export function listedSession(sessionID: string, title: string): FakeSession {
     roles: [title.toLowerCase()],
     session_id: sessionID,
     title,
+  };
+}
+
+/** A session on the machine `box-1`, in `/srv/<id>`, that takes asides and btws and holds no
+ *  role; `fields` replaces any of those. With no `last_seen` the fake Envoy stamps each read's own
+ *  time on it (`asSeen`, `fake-envoy.ts`), so it never ages. */
+export function boxSession(
+  sessionID: string,
+  title: string,
+  fields: Partial<FakeSession> = {}
+): FakeSession {
+  return {
+    capabilities: ["aside", "btw"],
+    dir: `/srv/${sessionID}`,
+    machine_id: "box-1",
+    roles: [],
+    session_id: sessionID,
+    title,
+    ...fields,
   };
 }
 
@@ -415,8 +434,25 @@ export async function expectCollaboratorsWhileListenerDown(
   ).toHaveCount(0);
 }
 
+/** Sets the answering flag every Legion project of the fake listener last stated: whether a
+ *  daemon answers for the project's stopped agents. While it is set, the listener's role lookup
+ *  answers its 404 for a Legion role token no live session holds with `answering: true`, so
+ *  Dispatch publishes a message for that role, which the listener keeps for the role's first
+ *  holder. It is false until set; a session reseed keeps it, and `resetFakeEnvoy` puts it back. */
+export async function setLegionAnswering(answering: boolean): Promise<void> {
+  await fixtureRequest("/__fixture/legion-answering", "PUT", { answering });
+}
+
 export async function getSentMessages(): Promise<Record<string, unknown>[]> {
   return (await fixtureRequest("/__fixture/sends", "GET")).json() as Promise<
+    Record<string, unknown>[]
+  >;
+}
+
+/** Every publish the fake listener's publish route took, in order: a role's topic, the send's own
+ *  fields and `keep`, as Dispatch writes one for a role it keeps a message for. */
+export async function getPublishedMessages(): Promise<Record<string, unknown>[]> {
+  return (await fixtureRequest("/__fixture/publishes", "GET")).json() as Promise<
     Record<string, unknown>[]
   >;
 }
@@ -699,8 +735,11 @@ export function agentGroupToggle(page: Page, group: AgentGroup): Locator {
 export async function toggleAgentGroup(page: Page, group: AgentGroup): Promise<void> {
   const toggle = agentGroupToggle(page, group);
   const fold = await expandedState(`the ${group} group's heading`, toggle);
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", fold === "open" ? "false" : "true");
+  await clickExpandedControl(
+    `the ${group} group's heading`,
+    toggle,
+    fold === "open" ? "shut" : "open"
+  );
 }
 
 /** The three filters live in the panel the row's one **Filter** trigger opens: opens it unless
@@ -725,7 +764,7 @@ export async function openAgentFilter(
 ): Promise<void> {
   await openAgentFilters(page);
   const trigger = agentFilter(page, filter);
-  if ((await expandedState(`the ${filter} filter`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${filter} filter`, trigger, "open");
 }
 
 /** Ticks or unticks one option of a filter and closes its popover, and the panel the three

@@ -12,7 +12,7 @@
  */
 import { cutText } from "@legion/contracts/text-cut";
 
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   parseIssuePath,
   parseProjectPath,
@@ -79,7 +79,7 @@ export function scopeAtCursor(): string | undefined {
   const anchor = window.getSelection()?.anchorNode ?? null;
   const from = anchor instanceof Element ? anchor : (anchor?.parentElement ?? focused);
   const inside = focused.contains(from) ? from : focused;
-  const block = inside.closest<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}]`);
+  const block = inside.closest<HTMLElement>(BLOCK_ID_SELECTOR);
   const text = block === null ? "" : blockText(block.textContent ?? "");
   return text === "" ? undefined : `the block “${text}”`;
 }

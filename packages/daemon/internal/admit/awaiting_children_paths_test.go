@@ -42,7 +42,9 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	var held []record.HeldIssue
 	var blocked []record.BlockedIssue
 	inTx(t, pool, func(tx pgx.Tx) {
-		reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+		reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
+			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
+		})
 		if err != nil {
 			t.Fatalf("read the tick's rows: %v", err)
 		}
@@ -203,9 +205,9 @@ func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 }
 
 // R11's root that the controller moved to the backlog while it waited on its children: the
-// controller sets it back to todo once an open child stands under it, which is the controller
-// skill's rule (skills/legion-controller), outside this package. From that todo the daemon's half
-// follows: the root waits in the admission line at todo for a slot, as any re-admitted root does,
+// controller sets it back to todo once an open child stands under it, an action outside this
+// package. From that todo the daemon's half follows: the root waits in the admission line at todo
+// for a slot, as any re-admitted root does,
 // and holds that slot only until its design gate opens and its first phase waits on its open
 // child. The cap's one slot is another tree's issue's when the todo is applied, so the re-admitted
 // root stands in the line holding none; once that issue leaves the workflow the next pass admits
@@ -254,7 +256,7 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	// root starts no phase and gives the slot back.
 	seedGate(t, pool, record.DesignGate{Issue: spParent, ArtifactID: "artifact-300", LatestVersion: 1})
 	applyFact(t, pool, admission, "gate-approved", intake.DispatchArtifact{Key: spParent, ArtifactID: "artifact-300",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}})
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 	if root := issue(t, pool, spParent); root.Phase != phase.Admitted || holdsSlot(t, pool, spParent) {
 		t.Fatalf("the root at its gate's opening = phase %s, holding a slot %t; want admitted holding none while %s is open",
 			root.Phase, holdsSlot(t, pool, spParent), spChild)

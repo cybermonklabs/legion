@@ -32,19 +32,8 @@
 -- cannot run on this schema: its phases read and its phases write name entry_verbatim (record's
 -- Phases, PhaseEntries and PutPhase), so each fails on the missing column, and every admission
 -- pass fails with them. Before its image is pinned, stop this release's daemon and run the one
--- transaction below. docs/kubernetes.md carries it under "An issue's repository follows the one
--- Dispatch resolves it to, and the reminder asks the daemon what a claim owes (daemon API
--- contract entry 20261125181104)".
---
---   psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   alter table phases add column if not exists entry_verbatim boolean not null default false;
---   alter table phases add column if not exists entry_awaiting jsonb;
---   update phases set entry_verbatim = true where entry_awaiting is not null;
---   alter table phases drop column entry_awaiting;
---   delete from schema_version where version = 20261118073048;
---   commit;
---   SQL
+-- transaction that closes this header, its last paragraph (migrations.WayBack), through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
 --
 -- The first add puts back the column that release reads and writes, at the default it was added
 -- with, and the update marks each entry a resume raised, so that release sends the task the row
@@ -56,8 +45,16 @@
 --
 -- What the way back costs is the wait on each entry a resume raised before it: the roll-forward
 -- gives each such entry the empty wait, as it gives an entry of the release before this one. A
--- rollback that crosses contract 146 runs the block of that contract's own section after this
--- one, which drops entry_verbatim again.
+-- rollback that crosses contract 146 runs the way back of 20261114061900_phase_entry_verbatim
+-- after this one, which drops entry_verbatim again.
+--
+-- begin;
+-- alter table phases add column if not exists entry_verbatim boolean not null default false;
+-- alter table phases add column if not exists entry_awaiting jsonb;
+-- update phases set entry_verbatim = true where entry_awaiting is not null;
+-- alter table phases drop column entry_awaiting;
+-- delete from schema_version where version = 20261118073048;
+-- commit;
 alter table phases add column entry_awaiting jsonb;
 update phases set entry_awaiting = '{}'::jsonb where entry_verbatim;
 alter table phases drop column entry_verbatim;

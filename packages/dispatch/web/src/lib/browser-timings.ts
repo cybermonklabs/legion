@@ -72,7 +72,10 @@ interface EventPaint extends PerformanceEntry {
 let visit: RouteVisit | undefined;
 let initialPath: string;
 let firstVisit = true;
-let navigationPress: { readonly at: number; path: string } | undefined;
+/** A press that may open a navigation: when, and the address it was made at, or moved to. */
+type RoutePress = { readonly at: number; path: string };
+
+let navigationPress: RoutePress | undefined;
 let eventObserver: PerformanceObserver | undefined;
 const draws = new BrowserDraws();
 const recentPresses: EventPaint[] = [];
@@ -125,16 +128,42 @@ function trackRoutePress(event: Event): void {
   ) {
     return;
   }
-  const from = location.pathname;
-  const candidate = { at: event.timeStamp, path: from };
-  navigationPress = candidate;
-  // React Router changes history in the handler, before the next task, even when React commits
-  // the route later. An unrelated click/key must not time a navigation a later task initiates.
+  holdRoutePress({ at: event.timeStamp, path: location.pathname });
+}
+
+/** Holds `press` as the start of the navigation it opens only where the address has moved by the
+ *  next task. React Router changes history in the handler, before the next task, even when React
+ *  commits the route later. An unrelated click/key must not time a navigation a later task
+ *  initiates. */
+function holdRoutePress(press: RoutePress): void {
+  navigationPress = press;
+  const from = press.path;
   window.setTimeout(() => {
-    if (navigationPress !== candidate) return;
-    if (location.pathname !== from) candidate.path = location.pathname;
+    if (navigationPress !== press) return;
+    if (location.pathname !== from) press.path = location.pathname;
     else navigationPress = undefined;
   }, 0);
+}
+
+/**
+ * Takes the press being handled now (`trackRoutePress`) for a page that makes the navigation the
+ * press opens itself, later than the press's own task: until then the press times no navigation,
+ * so none that another task makes meanwhile is timed from it. Answers what hands the press back,
+ * which the page calls just before its own navigation: that navigation's visit is then timed from
+ * the press (`visitStart`), as a navigation made in the press's handler is, and the press handed
+ * back is dropped by the next task where the address has not moved by then, as a press is
+ * (`holdRoutePress`). A press the page makes no navigation for is never handed back and times
+ * nothing. The new issue page's stage takes a press of a view control so, and makes its
+ * navigation a frame and a task later, or at the reader's next act (`slots/stage.tsx`'s
+ * `useTakeViewPresses`).
+ */
+export function takeRoutePress(): () => void {
+  const press = navigationPress;
+  navigationPress = undefined;
+  return () => {
+    if (press === undefined) return;
+    holdRoutePress({ at: press.at, path: location.pathname });
+  };
 }
 
 function stillHere(route: RouteVisit, visibility: DrawVisibility = "visible"): boolean {
@@ -189,6 +218,28 @@ export function identifyBrowserUser(login: string | undefined, signingOut?: stri
   liveTimings.cancelLiveDraws();
 }
 
+const firstScreenHolds = new Set<{ readonly screen: BrowserScreen }>();
+
+/** The page has settled without content to time. Ends the current visit's watch for `screen`
+ *  without a mark, and starts none for a visit of `screen` while the hold stands: a page's layout
+ *  effect can run before the app's effect starts the visit. The page releases the hold with the
+ *  function this returns, when its content changes or it unmounts. */
+export function holdFirstScreenWithoutContent(screen: BrowserScreen): () => void {
+  const hold = { screen };
+  firstScreenHolds.add(hold);
+  if (visit?.screen === screen) cancelFirstScreen?.();
+  return () => {
+    firstScreenHolds.delete(hold);
+  };
+}
+
+function firstScreenHeld(screen: BrowserScreen): boolean {
+  for (const hold of firstScreenHolds) {
+    if (hold.screen === screen) return true;
+  }
+  return false;
+}
+
 /** The time a new visit's first screen is measured from, or undefined when nothing times it. */
 function visitStart(
   path: string,
@@ -234,7 +285,15 @@ export function startBrowserVisit(
   visit = route;
   startRumView(pattern);
   const main = document.getElementById("main-content");
-  if (screen === undefined || start === undefined || main === null || document.hidden) return;
+  if (
+    screen === undefined ||
+    start === undefined ||
+    main === null ||
+    document.hidden ||
+    firstScreenHeld(screen)
+  ) {
+    return;
+  }
   route.firstScreenStart = start;
   cancelFirstScreen = draws.waitForFirstScreen(
     (visibility) => stillHere(route, visibility),

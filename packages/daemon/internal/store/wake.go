@@ -75,7 +75,9 @@ func (p *PodRecords) ClaimByToken(ctx context.Context, tx pgx.Tx, token string) 
 // id, which is what lets a message addressed to that session find the pod that must come back
 // for it.
 func (p *PodRecords) ClaimBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, bool, error) {
-	return p.listenerClaim(ctx, tx, `and session = $2`, session, "session")
+	// The digest is claims_session's key and the literal `session <> ''` its predicate, so a
+	// generic plan of this statement can read the index; `session = $2` keeps the answer exact.
+	return p.listenerClaim(ctx, tx, `and md5(session) = md5($2) and session = $2 and session <> ''`, session, "session")
 }
 
 func (p *PodRecords) listenerClaim(ctx context.Context, tx pgx.Tx, where, value, what string) (supervise.Claim, bool, error) {
@@ -150,6 +152,56 @@ func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at ti
 		return time.Time{}, fmt.Errorf("mark the message wake of %s: %w", token, err)
 	}
 	return orZero(mark), nil
+}
+
+// MarkClaimSignOff is markClaimSignOffTx in a transaction of its own: the write the outbox makes
+// before it runs a start row that carries the mark of the owner's sign-off
+// (record.SuperviseRequest.AfterSignOff).
+func MarkClaimSignOff(ctx context.Context, pool *Pool, token claim.Token, row int64, at time.Time, entry int64) (supervise.SignOffMarked, error) {
+	var mark supervise.SignOffMarked
+	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		mark, err = markClaimSignOffTx(ctx, tx, token, row, at, entry)
+		return err
+	})
+	return mark, err
+}
+
+// markClaimSignOffTx marks the claim token for the merger's start that start row row, made at at,
+// carries after the owner's sign-off of the merger's phase entry entry (claims.sign_off_mark_row,
+// sign_off_mark_at, sign_off_mark_entry), and answers the mark the claim holds once it has run,
+// whether or not it stands: the zero Row for none, and a row with the zero time for a mark that has
+// ended. Only a row newer than the claim's marks it, so a retry of an older row never replaces the
+// mark of a newer one, and a retry of the row whose mark ended never marks it again (PutClaim keeps
+// that row). The machine reads whether the answer stands against the start rows it has run
+// (supervise.Claim.SignOffMarked): its last start row can be ahead of the store's where its own
+// write of that row is still owed.
+//
+// A retired claim takes the mark too, since the start that brings it back is the row the mark is
+// of, and the outbox marks it before that start launches anything. A token of no claim takes none.
+//
+// A machine writes the whole claim it holds in memory (PutClaim), so a mark written with the claim
+// would be undone by the next write of a machine that read the claim before the mark was made.
+func markClaimSignOffTx(ctx context.Context, tx pgx.Tx, token claim.Token, row int64, at time.Time, entry int64) (supervise.SignOffMarked, error) {
+	mark := supervise.SignOffMarked{Claim: token}
+	var markAt *time.Time
+	err := tx.QueryRow(ctx, `with marked as (
+			update claims set sign_off_mark_row = $2, sign_off_mark_at = $3, sign_off_mark_entry = $4 where token = $1
+				and (sign_off_mark_row is null or sign_off_mark_row < $2)
+			returning sign_off_mark_row, sign_off_mark_at, sign_off_mark_entry)
+		select coalesce(sign_off_mark_row, 0), sign_off_mark_at, coalesce(sign_off_mark_entry, 0) from marked
+		union all
+		select coalesce(sign_off_mark_row, 0), sign_off_mark_at, coalesce(sign_off_mark_entry, 0) from claims
+			where token = $1 and not exists (select 1 from marked)`,
+		string(token), row, at, entry).Scan(&mark.Row, &markAt, &mark.Entry)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return supervise.SignOffMarked{}, nil
+	}
+	if err != nil {
+		return supervise.SignOffMarked{}, fmt.Errorf("mark the sign-off wake of %s: %w", token, err)
+	}
+	mark.At = orZero(markAt)
+	return mark, nil
 }
 
 // CloseOpenResumes closes every resume of issue no first turn has stamped: what the transaction
@@ -442,7 +494,7 @@ func duePodBackstops(ctx context.Context, tx pgx.Tx, project string, now time.Ti
 func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string) ([]string, error) {
 	return ReadOnly(ctx, s.pool, "read the released owners with no backstop of "+project, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select c.issue from claims c join issues i on i.key = c.issue
-			where c.project = $1 and c.role = $2 and c.state = $3 and c.suspended_by = $4 and i.phase = $5
+			where c.project = $1 and not c.retired and c.role = $2 and c.state = $3 and c.suspended_by = $4 and i.phase = $5
 			and not exists (select 1 from pod_wake_backstops b where b.project = $1 and b.issue = c.issue and b.role = $2 and not b.fired)
 			order by c.issue`, project, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByReleased),
 			string(phase.Accepting))
@@ -657,6 +709,41 @@ func CloseRoleOpenResumeTx(ctx context.Context, tx pgx.Tx, project, issue string
 	return tag.RowsAffected() > 0, nil
 }
 
+// FinishRejectedWakeResume closes a rejected wake's unfinished resume unless a newer queued
+// wake (wakeStartRow) or cancelled-release resume (resumeStartRow with ReleaseResume) brings the
+// same claim back, and answers whether that newer start kept the resume open. A cancelled
+// release's resume need not carry a WakeKind.
+//
+// A pause closes before retaking its owed wake (internal/daemon's projectPause.stopTx), and a new
+// run's wake need not share the rejected start's generation (workflow's wakeReleased). Lock the
+// unique open resume while reading its newer queued start, so a concurrent replacement cannot
+// pass between that read and CloseRoleOpenResumeTx. Another claim of the role is untouched.
+// A missing or already closed resume is a no-op, so a retry changes no earlier close or first turn.
+// project is the project token, as pod_resumes holds it.
+func FinishRejectedWakeResume(ctx context.Context, pool *Pool, project, issue string, token claim.Token, rowID int64, at time.Time) (kept bool, err error) {
+	err = Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `select exists (select 1 from outbox
+			where outbox.issue = $2 and outbox.id > $4
+			and (`+wakeStartRow+` or (`+resumeStartRow+` and outbox.payload->>'releaseResume' = 'true'))
+			and `+startNamesClaim("$3")+`)
+			from pod_resumes resume where resume.project = $1 and resume.issue = $2 and resume.claim = $3
+			and resume.first_turn_at is null and resume.closed_at is null for update of resume`,
+			project, issue, string(token), rowID).Scan(&kept)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read the unfinished resume of rejected checker wake row %d: %w", rowID, err)
+		}
+		if kept {
+			return nil
+		}
+		_, err = CloseRoleOpenResumeTx(ctx, tx, project, issue, token, at)
+		return err
+	})
+	return kept, err
+}
+
 // SetResumeClock moves the stuck clock (pod_resumes.clock_at) of the open resume that names
 // token, whatever role the claim held at its wake, to at, the moment that claim's launch stopped
 // waiting for the wake pacing, and starts a clock that wait had stopped
@@ -845,7 +932,7 @@ func (p *PodRecords) ReleasedClaimOfToken(ctx context.Context, tx pgx.Tx, issue 
 // comes in that gap finds this claim and no released one. Workflow's listenerWake reads this
 // first, and the claim of that session in any state (ClaimBySession) only when this finds none.
 func (p *PodRecords) ClaimInReleaseBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, time.Time, bool, error) {
-	return claimInRelease(ctx, tx, `c.session = $2`, p.project, session, "session")
+	return claimInRelease(ctx, tx, `md5(c.session) = md5($2) and c.session = $2 and c.session <> ''`, p.project, session, "session")
 }
 
 // ClaimInReleaseByToken is ClaimInReleaseBySession for the claim whose token is token: the role
@@ -938,29 +1025,46 @@ func (p *PodRecords) OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue strin
 	return open, nil
 }
 
-// WaitsForItsSlot is whether issue owes a worker a start that waits for its admission slot while
-// no slot of the issue stands (slotWaitingStart): the issue gave its slot back to wait on another,
-// or had its work come back, and waits in the admission line. The outbox holds that start back
-// until the slot comes, and the start then wakes the worker an idle release suspended. So a
-// backstop of such an issue wakes no one (the workflow's podBackstopDue): a wake would put the
-// worker to its phase's work while the admission cap says the issue may not run.
+// WaitingStart is one start that waits for its issue's admission slot (PodRecords.SlotWaitingStarts):
+// the role it starts and the phase and run (generation) it was queued for, as its payload names
+// them (record.SuperviseRequest).
+type WaitingStart struct {
+	Role       claim.Role
+	Phase      phase.Phase
+	Generation uint64
+}
+
+// SlotWaitingStarts is every start issue owes a worker that waits for its admission slot while no
+// slot of the issue stands (slotWaitingStart), oldest first: the issue gave its slot back to wait
+// on another, or had its work come back, and waits in the admission line. The outbox holds such a
+// start back until the slot comes, and the start then wakes the worker an idle release suspended,
+// so a backstop of an issue that owes one of its current work wakes no one (the workflow's
+// podBackstopDue): a wake would put the worker to its phase's work while the admission cap says
+// the issue may not run.
 //
-// Only a start of the issue's current phase and generation counts. An older one stays in the
-// outbox until admission finishes it without acting (admit's finishFencedStarts), which a pause
-// defers and a dead lane's lease delays, so it brings no worker back; a backstop it silenced
-// would leave the released worker with nothing to wake it once that row goes. Phase and
-// generation are the whole fence here although finishFencedStarts also finishes a row whose
-// issue left the workflow or whose tree lingers, and one a retired claim's stop outlived: the
-// backstop's wake refuses the first two itself (the workflow's wakeReleased reads
-// InWorkflowNotLingering), and a retired claim is never the released claim the backstop wakes.
-func (p *PodRecords) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	var waits bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+slotWaitingStart+`
-		and exists (select 1 from issues i where i.key = outbox.issue
-			and i.phase = outbox.payload->>'phase'
-			and i.generation = coalesce((outbox.payload->>'generation')::bigint, 0)))`,
-		issue).Scan(&waits); err != nil {
-		return false, fmt.Errorf("read whether %s waits for its admission slot: %w", issue, err)
+// It answers each start as its payload names it and judges none: which of them is the issue's
+// current work is the workflow's to say, against the issue's record, by the rule's one statement
+// (record.Issue.HoldsQueued, on the start's run), as admission says it of the same rows before it
+// finishes one without acting (admit's finishFencedStarts).
+func (p *PodRecords) SlotWaitingStarts(ctx context.Context, tx pgx.Tx, issue string) ([]WaitingStart, error) {
+	rows, err := tx.Query(ctx, `select coalesce(payload->>'role', ''), coalesce(payload->>'phase', ''),
+			coalesce((payload->>'generation')::bigint, 0)
+		from outbox where issue = $1 and `+slotWaitingStart+`
+		order by id`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the starts of %s that wait for its admission slot: %w", issue, err)
 	}
-	return waits, nil
+	defer rows.Close()
+	var starts []WaitingStart
+	for rows.Next() {
+		var start WaitingStart
+		if err := rows.Scan(&start.Role, &start.Phase, &start.Generation); err != nil {
+			return nil, fmt.Errorf("read the starts of %s that wait for its admission slot: %w", issue, err)
+		}
+		starts = append(starts, start)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the starts of %s that wait for its admission slot: %w", issue, err)
+	}
+	return starts, nil
 }

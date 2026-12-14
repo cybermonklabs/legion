@@ -78,6 +78,7 @@ const issue: IssueDetails = {
   progress: { tasks: null, children: null },
   parent: null,
   blocked_by: [],
+  needs: [],
   plan_artifact_id: "",
   decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
@@ -147,6 +148,38 @@ test("an added artifact's name links to the artifact", () => {
     expect(screen.getByText(/^added/).textContent).toBe("added cu-update-2026-09-15.md");
   } finally {
     cleanup();
+  }
+});
+
+// A restore brings the document back under the slug it always had, so its line links the name to
+// the document's page, as a creation's does; a delete's line names it with no link.
+test("a restored document's line says restored and links its name to the document", () => {
+  const restored: DispatchEvent = {
+    ...base,
+    id: 6,
+    payload: { artifact: uploaded },
+    seq: 6,
+    type: "artifact.restored",
+  };
+  expect(activityDescription(restored)).toEqual(["restored cu-update-2026-09-15.md"]);
+  const { cleanup } = renderLine(restored, ["restored cu-update-2026-09-15.md"]);
+
+  try {
+    const link = screen.getByRole("link", { name: "cu-update-2026-09-15.md" });
+    expect(link.getAttribute("href")).toBe("/issues/OPS-52/artifacts/cu-update-2026-09-15-md");
+    expect(screen.getByText(/^restored/).textContent).toBe("restored cu-update-2026-09-15.md");
+  } finally {
+    cleanup();
+  }
+  const removed: DispatchEvent = { ...restored, id: 5, seq: 5, type: "artifact.removed" };
+  expect(activityDescription(removed)).toEqual(["removed cu-update-2026-09-15.md"]);
+  const deleted = renderLine(removed, ["removed cu-update-2026-09-15.md"]);
+
+  try {
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText(/^removed/).textContent).toBe("removed cu-update-2026-09-15.md");
+  } finally {
+    deleted.cleanup();
   }
 });
 
@@ -324,6 +357,45 @@ test("a comment activity keeps its view link", () => {
     );
   } finally {
     cleanup();
+  }
+});
+
+// A comment's line and its view link are two words: an issue comment's line ends in "commented",
+// a word, so with nothing between them a person reads "commentedview", and the same for a
+// quoted line ("“Step one.”view").
+test("a comment activity's view link reads as a word of its own after the line", () => {
+  for (const [description, line] of [
+    ["commented", "commented view"],
+    ["commented on spec.md: “Step one.”", "commented on spec.md: “Step one.” view"],
+  ] as const) {
+    const event = {
+      ...base,
+      id: 8,
+      payload: {
+        anchor: null,
+        artifact_name: "",
+        ask_id: null,
+        author: { id: "alice", kind: "user" },
+        body: "On the issue itself.",
+        created_at: "2026-09-15T00:00:00Z",
+        edited_at: null,
+        id: "comment-2",
+        issue_key: "OPS-52",
+        reply_to: null,
+        resolved: false,
+        resolved_at: null,
+        resolved_by: null,
+        suggestion: null,
+      },
+      seq: 8,
+      type: "comment.created",
+    } as DispatchEvent;
+    const { cleanup, view } = renderLine(event, [description]);
+    try {
+      expect(view.container.textContent).toBe(line);
+    } finally {
+      cleanup();
+    }
   }
 });
 

@@ -44,7 +44,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
-
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
@@ -54,6 +53,7 @@ import {
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
@@ -229,23 +229,18 @@ function mockDispatch({
   putAgentState,
 }: {
   agentState: UserAgentStates;
-  /** The live sessions, or an Error the agent registry read rejects with. */
+  /** The live sessions, or an Error the agent registry's reads reject with. */
   agents: Agent[] | Error;
   messages: () => AgentConversationRead[] | Promise<AgentConversationRead[]>;
   putAgentState: Mock<typeof api.putAgentState>;
 }): void {
-  const listAgents = spyOn(api, "listAgents");
-  if (agents instanceof Error) {
-    listAgents.mockRejectedValue(agents);
-  } else {
-    listAgents.mockResolvedValue(agents);
-  }
+  const { listAgentStates, listAgents } = answerRegistry(agents);
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     listAgents,
+    listAgentStates,
     spyOn(api, "listAgentMessages").mockImplementation(async () => messages()),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     putAgentState
@@ -587,7 +582,7 @@ describe("Stop", () => {
       "true"
     );
     await sendFromLiveView(user, "A message during Stop");
-    expect(screen.getByPlaceholderText(/delivered as Send/)).toHaveValue("");
+    expect(composerInput()).toHaveValue("");
     await act(async () => first.resolve(message("first", "A message before Stop")));
     await waitFor(() =>
       expect(send).toHaveBeenLastCalledWith(
@@ -949,6 +944,46 @@ describe("Stop", () => {
     expect(interrupt).toHaveBeenCalledTimes(1);
   });
 
+  // A stop the reader stopped once it was late may have reached the session: it says Dispatch
+  // has not confirmed it and that it may have been made, never that it failed, and that pressing
+  // Stop again sends a new stop, under a key of its own.
+  test("a stop the reader stopped may have been made, and Stop again sends a new one", async () => {
+    const interrupt = mockInterrupt().mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    const view = renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [RUNNING_TURN],
+      responding: true,
+    });
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      await user.click(stopButton());
+      await jump(SEND_DEADLINE_MS);
+      const late = writesOf(view)
+        .rows()
+        .find((row) => row.label === "Stop turn");
+      expect(late?.status).toBe("late");
+      act(() => writesOf(view).stop(late?.id ?? 0));
+      await jump(30 * 60_000);
+      expect(screen.getByTestId("agent-stop-outcome").textContent).toBe(
+        "Dispatch has not confirmed the stop of this turn: it may have been made. Pressing Stop again sends a new stop."
+      );
+      const stopped = interrupt.mock.calls.length;
+      const next = Promise.withResolvers<AgentInterruptResponse>();
+      interrupt.mockReturnValueOnce(next.promise);
+      await user.click(stopButton());
+      await act(async () => next.resolve(STOPPED));
+      await tick(0);
+      expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
+      expect(interrupt).toHaveBeenCalledTimes(stopped + 1);
+      const keys = new Set(interrupt.mock.calls.map(([, , bounds]) => bounds.key));
+      expect(keys.size).toBe(2);
+    });
+  });
+
   test("18: an idle replay after a restart ends the pressed turn even at a lower sequence", async () => {
     mockInterrupt().mockRejectedValue(NO_STOP_ANSWER);
     openStopView({ replay: [{ ...RUNNING_TURN, seq: 90 }] });
@@ -1121,17 +1156,13 @@ describe("Stop", () => {
   });
 });
 
-/** The agent registry's next read, as the shell's poller makes it every 15 s: `agents` the live
- *  sessions it lists, or the Error it fails with. */
 async function nextRegistryRead(queryClient: QueryClient, agents: Agent[] | Error): Promise<void> {
-  const listAgents = api.listAgents as Mock<typeof api.listAgents>;
-  if (agents instanceof Error) {
-    listAgents.mockRejectedValue(agents);
-  } else {
-    listAgents.mockResolvedValue(agents);
-  }
+  answerRegistry(agents, {
+    listAgentStates: api.listAgentStates as Mock<typeof api.listAgentStates>,
+    listAgents: api.listAgents as Mock<typeof api.listAgents>,
+  });
   await act(async () => {
-    await queryClient.refetchQueries({ exact: true, queryKey: ["agents"] });
+    await queryClient.refetchQueries({ queryKey: ["agent-states"] });
   });
 }
 
@@ -2227,7 +2258,7 @@ test("the live view sends as Send by default where the session takes it, and as 
       .getAllByRole("option")
       .map((option) => option.textContent)
   ).toEqual(["Send", "Aside", "BTW"]);
-  await user.click(screen.getByPlaceholderText(/delivered as Send/));
+  await user.click(composerInput());
   await user.paste("try the other branch");
   await user.click(
     within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
@@ -2267,7 +2298,7 @@ const dropped = () =>
 /** Types `body` into the live view's composer and presses its Send. */
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   // The box is empty at every call - a press clears it - so the paste is the whole message.
-  await user.click(screen.getByPlaceholderText(/delivered as Send/));
+  await user.click(composerInput());
   await user.paste(body);
   await user.click(
     within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
@@ -2393,7 +2424,7 @@ test("Send stays open with text while an earlier send is out or late, and each p
     expect(within(held as HTMLElement).getByRole("status").textContent).toBe("Sending…");
 
     // The field cleared on the press, and the next message goes out as its own press.
-    const input = screen.getByPlaceholderText(/delivered as Send/) as HTMLTextAreaElement;
+    const input = composerInput();
     expect(input.value).toBe("");
     await user.click(input);
     await user.paste("and this");
@@ -3547,9 +3578,10 @@ const GAP_ROW_SHAPES: GapRowShape[] = [
   },
 ];
 
-// R1: no gap in the view is silent. History names the turn after a gap by its frame, and a frame
-// the transcript draws in no row of its own - a report its stored command already shows, a repeat
-// of one turn, a turn a Send holds back or took - is shown by the row standing in for it.
+// Every gap in the view shows its line. History names the turn after a gap by its frame, and a
+// frame the transcript draws in no row of its own - a report its stored command already shows, a
+// repeat of one turn, a turn a Send holds back or took - is shown by the row standing in for it,
+// so the line sits just before that row.
 test.each(GAP_ROW_SHAPES)(
   "a gap's line is drawn just before the row that shows its newer turn: $name",
   async ({ before, earlier, messages, newer, replay, row }) => {
@@ -3738,7 +3770,7 @@ const MODE_OPTIONS = ["Senddelivery mode", "Asidedelivery mode", "BTWdelivery mo
 test("the composer completes the session's slash commands, filtering as the person types", async () => {
   const user = userEvent.setup();
   const input = await renderWithCommands(COMMANDS);
-  await waitFor(() => expect(input.placeholder).toContain("/"));
+  await waitFor(() => expect(input).toHaveAccessibleName(/\//));
 
   await type(user, input, "/");
   await waitFor(() =>
@@ -3843,16 +3875,16 @@ test("a session with hundreds of commands shows fifty of them", async () => {
 
 // A command completion is offered only where the session has a list and takes the box as input
 // it runs: a session that sent no command list has nothing to complete, and a BTW is a side
-// question the session answers rather than input it runs. Neither placeholder names commands.
+// question the session answers rather than input it runs. Neither hint names commands.
 // The delivery modes are the list's own rows and are offered throughout, since picking one is
-// how a reader leaves BTW without reaching for the header, so both placeholders still name the
+// how a reader leaves BTW without reaching for the header, so both hints still name the
 // key that opens them. A query no mode and no command matches opens no list at all: an empty
 // listbox says nothing and would take the Enter meant for Send.
 test("no command completion is offered without a command list or in BTW", async () => {
   const user = userEvent.setup();
   const silent = await renderWithCommands();
-  expect(silent.placeholder).toContain("/ for send modes");
-  expect(silent.placeholder).not.toContain("commands");
+  expect(silent).toHaveAccessibleName(/\/ for send modes/);
+  expect(silent).not.toHaveAccessibleName(/commands/);
   await type(user, silent, "/");
   await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
 
@@ -3867,9 +3899,9 @@ test("no command completion is offered without a command list or in BTW", async 
   const input = await renderWithCommands(COMMANDS);
 
   await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
-  await waitFor(() => expect(input.placeholder).toContain("delivered as BTW"));
-  expect(input.placeholder).toContain("/ for send modes");
-  expect(input.placeholder).not.toContain("commands");
+  await waitFor(() => expect(input).toHaveAccessibleName(/^Delivered as BTW/));
+  expect(input).toHaveAccessibleName(/\/ for send modes/);
+  expect(input).not.toHaveAccessibleName(/commands/);
   await type(user, input, "/");
   await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
   await onFakeClock(async () => {
@@ -4622,7 +4654,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   expect(screen.getByTestId("agent-switch-status").textContent).toBe(
     "Switching model to anthropic/model-b…"
   );
-  expect(input.placeholder).toBe("Waiting for the session to answer the switch…");
+  expect(input).toHaveAccessibleName("Waiting for the session to answer the switch…");
   expect(input.value).toBe("and then run the tests");
   // Nothing the session has not reported shows.
   expect(picker("Model").value).toBe("anthropic/model-a");
@@ -5230,7 +5262,7 @@ test("a draft outlives the view it was written in and comes back when it wakes",
 });
 
 // A model or thinking switch pending on a session holds that session's Send (it keeps reading
-// "Send", and the line under the box says what its placeholder says) and holds no other's; a
+// "Send", and the line under the box repeats its waiting hint) and holds no other's; a
 // message out on another session holds nothing there either, and neither a press of Send nor
 // Enter sends anything while a switch holds. What the switch's own answer then does is the row
 // above's (`while a switch waits the pickers and Send hold`), on the one session.

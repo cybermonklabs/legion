@@ -336,14 +336,14 @@ const (
 // (bus.ErrRequestLostWithConnection) is made again once the connection is back, inside the
 // budget, with the session's lock released while it waits (relockAfterReconnect): every pass plans
 // from the bucket's newest row, so the fence made again writes what the lost one would have. When
-// its last pass could not write the filter because NATS is reconnecting (bus.ErrReconnecting), or
-// lost its connection and the connection was not back within the budget, the answer is that
-// pass's failure, followed by the fence's end where the fence answered one: the fence judges the
-// revision a pass was built from, not whether the pass's call reached the server, so it can answer
-// nil for a write nats.go refused. The pass or the fence has logged what it met (storedFilterStep,
-// fenceFilterWrite). A caller whose client waits answers the reconnect alone (refollow), and a
-// caller that must say what the filter left standing costs it logs that itself
-// (narrowFormerHolder).
+// its last pass's consumer call brought no answer because NATS is reconnecting, or its request was
+// lost with its connection and the connection was not back within the budget (unanswered), the
+// answer is that pass's failure, followed by the fence's end where the fence answered one: the
+// fence judges the revision a pass was built from, not whether the pass's call reached the server,
+// so it can answer nil for an unanswered call. The pass or the fence has logged what it met
+// (storedFilterStep, fenceFilterWrite). A caller whose client waits returns that unanswered
+// failure (refollow), and a caller that must say what the filter left standing costs it logs that
+// itself (narrowFormerHolder).
 // Its budget uses the delivery's clock and covers both the lock wait and the fence's passes.
 func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string) error {
 	if m == nil || m.consumers == nil {
@@ -406,12 +406,18 @@ var errNoSessionConsumers = errors.New("this listener holds no session-consumer 
 // before it left and ends the fence (filterWriteNotMade). A call whose answer did not come back may
 // have set this row's filter, so it is the fence's to judge like one that answered
 // (filterWriteLanded, consumerCallAnswered). The read's, the judgement's or the call's failure,
-// which it logs, is its third answer, nil for a pass that met none (storedFilterWrite).
+// which it logs, is its third answer, nil for a pass that met none (storedFilterWrite). A request
+// that sent nothing because its connection was down (bus.RequestUnsent) is no failure it logs: the
+// pass made nothing, and its caller makes the fence again once the connection is back
+// (storedFilterWrite's relockAfterReconnect, and the relay's restart after settleFilter).
 //
 // It takes no lock and bounds nothing: the caller holds the session's lock over every pass of
 // the fence and bounds ctx (storedFilterWrite, and sessionRelays.settleFilter under a restart).
 func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessionID, after string) (uint64, filterWriteOutcome, error) {
 	topics, revision, err := storedTopics(ctx, registry, sessionID)
+	if bus.RequestUnsent(err) {
+		return 0, filterWriteNotMade, err
+	}
 	if err != nil {
 		m.logger.Warn("session consumer filter left unchanged: the session's interests could not be read",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
@@ -427,8 +433,11 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 		return 0, filterWriteNotMade, err
 	}
 	if err := m.consumers.UpdateFilter(ctx, sessionID, filter); err != nil {
-		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		switch {
+		case errors.Is(err, bus.ErrSessionConsumerNotFound):
 			return 0, filterWriteSettled, nil
+		case bus.RequestUnsent(err):
+			return 0, filterWriteNotMade, err
 		}
 		m.logger.Warn("session consumer filter update failed",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
@@ -447,15 +456,6 @@ func lostConnection(err error) error {
 		return err
 	}
 	return nil
-}
-
-// unanswered reports whether err is a call the bus did not answer because its connection was not
-// there: one made while NATS was reconnecting (bus.ErrReconnecting), or one whose connection was
-// lost and not back within the caller's budget (bus.ErrRequestLostWithConnection, which a caller
-// that waits for the connection makes again once it is back, relockAfterReconnect). A route
-// answers it as store work the bus did not answer (writeStoreError, deliveryRefusal.unanswered).
-func unanswered(err error) bool {
-	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
 }
 
 // lostWaitEnded names err, a request whose connection was lost (bus.ErrRequestLostWithConnection)
@@ -492,4 +492,11 @@ func consumerCallAnswered(err error) bool {
 		errors.Is(err, bus.ErrConsumerNotGranted) ||
 		errors.Is(err, bus.ErrSessionConsumerNotFound) ||
 		errors.Is(err, bus.ErrNoSessionConsumerName)
+}
+
+// unanswered reports whether a call brought no answer because its connection was reconnecting
+// or lost the request. A timeout or ended context is not enough: its error chain must contain
+// bus.ErrReconnecting or bus.ErrRequestLostWithConnection.
+func unanswered(err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
 }

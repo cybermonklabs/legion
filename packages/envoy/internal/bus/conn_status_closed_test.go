@@ -28,7 +28,7 @@ func TestARequestMadeAfterNatsGoClosedTheConnectionIsNeverSent(t *testing.T) {
 		sends++
 		return struct{}{}, nil
 	})
-	if !errors.Is(err, ErrRequestLostWithConnection) || !requestUnsent(err) || sends != 0 {
-		t.Fatalf("a request made after nats.go closed the connection answered %v (unsent: %t) after %d sends, want ErrRequestLostWithConnection, unsent, and no send", err, requestUnsent(err), sends)
+	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || sends != 0 {
+		t.Fatalf("a request made after nats.go closed the connection answered %v (unsent: %t) after %d sends, want ErrRequestLostWithConnection, unsent, and no send", err, RequestUnsent(err), sends)
 	}
 }

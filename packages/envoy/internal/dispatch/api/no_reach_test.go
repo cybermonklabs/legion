@@ -1,8 +1,5 @@
 package api
 
-//ci:reads packages/contracts/src/dispatch-api*.ts declaredShapesUnchanged reads each version's module (contractsOf: dispatch-api.ts and dispatch-api-v2.ts), runtime-relative to the repository root (repositoryRoot)
-//ci:reads packages/contracts/schemas/dispatch-openapi*.json committedDocument reads each version's committed OpenAPI document (openAPIDocumentPathOf: dispatch-openapi.json and dispatch-openapi-v2.json), runtime-relative to the repository root (repositoryRoot)
-
 import (
 	"bytes"
 	"cmp"
@@ -33,9 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // personNodesRoute is the one route the node and tuple store adds to the table: a person's own
@@ -54,7 +53,7 @@ var traversalWords = []string{
 // contractsModule and contractsModuleV2 are the modules the dashboard's wire shapes are declared
 // in, relative to the repository root, one per version: the module every consumer of /api/v1
 // imports, and the one a client of /api/v2 imports. Each re-exports the module generated from its
-// version's document, which every `bun install` renders and git does not hold
+// version's document, rendered by local postinstall or explicit CI generation and not held in git
 // (packages/contracts/scripts/gen-api.ts), so this package reads the document instead.
 const (
 	contractsModule   = "packages/contracts/src/dispatch-api.ts"
@@ -363,8 +362,9 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // into its document, so a committed document that differs from a fresh render is a table whose
 // shapes nobody published; this test holds that link, and every route below to a path and a
 // method of its version's document. The version's generated module (`dispatch-api.generated.ts`,
-// `dispatch-api-v2.generated.ts`) is rendered from that document by every `bun install` and
-// committed nowhere, so it cannot be left stale beside a table that moved, and
+// `dispatch-api-v2.generated.ts`) is rendered from that document explicitly in CI and by a
+// developer's root postinstall, and committed nowhere, so it cannot be left stale beside a table
+// that moved, and
 // packages/contracts/scripts/gen-api.test.ts holds the generator to declaring every path and
 // every schema of each document, field for field. And the version's module re-exports its
 // generated module whole, which this test holds, so what a consumer imports is what the table
@@ -426,7 +426,7 @@ func committedDocument(t *testing.T, root string, version apiVersion) committedO
 	t.Helper()
 	documentPath := openAPIDocumentPathOf(version)
 	rendered := renderOpenAPI(t, version)
-	committed, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(documentPath)))
+	committed, err := openapifiles.Read(filepath.Join(root, filepath.FromSlash(documentPath)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v%d OpenAPI document: %v", version, err)
 	}
@@ -695,6 +695,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/issues/{key}/subscribers":                               "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
 	"GET /api/v1/handoffs/{id}":                                          "a handoff",
 	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
@@ -716,15 +717,22 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents/states":                                "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
 	"GET /api/v2/handoffs/{id}":                                "a handoff",
 	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
 	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
 	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
+	"GET /api/v2/merge-bot/groups":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the recorded-group read",
+	"GET /api/v2/merge-bot/shadow":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the records or GitHub reads",
 	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+
+	// Served at both versions by one row each.
+	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -754,6 +762,8 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// The session that opened the seeded ask (createIssueAsk writes it as sessionActor): its
 		// ask.opened event and its follow of the ask are records knownSessionsStatement counts.
 		"GET /api/v1/agents/known": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		// The same session, so the states read gets past its query to the listener it needs.
+		"GET /api/v1/agents/states": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		// A handoff id no seed writes: the read still reads the issue and its handoffs, and
 		// answers the id null.
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
@@ -762,15 +772,30 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/references":        url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v2/reference-targets": url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v2/block-links":       url.Values{"from": {spec}, "to": {spec}}.Encode(),
+		"GET /api/v2/lenses":            url.Values{"on": {spec}}.Encode(),
 		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/agents/states":     url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/search-records":    searchedWindow,
+		"GET /api/v2/events/pages":      url.Values{"issue": {owned.issue}}.Encode(),
+		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
+			"base": {"main"},
+			"from": {"1111111111111111111111111111111111111111"},
+			"to":   {"2222222222222222222222222222222222222222"},
+		}.Encode(),
 
 		// The probe cursor, beside the session id seededProbePath gives, so each read reaches
 		// the relay, which this server has none of (routesNoSeedAnswers).
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
 		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
+		// The reader's words, of both versions: alice reads her own.
+		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
+		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
+		// The observation window, which both versions require: seedTwoProjects writes one TEST
+		// observation at its own clock, inside the hour on each side of the probe.
+		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,
+		"GET /api/v2/projects/{key}/legion/observations": searchedWindow,
 	}
 }
 
@@ -1455,12 +1480,20 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // readRelations are the tables each of the two reads touches, which is its plan as this test
 // holds it: a read that gained a join, lost an index or started reading the store would name a
 // different set. They are pinned rather than derived, because a derivation from the same
-// statement would move with it. One table is not the fork point's: artifact_retirements, which the
-// block read's read of its document (docs.ArtifactColumns) probes by its primary key, the
-// retirement read of this child (migration 20261117002045_artifact_retirements).
+// statement would move with it.
+//
+// Three relations are not the fork point's, and two of them are artifact_deletions, the deleted
+// mark of a document (migration 20261210055750_artifact_deletions). In the comment read, where a
+// room holds the document, the read of its anchor block reads the stored head and the document's
+// count of deletes, its row's delete_count, in one statement
+// (docs.Service.readStoredHeadAndDeletes), so that a room that outlived a delete is absent and
+// the stored document is what the anchor is read from. In the block read, the read of its
+// document (docs.ArtifactColumns) joins that row for the mark (docs.ArtifactDeletionJoin).
+// The third is artifact_retirements, which the block read's read of its document probes by its
+// primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
 var readRelations = map[string][]string{
-	"GET /api/v1/comments/{id}":         {"comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
+	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged
@@ -1550,7 +1583,7 @@ func readsUnchanged(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: listener.URL})
 	issue := createInteractionIssue(t, handler, "TEST", "An unchanged read", readsUnchangedSpec)
 	// A field whose value is empty is one an answer may leave out, so the comment gives each of

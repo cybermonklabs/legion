@@ -96,9 +96,10 @@ func takesNoPlan(group record.Assignment) bool {
 // starts it (gateOpened) and before the start reads it, so each run that starts its work in this
 // release has plan rows. A plan an earlier owner gave is passed over first
 // (passOverEarlierOwners), so nothing below carries one. A run whose generation then holds plan
-// rows, the owner's own or a hand-over's carried plan, keeps them. One whose generation holds none
-// takes the newest plan its owner gave, of any generation, generation 0 among them, which holds a
-// plan given before the daemon recorded the issue (record.OwnersNewestPlan), carried from
+// rows, the owner's own or a hand-over's carried plan, keeps them. Except on a next change
+// (ownersPlanForFirstStep), one whose generation holds none takes the newest plan its owner gave,
+// of any generation, including generation 0 for a plan given before the daemon recorded the issue
+// (record.OwnersNewestPlan), carried from
 // its start (CarryPlan without carried): each task waits at no act, and the gate's opening starts
 // each task whose needs are done at the first step of its line (startReady). Where the owner gave
 // none, the run takes the project's default steps (defaultRows). Nothing is passed over in silence,
@@ -134,16 +135,22 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 		return e.tellNotTaken(ctx, tx, issue, group, append(earlier, owners...))
 	}
-	// A next change runs the steps of the plan its owner gives for it, and never the last plan
-	// again by itself (D7, B09): the owner's newest plan of another generation is the plan of the
-	// work that merged, so a generation that is a next change (record.OnNextChange) takes it not,
-	// and with no plan of its own it runs the project's default steps.
-	if stored == nil && !record.OnNextChange(issue) {
-		if stored, err = record.OwnersNewestPlan(ctx, e.store, tx, issue); err != nil {
+	if stored == nil {
+		if stored, err = e.ownersPlanForFirstStep(ctx, tx, issue); err != nil {
 			return err
 		}
 	}
 	return e.takeFirstPlan(ctx, tx, issue, stored, earlier)
+}
+
+// ownersPlanForFirstStep reads the owner's fallback plan when issue's current generation holds
+// none. A next change takes no earlier generation's plan, since that plan describes the work that
+// merged, so without its own plan it takes the project's default steps.
+func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, error) {
+	if record.OnNextChange(issue) {
+		return nil, nil
+	}
+	return record.OwnersNewestPlan(ctx, e.store, tx, issue)
 }
 
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
@@ -222,18 +229,21 @@ func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
 		StepsByDefault: true, State: record.TaskWaiting}
-	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
+	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
 	return version, []record.PlanTask{task}, steps
 }
 
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its
-// place from 1, with its agent key and the type its role has in d, the engine's deployment
-// (Config.Deployment), so a role the deployment defines is stored with its own type.
-func planSteps(d plan.Deployment, issue string, generation uint64, task string, steps []plan.Step) []record.PlanStep {
+// place from 1, with its agent key and the type its role has in roles, the roles the plan's steps
+// can name as plan.RolesOf answers them over the engine's deployment (Config.Deployment): Legion's,
+// the deployment's and the plan's own, so a role the deployment or the plan defines is stored with
+// its own type. It is the one writer of a stored step's type, which the step record names and the
+// return of a failed step, the count of a review round and the commit of a review step read.
+func planSteps(roles map[string]plan.RoleDef, issue string, generation uint64, task string, steps []plan.Step) []record.PlanStep {
 	rows := make([]record.PlanStep, len(steps))
 	for i, step := range steps {
 		rows[i] = record.PlanStep{Issue: issue, Generation: generation, Task: task, Position: i + 1, Role: step.Role,
-			Type: d.Roles[step.Role].Type, AgentKey: step.Key}
+			Type: roles[step.Role].Type, AgentKey: step.Key}
 	}
 	return rows
 }

@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withBeforeStoredSend has the client run before in sendStored (beforeStoredSend): between its
-// read of the client's JetStream context and its first send on it, with resend false, and in its
-// branch for a closed connection, before the wait for the connection the second send goes out on,
-// with resend true. A row replaces the client's connection at the first, and takes the replacement
-// down at the second.
 func withBeforeStoredSend(before func(resend bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeStoredSend = before })
 }
@@ -40,26 +35,19 @@ func newestMsgID(t *testing.T, subject string) string {
 	return msg.Header.Get(nats.MsgIdHdr)
 }
 
-// A delete whose resume record's send goes out on the JetStream context of a connection the
-// session consumers' client has just replaced, which nats.go refuses with its close
-// (nats.ErrConnectionClosed, nats.go v1.55.0 nats.go:4738-4741), sends the record again on the
-// replacement, and the stream stores it once: the write carries a Nats-Msg-Id it drew for its own
-// sends (recordResumeFloorAt), and its second send carries the same one. The delete then answers
-// the floor it recorded and deletes the consumer, where an answer of the closed error, which
-// Reconnected does not match, would have the listener's delete log a failure and leave the
-// consumer to the sweep (cmd/listener's deleteConsumer). The row makes that order certain rather
-// than likely: the seam runs after the client has read its JetStream context and before the send
-// (withBeforeStoredSend), and closes the connection and waits there for the client to replace it,
-// so the send is made on the closed connection's context and bound to the replacement's life, which
-// has not ended (bindRequest), however loaded the box. The replacement is still up when the seam
-// runs again, before the wait for the second send's connection, so that wait (connForRequest)
-// serves it at once; the row after this one takes it down there. A later record of the session is
-// a message of its own under an id of its own, so the stream holds both and the reader takes the
-// newest (resumeFloor), each record carrying its id.
-//
-// The controls: this row with publishStoredRaw passing sendStored no id, and with sendStored's
-// branch for a closed connection taken out; in each the delete answers the closed error and the
-// stream holds no record.
+// A delete whose resume record's first send goes out on the JetStream context of a connection the
+// session consumers' client has just replaced has that send turned down unsent, with the closed
+// connection's error (nats.ErrConnectionClosed). The delete sends the record again on the
+// replacement connection, where the stream stores it once, and the stored record carries a
+// Nats-Msg-Id. It then answers the floor it recorded and deletes the consumer. The row makes that
+// order certain rather than likely: the seam runs after the client has read its JetStream context
+// and before the first send (withBeforeStoredSend), closes the connection and waits there for the
+// client to replace it, so the first send is made on the closed connection's context however
+// loaded the box. The replacement is still up when the seam runs again, before sendStored's
+// closed-connection wait for the second send's connection (connForRequest), so that wait
+// serves it at once. A later record of the session is a message of its own under a fresh id of its
+// own, so the stream holds both and the reader takes the newest (resumeFloor), each record
+// carrying its id.
 func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

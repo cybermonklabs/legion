@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -34,7 +35,7 @@ func newStoreLossRig(t *testing.T) *storeLossRig {
 	t.Cleanup(client.Close)
 	logs := &logtest.Buffer{}
 	giveUp, _ := testwait.GiveUpAt(t)
-	reg, err := Open(testwait.Context(t), client.Connection(), WithReplicas(1), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))), WithRequestWait(time.Until(giveUp)))
+	reg, err := Open(testwait.Context(t), bustest.Fixture(client.Connection()), WithReplicas(1), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))), WithRequestWait(time.Until(giveUp)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +79,7 @@ func (r *storeLossRig) lose(t *testing.T, subject string, readBack bool, call fu
 // instead read back by SetRoleWithPrevious, and the claimant is answered success.
 func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"ReapRoleClaims", "RoleClaim", "SetRoleWithPrevious", "deleteInterestAt", "markRoleClaimHandedBack", "putInterestAt", "releaseReadExpiredRoleClaim", "releaseReadRoleClaim", "renewRoleClaim", "roleClaimToWrite"} {
+	for _, name := range []string{"ReapRoleClaims", "RoleClaim", "SetRoleWithPrevious", "deleteInterestAt", "markRoleClaimHandedBack", "putInterestAt", "releaseReadExpiredRoleClaim", "releaseReadRoleClaim", "renewRoleClaim", "roleClaimToWrite", "roleClaimToWrite from the leader"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newStoreLossRig(t)
@@ -108,7 +109,10 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				call = func() error { _, err := reg.RoleClaim(r.ctx, role); return err }
 			case "roleClaimToWrite":
 				prefix = "$JS.API.DIRECT.GET.KV_" + bus.RoleClaimBucket + "." + prefix
-				call = func() error { _, _, err := reg.roleClaimToWrite(r.ctx, role); return err }
+				call = func() error { _, _, err := reg.roleClaimToWrite(r.ctx, role, false); return err }
+			case "roleClaimToWrite from the leader":
+				prefix = "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket
+				call = func() error { _, _, err := reg.roleClaimToWrite(r.ctx, role, true); return err }
 			case "SetRoleWithPrevious":
 				call = func() error {
 					_, err := reg.SetRoleWithPrevious(r.ctx, RoleClaimRequest{Role: role, SessionID: holder, MachineID: "test-machine", ClientInstanceID: instance})
@@ -127,19 +131,19 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				call = func() error { _, err := reg.renewRoleClaim(r.ctx, role, holder, instance); return err }
 			case "deleteInterestAt", "putInterestAt":
 				row = Interest{SessionID: holder, MachineID: "test-machine", Topics: []string{"notifications.caller.loss"}, UpdatedAt: time.Now().UnixMilli()}
-				interestRevision, err = reg.interests().Put(holder, interestFixture(t, holder, row))
+				interestRevision, err = reg.interests().Put(holder, interestFixture(t, holder, row, reg.now))
 				if err != nil {
 					t.Fatal(err)
 				}
 				prefix = "$KV." + bus.InterestBucket + "." + holder
 				if name == "deleteInterestAt" {
 					call = func() error {
-						_, err := reg.deleteInterestAt(r.ctx, holder, interestRevision, kvchunk.Layout{})
+						_, err := reg.deleteInterestAt(r.ctx, holder, interestRevision, kvchunk.Layout{}, nil)
 						return err
 					}
 				} else {
 					call = func() error {
-						_, _, err := reg.putInterestAt(r.ctx, holder, row, interestFixture(t, holder, row), interestRevision, kvchunk.Layout{})
+						_, _, err := reg.putInterestAt(r.ctx, holder, row, interestFixture(t, holder, row, reg.now), interestRevision, kvchunk.Layout{}, nil)
 						return err
 					}
 				}
@@ -163,7 +167,7 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				if got, err := reg.interests().ReadFromLeader(r.ctx, holder); err != nil || got.Kind != bus.LeaderMarker {
 					t.Fatalf("lost delete read back as %+v, %v", got, err)
 				}
-				if _, err := reg.deleteInterestAt(r.ctx, holder, interestRevision, kvchunk.Layout{}); err != nil {
+				if _, err := reg.deleteInterestAt(r.ctx, holder, interestRevision, kvchunk.Layout{}, nil); err != nil {
 					t.Fatalf("next delete: %v", err)
 				}
 				return
@@ -173,7 +177,7 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				if err != nil || stored.Revision() <= interestRevision {
 					t.Fatalf("lost write's read-back = %v, %v", stored, err)
 				}
-				if written, _, err := reg.putInterestAt(r.ctx, holder, row, interestFixture(t, holder, row), stored.Revision(), kvchunk.Layout{}); err != nil || !written.Stored {
+				if written, _, err := reg.putInterestAt(r.ctx, holder, row, interestFixture(t, holder, row, reg.now), stored.Revision(), kvchunk.Layout{}, nil); err != nil || !written.Stored {
 					t.Fatalf("next write = %+v, %v", written, err)
 				}
 				return
@@ -204,7 +208,10 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 }
 
 // Each of the collector's three stream reads, and its purge, has an independent
-// loss. Request gates select the exact read without sleeps or a competing probe.
+// loss. Request gates select the exact read without sleeps or a competing probe. The scan
+// between the first and second read reads the stream too (kvwatch.ScanExistingKeys), and a pass
+// whose scan did not complete collects nothing and answers no error, so the gates of the second
+// read and of the purged stream's read are armed after the scan, through the pass's hook.
 func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"first read", "second read", "purged stream read", "purge"} {
@@ -217,27 +224,32 @@ func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(
 				t.Fatal(err)
 			}
 			t.Cleanup(client.Close)
-			reg := openRegistry(t, client.Connection())
+			reg := openRegistry(t, bustest.Fixture(client.Connection()))
 			reg.StopWatch()
 			kv := reg.interests()
 			seedMarkers(t, kv.Legacy(), 1)
 			seedLive(t, kv.Legacy(), 1)
 			collector := collectorOf(reg)
-			subject, nth := "$JS.API.STREAM.INFO.KV_"+bus.InterestBucket, 1
+			streamRead := "$JS.API.STREAM.INFO.KV_" + bus.InterestBucket
+			var gate *testnats.Withheld
+			var afterScan func(*interestPass)
+			gates := make(chan *testnats.Withheld, 1)
 			switch name {
-			case "second read":
-				nth = 2
-			case "purged stream read":
-				nth = 3
+			case "first read":
+				gate = proxy.Withhold(streamRead, "")
 			case "purge":
-				subject = "$JS.API.STREAM.PURGE.KV_" + bus.InterestBucket
+				gate = proxy.Withhold("$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket, "")
+			default:
+				afterScan = func(*interestPass) { gates <- proxy.Withhold(streamRead, "") }
 			}
-			gate := proxy.Withhold(subject, "")
 			answered := make(chan error, 1)
-			go func() { _, err := collector.pass(client.JS(), nil); answered <- err }()
-			for n := 1; n < nth; n++ {
-				testwait.Receive(t, "an earlier collector stream read", gate.Held())
-				next := proxy.Withhold(subject, "")
+			go func() { _, err := collector.pass(client.JS(), afterScan); answered <- err }()
+			if gate == nil {
+				gate = testwait.Receive(t, "the pass's scan to end", gates)
+			}
+			if name == "purged stream read" {
+				testwait.Receive(t, "the pass's second read of the stream", gate.Held())
+				next := proxy.Withhold(streamRead, "")
 				gate.Release()
 				gate = next
 			}

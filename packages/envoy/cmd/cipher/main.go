@@ -158,7 +158,7 @@ var commands = []command{
 	{"machine revoke", "agent-secrets machine revoke <credential_id>",
 		"End one of your own machines' logins, or a login of one of your pods, under this machine's\nlogin, as Dispatch's machine-login page does: it enrolls nothing more, and every session it\nenrolled ends. Revoking this machine's own login ends this machine's broker access too."},
 	{"grant list", "agent-secrets grant list [--json]",
-		"List the live grants of your sessions and those you approved, under this machine's login:\neach one's id, secrets, how it was granted, who approved it, who decided it (the model judge\nfor a grant it approved), its session and operator, and when it expires. Dispatch's Live\ngrants page lists the same."},
+		"List your live grants under this machine's login: each grant, on any session, whose\nrecorded approver is you or a group that lists you, and each grant of a session that acts\nfor you now. No other grant is listed, so a grant that records \"anyone\" or no approver is\nlisted only while a session that acts for you holds it. Each row gives the grant's id,\nsecrets, how it was granted, who approved it, who decided it (the model judge for a grant\nit approved), its session and operator, and when it expires. Dispatch's Live grants page\nlists the same. grant revoke takes a grant's id, whether or not this list shows it."},
 	{"grant revoke", "agent-secrets grant revoke <grant_id>",
 		"End a grant. From your own shell, end it as its operator or approver, under this\nmachine's login, as Dispatch's Live grants page does; ending an automatic grant also\nmakes its session ask before it gets those secrets again. Inside a session, end a grant\ngiven to the broker identity this session signs as, as `revoke` does; any other grant is\nrefused NOT_YOURS, or answered as an unknown grant (NOT_FOUND) when it is a private\nproject's grant this session does not name."},
 	{"login", "agent-secrets login [--approve]",
@@ -1017,10 +1017,10 @@ func tokenUnreadable(enrollmentID string, err error) string {
 // failures, and a third of the lease, or of a second. Where the broker answered a failed renewal
 // 503 ISSUER_UNAVAILABLE, it waits the wait that answer asked for where that is longer than its
 // backoff (apiError.RetryAfter, a minute at most): the broker answers so when it could not check
-// the pod's token because its issuer's key set could not be read, and asks for no renewal before
-// then. Only that answer of the broker's own is read: a broker that does not serve answers no such
-// code, so through a gap in its serving renew keeps the backoff the broker's lease bound walks
-// (leasetime), whatever wait a front door's 503 names.
+// the pod's token because its issuer's discovery document or key set could not be read, and asks
+// for no renewal before then. Only that answer of the broker's own is read: a broker that does not
+// serve answers no such code, so through a gap in its serving renew keeps the backoff the broker's
+// lease bound walks (leasetime), whatever wait a front door's 503 names.
 func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podTokenFile string, model leasetime.Model, stderr io.Writer, clk clock.Clock) int {
 	backoff := model.BackoffInitial
 	for {

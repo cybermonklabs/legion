@@ -21,7 +21,7 @@ import (
 	"testing"
 )
 
-// censusRootVariable names the module root these tests read (Decision 1 of INFRA-8447's plan):
+// censusRootVariable names the module root these tests read:
 // c-census's command sets it to the absolute root it passes the census.
 const censusRootVariable = "ENVOY_CENSUS_ROOT"
 
@@ -457,8 +457,8 @@ func listPackages(t *testing.T, root, module string) map[string]*modulePackage {
 }
 
 // packageOnlyTestsImport is the package plant (3) of c-census's negative control goes in, found
-// at the tree by the control's words, since the package it named has a product importer since
-// (Departure 4 of INFRA-8447's plan): the first by import path of the packages of the module that
+// at the tree by the control's words, since the package it named has a product importer now:
+// the first by import path of the packages of the module that
 // no non-test file of the module imports, that a _test.go file of the module imports, and that
 // the census's rule does not leave out, so that it imports no testing.
 func packageOnlyTestsImport(t *testing.T, packages map[string]*modulePackage, module string) *modulePackage {
@@ -530,8 +530,7 @@ var elsewhereMark = regexp.MustCompile(`\((at [0-9a-f]{7,40}|#[0-9][^)]*)\)`)
 
 // TestTheCensusFindsEachRequestSiteOf4278sTable holds the census's REQ lines to the census table
 // of #4278's body, which a go/packages walk of every call of nats.go found at #4278's census
-// commit (Decision 3 of INFRA-8447's plan), in both directions, as INFRA-8447's architect decided
-// (dispatch://INFRA-8447/comment/a6c1907b-7512-4367-b40a-700dd333f163). The census runs on
+// commit, in both directions. The census runs on
 // packages/envoy at that commit, and the table is read by this rule (census4278Rows):
 //
 //   - A row's first cell names its files, each a path relative to packages/envoy, or a bare name

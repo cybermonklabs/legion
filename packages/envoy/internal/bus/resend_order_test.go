@@ -151,7 +151,7 @@ func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 	if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.AgentSubject(contracts.NoProject, sessionID)}, 0); err != nil {
 		t.Fatalf("create the session's consumer: %v", err)
 	}
-	pull, err := consumers.Pull(ctx, sessionID)
+	pull, err := consumers.Pull(ctx, sessionID, name)
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 			again <- pulled{err: fmt.Errorf("Reconnected reported false for %w", lost)}
 			return
 		}
-		pull, err := consumers.Pull(ctx, sessionID)
+		pull, err := consumers.Pull(ctx, sessionID, name)
 		again <- pulled{pull: pull, err: err}
 	}()
 	testwait.Until(t, "the new pull to wait for the connection (the last read is the client's count of its waits)", func() (uint64, bool) {

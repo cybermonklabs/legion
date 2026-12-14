@@ -387,3 +387,75 @@ func TestRequireFailsOnATestThatBreaksTheRuleAndOnWhatItCannotRead(t *testing.T)
 		t.Errorf("Require on a package whose one test calls t.Parallel() first reported %q, want nothing", kept.reported)
 	}
 }
+
+// keptTagged is a test file behind the twobuild tag alone whose one test keeps the rule.
+const keptTagged = "//go:build twobuild\n\npackage tagged\n\nimport \"testing\"\n\nfunc TestTaggedKeepsParallel(t *testing.T) {\n\tt.Parallel()\n}\n"
+
+// RequireTag reads the test files whose constraint is the tag alone, whatever their names and
+// whatever comment comes before the constraint, and no other file: it names each test of those
+// files that breaks the rule, and none of an untagged file, of a file of another tag or of a file
+// of a tag that holds the tag's name in a longer one. It fails a package with a file that names
+// the tag in any other shape (a conjunction, a disjunction, a negation, a parenthesised form),
+// naming that file and reading none of its tests; it fails a package whose files of the tag hold
+// no test, and a directory that is not there; and it passes a package whose every test of the tag
+// keeps the rule, whatever the tests of its other files do.
+func TestRequireTagReadsTheFilesOfItsTagAlone(t *testing.T) {
+	t.Parallel()
+	broken := &failures{TB: t}
+	RequireTag(broken, plant(t, map[string]string{
+		"twobuild_rows_test.go": "//go:build twobuild\n\npackage tagged\n\nimport \"testing\"\n\nfunc TestTaggedBreaksForgettingBoth(t *testing.T) {}\n\nfunc TestTaggedKeepsParallel(t *testing.T) {\n\tt.Parallel()\n}\n",
+		"other_test.go":         "// other_test.go\n//go:build twobuild\n\npackage tagged\n\nimport \"testing\"\n\nfunc TestTaggedBreaksInAFileNamedOtherwise(t *testing.T) {\n\t_ = t.Name()\n}\n",
+		"plain_test.go":         "package tagged\n\nimport \"testing\"\n\nfunc TestUntaggedSerial(t *testing.T) {}\n",
+		"memory_test.go":        "//go:build memory\n\npackage tagged\n\nimport \"testing\"\n\nfunc TestMemorySerial(t *testing.T) {}\n",
+		"twobuilds_test.go":     "//go:build twobuilds\n\npackage tagged\n\nimport \"testing\"\n\nfunc TestLongerTagSerial(t *testing.T) {}\n",
+	}), "twobuild")
+	if len(broken.reported) != 1 {
+		t.Fatalf("RequireTag on a package with serial tests in and out of the tag reported %q, want one failure", broken.reported)
+	}
+	for _, want := range []string{"2 of the 3 tests", "twobuild_rows_test.go:7 TestTaggedBreaksForgettingBoth", "other_test.go:8 TestTaggedBreaksInAFileNamedOtherwise"} {
+		if !strings.Contains(broken.reported[0], want) {
+			t.Errorf("RequireTag's failure does not say %q:\n%s", want, broken.reported[0])
+		}
+	}
+	for _, unread := range []string{"Keeps", "TestUntaggedSerial", "TestMemorySerial", "TestLongerTagSerial"} {
+		if strings.Contains(broken.reported[0], unread) {
+			t.Errorf("RequireTag's failure names %s, which is outside the tag or keeps the rule:\n%s", unread, broken.reported[0])
+		}
+	}
+
+	for _, shape := range []string{"twobuild && linux", "twobuild || e2e", "!twobuild", "(twobuild)"} {
+		misshapen := &failures{TB: t}
+		RequireTag(misshapen, plant(t, map[string]string{
+			"twobuild_test.go": keptTagged,
+			"shaped_test.go":   "//go:build " + shape + "\n\npackage tagged\n\nimport \"testing\"\n\nfunc TestShapedSerial(t *testing.T) {}\n",
+		}), "twobuild")
+		if len(misshapen.reported) != 1 || !strings.Contains(misshapen.reported[0], "shaped_test.go") || strings.Contains(misshapen.reported[0], "TestShapedSerial") {
+			t.Errorf("RequireTag on a package with a file under //go:build %s reported %q, want one failure naming shaped_test.go and none of its tests", shape, misshapen.reported)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, dir, want string
+	}{
+		{name: "a package whose files of the tag hold no test", dir: plant(t, map[string]string{
+			"twobuild_test.go": "//go:build twobuild\n\npackage tagged\n\nfunc helper() {}\n",
+			"plain_test.go":    "package tagged\n\nimport \"testing\"\n\nfunc TestUntaggedKeepsParallel(t *testing.T) {\n\tt.Parallel()\n}\n",
+		}), want: "read no test"},
+		{name: "a directory that is not there", dir: filepath.Join(t.TempDir(), "gone"), want: "read the tests of"},
+	} {
+		unread := &failures{TB: t}
+		RequireTag(unread, tc.dir, "twobuild")
+		if len(unread.reported) != 1 || !strings.Contains(unread.reported[0], tc.want) {
+			t.Errorf("RequireTag on %s reported %q, want one failure saying %q", tc.name, unread.reported, tc.want)
+		}
+	}
+
+	kept := &failures{TB: t}
+	RequireTag(kept, plant(t, map[string]string{
+		"twobuild_test.go": "//go:build twobuild\n\npackage tagged\n\nimport \"testing\"\n\nfunc TestTaggedKeepsParallel(t *testing.T) {\n\tt.Parallel()\n}\n\nfunc TestTaggedKeepsSayingWhyNot(t *testing.T) {\n\t// Not parallel: it sets an environment variable of the whole process.\n\tt.Setenv(\"TAGGED\", \"1\")\n}\n",
+		"plain_test.go":    "package tagged\n\nimport \"testing\"\n\nfunc TestUntaggedSerial(t *testing.T) {}\n",
+	}), "twobuild")
+	if len(kept.reported) != 0 {
+		t.Errorf("RequireTag on a package whose every test of the tag keeps the rule reported %q, want nothing", kept.reported)
+	}
+}

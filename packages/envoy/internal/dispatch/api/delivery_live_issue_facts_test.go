@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/envoy/internal/dispatch/delivery/*.go !**/*_test.go TestTouchedByHasAnArmForEveryChangeKind inventories the delivery package's constants.
-
 import (
 	"encoding/json"
 	"fmt"

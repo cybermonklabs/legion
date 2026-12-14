@@ -6,11 +6,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// F1 (INFRA-8447, t-callers): a CI record write whose KV read the drop of its connection lost
+// A CI record write whose KV read the drop of its connection lost
 // (bus.ErrRequestLostWithConnection) waits for that connection to be back and tries again at once
 // (Store.write, reconnected), rather than backing off and trying again into the outage: a call made
 // while nats.go reconnects is refused at once (bus.ErrReconnecting), so a write that only backed off
@@ -35,7 +36,7 @@ func TestAWriteLostWithItsConnectionWaitsForReconnectAndRetries(t *testing.T) {
 		t.Fatalf("connect through the hold: %v", err)
 	}
 	t.Cleanup(client.Close)
-	s := openStore(t, client.Conn)
+	s := openStore(t, bustest.Fixture(client.Conn))
 	_, steps, start := onBackoffFake(s)
 	conn := client.Connection()
 	held := hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.CIStateBucket)

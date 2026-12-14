@@ -345,6 +345,10 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	if wake.Claim, err = record.SuperviseClaimNamed(p.token, c.Issue, c.Role, c.Token); err != nil {
 		return made, &supervise.RowRefusedError{Rule: supervise.RulePauseStop, Err: err}
 	}
+	// A merger stopped with its sign-off mark standing is stopped during the launch the sign-off's
+	// start raised, and this row carries that launch on, so it carries the mark too
+	// (record.SuperviseRequest.AfterSignOff); the outbox keeps it only while that start's work stands.
+	wake.AfterSignOff = c.Role == claim.RoleMerger && c.SignOffMarked()
 	row, err := record.NewOutboxRow(c.Issue, wake, at)
 	if err != nil {
 		// A row the outbox refuses to build is the stop's own records refused in Go, which the
@@ -603,7 +607,8 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 // unusedPausePod, or only roles the pod lacks via store.PausePodHold.RolesOnly and
 // pods.IdleView.PauseRolesOnly), the release of an unused held pod (workflow.UnownedPodRelease),
 // which, for a pod-owned disk, takes the pod only after the launcher's all-heads read of its disk
-// (workspace.ReadAllWork) finds nothing that origin lacks. A failed end is logged and the hold stays.
+// (workspace.ReadAllWork) finds nothing that origin lacks. Where a start waits on such a pod, the
+// walk tells the controller (tellPauseHeldWait). A failed end is logged and the hold stays.
 func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	holds, err := p.store.OpenPausePodHolds(ctx, p.project)
 	if err != nil {

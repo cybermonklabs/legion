@@ -466,7 +466,7 @@ var bareURLReadings = map[string]linearReading{
 	"&lt;!-- a@b.cc …-->/ParseRendering+Render":                       {32, countedReading{past: 6353, most: 6633.5, searchedMost: 65.8125, scanMost: 45.34375, pastMost: 8297, bytesPastMost: 6089.464285714285, targetC: 7.5, bytesTargetC: 7.5}},
 	"&lt;!X a@b.cc …>/ParseRendering+Render":                          {16, countedReading{past: 5754, most: 6270.8125, searchedMost: 33.8046875, scanMost: 43.4375, pastMost: 6661.2, bytesPastMost: 5075.828571428571, targetC: 7, bytesTargetC: 7}},
 	"&lt;![CDATA[ a@b.cc …]]>/ParseRendering+Render":                  {24, countedReading{past: 14200.886904761905, most: 13471.75, searchedMost: 165.57291666666666, scanMost: 73.08333333333333, pastMost: 16144.886904761903, bytesPastMost: 22728.333333333336, targetC: 10, bytesTargetC: 10}},
-	"&lt;?x;https://a.bc/ …?>/ParseRendering+Render":                  {6, countedReading{past: 4982, most: 6430, searchedMost: 41.416666666666664, scanMost: 41.5, pastMost: 5492.3, bytesPastMost: 4661.409523809523, targetC: 10.5, bytesTargetC: 10.5}},
+	"&lt;?x;https://a.bc/ …?>/ParseRendering+Render":                  {6, countedReading{past: 4982, most: 6430, searchedMost: 41.416666666666664, scanMost: 41.5, pastMost: 5492.3, bytesPastMost: 4508.838095238096, targetC: 10.5, bytesTargetC: 10.5}},
 	"&lt;a b=\"x;a@b.cc …\">/ParseRendering+Render":                   {908, countedReading{past: 20823, most: 20832.35682819383, searchedMost: 14, scanMost: 178.03303964757708, pastMost: 83292, bytesPastMost: 32150.907488986784, targetC: 9, bytesTargetC: 9}},
 	"&lt;a b='&lt;a c=\"x;a@b.cc …'>/ParseRendering+Render":           {604, countedReading{past: 31926, most: 31932.688741721853, searchedMost: 26, scanMost: 217.0496688741722, pastMost: 97973.40000000001, bytesPastMost: 33592.310312204354, targetC: 13.5, bytesTargetC: 13.5}},
 	"(\"\"www.a_/ParseRendering+Render":                               {28, countedReading{past: 2771.015306122449, most: 3045.6785714285716, scanMost: 19.178571428571427, pastMost: 3066.717274860242, bytesPastMost: 1104.8784725386638, targetC: 1.3038005676269528, bytesTargetC: 0.5524219665527342}},
@@ -477,7 +477,7 @@ var bareURLReadings = map[string]linearReading{
 	";;/ParseRendering+Render":                                        {128, countedReading{past: 334, most: 368.8515625, scanMost: 2.0234375, pastMost: 370.25166953125, bytesPastMost: 17.4221, targetC: 0.03496495903862847, bytesTargetC: 0.004255750868055555}},
 	";a_a@/ParseRendering+Render":                                     {50, countedReading{past: 2018, most: 2171.68, scanMost: 10.1, pastMost: 2231.3809838294983, bytesPastMost: 1056.2506365094866, targetC: 0.5268666267395019, bytesTargetC: 0.29275970458984374}},
 	";https://-a.b/ParseRendering+Render":                             {32, countedReading{past: 2572, most: 2859.59375, scanMost: 26.15625, pastMost: 3026.4302394531255, bytesPastMost: 552.3180497767858, targetC: 1.7532030843098965, bytesTargetC: 0.4778809204101564}},
-	"HTTP://a /ParseRendering+Render":                                 {56, countedReading{past: 2204, most: 2332.4464285714284, scanMost: 18.089285714285715, pastMost: 2674.0919169006347, bytesPastMost: 4036.397856377551, targetC: 1.036357841491699, bytesTargetC: 1.7377558593749998}},
+	"HTTP://a /ParseRendering+Render":                                 {56, countedReading{past: 2204, most: 2332.4464285714284, scanMost: 18.089285714285715, pastMost: 2674.0919169006347, bytesPastMost: 3836.336631887755, targetC: 1.036357841491699, bytesTargetC: 1.7377558593749998}},
 	"\\*/ParseRendering+Render":                                       {128, countedReading{past: 216, most: 284.0078125, scanMost: 4.0625, pastMost: 239.67852539062503, bytesPastMost: 20.585121428571433, targetC: 0.022838083902994792, bytesTargetC: 0.005188313802083334}},
 	"\\*https://-a/ParseRendering+Render":                             {20, countedReading{past: 2706, most: 3091.8, scanMost: 24.25, pastMost: 2981.731564086914, bytesPastMost: 365.00260267857146, targetC: 1.7020466918945312, bytesTargetC: 0.341486328125}},
 	"_www.a/ParseRendering+Render":                                    {42, countedReading{past: 5082, most: 5622.238095238095, scanMost: 40.26190476190476, pastMost: 5608.981412460328, bytesPastMost: 3255.171540579826, targetC: 1.5960652923583984, bytesTargetC: 0.903929931640625}},
@@ -576,6 +576,125 @@ func unclosedCommentCutRows() []timedRow {
 		})
 	}
 	return rows
+}
+
+// Each emoji follows bold punctuation inside one run of touching marked texts. Walking that run
+// from every emoji is quadratic, even though it holds no space-only text. These CPU-time rows
+// measure the real Render call, including its spelling search and read-back, on marked trees
+// built before the measured operation.
+func TestRenderIsLinearOnTouchingMarkedEmoji(t *testing.T) {
+	t.Parallel()
+	runTimedRow(t, t.Name())
+}
+
+// touchingMarkedEmojiRows grows each paragraph to 16,000 pairs. Size counts the bytes of the
+// pair's text, not its Markdown syntax, and each input builds the tree outside the timed call.
+func touchingMarkedEmojiRows() []timedRow {
+	var rows []timedRow
+	for _, shape := range []struct {
+		name, word, emoji string
+		commonItalic      bool
+	}{
+		{"bold punctuation and italic emoji", "!", "😀", false},
+		{"italic Ctrl words before emoji", "Ctrl!", "😀 ", true},
+	} {
+		unit := len(shape.word) + len(shape.emoji)
+		rows = append(rows, timedRow{
+			shape: shape.name, operation: "Render", name: "rendering " + shape.name,
+			full: 16_000 * unit, walk: "the space-only-text check over the run of touching marks from each emoji",
+			input: func(size int) func() (string, error) {
+				wordMarks := []Mark{strongMark("*")}
+				if shape.commonItalic {
+					wordMarks = append(wordMarks, emphasisMark("*"))
+				}
+				emojiMarks := []Mark{emphasisMark("*")}
+				pairs := size / unit
+				nodes := make([]*Node, 0, pairs*2)
+				for range pairs {
+					nodes = append(nodes, textNode(shape.word, wordMarks), textNode(shape.emoji, emojiMarks))
+				}
+				tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: nodes}}}
+				return func() (string, error) { return rendered(Render(tree)) }
+			},
+		})
+	}
+	return rows
+}
+
+// The exact inline writings differ only in the answer around the emoji: a struck space makes
+// the answer true, and struck x makes it false. Neither touches the emoji, so the neighbour's
+// space-only-delimiter rule cannot hide a wrong answer. Separate Render calls also provide the
+// full-byte expectations for paragraphs written together.
+func TestInlineWritingsKeepTouchingRunAnswersLocal(t *testing.T) {
+	t.Parallel()
+	run := func(spaced bool) []*Node {
+		text := "x"
+		if spaced {
+			text = " "
+		}
+		return []*Node{
+			textNode(text, []Mark{{Type: "strike_through"}}),
+			textNode("!", []Mark{strongMark("*")}),
+			textNode("😀", []Mark{emphasisMark("*")}),
+		}
+	}
+	const spaced = "~~&#32;~~**!***&#128512;*"
+	const worded = "~~x~~**!***😀*"
+	gap := func() *Node { return textNode(" gap ", nil) }
+	joined := func(spacedFirst bool, separator *Node) []*Node {
+		return append(append(run(spacedFirst), separator), run(!spacedFirst)...)
+	}
+	// Splitting the comment opener makes writeInlineRun discover it only after writing,
+	// then retry writeInlineNodes with the '<' escaped.
+	retried := append([]*Node{textNode("x <", nil), textNode("!-- ", nil)}, joined(true, gap())...)
+	retried = append(retried, textNode(" -->", nil))
+	for _, row := range []struct {
+		name   string
+		writes [][]*Node
+		want   []string
+	}{
+		{"unmarked gap, true then false", [][]*Node{joined(true, gap())}, []string{spaced + " gap " + worded}},
+		{"unmarked gap, false then true", [][]*Node{joined(false, gap())}, []string{worded + " gap " + spaced}},
+		{"hard break", [][]*Node{joined(true, &Node{Type: "hardbreak"})}, []string{spaced + "\\\n" + worded}},
+		{"successive writings", [][]*Node{run(true), run(false), run(true)}, []string{spaced, worded, spaced}},
+		{"retried writing", [][]*Node{retried}, []string{"x \\<!-- " + spaced + " gap " + worded + " -->"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := &renderer{}
+			for index, nodes := range row.writes {
+				r.b.Reset()
+				r.writeInlineRun(nodes, "", inlineContext{startsLine: true}, runSpelling{})
+				if r.err != nil {
+					t.Fatal(r.err)
+				}
+				if got := r.b.String(); got != row.want[index] {
+					t.Errorf("writing %d = %q, want %q", index, got, row.want[index])
+				}
+			}
+		})
+	}
+	for _, first := range []bool{true, false} {
+		t.Run(fmt.Sprintf("paragraphs, spaced first %t", first), func(t *testing.T) {
+			t.Parallel()
+			paragraphs := []*Node{{Type: "paragraph", Children: run(first)}, {Type: "paragraph", Children: run(!first)}}
+			var separate []string
+			for _, paragraph := range paragraphs {
+				written, err := Render(&Node{Type: "doc", Children: []*Node{paragraph}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				separate = append(separate, strings.TrimSuffix(written, "\n"))
+			}
+			got, err := Render(&Node{Type: "doc", Children: paragraphs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.Join(separate, "\n\n") + "\n"; got != want {
+				t.Errorf("Render together = %q, want separate paragraphs %q", got, want)
+			}
+		})
+	}
 }
 
 // A search hit's snippet is answered in work linear in its source, up to the most characters a
@@ -711,10 +830,12 @@ func searchSnippetCostRows() []searchSnippetCostRow {
 // Inserting contiguous children one at a time is quadratic if ygo walks to each index.
 // A rebuild writes the stored rendering whole, whatever its block count.
 //
-// Replacing every other block requires a separate delete and insert at each index. Those walks
-// already grow quadratically. An extra traversal of the live fragment for each replaced block
-// adds work to that baseline. The test counts the items reached and compares Update's statement
-// count with ygo's count for the same edits.
+// Replacing every other block requires a separate delete and insert at each index. ygo finds each
+// index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker, in the pinned
+// fork), which the run before left beside it, so those calls grow linearly, as the growth leaf
+// "replacing every other heading with a paragraph" holds. A traversal of the live fragment for
+// each replaced block makes the write quadratic. The test counts the items Update reaches and
+// compares Update's statement count with ygo's count for the same edits.
 func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 	runLinearRow(t)
 }
@@ -722,13 +843,14 @@ func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 // updateShapes builds a fresh document outside each measured Update.
 func updateShapes() []countedShape {
 	var shapes []countedShape
-	for _, test := range []struct{ name, from, to string }{
-		{"seeding paragraphs", "", "a\n\n"},
-		{"seeding a quote of rules", "", "> ***\n"},
-		{"replacing headings with paragraphs", "#\n", "a\n\n"},
-		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n"},
+	for _, test := range []struct{ name, from, to, unit string }{
+		{"seeding paragraphs", "", "a\n\n", "block"},
+		{"seeding a quote of rules", "", "> ***\n", "block"},
+		{"replacing headings with paragraphs", "#\n", "a\n\n", "block"},
+		{"replacing every other heading with a paragraph", "#\n\na\n\n", "a\n\na\n\n", "block pair"},
+		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n", "block"},
 	} {
-		leaf := linearShape(test.name, "Update", "block")
+		leaf := linearShape(test.name, "Update", test.unit)
 		leaf.prepare = func(t *testing.T, blocks int) (int, int, func() countedResult) {
 			doc := crdt.New(crdt.WithClientID(1))
 			fragment := doc.GetXmlFragment("prosemirror")
@@ -748,36 +870,46 @@ func updateShapes() []countedShape {
 // Update readings (Go 1.27.3).
 var updateReadings = map[string]linearReading{
 	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 774.875, most: 773.443359375, pastMost: 1016.4742062500001, bytesPastMost: 3441.3816089285715, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
-	"replacing every other block/Update":                         {512, countedReading{past: 15522.466145833334, most: 12576.9443359375, pastMost: 16792, bytesPastMost: 6951, targetC: 0.5508, bytesTargetC: 2.0466}},
+	"replacing every other block/Update":                         {512, countedReading{past: 935.3646763392857, most: 934.33740234375, pastMost: 3219.6424363392857, bytesPastMost: 10297.287132857144, targetC: 0.5508, bytesTargetC: 2.0466}},
+	"replacing every other heading with a paragraph/Update":      {128, countedReading{past: 1865.7566964285713, most: 1863.7724609375, pastMost: 2465.0463972098214, bytesPastMost: 7071.8543, targetC: 0.5780186157226562, bytesTargetC: 1.6943134765625}},
 	"replacing headings with paragraphs/Update":                  {128, countedReading{past: 1178.205357142857, most: 1176.337890625, pastMost: 1361.8663154436383, bytesPastMost: 4652.445022767857, targetC: 0.17714212799072265, bytesTargetC: 0.6324486389160157}},
 	"seeding a quote of rules/Update":                            {128, countedReading{past: 337, most: 341.53125, pastMost: 440.5528521484375, bytesPastMost: 2235.7545124999997, targetC: 0.09987736511230469, bytesTargetC: 0.5150059814453125}},
 	"seeding paragraphs/Update":                                  {128, countedReading{past: 769, most: 770.78125, pastMost: 887.4410120605468, bytesPastMost: 3911.47883125, targetC: 0.11423708724975586, bytesTargetC: 0.49578594970703127}},
 }
 
-// alternatingBlocks uses a fourfold step for the index walks this shape cannot avoid.
-var alternatingBlocks = [2]int{512, 2048}
-
-// alternatingAllowance gives Update room to reach items outside ygo's index walks.
+// alternatingAllowance is how many items a block Update may reach replacing every other block
+// (UpdateWork). It reaches 3 a block at 512 and 4,096 blocks: it lists each child, lists the text of
+// each kept paragraph, and deletes each heading and inserts a paragraph and its text in its place
+// (work_test.go's row U6). ygo's search for each index is no item of Update's; its statements are
+// in the ratio below. A count moves with no load, so 4 leaves one item a block for a change of
+// Update's own work, while a counted listing of the live fragment for each replaced block reaches
+// half the blocks squared.
 const alternatingAllowance = 4
 
-// alternatingStatementRatio allows for building and comparing blocks, which takes
-// linear work beside ygo's quadratic index walks. At the two measured sizes, Update
-// uses 1.04 to 1.17 times ygo's statements; one more walk to each replaced index
-// raises that to 1.49 to 1.59.
-const alternatingStatementRatio = 1.25
+// alternatingStatementRatio is how many times the statements of ygo's own Delete and Insert at each
+// replaced index, each inserting the very paragraph Update writes there, Update's may be. Both grow
+// linearly, so the ratio is Update's own work for each block: comparing each kept block and aligning
+// the runs. It reads 1.412026 at 512 blocks and 1.407012 at 4,096 (474,699 and 3,827,046 statements
+// against ygo's 336,183 and 2,719,981). A count moves with no load, so 1.6 leaves room only for a
+// small change of that work, and a walk of the live fragment before each run's Delete (a Children
+// call), which grows with the blocks, is far past it: 6.0034 at 512 blocks and 37.6550 at 4,096
+// (2,018,251 and 102,420,838 statements).
+const alternatingStatementRatio = 1.6
 
 // alternatingFloor and alternatingCeiling bound statements per allowed item. The readings
-// are 14.386073 at 512 blocks and 12.234382 at 2,048 blocks.
+// are 231.786621 at 512 blocks and 233.584351 at 4,096 blocks.
 // The bounds are a quarter of the lower reading and four times the higher reading.
 const (
-	alternatingFloor   = 12.234382 / countedMargin
-	alternatingCeiling = 14.386073 * countedMargin
+	alternatingFloor   = 231.786621 / countedMargin
+	alternatingCeiling = 233.584351 * countedMargin
 )
 
-// alternatingShape replaces each heading between two kept paragraphs as a run of its own.
+// alternatingShape replaces each heading between two kept paragraphs as a run of its own. Its
+// ygo comparison deletes each heading and inserts in its place the very paragraph Update writes
+// there (createTypeFromElementNode of want's own node), so the two write the same content and
+// differ only in Update's own work.
 func alternatingShape() countedShape {
 	leaf := linearShape("replacing every other block", "Update", "block")
-	leaf.sizes = alternatingBlocks
 	seed := func(t *testing.T, blocks int) (*crdt.Doc, *crdt.YXmlFragment, *Node) {
 		doc, fragment := writeTree(t, repeatedBlocks(t, "#\n\na\n\n", blocks/2), crdt.WithClientID(1))
 		return doc, fragment, repeatedBlocks(t, "a\n\n", blocks)
@@ -789,27 +921,26 @@ func alternatingShape() countedShape {
 		}
 	}
 	leaf.prepareWalks = func(t *testing.T, blocks int) (int, int, func() countedResult) {
-		doc, fragment, _ := seed(t, blocks)
+		doc, fragment, want := seed(t, blocks)
 		return 2 * (blocks / 2), len("a\n\n") * blocks, func() countedResult {
-			doc.Transact(func(txn *crdt.Transaction) {
+			err := doc.TransactE(func(txn *crdt.Transaction) error {
 				for index := 0; index < blocks; index += 2 {
 					fragment.Delete(txn, index, 1)
-					fragment.InsertElement(txn, index, crdt.NewYXmlElement("paragraph"))
+					paragraph, err := createTypeFromElementNode(txn, want.Children[index])
+					if err != nil {
+						return err
+					}
+					fragment.Insert(txn, index, paragraph)
 				}
+				return nil
 			})
+			if err != nil {
+				t.Fatalf("ygo's Delete and Insert of %d blocks: %v", blocks, err)
+			}
 			return countedResult{blocks: blocks / 2}
 		}
 	}
 	return leaf
-}
-
-// ygoWalks counts the items ygo's Delete and Insert walk over, and the item each edits.
-func ygoWalks(blocks int) uint64 {
-	var walked uint64
-	for index := 0; index < blocks; index += 2 {
-		walked += 2 * (uint64(index) + 1)
-	}
-	return walked
 }
 
 // countedUpdate reads back only in the invoking build so the count covers the write alone.
@@ -842,7 +973,136 @@ func repeatedBlocks(t *testing.T, unit string, blocks int) *Node {
 
 func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
 	t.Helper()
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) }); err != nil {
+	if err := updateDocument(doc, fragment, tree); err != nil {
 		t.Fatalf("update: %v", err)
 	}
+}
+
+// updateDocument is writeUpdate for a call that answers its error rather than failing a test
+// (BenchmarkUpdateReplacingEveryOtherBlock's scatteredSeed).
+func updateDocument(doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) error {
+	return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) })
+}
+
+// The first and last stored markers of merged words can differ. Looking backward from a space
+// accepts either marker on those words; looking forward accepts only their own marker. The
+// rows check which marks each direction accepts, not the reuse of answers a writing keeps
+// (TestInlineSpaceAnswersKeepDirectionAndQueryOrder).
+func TestInlineWhitespaceSpansKeepRunEndsDirectional(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, own, end            string
+		spaceFirst, unmarkedEmoji bool
+		want                      string
+	}{
+		{"forward ignores run end", "*", "_", true, false, "_&#32;_*!!*"},
+		{"backward accepts run end", "*", "_", false, false, "*!!**&#32;***x**"},
+		{"backward accepts own mark too", "_", "*", false, true, "*!!&#32;*😀"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			word := textNode("!!", []Mark{emphasisMark(row.own)})
+			space := textNode(" ", []Mark{emphasisMark("_")})
+			nodes := []*Node{word, space, textNode("x", []Mark{strongMark("*")})}
+			if row.spaceFirst {
+				nodes = []*Node{space, word}
+			}
+			if row.unmarkedEmoji {
+				nodes[2] = textNode("😀", nil)
+			}
+			end := []Mark{emphasisMark(row.end)}
+			r := &renderer{runEnds: runEnds{word: end}}
+			r.writeInlineRun(nodes, "", inlineContext{startsLine: true}, runSpelling{})
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			if got := r.b.String(); got != row.want {
+				t.Errorf("writing = %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
+// The answers one writing keeps (inlineSpaceAnswers) do not depend on the order of its questions.
+// Asked about every node and mark front to back, and on a fresh writing back to front, twice each
+// so that later questions read kept answers, spaceOnlyMark gives each row of want. Back to front,
+// the question at 2 keeps the walk back over 1 before the question at 1 walks forward from it; a
+// walk back takes the italic `*` of the merged text's run end at 5, which a walk forward does not.
+func TestInlineSpaceAnswersKeepDirectionAndQueryOrder(t *testing.T) {
+	t.Parallel()
+	italic, bold, struck, underscored := emphasisMark("*"), strongMark("*"), Mark{Type: "strike_through"}, emphasisMark("_")
+	merged := textNode("!!", []Mark{underscored})
+	nodes := []*Node{
+		textNode(" ", []Mark{italic}), textNode("\t", []Mark{italic, bold}), textNode("w", []Mark{italic}),
+		textNode("x", nil), textNode(" ", []Mark{italic}), merged,
+		textNode(" ", []Mark{italic}), textNode("\t", []Mark{italic, struck}), textNode(" ", []Mark{struck}),
+	}
+	ends := runEnds{merged: []Mark{italic}}
+	marks := []Mark{italic, bold, struck, underscored}
+	names := []string{"italic *", "bold *", "strikethrough", "italic _"}
+	const F, T = false, true
+	want := [][4]bool{
+		{F, T, T, T}, {F, T, T, T}, {F, T, T, T}, {F, T, T, T}, {T, T, T, T},
+		{T, T, T, F}, {F, T, T, F}, {F, T, T, T}, {F, T, T, T},
+	}
+	for _, reversed := range []bool{false, true} {
+		spaces := inlineSpaceAnswers{nodes: nodes, ends: ends}
+		for pass := range 2 {
+			for step := range nodes {
+				index := step
+				if reversed {
+					index = len(nodes) - 1 - step
+				}
+				for at, mark := range marks {
+					if got := spaces.spaceOnlyMark(index, mark); got != want[index][at] {
+						t.Errorf("reversed %t, pass %d: spaceOnlyMark(%d, %s) = %t, want %t", reversed, pass+1, index, names[at], got, want[index][at])
+					}
+				}
+			}
+		}
+	}
+}
+
+// A run of texts that are each a space or a tab alone, all under one mark while a second mark
+// toggles from one text to the next, is written once. Asking for each text whether a mark's whole
+// span holds only spaces or tabs (spaceOnlyMark, from chooseDelimiters and hasSpaceOnlyDelimiter)
+// walks that span again from each text, which grows with the square of the run. These CPU-time
+// rows hold the real Render of such a paragraph, its marks in the order every tree holds them, to
+// linear growth.
+func TestRenderIsLinearOnRunsOfMarkedWhitespace(t *testing.T) {
+	t.Parallel()
+	runTimedRow(t, t.Name())
+}
+
+// markedWhitespaceRows grows a paragraph to 16,000 texts between the words A and x.
+func markedWhitespaceRows() []timedRow {
+	var rows []timedRow
+	for _, shape := range []struct {
+		name          string
+		kept, toggled Mark
+	}{
+		{"italic spaces and tabs with bold on every other one", emphasisMark("*"), strongMark("*")},
+		{"struck spaces and tabs with bold on every other one", Mark{Type: "strike_through"}, strongMark("*")},
+		{"italic spaces and tabs with strikethrough on every other one", emphasisMark("*"), Mark{Type: "strike_through"}},
+	} {
+		rows = append(rows, timedRow{
+			shape: shape.name, operation: "Render", name: "rendering " + shape.name,
+			full: 16_000, walk: "the span of a mark of only spaces or tabs, walked again from each text",
+			input: func(size int) func() (string, error) {
+				nodes := make([]*Node, 0, size+2)
+				nodes = append(nodes, textNode("A", nil))
+				for k := range size {
+					if k%2 == 0 {
+						nodes = append(nodes, textNode(" ", []Mark{shape.kept, shape.toggled}))
+					} else {
+						nodes = append(nodes, textNode("\t", []Mark{shape.kept}))
+					}
+				}
+				nodes = append(nodes, textNode("x", nil))
+				tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: nodes}}}
+				return func() (string, error) { return rendered(Render(tree)) }
+			},
+		})
+	}
+	return rows
 }

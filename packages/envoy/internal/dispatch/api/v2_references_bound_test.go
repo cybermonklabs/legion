@@ -15,7 +15,7 @@ import (
 func TestV2IssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	// Not parallel: it holds the read to a wall-clock budget, the route's 2 s
 	// (referencesClosureBound), which the package's parallel tests would share the machine with.
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	target := "/api/v2/issues/" + issue.Key + "/references"

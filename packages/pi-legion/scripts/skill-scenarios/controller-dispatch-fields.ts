@@ -33,7 +33,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key parent project project.[]",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[]",
     "references to other records",
   ],
   [
@@ -49,9 +49,10 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type urgency urgency.[] visibility",
+    "components.mode delivery kind kind.[] phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
     "state or routing tags",
   ],
+  ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],
   [
     "design_gates.[].step gated_steps.[] gates.[].step result source steps.[]",
     "enum choices for workflow steps, results or plan source",
@@ -99,6 +100,30 @@ const SCOPED_BODY = [
     fields: exclusions([
       "due_date",
       "calendar date (YYYY-MM-DD) or null, not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/steps/{id}"],
+      ["PUT", "/api/v1/issues/{key}/steps/{id}/experiment"],
+      ["PUT", "/api/v1/issues/{key}/steps/{id}/rating"],
+      ["PUT", "/api/v2/issues/{key}/steps/{id}"],
+      ["PUT", "/api/v2/issues/{key}/steps/{id}/experiment"],
+      ["PUT", "/api/v2/issues/{key}/steps/{id}/rating"],
+    ]),
+    fields: exclusions([
+      "profile",
+      "the role profile the daemon launched the run's agent with (legacy or rebuilt), not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/status-writes"],
+      ["POST", "/api/v2/issues/{key}/status-writes"],
+    ]),
+    fields: exclusions([
+      "write_id",
+      "the marked status write's machine UUID, not person-written prose",
     ]),
   },
   {
@@ -163,7 +188,10 @@ const SCOPED_BODY = [
     fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
   },
   {
-    match: routes([["POST", "/api/v1/issues/{key}/lenses"]]),
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/lenses"],
+      ["POST", "/api/v2/issues/{key}/lenses"],
+    ]),
     fields: exclusions(["on triggered_by", "references to other records"]),
   },
   {
@@ -238,6 +266,22 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/_test/writes/slow"],
     ]),
     fields: exclusions(["method path", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/definitions"],
+      ["POST", "/api/v2/definitions"],
+    ]),
+    fields: exclusions(
+      [
+        "document",
+        "reference to the document the defined words are in (or ask_id), not person-written prose",
+      ],
+      [
+        "words.[]",
+        "the person's selection of words already in that ask or document, addressing the passage to define",
+      ]
+    ),
   },
 ];
 

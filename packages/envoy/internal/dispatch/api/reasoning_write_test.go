@@ -98,7 +98,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	}
 	requireNode := func(t *testing.T, kind, id, visibility string, madeBy model.Actor) graphstore.Node {
 		t.Helper()
-		node, found, err := graphstore.ReadNode(ctx, database.Pool, kind, id)
+		node, found, err := graphstore.ReadAnyNode(ctx, database.Pool, kind, id)
 		if err != nil || !found {
 			t.Fatalf("read %s/%s: found %t, %v", kind, id, found, err)
 		}
@@ -263,24 +263,23 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	t.Run("each attribute a row carries is a value tuple of its node", func(t *testing.T) {
 		proving, recorded := actorsOf(t, "X-Dispatch-User", "alice", "")
 		premortem := lens("", graphstore.LensKindPreMortem)
-		premortem.attributes = map[string]any{graphstore.AttributeVerdict: "Ship it with the index built first."}
+		premortem.attributes = graphstore.LensAttributes{Verdict: "Ship it with the index built first."}
 		risk := reasoningNode{
 			kind: graphstore.KindRisk, id: uuid.NewString(), parentKind: graphstore.KindLens, parentID: premortem.id,
-			attributes: map[string]any{
-				graphstore.AttributeHeading:      "The migration locks the table.",
-				graphstore.AttributeEarlyWarning: "Writes queue behind the build.",
-				graphstore.AttributePrevention:   "Build the index concurrently.",
+			attributes: graphstore.RiskAttributes{
+				Heading:      "The migration locks the table.",
+				EarlyWarning: "Writes queue behind the build.",
+				Prevention:   "Build the index concurrently.",
 			},
 		}
 		standard := reasoningNode{
 			kind: graphstore.KindConstraint, id: uuid.NewString(), parentKind: graphstore.KindIssue, parentID: issue.Key,
-			attributes: map[string]any{graphstore.AttributeStandard: "RFC 9110", graphstore.AttributeReference: "section 15.5.20"},
+			attributes: graphstore.ConstraintAttributes{Standard: "RFC 9110", Reference: "section 15.5.20"},
 		}
 		measured := reasoningNode{
 			kind: graphstore.KindConstraint, id: uuid.NewString(), parentKind: graphstore.KindIssue, parentID: issue.Key,
-			attributes: map[string]any{
-				graphstore.AttributeMeasurement: "p95 read latency", graphstore.AttributeValue: "120 ms",
-				graphstore.AttributeTakenWhere: "the staging pod",
+			attributes: graphstore.ConstraintAttributes{
+				Measurement: "p95 read latency", Value: "120 ms", TakenWhere: "the staging pod",
 			},
 		}
 		findingID := graphstore.KindLens + "/" + premortem.id + "#held"
@@ -292,16 +291,35 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if _, err := write(t, proving, recorded, premortem, risk, standard, measured, finding); err != nil {
 			t.Fatalf("write the reasoning nodes: %v", err)
 		}
-		finding.attributes = map[string]any{graphstore.AttributeText: "The index is the risk."}
-		for _, node := range []reasoningNode{premortem, risk, standard, measured, finding} {
-			stored, found, err := graphstore.ReadNode(ctx, database.Pool, node.kind, node.id)
+		// Each node's row carries the attributes it was written with, and each value it states is
+		// one value tuple: each attribute its row carries, and a finding's text, which its row does
+		// not carry.
+		for _, written := range []struct {
+			node   reasoningNode
+			values map[string]string
+		}{
+			{premortem, map[string]string{graphstore.AttributeVerdict: "Ship it with the index built first."}},
+			{risk, map[string]string{
+				graphstore.AttributeHeading:      "The migration locks the table.",
+				graphstore.AttributeEarlyWarning: "Writes queue behind the build.",
+				graphstore.AttributePrevention:   "Build the index concurrently.",
+			}},
+			{standard, map[string]string{graphstore.AttributeStandard: "RFC 9110", graphstore.AttributeReference: "section 15.5.20"}},
+			{measured, map[string]string{
+				graphstore.AttributeMeasurement: "p95 read latency", graphstore.AttributeValue: "120 ms",
+				graphstore.AttributeTakenWhere: "the staging pod",
+			}},
+			{finding, map[string]string{graphstore.AttributeText: "The index is the risk."}},
+		} {
+			node := written.node
+			stored, found, err := graphstore.ReadAnyNode(ctx, database.Pool, node.kind, node.id)
 			if err != nil || !found {
 				t.Fatalf("read %s/%s: found %t, %v", node.kind, node.id, found, err)
 			}
-			for attribute, value := range node.attributes {
-				if node.kind != "block" && stored.Attributes[attribute] != value {
-					t.Errorf("%s/%s's row carries %s %v, want %q", node.kind, node.id, attribute, stored.Attributes[attribute], value)
-				}
+			if node.kind != "block" && stored.Attributes != node.attributes {
+				t.Errorf("%s/%s's row carries %+v, want %+v", node.kind, node.id, stored.Attributes, node.attributes)
+			}
+			for attribute, value := range written.values {
 				history, err := graphstore.History(ctx, database.Pool, node.kind, node.id, attribute)
 				if err != nil {
 					t.Fatalf("read the history of %s on %s/%s: %v", attribute, node.kind, node.id, err)
@@ -387,7 +405,7 @@ func requireFarEnds(t *testing.T, database *store.Store, kind, id, tupleKind str
 // nodeHeld is whether the store holds the node kind/id, at any state.
 func nodeHeld(t *testing.T, database *store.Store, kind, id string) bool {
 	t.Helper()
-	_, found, err := graphstore.ReadNode(context.Background(), database.Pool, kind, id)
+	_, found, err := graphstore.ReadAnyNode(context.Background(), database.Pool, kind, id)
 	if err != nil {
 		t.Fatalf("read %s/%s: %v", kind, id, err)
 	}
