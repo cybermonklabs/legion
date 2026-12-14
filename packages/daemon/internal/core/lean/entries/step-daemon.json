@@ -48,6 +48,10 @@
       "Cores.Daemon.Sessions",
       "Cores.Daemon.SessionsWire",
       "Cores.Daemon.SessionsLink",
+      "Cores.Daemon.SessionsC5",
+      "Cores.Daemon.Faults.SessionsWaitNoUntil",
+      "Cores.Daemon.Faults.SessionsMootByBlocked",
+      "Cores.Daemon.SessionsWake",
       "Cores.Daemon.Link"
     ],
     "archive": "Cores.Daemon.Link"
@@ -129,9 +133,55 @@
       "name": "Daemon.delivery_moots_withdraw",
       "module": "Cores.Daemon.DeliveryC5",
       "test": "TestLean_delivery_moots_withdraw"
+    },
+    {
+      "name": "Daemon.sessions_opens_valid",
+      "module": "Cores.Daemon.SessionsC5",
+      "test": "TestLean_sessions_opens_valid"
+    },
+    {
+      "name": "Daemon.sessions_moots_withdraw",
+      "module": "Cores.Daemon.SessionsC5",
+      "test": "TestLean_sessions_moots_withdraw"
+    },
+    {
+      "name": "Daemon.Wake.wake_first",
+      "module": "Cores.Daemon.SessionsWake",
+      "test": "TestLean_wake_first"
+    },
+    {
+      "name": "Daemon.Wake.task_cause",
+      "module": "Cores.Daemon.SessionsWake",
+      "test": "TestLean_task_cause"
+    },
+    {
+      "name": "Daemon.Wake.place_task_cause",
+      "module": "Cores.Daemon.SessionsWake",
+      "test": "TestLean_place_task_cause"
+    },
+    {
+      "name": "Daemon.Wake.ready_opens",
+      "module": "Cores.Daemon.SessionsWake",
+      "test": "TestLean_ready_opens"
     }
   ],
   "faults": [
+    {
+      "id": "sessions-wait-no-until",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsWaitNoUntil",
+      "refutes": "Daemon.sessions_opens_valid",
+      "witness": "Daemon.Faults.SessionsWaitNoUntil.refutes",
+      "test": "TestLean_wait_no_until_breaks_sessions_opens_valid"
+    },
+    {
+      "id": "sessions-moot-by-blocked",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsMootByBlocked",
+      "refutes": "Daemon.sessions_moots_withdraw",
+      "witness": "Daemon.Faults.SessionsMootByBlocked.refutes",
+      "test": "TestLean_moot_by_blocked_breaks_sessions_moots_withdraw"
+    },
     {
       "id": "drop-on-restart",
       "kind": "lean",
