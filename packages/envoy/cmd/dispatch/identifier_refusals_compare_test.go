@@ -9,9 +9,15 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -353,9 +359,18 @@ type identifierComparisonResult struct {
 	CompatList  string                    `json:"compat_list,omitempty"`
 	Bindings    []identifierBindingRecord `json:"bindings"`
 	Differences []string                  `json:"differences"`
+	facts       []identifierDifferenceFact
 }
 
 func compareIdentifierAnswers(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
+	res := compareIdentifierAnswersUnrecorded(left, right, cfg)
+	identifierInventoryObserve("answers", &res)
+	return res
+}
+
+// compareIdentifierAnswersUnrecorded is the comparison itself; a nested comparison (a paired GET,
+// an R4 observation's answer) is recorded by the comparison that holds it.
+func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
 	res := identifierComparisonResult{
 		Mode: cfg.Mode,
 	}
@@ -408,7 +423,10 @@ func compareStatus(left, right identifierObservedAnswer, cfg identifierCompariso
 			return
 		}
 	}
-	res.Differences = append(res.Differences, fmt.Sprintf("status mismatch: left=%d right=%d", left.Status, right.Status))
+	res.differ(fmt.Sprintf("status mismatch: left=%d right=%d", left.Status, right.Status), identifierDifferenceFact{
+		Kind: "status", Location: "status", Detail: "status mismatch",
+		Left: identifierFactOf(left.Status), Right: identifierFactOf(right.Status),
+	})
 }
 
 func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual, pairedGETEqual bool, res *identifierComparisonResult) {
@@ -462,7 +480,11 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 	slices.Sort(keys)
 
 	if !slices.Equal(left.TransferEncoding, right.TransferEncoding) {
-		res.Differences = append(res.Differences, fmt.Sprintf("Transfer-Encoding mismatch: left=%v right=%v", left.TransferEncoding, right.TransferEncoding))
+		res.differ(fmt.Sprintf("Transfer-Encoding mismatch: left=%v right=%v", left.TransferEncoding, right.TransferEncoding), identifierDifferenceFact{
+			Kind: "header", Location: "header:Transfer-Encoding", Detail: "Transfer-Encoding mismatch",
+			Left:  identifierFactPresence(len(left.TransferEncoding) > 0, left.TransferEncoding),
+			Right: identifierFactPresence(len(right.TransferEncoding) > 0, right.TransferEncoding),
+		})
 	}
 	r4Headers := map[string]identifierR4Permission{}
 	for _, perm := range cfg.R4Permissions {
@@ -498,7 +520,10 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 				rv = rVals[0]
 			}
 			if err := perm.Check(lv, rv); err != nil {
-				res.Differences = append(res.Differences, fmt.Sprintf("%s failed R4 rule %s: %v", path, perm.RuleID, err))
+				res.differ(fmt.Sprintf("%s failed R4 rule %s: %v", path, perm.RuleID, err), identifierDifferenceFact{
+					Kind: "r4-permission", Location: path, Detail: "failed R4 rule " + perm.RuleID,
+					Left: identifierFactPresence(lPresent, lv), Right: identifierFactPresence(rPresent, rv),
+				})
 			} else {
 				res.Bindings = append(res.Bindings, identifierBindingRecord{
 					Path: path, Kind: "r4-permission", Source: perm.RuleID,
@@ -510,7 +535,7 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 		switch key {
 		case "Date":
 			if lPresent != rPresent {
-				res.Differences = append(res.Differences, fmt.Sprintf("%s presence mismatch: left=%v right=%v", path, lPresent, rPresent))
+				res.differ(fmt.Sprintf("%s presence mismatch: left=%v right=%v", path, lPresent, rPresent), identifierHeaderFact(path, "presence mismatch", lVals, lPresent, rVals, rPresent))
 				continue
 			}
 			if lPresent {
@@ -521,14 +546,14 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			continue
 		case "Content-Length":
 			if lPresent != rPresent {
-				res.Differences = append(res.Differences, fmt.Sprintf("%s presence mismatch: left=%v right=%v", path, lPresent, rPresent))
+				res.differ(fmt.Sprintf("%s presence mismatch: left=%v right=%v", path, lPresent, rPresent), identifierHeaderFact(path, "presence mismatch", lVals, lPresent, rVals, rPresent))
 				continue
 			}
 			if lPresent {
 				if !slices.Equal(lVals, rVals) {
 					if strings.EqualFold(left.Method, http.MethodHead) || strings.EqualFold(right.Method, http.MethodHead) {
 						if !pairedGETEqual || left.PairedGET == nil || right.PairedGET == nil {
-							res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch on HEAD: left=%v right=%v", path, lVals, rVals))
+							res.differ(fmt.Sprintf("%s value mismatch on HEAD: left=%v right=%v", path, lVals, rVals), identifierHeaderFact(path, "value mismatch on HEAD", lVals, lPresent, rVals, rPresent))
 							continue
 						}
 						res.Bindings = append(res.Bindings, identifierBindingRecord{
@@ -537,7 +562,7 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 						continue
 					}
 					if !bodyEqual || len(left.Body) == len(right.Body) {
-						res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch not derived from compared bodies: left=%v right=%v", path, lVals, rVals))
+						res.differ(fmt.Sprintf("%s value mismatch not derived from compared bodies: left=%v right=%v", path, lVals, rVals), identifierHeaderFact(path, "value mismatch not derived from compared bodies", lVals, lPresent, rVals, rPresent))
 						continue
 					}
 					res.Bindings = append(res.Bindings, identifierBindingRecord{
@@ -548,7 +573,7 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			continue
 		case "Etag":
 			if lPresent != rPresent {
-				res.Differences = append(res.Differences, fmt.Sprintf("%s presence mismatch: left=%v right=%v", path, lPresent, rPresent))
+				res.differ(fmt.Sprintf("%s presence mismatch: left=%v right=%v", path, lPresent, rPresent), identifierHeaderFact(path, "presence mismatch", lVals, lPresent, rVals, rPresent))
 				continue
 			}
 			if !lPresent {
@@ -566,7 +591,7 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 				}
 				continue
 			}
-			res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch (wantLeft=%q wantRight=%q): left=%v right=%v", path, wantLeft, wantRight, lVals, rVals))
+			res.differ(fmt.Sprintf("%s value mismatch (wantLeft=%q wantRight=%q): left=%v right=%v", path, wantLeft, wantRight, lVals, rVals), identifierHeaderFact(path, "value differs from the recomputed ETag", lVals, lPresent, rVals, rPresent))
 			continue
 		case "Vary":
 			if slices.Equal(lVals, rVals) && lPresent == rPresent {
@@ -578,7 +603,7 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 				})
 				continue
 			}
-			res.Differences = append(res.Differences, fmt.Sprintf("%s mismatch: left=%v right=%v", path, lVals, rVals))
+			res.differ(fmt.Sprintf("%s mismatch: left=%v right=%v", path, lVals, rVals), identifierHeaderFact(path, "Vary mismatch", lVals, lPresent, rVals, rPresent))
 			continue
 		case "Preference-Applied":
 			if !lPresent && rPresent && allowPrefApplied != "" && len(rVals) == 1 && rVals[0] == allowPrefApplied {
@@ -597,17 +622,35 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 		}
 
 		if lPresent != rPresent {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s presence mismatch: left=%v right=%v", path, lPresent, rPresent))
+			res.differ(fmt.Sprintf("%s presence mismatch: left=%v right=%v", path, lPresent, rPresent), identifierHeaderFact(path, "presence mismatch", lVals, lPresent, rVals, rPresent))
 			continue
 		}
 		if !slices.Equal(lVals, rVals) {
 			if records, ok := compareIdentifierHeaderTokens(path, lVals, rVals, cfg.IDBinder); ok {
 				res.Bindings = append(res.Bindings, records...)
 			} else {
-				res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch: left=%v right=%v", path, lVals, rVals))
+				res.differ(fmt.Sprintf("%s value mismatch: left=%v right=%v", path, lVals, rVals), identifierHeaderFact(path, "value mismatch", lVals, lPresent, rVals, rPresent))
 			}
 		}
 	}
+}
+
+func identifierHeaderFact(path, detail string, lVals []string, lPresent bool, rVals []string, rPresent bool) identifierDifferenceFact {
+	return identifierDifferenceFact{
+		Kind: "header", Location: path, Detail: detail,
+		Left: identifierFactPresence(lPresent, lVals), Right: identifierFactPresence(rPresent, rVals),
+	}
+}
+
+// identifierOneSidedFact describes a wire check that reads one side alone.
+func identifierOneSidedFact(side, kind, location, detail string, v any) identifierDifferenceFact {
+	fact := identifierDifferenceFact{Kind: kind, Location: location, Detail: side + " " + detail}
+	if side == "left" {
+		fact.Left = identifierFactOf(v)
+	} else {
+		fact.Right = identifierFactOf(v)
+	}
+	return fact
 }
 
 func compareIdentifierHeaderTokens(path string, left, right []string, binder *identifierIDBinder) ([]identifierBindingRecord, bool) {
@@ -723,16 +766,23 @@ func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierCompar
 		return false
 	}
 	if left.PairedGET == nil || right.PairedGET == nil {
-		res.Differences = append(res.Differences, "paired GET must be present on both sides of a HEAD comparison")
+		res.differ("paired GET must be present on both sides of a HEAD comparison", identifierDifferenceFact{
+			Kind: "paired-get", Location: "paired-get", Detail: "paired GET must be present on both sides",
+			Left: identifierFactPresence(left.PairedGET != nil, http.MethodGet), Right: identifierFactPresence(right.PairedGET != nil, http.MethodGet),
+		})
 		return false
 	}
 	before := len(res.Differences)
 	checkSide := func(side string, headObs identifierObservedAnswer, getObs *identifierObservedAnswer) {
 		if headObs.Status != getObs.Status {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD status=%d does not equal paired GET status=%d", side, headObs.Status, getObs.Status))
+			res.differ(fmt.Sprintf("%s HEAD status=%d does not equal paired GET status=%d", side, headObs.Status, getObs.Status),
+				identifierOneSidedFact(side, "paired-get", "paired-get:status", "HEAD status does not equal its paired GET status", headObs.Status))
 		}
 		diffs, bindings := checkHEADContentLengthAgainstPairedGET(side, headObs, *getObs, cfg)
-		res.Differences = append(res.Differences, diffs...)
+		for _, d := range diffs {
+			fact := identifierDifferenceFact{Kind: "paired-get", Location: "header:Content-Length", Detail: side + " HEAD Content-Length does not follow its paired GET"}
+			res.differ(d, fact)
+		}
 		res.Bindings = append(res.Bindings, bindings...)
 	}
 	checkSide("left", left, left.PairedGET)
@@ -748,11 +798,9 @@ func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierCompar
 	}
 	leftGET.PairedGET = nil
 	rightGET.PairedGET = nil
-	getCmp := compareIdentifierAnswers(leftGET, rightGET, cfg)
+	getCmp := compareIdentifierAnswersUnrecorded(leftGET, rightGET, cfg)
 	if !getCmp.Equal {
-		for _, d := range getCmp.Differences {
-			res.Differences = append(res.Differences, "paired GET: "+d)
-		}
+		res.absorb(getCmp, "paired GET: ", "paired-get:")
 		return false
 	}
 	for _, b := range getCmp.Bindings {
@@ -969,22 +1017,22 @@ func verifyContentLength(side string, obs identifierObservedAnswer, res *identif
 		return
 	}
 	if len(vals) != 1 {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s header:Content-Length has %d values, want 1", side, len(vals)))
+		res.differ(fmt.Sprintf("%s header:Content-Length has %d values, want 1", side, len(vals)), identifierOneSidedFact(side, "wire", "header:Content-Length", "Content-Length has more than one value", vals))
 		return
 	}
 	parsed, err := strconv.Atoi(strings.TrimSpace(vals[0]))
 	if err != nil || parsed < 0 {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s header:Content-Length %q invalid: %v", side, vals[0], err))
+		res.differ(fmt.Sprintf("%s header:Content-Length %q invalid: %v", side, vals[0], err), identifierOneSidedFact(side, "wire", "header:Content-Length", "Content-Length is not a length", vals))
 		return
 	}
 	if strings.EqualFold(obs.Method, http.MethodHead) {
 		if len(obs.Body) != 0 {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD response carried %d body bytes, want 0", side, len(obs.Body)))
+			res.differ(fmt.Sprintf("%s HEAD response carried %d body bytes, want 0", side, len(obs.Body)), identifierOneSidedFact(side, "wire", "$", "HEAD response carried body bytes", len(obs.Body)))
 		}
 		return
 	}
 	if parsed != len(obs.Body) {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s header:Content-Length=%d does not equal wire body bytes=%d", side, parsed, len(obs.Body)))
+		res.differ(fmt.Sprintf("%s header:Content-Length=%d does not equal wire body bytes=%d", side, parsed, len(obs.Body)), identifierOneSidedFact(side, "wire", "header:Content-Length", "Content-Length does not equal the wire body bytes", vals))
 	}
 }
 
@@ -994,22 +1042,22 @@ func verifyHTTPDate(side string, obs identifierObservedAnswer, res *identifierCo
 		return
 	}
 	if len(vals) != 1 {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s header:Date has %d values, want 1", side, len(vals)))
+		res.differ(fmt.Sprintf("%s header:Date has %d values, want 1", side, len(vals)), identifierOneSidedFact(side, "wire", "header:Date", "Date has more than one value", vals))
 		return
 	}
 	parsed, err := http.ParseTime(vals[0])
 	if err != nil {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s header:Date %q invalid HTTP-date: %v", side, vals[0], err))
+		res.differ(fmt.Sprintf("%s header:Date %q invalid HTTP-date: %v", side, vals[0], err), identifierOneSidedFact(side, "wire", "header:Date", "Date is not an HTTP-date", vals))
 		return
 	}
 	if !obs.ServerTime.IsZero() {
 		want := obs.ServerTime.UTC().Truncate(time.Second)
 		diff := parsed.UTC().Sub(want)
 		if diff < -time.Second || diff > time.Second {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s header:Date %s disagrees with server time %s", side, parsed.UTC().Format(http.TimeFormat), want.Format(http.TimeFormat)))
+			res.differ(fmt.Sprintf("%s header:Date %s disagrees with server time %s", side, parsed.UTC().Format(http.TimeFormat), want.Format(http.TimeFormat)), identifierOneSidedFact(side, "wire", "header:Date", "Date disagrees with the server time", vals))
 		}
 	} else if !obs.Window.containsHTTPDate(parsed) {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s header:Date %s outside operation window [%s, %s]", side, parsed.UTC().Format(http.TimeFormat), obs.Window.Start.UTC().Format(time.RFC3339), obs.Window.End.UTC().Format(time.RFC3339)))
+		res.differ(fmt.Sprintf("%s header:Date %s outside operation window [%s, %s]", side, parsed.UTC().Format(http.TimeFormat), obs.Window.Start.UTC().Format(time.RFC3339), obs.Window.End.UTC().Format(time.RFC3339)), identifierOneSidedFact(side, "wire", "header:Date", "Date outside the operation window", vals))
 	}
 }
 
@@ -1081,7 +1129,9 @@ func compareBodies(left, right identifierObservedAnswer, cfg identifierCompariso
 		}
 	}
 	if lHasLF != rHasLF && !allowEnvelope {
-		res.Differences = append(res.Differences, fmt.Sprintf("body trailing-LF mismatch: left=%v right=%v", lHasLF, rHasLF))
+		res.differ(fmt.Sprintf("body trailing-LF mismatch: left=%v right=%v", lHasLF, rHasLF), identifierDifferenceFact{
+			Kind: "body", Location: "$", Detail: "trailing-LF mismatch", Left: identifierFactOf(lHasLF), Right: identifierFactOf(rHasLF),
+		})
 	}
 
 	var lVal any
@@ -1094,7 +1144,10 @@ func compareBodies(left, right identifierObservedAnswer, cfg identifierCompariso
 	rVal, rErr := decodeStrictJSON(right.Body)
 	if lErr != nil || rErr != nil {
 		if !bytes.Equal(left.Body, right.Body) {
-			res.Differences = append(res.Differences, fmt.Sprintf("non-JSON body mismatch (left len=%d err=%v, right len=%d err=%v)", len(left.Body), lErr, len(right.Body), rErr))
+			res.differ(fmt.Sprintf("non-JSON body mismatch (left len=%d err=%v, right len=%d err=%v)", len(left.Body), lErr, len(right.Body), rErr), identifierDifferenceFact{
+				Kind: "body", Location: "$", Detail: "non-JSON body mismatch",
+				Left: identifierFactPresence(len(left.Body) > 0, left.Body), Right: identifierFactPresence(len(right.Body) > 0, right.Body),
+			})
 		}
 		return
 	}
@@ -1151,7 +1204,9 @@ func decodeStrictJSON(raw []byte) (any, error) {
 func compareJSONValues(path string, left, right any, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, r4ByPath map[string]identifierR4Permission, res *identifierComparisonResult) {
 	if perm, ok := r4ByPath[path]; ok {
 		if err := perm.Check(left, right); err != nil {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s failed R4 rule %s: %v", path, perm.RuleID, err))
+			res.differ(fmt.Sprintf("%s failed R4 rule %s: %v", path, perm.RuleID, err), identifierDifferenceFact{
+				Kind: "r4-permission", Location: path, Detail: "failed R4 rule " + perm.RuleID, Left: identifierFactOf(left), Right: identifierFactOf(right),
+			})
 		} else {
 			res.Bindings = append(res.Bindings, identifierBindingRecord{
 				Path: path, Kind: "r4-permission", Source: perm.RuleID,
@@ -1200,7 +1255,9 @@ func compareJSONValues(path string, left, right any, lObs, rObs identifierObserv
 
 	if cfg.ImmutablePaths[path] {
 		if !jsonEqualExact(left, right) {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s immutable replay value changed: left=%v right=%v", path, left, right))
+			res.differ(fmt.Sprintf("%s immutable replay value changed: left=%v right=%v", path, left, right), identifierDifferenceFact{
+				Kind: "json-immutable", Location: path, Detail: "immutable replay value changed", Left: identifierFactOf(left), Right: identifierFactOf(right),
+			})
 		}
 		return
 	}
@@ -1219,18 +1276,18 @@ func compareJSONValues(path string, left, right any, lObs, rObs identifierObserv
 	case map[string]any:
 		rv, ok := right.(map[string]any)
 		if !ok {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s type mismatch: left=object right=%T", path, right))
+			res.differ(fmt.Sprintf("%s type mismatch: left=object right=%T", path, right), identifierJSONFact("json-type", path, "type mismatch", left, right))
 			return
 		}
 		compareJSONObjects(path, lv, rv, lObs, rObs, cfg, r4ByPath, res)
 	case []any:
 		rv, ok := right.([]any)
 		if !ok {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s type mismatch: left=array right=%T", path, right))
+			res.differ(fmt.Sprintf("%s type mismatch: left=array right=%T", path, right), identifierJSONFact("json-type", path, "type mismatch", left, right))
 			return
 		}
 		if len(lv) != len(rv) {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s array length mismatch: left=%d right=%d", path, len(lv), len(rv)))
+			res.differ(fmt.Sprintf("%s array length mismatch: left=%d right=%d", path, len(lv), len(rv)), identifierJSONFact("json-array-length", path, "array length mismatch", left, right))
 			return
 		}
 		for i := range lv {
@@ -1238,9 +1295,13 @@ func compareJSONValues(path string, left, right any, lObs, rObs identifierObserv
 		}
 	default:
 		if !jsonEqualExact(left, right) {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch: left=%#v right=%#v", path, left, right))
+			res.differ(fmt.Sprintf("%s value mismatch: left=%#v right=%#v", path, left, right), identifierJSONFact("json-value", path, "value mismatch", left, right))
 		}
 	}
+}
+
+func identifierJSONFact(kind, path, detail string, left, right any) identifierDifferenceFact {
+	return identifierDifferenceFact{Kind: kind, Location: path, Detail: detail, Left: identifierFactOf(left), Right: identifierFactOf(right)}
 }
 
 type scopedCompatRule struct {
@@ -1318,11 +1379,15 @@ func compareJSONObjects(path string, lv, rv map[string]any, lObs, rObs identifie
 				})
 				continue
 			}
-			res.Differences = append(res.Differences, fmt.Sprintf("%s unexpected member on right", childPath))
+			res.differ(fmt.Sprintf("%s unexpected member on right", childPath), identifierDifferenceFact{
+				Kind: "json-member", Location: childPath, Detail: "unexpected member on right", Left: identifierFactPresence(false, nil), Right: identifierFactOf(rVal),
+			})
 			continue
 		}
 		if lOK && !rOK {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s missing member on right", childPath))
+			res.differ(fmt.Sprintf("%s missing member on right", childPath), identifierDifferenceFact{
+				Kind: "json-member", Location: childPath, Detail: "missing member on right", Left: identifierFactOf(lVal), Right: identifierFactPresence(false, nil),
+			})
 			continue
 		}
 		if path == "$" && k == "write_recipients" {
@@ -1501,7 +1566,7 @@ func compareBoundIDValue(path string, left, right any, declaredSource string, bi
 	ls, lok := jsonScalarString(left)
 	rs, rok := jsonScalarString(right)
 	if !lok || !rok {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s id-bound path must hold string/integer, got left=%T right=%T", path, left, right))
+		res.differ(fmt.Sprintf("%s id-bound path must hold string/integer, got left=%T right=%T", path, left, right), identifierGeneratedFact("generated-id", path, "id-bound path must hold a string or integer", left, right))
 		return
 	}
 	if src, ok := binder.match(ls, rs); ok {
@@ -1510,7 +1575,11 @@ func compareBoundIDValue(path string, left, right any, declaredSource string, bi
 		})
 		return
 	}
-	res.Differences = append(res.Differences, fmt.Sprintf("%s unbound or non-bijective generated id (%s): left=%q right=%q", path, declaredSource, ls, rs))
+	res.differ(fmt.Sprintf("%s unbound or non-bijective generated id (%s): left=%q right=%q", path, declaredSource, ls, rs), identifierGeneratedFact("generated-id", path, "unbound or non-bijective generated id", left, right))
+}
+
+func identifierGeneratedFact(kind, path, detail string, left, right any) identifierDifferenceFact {
+	return identifierDifferenceFact{Kind: kind, Location: path, Detail: detail, Left: identifierFactGenerated(left), Right: identifierFactGenerated(right)}
 }
 
 func jsonScalarString(v any) (string, bool) {
@@ -1528,32 +1597,32 @@ func compareTimestampValue(path string, left, right any, lWin, rWin identifierTi
 	ls, lok := left.(string)
 	rs, rok := right.(string)
 	if !lok || !rok {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s timestamp must be RFC3339 string, got left=%T right=%T", path, left, right))
+		res.differ(fmt.Sprintf("%s timestamp must be RFC3339 string, got left=%T right=%T", path, left, right), identifierGeneratedFact("timestamp", path, "timestamp must be an RFC3339 string", left, right))
 		return
 	}
 	if bind.ImmutableReplay {
 		if ls != rs {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s immutable replay timestamp changed: left=%q right=%q", path, ls, rs))
+			res.differ(fmt.Sprintf("%s immutable replay timestamp changed: left=%q right=%q", path, ls, rs), identifierGeneratedFact("timestamp", path, "immutable replay timestamp changed", left, right))
 		}
 		return
 	}
 	lt, lErr := time.Parse(time.RFC3339Nano, ls)
 	rt, rErr := time.Parse(time.RFC3339Nano, rs)
 	if lErr != nil || rErr != nil {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s invalid RFC3339Nano timestamp: leftErr=%v rightErr=%v", path, lErr, rErr))
+		res.differ(fmt.Sprintf("%s invalid RFC3339Nano timestamp: leftErr=%v rightErr=%v", path, lErr, rErr), identifierGeneratedFact("timestamp", path, "invalid RFC3339Nano timestamp", left, right))
 		return
 	}
 	if !bind.LeftExpected.IsZero() && !lt.Equal(bind.LeftExpected) {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s left timestamp %s does not match source column %s (%s)", path, ls, bind.SourceColumn, bind.LeftExpected.Format(time.RFC3339Nano)))
+		res.differ(fmt.Sprintf("%s left timestamp %s does not match source column %s (%s)", path, ls, bind.SourceColumn, bind.LeftExpected.Format(time.RFC3339Nano)), identifierGeneratedFact("timestamp", path, "left timestamp does not match its source column", left, right))
 		return
 	}
 	if !bind.RightExpected.IsZero() && !rt.Equal(bind.RightExpected) {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s right timestamp %s does not match source column %s (%s)", path, rs, bind.SourceColumn, bind.RightExpected.Format(time.RFC3339Nano)))
+		res.differ(fmt.Sprintf("%s right timestamp %s does not match source column %s (%s)", path, rs, bind.SourceColumn, bind.RightExpected.Format(time.RFC3339Nano)), identifierGeneratedFact("timestamp", path, "right timestamp does not match its source column", left, right))
 		return
 	}
 	if bind.Preexisting {
 		if bind.SourceColumn == "" || bind.LeftExpected.IsZero() || bind.RightExpected.IsZero() {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s preexisting timestamp requires both source-column values", path))
+			res.differ(fmt.Sprintf("%s preexisting timestamp requires both source-column values", path), identifierGeneratedFact("timestamp", path, "preexisting timestamp requires both source-column values", left, right))
 			return
 		}
 		res.Bindings = append(res.Bindings, identifierBindingRecord{
@@ -1562,11 +1631,11 @@ func compareTimestampValue(path string, left, right any, lWin, rWin identifierTi
 		return
 	}
 	if !lWin.contains(lt) {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s left timestamp %s outside operation window", path, ls))
+		res.differ(fmt.Sprintf("%s left timestamp %s outside operation window", path, ls), identifierGeneratedFact("timestamp", path, "left timestamp outside the operation window", left, right))
 		return
 	}
 	if !rWin.contains(rt) {
-		res.Differences = append(res.Differences, fmt.Sprintf("%s right timestamp %s outside operation window", path, rs))
+		res.differ(fmt.Sprintf("%s right timestamp %s outside operation window", path, rs), identifierGeneratedFact("timestamp", path, "right timestamp outside the operation window", left, right))
 		return
 	}
 	res.Bindings = append(res.Bindings, identifierBindingRecord{
@@ -1597,11 +1666,14 @@ func compareStorageSnapshots(left, right map[string]string, cfg identifierCompar
 		lv, lok := left[k]
 		rv, rok := right[k]
 		if lok != rok {
-			res.Differences = append(res.Differences, fmt.Sprintf("storage:%s presence mismatch: left=%v right=%v", k, lok, rok))
+			res.differ(fmt.Sprintf("storage:%s presence mismatch: left=%v right=%v", k, lok, rok), identifierDifferenceFact{
+				Kind: "storage", Location: "storage:" + k, Detail: "table digest presence mismatch",
+				Left: identifierFactPresence(lok, lv), Right: identifierFactPresence(rok, rv),
+			})
 			continue
 		}
 		if lv != rv {
-			res.Differences = append(res.Differences, fmt.Sprintf("storage:%s digest mismatch: left=%s right=%s", k, lv, rv))
+			res.differ(fmt.Sprintf("storage:%s digest mismatch: left=%s right=%s", k, lv, rv), identifierGeneratedFact("storage", "storage:"+k, "table digest mismatch", lv, rv))
 		}
 	}
 }
@@ -1626,7 +1698,10 @@ func compareEffectCounters(left, right map[string]int64, res *identifierComparis
 		lv, lok := left[k]
 		rv, rok := right[k]
 		if lok != rok || lv != rv {
-			res.Differences = append(res.Differences, fmt.Sprintf("effect:%s mismatch: left=%d(%v) right=%d(%v)", k, lv, lok, rv, rok))
+			res.differ(fmt.Sprintf("effect:%s mismatch: left=%d(%v) right=%d(%v)", k, lv, lok, rv, rok), identifierDifferenceFact{
+				Kind: "effect", Location: "effect:" + k, Detail: "effect count mismatch",
+				Left: identifierFactPresence(lok, lv), Right: identifierFactPresence(rok, rv),
+			})
 		}
 	}
 }
@@ -3889,6 +3964,271 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("difference-inventory-records-without-protected-values", func(t *testing.T) {
+		tok := identifierSideTokenPair{FieldID: "title", Left: "INVSIDELEFTTOKEN", Right: "INVSIDERIGHTTOKEN"}
+		protected := tok.Left + "\r" + tok.Right
+		swapped := tok.Right + "\r" + tok.Left
+		const fixtureWord = "acmefixture"
+		answer := func(ts time.Time, body string, extra map[string]string) identifierObservedAnswer {
+			h := http.Header{
+				"Content-Type":   {"application/json"},
+				"Content-Length": {strconv.Itoa(len(body))},
+				"Date":           {ts.UTC().Format(http.TimeFormat)},
+			}
+			for k, v := range extra {
+				h.Set(k, v)
+			}
+			return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated, Header: h, Body: []byte(body), Window: window, ServerTime: ts}
+		}
+		mustBody := func(v map[string]any) string {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(raw) + "\n"
+		}
+		readLines := func(t *testing.T, path string) []map[string]any {
+			t.Helper()
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []map[string]any
+			for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+				if line == "" {
+					continue
+				}
+				var rec map[string]any
+				if err := json.Unmarshal([]byte(line), &rec); err != nil {
+					t.Fatalf("%s: %v", path, err)
+				}
+				out = append(out, rec)
+			}
+			return out
+		}
+		recordAt := func(t *testing.T, recs []map[string]any, location string) map[string]any {
+			t.Helper()
+			for _, rec := range recs {
+				if rec["location"] == location {
+					return rec
+				}
+			}
+			t.Fatalf("no difference record at %s in %v", location, recs)
+			return nil
+		}
+		side := func(rec map[string]any, name string) map[string]any { return rec[name].(map[string]any) }
+
+		t.Run("unexplained-difference-produces-a-record", func(t *testing.T) {
+			dir := t.TempDir()
+			inv, err := newIdentifierDifferenceInventory(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wObs := answer(leftTime, mustBody(map[string]any{"id": "0195d1a0-3242-7000-8000-0000000000a1", "title": protected, "state": "open"}), nil)
+			bObs := answer(rightTime, mustBody(map[string]any{"id": "0195d1a0-3242-7000-8000-0000000000a1", "title": swapped, "state": "open", "needs": []any{}}), map[string]string{"Cache-Control": "no-store"})
+			cfg := identifierComparisonConfig{Mode: compareWToB}
+			unrecorded := compareIdentifierAnswers(wObs, bObs, cfg)
+
+			fake := &fakeInventoryT{name: "TestIdentifierRefusalsLive/r4/inventory-control/write"}
+			inv.bind(fake, "request")
+			res := compareIdentifierAnswers(wObs, bObs, cfg)
+			bToH := compareIdentifierAnswers(wObs, bObs, identifierComparisonConfig{Mode: compareBToH})
+			fake.end()
+			if res.Equal || !slices.Equal(res.Differences, unrecorded.Differences) {
+				t.Fatalf("recording must not change the comparison: recorded=%v unrecorded=%v", res.Differences, unrecorded.Differences)
+			}
+			if bToH.Equal || !slices.Equal(bToH.Differences, unrecorded.Differences) {
+				t.Fatalf("B-to-H comparison must keep every difference: %v", bToH.Differences)
+			}
+			if _, err := inv.writeSummary(map[string]string{"mode": "unit"}); err != nil {
+				t.Fatal(err)
+			}
+
+			recs := readLines(t, filepath.Join(dir, idRefInventoryDifferencesFile))
+			if len(recs) != len(res.Differences) {
+				t.Fatalf("got %d records for %d W-to-B differences (B-to-H must not be recorded): %v", len(recs), len(res.Differences), recs)
+			}
+			for _, rec := range recs {
+				if rec["case_id"] != fake.name || rec["mode"] != string(compareWToB) || rec["compat_list"] != wToBCompatibilityListV1Version {
+					t.Fatalf("record lacks case, mode or list version: %v", rec)
+				}
+			}
+			needs := recordAt(t, recs, "$.needs")
+			if needs["kind"] != "json-member" || side(needs, "left")["class"] != idRefInventoryClassAbsent || side(needs, "right")["class"] != idRefInventoryClassLiteral || fmt.Sprint(side(needs, "right")["literal"]) != "[]" {
+				t.Fatalf("added empty array must be recorded as absent on W and the literal [] on B: %v", needs)
+			}
+			cache := recordAt(t, recs, "header:Cache-Control")
+			if side(cache, "left")["present"] != false || fmt.Sprint(side(cache, "right")["literal"]) != "[no-store]" {
+				t.Fatalf("added header must be recorded with its literal value: %v", cache)
+			}
+			title := recordAt(t, recs, "$.title")
+			for _, name := range []string{"left", "right"} {
+				s := side(title, name)
+				if s["class"] != idRefInventoryClassFixture || s["literal"] != nil || len(s["sha256"].(string)) != 16 {
+					t.Fatalf("protected value must be recorded as fixture-bound with a digest only: %v", title)
+				}
+			}
+			cases := readLines(t, filepath.Join(dir, idRefInventoryCasesFile))
+			if len(cases) != 1 || cases[0]["status"] != "compared" || cases[0]["w_to_b_comparisons"] != float64(1) || cases[0]["unexplained_differences"] != float64(len(recs)) {
+				t.Fatalf("compared case record must count the one W-to-B comparison and its differences: %v", cases)
+			}
+		})
+
+		t.Run("protected-value-never-appears-in-a-record", func(t *testing.T) {
+			dir := t.TempDir()
+			inv, err := newIdentifierDifferenceInventory(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inv.protect(fixtureWord)
+			fake := &fakeInventoryT{name: "TestIdentifierRefusalsLive/r4/inventory-control/protected"}
+			inv.bind(fake, "request")
+
+			wAns := answer(leftTime, mustBody(map[string]any{"owner": fixtureWord, "title": protected}), map[string]string{"Link": "</api/v1/x/" + protected + ">"})
+			bAns := answer(rightTime, mustBody(map[string]any{"owner": fixtureWord + "s", "title": swapped}), map[string]string{"Link": "</api/v1/x/" + swapped + ">"})
+			leakingRule := identifierCompatibilityRule{ID: "WB-1", Version: wToBCompatibilityListV1Version, WireCheck: func(_, _ identifierObservedAnswer, _ *identifierComparisonResult) error {
+				return fmt.Errorf("wire check saw %q", protected)
+			}}
+			if res := compareIdentifierAnswers(wAns, bAns, identifierComparisonConfig{Mode: compareWToB, CompatRules: []identifierCompatibilityRule{leakingRule}}); res.Equal {
+				t.Fatal("answers carrying protected differences must not compare equal")
+			}
+			w := r4Observation{Role: "W", Window: window,
+				Answers: map[string]identifierObservedAnswer{"claim": wAns},
+				Tables: map[string][]r4TableRow{
+					"events": {{Key: "id=1", Columns: map[string]any{"payload": map[string]any{protected: "kept", "title": protected}}}},
+					"issues": {{Key: "key=" + protected, Columns: map[string]any{"title": protected}}},
+				},
+				Logs:   map[string][]r4LogEntry{"dispatch": {{Attrs: map[string]any{"msg": "expiry notice for " + protected}}}},
+				Probes: map[string]int64{"listener_sends": 1},
+			}
+			b := r4Observation{Role: "B", Window: window,
+				Answers: map[string]identifierObservedAnswer{"claim": bAns},
+				Tables: map[string][]r4TableRow{
+					"events": {{Key: "id=1", Columns: map[string]any{"payload": map[string]any{protected: "changed", "title": swapped, "needs": []any{}}}}},
+					"issues": {{Key: "key=" + swapped, Columns: map[string]any{"title": swapped}}},
+				},
+				Logs:   map[string][]r4LogEntry{"dispatch": {{Attrs: map[string]any{"msg": "expiry notice for " + swapped}}}},
+				Probes: map[string]int64{"listener_sends": 2},
+			}
+			if res := compareR4WToB(w, b, r4ComparisonConfig{}); res.Equal {
+				t.Fatal("observations carrying protected differences must not compare equal")
+			}
+			fake.end()
+			if _, err := inv.writeSummary(map[string]string{"mode": "unit"}); err != nil {
+				t.Fatal(err)
+			}
+
+			recs := readLines(t, filepath.Join(dir, idRefInventoryDifferencesFile))
+			for _, location := range []string{"table:events[#" + sha256HexString("id=1")[:12] + "].payload.needs", "log:dispatch[0].msg", "effect:listener_sends", "answer:claim:header:Link", "answer:claim:$.owner"} {
+				recordAt(t, recs, location)
+			}
+			if owner := recordAt(t, recs, "answer:claim:$.owner"); side(owner, "left")["class"] != idRefInventoryClassFixture {
+				t.Fatalf("a registered fixture value must be classed fixture-bound, not printed: %v", owner)
+			}
+			if !slices.ContainsFunc(recs, func(rec map[string]any) bool {
+				return rec["kind"] == "compat-rule" && strings.Contains(rec["detail"].(string), "WB-1") && len(rec["message_sha256"].(string)) == 16
+			}) {
+				t.Fatalf("a rule failure without a structured check must still be recorded, naming its rule: %v", recs)
+			}
+			for _, name := range []string{idRefInventoryDifferencesFile, idRefInventoryCasesFile, idRefInventorySummaryFile} {
+				data, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, raw := range []string{tok.Left, tok.Right, fixtureWord} {
+					if bytes.Contains(data, []byte(raw)) {
+						t.Fatalf("%s holds a protected value (sha256=%s)", name, sha256HexString(raw)[:16])
+					}
+				}
+				lines := strings.Split(string(data), "\n")
+				if findings := scanDispatchLogLines(lines, identifierLeakScanConfig{CaseID: "inventory/" + name, Tokens: []identifierSideTokenPair{tok}}); len(findings) != 0 {
+					t.Fatalf("%s: layered scanner found protected side tokens: %s", name, formatLeakFindingsSummary(findings))
+				}
+			}
+		})
+
+		t.Run("case-ending-before-comparison-yields-not-compared", func(t *testing.T) {
+			dir := t.TempDir()
+			inv, err := newIdentifierDifferenceInventory(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent := &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam"}
+			inv.bind(parent, "family")
+			ends := []struct {
+				fake   *fakeInventoryT
+				phase  string
+				noWToB string
+				reason string
+			}{
+				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/start", failed: true}, phase: "start", reason: "ended-by-start-failure"},
+				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/migration", failed: true}, phase: "migration", reason: "ended-by-migration-failure"},
+				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/sign-in", failed: true}, phase: "sign-in", reason: "ended-by-sign-in-failure"},
+				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/snapshot", failed: true}, phase: "snapshot", reason: "ended-by-harness-failure"},
+				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/skipped", skipped: true}, phase: "request", reason: "skipped"},
+				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/refusal-build/x/lone-cr"}, phase: "request", noWToB: "refusal-build compares B to H", reason: idRefInventoryNoWToBReason},
+			}
+			for _, e := range ends {
+				inv.bind(e.fake, e.phase)
+				if e.noWToB != "" {
+					inv.markNoWToB(inv.bind(e.fake, ""), e.noWToB)
+				}
+				e.fake.end()
+			}
+			parent.end()
+			inv.notComparedCase("inventory/issue-labels-create-v9", "not-built-at-head", "no registered builder")
+			sum, err := inv.writeSummary(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cases := readLines(t, filepath.Join(dir, idRefInventoryCasesFile))
+			byID := map[string]map[string]any{}
+			for _, rec := range cases {
+				byID[rec["case_id"].(string)] = rec
+			}
+			if _, ok := byID[parent.name]; ok {
+				t.Fatalf("a case whose subtests are cases must not be listed itself: %v", byID[parent.name])
+			}
+			for _, e := range ends {
+				rec, ok := byID[e.fake.name]
+				if !ok || rec["status"] != "not-compared" || rec["reason"] != e.reason {
+					t.Fatalf("%s must be listed as not compared with reason %s, got %v", e.fake.name, e.reason, rec)
+				}
+			}
+			if rec := byID["inventory/issue-labels-create-v9"]; rec == nil || rec["reason"] != "not-built-at-head" {
+				t.Fatalf("an entry with no builder must be listed as not built at this head: %v", rec)
+			}
+			if sum.CasesCompared != 0 || sum.CasesNotCompared != len(ends)+1 || sum.NotComparedByReason["not-built-at-head"] != 1 {
+				t.Fatalf("summary must count every not-compared case by reason: %+v", sum)
+			}
+			if data, err := os.ReadFile(filepath.Join(dir, idRefInventoryCasesFile)); err != nil || sum.Files[idRefInventoryCasesFile] != sha256HexString(string(data)) {
+				t.Fatalf("summary must hold the cases file digest (err=%v)", err)
+			}
+			if _, err := newIdentifierDifferenceInventory(dir); err == nil {
+				t.Fatal("a directory holding an earlier run's summary must be refused")
+			}
+		})
+	})
+}
+
+type fakeInventoryT struct {
+	name     string
+	failed   bool
+	skipped  bool
+	cleanups []func()
+}
+
+func (f *fakeInventoryT) Name() string      { return f.name }
+func (f *fakeInventoryT) Failed() bool      { return f.failed }
+func (f *fakeInventoryT) Skipped() bool     { return f.skipped }
+func (f *fakeInventoryT) Cleanup(fn func()) { f.cleanups = append(f.cleanups, fn) }
+
+func (f *fakeInventoryT) end() {
+	for i := len(f.cleanups) - 1; i >= 0; i-- {
+		f.cleanups[i]()
+	}
 }
 
 type r4TransformKind string
@@ -4080,6 +4420,10 @@ func compareR4Triple(w *r4Observation, b, h r4Observation, wToBCfg, bToHCfg r4Co
 
 func logR4ComparisonSummary(t *testing.T, caseID string, result r4TripleComparisonResult) {
 	t.Helper()
+	identifierInventoryLabel(t, caseID)
+	if !result.WObserved {
+		identifierInventoryNoWToB(t, "W was not observed for this R4 case")
+	}
 	wStatus := "unobserved"
 	if result.WObserved && result.WToB != nil {
 		wStatus = fmt.Sprintf("equal=%t bindings=%d diffs=%d compat=%s",
@@ -4090,6 +4434,12 @@ func logR4ComparisonSummary(t *testing.T, caseID string, result r4TripleComparis
 }
 
 func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) identifierComparisonResult {
+	res := compareR4ObservationsUnrecorded(left, right, cfg)
+	identifierInventoryObserve("r4-observations", &res)
+	return res
+}
+
+func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4ComparisonConfig) identifierComparisonResult {
 	res := identifierComparisonResult{Mode: cfg.Mode}
 	if cfg.Mode == compareWToB || cfg.Mode == compareWToH {
 		res.CompatList = wToBCompatibilityListV1Version
@@ -4269,7 +4619,10 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 		lAns, lOK := left.Answers[name]
 		rAns, rOK := right.Answers[name]
 		if !lOK || !rOK {
-			res.Differences = append(res.Differences, fmt.Sprintf("answer:%s presence mismatch: left=%t right=%t", name, lOK, rOK))
+			res.differ(fmt.Sprintf("answer:%s presence mismatch: left=%t right=%t", name, lOK, rOK), identifierDifferenceFact{
+				Kind: "answer", Location: "answer:" + name, Detail: "answer presence mismatch",
+				Left: identifierFactPresence(lOK, lAns.Status), Right: identifierFactPresence(rOK, rAns.Status),
+			})
 			continue
 		}
 		ansCfg := cfg.AnswerConfigs[name]
@@ -4283,14 +4636,12 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 		if perms := answerPerms[name]; len(perms) > 0 {
 			ansCfg.R4Permissions = append(slices.Clone(ansCfg.R4Permissions), perms...)
 		}
-		ansRes := compareIdentifierAnswers(lAns, rAns, ansCfg)
+		ansRes := compareIdentifierAnswersUnrecorded(lAns, rAns, ansCfg)
 		for _, b := range ansRes.Bindings {
 			b.Path = "answer:" + name + ":" + b.Path
 			res.Bindings = append(res.Bindings, b)
 		}
-		for _, d := range ansRes.Differences {
-			res.Differences = append(res.Differences, fmt.Sprintf("answer:%s: %s", name, d))
-		}
+		res.absorb(ansRes, "answer:"+name+": ", "answer:"+name+":")
 	}
 }
 
@@ -4300,7 +4651,10 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 		lRows, lOK := left.Tables[table]
 		rRows, rOK := right.Tables[table]
 		if !lOK || !rOK {
-			res.Differences = append(res.Differences, fmt.Sprintf("table:%s presence mismatch: left=%t right=%t", table, lOK, rOK))
+			res.differ(fmt.Sprintf("table:%s presence mismatch: left=%t right=%t", table, lOK, rOK), identifierDifferenceFact{
+				Kind: "table", Location: "table:" + table, Detail: "table presence mismatch",
+				Left: identifierFactPresence(lOK, len(lRows)), Right: identifierFactPresence(rOK, len(rRows)),
+			})
 			continue
 		}
 		lByKey, lDup := indexR4TableRows(lRows)
@@ -4325,7 +4679,10 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 			lRow := lByKey[lKey]
 			rKey, ok := resolveR4RightRowKey(lKey, rByKey, cfg.IDBinder)
 			if !ok {
-				res.Differences = append(res.Differences, fmt.Sprintf("table:%s[%s] missing on right", table, lKey))
+				res.differ(fmt.Sprintf("table:%s[%s] missing on right", table, lKey), identifierDifferenceFact{
+					Kind: "table-row", Location: fmt.Sprintf("table:%s[%s]", table, lKey), Detail: "row missing on right",
+					Left: identifierFactOf(lRow.Columns), Right: identifierFactPresence(false, nil),
+				})
 				continue
 			}
 			if matchedRight[rKey] {
@@ -4360,7 +4717,10 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 		}
 		slices.Sort(rKeys)
 		for _, extra := range rKeys {
-			res.Differences = append(res.Differences, fmt.Sprintf("table:%s[%s] unexpected extra row on right", table, extra))
+			res.differ(fmt.Sprintf("table:%s[%s] unexpected extra row on right", table, extra), identifierDifferenceFact{
+				Kind: "table-row", Location: fmt.Sprintf("table:%s[%s]", table, extra), Detail: "unexpected extra row on right",
+				Left: identifierFactPresence(false, nil), Right: identifierFactOf(rByKey[extra].Columns),
+			})
 		}
 	}
 }
@@ -4443,11 +4803,17 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 		lEntries, lOK := left.Logs[stream]
 		rEntries, rOK := right.Logs[stream]
 		if !lOK || !rOK {
-			res.Differences = append(res.Differences, fmt.Sprintf("log:%s presence mismatch: left=%t right=%t", stream, lOK, rOK))
+			res.differ(fmt.Sprintf("log:%s presence mismatch: left=%t right=%t", stream, lOK, rOK), identifierDifferenceFact{
+				Kind: "log", Location: "log:" + stream, Detail: "log stream presence mismatch",
+				Left: identifierFactPresence(lOK, len(lEntries)), Right: identifierFactPresence(rOK, len(rEntries)),
+			})
 			continue
 		}
 		if len(lEntries) != len(rEntries) {
-			res.Differences = append(res.Differences, fmt.Sprintf("log:%s line count mismatch: left=%d right=%d", stream, len(lEntries), len(rEntries)))
+			res.differ(fmt.Sprintf("log:%s line count mismatch: left=%d right=%d", stream, len(lEntries), len(rEntries)), identifierDifferenceFact{
+				Kind: "log", Location: "log:" + stream, Detail: "log line count mismatch",
+				Left: identifierFactOf(len(lEntries)), Right: identifierFactOf(len(rEntries)),
+			})
 			continue
 		}
 		for idx := range lEntries {
@@ -4478,7 +4844,10 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 						rv = rVal
 					}
 					if err := verifyR4Transform(perm, lv, rv); err != nil {
-						res.Differences = append(res.Differences, fmt.Sprintf("%s failed R4 rule %s: %v", path, perm.RuleID, err))
+						res.differ(fmt.Sprintf("%s failed R4 rule %s: %v", path, perm.RuleID, err), identifierDifferenceFact{
+							Kind: "r4-permission", Location: path, Detail: "failed R4 rule " + perm.RuleID,
+							Left: identifierFactPresence(lHas, lVal), Right: identifierFactPresence(rHas, rVal),
+						})
 					} else {
 						res.Bindings = append(res.Bindings, identifierBindingRecord{
 							Path: path, Kind: "r4-transform:" + string(perm.Kind), Source: perm.RuleID,
@@ -4487,7 +4856,10 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 					continue
 				}
 				if !lHas || !rHas {
-					res.Differences = append(res.Differences, fmt.Sprintf("%s presence mismatch: left=%t right=%t", path, lHas, rHas))
+					res.differ(fmt.Sprintf("%s presence mismatch: left=%t right=%t", path, lHas, rHas), identifierDifferenceFact{
+						Kind: "log", Location: path, Detail: "log attribute presence mismatch",
+						Left: identifierFactPresence(lHas, lVal), Right: identifierFactPresence(rHas, rVal),
+					})
 					continue
 				}
 				attrKey := stream + "." + attr
@@ -5588,4 +5960,989 @@ func wb8DirectMessagePendingRead(callerSession, originalSession string) identifi
 func wb8DirectMessageListener503(callerSession, originalSession string) identifierCompatibilityRule {
 	wantErr := fmt.Sprintf("the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery: envoy listener unavailable: GET /v1/sessions/%s/successors returned 503: envoy: the message bus did not answer", originalSession, originalSession)
 	return wb8DirectMessage503Rule(callerSession, wantErr)
+}
+
+// identifierDifferenceInventoryEnv names a directory where every W-to-B comparison records each
+// unexplained difference, and every case records whether it was compared, for the collect-all
+// W-to-B list evidence (dispatch://LINUX-3242/comment/37988f2b-9598-4e54-a18a-3949a93d0fcc). The
+// records are evidence only: comparison results, assertions and B-to-H comparisons are unchanged.
+const identifierDifferenceInventoryEnv = "IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY"
+
+const (
+	idRefInventoryDifferencesFile = "differences.jsonl"
+	idRefInventoryCasesFile       = "cases.jsonl"
+	idRefInventorySummaryFile     = "summary.json"
+
+	idRefInventoryClassAbsent    = "absent"
+	idRefInventoryClassLiteral   = "literal"
+	idRefInventoryClassStructure = "structure"
+	idRefInventoryClassText      = "text"
+	idRefInventoryClassGenerated = "generated"
+	idRefInventoryClassFixture   = "fixture-bound"
+
+	idRefInventoryNoWToBReason = "no-w-to-b-comparison-in-case"
+)
+
+// identifierDifferenceFact is the structured form of one entry of
+// identifierComparisonResult.Differences, kept beside the message so the inventory records what
+// differs without printing the message, whose values may be protected.
+type identifierDifferenceFact struct {
+	index    int
+	Kind     string
+	Location string
+	Detail   string
+	Left     identifierFactSide
+	Right    identifierFactSide
+}
+
+// identifierFactSide is one side of a difference. Observed is false where the check reads only
+// the other side (a one-sided wire invariant) or reports no value.
+type identifierFactSide struct {
+	Observed  bool
+	Present   bool
+	Value     any
+	Generated bool
+}
+
+func identifierFactOf(v any) identifierFactSide {
+	return identifierFactSide{Observed: true, Present: true, Value: v}
+}
+
+func identifierFactPresence(present bool, v any) identifierFactSide {
+	if !present {
+		return identifierFactSide{Observed: true}
+	}
+	return identifierFactOf(v)
+}
+
+func identifierFactGenerated(v any) identifierFactSide {
+	side := identifierFactOf(v)
+	side.Generated = true
+	return side
+}
+
+func (res *identifierComparisonResult) differ(msg string, fact identifierDifferenceFact) {
+	fact.index = len(res.Differences)
+	res.Differences = append(res.Differences, msg)
+	res.facts = append(res.facts, fact)
+}
+
+// absorb appends a nested comparison's differences under msgPrefix, keeping their facts with
+// locPrefix on each location.
+func (res *identifierComparisonResult) absorb(inner identifierComparisonResult, msgPrefix, locPrefix string) {
+	base := len(res.Differences)
+	for _, d := range inner.Differences {
+		res.Differences = append(res.Differences, msgPrefix+d)
+	}
+	for _, f := range inner.facts {
+		f.index += base
+		f.Location = locPrefix + f.Location
+		res.facts = append(res.facts, f)
+	}
+}
+
+// identifierInventoryT is the part of *testing.T the inventory reads; the comparator self-test
+// supplies a fake so a case can end before comparison without failing the test.
+type identifierInventoryT interface {
+	Name() string
+	Failed() bool
+	Skipped() bool
+	Cleanup(func())
+}
+
+type identifierInventoryCase struct {
+	inv         *identifierDifferenceInventory
+	id          string
+	t           identifierInventoryT
+	phase       string
+	noWToB      string
+	labels      []string
+	comparisons int
+	differences int
+	hasChild    bool
+	finished    bool
+	goroutines  []uint64
+}
+
+type identifierInventorySide struct {
+	Role     string          `json:"role"`
+	Observed bool            `json:"observed"`
+	Present  bool            `json:"present"`
+	Type     string          `json:"type,omitempty"`
+	Class    string          `json:"class,omitempty"`
+	Literal  json.RawMessage `json:"literal,omitempty"`
+	Length   int             `json:"length,omitempty"`
+	SHA256   string          `json:"sha256,omitempty"`
+	Keys     []string        `json:"keys,omitempty"`
+}
+
+type identifierDifferenceRecord struct {
+	Record        string                   `json:"record"`
+	Mode          identifierComparisonMode `json:"mode"`
+	CompatList    string                   `json:"compat_list,omitempty"`
+	CaseID        string                   `json:"case_id"`
+	Comparison    int                      `json:"comparison"`
+	Comparator    string                   `json:"comparator"`
+	Area          string                   `json:"area"`
+	Kind          string                   `json:"kind"`
+	Location      string                   `json:"location"`
+	LocationGroup string                   `json:"location_group"`
+	Detail        string                   `json:"detail"`
+	Left          identifierInventorySide  `json:"left"`
+	Right         identifierInventorySide  `json:"right"`
+	MessageSHA256 string                   `json:"message_sha256"`
+}
+
+type identifierInventoryCaseRecord struct {
+	Record      string   `json:"record"`
+	CaseID      string   `json:"case_id"`
+	Status      string   `json:"status"`
+	Reason      string   `json:"reason,omitempty"`
+	Detail      string   `json:"detail,omitempty"`
+	Comparisons int      `json:"w_to_b_comparisons"`
+	Differences int      `json:"unexplained_differences"`
+	Failed      bool     `json:"failed"`
+	Skipped     bool     `json:"skipped"`
+	LastPhase   string   `json:"last_phase,omitempty"`
+	Labels      []string `json:"labels,omitempty"`
+}
+
+type identifierInventorySideShape struct {
+	Role     string `json:"role"`
+	Observed bool   `json:"observed"`
+	Present  bool   `json:"present"`
+	Type     string `json:"type,omitempty"`
+	Class    string `json:"class,omitempty"`
+}
+
+type identifierInventoryGroup struct {
+	Mode       identifierComparisonMode     `json:"mode"`
+	Comparator string                       `json:"comparator"`
+	Area       string                       `json:"area"`
+	Kind       string                       `json:"kind"`
+	Location   string                       `json:"location_group"`
+	Detail     string                       `json:"detail"`
+	Left       identifierInventorySideShape `json:"left"`
+	Right      identifierInventorySideShape `json:"right"`
+	Count      int                          `json:"count"`
+	CaseCount  int                          `json:"case_count"`
+	Cases      []string                     `json:"cases"`
+	caseSet    map[string]bool
+}
+
+type identifierInventorySummary struct {
+	Record              string                      `json:"record"`
+	CompatList          string                      `json:"compat_list"`
+	Run                 map[string]string           `json:"run,omitempty"`
+	Comparisons         int                         `json:"w_to_b_comparisons"`
+	Differences         int                         `json:"unexplained_differences"`
+	CasesCompared       int                         `json:"cases_compared"`
+	CasesNotCompared    int                         `json:"cases_not_compared"`
+	NotComparedByReason map[string]int              `json:"not_compared_by_reason"`
+	UnattributedCases   int                         `json:"unattributed_cases"`
+	Groups              []*identifierInventoryGroup `json:"difference_groups"`
+	Files               map[string]string           `json:"files_sha256"`
+	WriteErrors         int                         `json:"write_errors"`
+}
+
+// identifierDifferenceInventory writes differences.jsonl and cases.jsonl as comparisons and cases
+// end, so a run that stops early keeps every record written before the stop, and summary.json at
+// the end. No record holds a compared value except an exact literal (identifierInventorySide).
+type identifierDifferenceInventory struct {
+	dir          string
+	mu           sync.Mutex
+	diffs        *os.File
+	cases        *os.File
+	closed       bool
+	writeErr     error
+	writeErrs    int
+	byID         map[string]*identifierInventoryCase
+	prefixes     map[string]bool
+	protected    map[string]bool
+	comparisons  int
+	differences  int
+	compared     int
+	notCompared  map[string]int
+	groups       map[string]*identifierInventoryGroup
+	unattributed map[uint64]*identifierInventoryCase
+}
+
+// idRefInventoryState binds goroutines to cases: the comparator takes no *testing.T and families
+// outside the core call it directly, so the case a comparison belongs to is the case whose test
+// last touched a core helper on that goroutine (each test runs on a goroutine of its own).
+var idRefInventoryState struct {
+	once     sync.Once
+	global   *identifierDifferenceInventory
+	err      error
+	active   atomic.Int32
+	bindings sync.Map
+}
+
+var (
+	idRefInventoryUpperCodeRe  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	idRefInventoryLowerWordRe  = regexp.MustCompile(`^[a-z][a-z_]{0,31}$`)
+	idRefInventoryEventNameRe  = regexp.MustCompile(`^[a-z][a-z_]*(\.[a-z][a-z_]*){1,4}$`)
+	idRefInventoryDigitsRe     = regexp.MustCompile(`^[0-9]{1,12}$`)
+	idRefInventoryHeaderListRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*(, ?[A-Za-z][A-Za-z0-9-]*)*$`)
+	idRefInventoryMediaTypeRe  = regexp.MustCompile(`^[a-z]+/[a-z0-9.+-]+(; ?charset=[A-Za-z0-9-]+)?$`)
+	idRefInventoryUUIDRe       = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	idRefInventoryHexRe        = regexp.MustCompile(`^[0-9a-f]{16,}$`)
+	idRefInventoryETagRe       = regexp.MustCompile(`^(W/)?"[^"]*"$`)
+	idRefInventorySegmentRe    = regexp.MustCompile(`^[A-Za-z0-9_$:/*@+|-]{1,128}$`)
+	idRefInventoryKeyRe        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`)
+)
+
+func newIdentifierDifferenceInventory(dir string) (*identifierDifferenceInventory, error) {
+	if !filepath.IsAbs(dir) {
+		return nil, fmt.Errorf("%s=%q must be an absolute directory", identifierDifferenceInventoryEnv, dir)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("create difference inventory directory: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, idRefInventorySummaryFile)); err == nil {
+		return nil, fmt.Errorf("difference inventory directory %s already holds %s; records of two runs must not mix", dir, idRefInventorySummaryFile)
+	}
+	open := func(name string) (*os.File, error) {
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return nil, fmt.Errorf("difference inventory %s: %w", name, err)
+		}
+		return f, nil
+	}
+	diffs, err := open(idRefInventoryDifferencesFile)
+	if err != nil {
+		return nil, err
+	}
+	cases, err := open(idRefInventoryCasesFile)
+	if err != nil {
+		_ = diffs.Close()
+		return nil, err
+	}
+	idRefInventoryState.active.Add(1)
+	return &identifierDifferenceInventory{
+		dir:          dir,
+		diffs:        diffs,
+		cases:        cases,
+		byID:         map[string]*identifierInventoryCase{},
+		prefixes:     map[string]bool{},
+		protected:    map[string]bool{},
+		notCompared:  map[string]int{},
+		groups:       map[string]*identifierInventoryGroup{},
+		unattributed: map[uint64]*identifierInventoryCase{},
+	}, nil
+}
+
+func identifierInventoryGlobal() (*identifierDifferenceInventory, error) {
+	idRefInventoryState.once.Do(func() {
+		dir := strings.TrimSpace(os.Getenv(identifierDifferenceInventoryEnv))
+		if dir == "" {
+			return
+		}
+		idRefInventoryState.global, idRefInventoryState.err = newIdentifierDifferenceInventory(dir)
+	})
+	return idRefInventoryState.global, idRefInventoryState.err
+}
+
+func identifierInventoryGoroutineID() uint64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	fields := bytes.Fields(bytes.TrimPrefix(buf[:n], []byte("goroutine ")))
+	if len(fields) == 0 {
+		return 0
+	}
+	id, _ := strconv.ParseUint(string(fields[0]), 10, 64)
+	return id
+}
+
+func identifierInventoryCurrentCase() *identifierInventoryCase {
+	_, _ = identifierInventoryGlobal()
+	if idRefInventoryState.active.Load() == 0 {
+		return nil
+	}
+	if v, ok := idRefInventoryState.bindings.Load(identifierInventoryGoroutineID()); ok {
+		return v.(*identifierInventoryCase)
+	}
+	return nil
+}
+
+// identifierInventoryStart opens the inventory named by IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY
+// for the live test and writes its summary after every subtest and cleanup has ended.
+func identifierInventoryStart(t *testing.T, run map[string]string) {
+	t.Helper()
+	inv, err := identifierInventoryGlobal()
+	if err != nil {
+		t.Fatalf("difference inventory: %v", err)
+	}
+	if inv == nil {
+		return
+	}
+	t.Cleanup(func() {
+		sum, err := inv.writeSummary(run)
+		if err != nil {
+			t.Errorf("difference inventory: %v", err)
+			return
+		}
+		t.Logf("difference inventory %s: %d W-to-B comparisons, %d unexplained differences in %d groups; %d cases compared, %d not compared %v; summary sha256=%s",
+			inv.dir, sum.Comparisons, sum.Differences, len(sum.Groups), sum.CasesCompared, sum.CasesNotCompared, sum.NotComparedByReason, sum.Files[idRefInventorySummaryFile])
+	})
+	inv.bind(t, "harness")
+}
+
+// identifierInventoryPhase binds t's case to this goroutine and names the step it is in, so a
+// case that ends before any W-to-B comparison names its start, migration, sign-in or harness step.
+func identifierInventoryPhase(t identifierInventoryT, phase string) {
+	if inv, _ := identifierInventoryGlobal(); inv != nil {
+		inv.bind(t, phase)
+	}
+}
+
+// identifierInventoryNoWToB records that t's case makes no W-to-B comparison by design.
+func identifierInventoryNoWToB(t identifierInventoryT, why string) {
+	if inv, _ := identifierInventoryGlobal(); inv != nil {
+		inv.markNoWToB(inv.bind(t, ""), why)
+	}
+}
+
+// identifierInventoryLabel adds a family's own case ID to t's case record.
+func identifierInventoryLabel(t identifierInventoryT, label string) {
+	if inv, _ := identifierInventoryGlobal(); inv != nil {
+		inv.addLabel(inv.bind(t, ""), label)
+	}
+}
+
+// identifierInventoryNotCompared records a case that never ran at this head.
+func identifierInventoryNotCompared(caseID, reason, detail string) {
+	if inv, _ := identifierInventoryGlobal(); inv != nil {
+		inv.notComparedCase(caseID, reason, detail)
+	}
+}
+
+// identifierInventoryProtect classes every compared string holding one of values as fixture-bound.
+func identifierInventoryProtect(values ...string) {
+	inv, _ := identifierInventoryGlobal()
+	if c := identifierInventoryCurrentCase(); c != nil {
+		inv = c.inv
+	}
+	if inv != nil {
+		inv.protect(values...)
+	}
+}
+
+// identifierInventoryObserve records a finished comparison. Only W-to-B comparisons are recorded;
+// a comparison on an unbound goroutine is kept under an unattributed case, never dropped.
+func identifierInventoryObserve(comparator string, res *identifierComparisonResult) {
+	if res.Mode != compareWToB {
+		return
+	}
+	if global, _ := identifierInventoryGlobal(); global == nil && idRefInventoryState.active.Load() == 0 {
+		return
+	}
+	c := identifierInventoryCurrentCase()
+	if c == nil {
+		inv, _ := identifierInventoryGlobal()
+		if inv == nil {
+			return
+		}
+		c = inv.unattributedCase(identifierInventoryGoroutineID())
+	}
+	c.inv.recordComparison(c, comparator, res)
+}
+
+func (inv *identifierDifferenceInventory) protect(values ...string) {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	for _, v := range values {
+		if len(v) >= 3 {
+			inv.protected[v] = true
+		}
+	}
+}
+
+func (inv *identifierDifferenceInventory) bind(t identifierInventoryT, phase string) *identifierInventoryCase {
+	g := identifierInventoryGoroutineID()
+	name := t.Name()
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	// A helper may receive the top-level test for a long-lived stack while it runs inside a
+	// case; the case keeps the goroutine and takes the phase.
+	if cur, ok := idRefInventoryState.bindings.Load(g); ok {
+		if c := cur.(*identifierInventoryCase); c.inv == inv && !c.finished && strings.HasPrefix(c.id, name+"/") {
+			if phase != "" {
+				c.phase = phase
+			}
+			return c
+		}
+	}
+	c := inv.byID[name]
+	if c == nil {
+		c = &identifierInventoryCase{inv: inv, id: name, t: t, hasChild: inv.prefixes[name]}
+		inv.byID[name] = c
+		for p := name; ; {
+			i := strings.LastIndexByte(p, '/')
+			if i < 0 {
+				break
+			}
+			p = p[:i]
+			inv.prefixes[p] = true
+			if parent := inv.byID[p]; parent != nil {
+				parent.hasChild = true
+			}
+		}
+		t.Cleanup(func() { inv.finishCase(c) })
+	}
+	if phase != "" {
+		c.phase = phase
+	}
+	if !c.finished {
+		idRefInventoryState.bindings.Store(g, c)
+		if !slices.Contains(c.goroutines, g) {
+			c.goroutines = append(c.goroutines, g)
+		}
+	}
+	return c
+}
+
+func (inv *identifierDifferenceInventory) markNoWToB(c *identifierInventoryCase, why string) {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	c.noWToB = why
+}
+
+func (inv *identifierDifferenceInventory) addLabel(c *identifierInventoryCase, label string) {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	if !slices.Contains(c.labels, label) {
+		c.labels = append(c.labels, label)
+	}
+}
+
+func (inv *identifierDifferenceInventory) unattributedCase(g uint64) *identifierInventoryCase {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	c := inv.unattributed[g]
+	if c == nil {
+		c = &identifierInventoryCase{inv: inv, id: fmt.Sprintf("unattributed/goroutine-%d", g)}
+		inv.unattributed[g] = c
+	}
+	return c
+}
+
+func (inv *identifierDifferenceInventory) writeLineLocked(f *os.File, v any) {
+	if inv.closed {
+		inv.writeErrs++
+		if inv.writeErr == nil {
+			inv.writeErr = fmt.Errorf("record written after the summary")
+		}
+		return
+	}
+	line, err := json.Marshal(v)
+	if err == nil {
+		_, err = f.Write(append(line, '\n'))
+	}
+	if err != nil {
+		inv.writeErrs++
+		if inv.writeErr == nil {
+			inv.writeErr = err
+		}
+	}
+}
+
+func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventoryCase, comparator string, res *identifierComparisonResult) {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	c.comparisons++
+	inv.comparisons++
+	facts := make(map[int]identifierDifferenceFact, len(res.facts))
+	for _, f := range res.facts {
+		facts[f.index] = f
+	}
+	for i, msg := range res.Differences {
+		fact, ok := facts[i]
+		if !ok {
+			fact = identifierFallbackFact(msg)
+		}
+		loc, group := inv.locationLocked(fact.Location)
+		rec := identifierDifferenceRecord{
+			Record:        "difference",
+			Mode:          res.Mode,
+			CompatList:    res.CompatList,
+			CaseID:        c.id,
+			Comparison:    c.comparisons,
+			Comparator:    comparator,
+			Area:          identifierInventoryArea(fact.Location),
+			Kind:          fact.Kind,
+			Location:      loc,
+			LocationGroup: group,
+			Detail:        fact.Detail,
+			Left:          inv.sideLocked("W", fact.Left, fact.Location),
+			Right:         inv.sideLocked("B", fact.Right, fact.Location),
+			MessageSHA256: sha256HexString(msg)[:16],
+		}
+		inv.writeLineLocked(inv.diffs, rec)
+		inv.groupLocked(rec)
+		c.differences++
+		inv.differences++
+	}
+}
+
+func (inv *identifierDifferenceInventory) groupLocked(rec identifierDifferenceRecord) {
+	shape := func(s identifierInventorySide) identifierInventorySideShape {
+		return identifierInventorySideShape{Role: s.Role, Observed: s.Observed, Present: s.Present, Type: s.Type, Class: s.Class}
+	}
+	g := identifierInventoryGroup{
+		Mode: rec.Mode, Comparator: rec.Comparator, Area: rec.Area, Kind: rec.Kind,
+		Location: rec.LocationGroup, Detail: rec.Detail, Left: shape(rec.Left), Right: shape(rec.Right),
+	}
+	keyBytes, _ := json.Marshal(g)
+	key := string(keyBytes)
+	existing := inv.groups[key]
+	if existing == nil {
+		g.caseSet = map[string]bool{}
+		existing = &g
+		inv.groups[key] = existing
+	}
+	existing.Count++
+	existing.caseSet[rec.CaseID] = true
+}
+
+func (inv *identifierDifferenceInventory) finishCase(c *identifierInventoryCase) {
+	failed, skipped := false, false
+	if c.t != nil {
+		failed, skipped = c.t.Failed(), c.t.Skipped()
+	}
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	if c.finished {
+		return
+	}
+	c.finished = true
+	for _, g := range c.goroutines {
+		idRefInventoryState.bindings.CompareAndDelete(g, c)
+	}
+	rec := identifierInventoryCaseRecord{
+		Record: "case", CaseID: c.id, Comparisons: c.comparisons, Differences: c.differences,
+		Failed: failed, Skipped: skipped, LastPhase: c.phase, Labels: c.labels,
+	}
+	switch {
+	case c.comparisons > 0:
+		rec.Status = "compared"
+	case c.hasChild:
+		return
+	default:
+		rec.Status = "not-compared"
+		rec.Reason, rec.Detail = c.notComparedReason(failed, skipped)
+	}
+	inv.writeCaseLocked(rec)
+}
+
+func (c *identifierInventoryCase) notComparedReason(failed, skipped bool) (string, string) {
+	switch {
+	case skipped:
+		return "skipped", ""
+	case c.noWToB != "":
+		return idRefInventoryNoWToBReason, c.noWToB
+	case failed:
+		switch c.phase {
+		case "start", "migration", "sign-in":
+			return "ended-by-" + c.phase + "-failure", ""
+		}
+		return "ended-by-harness-failure", "last phase " + c.phase
+	}
+	return idRefInventoryNoWToBReason, ""
+}
+
+func (inv *identifierDifferenceInventory) notComparedCase(caseID, reason, detail string) {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	inv.writeCaseLocked(identifierInventoryCaseRecord{Record: "case", CaseID: caseID, Status: "not-compared", Reason: reason, Detail: detail})
+}
+
+func (inv *identifierDifferenceInventory) writeCaseLocked(rec identifierInventoryCaseRecord) {
+	if rec.Status == "compared" {
+		inv.compared++
+	} else {
+		inv.notCompared[rec.Reason]++
+	}
+	inv.writeLineLocked(inv.cases, rec)
+}
+
+func (inv *identifierDifferenceInventory) writeSummary(run map[string]string) (identifierInventorySummary, error) {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	if inv.closed {
+		return identifierInventorySummary{}, fmt.Errorf("summary already written")
+	}
+	unattributed := make([]uint64, 0, len(inv.unattributed))
+	for g := range inv.unattributed {
+		unattributed = append(unattributed, g)
+	}
+	slices.Sort(unattributed)
+	for _, g := range unattributed {
+		c := inv.unattributed[g]
+		inv.writeCaseLocked(identifierInventoryCaseRecord{Record: "case", CaseID: c.id, Status: "compared", Comparisons: c.comparisons, Differences: c.differences})
+	}
+	sum := identifierInventorySummary{
+		Record:              "summary",
+		CompatList:          wToBCompatibilityListV1Version,
+		Run:                 run,
+		Comparisons:         inv.comparisons,
+		Differences:         inv.differences,
+		CasesCompared:       inv.compared,
+		NotComparedByReason: maps.Clone(inv.notCompared),
+		UnattributedCases:   len(unattributed),
+		Files:               map[string]string{},
+	}
+	for _, n := range inv.notCompared {
+		sum.CasesNotCompared += n
+	}
+	for _, g := range inv.groups {
+		g.CaseCount = len(g.caseSet)
+		g.Cases = slices.Sorted(maps.Keys(g.caseSet))
+		if len(g.Cases) > 50 {
+			g.Cases = g.Cases[:50]
+		}
+		sum.Groups = append(sum.Groups, g)
+	}
+	slices.SortFunc(sum.Groups, func(a, b *identifierInventoryGroup) int {
+		if a.Count != b.Count {
+			return b.Count - a.Count
+		}
+		return strings.Compare(a.Location+a.Kind+a.Detail, b.Location+b.Kind+b.Detail)
+	})
+	for _, f := range []*os.File{inv.diffs, inv.cases} {
+		if err := f.Close(); err != nil && inv.writeErr == nil {
+			inv.writeErr = err
+			inv.writeErrs++
+		}
+	}
+	inv.closed = true
+	for _, name := range []string{idRefInventoryDifferencesFile, idRefInventoryCasesFile} {
+		data, err := os.ReadFile(filepath.Join(inv.dir, name))
+		if err != nil {
+			return sum, fmt.Errorf("read %s: %w", name, err)
+		}
+		sum.Files[name] = sha256HexString(string(data))
+	}
+	sum.WriteErrors = inv.writeErrs
+	data, err := json.MarshalIndent(sum, "", "  ")
+	if err != nil {
+		return sum, err
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(filepath.Join(inv.dir, idRefInventorySummaryFile), data, 0o644); err != nil {
+		return sum, err
+	}
+	sum.Files[idRefInventorySummaryFile] = sha256HexString(string(data))
+	if inv.writeErr != nil {
+		return sum, fmt.Errorf("%d inventory records failed to write: %w", inv.writeErrs, inv.writeErr)
+	}
+	return sum, nil
+}
+
+// identifierFallbackFact records a difference no check describes structurally (configuration
+// and compatibility-rule failures): its location when the message starts with one, and only the
+// message digest otherwise.
+func identifierFallbackFact(msg string) identifierDifferenceFact {
+	rest, prefix := msg, ""
+	for {
+		if after, ok := strings.CutPrefix(rest, "paired GET: "); ok {
+			prefix += "paired-get:"
+			rest = after
+			continue
+		}
+		if strings.HasPrefix(rest, "answer:") {
+			if i := strings.Index(rest, ": "); i > 0 && !strings.Contains(rest[:i], " ") {
+				prefix += rest[:i] + ":"
+				rest = rest[i+2:]
+				continue
+			}
+		}
+		break
+	}
+	loc := strings.TrimSuffix(prefix, ":")
+	if token, _, _ := strings.Cut(rest, " "); identifierInventoryIsLocation(token) {
+		loc = prefix + token
+	}
+	if id := idRefInventoryCompatRuleRe.FindStringSubmatch(rest); id != nil {
+		return identifierDifferenceFact{Kind: "compat-rule", Location: loc, Detail: "compatibility-list rule " + id[1] + " did not hold (message digest only)"}
+	}
+	return identifierDifferenceFact{Kind: "unclassified", Location: loc, Detail: "difference without a structured check (message digest only)"}
+}
+
+// idRefInventoryCompatRuleRe finds the compatibility-list entry a rule failure names: "compat rule
+// WB-4 ..." from the comparator, "(WB-4)" from a header check.
+var idRefInventoryCompatRuleRe = regexp.MustCompile(`(?:compat rule |\()(WB-[0-9]+[a-z]?)\b`)
+
+func identifierInventoryIsLocation(token string) bool {
+	for _, p := range []string{"$", "header:", "table:", "log:", "storage:", "effect:", "answer:"} {
+		if strings.HasPrefix(token, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func identifierInventoryArea(loc string) string {
+	rest := loc
+	for {
+		if after, ok := strings.CutPrefix(rest, "paired-get:"); ok {
+			rest = after
+			continue
+		}
+		if after, ok := strings.CutPrefix(rest, "answer:"); ok {
+			i := strings.IndexByte(after, ':')
+			if i < 0 {
+				return "answer"
+			}
+			rest = after[i+1:]
+			continue
+		}
+		break
+	}
+	switch {
+	case rest == "status":
+		return "status"
+	case rest == "paired-get":
+		return "paired-get"
+	case strings.HasPrefix(rest, "$"):
+		return "body"
+	case strings.HasPrefix(rest, "header:"):
+		return "header"
+	case strings.HasPrefix(rest, "table:"):
+		return "table"
+	case strings.HasPrefix(rest, "log:"):
+		return "log"
+	case strings.HasPrefix(rest, "storage:"):
+		return "storage"
+	case strings.HasPrefix(rest, "effect:"):
+		return "effect"
+	}
+	return "unknown"
+}
+
+// locationLocked keeps a location's schema words and replaces every row key, and every segment
+// that is not a plain schema word, by a digest; group also folds array indexes and digests.
+func (inv *identifierDifferenceInventory) locationLocked(loc string) (string, string) {
+	var exact, group strings.Builder
+	for i := 0; i < len(loc); {
+		switch loc[i] {
+		case '.':
+			exact.WriteByte('.')
+			group.WriteByte('.')
+			i++
+		case '[':
+			end := strings.IndexByte(loc[i:], ']')
+			if end < 0 {
+				end = len(loc) - i
+			}
+			content := loc[i+1 : i+end]
+			if idRefInventoryDigitsRe.MatchString(content) {
+				exact.WriteString("[" + content + "]")
+			} else {
+				exact.WriteString("[#" + sha256HexString(content)[:12] + "]")
+			}
+			group.WriteString("[*]")
+			i += end + 1
+		default:
+			j := i
+			for j < len(loc) && loc[j] != '.' && loc[j] != '[' {
+				j++
+			}
+			seg := loc[i:j]
+			if idRefInventorySegmentRe.MatchString(seg) && !inv.holdsProtectedLocked(seg) {
+				exact.WriteString(seg)
+				group.WriteString(seg)
+			} else {
+				exact.WriteString("#" + sha256HexString(seg)[:12])
+				group.WriteString("#*")
+			}
+			i = j
+		}
+	}
+	return exact.String(), group.String()
+}
+
+func (inv *identifierDifferenceInventory) holdsProtectedLocked(s string) bool {
+	for tok := range inv.protected {
+		if s == tok || len(tok) >= 4 && strings.Contains(s, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func identifierInventoryClassRank(class string) int {
+	switch class {
+	case idRefInventoryClassStructure:
+		return 1
+	case idRefInventoryClassText:
+		return 2
+	case idRefInventoryClassGenerated:
+		return 3
+	case idRefInventoryClassFixture:
+		return 4
+	}
+	return 0
+}
+
+func identifierInventoryMaxClass(a, b string) string {
+	if identifierInventoryClassRank(b) > identifierInventoryClassRank(a) {
+		return b
+	}
+	return a
+}
+
+// stringClassLocked prints a string only when it is a code, an enum word, an event name, a
+// count, or (in a header) a token list or media type, and is no fixture value.
+func (inv *identifierDifferenceInventory) stringClassLocked(s string, generated, header bool) string {
+	if strings.ContainsRune(s, '\r') || inv.holdsProtectedLocked(s) {
+		return idRefInventoryClassFixture
+	}
+	if generated || idRefInventoryUUIDRe.MatchString(s) || idRefInventoryHexRe.MatchString(s) || idRefInventoryETagRe.MatchString(s) {
+		return idRefInventoryClassGenerated
+	}
+	if _, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return idRefInventoryClassGenerated
+	}
+	if len(s) >= 20 {
+		if _, err := http.ParseTime(s); err == nil {
+			return idRefInventoryClassGenerated
+		}
+	}
+	if s == "" || idRefInventoryUpperCodeRe.MatchString(s) || idRefInventoryLowerWordRe.MatchString(s) ||
+		idRefInventoryEventNameRe.MatchString(s) || idRefInventoryDigitsRe.MatchString(s) {
+		return idRefInventoryClassLiteral
+	}
+	if header && len(s) <= 128 && (idRefInventoryHeaderListRe.MatchString(s) || idRefInventoryMediaTypeRe.MatchString(s)) {
+		return idRefInventoryClassLiteral
+	}
+	return idRefInventoryClassText
+}
+
+func (inv *identifierDifferenceInventory) valueClassLocked(v any, generated, header bool, depth int) string {
+	switch tv := v.(type) {
+	case nil, bool:
+		return idRefInventoryClassLiteral
+	case json.Number:
+		if generated {
+			return idRefInventoryClassGenerated
+		}
+		return idRefInventoryClassLiteral
+	case string:
+		return inv.stringClassLocked(tv, generated, header)
+	case []any:
+		class := idRefInventoryClassLiteral
+		for _, e := range tv {
+			class = identifierInventoryMaxClass(class, inv.valueClassLocked(e, generated, header, depth+1))
+		}
+		if class == idRefInventoryClassLiteral && len(tv) > 0 && (len(tv) > 8 || depth >= 2) {
+			class = idRefInventoryClassStructure
+		}
+		return class
+	case map[string]any:
+		class := idRefInventoryClassLiteral
+		for k, e := range tv {
+			if !idRefInventoryKeyRe.MatchString(k) || inv.holdsProtectedLocked(k) {
+				keyClass := idRefInventoryClassText
+				if strings.ContainsRune(k, '\r') || inv.holdsProtectedLocked(k) {
+					keyClass = idRefInventoryClassFixture
+				}
+				class = identifierInventoryMaxClass(class, keyClass)
+			}
+			class = identifierInventoryMaxClass(class, inv.valueClassLocked(e, generated, header, depth+1))
+		}
+		if class == idRefInventoryClassLiteral && len(tv) > 0 && (len(tv) > 8 || depth >= 2) {
+			class = idRefInventoryClassStructure
+		}
+		return class
+	}
+	return idRefInventoryClassText
+}
+
+func identifierInventoryNormalize(v any) any {
+	switch tv := v.(type) {
+	case []string:
+		out := make([]any, len(tv))
+		for i, s := range tv {
+			out[i] = s
+		}
+		return out
+	case int:
+		return json.Number(strconv.Itoa(tv))
+	case int64:
+		return json.Number(strconv.FormatInt(tv, 10))
+	case float64:
+		return json.Number(strconv.FormatFloat(tv, 'g', -1, 64))
+	}
+	return v
+}
+
+func identifierInventoryType(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "bool"
+	case json.Number:
+		return "number"
+	case string:
+		return "string"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	}
+	return fmt.Sprintf("%T", v)
+}
+
+func (inv *identifierDifferenceInventory) sideLocked(role string, s identifierFactSide, location string) identifierInventorySide {
+	out := identifierInventorySide{Role: role, Observed: s.Observed}
+	if !s.Observed {
+		return out
+	}
+	out.Present = s.Present
+	if !s.Present {
+		out.Class = idRefInventoryClassAbsent
+		return out
+	}
+	header := strings.Contains(location, "header:")
+	if b, ok := s.Value.([]byte); ok {
+		out.Type = "bytes"
+		out.Class = inv.stringClassLocked(string(b), s.Generated, header)
+		if out.Class == idRefInventoryClassLiteral {
+			out.Literal, _ = json.Marshal(string(b))
+		} else {
+			out.Length = len(b)
+			out.SHA256 = sha256HexString(string(b))[:16]
+		}
+		return out
+	}
+	v := identifierInventoryNormalize(s.Value)
+	out.Type = identifierInventoryType(v)
+	out.Class = inv.valueClassLocked(v, s.Generated, header, 0)
+	raw, err := json.Marshal(v)
+	if err != nil {
+		out.Class = idRefInventoryClassText
+		raw = []byte(fmt.Sprintf("%T", v))
+	}
+	if out.Class == idRefInventoryClassLiteral {
+		out.Literal = raw
+		return out
+	}
+	switch tv := v.(type) {
+	case string:
+		out.Length = len(tv)
+		out.SHA256 = sha256HexString(tv)[:16]
+		return out
+	case []any:
+		out.Length = len(tv)
+	case map[string]any:
+		out.Length = len(tv)
+		keys := slices.Sorted(maps.Keys(tv))
+		if !slices.ContainsFunc(keys, func(k string) bool { return !idRefInventoryKeyRe.MatchString(k) || inv.holdsProtectedLocked(k) }) {
+			out.Keys = keys
+		}
+	}
+	out.SHA256 = sha256HexString(string(raw))[:16]
+	return out
 }

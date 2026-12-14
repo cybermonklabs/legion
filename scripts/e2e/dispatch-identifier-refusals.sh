@@ -18,12 +18,17 @@
 #     [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
 #     [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
 #     [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
+#     [IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=<absolute empty dir>] \
 #     bash scripts/e2e/dispatch-identifier-refusals.sh
 #
 # Modes:
 #   - Complete before-merge (default): requires W, B and H Dispatch/listener/CLI inputs.
 #   - WARNING_ONLY=1: warning-prerequisite mode on W alone.
 #   - PRODUCTION_MODE=1: runs unmodified current P labelled P.
+#
+# IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY records every unexplained W-to-B difference and every
+# case's compared/not-compared status there (evidence only; verdicts and B-to-H are unchanged) and
+# copies the records into the evidence output.
 #
 # Missing required inputs fail before any test runs; no variable silently substitutes one mode
 # or build role for another. Uses lib/loopback-dsn.sh, lib/go-tests-passed.sh and
@@ -80,6 +85,8 @@ production_mode=${PRODUCTION_MODE:-0}
 dev_selector=${IDENTIFIER_REFUSALS_GO_TEST_RUN:-}
 go_test_timeout=${IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT:-}
 evidence_dir=${IDENTIFIER_REFUSALS_EVIDENCE_DIR:-}
+difference_inventory=${IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY:-}
+unset IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY
 rt_second_root=${RT_SECOND_ROOT:-}
 
 mapfile -t inherited < <(compgen -e)
@@ -111,6 +118,12 @@ cleanup() {
       mkdir -p "$evidence_dir"
       cp -f "$work/manifest.json" "$evidence_dir/manifest.json"
       [ -f "$work/go-test.log" ] && cp -f "$work/go-test.log" "$evidence_dir/go-test.log"
+    fi
+    if [ -n "$difference_inventory" ] && compgen -G "$difference_inventory/*.json*" >/dev/null; then
+      inventory_copy="${evidence_dir:-$work/evidence}/difference-inventory"
+      mkdir -p "$inventory_copy"
+      cp -f "$difference_inventory"/*.json* "$inventory_copy"/
+      echo "   difference inventory copied to $inventory_copy"
     fi
     if run_passed "$rc"; then
       rm -rf "$work"
@@ -166,6 +179,18 @@ fi
 
 if [ -n "$dev_selector" ]; then
   note "NON-PROOF development selector active: IDENTIFIER_REFUSALS_GO_TEST_RUN=$dev_selector"
+fi
+
+if [ -n "$difference_inventory" ]; then
+  [[ $difference_inventory = /* ]] ||
+    fail "IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY '$difference_inventory' must be an absolute directory"
+  if [ -e "$difference_inventory" ]; then
+    [ -d "$difference_inventory" ] ||
+      fail "IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY '$difference_inventory' is not a directory"
+    [ -z "$(ls -A "$difference_inventory")" ] ||
+      fail "IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY '$difference_inventory' must be empty so the records of two runs never mix"
+  fi
+  note "W-to-B difference inventory (evidence only, never a verdict) records into $difference_inventory"
 fi
 
 for tool in go bun python3 git tar sha256sum; do
@@ -243,7 +268,7 @@ if [ "$mode" = "complete" ]; then
   is_full_sha "$base_commit" || fail "BASE_COMMIT '$base_commit' is not a 40-char commit SHA"
 fi
 
-note "mode=$mode database_host=$db_host checkout_head=$checkout_head compat_list=$compat_list_version go_test_timeout=$go_test_timeout"
+note "mode=$mode database_host=$db_host checkout_head=$checkout_head compat_list=$compat_list_version go_test_timeout=$go_test_timeout difference_inventory=${difference_inventory:-off}"
 pass
 
 begin build
@@ -584,7 +609,7 @@ python3 - "$manifest" \
   "$dispatch_commit" "$dispatch_bin" "$listener_bin" "$dispatch_cli" "$h_archive_sha" "$apihost_bin" "$h_apihost_src_sha" "$h_apihost_rev" \
   "$prestage_seed_commit" "$prestage_archive_sha" "$prestage_seed_bin" "$prestage_src_sha" "$prestage_rev" \
   "$prod_w_seed_commit" "$prod_w_seed_archive_sha" "$prod_w_seed_apihost_bin" "$prod_w_seed_src_sha" "$prod_w_seed_rev" \
-  "$apihost_harness_src" "$issuer_bin" "$build_seconds" "$go_test_timeout" <<'PY'
+  "$apihost_harness_src" "$issuer_bin" "$build_seconds" "$go_test_timeout" "$difference_inventory" <<'PY'
 import hashlib, json, os, sys
 
 def sha(path):
@@ -602,7 +627,7 @@ def sha(path):
  h_c, h_d, h_l, h_cli, h_arch, h_ah, h_ah_src, h_ah_rev,
  pre_c, pre_arch, pre_bin, pre_src, pre_rev,
  pw_c, pw_arch, pw_bin, pw_src, pw_rev,
- ah_harness_src, issuer, build_s, go_timeout) = sys.argv[1:]
+ ah_harness_src, issuer, build_s, go_timeout, diff_inventory) = sys.argv[1:]
 
 harness_sha = sha(ah_harness_src)
 
@@ -665,6 +690,7 @@ doc = {
     "incorporated_main": inc_main,
     "build_seconds": int(build_s),
     "go_test_timeout": go_timeout,
+    "difference_inventory": diff_inventory or None,
     "apihost_harness_bytes_sha256": harness_sha,
     "issuer_sha256": sha(issuer),
     "roles": {
@@ -723,6 +749,7 @@ fi
     IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR="${evidence_dir:-$work/evidence}" \
     IDENTIFIER_REFUSALS_E2E_MANIFEST="$manifest" \
     IDENTIFIER_REFUSALS_E2E_DEV_SELECTOR="$dev_selector" \
+    IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY="$difference_inventory" \
     TMPDIR="$work/tmp" \
     go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout "$go_test_timeout" -run "$run" ./cmd/dispatch
 ) 2>&1 | tee "$log" || status=$?
@@ -731,6 +758,27 @@ test_seconds=$((SECONDS - test_start))
 failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
 skipped=$(sed -n 's/^ *--- SKIP: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
 passed_count=$(grep -c '^  *--- PASS: ' "$log" || true)
+
+if [ -n "$difference_inventory" ]; then
+  if [ -f "$difference_inventory/summary.json" ]; then
+    note "difference inventory summary sha256=$(file_sha256 "$difference_inventory/summary.json")"
+    python3 - "$difference_inventory/summary.json" <<'PY'
+import json, sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    s = json.load(f)
+groups = s.get("difference_groups") or []
+print(f"   difference inventory: {s['w_to_b_comparisons']} W-to-B comparisons, {s['unexplained_differences']} unexplained differences in {len(groups)} groups; "
+      f"{s['cases_compared']} cases compared, {s['cases_not_compared']} not compared {json.dumps(s['not_compared_by_reason'], sort_keys=True)}")
+for g in groups[:40]:
+    left, right = g["left"], g["right"]
+    print(f"   difference group count={g['count']} cases={g['case_count']} area={g['area']} kind={g['kind']} location={g['location_group']} detail={g['detail']!r} "
+          f"W={left.get('class', '-')}/{left.get('type', '-')} B={right.get('class', '-')}/{right.get('type', '-')}")
+PY
+  else
+    note "difference inventory wrote no summary.json (the test ended before its last cleanup); differences.jsonl and cases.jsonl hold the records written before the stop"
+  fi
+fi
 
 [ -z "$failed" ] || fail "tests failed (go test exited $status)"
 [ -z "$skipped" ] || fail "subtests were skipped, so their steps were not proved"

@@ -209,6 +209,9 @@ type identifierStackOptions struct {
 	DatabaseURL string
 	GitHub      bool
 	DisableNATS bool
+	// inventoryPhase names the boot in the difference inventory when it is not a fresh start
+	// (a newer build migrating an older build's database).
+	inventoryPhase string
 }
 
 var (
@@ -871,6 +874,7 @@ var defaultSnapshotTables = []string{
 
 func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
 	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
 	tableSet := map[string]struct{}{}
 	for _, tbl := range defaultSnapshotTables {
 		tableSet[tbl] = struct{}{}
@@ -1170,6 +1174,11 @@ func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInp
 
 func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, opts identifierStackOptions) *identifierRoleStack {
 	t.Helper()
+	startPhase := opts.inventoryPhase
+	if startPhase == "" {
+		startPhase = "start"
+	}
+	identifierInventoryPhase(t, startPhase)
 	t0 := time.Now()
 	databaseURL := opts.DatabaseURL
 	if databaseURL == "" {
@@ -1315,6 +1324,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	}
 	stack.awaitListenerReadyReport(t)
 	stack.Creds = stack.signInAndMintTokens(t)
+	identifierInventoryPhase(t, startPhase)
 	stack.ensureSeedProject(t, idRefProjectKey)
 	stack.ensureListenerSession(t, idRefSharedAgentSess)
 	stack.ensureListenerSession(t, idRefBrokerSession)
@@ -1331,6 +1341,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 			t.Logf("[%s] dispatch log tail:\n%s", role, tailLines(proc.Output.String(), 40))
 		}
 	})
+	identifierInventoryPhase(t, "ready")
 	return stack
 }
 
@@ -1669,6 +1680,7 @@ func newFrontDoorClient(t *testing.T, pool *x509.CertPool, frontDoor string, jar
 
 func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCredentials {
 	t.Helper()
+	identifierInventoryPhase(t, "sign-in")
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1810,6 +1822,7 @@ func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID stri
 // exactly what remained busy.
 func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	t.Helper()
+	identifierInventoryPhase(t, "")
 	if s == nil || s.Pool == nil || s.stopped {
 		return
 	}
@@ -2026,6 +2039,10 @@ func (s *identifierRoleStack) sendBuilt(t *testing.T, req identifierBuiltRequest
 
 func (s *identifierRoleStack) sendBuiltWithTE(t *testing.T, req identifierBuiltRequest) (httpAnswer, []string, identifierTimeWindow, []string) {
 	t.Helper()
+	identifierInventoryPhase(t, "request")
+	for _, tok := range req.SideTokens {
+		identifierInventoryProtect(tok.Left, tok.Right)
+	}
 	if !s.githubWindowStart.IsZero() && time.Since(s.githubWindowStart) >= 10*time.Minute {
 		t.Fatalf("%s App entry group exceeded its 10m rate-reading window", s.Role)
 	}
@@ -2135,6 +2152,7 @@ func doHTTPRequest(t *testing.T, client *http.Client, method, target, host strin
 
 func doHTTPRequestWithTE(t *testing.T, client *http.Client, method, target, host string, header http.Header, body string) (httpAnswer, []string) {
 	t.Helper()
+	identifierInventoryPhase(t, "")
 	var r io.Reader
 	if body != "" {
 		r = strings.NewReader(body)
@@ -2283,7 +2301,7 @@ func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *ide
 		h.seedWarningOnce(t, w)
 		w.quiesce(t, "legacy W seeds")
 	}()
-	h.Upgraded = startIdentifierRoleStack(owner, h.Inputs.Head.Role+"-upgraded", h.Inputs.Head, h.Rig, h.UpgradedDB)
+	h.Upgraded = startIdentifierRoleStackWith(owner, h.Inputs.Head.Role+"-upgraded", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: h.UpgradedDB, inventoryPhase: "migration"})
 	return h.Upgraded
 }
 
@@ -2406,6 +2424,15 @@ func (h *identifierRefusalsHarness) warningReadStack(t *testing.T, entryID strin
 func TestIdentifierRefusalsLive(t *testing.T) {
 	inputs := loadIdentifierRefusalsInputs(t)
 	inv := loadIdentifierInventory(t)
+	identifierInventoryStart(t, map[string]string{
+		"mode":                   inputs.Mode,
+		"warning_commit":         inputs.Warning.DispatchCommit,
+		"base_commit":            inputs.Base.DispatchCommit,
+		"head_commit":            inputs.Head.DispatchCommit,
+		"non_proof_dev_selector": inputs.DevSelector,
+	})
+	identifierInventoryProtect(idRefPersonEmail, idRefPersonGroup, idRefListenerAPIToken, idRefSharedAgentSess, idRefBrokerSession,
+		idRefProjectKey, idRefGitHubOwner, idRefGitHubRepo, idRefGitHubFullRepo, idRefDispatchPrincipal, idRefCanonicalHost)
 	byID := make(map[string]identifierInventoryEntry, len(inv.Entries))
 	for _, e := range inv.Entries {
 		byID[e.ID] = e
@@ -2506,6 +2533,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 				for _, form := range reg.Forms {
 					spec := formSpecs[id][form]
 					t.Run(form, func(t *testing.T) {
+						identifierInventoryNoWToB(t, "warning-build runs W alone")
 						caseStart := time.Now()
 						target := entryStack
 						if entry.TestHook && !githubEntries[id] {
@@ -2674,6 +2702,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 					for _, form := range reg.Forms {
 						spec := formSpecs[id][form]
 						t.Run(form, func(t *testing.T) {
+							identifierInventoryNoWToB(t, "refusal-build compares B to H and W to H, never W to B")
 							caseStart := time.Now()
 							targetHead := entryHead
 							targetBase := entryBase
@@ -2944,6 +2973,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 			continue
 		}
 		t.Run(fam.Name, func(t *testing.T) {
+			identifierInventoryPhase(t, "family")
 			fam.Run(t, h)
 			h.Coverage.recordFamily(fam.Name)
 		})
@@ -2974,10 +3004,12 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 					} else {
 						unreachableEntries = append(unreachableEntries, fmt.Sprintf("%s: %s", entry.ID, entry.NoControl))
 					}
+					identifierInventoryNotCompared("inventory/"+entry.ID, "unreachable-entry", entry.NoControl)
 					continue
 				}
 				if !hasBuilder {
 					missingBuilders = append(missingBuilders, fmt.Sprintf("%s (%s %s field=%s branch=%s)", entry.ID, entry.Method, entry.Pattern, entry.Field, entry.Branch))
+					identifierInventoryNotCompared("inventory/"+entry.ID, "not-built-at-head", "no registered builder")
 					continue
 				}
 				if reg.Key != entry.key() {
@@ -2990,19 +3022,23 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 				for _, reqForm := range requiredFormsForEntry(entry) {
 					if !registeredCanonical[reqForm] {
 						missingForms = append(missingForms, fmt.Sprintf("%s/%s", entry.ID, reqForm))
+						identifierInventoryNotCompared("inventory/"+entry.ID+"/"+reqForm, "not-built-at-head", "required form not registered")
 					}
 					if inputs.Mode == idRefModeWarningOnly || inputs.Mode == idRefModeComplete {
 						if entry.warningBuildMode() == "reads" {
 							if !h.Coverage.warningRan[entry.ID][reqForm] {
 								unrunWarning = append(unrunWarning, fmt.Sprintf("%s/%s", entry.ID, reqForm))
+								identifierInventoryNotCompared("warning-build/"+entry.ID+"/"+reqForm, "did-not-run", "required form did not run in warning-build")
 							}
 						} else if !h.Coverage.warningNotApplicable[entry.ID][reqForm] {
 							unrunWarning = append(unrunWarning, fmt.Sprintf("%s/%s(not-applicable)", entry.ID, reqForm))
+							identifierInventoryNotCompared("warning-build/not-applicable/"+entry.ID+"/"+reqForm, "did-not-run", "required form did not run in warning-build")
 						}
 					}
 					if inputs.Mode == idRefModeComplete || inputs.Mode == idRefModeProduction {
 						if !h.Coverage.refusalRan[entry.ID][reqForm] {
 							unrunRefusal = append(unrunRefusal, fmt.Sprintf("%s/%s", entry.ID, reqForm))
+							identifierInventoryNotCompared("refusal-build/"+entry.ID+"/"+reqForm, "did-not-run", "required form did not run in refusal-build")
 						}
 					}
 				}
@@ -3022,6 +3058,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 				}
 				if !fam.Implemented {
 					unimplementedFamilies = append(unimplementedFamilies, fam.Name)
+					identifierInventoryNotCompared("family/"+fam.Name, "not-built-at-head", "family not implemented")
 				}
 			}
 
@@ -3133,6 +3170,7 @@ func inventoryFieldWord(field string) string {
 
 func captureR4TableRows(t *testing.T, pool *pgxpool.Pool, table string, pkColumns, columns []string, whereSQL string, args ...any) []r4TableRow {
 	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
 	if !isSafeSQLIdent(table) {
 		t.Fatalf("captureR4TableRows: invalid table %q", table)
 	}
@@ -3198,6 +3236,7 @@ func captureR4TableRows(t *testing.T, pool *pgxpool.Pool, table string, pkColumn
 
 func captureR4Probes(t *testing.T, probes *identifierExternalProbes) map[string]int64 {
 	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
 	out := map[string]int64{}
 	if probes == nil {
 		return out
