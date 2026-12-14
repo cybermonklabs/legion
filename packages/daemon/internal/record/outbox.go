@@ -1541,10 +1541,10 @@ type SuperviseRequest struct {
 	// steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
 	// Branch is the start's task branch, where it is not the issue's own: the branch of the plan
-	// task of a phase start (workflow's nameStartBranch), whose working copy its delivery adopts,
-	// or of the retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery
-	// adopts none and names it as the branch it works on (supervise.Delivery.BranchOf). Empty means
-	// the issue's own branch.
+	// task of a phase start (workflow's nameStartBranch), whose working copy the role makes by the
+	// `legion working-copy` line its task opens with, or of the retro beside the merge (workflow's
+	// handRetroTask), a task of no phase whose delivery names it as the branch it works on
+	// (supervise.Delivery.BranchOf). Empty means the issue's own branch.
 	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
