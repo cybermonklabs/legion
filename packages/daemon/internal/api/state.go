@@ -836,8 +836,7 @@ type Issue struct {
 	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
 	// the issue's plan, which no phase names, so the phase alone does not say who works the issue.
 	// Absent at every other phase, whose role is Legion's own step's there: each running task's
-	// TaskView.PhaseEntryRole names it on an issue whose plan serves its Tasks, and PhaseEntryRole
-	// on an issue with no plan rows.
+	// TaskView.PhaseEntryRole names it.
 	StepRole string `json:"stepRole,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
@@ -1044,13 +1043,12 @@ type Issue struct {
 	PhaseEntry int64 `json:"phaseEntry,omitempty"`
 	GivenEntry int64 `json:"givenEntry,omitempty"`
 	// PhaseEntryRole is the role PhaseEntry and GivenEntry are of (contract 20261214073354), where
-	// that pair is no task's: on an issue with no plan rows, the role of its one running step's open
-	// run, else of that step (record.Issue.RunWorkerAt), and the architect at admitted, where no step
-	// runs. On an issue whose plan serves its Tasks, each running task carries its own pair and role
-	// (TaskView.PhaseEntry), since several tasks of one issue stand at several steps; wherever a step
-	// runs at the issue's phase this is absent there, and the pair is the first running step's, kept
-	// for a caller that reads one worker per issue. Absent too for a phase no role works and for a
-	// caller below that contract. Where present, either number is absent where it is 0.
+	// that pair is no task's: the architect at admitted, where no step runs. On an issue whose plan
+	// serves its Tasks, each running task carries its own pair and role (TaskView.PhaseEntry), since
+	// several tasks of one issue stand at several steps; wherever a step runs at the issue's phase
+	// this is absent there, and the pair is the first running step's, kept for a caller that reads
+	// one worker per issue. Absent too for a phase no role works and for a caller below that
+	// contract. Where present, either number is absent where it is 0.
 	PhaseEntryRole claim.Role `json:"phaseEntryRole,omitempty"`
 	// EntryQueuedAt is when a task of an entry was first queued to a claim, and EntryConfirmedAt
 	// is when a turn of that claim's worker first confirmed one (the turn the task's prompt
