@@ -545,14 +545,12 @@ func (a *collection) removeHead(ctx context.Context) (bool, error) {
 		if err != nil || h.revision != a.recorded.revision {
 			return false, err
 		}
-		write, err := a.c.s.admit(ctx, softlimit.Settling, charge)
-		if err != nil {
+		if _, err := a.c.s.admit(ctx, softlimit.Settling, charge); err != nil {
 			return false, err
 		}
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
 		_, err = a.c.s.store.PublishIfLastSubjectAndStreamSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: a.c.markerHeader()}, a.recorded.revision, g)
 		cancel()
-		settle(write, err)
 		switch {
 		case err == nil:
 			return true, nil
@@ -615,12 +613,10 @@ func (c collector) writeCreation(ctx context.Context, h head, creation listenerw
 	if err != nil {
 		return 0, err
 	}
-	write, err := c.s.admit(ctx, softlimit.Settling, charge)
-	if err != nil {
+	if _, err := c.s.admit(ctx, softlimit.Settling, charge); err != nil {
 		return 0, err
 	}
 	revision, err := c.s.store.UpdateKey(ctx, native.ContextRecordsBucket, key, body, h.revision)
-	settle(write, err)
 	if errors.Is(err, bus.ErrWrongLastSequence) {
 		return 0, errHeadMoved
 	}

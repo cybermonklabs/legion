@@ -452,9 +452,9 @@ func (s *Service) createHead(ctx context.Context, h head) error {
 		return err
 	}
 	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-	_, err = s.store.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
+	revision, err := s.store.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
 	cancel()
-	settle(write, err)
+	s.settleOrdinary(write, err, ordinaryWrite{key: key, after: h.revision, conditional: true, body: body}, revision)
 	if errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrUnacknowledged) {
 		return errHeadMoved
 	}
