@@ -69,6 +69,9 @@ type indexedSource struct {
 	version  int
 	markdown string
 	read     *pmdoc.VersionRead
+	// parsed is whether read is this source's own parse (whole) rather than the read a write
+	// supplied, whose tree the write's caller holds too.
+	parsed   bool
 	refused  bool
 	sums     []string
 	children map[earlierPlace]earlierChildren
@@ -92,7 +95,7 @@ func (s *indexedSource) whole() *pmdoc.VersionRead {
 			s.refused = true
 			return nil
 		}
-		s.read = read
+		s.read, s.parsed = read, true
 	}
 	return s.read
 }
