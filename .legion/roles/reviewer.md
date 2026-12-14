@@ -6,8 +6,8 @@
 | A change to a role prompt, a skill or a task agent | `skill://writing-skills` |
 
 - **CI lanes.**
-  A pull request runs the fast checks, and the merge queue runs a slow suite when the queue's generator selects it.
-  A change that puts a slow suite on the pull request outside its `lane:<output>` label is a smaller finding.
+  A pull request runs the jobs that `.github/ci/pull-request-held-back.json` does not hold back, and the merge group runs the rest.
+  A change that puts a slow suite on the pull request is a smaller finding.
   So is a job that runs the same tests twice on one tree.
 
 - **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.

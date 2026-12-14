@@ -1,14 +1,14 @@
 kind: Changed
 body: |-
   Every role prompt now says to start no whole CI run by hand on a branch: no workflow
-  dispatch, no re-run of a run that passed and no empty commit. The pull request's own run
-  tests its head, and the merge group runs the jobs that a pull request holds back, on the
-  tree that lands; the build tool's test of the targets that the change reaches checks them
-  earlier. The architect no longer names a held-back job in a `ci_check`, the planner names
-  the targeted test for such a suite, and the implementer tells the architect when a check
-  names one. The implementer opens its pull request as a draft, checks each push with the
-  targeted test, and marks it ready once before it completes, since each push to a ready pull
-  request starts its CI again.
+  dispatch, no re-run of a run that passed and no empty commit to test a tested head again. The
+  pull request's own run tests its head, and the merge group runs the jobs that a pull request
+  holds back; each such job's own commands, for the targets that the change reaches, check them
+  earlier. A measurement runs only the jobs it measures. The architect no longer names a
+  held-back job in a `ci_check`, the planner names that job's commands for such a suite, and the
+  implementer tells the architect when a check names one. The implementer opens its pull
+  request as a draft, checks each push with the jobs' commands, and marks it ready once; a
+  draft's failed `ci-ok` is no red job.
 time: 2026-12-14T19:03:53Z
 custom:
     Issue: no-hand-ci-runs

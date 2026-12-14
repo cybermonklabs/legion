@@ -32,7 +32,7 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
    - the branch protection, `repos/<o>/<r>/branches/<base>`: `protection.required_status_checks.checks`
 
    URL-encode each part of the base name between its slashes. When GitHub refuses either read, the required set is unknown: tell the architect.
-2. **Read what the head has:** every page of its check runs and commit statuses. The newest run of a name decides. Read the list, not the combined `state`, which reads `pending` for a head with no status at all. A skipped check ran nothing.
+2. **Read what the head has:** every page of its check runs and commit statuses. The newest run of a name decides. Read the list, not the combined `state`, which reads `pending` for a head with no status at all. A skipped check ran nothing. A run that failed because the pull request was then a draft decides nothing once it is ready: the run that marking it ready started decides.
 
    For `merge-window`, select the newest run in this order:
    1. Read every page of `repos/<o>/<r>/commits/<headRefOid>/check-runs?check_name=merge-window&filter=all&per_page=100`.

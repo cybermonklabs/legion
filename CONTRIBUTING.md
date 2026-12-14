@@ -10,14 +10,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A pull request runs graph-reached work admitted by the measured policy in `.github/ci/pull-request-held-back.json`, including fast siblings of held producers.
   `bazel-shards plan` reads target membership only from `.github/ci/configurations.json`.
-  Merge groups, scheduled runs and the merge train's `workflow_dispatch` group runs request the full eligible configured population; labels do not override placement.
-  Specialized two-build and deep-model dispatches retain their explicit scope.
+  Merge groups, scheduled runs and every `workflow_dispatch` run of `ci.yaml` on a branch, the merge train's group runs among them, request the full eligible configured population; labels do not override placement.
 
 - Start no `ci.yaml` run by hand on a branch to get the jobs a pull request holds back, or to test a head again (`gh workflow run`, `gh run rerun` of a run that passed, an empty commit): the merge group runs those jobs on the tree that lands, and the pull request's own run tests its head.
-  To check their targets before then, run `bazel test` of the targets the change reaches.
+  To check a held-back job's targets before then, run that job's own commands for what the change reaches, within the pod's limits: for a Bazel job, `bazel test` with the flags of its row in `.github/ci/configurations.json`; for `lint / lint`, the commands under `README.md` "Development" and the `.github/scripts/check-*.sh` steps the change reaches.
   Re-run only the failed jobs of a run that failed outside the repository, such as a lost runner or a failed download.
 
-- Push to a draft pull request while you iterate, since `ci.yaml` runs no suite on a draft, and mark it ready once: each push to a ready pull request cancels its running CI and starts a new run.
+- A measurement that no pull-request run gives runs only the jobs it measures: a lane's own workflow (`gh workflow run dispatch-browser-nightly.yaml --ref <branch>`), a scratch branch whose `ci.yaml` runs only those jobs, deleted after, or a re-run of those jobs alone (`gh run rerun <run-id> --job <job-id>`).
+  A `two-builds-previous` or `formal-models-deep` dispatch runs its one job alone: `release-envoy-listener.yaml` starts the two-build one at each release tag, and one started by hand is such a measurement, never a pull request head's result for a held-back job.
+
+- Push to a draft pull request while you iterate, since `ci.yaml` runs no suite on a draft, and mark it ready once, after acceptance and the final reviews: each push to a ready pull request cancels its running CI and starts a new run.
+  A draft's `ci-ok` fails by design; the run that marking it ready starts decides.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.
   In the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.
