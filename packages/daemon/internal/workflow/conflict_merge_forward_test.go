@@ -208,12 +208,14 @@ func claimReached(t *testing.T, role claim.Role, named claim.Token) claim.Token 
 // message to a role's own claim names none, and its reader takes the role's own token
 // (record.ClaimOrOwn).
 //
-// Where the open run of the tester's step is under the claim `…-reviewer`, one an earlier run
-// could leave on a step's run (as keyedReviewClaim is), that claim gets the hold, and the
-// implementer, whose step ran under its own claim, the ask on that claim. The control is the same
-// conflict with the tester's run under its own claim, whose hold names no claim and reaches the
-// tester's own. No conflict asks a merge in the tester's round (classify.ConflictDefersForRound),
-// so the ask in testing is the one a daemon before this one made (legacyRoundAsk).
+// Where the open run of the tester's step is the claim of another agent, that claim gets the hold,
+// and the implementer, whose step ran under its own claim, the ask on that claim. In the plan
+// `implementer reviewer:b tester:b`, key b's agent, which record.NameAgents names from its first
+// step, the reviewer's, works the tester's step under its own claim, not the tester's. The control
+// is the same conflict with the tester's run under its own claim, whose hold names no claim and
+// reaches the tester's own. No conflict asks a merge in the tester's round
+// (classify.ConflictDefersForRound), so the ask in testing is the one a daemon before this one made
+// (legacyRoundAsk).
 //
 // The ask names its claim by the same rule: where the open run of the implementer's step is under
 // the claim `…-tester`, it is asked to merge the base forward in a row that names its claim, and
@@ -221,19 +223,38 @@ func claimReached(t *testing.T, role claim.Role, named claim.Token) claim.Token 
 func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
 	t.Parallel()
 	implementer := seededClaim(t, claim.RoleImplementer)
-	keyB := seededClaim(t, claim.RoleReviewer)
+	keyed := []string{"implementer", "reviewer:b", "tester:b"}
+	steps, err := plan.ParseSteps(strings.Join(keyed, " "))
+	if err != nil {
+		t.Fatalf("the steps %q: %v", keyed, err)
+	}
+	named := record.NameAgents(nil, nil, nil, planSteps(plan.BuiltinRoles(), "LEGION-208", 1, "a", steps))
+	keyB := agentClaim(t, "LEGION-208", named[1].AgentName())
+	if tester := seededClaim(t, claim.RoleTester); named[2].AgentName() != named[1].AgentName() || keyB == tester {
+		t.Fatalf("UNKNOWN: key b's steps 2 and 3 are named %q and %q, claim %s; want one agent, whose claim is not the tester's own %s: the case's premise",
+			named[1].AgentName(), named[2].AgentName(), keyB, tester)
+	}
 	for _, tc := range []struct {
 		name string
+		// seed is LEGION-208 in testing, whose tester's step is task's step at position.
+		seed     func(t *testing.T) *pgxpool.Pool
+		task     string
+		position int
 		// tester is the claim of the open run of the tester's step, named the claim the hold's row
 		// names, and hold the claim the hold reaches.
 		tester, named, hold claim.Token
 	}{
-		{name: "key b's agent on the tester's step", tester: keyB, named: keyB, hold: keyB},
-		{name: "the tester's own claim on its step", tester: seededClaim(t, claim.RoleTester), hold: seededClaim(t, claim.RoleTester)},
+		{name: "key b's agent on the tester's step", seed: func(t *testing.T) *pgxpool.Pool {
+			return plannedConflictIssue(t, phase.Testing, settledGreen("lint"), keyed...)
+		}, task: "a", position: 3, tester: keyB, named: keyB, hold: keyB},
+		{name: "the tester's own claim on its step", seed: func(t *testing.T) *pgxpool.Pool {
+			return seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
+		}, task: plan.DefaultTask, position: todaysPlaces()[claim.RoleTester], tester: seededClaim(t, claim.RoleTester),
+			hold: seededClaim(t, claim.RoleTester)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-			rerunsUnder(t, pool, "LEGION-208", 1, plan.DefaultTask, todaysPlaces()[claim.RoleTester], tc.tester)
+			pool := tc.seed(t)
+			rerunsUnder(t, pool, "LEGION-208", 1, tc.task, tc.position, tc.tester)
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictCheckNotGreen)
 			got := mergeForwardMessages(t, pool)
