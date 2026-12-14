@@ -24,6 +24,7 @@ go_test(
     name = "sessions_test",
     srcs = [
         "defaults_test.go",
+        "episodes_test.go",
         "lifecycle_test.go",
         "line_test.go",
         "ops_test.go",

@@ -21,6 +21,7 @@ go_test(
     name = "delivery_test",
     srcs = [
         "activity_test.go",
+        "episodes_test.go",
         "notices_test.go",
         "obligations_test.go",
         "requeues_test.go",
