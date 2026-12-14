@@ -377,11 +377,12 @@ func (rig *iapDocumentRig) openDocument(t *testing.T, headers http.Header) *sync
 // TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires.
 func TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires(t *testing.T) {
 	t.Parallel()
-	short, long, rig, fake, next := iapDocumentEnd(t)
+	ended := iapDocumentEnd(t)
+	short, long, rig := ended.short, ended.long, ended.rig
 	awaitDocumentSocketEnded(t, short)
 	// Three more heartbeats, each a check of the control that returned with it still resolving
 	// (driveHeartbeats); the barrier below then shows it still answers.
-	driveHeartbeats(t, fake, next, 3, rig.heartbeat, 1)
+	driveHeartbeats(t, ended.fake, ended.next, 3, rig.heartbeat, 1)
 	select {
 	case <-long.connection().Ended:
 		t.Fatalf("control: the document socket on a nine-minute assertion ended with %d", long.connection().CloseCode())
@@ -472,6 +473,16 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 	}
 }
 
+// iapDocumentEnded is what iapDocumentEnd hands a test: short, whose request the API ended; long,
+// still live; the rig serving both; and the heartbeats' clock with the next heartbeat on it, which
+// let the reopen test check the surviving socket.
+type iapDocumentEnded struct {
+	short, long *syncedPeer
+	rig         *iapDocumentRig
+	fake        *clocktest.Fake
+	next        time.Time
+}
+
 // iapDocumentEnd opens two document sockets of a rig's document through IAP, behind the API's real
 // mount: short, whose upgrade's assertion the row expires, and long, on a nine-minute one.
 // The heartbeats are on the server's clock and the assertion's expiry on the verifier's, two
@@ -479,25 +490,24 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 // (pastExpiry), then the heartbeats' to the first heartbeat, which meets it.
 // It returns once the API's heartbeat has ended short's request, so whatever a test does next
 // comes after that end. The wait's only bound is the test binary's deadline (testwait.Receive).
-// The rig, heartbeat clock and next heartbeat let the reopen test check the surviving socket.
-func iapDocumentEnd(t *testing.T) (short, long *syncedPeer, rig *iapDocumentRig, fake *clocktest.Fake, next time.Time) {
+func iapDocumentEnd(t *testing.T) iapDocumentEnded {
 	t.Helper()
-	fake = clocktest.New(time.Now())
+	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	judged := clocktest.New(time.Now())
-	rig = newIAPDocumentRig(t, time.Second, fake, judged)
+	rig := newIAPDocumentRig(t, time.Second, fake, judged)
 	expiring := rig.iap.expiring(t, 3*time.Second)
-	short = rig.openDocument(t, expiring)
+	short := rig.openDocument(t, expiring)
 	ended := rig.documents.served(t)
-	long = rig.openDocument(t, rig.iap.assertion(t, judged.Now().Add(9*time.Minute)))
+	long := rig.openDocument(t, rig.iap.assertion(t, judged.Now().Add(9*time.Minute)))
 	judged.Set(rig.iap.pastExpiry(t, expiring))
 	// Both sockets arm the first heartbeat before the clock moves to it.
-	next = driveHeartbeats(t, fake, opened.Add(rig.heartbeat), 1, rig.heartbeat, 2)
+	next := driveHeartbeats(t, fake, opened.Add(rig.heartbeat), 1, rig.heartbeat, 2)
 	testwait.Receive(t, "the API's end of the request of the document socket whose upgrade's assertion expired", ended.Done())
 	if cause := context.Cause(ended); !errors.Is(cause, errCredentialExpired) {
 		t.Fatalf("the request of the document socket whose upgrade's assertion expired ended with %v, want the API's %v", cause, errCredentialExpired)
 	}
-	return short, long, rig, fake, next
+	return iapDocumentEnded{short: short, long: long, rig: rig, fake: fake, next: next}
 }
 
 // awaitDocumentSocketEnded waits for peer's socket to end, bounded only by the test binary's
@@ -521,7 +531,8 @@ func awaitDocumentSocketEnded(t *testing.T, peer *syncedPeer) {
 // holds long's edit. The edit is made after the test has seen the end.
 func TestADocumentSocketWhoseAssertionExpiredGetsNoRoomUpdateAfterItsEnd(t *testing.T) {
 	t.Parallel()
-	short, long, _, _, _ := iapDocumentEnd(t)
+	ended := iapDocumentEnd(t)
+	short, long := ended.short, ended.long
 	mark := "afterend" + uuid.NewString()
 	long.appendParagraph(t, mark)
 	long.barrier(t)
