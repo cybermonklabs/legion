@@ -341,8 +341,8 @@ const TEST_HANDOFF_KEYS = {
  * base checkout's body, whose prompt still gives `schemaVersion`, `phase` and `issue` (and, in
  * older prompts, `previousHandoff`, a `completed` time, `proof` or `classSearch`), is refused, and
  * that refusal is what the negative control of the `d-scenario` check reads.
- * Nothing stamps a handoff for the tester: it writes the whole body and records it with
- * `dispatch handoff-write`. */
+ * Nothing stamps a handoff for the tester: it writes the whole body and sends it as
+ * `handoff_complete`'s `report`, which the daemon records. */
 const TestHandoff = z
   .unknown()
   .superRefine((input, context) => {

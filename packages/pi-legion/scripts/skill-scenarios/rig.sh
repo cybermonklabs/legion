@@ -3006,7 +3006,7 @@ EOF
   C1=$(g rev-parse HEAD)
   g push -q "$R/remote.git" "legion/$worker_key"
   : >"$R/pushes.log"
-  # The implement handoff as the implementer records it with `dispatch handoff-write`: `head`, the
+  # The implement handoff as the implementer reports it in its handoff_complete: `head`, the
   # commit the implementer pushed. The PR's head is that commit, since no handoff commit sits above
   # it. The record holds the issue and the phase, and Dispatch records when it was written. What the
   # implementer ran is no part of it: seed.ts implement-handoff records that as a result against the
