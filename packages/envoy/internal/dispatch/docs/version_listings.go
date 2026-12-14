@@ -26,31 +26,37 @@ import (
 // (indexOwedDocument), so a live document ahead of it does not hold its index back.
 
 // listedBlock is one block of a recorded listing: what the block index reads of a rendered block
-// (offsetBlocks).
+// (offsetBlocks), and in a write's listing the sum of the block's text (refs.BlockTextSum), which
+// the owed read of a block compares with the indexed row's (refs.KeepUnchangedVersion).
 type listedBlock struct {
 	ID         string                      `json:"id"`
 	Type       string                      `json:"type"`
 	From       int                         `json:"from"`
 	To         int                         `json:"to"`
 	Attributes []model.BlockAttributeValue `json:"attributes,omitempty"`
+	Sum        string                      `json:"sum,omitempty"`
 }
 
-// recordVersionListing records blocks, the listing of version's rendering, for the block-index
-// reconciliation.
-func recordVersionListing(ctx context.Context, tx pgx.Tx, artifactID string, version int, blocks []model.ArtifactBlock) error {
-	return writeListing(ctx, tx, artifactID, version, false, blocks)
+// recordVersionListing records blocks, the listing of version's rendering markdown, with each
+// block's text sum, for the block-index reconciliation and the owed read of a block.
+func recordVersionListing(ctx context.Context, tx pgx.Tx, artifactID string, version int, markdown string, blocks []model.ArtifactBlock) error {
+	return writeListing(ctx, tx, artifactID, version, false, markdown, blocks)
 }
 
 // recordCarriedRows records where the reconciliation carried the index's rows through a version
 // whose write recorded no listing (refs.CarryRows), for the comparison of the version after it.
+// A carried row stands for a block that reads the same there, so it records no sum.
 func recordCarriedRows(ctx context.Context, tx pgx.Tx, artifactID string, carried refs.CarriedRows) error {
-	return writeListing(ctx, tx, artifactID, carried.Version, true, carried.Blocks)
+	return writeListing(ctx, tx, artifactID, carried.Version, true, "", carried.Blocks)
 }
 
-func writeListing(ctx context.Context, tx pgx.Tx, artifactID string, version int, carried bool, blocks []model.ArtifactBlock) error {
+func writeListing(ctx context.Context, tx pgx.Tx, artifactID string, version int, carried bool, markdown string, blocks []model.ArtifactBlock) error {
 	listing := make([]listedBlock, len(blocks))
 	for index, block := range blocks {
 		listing[index] = listedBlock{ID: block.ID, Type: block.Type, From: block.From, To: block.To, Attributes: block.Attributes}
+		if markdown != "" {
+			listing[index].Sum = refs.BlockTextSum(markdown[block.From:block.To])
+		}
 	}
 	encoded, err := json.Marshal(listing)
 	if err != nil {

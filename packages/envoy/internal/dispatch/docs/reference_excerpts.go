@@ -103,7 +103,7 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	}
 	if rendered.tree == nil {
 		if listed := ledger.textRenderingOf(artifactID, markdown); listed.tree != nil {
-			if err := recordVersionListing(ctx, tx, artifactID, version, offsetBlocks(listed.offsets)); err != nil {
+			if err := recordVersionListing(ctx, tx, artifactID, version, listed.markdown, offsetBlocks(listed.offsets)); err != nil {
 				return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 			}
 		}
@@ -129,7 +129,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	blocks := offsetBlocks(rendered.offsets)
-	if err := recordVersionListing(ctx, tx, artifactID, version, blocks); err != nil {
+	if err := recordVersionListing(ctx, tx, artifactID, version, markdown, blocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)

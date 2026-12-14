@@ -223,7 +223,7 @@ var readsWithoutAViewer = map[string]string{
 	"ItemIndexRead.Index": serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
 	"ItemsOwedWindows":    serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
-		"read through OwedBlockNode, read off the index's row of that block",
+		"read through OwedBlockNode, read off the index's row of that block and that document's versions between the indexed and the owed one",
 	"ListOwed":         serverWork,
 	"ListOwedAfter":    serverWork + " - the forms drain walks its queue by a keyset cursor, a batch a pass",
 	"NextExcerptRetry": serverWork,
@@ -269,6 +269,8 @@ var readsWithoutAViewer = map[string]string{
 		"source to fill; it answers a yes or no and no node",
 	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +
 		"which its caller read through OwedBlockNode, cut from that version's stored markdown",
+	"VersionTexts.OnlyBlockText": nodeDetail + " - the text, at a version between the indexed and the owed one, of a block of a " +
+		"document whose block index is owed, which KeepUnchangedVersion's caller read through OwedBlockNode",
 }
 
 // SeedStoreThroughItsWriters writes the people and agents a running deployment's store holds, as
