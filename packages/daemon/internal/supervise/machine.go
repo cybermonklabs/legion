@@ -1747,10 +1747,10 @@ type Deps struct {
 	// changes nothing. A read that fails is the send's failure
 	// (runtime.ErrBranchStartMarkUnavailable): no prompt goes, and the task's next send reads
 	// again; it runs on the send's own goroutine. A write that fails is logged and fails nothing;
-	// it runs in the decision that settles the confirmation: in practice the prompt's clean
-	// result, or the acknowledgement where that result came first. Both run under the claim-write
-	// bound (Machine.bounded) and write no claim row. Nil reads no mark and writes none: every
-	// such task carries the command.
+	// it runs in the decision that completes the last of the mark's conditions: in practice the
+	// prompt's clean result, or the acknowledgement where the task's turn was settled first. Both
+	// run under the claim-write bound (Machine.bounded) and write no claim row. Nil reads no mark
+	// and writes none: every such task carries the command.
 	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
 	// LaunchStarted reports the actual process start, before the write that records its locator.
@@ -4448,9 +4448,10 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 // take-back or a relaunch gave it, and every later send of it carries the command again. A task
 // that replaced it while its send was in flight is marked too, and carries the command a second
 // time, which moves nothing in a working copy already at the branch (workspace.StartAtBranch).
-// The issue's mark waits for the prompt's clean result (raiseBranchStart), and where that result
-// was decided before this acknowledgement, which found the task not yet carried, it is raised
-// here. The flag reaches the store with the delivery's next write (unsaved).
+// The issue's mark waits for the task's turn to be settled (raiseBranchStart), and where that was
+// settled before this acknowledgement, which found the task not yet carried (its clean result, or a
+// turn's start that named its delivery with nothing outstanding), it is raised here. The flag
+// reaches the store with the delivery's next write (unsaved).
 func (m *Machine) keepCarried(ctx context.Context, ev PromptAcked) {
 	p := m.claim.Pending
 	if !ev.CarriedStart || p == nil || !p.StartAt.Set() || p.StartAt.Carried {

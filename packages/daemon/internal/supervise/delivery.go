@@ -2656,10 +2656,10 @@ func (m *Machine) branchStarted(ctx context.Context, c Claim, d Delivery) (bool,
 // it (confirmationInDoubt, confirmingByQuestion): the turn may be another input's, Oh My Pi can
 // still answer the prompt busy, and that answer takes the confirmation back, so a mark raised on
 // it would stand with no role having read the command. So in practice the prompt's own clean
-// result raises it (promptResulted), or the acknowledgement where that result was decided first
-// (keepCarried), and so does that result's confirmation of a task no turn was matched to, before
-// its claim write (confirmCarrying), since the turn ran whether or not the row says so. A turn's
-// start that names the pending delivery with nothing outstanding raises it too. It runs in the
+// result raises it (promptResulted), and so does that result's confirmation of a task no turn was
+// matched to, before its claim write (confirmCarrying), since the turn ran whether or not the row
+// says so, and a turn's start that names the pending delivery with nothing outstanding; the
+// acknowledgement raises it where such a result or start came first (keepCarried). It runs in the
 // decision, under the claim-write bound (bounded), as the claim's own writes do. A failure fails
 // nothing: it is logged with the store's words, and a later task of the generation, which reads
 // no mark, carries the command again, which moves nothing in a working copy already at the branch
