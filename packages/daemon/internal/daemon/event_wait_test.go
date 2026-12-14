@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -269,7 +270,7 @@ func (d *eventWaitRow) dueWhenItsEndBeatsTheRetry(key string, end func()) {
 }
 
 // keepsTheOutboxBackoff runs the row n times and fails the test unless each run left it on the
-// outbox's own backoff (record.RetryBackoff, by its attempts), waiting for nothing an event of the
+// outbox's own backoff (fault.Backoff, by its attempts), waiting for nothing an event of the
 // daemon's makes due: a wait whose end the daemon does not record. A plain failure of the row would
 // store the same backoff, so it also fails the test unless logs, the runner's JSON log, holds no
 // `outbox row failed` line: each run was a wait.
@@ -282,9 +283,9 @@ func (d *eventWaitRow) keepsTheOutboxBackoff(n int, logs *syncBuffer) {
 		if !after.queued {
 			d.t.Fatalf("row %d left the outbox at its run after %d attempts, want it waiting", d.id, attempts)
 		}
-		if after.key != "" || after.step != 0 || !after.due.Equal(at.Add(record.RetryBackoff(attempts))) {
+		if after.key != "" || after.step != 0 || !after.due.Equal(at.Add(fault.Backoff(attempts))) {
 			d.t.Fatalf("after its run at %d attempts row %d waits for %q at step %d, due %s after the run; want the outbox's backoff, %s, waiting for nothing",
-				attempts, d.id, after.key, after.step, after.due.Sub(at), record.RetryBackoff(attempts))
+				attempts, d.id, after.key, after.step, after.due.Sub(at), fault.Backoff(attempts))
 		}
 	}
 	if failed := loggedMessages(d.t, logs.String(), "outbox row failed"); len(failed) != 0 {
@@ -2007,7 +2008,7 @@ func TestEventWaitClaimKeyEndedBeforeTheRetryCommitsIsDueAtOnce(t *testing.T) {
 }
 
 // eventWaitBackoffRuns is how many runs an out-of-scope row is held to the outbox's backoff for:
-// past the run whose wait the capped backoff would make longer (RetryBackoffMost, 64 s, against
+// past the run whose wait the capped backoff would make longer (fault.BackoffMost, 64 s, against
 // 128 s), so a row on the wrong one fails.
 const eventWaitBackoffRuns = 9
 

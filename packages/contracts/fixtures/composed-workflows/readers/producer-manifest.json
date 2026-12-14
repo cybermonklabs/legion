@@ -1,0 +1,20 @@
+{
+  "production_source": "8ece5e924e4870cf89316f42adebccf15d6c07cd",
+  "previous_source": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+  "harness_revision": "8ece5e924e4870cf89316f42adebccf15d6c07cd",
+  "harness_file": "packages/daemon/internal/daemon/composed_workflows_capture_test.go",
+  "harness_file_sha256": "d79fe254b03fa20754efddbabfb8705e78e7e3dd685167cc4a3c7c1203f307cc",
+  "previous_readers_on_current_server": {
+    "cli": "packages/envoy-client/bin/dispatch.ts of previous_source, unchanged, under bun",
+    "daemon_client": "PlanDocument of previous_source packages/daemon/internal/dispatch, unchanged",
+    "daemon_client_overlay": "packages/daemon/internal/dispatch/composed_previous_reader_test.go",
+    "daemon_client_overlay_sha256": "915e0363d4c8f76919eab1ea1687696008518ae6a2ad1b2c98f3d4e22241bc1a",
+    "daemon_client_build": "go -C PREVIOUS/packages/daemon test -c -tags e2e ./internal/dispatch",
+    "server": "production_source Dispatch; previous_source Dispatch also creates and migrates the database before production_source migrates it forward, and gives the DOC_NEWER_CONTENT refusal"
+  },
+  "cases": "readers",
+  "forms": "",
+  "capture_writer": "",
+  "command": "bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR",
+  "credentials": "isolated fixture credentials only; redacted from captures"
+}

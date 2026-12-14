@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -40,7 +40,7 @@ func (s *unansweredHolds) HoldSessions(ctx context.Context, project string, toke
 // failure: the listener was not asked, so the run made no publish, and a store read stays a failure.
 // The run is logged as one failure, `outbox row failed` at Error naming the store's error, and
 // writes no wait line. The row
-// stays queued on the outbox's own backoff (record.RetryBackoff) and took no wait: no wait start,
+// stays queued on the outbox's own backoff (fault.Backoff) and took no wait: no wait start,
 // no step, nothing it waits for, and no launch marked as published to, so its next run, once the
 // read works again, publishes to that same launch and ends at that publish.
 func TestRoleWaitCapKeepsAFailedSessionHoldReadAFailure(t *testing.T) {
@@ -74,8 +74,8 @@ func TestRoleWaitCapKeepsAFailedSessionHoldReadAFailure(t *testing.T) {
 				t.Fatalf("after its failed run row %d holds a wait (started %t, logged %t, step %d, ready %t, launch %d, waits for %q), want none",
 					rig.id, since, logged, step, ready, launch, waitsFor)
 			}
-			if want := at.Add(record.RetryBackoff(0)); !due.Equal(want) {
-				t.Fatalf("after its failed run row %d is due %s after it, want the outbox's backoff, %s", rig.id, due.Sub(at), record.RetryBackoff(0))
+			if want := at.Add(fault.Backoff(0)); !due.Equal(want) {
+				t.Fatalf("after its failed run row %d is due %s after it, want the outbox's backoff, %s", rig.id, due.Sub(at), fault.Backoff(0))
 			}
 			logs := rig.logs.String()
 			var failed []map[string]any

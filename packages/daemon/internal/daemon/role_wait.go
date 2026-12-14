@@ -209,7 +209,7 @@ func (r *outbox) roleWaitGate(row record.OutboxRow, topic string) roleGate {
 // The gate's failure to read whether the claim holds its session (gateReadFailed) is no role wait:
 // nothing was published, so no launch is marked as published to, and a store read stays a failure.
 // roleWait answers it as it is, the run's failure, which settle logs as one (`outbox row failed`,
-// at Error) and retries on the outbox's own backoff (record.RetryBackoff). Every executor that
+// at Error) and retries on the outbox's own backoff (fault.Backoff). Every executor that
 // waits for a role hands each failure of its publish that its kind does not end on to roleWait,
 // so this is the one place that answer is read.
 func (r *outbox) roleWait(topic string, view supervise.ClaimView, answer, waiting error) error {
@@ -651,7 +651,7 @@ func messageRefused(kind record.OutboxKind, err error) bool {
 // (permanentRefusal): a role wait whose publish the listener refused for the message itself
 // (messageRefused) is one. A failed publish that keeps its row is a role wait already
 // (publishFailed), so what such a kind's run returns as a plain error is no publish's failure.
-// Every other run keeps the outbox's backoff (record.RetryBackoff) and its lines.
+// Every other run keeps the outbox's backoff (fault.Backoff) and its lines.
 func roleWaitRun(kind record.OutboxKind, err error) bool {
 	var role roleWaiting
 	var event eventWaiting

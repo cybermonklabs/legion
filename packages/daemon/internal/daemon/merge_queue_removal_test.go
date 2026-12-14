@@ -49,7 +49,7 @@ const (
 
 // dequeueWait bounds each wait of this test on the daemon's own work: an event through the
 // intake, a read of GitHub, a fact, and an outbox row's tries, the longest of whose waits here is
-// the four seconds before a row's fourth try, on the outbox's backoff (record.RetryBackoff) or on
+// the four seconds before a row's fourth try, on the outbox's backoff (fault.Backoff) or on
 // the capped backoff of a wait (record.RoleWaitBackoff), which start alike. It is the bound a
 // fault is reported at, far above that, so a slow machine is not a failure and a row that never
 // finishes fails its case in seconds rather than at the package's deadline.
