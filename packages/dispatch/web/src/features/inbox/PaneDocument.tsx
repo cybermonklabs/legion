@@ -612,7 +612,7 @@ function useDocumentAtBlock({
           keepTheirTurn(
             turn,
             column,
-            mark === null ? undefined : { content: drawn, selector: mark }
+            undefined
           );
         } else if (headingId === undefined || heading !== null) {
           // A block before any heading has no section, so the column opens at the document's
@@ -736,7 +736,7 @@ function useDocumentAtBlock({
       keepTheirTurn(
         turn,
         column,
-        mark !== null && drawn !== null && writes() ? { content: drawn, selector: mark } : undefined
+        undefined
       );
     },
     [mark, writes]
