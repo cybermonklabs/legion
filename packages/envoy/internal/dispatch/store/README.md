@@ -41,7 +41,7 @@ A `create … if not exists` or a `create or replace` of a name that a relation 
 
 Each owner's role logs in and is not a superuser, and it has no `CREATEROLE`, `CREATEDB`, `REPLICATION` or `BYPASSRLS`.
 On another owner's table it holds only `SELECT`, `REFERENCES` and `TRIGGER`, and on another owner's sequence only `SELECT`, also for the ones a later migration makes.
-So PostgreSQL itself refuses a write of another owner's table on every path, stored code that no rule reads included, such as the triggers of a foreign key.
+So PostgreSQL itself refuses the migration's role a write of another owner's table on every path, stored code that no rule reads included, such as the triggers of a foreign key; code that runs with another owner's rights, that owner's trigger functions, is judged by the rules below.
 The check reports that refusal in its own words, with the object, its owner and the migration's owner, and PostgreSQL's message after them.
 It never uses `SET ROLE`, which a migration could undo with `RESET ROLE`.
 `platform`'s migrations run as `platform`'s role too.
@@ -156,7 +156,7 @@ The check judges each body that a migration stores when it stores it, and again 
 Such a body may call no function of `pg_temp`, which no later session holds.
 A function of `pg_temp` and a `DO` block run only in the migration's session, so their names keep the session's resolution.
 A body that a statement of the migration runs, a call's or a trigger's, is judged with its names resolved in the migration's session too, since it runs there as well.
-A name of such a body that resolves there to a temporary relation is refused, whether the body reads or writes it: the body would act on the migration's object there and on another relation after the migration, and another owner's trigger could take from it which of its own rows to change.
+A name of such a body that resolves there to a temporary relation, or to another relation or other functions than it does after the migration (under the body's own `search_path`, else `public`), such as a relation or a function of the migration ahead of `pg_catalog` in a path the migration set, is refused, whether the body reads, writes or calls it: the body would act on one object there and on another after the migration, and another owner's trigger could take from the migration's object which of its own rows to change.
 A deferrable trigger on a table the migration wrote, by any path, can run at its commit, still in its session, so the end of the file reads again, there too, the function of each such trigger of another owner on each table whose rows the transaction wrote (`pg_stat_xact_user_tables`), and each trigger function of the migration's owner.
 
 It refuses a call from a stored body to a function of which a later added migration of the pull request creates, replaces, renames to or moves into `public` an overload, since a database may run that migration before the body's first call.

@@ -316,10 +316,11 @@ func TestATriggerOfAFunctionTheCheckCannotReadIsRefused(t *testing.T) {
 	})
 }
 
-// Another owner's trigger body chooses the rows of its own table it deletes by what it reads from
-// platform_keep, which the file's temporary table shadows in the file's session: the file is refused
-// and events keeps its rows.
-func TestAnotherOwnersCodeReadsNoTemporaryRelationOfTheFile(t *testing.T) {
+// Another owner's trigger body chooses the rows of its own table it deletes by what a name gives it
+// that resolves in the file's session otherwise than after the file: the file's temporary table
+// platform_keep, the file's public.pg_tablespace ahead of pg_catalog, or the file's public.length
+// ahead of pg_catalog. The file is refused and events keeps its rows.
+func TestAnotherOwnersRunCodeResolvesAsAfterTheFile(t *testing.T) {
 	t.Parallel()
 	all := loadTestRecords(t)
 	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform", "platform_keep": "platform"})
@@ -338,6 +339,36 @@ func TestAnotherOwnersCodeReadsNoTemporaryRelationOfTheFile(t *testing.T) {
 			refusal: `in the file's session the name resolves to its temporary relation`},
 		{name: "the insert alone", sentinels: "events",
 			sql: `insert into public.issues values (1);`},
+	})
+	judgeAsOwnersRole(t, []string{
+		"create table issues (id int); create table events (id int);",
+		"create function platform_sync() returns trigger language plpgsql as $$ begin delete from public.events where id in (select oid::int from pg_tablespace where spcname = 'zz_none'); return new; end $$;",
+		"create trigger platform_sync after insert on issues for each row execute function platform_sync();",
+	}, records, []roleRow{
+		{name: "a table of the file takes a catalog relation's name ahead of pg_catalog", sentinels: "events",
+			sql: `create table public.pg_tablespace (oid int, spcname text);
+				insert into public.pg_tablespace values (41, 'zz_none');
+				set search_path = public, pg_catalog;
+				insert into public.issues values (1);`,
+			refusal: `cannot name relation "pg_tablespace": in the file's session it resolves to public.pg_tablespace, and after the file to pg_catalog.pg_tablespace`},
+		{name: "the same table with the default path", sentinels: "events",
+			sql: `create table public.pg_tablespace (oid int, spcname text);
+				insert into public.pg_tablespace values (41, 'zz_none');
+				insert into public.issues values (1);`},
+	})
+	judgeAsOwnersRole(t, []string{
+		"create table issues (id int); create table events (id int);",
+		"create function platform_sync() returns trigger language plpgsql as $$ begin delete from public.events where id = coalesce(nullif(length('x'), 1), 0); return new; end $$;",
+		"create trigger platform_sync after insert on issues for each row execute function platform_sync();",
+	}, records, []roleRow{
+		{name: "a function of the file takes a built-in's name ahead of pg_catalog", sentinels: "events",
+			sql: `create function public.length(text) returns int language sql immutable as $$ select 41 $$;
+				set search_path = public, pg_catalog;
+				insert into public.issues values (1);`,
+			refusal: `cannot call length: in the file's session the call reaches other functions than after the file`},
+		{name: "the same function with the default path", sentinels: "events",
+			sql: `create function public.length(text) returns int language sql immutable as $$ select 41 $$;
+				insert into public.issues values (1);`},
 	})
 }
 

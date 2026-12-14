@@ -120,9 +120,9 @@ type catalog interface {
 	// outside runs read with each relation name resolved as outside the file's session, with no
 	// temporary object.
 	outside(read func() error) error
-	// persistent runs read with each relation name resolved in the file's session, and refuses one
-	// that resolves to a temporary relation.
-	persistent(read func() error) error
+	// persistent runs read with each name resolved in the file's session, and refuses one that
+	// resolves there otherwise than after the file, under afterPath, with no temporary object.
+	persistent(afterPath string, read func() error) error
 	// holdsBody reads whether a function holds text as its body (pg_proc.prosrc).
 	holdsBody(text string) (bool, error)
 }
@@ -155,6 +155,9 @@ type writeReader struct {
 	// will there (catalog.outside), and, for a body a statement of the file runs, also as they do in
 	// the file's session; it may call no function of the temporary schema.
 	lateBound bool
+	// pass is how the body being read resolves its names (readBody): as the statement does, in the
+	// file's session as a body that runs after the file too, or as after the file.
+	pass readPass
 	// ended is set while the file's end reads the bodies the file stored (end), which run after the
 	// file, not in its session.
 	ended bool
@@ -482,6 +485,25 @@ func (w *writeReader) priorTrigger(table, trigger relation) (object, error) {
 	}
 	function, _, err := w.catalog.trigger(o, trigger.name)
 	return function, err
+}
+
+// readPass is how a read resolves its names: as the statement does (statementPass), in the file's
+// session for a body that runs after the file too (sessionPass, catalog.persistent), or as after
+// the file (outsidePass, catalog.outside). The reads a statement caches are keyed by it.
+type readPass uint8
+
+const (
+	statementPass readPass = iota
+	sessionPass
+	outsidePass
+)
+
+// inPass runs read in pass.
+func (w *writeReader) inPass(pass readPass, read func() error) error {
+	outer := w.pass
+	w.pass = pass
+	defer func() { w.pass = outer }()
+	return read()
 }
 
 type sqlMode uint8

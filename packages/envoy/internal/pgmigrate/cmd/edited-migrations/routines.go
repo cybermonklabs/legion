@@ -433,16 +433,20 @@ func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searc
 	}
 	if w.lateBound && !outerLate {
 		inner := read
-		read = func() error { return w.catalog.outside(inner) }
+		read = func() error { return w.inPass(outsidePass, func() error { return w.catalog.outside(inner) }) }
 		if mode == calledBody && !w.ended {
 			// A body a statement of the file runs, a call's or a trigger's, runs now in the file's
 			// session, where its names can resolve to the file's temporary objects, and later as it
 			// resolves after the file.
+			afterPath := functionSearchPath(stmt.GetCreateFunctionStmt())
+			if afterPath == "" {
+				afterPath = runnerPath
+			}
 			read = func() error {
-				if err := w.catalog.persistent(inner); err != nil {
+				if err := w.inPass(sessionPass, func() error { return w.catalog.persistent(afterPath, inner) }); err != nil {
 					return err
 				}
-				return w.catalog.outside(inner)
+				return w.inPass(outsidePass, func() error { return w.catalog.outside(inner) })
 			}
 		}
 	}

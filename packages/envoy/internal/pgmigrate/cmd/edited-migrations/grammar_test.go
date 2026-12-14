@@ -194,4 +194,4 @@ func (grammarCatalog) under(_ string, read func() error) error { return read() }
 
 func (grammarCatalog) outside(read func() error) error { return read() }
 
-func (grammarCatalog) persistent(read func() error) error { return read() }
+func (grammarCatalog) persistent(_ string, read func() error) error { return read() }

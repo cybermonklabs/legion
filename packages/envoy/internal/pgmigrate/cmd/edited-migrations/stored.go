@@ -174,26 +174,28 @@ type statementReads struct {
 }
 
 // functionsRead is a read of the functions a call of name can reach, under the search_path that
-// path names (readPath).
+// path names (readPath), in pass.
 type functionsRead struct {
 	name sqltree.FunctionName
 	path string
+	pass readPass
 }
 
 // domainRead is a read of the first domain that the type ref reaches, under the search_path that
-// path names (readPath).
+// path names (readPath), in pass.
 type domainRead struct {
 	ref  typeRef
 	path string
+	pass readPass
 }
 
 // relationRead is a read of the relation that name resolves to, of kind want, under the search_path
-// that path names (readPath), and as outside the file's session where outside is set (lateBound).
+// that path names (readPath), in pass.
 type relationRead struct {
-	name    relation
-	want    pg.ObjectType
-	path    string
-	outside bool
+	name relation
+	want pg.ObjectType
+	path string
+	pass readPass
 }
 
 // childrenRead is a read of the inheritance children or the partitions of the table of OID oid.
@@ -228,7 +230,7 @@ func fetch[K comparable, V any](cache *map[K]V, key K, load func() (V, error)) (
 // readRelation reads the relation that name resolves to (catalog.relation), once for each search_path
 // a statement reads it under.
 func (w *writeReader) readRelation(name relation, want pg.ObjectType) (object, error) {
-	return fetch(&w.fetched.relations, relationRead{name, want, w.readPath, w.lateBound}, func() (object, error) {
+	return fetch(&w.fetched.relations, relationRead{name, want, w.readPath, w.pass}, func() (object, error) {
 		return w.catalog.relation(name, want)
 	})
 }
@@ -244,7 +246,7 @@ func (w *writeReader) readChildren(table object, partitionsOnly bool) ([]object,
 // readFunctions reads the functions a call of name can reach (catalog.functions), once for each
 // search_path a statement reads it under.
 func (w *writeReader) readFunctions(name sqltree.FunctionName) ([]routine, error) {
-	return fetch(&w.fetched.functions, functionsRead{name, w.readPath}, func() ([]routine, error) {
+	return fetch(&w.fetched.functions, functionsRead{name, w.readPath, w.pass}, func() ([]routine, error) {
 		return w.catalog.functions(name)
 	})
 }
@@ -252,7 +254,7 @@ func (w *writeReader) readFunctions(name sqltree.FunctionName) ([]routine, error
 // readDomain reads the first domain that the type ref reaches (catalog.domain), once for each
 // search_path a statement reads it under.
 func (w *writeReader) readDomain(ref typeRef) (domainUse, error) {
-	return fetch(&w.fetched.domains, domainRead{ref, w.readPath}, func() (domainUse, error) {
+	return fetch(&w.fetched.domains, domainRead{ref, w.readPath, w.pass}, func() (domainUse, error) {
 		return w.catalog.domain(ref)
 	})
 }

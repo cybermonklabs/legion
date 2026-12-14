@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -30,8 +31,10 @@ type session struct {
 	// their relation names resolve as outside the file's session, with no temporary object.
 	outsideDepth int
 	// persistentDepth counts the reads in the file's session of a body that also runs after the file
-	// that are open (persistent): none of their relation names may resolve to a temporary relation.
+	// that are open (persistent): each of their names must resolve there as it does after the file,
+	// under afterPath, and no relation name to a temporary relation.
 	persistentDepth int
+	afterPath       string
 }
 
 type querier interface {
@@ -205,10 +208,30 @@ func (s *session) relation(name relation, _ pg.ObjectType) (object, error) {
 		}
 	}
 	o, err := s.one("c.oid = pg_catalog.to_regclass($1)", name.quoted())
-	if err == nil && s.persistentDepth > 0 && temporarySchema(o.name.schema) {
+	if err != nil || s.persistentDepth == 0 {
+		return o, err
+	}
+	if temporarySchema(o.name.schema) {
 		return object{}, fmt.Errorf("a function that runs after the file cannot name relation %q: in the file's session the name resolves to its temporary relation %s", name.String(), o.name)
 	}
-	return o, err
+	if name.schema == "" {
+		var after object
+		if err := s.afterTheFile(func() (err error) { after, err = s.relation(name, 0); return err }); err != nil {
+			return object{}, err
+		}
+		if after.oid != o.oid {
+			return object{}, fmt.Errorf("a function that runs after the file cannot name relation %q: in the file's session it resolves to %s, and after the file to %s", name.String(), describedRelation(o), describedRelation(after))
+		}
+	}
+	return o, nil
+}
+
+// describedRelation names o for a refusal, or says that no relation holds the name.
+func describedRelation(o object) string {
+	if !o.found() {
+		return "no relation"
+	}
+	return o.name.schema + "." + o.name.name
 }
 
 // temporarySchema reports whether schema names the session's temporary schema: pg_temp, or its own
@@ -226,13 +249,26 @@ func (s *session) outside(read func() error) error {
 	return read()
 }
 
-// persistent runs read, a read of a body that runs after the file too, with each relation name
-// resolved in the file's session (relation), and refuses a name that resolves to a temporary
-// relation: the body would read or write the file's object here and another one after the file.
-func (s *session) persistent(read func() error) error {
+// persistent runs read, a read of a body that runs after the file too, under afterPath there, with
+// each name resolved in the file's session (relation, functions). It refuses a relation name that
+// resolves to a temporary relation, and a name that resolves otherwise than it does after the file:
+// the body would act on one object here and on another after the file, and another owner's body
+// could take from the file's object which of its own rows to change.
+func (s *session) persistent(afterPath string, read func() error) error {
+	outerPath := s.afterPath
 	s.persistentDepth++
-	defer func() { s.persistentDepth-- }()
+	s.afterPath = afterPath
+	defer func() { s.persistentDepth--; s.afterPath = outerPath }()
 	return read()
+}
+
+// afterTheFile runs read with each name resolved as it is after the file: under afterPath, with no
+// temporary object (outside).
+func (s *session) afterTheFile(read func() error) error {
+	depth := s.persistentDepth
+	s.persistentDepth = 0
+	defer func() { s.persistentDepth = depth }()
+	return s.outside(func() error { return s.under(s.afterPath, read) })
 }
 
 func (s *session) createTarget(name relation, temporary bool) (string, object, error) {
@@ -419,7 +455,24 @@ func (s *session) functions(name sqltree.FunctionName) ([]routine, error) {
 			schemaRoutines = append(schemaRoutines, r)
 		}
 	}
-	return schemaRoutines, err
+	if err != nil || s.persistentDepth == 0 || name.Schema != "" {
+		return schemaRoutines, err
+	}
+	var after []routine
+	if err := s.afterTheFile(func() (err error) { after, err = s.functions(name); return err }); err != nil {
+		return nil, err
+	}
+	oids := func(routines []routine) []uint32 {
+		var oids []uint32
+		for _, r := range routines {
+			oids = append(oids, r.oid)
+		}
+		return oids
+	}
+	if !slices.Equal(oids(schemaRoutines), oids(after)) {
+		return nil, fmt.Errorf("a function that runs after the file cannot call %s: in the file's session the call reaches other functions than after the file", name.Name)
+	}
+	return schemaRoutines, nil
 }
 
 func (s *session) definition(r routine) (string, error) {
