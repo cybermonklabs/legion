@@ -542,9 +542,10 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 		if len(starts) != planners+1 {
 			t.Fatalf("the return wrote %d starts of the planner, want one", len(starts)-planners)
 		}
-		report := strings.TrimPrefix(handoffPartOf(t, "LEGION-208", "test", 1), " ") + " " + testerVerdictLabel + ": fail."
-		if start := starts[len(starts)-1]; start.FreshSession || start.Phase != phase.Planning || !strings.Contains(start.Task, report) {
-			t.Fatalf("the planner's start = %+v, want a start of planning in its own session whose task holds the tester's report %q", start, report)
+		handoff, verdict := strings.TrimPrefix(handoffPartOf(t, "LEGION-208", "test", 1), " "), testerVerdictLabel+": fail."
+		if start := starts[len(starts)-1]; start.FreshSession || start.Phase != phase.Planning || !strings.Contains(start.Task, handoff) ||
+			!strings.Contains(start.Task, "Its report: ") || !strings.Contains(start.Task, verdict) {
+			t.Fatalf("the planner's start = %+v, want a start of planning in its own session whose task holds the tester's handoff %q, its report and %q", start, handoff, verdict)
 		}
 		if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got > implementers {
 			t.Fatalf("the return wrote %d starts of the implementer, want none: the report named the planner", got-implementers)
