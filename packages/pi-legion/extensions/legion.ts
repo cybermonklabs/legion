@@ -997,19 +997,16 @@ export default function legionExtension(pi: PiApi): void {
     }
   });
 
-  // A prompt (the daemon's task as an RPC `prompt`, a person's direct message pi-envoy delivers
-  // as a user turn, or any visible custom message attributed to the user, which Oh My Pi starts as
-  // a prompt and not as a wake) runs its first `before_agent_start` preparation before Oh My Pi
-  // checks the session's historical failed turn. Where that check discards an empty `length`
-  // stop, it takes the stopped turn off the branch and the live context and keeps every later
-  // message on both, in order, so the copy `session_start` saved stays where it was saved. The
-  // handler sends the notice again only when the branch holds no copy with this process's id, a
-  // notice an earlier recreation saved not counting, and the run then saves it on the branch. An
-  // Envoy card attributed to an agent starts its run with a wake: Oh My Pi calls
-  // `before_agent_start` with reason "wake" and an empty prompt, ignores a `message` the handler
-  // returns, and runs no recovery of a historical failed turn, which only the prompt route runs
-  // (`#prepareTriggeredTurn`, `agent-session.ts:15710-15729` at the pinned tag). On a card's run,
-  // the handler finds the copy `session_start` saved on the branch and returns nothing.
+  // A prompt (the daemon's task as an RPC `prompt`, or a person's direct message pi-envoy
+  // delivers as a user turn) first recovers a failed last turn, and Oh My Pi recovers an empty
+  // `length` stop by moving the branch back to that turn's parent, which takes the copy saved
+  // after it off the branch. before_agent_start runs after that recovery, so it puts the notice
+  // back into the run's messages when the branch no longer holds this process's copy, a notice an
+  // earlier recreation saved not counting, and the run saves it on the branch. An Envoy card,
+  // sent with triggerTurn, starts its turn with no recovery: the host runs before_agent_start for
+  // it with `reason: "wake"` and an empty prompt, and ignores the message a handler returns
+  // (`#prepareTriggeredTurn`, `agent-session.ts:15710-15729` at the pinned tag). Its branch keeps
+  // the saved copy, so this handler finds it there and returns nothing.
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (recreatedNotice === undefined) return undefined;

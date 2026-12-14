@@ -1629,16 +1629,10 @@ At session start a Legion session's plugin reads the variable and saves one mess
 `Your workspace was recreated since your last turn: it holds what was pushed
 to legion/<KEY> (the repository's default branch if nothing was), and anything you had not pushed
 is gone. …` (`packages/pi-legion/src/workspace-recreated.ts`, a steer that starts no turn), with an id of its own process in the message's `details`.
-A prompt runs its first `before_agent_start` preparation before checking the preceding failed or length-limited turn.
-When that check discards an empty `length` stop, it removes the stopped turn from the active branch and live context.
-Later messages stay in live context, and their entries are copied onto the surviving branch in the same order.
-The startup notice stays before the new prompt, where `session_start` saved it.
-A relaunch reads one copy at that position.
-The plugin's prompt hook re-sends the notice only if the branch lacks this process's id.
-Recovery preserves that id, so it needs no re-send.
-An earlier recreation's notice has another id and stays in history.
-An Envoy card also runs `before_agent_start`, with reason `"wake"` and an empty prompt, without first checking the historical failed turn.
-On that path, Oh My Pi ignores a returned hook message but applies a returned system prompt.
+A prompt, the daemon's next task or a person's direct message that pi-envoy delivers as a user turn, first recovers a failed last turn, and Oh My Pi recovers an empty `length` stop by moving the branch back to that turn's parent, which takes the saved message off the branch with it.
+The plugin's `before_agent_start`, which runs after that recovery on either path, sends the message again when the branch no longer holds this process's copy, a notice an earlier recreation saved not counting, and the turn saves it after the prompt.
+The recovery leaves the first copy in the process's live context, so that process's requests keep its first copy alone, and an earlier recreation's notice stays where the history put it.
+An Envoy card, a custom message sent to start a turn, goes through neither the recovery nor `before_agent_start`, so its branch keeps the saved message.
 Measured on Oh My Pi `18.8.3-sami.20261009-045702`, with resumed sessions whose last turn was an ordinary reply, an empty `length` stop, or an empty `length` stop in a session already told at an earlier recreation (file storage for all three, and SQL storage for the first two):
 the notice is in the stored session before the task arrives, the task's first model request carries this process's copy once, just after the history and before the task, and after the task the stored branch holds it, so a process lost in that turn resumes with the notice already there.
 With the plugin before the re-send, the `length` case's stored branch had lost it; with the plugin before the id, so did the case of a second recreation.

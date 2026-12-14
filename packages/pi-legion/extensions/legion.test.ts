@@ -267,11 +267,6 @@ const environmentKeys = [
   "LEGION_BOOT_TOKEN_FILE",
   "LEGION_CONTROLLER_SECRET_FILE",
   "DISPATCH_TOKEN_FILE",
-  "DISPATCH_TOKEN_BROKER",
-  "DISPATCH_TOKEN_BROKER_READ",
-  "DISPATCH_TOKEN_BROKER_AS_OF",
-  "DISPATCH_BROKER_TOKEN_FILE",
-  "DISPATCH_BROKER_DPOP_KEY_FILE",
   "LEGION_WORKSPACE_RECREATED",
   "DISPATCH_STATE_DIR",
   "ENVOY_CONFIG_FILE",
@@ -9134,13 +9129,13 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     message: { role, content: [{ type: "text", text }] },
   });
 
-  // The fixture's branch first holds this process's copy, saved after an empty `length` stop, and
-  // then loses it: it stands for a branch that no longer holds the copy, as one moved back to the
-  // stopped turn's parent does. It makes no claim about when the real host prepares a prompt.
-  // While the branch holds the copy, before_agent_start adds nothing; once it does not, the handler
-  // puts the notice into the run's messages. Once the first run starts, nothing is owed. The live
-  // context the fixture's requests carry still holds the saved copy, so from the re-send on each
-  // request keeps the first copy alone, and before it no request is touched.
+  // The daemon's next task is an RPC prompt, and Oh My Pi first recovers a failed last turn: an
+  // empty `length` stop is dropped by moving the branch back to that turn's parent, which takes the
+  // copy saved after it off the branch. before_agent_start runs after that recovery and puts the
+  // notice into the run's messages when the branch no longer holds this process's copy; while the
+  // branch holds it, nothing is added. Once the first run starts, nothing is owed. The recovery left
+  // the saved copy in the live context, so from the re-send on each request keeps the first copy
+  // alone, and before it no request is touched.
   test("a prompt whose recovery dropped the saved notice carries it again, once", async () => {
     let branch: readonly unknown[] = [];
     const { id, pane, beforeAgentStart, requestOf, context } = await recoveryPane(() => branch);
@@ -9203,10 +9198,10 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
   });
 
   // A session recreated twice carries the earlier recreation's notice in its history. When the
-  // fixture's branch no longer holds this process's copy, that earlier notice is not it: the notice
-  // is sent again, and the request filter leaves the earlier one where the history put it, keeping
-  // this process's first copy too. The same holds when the earlier notice sits after the last good
-  // reply, as one saved by a process lost before its turn's first reply does.
+  // recovery drops this process's copy, that earlier notice is not it: the notice is sent again,
+  // and the request filter leaves the earlier one where the history put it, keeping this process's
+  // first copy too. The same holds when the earlier notice sits after the last good reply, as one
+  // saved by a process lost before its turn's first reply does.
   test("a notice an earlier recreation saved does not stand in for this process's", async () => {
     let branch: readonly unknown[] = [];
     const { id, beforeAgentStart, requestOf, context } = await recoveryPane(() => branch);
