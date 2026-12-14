@@ -3792,6 +3792,14 @@ func LateReportOfStoppedTask(issue, task, reason string, step int, role string, 
 	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf("%s. Step %d (%s) has ended. %s", why, step, role, end)}
 }
 
+// InvalidReturnTo is the 400 INVALID_RETURN_TO refusal of a completion whose returnTo, returnTo,
+// is below 1 and so names no step of a task. The completion route answers it before anything is
+// recorded, and the workflow core answers it the same way for a report that reaches it.
+func InvalidReturnTo(returnTo int64) *Refusal {
+	return &Refusal{Status: 400, Code: "INVALID_RETURN_TO", Message: fmt.Sprintf(
+		"returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", returnTo)}
+}
+
 // PlanRatingRequired is the 400 PLAN_RATING_REQUIRED refusal of what, the completion that ends the
 // retro, which carries no rating of the plan though its caller must rate (HandoffComplete.MustRate).
 // The workflow answers it where it ends the retro (its planRatingRefusal), and records nothing.

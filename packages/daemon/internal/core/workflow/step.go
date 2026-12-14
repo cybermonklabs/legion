@@ -63,6 +63,9 @@ func (st *stepping) spend(r Report) {
 
 func report(s State, at core.Time, r Report) (State, []Effect) {
 	st := &stepping{s: s, at: at}
+	if r.ReturnTo < 0 {
+		return st.refuse(400, "INVALID_RETURN_TO", invalidReturnToWords(r.ReturnTo))
+	}
 	if a, ok := appliedOf(s.Applied, r.Key); ok {
 		if a.Report == r.Body {
 			return s, nil

@@ -149,6 +149,10 @@ func ratingUnexpectedWords(what string) string {
 	return fmt.Sprintf("%s names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded", what)
 }
 
+func invalidReturnToWords(returnTo int64) string {
+	return fmt.Sprintf("returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", returnTo)
+}
+
 func unreturnedReason(place int64, role string) string {
 	return fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place, role)
 }

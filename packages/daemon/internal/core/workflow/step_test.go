@@ -800,6 +800,17 @@ func sequences() []sequence {
 			},
 		},
 		{
+			name:    "a fail naming a returnTo below 1 is refused unspent and changes nothing",
+			control: "the returnTo guard removed (Step panics on the line index, or returns the work nowhere)",
+			start:   atTesting(),
+			steps: []step{
+				{NewReport(200, testerReport(func(r *Report) {
+					r.Key, r.Verdict, r.Summary, r.Body, r.ReturnTo = "tester-back", VerdictFail, "tests fail", failBody, -1
+				})), refused(atTesting(), 1), []Effect{refuse(1, 400, "INVALID_RETURN_TO",
+					"returnTo is -1, and it names a step of the task by its place, 1 for its first; nothing was recorded")}},
+			},
+		},
+		{
 			name:    "a fail that names an earlier step returns there, and one that names no earlier step is refused and spent",
 			control: "rule 13 takes a returnTo equal to the step that failed",
 			start:   atTesting(),

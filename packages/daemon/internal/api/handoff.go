@@ -639,8 +639,7 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 	case req.ReturnTo == nil:
 		return nil
 	case *req.ReturnTo < 1:
-		return &intake.Refusal{Status: http.StatusBadRequest, Code: "INVALID_RETURN_TO", Message: fmt.Sprintf(
-			"returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", *req.ReturnTo)}
+		return intake.InvalidReturnTo(int64(*req.ReturnTo))
 	case !failsAStep:
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "RETURN_TO_NEEDS_FAIL", Message: fmt.Sprintf(
 			"%s names returnTo, and only the completion of a step that failed, with the verdict fail, names the step its task returns to: send it again without returnTo; nothing was recorded", what)}

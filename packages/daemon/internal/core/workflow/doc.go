@@ -307,6 +307,10 @@
 // role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
 // the run there of role with the highest Entry, the zero run where none is.
 //
+// Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
+// intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
+// refuses such a report before the fact.
+//
 //  1. Applied holds r.Key: with r.Body, no effect; with another body, refuse 409
 //     HANDOFF_RETRY_CHANGED, the state as it was.
 //  2. r.Write is "key_reused": refuse 409 HANDOFF_RETRY_CHANGED; "failed": refuse 502

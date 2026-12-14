@@ -47,6 +47,9 @@ func TestTheRoutesRefusalsReadTheSameWords(t *testing.T) {
 		{"a rating on another completion",
 			ratingUnexpectedWords(completionOfWords(Testing, issueKey)),
 			intake.PlanRatingUnexpected("this completion of phase testing of LEG-7").Message},
+		{"a returnTo below 1",
+			invalidReturnToWords(-1),
+			intake.InvalidReturnTo(-1).Message},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s: Step's words\n%q\nthe route's\n%q", c.name, c.got, c.want)
