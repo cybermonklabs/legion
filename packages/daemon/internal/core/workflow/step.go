@@ -306,7 +306,7 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // and its owner is told that instead, the run ending failed, returning nowhere. A task that attests
 // inputs and implements none returns the inputs its failure failed instead (returnAttested).
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool, ended Notice, worked StepRecord) {
-	if st.returnAttested(ti, carried) {
+	if st.returnAttested(ti, carried, round) {
 		return
 	}
 	t := st.s.Tasks[ti]
