@@ -87,6 +87,11 @@ It does not check the repository-root Playwright paths.
 
 `@milkdown/plugin-clipboard` carries no patch: the paste behaviour its patch held is `src/clipboard-paste.ts`, and `tests/clipboard-paste.test.ts`'s first row fails if a patch of that package comes back holding a `legion:` region.
 
+The GFM task list packages carry no patch either: `src/task-check-outside-item.ts`, legion's own, replaces `mdast-util-gfm-task-list-item`'s handlers of a task box's exits, so a box that opens no list item's first block, such as one opening the paragraph right after an empty list item, reads as its text and makes no task, as Go's reader reads it.
+The parse list registers it after remark-gfm (`src/remark-plugins.ts`), and the web app's stored-text parse lists it right after `gfmTaskListItemFromMarkdown()` through the `./task-check-outside-item` entry.
+A patch of `micromark-extension-gfm-task-list-item` would change the output that `bun run parity-fuzz` holds to the unpatched package's.
+`tests/task-check-outside-item.test.ts`, `tests/task-form-paste.test.ts` and the `task-after-empty-*` and `task-emptied-browser` rows of `TestParseMatchesMilkdownForFixtures` fail without it.
+
 `src/whole-text-input.ts` also puts a one-line inserted text over a cross-block text selection or the whole document through `handleTextInput`, as ProseMirror's keypress handler does for a typed key there.
 The whole document is deleted first, and the text goes in at the caret in the empty paragraph; one local or shared Undo restores both edits together.
 The browser still makes a one-line edit at a caret or inside one text block, except over the two selections `src/trailing-newline-input.ts` types through ProseMirror itself: the whole last line after a block's line break, and all of a task paragraph's content.
