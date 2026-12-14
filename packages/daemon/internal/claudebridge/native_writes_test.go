@@ -1126,9 +1126,10 @@ func TestAFailedReadThenAReadWithoutTheRowAnswersTheDeliveryNotTaken(t *testing.
 //
 // A fresh session's bridge asks its clock for no initialize bound, so the clock runs the bridge's
 // own timers alone, one after another, each to its full length: the second read comes at
-// rereadDelay, and the bound the step's end started at rereadDelay + 2*unreadBound, after the
-// bound the Send's wait for the first read took, which that read ended, and before the timer of
-// the third read, which the clock never reaches.
+// rereadDelay, and the bound the step's end started at rereadDelay + 3*unreadBound, after the
+// bound the Send's wait for the first read took, which that read ended, and the bound its
+// hand-over started, which its step's end ended, and before the timer of the third read, which
+// the clock never reaches.
 func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *testing.T) {
 	clock := &stopClock{}
 	r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
@@ -1142,7 +1143,7 @@ func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *tes
 	clock.raise(rereadDelay)
 	r.readFails(held, 2)
 	inbox.noAnswer()
-	clock.raise(rereadDelay + 2*unreadBound)
+	clock.raise(rereadDelay + 3*unreadBound)
 	inbox.refusedAs("pasted", codeTranscriptUnread)
 	inbox.writeLine(send)
 	inbox.refusedAs("pasted", codeTranscriptUnread)
@@ -1169,7 +1170,7 @@ func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *tes
 // nobody.
 //
 // The clock runs the bridge's timers as in the person's Send's row above: the bound passes at
-// rereadDelay + 2*unreadBound, and the third read's timer, which a failed read set before it,
+// rereadDelay + 3*unreadBound, and the third read's timer, which a failed read set before it,
 // comes rereadDelay after.
 func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItToWrite(t *testing.T) {
 	for _, row := range []struct {
@@ -1192,7 +1193,7 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItToWrite(t *testing.T)
 			clock.raise(rereadDelay)
 			r.readFails(held, 2)
 			inbox.noAnswer()
-			clock.raise(rereadDelay + 2*unreadBound)
+			clock.raise(rereadDelay + 3*unreadBound)
 			inbox.unreconciled("agent")
 			// claude-envoy delivers the frame twice more, and gives it up at the third refusal.
 			for failed := 3; failed <= 4; failed++ {
@@ -1200,7 +1201,7 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItToWrite(t *testing.T)
 				inbox.unreconciled("agent")
 				r.readFails(held, failed)
 			}
-			clock.raise(2*rereadDelay + 2*unreadBound)
+			clock.raise(2*rereadDelay + 3*unreadBound)
 			r.readSucceeds(held, "", 2)
 			if row.writes == 2 {
 				r.stepEnds()
@@ -1234,7 +1235,7 @@ func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *tes
 	r.stepEnds()
 	clock.raise(rereadDelay)
 	r.readFails(held, 2)
-	clock.raise(rereadDelay + 2*unreadBound)
+	clock.raise(rereadDelay + 3*unreadBound)
 	inbox.unreconciled("agent")
 	inbox.deliveryAnswer("send", "", "")
 	r.quiet()
@@ -1248,7 +1249,8 @@ func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *tes
 // unreadBound. At the bound the Send is refused transcript_unread, and the person's next Send,
 // which claude-envoy writes once it has that answer, reaches Claude Code and is taken while that
 // read is still held. Claude Code is written each Send once. The clock runs the bound the first
-// Send's wait for the first read took first, so the step's bound passes at 2*unreadBound.
+// Send's wait for the first read took first, and then the bound of its hand-over, which its step's
+// end ended, so the step's bound passes at 3*unreadBound.
 func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	const laterUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
@@ -1260,7 +1262,7 @@ func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	r.stepEnds()
 	r.transcriptRead(held)
 	inbox.noAnswer()
-	clock.raise(2 * unreadBound)
+	clock.raise(3 * unreadBound)
 	inbox.refusedAs("pasted", codeTranscriptUnread)
 	inbox.writeLine(InboxDelivery{ID: "later", UUID: laterUUID, Message: "dispatch-later", Content: "say the person's next Send"})
 	r.stepEnds()
@@ -1574,9 +1576,10 @@ func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.
 //     refused. Once that read finds no row, the bridge writes the message once, and its own
 //     redelivery never.
 //
-// The clock runs the agent's message's bound for the first read first, then each step's bound in
-// turn, so the later delivery's bound passes at 3*unreadBound. The fake reports no lifecycle
-// state (A3b(ii-b)): where it does, the evidence rule decides the frames instead.
+// The clock runs the agent's message's bound for the first read first, then, for each step in
+// turn, the bound its frame's hand-over started, which the step's end ended, and the bound that
+// end started, so the later delivery's bound passes at 5*unreadBound. The fake reports no
+// lifecycle state (A3b(ii-b)): where it does, the evidence rule decides the frames instead.
 func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing.T) {
 	const coveredUUID = "55555555-5555-4555-8555-555555555555"
 	for _, row := range []struct {
@@ -1601,7 +1604,7 @@ func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing
 			later.writeLine(row.line)
 			r.stepEnds()
 			later.noAnswer()
-			clock.raise(3 * unreadBound)
+			clock.raise(5 * unreadBound)
 			agent.unreconciled("covered")
 			if row.line.Message != "" {
 				later.refusedAs("pasted", codeTranscriptUnread)
@@ -2024,9 +2027,10 @@ func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *t
 // A Stop whose bound passes while the read its step waits for never ends hands the deliveries its
 // step ended unechoed on to unechoed with the bound that step's end started, and a redelivery that
 // joined the Stop's wait takes that same bound: each is refused at it, which the clock passes
-// counted from the step's end, not from the Stop's bound. The clock runs the initialize bound and
-// the delivery's bound for the first read first, so that step's bound passes at turnStopTimeout +
-// initializeTimeout + 2*unreadBound. Claude Code is written the delivery once.
+// counted from the step's end, not from the Stop's bound. The clock runs the initialize bound, the
+// delivery's bound for the first read and the bound its hand-over started, which its step's end
+// ended, first, so that step's bound passes at turnStopTimeout + initializeTimeout +
+// 3*unreadBound. Claude Code is written the delivery once.
 func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -2043,7 +2047,7 @@ func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testin
 	clock.raise(turnStopTimeout)
 	c.stopAnswer("stop", "not_taken")
 	inbox.noAnswer()
-	clock.raise(turnStopTimeout + initializeTimeout + 2*unreadBound)
+	clock.raise(turnStopTimeout + initializeTimeout + 3*unreadBound)
 	for _, which := range []string{"the delivery", "its redelivery"} {
 		var got stopWireAnswer
 		inbox.readLine(&got)

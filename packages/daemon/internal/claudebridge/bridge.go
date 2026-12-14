@@ -1619,6 +1619,7 @@ func (b *bridge) result(res resultLine) {
 		b.log.Printf("ignoring the %s result of the command Claude Code is running", res.subtype)
 		return
 	}
+	reads := b.reads
 	b.resultEvidence(res.inputs)
 	if b.turn == "" {
 		b.log.Printf("ignoring a %s result outside any turn", res.subtype)
@@ -1658,6 +1659,7 @@ func (b *bridge) result(res resultLine) {
 			b.awaitUnechoed(d)
 		}
 	}
+	b.readStepUndecided(reads)
 	b.taking = nil
 	failure := ""
 	if aborted {

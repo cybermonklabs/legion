@@ -300,12 +300,10 @@ func (b *bridge) awaitsRead() bool {
 // transcriptEvidence decides each frame the evidence rule holds after its step ended (stepEnded,
 // undecided among them) that the transcript records: taken where it holds the frame's row or a
 // fold of it, and not taken where it holds the frame's removal by a UserPromptSubmit hook and no
-// write of it. A frame a Claude Code with no lifecycle states wrote keeps the reads' own rule
-// (answerUnechoed).
+// write of it. A frame whose step a Claude Code with no lifecycle states ended before the frame's
+// bound keeps the reads' own rule (answerUnechoed); one its bound left undecided first is decided
+// here, as any undecided frame is.
 func (b *bridge) transcriptEvidence(written, dropped map[string]struct{}) {
-	if !b.lifecycleSeen {
-		return
-	}
 	for _, uuid := range b.handedUUIDs() {
 		if !b.handed[uuid].stepEnded {
 			continue
@@ -325,8 +323,9 @@ func (b *bridge) transcriptEvidence(written, dropped map[string]struct{}) {
 
 // boundReads starts the bound of each delivery of ds with a native UUID: ds are the deliveries a
 // step ended without their echo (result), each of which waits for a read of the transcript from
-// now, in unechoed or in the stop that holds it. They share one timer of the bridge's clock. A
-// frame the evidence rule takes (stepEnded) has a bound of its own instead.
+// now, in unechoed or in the stop that holds it. They share one timer of the bridge's clock, which
+// takes the place of the bound each one's hand-over started (handOver): the read after the step
+// decides it. A frame the evidence rule takes (stepEnded) has a bound of its own instead.
 func (b *bridge) boundReads(ds []delivery) {
 	var bound <-chan time.Time
 	for i := range ds {
@@ -335,6 +334,9 @@ func (b *bridge) boundReads(ds []delivery) {
 		}
 		if ds[i].uuid == "" {
 			continue
+		}
+		if h := b.handed[ds[i].uuid]; h != nil {
+			h.bound = nil
 		}
 		if bound == nil {
 			bound = b.cfg.clock().After(unreadBound)

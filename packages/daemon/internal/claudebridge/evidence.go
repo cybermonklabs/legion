@@ -6,9 +6,11 @@ import (
 	"time"
 )
 
-// The evidence rule for a frame the bridge wrote with a native UUID, once this Claude Code has
-// shown that it reports a command_lifecycle state for such an input (lifecycleSeen): before that,
-// a step that ends without its echo is decided by the transcript's read alone, as it always was.
+// The evidence rule for a frame the bridge wrote with a native UUID. Its bound starts at its
+// hand-over whether or not this Claude Code has reported a command_lifecycle state of any input
+// (lifecycleSeen). Until it has, a frame whose step ends without its echo before that bound is
+// decided by the read of the transcript after the step instead (answerUnechoed), within the bound
+// that step's end starts (boundReads); a frame the bound left undecided first is this rule's.
 //
 // A frame is taken by its echo, its own row in the transcript, or a result that names it alone
 // with num_turns of 1 or more. It is not taken where a result names it with num_turns 0 and a
@@ -23,7 +25,9 @@ import (
 // and a queued frame's bound starts when its queued-only wait starts, at its queued state or at
 // the end of a turn Claude Code runs ahead of it, and stops while such a turn runs (paceQueued).
 // An undecided frame is owned: a marked line is answered codeUndecided, an unmarked line's request
-// stays pending, it is never written to this Claude Code again, and later evidence decides it.
+// stays pending, it is never written to this Claude Code again, and later evidence decides it: the
+// read its undecided mark starts looks for its row, and so does the read at its step's end where
+// that step was still open (readStepUndecided).
 // While one frame of an ended step is still in Claude Code's queue, or an undecided one has no
 // final state, no later frame is written: Claude Code would put it into the same model request.
 
@@ -54,7 +58,11 @@ type handedFrame struct {
 	// (ownTurnStarts), which that turn's result, the end of the step, ends.
 	behind    bool
 	undecided bool
-	bound     <-chan time.Time
+	// readAtStepEnd is its having been undecided while its step was still open: Claude Code may
+	// write its row by that step's end, so the step's end reads the transcript for it
+	// (readStepUndecided).
+	readAtStepEnd bool
+	bound         <-chan time.Time
 }
 
 // resultInputs is what a result line says of the inputs of its turn: listed is whether it carries
@@ -75,8 +83,9 @@ func readResultInputs(uuids *[]string, turns int, errors []string) resultInputs 
 	return in
 }
 
-// handOver starts the evidence of d's frame, which the bridge has just written, and, where this
-// Claude Code reports lifecycle states, its bound.
+// handOver starts the evidence of d's frame, which the bridge has just written, and its bound,
+// whether or not this Claude Code has reported a lifecycle state of any input: a frame Claude Code
+// reports nothing of is undecided at that bound unless evidence decides it first (expireFrame).
 func (b *bridge) handOver(d delivery) {
 	if d.uuid == "" {
 		return
@@ -86,9 +95,7 @@ func (b *bridge) handOver(d delivery) {
 	}
 	h := &handedFrame{}
 	b.handed[d.uuid] = h
-	if b.lifecycleSeen {
-		b.armFrame(d.uuid, h)
-	}
+	b.armFrame(d.uuid, h)
 }
 
 // frameLifecycle reads a command_lifecycle state of a frame the bridge wrote.
@@ -187,11 +194,9 @@ func (b *bridge) forget(ds []delivery) {
 
 // framesHold is whether a frame Claude Code may still hold in its queue keeps every later frame
 // from being written: one whose step ended while it waited there unstarted, until its final state
-// or evidence, and one undecided with no final state.
+// or evidence, and one undecided with no final state. A Claude Code that reports no lifecycle
+// state gives no final state, so its undecided frame holds them until evidence decides it.
 func (b *bridge) framesHold() bool {
-	if !b.lifecycleSeen {
-		return false
-	}
 	for _, h := range b.handed {
 		if h.stepEnded && !h.final && (h.waiting || h.undecided) {
 			return true
@@ -380,18 +385,41 @@ func (b *bridge) undecide(uuid, why string) {
 		return
 	}
 	h.undecided, h.stepEnded, h.bound = true, true, nil
+	h.readAtStepEnd = slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid })
 	for _, d := range b.takeEach(uuid) {
 		b.log.Printf("Envoy delivery %s is undecided: %s", d.id, why)
 		b.holdUndecided(d)
 	}
 	// The transcript may record what decides it: its row, or a hook's drop of it
-	// (transcriptEvidence). A read under way may have passed that row, so the next one looks.
+	// (transcriptEvidence).
+	b.readFromNow()
+	b.startQueued()
+}
+
+// readFromNow has the transcript read by a read that starts from now: one it starts where none is
+// under way, and otherwise the next one (readWanted), since the one under way may have passed a row
+// Claude Code wrote after it started.
+func (b *bridge) readFromNow() {
 	if b.reading == nil {
 		b.readNative()
 	} else {
 		b.readWanted = true
 	}
-	b.startQueued()
+}
+
+// readStepUndecided has the transcript read from a step's end where a frame was undecided while
+// that step was open (readAtStepEnd), since the read its undecided mark started may have come
+// before Claude Code wrote its row. reads is the count of reads when the step's result came: a
+// read started since then already starts after the step's end.
+func (b *bridge) readStepUndecided(reads uint64) {
+	wanted := false
+	for _, h := range b.handed {
+		wanted = wanted || h.readAtStepEnd
+		h.readAtStepEnd = false
+	}
+	if wanted && b.reads == reads {
+		b.readFromNow()
+	}
 }
 
 // holdUndecided keeps d, a delivery of an undecided frame, owned, and records its undecided mark:

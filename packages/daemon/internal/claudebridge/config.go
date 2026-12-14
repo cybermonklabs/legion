@@ -63,13 +63,14 @@
 // Code has reported a command_lifecycle state, the first read that starts after the step's end and
 // succeeds decides the delivery: taken where the loaded snapshot records its user row, which that
 // read, a read before it or an echo since put there, and not taken where it does not, which has
-// Envoy deliver it again once; after that, a read that finds no row decides nothing, and the
-// evidence rule (evidence.go) decides the delivery. A read that fails adds nothing
-// to the snapshot and takes nothing from it: it answers taken a delivery the snapshot records and
-// leaves every other waiting, and the bridge reads again a second later on its clock
-// (rereadDelay). Where no read has decided the delivery 30 s after its step ended (unreadBound),
-// whether reads failed or the read under way has not ended, the delivery is refused with the
-// reason (answerUnechoed, expireUnechoed). A person's Send, a line that names its Dispatch
+// Envoy deliver it again once. After that, and for a delivery that its step still held 30 s after
+// its hand-over with no echo and no lifecycle state, which that bound left undecided, a read that
+// finds no row decides nothing, and the evidence rule (evidence.go) decides the delivery. A read
+// that fails adds nothing to the snapshot and takes nothing from it: it answers taken a delivery
+// the snapshot records and leaves every other waiting, and the bridge reads again a second later
+// on its clock (rereadDelay). Where no read has decided the delivery 30 s after its step ended
+// (unreadBound), whether reads failed or the read under way has not ended, the delivery is refused
+// with the reason (answerUnechoed, expireUnechoed). A person's Send, a line that names its Dispatch
 // message, gets ok:false and code:"transcript_unread", which says whether Claude Code wrote it is
 // unknown and proves no write. Any other line, one that names no Dispatch message such as an
 // agent's message or a card, gets ok:false with the reason alone, as one that waited past its

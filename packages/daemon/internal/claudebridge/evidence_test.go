@@ -385,7 +385,7 @@ func TestEachKindOfTakeEvidenceAnswersTaken(t *testing.T) {
 				}
 			} else {
 				inbox.noAnswer()
-				clock.raise(4 * unreadBound)
+				clock.raise(5 * unreadBound)
 				inbox.undecidedAnswer("send")
 			}
 			r.quiet()
@@ -512,7 +512,7 @@ func TestUndecidedOnlyAtTheBound(t *testing.T) {
 			inbox.writeLine(marked("send", dispatchUUID, "script "+row.script))
 			r.stepEnds()
 			inbox.noAnswer()
-			clock.raise(4 * unreadBound)
+			clock.raise(5 * unreadBound)
 			if row.undecided {
 				inbox.undecidedAnswer("send")
 			} else {
@@ -589,7 +589,7 @@ func TestAReadWithoutTheRowLeavesAFrameUndecided(t *testing.T) {
 	inbox.noAnswer()
 	inbox.writeLine(line)
 	inbox.noAnswer()
-	clock.raise(4 * unreadBound)
+	clock.raise(5 * unreadBound)
 	inbox.undecidedAnswer("dropped")
 	inbox.undecidedAnswer("dropped")
 	r.quiet()
@@ -620,7 +620,7 @@ func TestReadsThatKeepFailingLeaveAHandedOverFrameUndecided(t *testing.T) {
 			r.stepEnds()
 			r.readFails(held, 1)
 			inbox.noAnswer()
-			clock.raise(rereadDelay + 4*unreadBound)
+			clock.raise(rereadDelay + 5*unreadBound)
 			inbox.undecidedAnswer("pasted")
 			inbox.writeLine(line)
 			inbox.undecidedAnswer("pasted")
@@ -656,8 +656,9 @@ func TestAStoppedFrameWithNoEvidenceIsUndecidedNotWithdrawn(t *testing.T) {
 	}
 	inbox.noAnswer()
 	// The clock runs each bound the bridge asked for in turn, a superseded one too: the first
-	// read's, the frame's queued-only wait's, the stop's, its step end's and its final state's.
-	clock.raise(5 * unreadBound)
+	// read's, the frame's hand-over's, its queued-only wait's, the stop's, its step end's and its
+	// final state's.
+	clock.raise(6 * unreadBound)
 	inbox.undecidedAnswer("send")
 	later := r.dialInbox()
 	later.deliver("later", "say the later one")
@@ -1008,21 +1009,131 @@ func TestAQueuedFramesBoundStartsWhenItsQueuedOnlyWaitStarts(t *testing.T) {
 	})
 }
 
-// Before this Claude Code has shown that it reports lifecycle states, a frame it reports nothing
-// of has no bound at its hand-over: what decides it is the read of the transcript, after its step.
-func TestNoHandOverBoundBeforeLifecycleStatesAreSeen(t *testing.T) {
-	clock := &advanceClock{}
-	r := startRigWith(t, readAhead, clock, nil, "-p", "--session-id", sessionID)
+// A session's first frame, handed over before this Claude Code has reported any lifecycle state,
+// has the bound any frame with no state has: Claude Code reporting nothing of it, it is undecided
+// unreadBound after its hand-over, not before. A person's Send behind it is reported held
+// behind_undecided within unreadBound of its own wait's start, and once Claude Code goes on, the
+// frame's echo takes it once and the Send is written once, after it.
+func TestAFirstFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
 	frozen := r.dialInbox()
 	frozen.writeLine(marked("frozen", dispatchUUID, frozenScript))
 	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
-	clock.advance(4 * unreadBound)
+	clock.advance(time.Second)
+	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	g := r.dialInbox()
+	g.writeLine(gLine)
+	r.logged("Envoy delivery g waits")
+	gWaits := clock.time()
+	clock.advance(unreadBound - 2*time.Second)
 	frozen.noAnswer()
-	r.release("thaw")
-	if got := frozen.answer(); got != (InboxAnswer{ID: "frozen", OK: true}) {
-		t.Fatalf("the frame got %+v, want taken by its echo", got)
+	clock.advance(time.Second)
+	frozen.undecidedAnswer("frozen")
+	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
+	g.undecidedAnswer("g")
+	if waited := clock.time() - gWaits; waited > unreadBound {
+		t.Fatalf("Send g was reported held %v after its wait began, past %v", waited, unreadBound)
 	}
+	receipts := r.receiptClient("receipts")
+	r.release("thaw")
+	r.logged("Envoy delivery frozen is taken: its echo")
 	r.stepEnds()
+	gUUID := gLine["uuid"].(string)
+	settledOnce(receipts, JournalAttempt{ID: "frozen", UUID: dispatchUUID}, JournalAttempt{ID: "g", UUID: gUUID})
+	frozen.noAnswer()
+	g.noAnswer()
+	writtenInOrder(t, r, dispatchUUID, gUUID)
+}
+
+// A Claude Code that reports no lifecycle state of any input still has each frame's bound from its
+// hand-over. A frame it echoes within the bound is taken once and never marked undecided. A frame
+// it neither echoes nor starts is undecided at the bound, while its step is still open, and the
+// read that mark starts finds no row of it. Once that step ends, the read of the transcript after
+// it takes the frame where its row is: one take record and one settled line, no second answer,
+// and Claude Code is written the frame once. Where no row is, that read decides nothing: absence
+// does not retry an undecided frame, so it is not answered not taken, its redelivery joins it
+// unwritten, and a later Send waits behind it.
+func TestAFrameOfAClaudeCodeWithNoLifecycleStatesHasItsHandOverBound(t *testing.T) {
+	start := func(t *testing.T, clock Clock) *rig {
+		t.Helper()
+		return startRig(t, slices.Concat(noLifecycle, readAhead), clock, "-p", "--session-id", sessionID)
+	}
+	t.Run("echoed within the bound", func(t *testing.T) {
+		clock := &advanceClock{}
+		r := start(t, clock)
+		inbox := r.dialInbox()
+		inbox.writeLine(marked("send", dispatchUUID, "say taken"))
+		r.stepEnds()
+		if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+			t.Fatalf("the echoed frame got %+v, want taken", got)
+		}
+		clock.advance(4 * unreadBound)
+		inbox.noAnswer()
+		r.quiet()
+		if r.journalHolds(JournalUndecided, dispatchUUID) != nil {
+			t.Fatal("the echoed frame was marked undecided")
+		}
+		if n := r.writes(dispatchUUID); n != 1 {
+			t.Fatalf("the bridge wrote the frame %d times, want once:\n%s", n, r.recorded())
+		}
+	})
+	for _, row := range []struct {
+		name, steps string
+		taken       bool
+	}{
+		{name: "its row at its step's end", steps: "init,row,assistant,result:none:1", taken: true},
+		{name: "no row", steps: "init,assistant,result:none:1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &advanceClock{}
+			r := start(t, clock)
+			reads := func() int { return strings.Count(r.log.String(), "bytes of the native transcript in") }
+			inbox := r.dialInbox()
+			line := marked("send", dispatchUUID, "script gate:thaw,"+row.steps)
+			inbox.writeLine(line)
+			r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+			clock.advance(unreadBound - time.Second)
+			inbox.noAnswer()
+			clock.advance(time.Second)
+			inbox.undecidedAnswer("send")
+			r.waitFor("the read the undecided mark starts to end", func() bool { return reads() >= 2 })
+			receipts := r.receiptClient("receipts")
+			r.release("thaw")
+			r.stepEnds()
+			if row.taken {
+				settledOnce(receipts, JournalAttempt{ID: "send", UUID: dispatchUUID})
+				inbox.noAnswer()
+			} else {
+				r.waitFor("the read after the frame's step to end", func() bool { return reads() >= 3 })
+				inbox.noAnswer()
+				receipts.noAnswer()
+				inbox.writeLine(line)
+				inbox.undecidedAnswer("send")
+				later := r.dialInbox()
+				later.writeLine(marked("later", exactUUID, "say the later one"))
+				r.logged("Envoy delivery later waits behind an input Claude Code has not decided")
+				later.undecidedAnswer("later")
+				r.quiet()
+				if n := r.writes(exactUUID); n != 0 {
+					t.Fatalf("the later Send was written behind an undecided frame:\n%s", r.recorded())
+				}
+			}
+			wantTakes := 0
+			if row.taken {
+				wantTakes = 1
+			}
+			if takes := r.journalOf(JournalTake); len(takes) != wantTakes || wantTakes == 1 && (takes[0].UUID != dispatchUUID || takes[0].Evidence != JournalEvidenceRow) {
+				t.Fatalf("the journal holds the takes %+v, want %d of the frame, by its row", takes, wantTakes)
+			}
+			if r.journalHolds(JournalRefused, dispatchUUID) != nil {
+				t.Fatal("the frame was answered not taken")
+			}
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the frame %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
 }
 
 // A stop pressed while a frame Claude Code reports nothing of is undecided, its step still open,
