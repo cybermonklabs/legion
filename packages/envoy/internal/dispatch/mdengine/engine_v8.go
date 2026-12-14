@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	v8 "github.com/tommie/v8go"
 )
@@ -658,7 +659,9 @@ func (inst *instance) install(schema []byte) error {
 func (inst *instance) run(ctx context.Context, limit time.Duration, request []byte) (string, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	arg, err := v8.NewValue(inst.iso, string(request))
+	// v8go copies the string into C memory before NewValue returns (C.CString), and nothing
+	// writes request meanwhile, so the bytes need no Go string of their own.
+	arg, err := v8.NewValue(inst.iso, unsafe.String(unsafe.SliceData(request), len(request)))
 	if err != nil {
 		return "", err
 	}
