@@ -212,7 +212,7 @@ func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 // that held it; the read passes over a paused project's resumes (decision 14 of
 // dispatch://INFRA-3759).
 func (w *workflowRuntime) warnStuckResumes(ctx context.Context, now time.Time) {
-	stuck, err := w.idleStore.StuckPodResumes(ctx, w.projectID, now.Add(-workflow.StrandedReleaseWake))
+	stuck, err := w.idleStore.StuckPodResumes(ctx, w.projectID, now.Add(-workflow.StrandedWake))
 	if err != nil {
 		w.log.Warn("wake: could not read the resumes with no first turn", "error", err)
 		return

@@ -337,7 +337,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 
 // architectTookNothing is the first arm: the architect's claim holds the task of the entry its
 // phases row names (row), of the root's run, no turn of the claim has confirmed it, and it has
-// stood so more than workflow.StrandedReleaseWake since the moment the arm counts it from
+// stood so more than workflow.StrandedWake since the moment the arm counts it from
 // (tookNothingSince): while the claim's agent is up to take a prompt, the later of when a task of
 // that entry was first queued to the claim and that agent's last ready; for a task no let-go took
 // back, held by a claim that is suspended, failed or retired, when that task was first queued;
@@ -392,7 +392,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 		return "", nil
 	}
 	from, floored := floor.count(since)
-	if now.Sub(from) <= workflow.StrandedReleaseWake {
+	if now.Sub(from) <= workflow.StrandedWake {
 		return "", nil
 	}
 	served, err := a.architectServed(ctx, tx, root, row, run)
@@ -485,7 +485,7 @@ func firstQueued(held record.RoleClaim) time.Time {
 // architectClaimUnreachable is the second arm: the root is in the workflow, no start of its run is
 // the daemon's next move for its architect (workflow.ArchitectRelaunchOf), and either its
 // architect's claim is failed or retired, or the root holds no architect claim at all while the
-// work of its entry has stood more than workflow.StrandedReleaseWake. It answers what the record
+// work of its entry has stood more than workflow.StrandedWake. It answers what the record
 // says, and "" for a root it does not read. Both stretches of time it reads, a queued start's age
 // and the time the work of the entry has stood, are counted from no earlier than the end of the
 // project's latest pause (floor): the pause held every start, so none of them could run while it
@@ -555,16 +555,16 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 				root.Key, held.State, held.State, root.Phase, waits)
 		}
 		return fmt.Sprintf("the architect claim of %s is %s, no start of its run queued in the last %s waits to relaunch it, and the root stands at %s in the workflow.%s",
-			root.Key, held.State, workflow.StrandedReleaseWake, root.Phase, waits)
+			root.Key, held.State, workflow.StrandedWake, root.Phase, waits)
 	}
 	if row.Entry == 0 || row.RaisedAt.IsZero() {
 		return ""
 	}
 	from, floored := floor.count(row.RaisedAt)
-	if now.Sub(from) <= workflow.StrandedReleaseWake {
+	if now.Sub(from) <= workflow.StrandedWake {
 		return ""
 	}
-	queue := "no start of one queued in the last " + workflow.StrandedReleaseWake.String() + " waits to create it"
+	queue := "no start of one queued in the last " + workflow.StrandedWake.String() + " waits to create it"
 	if sent {
 		queue = "the daemon wrote the start of its architect again in the same transaction as this wake"
 	}

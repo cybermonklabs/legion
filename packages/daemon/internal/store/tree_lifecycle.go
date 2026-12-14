@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -321,10 +320,7 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 		return fmt.Errorf("release the resources of tree %s: %w", tree, err)
 	}
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch); err != nil {
-			return err
-		}
-		return endTreePausePodHoldsTx(ctx, tx, project, tree, time.Now().UTC())
+		return treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch)
 	})
 }
 

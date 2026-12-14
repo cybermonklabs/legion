@@ -170,49 +170,26 @@ func RecordPauseStoppedTx(ctx context.Context, tx pgx.Tx, held Pause, stop Pause
 	return !found || PauseStopEnd(end) != PauseStopStopped, nil
 }
 
-// PauseStopRecord is one pause's stop of one claim, as RecordPauseStopTx writes it: the pause,
-// read under the issue's lock (LockIssueForPause) with its row for share; the claim; the moment
-// its stop row and the pod's hold carry; whether the claim is owed a launch
-// (RecordPauseStoppedTx); whether the stop holds the claim's pod; and the backstop it arms, nil
-// for none, which names the claim's own issue and role. The caller decides the hold and the
-// backstop, each by its own rule, and passes its own clock's moment.
-type PauseStopRecord struct {
-	Pause      Pause
-	Stop       PauseStopClaim
-	At         time.Time
-	LaunchOwed bool
-	HoldPod    bool
-	Backstop   *PodWakeBackstop
-}
-
-// RecordPauseStopTx writes the records of a pause's stop of one claim (decision 6 of
-// dispatch://INFRA-3759): the stop row (RecordPauseStoppedTx) and, on that stop's first record,
-// the pod's hold where rec.HoldPod asks for one (OpenPausePodHoldTx) and rec.Backstop where the
-// stop owes no launch. A held wake cancels only that claim's backstop. It answers whether this was
-// the stop's first record, as RecordPauseStoppedTx does: a stop recorded again writes no second
-// hold and no second backstop. The stop transaction (internal/daemon's projectPause.stopTx) and a
-// cancel of a release made while the project is paused (stopReleasedForPause) record their stops
-// through it, so the two write one set of records.
-func RecordPauseStopTx(ctx context.Context, tx pgx.Tx, rec PauseStopRecord) (bool, error) {
-	if b := rec.Backstop; b != nil && (b.Issue != rec.Stop.Issue || b.Role != rec.Stop.Role || b.Claim != rec.Stop.Claim) {
-		return false, refusedRow(supervise.RulePauseStop, "pause %d's stop of %s arms the backstop of %s's %s (%s), not of its own claim",
-			rec.Pause.ID, rec.Stop.Claim, b.Issue, b.Role, b.Claim)
+// LockIssueForPause takes the transaction-scoped advisory lock every pause stop of a claim of issue
+// takes first (decision 6 of dispatch://INFRA-3759): two stops of one issue's roles then run one
+// after another, and the later reads what the earlier wrote. The lock is released when tx ends.
+//
+// It is keyed on the issue as record.Postgres.ClaimRow keys an issue's lifecycle lane, but in
+// the two-key form, pg_advisory_xact_lock(int, int): Postgres keeps the two-key space apart from
+// the one-key space, where every other advisory lock of the daemon lives, so this lock can never
+// be mistaken for one of those, whatever the hashes give.
+//
+// A key that is no issue key is refused before the lock, as the store's own refusal of a pause
+// stop's records (supervise.RulePauseStop), which the claim write a pause's stop makes reads as
+// refused (supervise.Deps.PauseStopped).
+func LockIssueForPause(ctx context.Context, tx pgx.Tx, issue string) error {
+	if !claim.IsIssueKey(issue) {
+		return refusedRow(supervise.RulePauseStop, "lock %q for its pause stop: not an issue key", issue)
 	}
-	first, err := RecordPauseStoppedTx(ctx, tx, rec.Pause, rec.Stop, rec.At, rec.LaunchOwed)
-	if err != nil || !first {
-		return false, err
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`, issue); err != nil {
+		return fmt.Errorf("lock %s for its pause stop: %w", issue, err)
 	}
-	if rec.HoldPod {
-		if _, err := OpenPausePodHoldTx(ctx, tx, rec.Pause, rec.Stop.Issue, rec.At); err != nil {
-			return false, err
-		}
-	}
-	if rec.Backstop != nil && !rec.LaunchOwed {
-		if err := armPodBackstop(ctx, tx, *rec.Backstop); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
+	return nil
 }
 
 // OpenPauseStopsTx are pause's open stops through tx's snapshot, oldest first: the claims whose
@@ -230,27 +207,32 @@ func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop,
 	return stops, nil
 }
 
-// OwedLaunchesWithNoIssueRecord is every claim of held's project whose stop was recorded `stopped`
-// with a launch owed while held stood — a stop of held itself, or one that ended at or after
-// held began — whose issue the daemon keeps no record of (no row in issues under held's project)
-// and which still stands suspended by the release's source, as the pause's stop left it, in token
-// order. Such a claim is an operator's own spawn: no start row can carry its launch, since the
-// outbox's start reads the issue's record, so held's resume launches it by rule
-// (projectPause.Resumed in internal/daemon). A record another project's daemon keeps of the same
-// key on a shared database is not this daemon's, and the stop transaction reads it as no record
-// too (internal/daemon's projectRecords.Issue). A claim another source has suspended since, or
-// that runs again, is not the resume's to launch. held's project is its Dispatch key, as the stops
-// and the issues table hold it.
-func (s *Store) OwedLaunchesWithNoIssueRecord(ctx context.Context, held Pause) ([]claim.Token, error) {
+// PauseStoppedClaims is every claim held's resume starts, in token order: each claim of held's
+// project whose stop was recorded `stopped` while held stood — a stop of held itself, or one that
+// ended at or after held began — and which still stands suspended by the daemon, as the pause's
+// stop left it, with no step preparation's suspension over it. Of those it takes a claim whose
+// issue the daemon records and whose issue and tree root both stand in the workflow — a status
+// outOfWorkflow does not name, a phase short of done and no linger — so a resume never starts a
+// backlogged issue, nor one that left the workflow or lingers while the pause stood. It takes as
+// well a claim of an issue the daemon keeps no record of, an operator's own spawn, whose stop was
+// owed a launch. A record another project's daemon keeps of the same key on a shared database is
+// not this daemon's (internal/daemon's projectRecords.Issue). held's project is its Dispatch key,
+// as the stops and the issues table hold it. outOfWorkflow is record.OutOfWorkflowStatuses, which
+// the store does not restate.
+func (s *Store) PauseStoppedClaims(ctx context.Context, held Pause, outOfWorkflow []string) ([]claim.Token, error) {
 	var tokens []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select distinct s.claim from project_pause_stops s
 			join claims c on c.token = s.claim
-			where s.project = $1 and (s.pause_id = $2 or s.ended_at >= $3) and s.ended_as = $4 and s.launch_owed
-				and c.state = $5 and c.suspended_by = $6
-				and not exists (select 1 from issues i where i.key = s.issue and i.project = s.project)
+			left join issues i on i.key = s.issue and i.project = s.project
+			left join issues root on root.key = i.tree
+			where s.project = $1 and (s.pause_id = $2 or s.ended_at >= $3) and s.ended_as = $4
+				and c.state = $5 and c.suspended_by = $6 and not c.step_suspended
+				and ((i.key is null and s.launch_owed) or
+					(i.status <> all($7) and i.phase <> 'done' and i.linger_until is null
+					and root.status <> all($7) and root.phase <> 'done' and root.linger_until is null))
 			order by s.claim`, held.Project, held.ID, held.Since, string(PauseStopStopped),
-			string(supervise.StateSuspended), string(supervise.SuspendedByReleased))
+			string(supervise.StateSuspended), string(supervise.SuspendedByDaemon), outOfWorkflow)
 		if err != nil {
 			return err
 		}
@@ -258,119 +240,35 @@ func (s *Store) OwedLaunchesWithNoIssueRecord(ctx context.Context, held Pause) (
 		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the launches pause %d owes claims of no issue record: %w", held.ID, err)
+		return nil, fmt.Errorf("read the claims pause %d stopped: %w", held.ID, err)
 	}
-	owed := make([]claim.Token, len(tokens))
+	stopped := make([]claim.Token, len(tokens))
 	for i, token := range tokens {
-		owed[i] = claim.Token(token)
+		stopped[i] = claim.Token(token)
 	}
-	return owed, nil
+	return stopped, nil
 }
 
-// podReleaseEnded is the moment issue's pod last went away, as the two reads of a pause's stop
-// compare a stop's end against it, $1 being the project token and $2 the issue: the later of the
-// issue's newest recorded release (pod_releases.at) and its newest release whose teardown gave up
-// on the record (pod_release_give_ups.at, the moment SettleUnrecordedRelease gave up), and
-// -infinity where it has neither. A release that gave up took the pod as a recorded one did, and
-// writes no pod_releases row, so a read of pod_releases alone would take a pause's stop before it
-// as what stopped the role last. The close of a resume whose pod went away reads the give-ups too,
-// each against the resume's own time (ClosePodGoneResume). StoppingPauseTx also compares a stop's
-// end with the last deletion of a pod a pause held (heldPodDeleted). Every other read of the
-// issue's newest release reads pod_releases alone (LatestPodRelease, the release measurements).
-const podReleaseEnded = `coalesce(greatest(
-	(select max(r.at) from pod_releases r where r.project = $1 and r.issue = $2),
-	(select max(g.at) from pod_release_give_ups g where g.project = $1 and g.issue = $2)), '-infinity'::timestamptz)`
-
 // StoppedByAPause is the id of the pause whose stop of claim token is the claim's newest stop that
-// ended `stopped`, where that stop ended after issue's pod last went away (podReleaseEnded: its
-// newest recorded release, or a release whose teardown gave up on its record, at the moment it
-// gave up), whichever pause made it, and 0 otherwise. It is the stop heldMessageOwed reads
-// (internal/daemon's outbox.heldMessageOwed, the one statement of the held role message's debt, R4
-// of dispatch://INFRA-3759): a role message a pause held is owed to a role a pause stopped until
-// the role's session holds its topic, and a release recorded after the stop, or one whose teardown
-// gave up on its record after it, ends that debt.
-// A later stop of the claim that is still open, or that ended any other way, is passed over: a
-// cancelled stop stopped nothing, and what a taken-over or failed one signals, the claim's state or
-// a later pod release already says. It reads no ready, unlike StoppingPauseTx: a woken agent says
-// it is ready (supervise.SaidReady) before its plugin claims the role's Envoy topic, and the
-// message is still owed in that gap. It reads no end of a pause's hold of the pod either, unlike
-// StoppingPauseTx: heldMessageOwed lists every event that ends the debt, and a deletion of the pod
-// that records no release is none of them, so a message a pause held still reaches the role it
-// stopped. project is the project token, as pod_releases holds it.
-func (s *Store) StoppedByAPause(ctx context.Context, project, issue string, token claim.Token) (int64, error) {
+// ended `stopped`, whichever pause made it, and 0 where none did. It is the stop heldMessageOwed
+// reads (internal/daemon's outbox.heldMessageOwed, the one statement of the held role message's
+// debt, R4 of dispatch://INFRA-3759): a role message a pause held is owed to a role a pause stopped
+// until the role's session holds its topic. A later stop of the claim that is still open, or that
+// ended any other way, is passed over: a cancelled stop stopped nothing, and what a taken-over or
+// failed one signals, the claim's state already says. It reads no ready: an agent the resume
+// starts says it is ready (supervise.SaidReady) before its plugin claims the role's Envoy topic,
+// and the message is still owed in that gap.
+func (s *Store) StoppedByAPause(ctx context.Context, token claim.Token) (int64, error) {
 	var pause int64
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select coalesce((select case when s.ended_at > `+podReleaseEnded+` then s.pause_id else 0 end
-			from project_pause_stops s where s.claim = $3 and s.ended_as = $4 order by s.id desc limit 1), 0)`,
-			project, issue, string(token), string(PauseStopStopped)).Scan(&pause)
+		return tx.QueryRow(ctx, `select coalesce((select s.pause_id from project_pause_stops s
+			where s.claim = $1 and s.ended_as = $2 order by s.id desc limit 1), 0)`,
+			string(token), string(PauseStopStopped)).Scan(&pause)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("read the newest pause that stopped %s: %w", token, err)
 	}
 	return pause, nil
-}
-
-// heldPodDeleted is the moment a pause's hold of issue's pod last ended because the pod was
-// deleted (project_pause_pod_holds.ended_why 'deleted', PausePodHoldDeleted), $1 being the project
-// token and $2 the issue, and -infinity where no hold ended so. Four acts end a hold so, each once
-// the pod is gone: an issue's suspension for a close, a park, a linger or a production check's
-// look, a release's teardown (both through internal/daemon's podDeleted), a tree's cleanup
-// (endTreePausePodHoldsTx), and the finish of a replacement that took the pod
-// (FinishPodReplacement). Of these, only the teardown records a release. A hold's project is the
-// pause's Dispatch key, which the token lowercases.
-const heldPodDeleted = `coalesce((select max(h.ended_at) from project_pause_pod_holds h
-	where lower(h.project) = $1 and h.issue = $2 and h.ended_why = 'deleted'), '-infinity'::timestamptz)`
-
-// StoppingPauseTx is the id of the pause that stopped claim token, through tx: the pause of the
-// claim's newest stop, whatever its end, where that stop ended `stopped` after the moment issue's
-// pod last went away (podReleaseEnded), after the last deletion of a pod a pause held
-// (heldPodDeleted) and after the claim's last ready (claims.last_ready), and 0 otherwise. It is the
-// statement of which pause a wake of the claim belongs to, and a wake of the claim reads it twice
-// over (PodRecords.PauseOfWake): the session the wake brings back is one that pause stopped in a
-// pod it kept, which the wake's task says (decision 16 of dispatch://INFRA-3759,
-// workflow.WakeTask), and a wake taken once that pause has ended can be that pause's held wake,
-// which pairs with no release (decision 15, PodRecords.TakePodWake). A release recorded after that
-// stop took the pod, and the release's words are the true ones. So did a release whose teardown
-// gave up on its record after that stop (SettleUnrecordedRelease): it records no pod release, and
-// the moment it gave up stands in pod_release_give_ups in its place. So did an act that deleted the
-// pod a pause held and ended that hold as `deleted` after that stop (heldPodDeleted): an update
-// round's replacement of a pod no role uses records no release, and that end is its record that the
-// pod went. A ready after that stop is the agent of a launch since, such as the resume's, so something
-// later stopped that session: an idle release suspends the role (its outbox `suspend` row) before
-// its teardown records the release, and a wake taken in between is the release's. The held role
-// message's debt reads StoppedByAPause, through heldMessageOwed, not this. project is the project
-// token, as pod_releases holds it.
-//
-// It is a read and takes no lock. A wake reads it through PodRecords.PauseOfWake, which first takes
-// the wake's ordering locks, in the order TakePodWake gives.
-func StoppingPauseTx(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) (int64, error) {
-	var pause int64
-	if err := tx.QueryRow(ctx, `select coalesce((select case when s.ended_as = $4
-			and s.ended_at > `+podReleaseEnded+`
-			and s.ended_at > `+heldPodDeleted+`
-			and s.ended_at > coalesce((select c.last_ready from claims c where c.token = $3), '-infinity'::timestamptz)
-			then s.pause_id else 0 end
-		from project_pause_stops s where s.claim = $3 order by s.id desc limit 1), 0)`,
-		project, issue, string(token), string(PauseStopStopped)).Scan(&pause); err != nil {
-		return 0, fmt.Errorf("read the pause that stopped %s: %w", token, err)
-	}
-	return pause, nil
-}
-
-// IssueHasLiveRoleTx is whether any claim of issue is live through tx: not suspended, failed or
-// retired, as liveClaimsOf reads a live claim. Read under the issue's lock (LockIssueForPause), it
-// is what the stop transaction of a pause that has ended asks of the stopped role's pod
-// (projectPause.stopTx in internal/daemon, decision 6), which it holds only where no role of the
-// pod is live; a stop made while its pause stands, and a paused cancel of a release
-// (stopReleasedForPause), hold the pod whatever its other roles do. project is the project token,
-// as the claims table holds it.
-func IssueHasLiveRoleTx(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
-	var live bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from claims where project = $1 and issue = $2 and state <> all($3))`,
-		project, issue, goneStates()).Scan(&live); err != nil {
-		return false, fmt.Errorf("read whether a role of %s is live: %w", issue, err)
-	}
-	return live, nil
 }
 
 // pauseStopRows is the predicate of the outbox's `pause_stop` rows (a `supervise` row whose op is

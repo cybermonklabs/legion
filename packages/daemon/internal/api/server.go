@@ -314,10 +314,6 @@ type Options struct {
 	// with 503: the machine has not taken it, no task goes, and the plugin tries the ready again.
 	// Nil queues nothing.
 	RoleHoldersChanged func(ctx context.Context, c supervise.Claim) error
-	// ReleaseRecords is the store's record of what the idle release has done (store.Store), which
-	// the claim route `POST /legion/v1/claims/release-records` serves a pod. Nil answers that route
-	// 500 and changes nothing else.
-	ReleaseRecords ReleaseRecordStore
 	// ClaimActivity records what a claim's session reports it is doing (store.Store), which the
 	// claim route `POST /legion/v1/claims/activity` writes. Nil answers that route 500 and
 	// changes nothing else.
@@ -390,12 +386,6 @@ type TreeLifecycles interface {
 		created func(ctx context.Context, tx pgx.Tx) error) (treelifecycle.Lifecycle, error)
 	ReserveOperatorTreeCleanup(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
 	CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser store.TreeReleaser) error
-}
-
-// ReleaseRecordStore is the store's idle-release records (store.Store) as the claim route reads
-// them: every release, resume and hold of the project recorded at or after a time.
-type ReleaseRecordStore interface {
-	PodReleaseRecords(ctx context.Context, project string, since time.Time) (store.PodReleaseRecords, error)
 }
 
 // ClaimActivityStore is the store's write of a session's activity report (store.Store) as the
@@ -494,12 +484,11 @@ type server struct {
 	// "$LEGION_WORKSPACE" for every branch where the caller hands none.
 	workingCopyArg func(issue record.Issue, branch string) string
 	// promptAgents and capabilityReported are Options.PromptAgents and Options.CapabilityReported,
-	// releaseRecordStore Options.ReleaseRecords and claimActivity Options.ClaimActivity.
+	// claimActivity Options.ClaimActivity.
 	promptAgents       []string
 	capabilityReported func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	// roleHoldersChanged is Options.RoleHoldersChanged.
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
-	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
 	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead, and
 	// signOffWritten Options.AfterSignOffStatusWrite.
@@ -613,7 +602,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		promptAgents:         opts.PromptAgents,
 		capabilityReported:   opts.CapabilityReported,
 		roleHoldersChanged:   opts.RoleHoldersChanged,
-		releaseRecordStore:   opts.ReleaseRecords,
 		claimActivity:        opts.ClaimActivity,
 		gateRead:             opts.GateRegistrationRead,
 		signOffWritten:       opts.AfterSignOffStatusWrite,
@@ -732,7 +720,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/owed", s.claimOwed},
 		{"POST /legion/v1/claims/wait", s.wait},
 		{"POST /legion/v1/claims/wait-news", s.waitNews},
-		{"POST /legion/v1/claims/release-records", s.releaseRecords},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},

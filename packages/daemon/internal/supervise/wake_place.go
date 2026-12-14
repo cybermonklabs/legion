@@ -217,8 +217,7 @@ func (m *Machine) detachWake() {
 // (wakepace.Place.Joined): the line its run writes names that due time beside what moved carried
 // while it waited (wakeRan), all of one join.
 //
-// Nothing is told the daemon here: the wake still waits in a queue, which it was told at the end
-// of the decision that parked it (tellWakeQueue), and its let-out is told when it comes (wakeNow).
+// The wake still waits in its queue, and its let-out comes at its turn (wakeNow).
 func (m *Machine) takeEarlierPlace(carried *wakepace.Place) bool {
 	w := m.pacedWake()
 	if carried == nil || w == nil || w.place == nil || !m.placeBefore(carried, w.place) {

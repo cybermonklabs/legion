@@ -327,15 +327,6 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 		return observedFor(observed, restore, strip), took
-	case AnswerReleaseRecords:
-		records, isRecords := body.(ReleaseRecordsResponse)
-		if !isRecords {
-			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
-		}
-		if strip < pauseContract {
-			records = withoutResumePauses(records)
-		}
-		return records, took
 	case AnswerRefusal:
 		switch refusal := body.(type) {
 		case claim.Refusal, Failure:
@@ -2539,24 +2530,6 @@ func withoutPullRequests(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
-// withoutResumePauses is records with no resume carrying `pause`, the one key pauseContract added
-// to the release records. The key is `omitempty` and absent from a wake no pause held, so records
-// whose resumes carry none are returned as they are, with no copy made. Otherwise the resumes are
-// copied before one is written, so the body the route built is left as it was, and the list stays
-// non-nil, as every list of the body is (ReleaseRecordsResponse).
-func withoutResumePauses(records ReleaseRecordsResponse) ReleaseRecordsResponse {
-	if !slices.ContainsFunc(records.Resumes, func(resume ResumeRecord) bool { return resume.Pause != 0 }) {
-		return records
-	}
-	resumes := make([]ResumeRecord, len(records.Resumes))
-	for i, resume := range records.Resumes {
-		resume.Pause = 0
-		resumes[i] = resume
-	}
-	records.Resumes = resumes
-	return records
-}
-
 // withoutRunningSteps is taken with no task carrying `running`, the one key runningStepContract
 // added to register_plan's answer. The key is `omitempty` and absent from a task that does not
 // run, so an answer whose tasks carry none is returned as it is, with no copy made. Otherwise the
@@ -2776,7 +2749,7 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // claims (writeAnswerFrom).
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
-	case AnswerReleaseRecords, AnswerOwed:
+	case AnswerOwed:
 		return true
 	case AnswerRefusal:
 		switch body.(type) {

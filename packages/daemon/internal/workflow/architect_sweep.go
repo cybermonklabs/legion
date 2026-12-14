@@ -208,7 +208,7 @@ const (
 // without success and left it queued, a failure or a wait (record.QueuedSupervise.Attempts). The
 // outbox only runs it again on its backoff, so a failing start is never the next move, however
 // recently it was queued. Any other start is the next move while it was queued at most
-// StrandedReleaseWake ago (record.QueuedSupervise.Age, in the store's own clock); one queued
+// StrandedWake ago (record.QueuedSupervise.Age, in the store's own clock); one queued
 // earlier is neither the next move nor failing. That is why the floor is the acting stop alone and
 // not the later of it and LastStartRow: a start at or below LastStartRow can still be the next
 // move. A next move wins over a failing start, so RelaunchFailing means that no start is the next
@@ -246,7 +246,7 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 			relaunch = RelaunchFailing
 			continue
 		}
-		if min(queued.Age, now.Sub(floor)) <= StrandedReleaseWake {
+		if min(queued.Age, now.Sub(floor)) <= StrandedWake {
 			return RelaunchNext
 		}
 	}

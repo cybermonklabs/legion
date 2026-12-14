@@ -2415,25 +2415,19 @@ type StrandedMove string
 const (
 	StrandedResume           StrandedMove = "resume"
 	StrandedSuspendedWorkers StrandedMove = "suspendedWorkers"
-	StrandedReleasedNoResume StrandedMove = "releasedNoResume"
 	StrandedRetry            StrandedMove = "retry"
 	StrandedWorkflowStart    StrandedMove = "needsWorkflowStart"
 )
 
 // StrandedMoves is every move, in the order the boot's log line and `legion state` list them.
 func StrandedMoves() []StrandedMove {
-	return []StrandedMove{StrandedResume, StrandedSuspendedWorkers, StrandedReleasedNoResume, StrandedRetry, StrandedWorkflowStart}
+	return []StrandedMove{StrandedResume, StrandedSuspendedWorkers, StrandedRetry, StrandedWorkflowStart}
 }
 
 // Move is the move that brings c back, given who suspended it (Suspenders.Of, "" for a claim
 // nobody suspended or whose suspender the caller cannot read): the one statement of it that the
 // boot's log line and `legion state` both group by:
 //
-//   - StrandedReleasedNoResume, a claim whose idle pod the daemon released and whose wake never
-//     brought it back (workflow.Stranded's ten-minute rule): the pod and its disk are gone, so
-//     the move is the operator's reading of why the replacement pod never took a turn, not a
-//     resume of the claim — a released claim resumes on its next delivery, and the wake that
-//     should have resumed it has already been taken.
 //   - StrandedResume, a suspended architect: the operator's resume (`legion claims resume`), which
 //     a catch-up follows.
 //   - StrandedSuspendedWorkers, a suspended phase worker: the move its claim's suspendedBy calls
@@ -2454,18 +2448,14 @@ func StrandedMoves() []StrandedMove {
 //     phase, a transition into the phase, or the tree's close and re-admission for an architect,
 //     whose tree's admission is the only workflow start of it.
 //
-// The retired case is read before every other, because a claim released and then retired keeps
-// `suspendedBy: released` on its row and SuspendersOfOperatorClaims copies that value whatever the
-// state: read as released, it would name a pod coming back from a wake, and nothing is coming
-// back. For the same reason the released case asks for the suspended state itself rather than for
-// anything that has not failed.
+// The retired case is read before every other, because a retired claim can keep the source of an
+// earlier suspension on its row and SuspendersOfOperatorClaims copies that value whatever the
+// state.
 func (c StrandedClaim) Move(suspendedBy string) StrandedMove {
 	state := supervise.ClaimState(c.State)
 	switch {
 	case state == supervise.StateRetired:
 		return StrandedWorkflowStart
-	case state == supervise.StateSuspended && suspendedBy == string(supervise.SuspendedByReleased):
-		return StrandedReleasedNoResume
 	case state == supervise.StateFailed && c.Role == claim.RoleArchitect:
 		return StrandedRetry
 	case state == supervise.StateFailed:

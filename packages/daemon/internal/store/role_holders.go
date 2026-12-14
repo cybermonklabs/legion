@@ -61,12 +61,11 @@ func holdsIssueRole(c supervise.Claim) bool {
 }
 
 // roleHolder is the session a claims row names as the holder of its role: its session while its
-// state and suspension source hold the role (supervise.HoldsRole), "" otherwise. It is the row's
-// part of what a publication sends (record.Postgres.RoleHolders, which reads the same rule), so a
-// write that moves the claim between two states that both hold the role, such as the idle
-// release's suspension and the launch that resumes its session, changes no holder.
-func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session string) string {
-	if !supervise.HoldsRole(state, by) {
+// state holds the role (supervise.HoldsRole), "" otherwise. It is the row's part of what a
+// publication sends (record.Postgres.RoleHolders, which reads the same rule), so a write that moves
+// the claim between two states that both hold the role changes no holder.
+func roleHolder(state supervise.ClaimState, session string) string {
+	if !supervise.HoldsRole(state) {
 		return ""
 	}
 	return session

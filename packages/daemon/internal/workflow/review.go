@@ -38,7 +38,7 @@ import (
 // begins with the settlement's identity (intake.SettlementIdentity), by which it is matched to
 // the listener's line that published the settlement, and is written once for each identity
 // (logDroppedSettlement).
-func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken []claim.Token) (intake.Result, error) {
+func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err
@@ -100,7 +100,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken)
+	return intake.Result{}, e.tellChecks(ctx, tx, pr, told)
 }
 
 // settlementCandidate is the settlement fact as the apply step reads it, and the one place it is
@@ -531,8 +531,8 @@ func (v settledView) line() string {
 // that fails again leaves such a settlement: `gh run rerun --failed` runs the failed job again
 // with the jobs that depend on it, which skip again under new run ids; a full re-run gives each
 // skipped job a new run; and a review or an edit can land while the re-run runs. The worker that
-// re-ran the red check is woken by that settlement (wakeOnSettlement), even where its line, which
-// keeps the failed check's word, is told's already, so that tellChecks tells it to no role. So is
+// re-ran the red check is told by that settlement where its line is not told's, and where its line,
+// which keeps the failed check's word, is told's already, tellChecks tells it to no role. So is
 // a newer run GitHub skipped of a check told failed or cancelled: the check keeps that word, since
 // a skipped run says nothing of it (record.AttemptRun.RanNothing), and the run is a newer run of it.
 //
@@ -729,27 +729,16 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // beside newer runs of the jobs that depend on it, which `gh run rerun --failed` runs again and
 // which skip again, and beside the skipped runs of a review or an edit that landed while it ran.
 // Such a settlement is told where its line is not told's, a skipped check new to the head among
-// its runs, and wakes the released worker that re-ran the red check either way
-// (wakeOnSettlement); where its line, which keeps the failed check's word, is told's already, no
-// role is told. A settlement whose only change is newer runs that keep their word, with no
-// skipped run among them, is not told either, its line being told's already, and it wakes the
-// released worker.
-//
-// A claim whose released pod this same settlement woke is told nothing: its wake task already
-// names the settlement (WakeTask with pods.WakeChecks), and a message about the same settlement
-// would reach it as a second wake of one release, described to the worker as something somebody
-// published to its role topic. woken is each such claim (wakeOnSettlement), none when the
-// settlement woke nobody. The recipients are resolved to claims first (addressRoles) and the woken
-// ones left out then, so a woken claim that also works another recipient role's step is told
-// nothing either, and every other claim — a live one, and one the wake did not reach — is told as
-// before.
+// its runs; where its line, which keeps the failed check's word, is told's already, no role is
+// told. A settlement whose only change is newer runs that keep their word, with no skipped run
+// among them, is not told either, its line being told's already.
 //
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
 //
 // The settlement's reach and implementation worker share one read of the issue's plan.
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
 	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
@@ -857,9 +846,6 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	}
 	body := fmt.Sprintf("Pull request %s: %s. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.", prName(pr.Repo, pr.Number), settled)
 	for _, to := range addressed {
-		if slices.Contains(woken, to.token) {
-			continue
-		}
 		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
 			return err
 		}

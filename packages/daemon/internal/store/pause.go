@@ -330,8 +330,6 @@ type Resumed struct {
 	// DeletedStopRows counts the pause's `pause_stop` outbox rows that had not run, which the
 	// resume deleted.
 	DeletedStopRows int64
-	// Clocks counts the project's open resumes whose stuck clock the resume set.
-	Clocks int64
 }
 
 // Resume is the resume's one transaction (decision 22 of dispatch://INFRA-3759). It takes no
@@ -342,8 +340,7 @@ type Resumed struct {
 // no lane is running (a row under a live lease runs to its end and finds its pause ended) — those
 // of the project's issues and those keyed by the project itself, the stops of claims of another
 // project's issue, since the split_part of a project key is that key — ends the pause's open stop
-// rows `cancelled`, sets the stuck clock of the project's open resumes to the resume's moment
-// (SetProjectResumeClocksTx), and queues the controller's notice when req.Notice is given.
+// rows `cancelled`, and queues the controller's notice when req.Notice is given.
 func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) {
 	if err := req.By.validate(); err != nil {
 		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
@@ -351,12 +348,8 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 	if req.At.IsZero() {
 		return Resumed{}, fmt.Errorf("resume %s: a resume needs its moment", req.Project)
 	}
-	token, err := claim.ProjectToken(req.Project)
-	if err != nil {
-		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
-	}
 	var out Resumed
-	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		out = Resumed{}
 		pause, open, err := readOpenPause(ctx, tx, req.Project, " for update")
 		if err != nil {
@@ -389,9 +382,6 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 		}
 		if out.Cancelled, err = scanPauseStops(rows); err != nil {
 			return fmt.Errorf("cancel the stops of pause %d: %w", pause.ID, err)
-		}
-		if out.Clocks, err = SetProjectResumeClocksTx(ctx, tx, token, req.At); err != nil {
-			return err
 		}
 		if req.Notice != nil {
 			return queuePauseNotice(ctx, tx, out.Pause, req.Notice)

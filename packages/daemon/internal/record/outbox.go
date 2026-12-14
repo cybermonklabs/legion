@@ -1395,7 +1395,7 @@ const (
 //
 //   - ArchitectTookNothing: the task of the entry the architect's phases row names stands queued
 //     to its claim, no turn of that claim confirmed it, and more than
-//     workflow.StrandedReleaseWake has passed since the later of the first queueing of that entry,
+//     workflow.StrandedWake has passed since the later of the first queueing of that entry,
 //     which the claim's handshake keeps (supervise.Claim.Handshake) however many times the daemon
 //     queued that entry's task again, and the last ready of the claim's agent. The task is counted
 //     only while the claim is ready, working or idle, so a launch the wake pacing holds back counts
