@@ -2727,10 +2727,8 @@ type WakeView struct {
 // wake its row under `wakesWaiting` answers, whichever lane holds it, and a launch held out of the
 // pacing, which no row names (PacedWakes).
 //
-// One claim can hold two wakes — a machine's and a row's, or two rows — and the first of them in
-// that list is the one its view carries. WakesWaitingOf sorts by claim and leaves the order of
-// one claim's wakes as its sources gave it, so the machine's wake comes before a row's. Nothing
-// is allocated where no wake waits, which is every moment outside a wave.
+// Each claim's one machine holds at most one wake, so a claim has at most one entry in that list.
+// Nothing is allocated where no wake waits, which is every moment outside a wave.
 func ClaimWakes(wakes []WakeWaiting) map[claim.Token]WakeView {
 	if len(wakes) == 0 {
 		return nil
