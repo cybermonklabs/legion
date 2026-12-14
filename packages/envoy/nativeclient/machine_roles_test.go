@@ -355,6 +355,26 @@ func TestRoleRetentionCase6GapEvidenceAtOrBelowAMovedPositionIsReported(t *testi
 	})
 }
 
+// libs-v-role-retention-go, the ordered role read gives the host nothing until it is done: at
+// position 20, the read the connect starts returns copy 30, whose predecessor 20 is passed, and
+// its answer names an expired gap for 20, the message just below that copy. The host is shown the
+// gap for 20 before copy 30, and nothing names 20 as handled. The bug it catches is a client that
+// gives a read's copy to the host as its frame arrives, once its predecessor is passed, so the
+// answer's gap evidence below it reaches the host after it.
+func TestARoleReadGivesTheHostNoCopyBeforeItsAnswerPlacesTheGapBelowIt(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 20)
+	r.items = []stored{roleCopy(30, 20)}
+	r.readGaps = []native.FrameGap{scalarGap(native.GapKindExpired, 20)}
+	effects := r.connect()
+	if read := one[nativeclient.SendRoleCatchup](t, effects); read.Request.Position != 20 {
+		t.Fatalf("role read %+v, want the mailbox from 20", read.Request)
+	}
+	r.wantShown("gap expired 20", "copy 30")
+	r.wantReceipt(effects, 30)
+	r.noRecordNames(effects, 20)
+}
+
 // libs-v-role-retention case 7: at position 20 the mailbox stores gap marker 25 for copy 20 and
 // copy 30 whose predecessor is 25. Once the host records the marker's gap, the marker counts as
 // passed and releases 30, with no handled record and no receipt naming 20 or 25. The bug it

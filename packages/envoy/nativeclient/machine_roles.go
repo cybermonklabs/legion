@@ -457,7 +457,8 @@ func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 }
 
 // nextRole takes one step of the mailbox's work, and says whether it took one: the stream_replaced
-// gap it owes, then while a read is in progress the read's items, otherwise its live frames.
+// gap it owes, then while a read is in progress the items of its answered attempt, otherwise its
+// live frames.
 func (m *Machine) nextRole(c *contextState, mb *roleMailbox, now time.Time) bool {
 	if mb.role.ended || mb.item != nil {
 		return false
@@ -468,6 +469,18 @@ func (m *Machine) nextRole(c *contextState, mb *roleMailbox, now time.Time) bool
 	}
 	state := entryLive
 	if mb.reading {
+		// The answer can name gap evidence below the read's first copy, even one whose predecessor
+		// is passed, so none of the read's items goes to the host before the answer places that
+		// evidence among them. An attempt that ended without its answer gives none of them: the
+		// next attempt brings them again.
+		if a := mb.read; a == nil || !a.done {
+			if a == nil || !a.closed {
+				return false
+			}
+			m.dropRoleChain(mb)
+			mb.read = nil
+			return true
+		}
 		state = entryChained
 	}
 	i := mb.first(state)
@@ -510,38 +523,23 @@ func (mb *roleMailbox) waits(e *entry, reach uint64) bool {
 }
 
 // roleWait holds the mailbox's next item, whose predecessor is not passed: it reads the gap
-// through an ordered read first, and gives the host nothing until that read is done. A read that
-// ended without the item reads again: at once when its attempt was lost, after Periods.Retry when
-// it was complete.
+// through an ordered read first, and gives the host nothing until that read is done. An answered
+// read that brought neither the item nor its gap reads again after Periods.Retry.
 func (m *Machine) roleWait(c *contextState, mb *roleMailbox, now time.Time) bool {
 	if !mb.reading {
 		mb.reading = true
 		return true
 	}
-	a := mb.read
-	if a == nil || !a.closed {
-		return false
-	}
 	m.dropRoleChain(mb)
 	mb.read = nil
-	if a.done {
-		m.holdRoleRead(c, mb, now)
-	}
+	m.holdRoleRead(c, mb, now)
 	return true
 }
 
-// endOfRoleRead takes the end of a read whose items are all taken: a complete one ends the read,
-// unless the live frame next in line still waits for its predecessor; an attempt that ended
-// without its answer starts the next from where the stored order is passed.
+// endOfRoleRead takes the end of an answered read whose items are all taken: it ends the read,
+// unless the live frame next in line still waits for its predecessor.
 func (m *Machine) endOfRoleRead(c *contextState, mb *roleMailbox, now time.Time) bool {
-	a := mb.read
-	if a == nil || !a.closed {
-		return false
-	}
 	mb.read = nil
-	if !a.done {
-		return true
-	}
 	if i := mb.first(entryLive); i >= 0 {
 		if e, reach := mb.buf[i], mb.reach(); !(e.isCopy() && e.frame.Sequence <= reach) && mb.waits(e, reach) {
 			m.holdRoleRead(c, mb, now)
@@ -994,8 +992,8 @@ func (m *Machine) roleTimerFired(c *contextState, now time.Time, t Timer) {
 		m.redeliverRole(c, mb)
 	case TimerRoleRead:
 		if a := mb.read; a != nil && !a.closed {
-			// No answer within R: the attempt is lost, and the next one starts from the cursor once
-			// the items it accepted are taken.
+			// No answer within R: the attempt is lost with the items it accepted, and the next one
+			// starts from the cursor.
 			a.closed = true
 		}
 		mb.readHold = false
