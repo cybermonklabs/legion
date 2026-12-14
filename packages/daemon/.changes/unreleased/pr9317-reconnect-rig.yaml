@@ -9,7 +9,9 @@ body: >-
   inputs so repeated cases need no Go compilation. Refresh the configured listener
   fixture pin. Match controller smoke cards to their authenticated outbox key
   while retaining the listener's original wire ID. Write driver status and outcomes
-  before the final verdict so a metadata failure cannot follow PASS.
+  before the final verdict so a metadata failure cannot follow PASS. Provision
+  copied buckets before the pinned listener starts, using its own fixture command
+  when available, while older listener releases keep their bucket creation.
 time: 2026-12-13T00:52:14Z
 custom:
     Issue: pr9317

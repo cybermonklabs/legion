@@ -69,6 +69,7 @@ Every other input it cannot use fails the test with the reason.
 | Variable | Is | The driver |
 | --- | --- | --- |
 | `LEGION_E2E_ENVOY_LISTENER` (`testenvoy.PinnedListenerEnv`) | the listener `pinned-listener` built | by default, refuses a binary `testenvoy.CheckPinned` refuses; the head-listener proof builds and verifies its own instead |
+| `LEGION_E2E_ENVOY_FIXTUREBUCKETS` (`testenvoy.PinnedFixtureBucketsEnv`) | the optional provisioner from the pinned listener's tree | checks its package, revision and clean-tree bit, then provisions the rig's NATS before starting the listener; unset for older pins that create their own buckets |
 | `LEGION_E2E_RIG_GRANTS` (`rigGrantsEnv`) | `grants.json` in the evidence | refuses, naming the file and the variable, a file it cannot read or decode, one read at another tree than `testenvoy.PinnedGrantsRevision`, one that names no machine, and one that gives a user no publish or no subscribe entry (`readRigGrants`) |
 | `LEGION_E2E_NATS_BIN` (`rigNATSBinEnv`) | the nats-server | refuses an unset one and one that is no executable |
 | `LEGION_E2E_RIG_MODEL` (`rigModelEnv`) | `standin` or `gateway`, the model the run took | refuses an unset or unknown value, and one the proof does not take (`rigModelFor`) |
@@ -143,6 +144,8 @@ It holds:
 
 - `listener-build.log`, every fetch and build of `pinned-listener`;
 
+- `fixturebuckets-build-info.txt` and `fixturebuckets.log`, when the pinned tree supplies the bucket provisioner;
+
 - `grants.json`;
 
 - `daemon.log`, `nats.log` and `panes/`, one log for each pane's launch, which the driver writes;
@@ -203,6 +206,10 @@ The reads a step makes:
   It is not the listener's commit: the deployment repository renders the hub's users with the envoy-infra package it pins, which moves apart from the listener's image.
 
 The configured listener pin can lead the latest successful apply, so it does not establish the deployed release.
+The rig builds `fixturebuckets` from the pinned listener's tree when the command exists and provisions NATS before starting the listener.
+The provisioner alone receives a harness user that can create the buckets; the listener keeps its production grants.
+NATS restarts on the same file store, preserving those buckets.
+An older pinned tree with no provisioner starts unchanged: those listener releases create their own buckets.
 
 The reads that give them, which `pinned.go` names beside each, and the read of the session age that moves with them:
 

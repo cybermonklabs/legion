@@ -111,7 +111,9 @@ GOGC=20 GOMAXPROCS=2 go -C packages/daemon test -c -tags e2e -o <artifacts>/driv
 
 Set `LIVE_RIG_PREBUILT=<artifacts>` for subsequent case invocations.
 That directory must also hold `envoy-listener` and `grants.json`, built and checked at the pins using the commands in `lib/live-rig.sh`.
-The library checks the listener's embedded revision and clean-tree bit and the grants' revision before using them.
+Where that listener tree supplies `fixturebuckets`, also include that binary, built from the same tree: the rig uses it to create the copied buckets before the listener starts.
+An older pinned listener whose tree has no provisioner creates its own buckets and needs none in the bundle.
+The library checks both programs' embedded revisions and clean-tree bits and the grants' revision before using them.
 Do not rebuild an unchanged driver for each end.
 Base mode changes neither these head artifacts nor the listener and grants pins.
 

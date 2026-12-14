@@ -66,7 +66,10 @@ Its inputs:
 - `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, `90m` when it is unset.
 
 - `LIVE_RIG_PREBUILT`, optional: a directory a build Job filled from the same checkout with `envoy-listener` and `grants.json`, made at the pins as the `pinned-listener` check makes them, and `driver`, for a box whose rules keep it from building them (an issue pod).
-  The run then takes those three rather than building them, and holds the listener to the pinned commit and an unmodified tree by its own build information, and the grants to the pinned grants commit by their `revision`, as it holds the ones it builds.
+  Where the pinned tree supplies `fixturebuckets`, include that binary too, built from the same pinned tree.
+  The run then takes these programs rather than building them, holds the listener and provisioner to the pinned commit and an unmodified tree by their build information, and holds the grants to the pinned grants commit by their `revision`.
+  The rig provisions its NATS server before starting the listener.
+  An older pinned listener whose tree has no provisioner creates its own buckets and needs none in the bundle.
   A driver run so is told its checkout (`LEGION_E2E_CHECKOUT_ROOT`) and the `legion` the Job built (`LEGION_E2E_LEGION_BINARY`), and `internal/testbuild` takes the `dispatch` the Job built from `LEGION_E2E_PREBUILT_ENVOY`.
 
 The run fetches the two pinned commits from the checkout's git when it holds them, else from the public repository with no credential, into a git repository of its own, and writes nothing to the checkout's git.

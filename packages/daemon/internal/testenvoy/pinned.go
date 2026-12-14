@@ -53,6 +53,10 @@ const PinnedBuild = `CGO_ENABLED=0 go build -ldflags "-X github.com/sjawhar/envo
 // PinnedListenerEnv names the binary that build wrote, which the script hands the driver.
 const PinnedListenerEnv = "LEGION_E2E_ENVOY_LISTENER"
 
+// PinnedFixtureBucketsEnv names the optional bucket provisioner from the listener's own tree.
+// Older listener releases create their own buckets and have no such command.
+const PinnedFixtureBucketsEnv = "LEGION_E2E_ENVOY_FIXTUREBUCKETS"
+
 // listenerPackage is the main package a listener binary is built from.
 const listenerPackage = "github.com/sjawhar/envoy/cmd/listener"
 
@@ -61,12 +65,16 @@ const listenerPackage = "github.com/sjawhar/envoy/cmd/listener"
 // vcs.modified, which a build in a git repository carries). A binary with no such information says
 // nothing about where it came from, and is refused as well.
 func CheckPinned(path string) error {
+	return checkPinnedProgram(path, listenerPackage)
+}
+
+func checkPinnedProgram(path, mainPackage string) error {
 	info, err := buildinfo.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("%s carries no Go build information, so nothing says it was built from %s: %w", path, PinnedRevision, err)
 	}
-	if info.Path != listenerPackage {
-		return fmt.Errorf("%s is %s, not the listener (%s) built from %s", path, info.Path, listenerPackage, PinnedRevision)
+	if info.Path != mainPackage {
+		return fmt.Errorf("%s is %s, not %s built from %s", path, info.Path, mainPackage, PinnedRevision)
 	}
 	settings := map[string]string{}
 	for _, setting := range info.Settings {
@@ -78,7 +86,7 @@ func CheckPinned(path string) error {
 	case built != PinnedRevision:
 		return fmt.Errorf("%s was built from %s, not from %s, the commit the pinned listener image %s carries", path, built, PinnedRevision, PinnedImage)
 	case settings["vcs.modified"] != "false":
-		return fmt.Errorf("%s was built from %s with its tree modified (vcs.modified=%q), so it is not that commit's listener", path, PinnedRevision, settings["vcs.modified"])
+		return fmt.Errorf("%s was built from %s with its tree modified (vcs.modified=%q), so it is not that commit's program", path, PinnedRevision, settings["vcs.modified"])
 	}
 	return nil
 }
@@ -94,6 +102,20 @@ func PinnedBinary(t testing.TB) string {
 	}
 	if err := CheckPinned(path); err != nil {
 		t.Fatalf("%s: %v", PinnedListenerEnv, err)
+	}
+	return path
+}
+
+// PinnedFixtureBuckets takes no replacement from this checkout: provisioning must match the
+// pinned listener, including when it copies a different set of buckets.
+func PinnedFixtureBuckets(t testing.TB) string {
+	t.Helper()
+	path := os.Getenv(PinnedFixtureBucketsEnv)
+	if path == "" {
+		return ""
+	}
+	if err := checkPinnedProgram(path, "github.com/sjawhar/envoy/internal/testnats/cmd/fixturebuckets"); err != nil {
+		t.Fatalf("%s: %v", PinnedFixtureBucketsEnv, err)
 	}
 	return path
 }
