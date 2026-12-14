@@ -142,13 +142,14 @@ type bridge struct {
 	// (shimwire.PromptResult), right behind that turn's agent_end: with background work on it is
 	// the only thing that tells the daemon which of the turns it saw was its task's.
 	promptRun string
-	// turnOwn is the last result that ended one of this turn's own steps, with the failure words
-	// and provider refusal shown for it (valid when hasTurnOwn). Each own step's result replaces
-	// it, so a step that ran clears what an earlier failed step left; each turn begins with none
-	// (beginRun). The turn is answered and reported from it when the turn ends, never from another
-	// turn's result that ended a later step, which anotherTurnsResult reported already. A prompt of
-	// the daemon's is always its turn's first step (prompt refuses one that comes during a turn),
-	// so a turn with a prompt and !hasTurnOwn has not run that prompt.
+	// turnOwn is the last own result of this turn (valid when hasTurnOwn). Each own step's result
+	// replaces it, so a step that ran clears what an earlier failed step left; each turn begins
+	// with none (beginRun). The turn's report and its prompt_result come from it, never from
+	// another turn's result that ended a later step, which anotherTurnsResult reported already;
+	// the one exception is a pending Stop that ends the turn on a held interrupted result, which
+	// answers the prompt aborted (finishStep). A prompt of the daemon's is always its turn's first
+	// step (prompt refuses one that comes during a turn), so a turn with a prompt and !hasTurnOwn
+	// has not run that prompt.
 	turnOwn    ownResult
 	hasTurnOwn bool
 	// command is the command_uuid of the newest `started` row, for a slash command Claude Code runs
@@ -941,8 +942,10 @@ func answerAll(deliveries []delivery, err error) {
 // The turn's end also carries a prompt_result when a prompt of the daemon's started it, and that
 // frame says whether the provider failed the turn (providerFailed). A result that ends a step
 // and not the turn says nothing — the turn runs on — so a turn of several steps is answered by
-// the result that ended its newest own step; another turn's result that ended a step was already
-// reported as that turn's. A command's result ends neither, so it carries no prompt_result.
+// the result that ended its newest own step, unless a pending Stop ends the turn on a held
+// interrupted result, which answers it aborted; another turn's result that ended a step was
+// already reported as that turn's. A command's result ends neither, so it carries no
+// prompt_result.
 func (b *bridge) result(res resultLine) {
 	if b.seeding {
 		b.seeding = false
@@ -1014,7 +1017,8 @@ func (b *bridge) showFailure(res resultLine) (failure, refusal string) {
 
 // finishStep ends the step with res. reported says res is another turn's result whose turn
 // anotherTurnsResult already showed and reported, so neither is repeated here and res does not
-// replace turnOwn, from which the turn's end is answered.
+// replace turnOwn, from which the turn's end is answered; a pending Stop that ends the turn on a
+// held interrupted res answers the prompt aborted instead.
 func (b *bridge) finishStep(res resultLine, reported bool) {
 	stepped := b.stepping()
 	b.native = nativeStep{}

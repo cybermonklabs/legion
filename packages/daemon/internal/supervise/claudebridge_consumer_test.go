@@ -346,14 +346,7 @@ func TestClaudeBridgeQueuedSendDoesNotCompleteUnrunPrompt(t *testing.T) {
 				t.Log("consumer: before queued Send completes, lateRefusal rotated task unconfirmed, providerErrorRun live=1 stored=1, taskRetries=0")
 			}
 			r.release(t)
-			line, err := inboxReader.ReadBytes('\n')
-			if err != nil {
-				t.Fatalf("read queued Send answer: %v", err)
-			}
-			var sendAnswer claudebridge.InboxAnswer
-			if err := json.Unmarshal(line, &sendAnswer); err != nil {
-				t.Fatal(err)
-			}
+			sendAnswer := readInboxAnswer(t, inboxReader)
 			if sendAnswer.ID != "queued-send" || !sendAnswer.OK || sendAnswer.Error != "" {
 				t.Fatalf("queued Send answer: %+v, want ok", sendAnswer)
 			}
@@ -431,7 +424,7 @@ func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T
 	r.release(t)
 	seen := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
 	if !seen.lateRefusal || seen.promptResults != 0 {
-		t.Fatalf("unrun prompt turn events: %+v, want lateRefusal and no promptResult", seen)
+		t.Fatalf("unrun prompt turn events: %+v, want lateRefusal and no prompt_result", seen)
 	}
 	stopAnswer := readInboxAnswer(t, stopReader)
 	if stopAnswer.ID != "stop" || !stopAnswer.OK || stopAnswer.Outcome != "stopped" || stopAnswer.Withdrawn == nil || !slices.Equal(*stopAnswer.Withdrawn, []string{"dispatch-next"}) {

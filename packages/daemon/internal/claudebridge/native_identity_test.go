@@ -923,8 +923,10 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 		r.release("own")
 		r.expect("agent_end", nil)
 		result := r.expect("prompt_result", map[string]any{"id": "p1", "status": "error"})
-		if failure, _ := result["error"].(map[string]any); failure == nil || failure["httpStatus"] != float64(529) {
-			t.Fatalf("prompt result error = %v, want the newest own step's 529", result["error"])
+		failure, _ := result["error"].(map[string]any)
+		message, _ := failure["message"].(string)
+		if failure == nil || failure["httpStatus"] != float64(529) || !strings.Contains(message, "API Error: 529 overloaded") {
+			t.Fatalf("prompt result error = %v, want the newest own step's 529 and its words", result["error"])
 		}
 		if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 2 {
 			t.Fatalf("the turn's report: %+v", report)
