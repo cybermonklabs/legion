@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubcaptures"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -153,8 +154,12 @@ func (g *retentionGitHub) routes() []gitHubRoute {
 			g.pullReads[sha]++
 			answer := g.pulls[sha]
 			g.mu.Unlock()
-			if delay > 0 && !waitFor(r.Context(), delay) {
-				return
+			if delay > 0 {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(delay):
+				}
 			}
 			if answer == nil {
 				none.Serve(w)
@@ -1588,7 +1593,7 @@ func TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore(t *testing.T)
 		}
 	}
 	for _, database := range []*store.Store{rig.database, restoredStore} {
-		if _, _, err := delivery.RecordDeploy(ctx, database.Pool, model.Deploy{
+		if _, _, err := delivery.RecordDeploy(ctx, database.Pool, displaymodel.Deploy{
 			Repo: retentionRepo, Program: "worker", Commit: c(3), DeployedAt: time.Now(), RecordedBy: model.Actor{Kind: "user", ID: "alice"},
 		}); err != nil {
 			t.Fatalf("record a deploy: %v", err)

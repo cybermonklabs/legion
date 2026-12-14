@@ -10,9 +10,9 @@ import (
 )
 
 // A database Restore hands back holds every row of its source: each table's count and a digest of
-// its rows read the same on both, over a fixture that writes a project, issues, a comment, an
-// event and a check's result, so a dump or a restore that dropped or changed a row of any table
-// fails here by the table's name. A tool that does not run, and a tool of another major than the
+// its rows read the same on both, over a fixture that writes a project, issues, a comment and
+// events, so a dump or a restore that dropped or changed a row of any table fails here by the
+// table's name. A tool that does not run, and a tool of another major than the
 // server's, fail the restore, naming the tool's version and the server's, rather than skip it: a
 // skipped restore would read as a pass of every test that restores.
 func TestARestoredDatabaseHoldsEveryRowOfItsSource(t *testing.T) {

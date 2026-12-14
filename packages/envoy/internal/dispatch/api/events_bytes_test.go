@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
+	"github.com/sjawhar/envoy/internal/dispatch/specsource"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -87,10 +88,10 @@ type eventWriter struct {
 	file, names string
 }
 
-// eventWriters is the writer at the head of each written event type. The bound test fails for a
-// member of contracts.DispatchEventTypes that is neither here nor in retainedEventTypes, and for a
-// writer whose file no longer names its type.
-var eventWriters = map[string]eventWriter{
+// eventTypeWriters is the writer at the head of each written event type. The bound test fails for
+// a member of contracts.DispatchEventTypes that is neither here nor in retainedEventTypes, and for
+// a writer whose file no longer names its type.
+var eventTypeWriters = map[string]eventWriter{
 	"access_group.changed":                      {"access/store.go", `"access_group.changed"`},
 	"architecture.sync_failed":                  {"architecture/importer.go", `"architecture.sync_failed"`},
 	"architecture.synced":                       {"architecture/importer.go", `"architecture.synced"`},
@@ -1044,7 +1045,7 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 	"settings.spec_source.updated": func(t *testing.T, f *eventsFixture) eventsPayload {
 		source := "api/spec_source.go, putSpecSource"
 		return eventsPayload{source: source, owner: eventsOnProject, actor: eventsPerson, payload: eventsPayloadOf(t, source, map[string]any{
-			"source": model.SpecSource{
+			"source": specsource.SpecSource{
 				Project: eventsProject, Repo: "acme/widgets", Branch: "main", Enabled: true,
 				CreatedBy: eventsPerson, CreatedAt: eventsFixtureTime, UpdatedAt: eventsFixtureTime,
 			},
@@ -1527,7 +1528,7 @@ func TestTheBytesAnEventAddsStayWithinTheStatedBound(t *testing.T) {
 		indexes, pages, pages*eventsPageBytes)
 	for _, eventType := range contracts.DispatchEventTypes {
 		_, retained := retainedEventTypes[eventType]
-		writer, written := eventWriters[eventType]
+		writer, written := eventTypeWriters[eventType]
 		switch {
 		case retained && written:
 			t.Errorf("events: %s is both retained and written by %s", eventType, writer.file)

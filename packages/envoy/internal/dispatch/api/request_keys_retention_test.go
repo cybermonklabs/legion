@@ -344,7 +344,7 @@ func requireSweepLines(t *testing.T, what string, logs *logtest.Buffer, want ...
 
 // sweepPeriodPastTheClock is the switch of TestTheTwentyFourHourRuleHoldsOnARestoredDatabase's
 // negative control: true runs the sweep with a 48-hour period, so the key a day and a second old
-// stays, and the test fails naming the key. Only a person flips it, to watch the test fail.
+// stays, and the test fails naming the key.
 const sweepPeriodPastTheClock = false
 
 // The 24-hour rule holds on a restored database: a keyed comment's database, dumped and restored
