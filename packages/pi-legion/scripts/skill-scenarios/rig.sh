@@ -2286,15 +2286,16 @@ run_measure_before_ask() {
 
 # askgate_label_switch LABEL: the scenario reads a label as AskGate's switch, `off` as off and every
 # other label as on (score.ts askgateReview), and a run with no gate would pass the cases that count
-# only refusals. So the label's envoy.json must say the same: {"askgate":{"enabled":false}} for `off`
-# and {"askgate":{"enabled":true}} for any other label, which `rig.sh profile --envoy-json` merges
-# in.
+# only refusals. So the label's envoy.json must hold exactly the section that says the same:
+# {"askgate":{"enabled":false}} for `off` and {"askgate":{"enabled":true}} for any other label, which
+# `rig.sh profile --envoy-json` merges in. The whole section is compared, since pi-envoy refuses a
+# section with any other key and then leaves the gate off.
 askgate_label_switch() {
-  local want=true file=$P/home/.omp/profiles/$profile/agent/envoy.json got
-  [ "$1" != off ] || want=false
-  got=$(jq -c '.askgate.enabled' "$file" 2>/dev/null) || got='no value (the file cannot be read)'
+  local want file=$P/home/.omp/profiles/$profile/agent/envoy.json got
+  want="{\"enabled\":$([ "$1" = off ] && echo false || echo true)}"
+  got=$(jq -c '.askgate' "$file" 2>/dev/null) || got='no value (the file cannot be read or is not JSON)'
   [ "$got" = "$want" ] ||
-    fail "label $1's envoy.json $file has askgate.enabled $got, and an askgate run of the label needs $want: remove $P and run \`rig.sh profile $1 <checkout> --envoy-json <file>\` with <file> holding {\"askgate\":{\"enabled\":$want}}"
+    fail "label $1's envoy.json $file has askgate $got, and an askgate run of the label needs exactly $want: remove $P and run \`rig.sh profile $1 <checkout> --envoy-json <file>\` with <file> holding {\"askgate\":$want}"
 }
 
 # The person's words are one comment on the run's own issue, and AskGate reviews each gated
