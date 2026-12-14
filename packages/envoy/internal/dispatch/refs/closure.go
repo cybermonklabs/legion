@@ -146,8 +146,8 @@ func targetNode(document string) string {
 // TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks, 2,042 own targets and 10,000
 // links from 500 documents, the read with the array answered 503 at 2.01 s in a shared pod and 200
 // in 931 ms on a 10-CPU build machine, so the time of one read is no proof: api's
-// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin holds the plan, and that
-// test holds how the time grows with the links (referencesGrowthBound).
+// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin holds the plan, and the first
+// test holds how the rows the read's plans handle grow with the links (referencesGrowthBound).
 func oneRowPerNode(own, moved string) string {
 	return `
 		select f.node_kind, f.node_id, array_agg(distinct f.kind order by f.kind),
