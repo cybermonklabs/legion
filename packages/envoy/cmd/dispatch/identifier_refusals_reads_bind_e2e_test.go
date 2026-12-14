@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -579,6 +580,19 @@ func actRowBindAskThreadFollowers(
 	}
 }
 
+// actRowAskIdentityEventID is the events.id the server answers as the ask's opened_event_id, read
+// by the server's own statement (events.OpenedEventIDs): the lowest id among the ask's
+// ask.opened, ask.answered, ask.resolved and ask.edited events, whose payload holds the ask's id
+// under "id".
+func actRowAskIdentityEventID(ctx context.Context, pool *pgxpool.Pool, askID string) (int64, bool) {
+	ids, err := events.OpenedEventIDs(ctx, pool, []string{askID})
+	if err != nil {
+		return 0, false
+	}
+	id, ok := ids[askID]
+	return id, ok
+}
+
 func actRowBindAskRowAt(
 	ctx context.Context, lPool, rPool *pgxpool.Pool, prefix string,
 	lRec, rRec actRowCaseRecord, preexistingOutcome bool,
@@ -609,11 +623,7 @@ func actRowBindAskRowAt(
 		if err != nil {
 			return row, false
 		}
-		var evID int64
-		if err := pool.QueryRow(ctx, `
-			SELECT id FROM events
-			WHERE issue_key = $1 AND type = 'ask.opened' AND payload->>'ask_id' = $2
-			ORDER BY id LIMIT 1`, rec.IssueKey, rec.AskID).Scan(&evID); err == nil {
+		if evID, ok := actRowAskIdentityEventID(ctx, pool, rec.AskID); ok {
 			row.openedEventID = &evID
 		}
 		return row, true
@@ -1057,4 +1067,123 @@ func TestActRowReadListBindingsRejectBadElements(t *testing.T) {
 		}
 		t.Logf("rejected reordered broadcast list: %v", res.Differences)
 	})
+}
+
+// TestActRowAskIdentityEventBindingRejectsWrongTypeOrKey holds both ask binders to the ask's
+// identity event. Before it, each side stores an event whose payload id is the ask but whose type
+// is not an identity type, and an ask.opened of another ask that names this one under "ask_id";
+// an answer whose opened_event_id is either one's id must fail. The right side stores one more
+// event first, so no id is the same number on both sides by chance.
+func TestActRowAskIdentityEventBindingRejectsWrongTypeOrKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	type seededAsk struct {
+		pool                          *pgxpool.Pool
+		rec                           actRowCaseRecord
+		identity, wrongType, wrongKey int64
+	}
+	seed := func(askID, otherAskID string, fillers int) seededAsk {
+		t.Helper()
+		database := storetest.Open(t)
+		pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		const doc = "0195d1a0-3242-7000-8000-00000000ad01"
+		for _, statement := range []string{
+			`insert into projects (key, name, default_assignee) values ('ARID', 'Ask identity', 'alice')`,
+			`insert into issues (key, project_key, number, title, created_by, rank)
+				values ('ARID-1', 'ARID', 1, 'Ask identity', '{"kind":"session","id":"s"}', 'U')`,
+			`insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+				values ('` + doc + `', 'ARID-1', 'ARID', 'spec', 'spec.md', 'doc', true, '{"kind":"session","id":"s"}')`,
+		} {
+			if _, err := pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("seed the ask's issue: %v", err)
+			}
+		}
+		if _, err := pool.Exec(ctx, `
+			insert into asks (id, issue_key, block_id, block_artifact_id, author, question, options, multiple, urgency, state)
+			values ($1, 'ARID-1', 'block-1', $2, '{"kind":"session","id":"s"}', 'Ship it?',
+				'[{"label":"Yes","description":"Now."},{"label":"No","description":"Later."}]', false, 'med', 'open')
+		`, askID, doc); err != nil {
+			t.Fatalf("seed ask: %v", err)
+		}
+		seq := 0
+		event := func(kind, payload string) int64 {
+			t.Helper()
+			seq++
+			var id int64
+			if err := pool.QueryRow(ctx, `
+				insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+				values ('ARID-1', $1, $2, '{"kind":"system","id":"document-settlement"}', $3::jsonb, false, now())
+				returning id
+			`, seq, kind, payload).Scan(&id); err != nil {
+				t.Fatalf("seed %s event: %v", kind, err)
+			}
+			return id
+		}
+		for range fillers {
+			event("issue.updated", `{}`)
+		}
+		s := seededAsk{pool: pool, rec: actRowCaseRecord{IssueKey: "ARID-1", AskID: askID}}
+		s.wrongType = event("ask.asked_of", `{"id":"`+askID+`"}`)
+		s.wrongKey = event("ask.opened", `{"id":"`+otherAskID+`","ask_id":"`+askID+`"}`)
+		s.identity = event("ask.opened", `{"id":"`+askID+`"}`)
+		event("ask.edited", `{"id":"`+askID+`"}`)
+		return s
+	}
+	left := seed("0195d1a0-3242-7000-8000-00000000a501", "0195d1a0-3242-7000-8000-00000000a5f1", 0)
+	right := seed("0195d1a0-3242-7000-8000-00000000a502", "0195d1a0-3242-7000-8000-00000000a5f2", 1)
+	for _, side := range []seededAsk{left, right} {
+		if got, ok := actRowAskIdentityEventID(ctx, side.pool, side.rec.AskID); !ok || got != side.identity {
+			t.Fatalf("identity event of %s: got %d (found=%v), want the ask.opened event %d", side.rec.AskID, got, ok, side.identity)
+		}
+	}
+
+	binders := []struct {
+		name string
+		bind func(lRoot, rRoot any, built *identifierBuiltRequest, binder *identifierIDBinder)
+	}{
+		{"reads", func(lRoot, rRoot any, built *identifierBuiltRequest, binder *identifierIDBinder) {
+			actRowBindAskRowAt(ctx, left.pool, right.pool, "$", left.rec, right.rec, true, lRoot, rRoot, built, binder)
+		}},
+		{"act", func(lRoot, rRoot any, built *identifierBuiltRequest, binder *identifierIDBinder) {
+			actRowBindAskRow(ctx, left.pool, right.pool, left.rec, right.rec, true, lRoot, rRoot, built, binder)
+		}},
+	}
+	cases := []struct {
+		name                  string
+		leftValue, rightValue int64
+		wantEqual             bool
+	}{
+		{"identity-event-binds", left.identity, right.identity, true},
+		{"wrong-type-event-fails", left.wrongType, right.wrongType, false},
+		{"wrong-key-event-fails", left.wrongKey, right.wrongKey, false},
+		{"identity-against-wrong-key-fails", left.identity, right.wrongKey, false},
+	}
+	for _, b := range binders {
+		for _, c := range cases {
+			t.Run(b.name+"/"+c.name, func(t *testing.T) {
+				lBytes := []byte(fmt.Sprintf("{\"opened_event_id\":%d}\n", c.leftValue))
+				rBytes := []byte(fmt.Sprintf("{\"opened_event_id\":%d}\n", c.rightValue))
+				lRoot, lErr := decodeStrictJSON(lBytes)
+				rRoot, rErr := decodeStrictJSON(rBytes)
+				if lErr != nil || rErr != nil {
+					t.Fatalf("decode answers: left=%v right=%v", lErr, rErr)
+				}
+				built := identifierBuiltRequest{IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}}
+				binder := newIdentifierIDBinder()
+				b.bind(lRoot, rRoot, &built, binder)
+				res := compareIdentifierAnswers(
+					identifierObservedAnswer{Method: http.MethodGet, Status: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: lBytes},
+					identifierObservedAnswer{Method: http.MethodGet, Status: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: rBytes},
+					identifierComparisonConfig{Mode: compareBToH, IDBinder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths},
+				)
+				if res.Equal != c.wantEqual {
+					t.Fatalf("opened_event_id left=%d right=%d: equal=%v, want %v: %v", c.leftValue, c.rightValue, res.Equal, c.wantEqual, res.Differences)
+				}
+			})
+		}
+	}
 }
