@@ -92,6 +92,7 @@ type State struct {
 	Resting          []RestingRoot
 	RoundCap         int64
 	Linked           []PullRequest
+	CloseHeld        bool
 }
 
 type PullRequest struct {
@@ -332,6 +333,10 @@ const EffectJudgeClose EffectKind = "judge_close"
 
 const EffectReadMergeState EffectKind = "read_merge_state"
 
+// EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
+// task's pull request as the issue's own: no merger starts, and the issue enters verifying.
+const EffectTakeMerge EffectKind = "take_merge"
+
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
 // for the engine's Config.ReadMergeState.
 type PullRequestKey struct {
@@ -350,6 +355,7 @@ type Effect struct {
 	Moot   core.Moot
 	Step   StepRecord
 	Read   PullRequestKey
+	Merge  PullRequestKey
 	Tell   Tell
 	Late   LateReview
 	Inputs ReadInputs

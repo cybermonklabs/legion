@@ -364,6 +364,10 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 	if row, stands := enteredRow(st.s, t, step); stands {
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
+	if step.Phase == Merging && takesMergeAtMove(st.s) {
+		st.takeMerge(t, step, claim, ended)
+		return
+	}
 	entry := highestEntry(st.s.Runs, step.Role) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if step.Role == Reviewer {
@@ -373,6 +377,30 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
 		MovedBack: movedBack, Report: carried, Reason: reason})
 	st.tellEnded(ended)
+}
+
+// takesMergeAtMove says whether a move into merging takes a merge already made (the engine's
+// mergeClosesAtMove): the pull request merged as the issue's own, and no link of the issue's set
+// holds its close (CloseHeld), where the engine starts the merger and the issue waits in merging.
+func takesMergeAtMove(s State) bool {
+	pr := s.PullRequest
+	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase && !s.CloseHeld
+}
+
+// takeMerge takes, at t's move into its merge, the merge GitHub already made: no merger is owed and
+// the merger's task still owed there is withdrawn, t stands in verifying at its merge, the merger's
+// completion is owed only where a run of the merger given its task stands there (the engine's
+// mergedEntry), and the runner takes the merge after the owner is told of the step the move ended.
+func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
+	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
+	st.s.MergerOwed = ran && entry.Given
+	ti, _ := taskIndex(st.s.Tasks, t.ID)
+	t.State = TaskVerifying
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.tellEnded(ended)
+	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
+		Merge: PullRequestKey{Repo: st.s.PullRequest.Repo, Number: st.s.PullRequest.Number}})
 }
 
 // tellEnded tells the owner of the step a move ended, where the move ended one: a task an
