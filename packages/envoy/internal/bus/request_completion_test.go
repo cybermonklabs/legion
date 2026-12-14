@@ -18,6 +18,7 @@ import (
 )
 
 func TestARequestWatchJoinsItsChildWhileTransportStaysHeld(t *testing.T) {
+	// Not parallel: joining the watch child has a wall-clock bound of heldBound + heldMargin.
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	watch := client.watchConnection()
@@ -46,6 +47,7 @@ func TestARequestWatchJoinsItsChildWhileTransportStaysHeld(t *testing.T) {
 }
 
 func TestAMetadataReadFinishesWithoutAChildAfterItsGrace(t *testing.T) {
+	t.Parallel()
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	thaw := hold.HoldWriteLock(t, conn)
@@ -69,6 +71,7 @@ func TestAMetadataReadFinishesWithoutAChildAfterItsGrace(t *testing.T) {
 }
 
 func TestARefusedWatchOwnsItsLateConstructionThroughRetirement(t *testing.T) {
+	t.Parallel()
 	const key = "held"
 	subject := watchRefusalCreate("named", "$KV."+watchRefusalBucket+"."+key)
 	client, held, answers := startHeldWatchWith(t, subject, func(ctx context.Context, kv KeyValue) (jetstream.KeyWatcher, error) {
@@ -116,6 +119,7 @@ func TestARefusedWatchOwnsItsLateConstructionThroughRetirement(t *testing.T) {
 }
 
 func TestAConnectionLifeStopsWithoutAnotherClockTick(t *testing.T) {
+	t.Parallel()
 	client, _ := heldHandshakeClient(t, WithClock(clocktest.Held()))
 	life := lifeOf(client.Connection())
 	client.Connection().Close()
@@ -138,6 +142,7 @@ func TestAConnectionLifeStopsWithoutAnotherClockTick(t *testing.T) {
 }
 
 func TestARequestWatchCancelJoinsItsExistingChild(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		client := &Client{Conn: &nats.Conn{}}
 		entered, release := make(chan struct{}), make(chan struct{})
@@ -168,6 +173,7 @@ func TestARequestWatchCancelJoinsItsExistingChild(t *testing.T) {
 }
 
 func TestAReplySetupCanceledBehindTransportRetainsNoInbox(t *testing.T) {
+	// Not parallel: each canceled reply setup has a wall-clock bound of heldBound + heldMargin.
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	before := conn.NumSubscriptions()
@@ -204,6 +210,7 @@ func TestAReplySetupCanceledBehindTransportRetainsNoInbox(t *testing.T) {
 }
 
 func TestAConfirmedSendCanceledDuringAcquisitionPublishesNothing(t *testing.T) {
+	t.Parallel()
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	before := conn.Stats().OutMsgs
@@ -247,6 +254,7 @@ func (w heldCompletionStop) Stop() error {
 }
 
 func TestAWatchRetirementOwnsStopAfterItsUpdatesClose(t *testing.T) {
+	t.Parallel()
 	client, _ := heldHandshakeClient(t)
 	conn := client.Connection()
 	ctx := testwait.Context(t)
@@ -309,6 +317,7 @@ func TestAWatchRetirementOwnsStopAfterItsUpdatesClose(t *testing.T) {
 }
 
 func TestAMetadataReadKeepsAReadyAnswerAfterCancellation(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	state, answered := readWithin(ctx, (&nats.Conn{}).ConnectionStateWithContext)
@@ -318,6 +327,7 @@ func TestAMetadataReadKeepsAReadyAnswerAfterCancellation(t *testing.T) {
 }
 
 func TestABoundedBesideJoinsItsWatchAcquisition(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		done := make(chan struct{})
@@ -353,6 +363,7 @@ func TestABoundedBesideJoinsItsWatchAcquisition(t *testing.T) {
 }
 
 func TestAConfirmedSendKeepsANativeContextErrorAmbiguous(t *testing.T) {
+	t.Parallel()
 	client, _ := heldHandshakeClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -366,6 +377,7 @@ func TestAConfirmedSendKeepsANativeContextErrorAmbiguous(t *testing.T) {
 }
 
 func TestAWindowRequestReturnsBeforeItsOwnedFlushCompletes(t *testing.T) {
+	// Not parallel: the acknowledged request has a wall-clock bound of heldBound + heldMargin while its flush is held.
 	entered, release := make(chan struct{}), make(chan struct{}, 1)
 	defer close(release)
 	client, _ := heldHandshakeClient(t, WithBeforeRequestFlush(func() {

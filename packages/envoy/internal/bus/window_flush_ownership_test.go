@@ -17,6 +17,7 @@ import (
 )
 
 func TestConnectionWorkFinishAndRetireKeepMembership(t *testing.T) {
+	t.Parallel()
 	for _, order := range []string{"finish_first", "retire_first", "concurrent"} {
 		t.Run(order, func(t *testing.T) {
 			conn := &nats.Conn{}
@@ -71,6 +72,7 @@ func TestConnectionWorkFinishAndRetireKeepMembership(t *testing.T) {
 }
 
 func TestAWindowFlushRetirementBlocksLaterSetupWithoutGrowingItsCohort(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{}, 1)
 	defer close(release)
 	windows := clocktest.New(time.Now())
@@ -151,6 +153,7 @@ func TestAWindowFlushRetirementBlocksLaterSetupWithoutGrowingItsCohort(t *testin
 }
 
 func TestAWindowLossReturnsWhileItsFlushRemainsConnectionOwned(t *testing.T) {
+	// Not parallel: the lost request has a wall-clock bound of heldBound + heldMargin while its flush is held.
 	entered, release := make(chan struct{}), make(chan struct{}, 1)
 	defer close(release)
 	client, hold := heldHandshakeClient(t, WithBeforeRequestFlush(func() {
@@ -185,6 +188,7 @@ func TestAWindowLossReturnsWhileItsFlushRemainsConnectionOwned(t *testing.T) {
 }
 
 func TestConnectionWorkRetirementDoesNotSerializeActiveLifetimes(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		conn := &nats.Conn{}
 		life := &connLife{conn: conn, detached: true}

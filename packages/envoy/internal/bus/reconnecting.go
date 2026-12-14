@@ -16,6 +16,8 @@ import (
 // ErrReconnecting is wrapped by the error of a send made while nats.go connects or reconnects the
 // connection the send would go on. Nothing of such a send was sent, and nothing of it is sent
 // later: the client keeps no reconnect buffer (connect.go, options).
+// A canceled wait to inspect or install the client's connection uses the same conservative
+// classification: the client mutex prevented admission from establishing its state.
 //
 // Two errors wrap it. A send that waited for the connection (ensureConnWithContext for a publish
 // or a request, Bounded for a bucket call a caller bounds by its deadline) and whose ctx ended
@@ -336,8 +338,9 @@ func (j namedRequests) Subscribe(subject string, handler nats.MsgHandler, opts .
 	return countedOperation(j.operations, CallerDurable, sub, namedWith(j, err, opts))
 }
 
-// reconnectWaitEnded is the error of a wait for a connection nats.go is reconnecting whose ctx
-// ended first. It wraps ErrReconnecting and ctx's error.
+// reconnectWaitEnded classifies canceled connection admission as unavailable for a reconnect,
+// including when a held client mutex prevents its state from being inspected.
+// It wraps ErrReconnecting and ctx's error.
 func reconnectWaitEnded(ctx context.Context) error {
 	return fmt.Errorf("bus: %w: %w", ErrReconnecting, ctx.Err())
 }

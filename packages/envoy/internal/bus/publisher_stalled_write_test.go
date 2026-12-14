@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,7 +54,8 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
 	fake := clocktest.New(start)
-	client, hold := heldHandshakeClient(t, WithClock(fake))
+	readClock := &bucketSizeReadClock{Fake: fake, entered: make(chan context.Context, 1)}
+	client, hold := heldHandshakeClient(t, WithClock(readClock))
 	conn := client.Connection()
 	js, err := conn.JetStream()
 	if err != nil {
@@ -97,17 +101,16 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 
 	t.Run("bucket max value", func(t *testing.T) {
 		formatted := make(chan error, 1)
-		go func() { formatted <- kv.tooLarge(key, valueSize, bucketRefusal) }()
-		// Wait for the real STREAM.INFO send to reach nats.go's lock, after it checked
-		// its context. Moving the clock earlier could make the send return on its own.
-		testwait.Until(t, "the bucket-size read to reach the connection lock", func() (string, bool) {
-			for _, trace := range goroutinetest.Traces() {
-				if strings.Contains(trace, "KeyValue.tooLarge") && strings.Contains(trace, "(*Conn).useOldRequestStyle(") {
-					return trace, true
-				}
-			}
-			return "no bucket-size read at nats.go's request lock", false
-		})
+		go func() {
+			readClock.caller.Store(goroutinetest.ID())
+			formatted <- kv.tooLarge(key, valueSize, bucketRefusal)
+		}()
+		// A stack snapshot alone cannot order the live request's precheck before the clock move.
+		live := testwait.Receive(t, "the bucket-size read's live context to reach the native request lock", readClock.entered)
+		if err := live.Err(); err != nil {
+			t.Fatalf("the bucket-size read reached the native request lock with an ended context: %v", err)
+		}
+		testnats.RequireLockHeld(t, conn)
 		end := start.Add(RequestTimeout)
 		standJustBefore(t, fake, end, "the bucket-size read's RequestTimeout")
 		requireNothingYet(t, formatted, "the bucket-size diagnostic")
@@ -122,6 +125,60 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 			t.Fatalf("diagnostic returned %v, want %q wrapping ErrTooLarge and the stream's refusal", got, want)
 		}
 	})
+}
+
+type bucketSizeReadClock struct {
+	*clocktest.Fake
+	caller  atomic.Uint64
+	entered chan context.Context
+}
+
+func (c *bucketSizeReadClock) WithTimeout(parent context.Context, wait time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := c.Fake.WithTimeout(parent, wait)
+	// Setup and background requests must not satisfy the diagnostic's readiness observation.
+	if caller := c.caller.Load(); caller != 0 && caller == goroutinetest.ID() {
+		ctx = &bucketSizeReadContext{Context: ctx, entered: c.entered}
+	}
+	return ctx, cancel
+}
+
+type bucketSizeReadContext struct {
+	context.Context
+	checked atomic.Bool
+	once    sync.Once
+	entered chan context.Context
+}
+
+func (c *bucketSizeReadContext) Done() <-chan struct{} {
+	done := c.Context.Done()
+	// In lockRequest, Done after a live Err check is the wait after a failed native TryLock.
+	if c.checked.Load() && c.Context.Err() == nil && bucketSizeReadAtRequestLock() {
+		c.once.Do(func() { c.entered <- c.Context })
+	}
+	return done
+}
+
+func (c *bucketSizeReadContext) Err() error {
+	err := c.Context.Err()
+	if err == nil && bucketSizeReadAtRequestLock() {
+		c.checked.Store(true)
+	}
+	return err
+}
+
+func bucketSizeReadAtRequestLock() bool {
+	var callers [16]uintptr
+	n := runtime.Callers(2, callers[:])
+	frames := runtime.CallersFrames(callers[:n])
+	for {
+		frame, more := frames.Next()
+		if strings.HasPrefix(frame.Function, "github.com/nats-io/nats") && strings.HasSuffix(frame.Function, ".(*Conn).lockRequest") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {

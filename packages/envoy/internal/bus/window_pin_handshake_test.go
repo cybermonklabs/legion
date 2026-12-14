@@ -319,7 +319,7 @@ func TestAWindowsFirstSendAnswersAtItsWaitWhileTheClientsLockIsHeld(t *testing.T
 
 	t.Run("replacement install", func(t *testing.T) {
 		windows := newTakeWindows()
-		client := replacingClient(t, windows)
+		client, _ := replacingClient(t, windows)
 		var installing atomic.Pointer[nats.Conn]
 		release, err := answerAtHeldTake(t, client, windows, client.WindowUntil(nil).(*window), func(reach func()) {
 			client.beforeReplacementInstall = func(nc *nats.Conn) {
@@ -337,9 +337,54 @@ func TestAWindowsFirstSendAnswersAtItsWaitWhileTheClientsLockIsHeld(t *testing.T
 		requirePinsAgain(t, client)
 	})
 
+	t.Run("replacement disposal under the native lock", func(t *testing.T) {
+		windows := newTakeWindows()
+		client, hold := replacingClient(t, windows)
+		var installing *nats.Conn
+		var thaw func()
+		release, err := answerAtHeldTake(t, client, windows, client.WindowUntil(nil).(*window), func(reach func()) {
+			client.beforeReplacementInstall = func(nc *nats.Conn) {
+				t.Cleanup(func() { client.beforeReplacementInstall = nil })
+				installing = nc
+				thaw = hold.HoldWriteLock(t, nc)
+				reach()
+			}
+		})
+		requireEndedWait(t, err)
+		if installing == nil {
+			t.Fatal("the first send reached the install of no replacement")
+		}
+		testnats.RequireLockHeld(t, installing)
+
+		// Even IsClosed would wait for the native lock, so inspect only the disposal owner.
+		connLives.mu.Lock()
+		life := connLives.of[installing]
+		owned := false
+		if life != nil {
+			life.mu.Lock()
+			work := life.work
+			owned = work != nil && work.retiring && !work.finished && life.retiring > 0
+			life.mu.Unlock()
+		}
+		connLives.mu.Unlock()
+		if !owned {
+			t.Fatal("the rejected replacement had no registered unfinished disposal owner when the first send answered under the held native lock")
+		}
+
+		thaw()
+		testwait.Returns(t, "the rejected replacement's registered disposal owner to finish after the native lock was released", life.joinWork)
+		requireDisposed(t, installing)
+		client.beforeReplacementInstall = nil
+		release()
+		if client.Connection() == installing {
+			t.Fatal("the client installed the replacement its first send gave up on")
+		}
+		requirePinsAgain(t, client)
+	})
+
 	t.Run("pin snapshot", func(t *testing.T) {
 		windows := newTakeWindows()
-		client := replacingClient(t, windows)
+		client, _ := replacingClient(t, windows)
 		release, err := answerAtHeldTake(t, client, windows, client.WindowUntil(nil).(*window), func(reach func()) {
 			client.afterInstall = func(*nats.Conn) { reach() }
 		})
@@ -399,13 +444,13 @@ func requirePinsAgain(t *testing.T, client *Client) {
 // replacingClient's connection is closed, so its next first send dials and installs a replacement.
 // The recovery the close starts would dial one too, so the client's close hook holds it until the
 // test ends.
-func replacingClient(t *testing.T, windows *takeWindows) *Client {
+func replacingClient(t *testing.T, windows *takeWindows) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	recovery := make(chan struct{})
-	client, _ := heldHandshakeClient(t, WithWindowClock(windows), WithClosedHook(func() { <-recovery }))
+	client, hold := heldHandshakeClient(t, WithWindowClock(windows), WithClosedHook(func() { <-recovery }))
 	t.Cleanup(sync.OnceFunc(func() { close(recovery) }))
 	client.Connection().Close()
-	return client
+	return client, hold
 }
 
 // requireDisposed passes a replacement the send dialled and did not install when the send's

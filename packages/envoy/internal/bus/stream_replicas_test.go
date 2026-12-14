@@ -161,7 +161,10 @@ func TestAReconcileOnTheClusterKeepsTheCopiesTheByteLimitTheIDAndTheLimitsItDoes
 // count of its own (as the listener's and Dispatch's two are) moves to three copies with it.
 func TestAStartRaisesAnR1StreamToThreeCopiesKeepingItsMessagesAndMovingItsConsumers(t *testing.T) {
 	t.Parallel()
+	var nativeMembers []*testnats.Server
+	t.Cleanup(func() { exportR1NativeLogs(t, nativeMembers, 3) })
 	cluster, js := startClusterJetStream(t)
+	nativeMembers = cluster.Servers
 	startOnCluster(t, cluster, WithReplicas(1))
 	for i := range 5 {
 		if _, err := js.Publish(fmt.Sprintf("notifications.agent.s%d", i), []byte(fmt.Sprintf("message %d", i))); err != nil {
@@ -202,6 +205,56 @@ func TestAStartRaisesAnR1StreamToThreeCopiesKeepingItsMessagesAndMovingItsConsum
 	}
 	for _, durable := range durables {
 		testnats.AwaitConsumerCopies(t, js, Stream, durable, 3)
+	}
+}
+
+// Register before fixture construction: its later cleanups stop the servers and join their
+// goroutines, but the retained Server handles still own the captured log buffers.
+func exportR1NativeLogs(t *testing.T, members []*testnats.Server, expected int) {
+	t.Helper()
+	for i := range max(expected, len(members)) {
+		capture := struct {
+			MemberIndex     int    `json:"member_index"`
+			Member          string `json:"member"`
+			ExpectedMembers int    `json:"expected_members"`
+			State           string `json:"state"`
+			Records         int    `json:"records"`
+			Malformed       int    `json:"malformed"`
+			Truncated       int    `json:"truncated"`
+			CapturedBytes   int    `json:"captured_bytes"`
+			Reason          string `json:"reason,omitempty"`
+		}{MemberIndex: i, ExpectedMembers: expected, State: "complete"}
+		if i >= len(members) || members[i] == nil {
+			capture.State = "unavailable"
+			capture.Reason = "fixture did not return a retained member handle"
+		} else {
+			capture.Member = members[i].Name()
+			log := members[i].Log()
+			capture.CapturedBytes = len(log)
+			for line := range strings.Lines(log) {
+				if !strings.Contains(line, "R1_NATIVE_503") {
+					continue
+				}
+				if !strings.HasSuffix(line, "\n") {
+					capture.Truncated++
+					t.Logf("R1_NATIVE_CAPTURE_FRAGMENT member_index=%d fragment=%q", i, line)
+					continue
+				}
+				t.Logf("%s", line)
+				capture.Records++
+				_, encoded, found := strings.Cut(line, "R1_NATIVE_503 ")
+				var record map[string]json.RawMessage
+				if !found || json.Unmarshal([]byte(encoded), &record) != nil || record == nil {
+					capture.Malformed++
+				}
+			}
+			if capture.Malformed != 0 || capture.Truncated != 0 {
+				capture.State = "incomplete"
+				capture.Reason = "malformed or truncated native records"
+			}
+		}
+		encoded, _ := json.Marshal(capture)
+		t.Logf("R1_NATIVE_CAPTURE_END %s", encoded)
 	}
 }
 

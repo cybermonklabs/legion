@@ -715,8 +715,8 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 		if owner == nil {
 			return connWatch{}
 		}
-		watch, read := owner.watchConnectionWithin(ctx)
-		if !read || watch.conn != conn {
+		watch, err := owner.watchConnectionContext(ctx)
+		if err != nil || watch.conn != conn {
 			return connWatch{}
 		}
 		return watch
@@ -735,8 +735,9 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // ctx's error. A call made on a closed connection starts once the client has replaced it with one
 // dialled within ctx (connectWithContext), where BoundedOn's call starts at once and fails on its
 // own (awaitConnected). A replacement that fails answers false with its own error: ctx's error when
-// ctx ends during the dial (connectTrying), or the dial's error. On a stopped client whose
-// connection is no longer live it answers false with errStopped. The wait reads the connection's
+// ctx ends during the dial (connectTrying), or the dial's error. After inspecting a stopped
+// client's non-live connection it answers false with errStopped; cancellation while waiting for
+// that inspection instead retains ctx's error and ErrReconnecting. The wait reads the connection's
 // state within ctx (readWithin), and that read waits for nats.go's connection lock, which nats.go
 // holds through a reconnect's dial and handshake: a roles.Buckets read made during a held
 // handshake begins no bucket's open and answers its caller at its own bound
@@ -751,11 +752,8 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // ends at ctx's end however long nats.go holds that lock. The cost is the order of the watch and
 // the send: a reconnect after call sent its request and before the watch read the count is not
 // seen, and the call is then waited for until ctx ends, as Bounded waits. That window is the time
-// from the send to the watch's read, which only nats.go's lock stretches. The one caller,
-// roles.Buckets, hands it within's ctx: readTimeout (2 s) from the read's start, or the caller's
-// own deadline when that is sooner (Dispatch's outbox resolving a role's holder,
-// roles.ResolveHolder: one such read of the claim and one of the holder's session). So a loss
-// missed that way costs one read at most 2 s, where a loss seen costs it the reconnect.
+// from the send to the watch's read, which the client mutex or nats.go's connection lock can
+// stretch. A missed loss therefore costs the caller's remaining context budget.
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
 	if ctx.Done() != nil && client.Connection() != nil {
 		if err := client.ensureConnWithContext(ctx); err != nil {
@@ -764,7 +762,7 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 		}
 	}
 	return boundedBeside(ctx, func(ctx context.Context) connWatch {
-		watch, _ := client.watchConnectionWithin(ctx)
+		watch, _ := client.watchConnectionContext(ctx)
 		return watch
 	}, call)
 }
@@ -777,6 +775,9 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // that are ready, so the answer is read once more before either ends the wait. ctx wins over a
 // loss seen at the same moment, and the abandoned call runs on to its own end, as Bounded's does.
 // A watch on no connection follows none, and call is then waited for as Bounded waits.
+//
+// Cancellation starts after the result is selected. The auxiliary watch has no remaining reader,
+// so its joined cleanup needs no metadata-read grace.
 //
 // An answer that is ctx's end alone, once ctx has ended, is no answer (answerOrEnd, endedOnly): it
 // is the answer of a call handed ctx, which ends with ctx's error at the moment the wait's own

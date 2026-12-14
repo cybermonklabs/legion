@@ -6,9 +6,12 @@ import (
 	"strconv"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestCopiedBucketRefusalClearsOnAnyServerAnswer(t *testing.T) {
@@ -146,15 +149,31 @@ func TestCopiedBucketKeyAnswersClearOnlyTheirLoggedRefusal(t *testing.T) {
 	}, func() (struct{}, error) { return struct{}{}, nil })
 }
 
-func TestCopiedBucketWatchAnswerClearsLoggedConsumerCreate(t *testing.T) {
-	t.Parallel()
-	c := &Client{}
-	key := bucketRequestKey{KnownSessionBucket, "CONSUMER.CREATE"}
-	c.logBucketRefusal(key)
-	create := watchCreate{prefix: "$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + "."}
-	if _, err := (KeyValue{owner: c}).watchRefused(t.Context(), create, func(context.Context) (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
+func copiedBucketWatchHandle(t *testing.T, ctx context.Context) (*Client, KeyValue) {
+	t.Helper()
+	c := sharedServerClient(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	CreateCopiedBucketsOn(c.Connection())
+	kv, err := EnsureKeyValue(ctx, c.Connection(), c.JS(), &nats.KeyValueConfig{
+		Bucket: KnownSessionBucket, Storage: nats.MemoryStorage,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
+	return c, kv
+}
+
+func TestCopiedBucketWatchAnswerClearsLoggedConsumerCreate(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	c, kv := copiedBucketWatchHandle(t, ctx)
+	key := bucketRequestKey{KnownSessionBucket, "CONSUMER.CREATE"}
+	c.logBucketRefusal(key)
+	watcher, err := kv.WatchKeys(ctx, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kv.retireRead(watcher, watcher.Updates())
 	if c.hasBucketRefusalLog.Load() || !c.logBucketRefusal(key) {
 		t.Fatal("a successful watch did not clear the consumer create refusal")
 	}
@@ -168,7 +187,9 @@ func TestCopiedBucketWatchAnswerClearsLoggedConsumerCreate(t *testing.T) {
 // flag, and the watch the server answers still clears it (watchRefused).
 func TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing(t *testing.T) {
 	t.Parallel()
-	c := &Client{}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	c, kv := copiedBucketWatchHandle(t, ctx)
 	info := bucketRequestKey{KnownSessionBucket, bucketStreamInfo}
 	update := bucketRequestKey{KnownSessionBucket, bucketStreamUpdate}
 	c.logBucketRefusal(info)
@@ -182,10 +203,11 @@ func TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing(t *testing.T) 
 	if !c.hasBucketRefusalLog.Load() {
 		t.Fatal("a consumer create refusal left unset the flag an answered watch reads")
 	}
-	watch := watchCreate{prefix: "$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + "."}
-	if _, err := (KeyValue{owner: c}).watchRefused(t.Context(), watch, func(context.Context) (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
+	watcher, err := kv.WatchKeys(ctx, "key")
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer kv.retireRead(watcher, watcher.Updates())
 	if c.hasBucketRefusalLog.Load() {
 		t.Error("the stream refusals kept the flag set once the watch cleared the consumer create refusal")
 	}

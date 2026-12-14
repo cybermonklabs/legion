@@ -129,6 +129,16 @@ func (c *Client) lockWatch(ctx context.Context) error {
 	}
 }
 
+// lockWithin takes the client mutex for a connection wait bounded by ctx. A free mutex is taken
+// whatever ctx's state, so a wait whose ctx has ended still reaches the read that answers within
+// its floor (readWithin). A held one is waited for only until ctx ends (lockWatch).
+func (c *Client) lockWithin(ctx context.Context) error {
+	if c.mu.TryLock() {
+		return nil
+	}
+	return c.lockWatch(ctx)
+}
+
 // lost reports whether a connection event of the client (ConnectionChanged) has dropped the
 // watched request. An event that left the request's connection the client's current one, open,
 // and with its reconnect count unmoved is none of the request's (lostRequest): it is a disconnect

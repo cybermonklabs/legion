@@ -3037,7 +3037,10 @@ const reconnectRecheck = time.Second
 // holds it.
 func (c *Client) ensureConnWithContext(ctx context.Context) error {
 	for {
-		c.mu.Lock()
+		// Native transport work can retain the client mutex, so this snapshot must be cancellable.
+		if err := c.lockWithin(ctx); err != nil {
+			return reconnectWaitEnded(ctx)
+		}
 		conn := c.Conn
 		// The channel is taken with the connection, before its state is read, so an event that
 		// lands between the read and the wait below closes the channel the wait is on.
@@ -3103,7 +3106,11 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			c.beforeReplacementInstall(nc)
 		}
 
-		c.mu.Lock()
+		// A failed install acquisition leaves the caller responsible for the unserved connection.
+		if err := c.lockWithin(ctx); err != nil {
+			closeUnserved(nc)
+			return reconnectWaitEnded(ctx)
+		}
 		// Drain and Close read c.Conn under c.mu after stopping the client, so checking here, under
 		// the same lock, means a connection dialled while they ran is either theirs to close or
 		// never installed.
@@ -3113,15 +3120,9 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			return errStopped
 		}
 		if c.Conn != conn {
-			// Another caller replaced the closed connection first. Its replacement is the one to
-			// serve with, so this one closes without its callbacks: its ClosedCB would start a
-			// recovery of a client that has a connection, and its DisconnectedErrCB would log
-			// "envoy nats disconnected" under the client's name, as if the connection it serves with
-			// had dropped. The line below says what happened instead.
+			// Disposing the losing replacement must not schedule recovery of the winner.
 			c.mu.Unlock()
-			nc.SetClosedHandler(nil)
-			nc.SetDisconnectErrHandler(nil)
-			nc.Close()
+			closeUnserved(nc)
 			c.log().Info("envoy nats discarded a second replacement connection", slog.String("name", c.name))
 			continue
 		}
@@ -3136,6 +3137,18 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		c.afterInstallForTest(nc)
 		return nil
 	}
+}
+
+// Native cleanup can wait on a reconnect mutex, so retirement owns it after admission answers.
+// Clearing close and disconnect handlers keeps this disposal from starting client recovery.
+func closeUnserved(nc *nats.Conn) {
+	work := lifeOf(nc).retiringWork()
+	go func() {
+		defer work.finish()
+		nc.SetClosedHandler(nil)
+		nc.SetDisconnectErrHandler(nil)
+		nc.Close()
+	}()
 }
 
 // UsesCoreTransport reports whether topic travels over core NATS rather than JetStream

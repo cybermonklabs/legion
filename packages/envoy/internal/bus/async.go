@@ -251,12 +251,10 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 // client to have one, and at every later one answers ErrUnavailable once that connection is no
 // longer current (current).
 //
-// It holds pinning only to read and to set the pin. The first send's wait for a connection, and its
-// reads of the connection, are made with it released and end at wait on the client's window clock
-// (windowTime) whatever nats.go is doing (Bounded): nats.go holds its connection lock through a
-// reconnect's dial and handshake.
-// The check of a pinned connection waits for no lock nats.go holds
-// (current), so no send of the window waits for a handshake, nor behind another send that does.
+// Connection admission and metadata reads leave pinning free so another send can establish the
+// pin. Admission uses the window clock (windowTime); metadata retains readWithin's context-end
+// grace while nats.go holds its connection lock through a reconnect's dial and handshake.
+// The pinned-connection check (current) waits for no lock nats.go holds.
 func (w *window) pin(wait time.Duration) error {
 	w.pinning.Lock()
 	pinned := w.life != nil
@@ -297,7 +295,9 @@ func (w *window) pinFirst(wait time.Duration) error {
 			if err := w.client.ensureConnWithContext(ctx); err != nil {
 				return connection{}, err
 			}
-			w.client.mu.Lock()
+			if err := w.client.lockWithin(ctx); err != nil {
+				return connection{}, reconnectWaitEnded(ctx)
+			}
 			pinned := connection{conn: w.client.Conn, js: w.client.js}
 			w.client.mu.Unlock()
 			life := lifeOf(pinned.conn)
