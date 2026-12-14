@@ -263,7 +263,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 
 // sandboxBoot is the part of a Kubernetes daemon's boot its worker pod can refuse: the cluster's
 // refusals and the image probe. prepareSandbox hands both to the boot plan, and probe-boot
-// (probeBoot) runs them alone, so the two run one check and one probe by construction.
+// (probeBoot) reuses both without booting the workflow, so the two run one check and one probe by construction.
 type sandboxBoot struct {
 	// clusterCheck is the cluster's half of boot's refusals (plan.clusterCheck), each read-only:
 	// Agent Sandbox is installed, and no Sandbox of a layout before this runtime's remains in the

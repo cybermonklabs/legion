@@ -10703,7 +10703,7 @@ The probe Sandbox is built by the same code from the operator's pod
 With `dispatch_url`, it reads project privacy with the daemon's credential before creating a Sandbox.
 It refuses closing, private, an unreadable state and a public return whose current store fence has not confirmed.
 Without Dispatch it runs the unchanged public probe.
-It skips every boot stage that reads nothing of the worker pod:
+It skips these other boot stages:
 the store, its legacy-claims fence, the migration and the GitHub App mint, which a booting daemon runs before the probe, and the NATS connection and the Dispatch listing, which it runs after.
 On a pass it prints `probe-boot: OK project=<project> image=<image> model-fallback=<mark> capacity-waits=<n>` and exits 0;
 a refusal is boot's own, on stderr, and exits 1.
@@ -10718,7 +10718,7 @@ a refusal is boot's own, on stderr, and exits 1.
   Minting a token for the daemon's ServiceAccount onto a CI runner or any other host hands that host every grant the daemon holds, Secret writes and Sandbox patches included, not only the subset probe-boot uses, and the host must also hold every bearer file the configuration names.
 
 - **Identity.**
-  It acts as whoever `runtime.kubernetes` resolves to in its own process:
+  Its Kubernetes calls act as whoever `runtime.kubernetes` resolves to in its own process:
   the daemon's identity only with the daemon's kubeconfig and context, or in a pod under the daemon's ServiceAccount.
   It uses a subset of the daemon's grants above:
   `sandboxes` create, get, list, watch and delete;
@@ -10731,8 +10731,8 @@ a refusal is boot's own, on stderr, and exits 1.
   Run it with the daemon's environment.
   With `nats_nkey_seed_file` unset, whether the caller's environment holds `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED` decides both the probe container's providers pointer to the seed and the probe's check of the providers Secret's seed against the pane NATS user, so a caller without them runs another probe than the daemon would.
   It also reads every secret file the configuration names, as `legion config check` does, so the host it runs on holds all of them.
-  Of their contents, only the pane NATS seed's enters the probe: it decides the pane NATS user the probe checks the providers Secret's seed against.
-  Every other file only has to pass boot's reads.
+  Of their contents, only the pane NATS seed's enters the image probe: it decides the pane NATS user the probe checks the providers Secret's seed against.
+  With `dispatch_url`, the daemon's own Dispatch credential authenticates the project-privacy read (the daemon's file bearer, or under `dispatch_token_broker` its own broker identity, never `dispatch_token_transition_file` or a role credential); every other file only has to pass boot's reads.
 
 - **Its own probe Sandbox.**
   A booting daemon names its probe Sandbox for the project and the image;

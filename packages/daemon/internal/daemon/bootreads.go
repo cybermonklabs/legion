@@ -87,10 +87,10 @@ type rolePrompt struct {
 // (paneUserHost): thisHost everywhere but a boot's test, which stands in for them
 // (overrides.paneUser). prepare runs it first; CheckStart is it
 // for `legion config check`, so the check refuses whatever boot refuses before its first write,
-// with one exception: under dispatch_token_broker, the identity variables boot trades with and
-// its first trade at the secrets broker are boot's alone (dispatchCredential), so a check reads
-// the file and needs no identity. What boot does after it is not a
-// check's to do: create the state directory, write the instructions and plan guidance copies and
+// with one exception: under dispatch_token_broker, the identity variables and secrets-broker
+// token exchange are outside this shared file-only check, so `legion config check` reads the file
+// and needs no identity. What boot does after it is not a check's to do: create the state
+// directory, write the instructions and plan guidance copies and
 // the Dispatch token file, read provider keys from secretsd, and run the plugin gate or the image
 // probe.
 func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (bootReads, error) {
