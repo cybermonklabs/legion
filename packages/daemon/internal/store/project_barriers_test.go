@@ -161,3 +161,70 @@ func TestAnExclusiveWriteOfARowOfNoTreeRunsOnce(t *testing.T) {
 		t.Fatalf("LEGION's operation held the barriers of %q, want LEGION's alone", barriers)
 	}
 }
+
+// Under fact_scope serial, the way back from tree, a write of LEGION that writes a row of BET's
+// tree commits, as it does under tree: its first attempt runs exclusive holding LEGION's barrier,
+// the fence refuses it (LGT04), and it runs again holding BET's barrier in exclusive mode too,
+// whether its scope was the exclusive one or named BET's issue. The arm under tree is the
+// comparison: the same writes commit there. Controls: a serial take that turns every scope into
+// Exclusive(), dropping its projects, fails both serial writes (the second attempt is refused again
+// by LGT04, since Take drops the project Next added); a runner that sends a serial write's first
+// attempt as its scope asked fails the write for BET-1 after one attempt (Next gives up on LGT04
+// under a scope that is not exclusive).
+func TestUnderSerialAWriteToAnotherProjectsTreeCommits(t *testing.T) {
+	// Not parallel: treelock.UseSerial sets the process's one fact scope.
+	for _, mode := range []struct {
+		name                   string
+		serial                 bool
+		exclusive, forBETIssue int
+	}{
+		{name: "serial", serial: true, exclusive: 2, forBETIssue: 2},
+		{name: "tree", serial: false, exclusive: 2, forBETIssue: 1},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			treelock.UseSerial(mode.serial)
+			t.Cleanup(func() { treelock.UseSerial(false) })
+			for _, write := range []struct {
+				name     string
+				scope    treelock.Scope
+				attempts int
+			}{
+				{"exclusive", treelock.Exclusive(), mode.exclusive},
+				{"for BET-1", treelock.ForIssues("BET-1"), mode.forBETIssue},
+			} {
+				t.Run(write.name, func(t *testing.T) {
+					legion, _ := twoProjectStores(t)
+					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					var attempts int
+					var barriers []string
+					err := TransactScoped(ctx, legion.Pool(), "LEGION's write to BET-1", write.scope, func(ctx context.Context, tx pgx.Tx) error {
+						attempts++
+						if _, err := tx.Exec(ctx, "update issues set title = 'written by LEGION' where key = 'BET-1'"); err != nil {
+							return err
+						}
+						var pid uint32
+						if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+							return err
+						}
+						barriers = barrierLocks(t, legion, pid, "BET", "LEGION")
+						return nil
+					})
+					if err != nil {
+						t.Fatalf("LEGION's write to BET-1 failed after %d attempts: %v", attempts, err)
+					}
+					if attempts != write.attempts {
+						t.Fatalf("LEGION's write to BET-1 ran %d times, want %d", attempts, write.attempts)
+					}
+					want := []string{"BET ShareLock true", "LEGION ShareLock true"}
+					if mode.serial || write.scope.Kind == treelock.KindExclusive {
+						want = []string{"BET ExclusiveLock true", "LEGION ExclusiveLock true"}
+					}
+					if !slices.Equal(barriers, want) {
+						t.Fatalf("the committing attempt held the barriers %v, want %v", barriers, want)
+					}
+				})
+			}
+		})
+	}
+}
