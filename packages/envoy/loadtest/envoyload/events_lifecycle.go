@@ -442,7 +442,10 @@ func makeKeepOwedRecipient(ctx context.Context, e *EventContext, event Scheduled
 	run.mu.Lock()
 	n := len(run.unresponsive)
 	run.mu.Unlock()
-	id := freshSessionID(e, "owed-"+state)
+	id, err := freshSessionID(e, event.Name, "owed-"+state)
+	if err != nil {
+		return record, err
+	}
 	topic := "notifications.team.envoyload-" + id
 	spec := SessionSpec{ID: id, Listener: replicas[n%len(replicas)].InstanceID, Topics: []string{topic}, Policy: AnswerPolicy{Silent: true}}
 	own[id] = true
@@ -582,7 +585,7 @@ func makeSendsUnresponsive(ctx context.Context, e *EventContext, event Scheduled
 			before[t.SessionID] = max(before[t.SessionID], m.StreamSeq)
 		}
 	}
-	sender := freshSessionID(e, "unresponsive-sender")
+	sender := "unresponsive-sender-" + uuid.NewString()[:8]
 	record.Fields["sender"] = sender
 	firsts := total - duplicates
 	keys := make([]string, firsts)
@@ -816,7 +819,11 @@ func makeReapSessions(ctx context.Context, e *EventContext, event ScheduledEvent
 		return record, errors.New("reap_sessions: no live listener replica")
 	}
 	for i := range n {
-		spec := SessionSpec{ID: freshSessionID(e, "reap-target"), Listener: replicas[i%len(replicas)].InstanceID, Policy: AnswerPolicy{Silent: true}}
+		id, err := freshSessionID(e, event.Name, "reap-target")
+		if err != nil {
+			return record, err
+		}
+		spec := SessionSpec{ID: id, Listener: replicas[i%len(replicas)].InstanceID, Policy: AnswerPolicy{Silent: true}}
 		own[spec.ID] = true
 		silenced, err := silence(ctx, e, sessions, holds, event.Name, spec, "")
 		reaped = append(reaped, reapedSession{silencedSession: silenced})
@@ -896,7 +903,11 @@ func makeNakRecipient(ctx context.Context, e *EventContext, event ScheduledEvent
 	if len(replicas) == 0 {
 		return record, errors.New("nak_recipient: no live listener replica")
 	}
-	start := SessionSpec{ID: freshSessionID(e, "nak-recipient"), Listener: replicas[0].InstanceID, Policy: AnswerPolicy{NakShare: 1}}
+	id, err := freshSessionID(e, event.Name, "nak-recipient")
+	if err != nil {
+		return record, err
+	}
+	start := SessionSpec{ID: id, Listener: replicas[0].InstanceID, Policy: AnswerPolicy{NakShare: 1}}
 	record.Fields["session_id"], record.Fields["listener"] = start.ID, start.Listener
 	if err := e.Sessions.StartSession(ctx, start); err != nil {
 		return record, err
@@ -1078,7 +1089,11 @@ func makeKeptCopies(ctx context.Context, e *EventContext, event ScheduledEvent, 
 		e.SessionSpecs = append(e.SessionSpecs, spec)
 		return nil
 	}
-	sender, role := freshSessionID(e, prefix+"-sender"), freshSessionID(e, "envoyload-"+prefix)
+	sender, err := freshSessionID(e, event.Name, prefix+"-sender")
+	if err != nil {
+		return record, err
+	}
+	role := "envoyload-" + prefix + "-" + uuid.NewString()[:8]
 	record.Fields["listener"], record.Fields["sender"], record.Fields["role"] = listener, sender, role
 	if err := start(sender); err != nil {
 		return record, err
@@ -1129,7 +1144,10 @@ func makeKeptCopies(ctx context.Context, e *EventContext, event ScheduledEvent, 
 			return record, err
 		}
 	}
-	claimant := freshSessionID(e, prefix+"-claimant")
+	claimant, err := freshSessionID(e, event.Name, prefix+"-claimant")
+	if err != nil {
+		return record, err
+	}
 	record.Fields["claimant"] = claimant
 	if err := start(claimant); err != nil {
 		return record, err

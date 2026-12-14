@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -32,10 +35,11 @@ import (
 // its own that no request uses. Its knobs make the faults the rows need. calls is every act a
 // maker made on it, in order, each after the bubble's time since the world began.
 type makerWorld struct {
-	mu    sync.Mutex
-	began time.Time
-	calls []string
-	conn  *nats.Conn
+	mu         sync.Mutex
+	began      time.Time
+	calls      []string
+	conn       *nats.Conn
+	identities *sessionIdentityPool
 
 	streamID     string
 	last, first  uint64
@@ -134,6 +138,7 @@ func newMakerWorld() *makerWorld {
 		lines: map[string][]MissingConsumerLine{}, records: map[string][]RelayRecord{}, relays: map[string]*makerRelay{},
 		events: map[string][]listenertest.Event{}, holds: map[string]*makerHold{}, startHolds: map[string]*listenertest.StartHoldReport{},
 		ackFault: map[string]string{}, scrapeFail: map[string]bool{}, running: map[string]bool{},
+		identities: &sessionIdentityPool{prefixes: map[string]sessionIdentityReservation{}},
 	}
 }
 
@@ -915,7 +920,9 @@ var (
 
 // runMakerEvent runs the event name with params on e, in its phase.
 func runMakerEvent(e *EventContext, name string, params map[string]any) (EventRecord, error) {
-	return RunEvent(context.Background(), e, ScheduledEvent{Name: name, Phase: "one", Params: params})
+	event := ScheduledEvent{Name: name, Phase: "one", Params: params}
+	reserveMakerEvent(e, event)
+	return RunEvent(context.Background(), e, event)
 }
 
 // makerField is the record's field key as a value of type T, failing the test where it is another.
@@ -2248,5 +2255,331 @@ func TestTheWorkloadKeepsEachHoldOfARegistrationInTheRunsBook(t *testing.T) {
 	}
 	if got := interval(sess); got != heldRegistrationInterval || registrationHoldsOf(run) != nil || len(book.record()) != 1 {
 		t.Errorf("a run whose book no observer keeps: interval %s, book %v, the stopped book's %d holds", got, registrationHoldsOf(run), len(book.record()))
+	}
+}
+
+func reserveMakerEvent(e *EventContext, event ScheduledEvent) {
+	counts, err := counterEventSessionCounts(event)
+	if err != nil {
+		return
+	}
+	if sessions, ok := e.Sessions.(interface{ sessionIdentityPool() *sessionIdentityPool }); ok {
+		pool := sessions.sessionIdentityPool()
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		if pool.prefixes == nil {
+			pool.prefixes = map[string]sessionIdentityReservation{}
+		}
+		for prefix, count := range counts {
+			reservation := pool.prefixes[prefix]
+			reservation.count += count
+			pool.prefixes[prefix] = reservation
+		}
+	}
+}
+
+func (w *makerWorld) sessionIdentityPool() *sessionIdentityPool { return w.identities }
+
+func (w *makerWorld) NextSessionID(prefix string) (string, error) {
+	return w.identities.next(prefix)
+}
+
+func TestEveryMakerSessionIdentityIsAdmittedBeforeTheRunStarts(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	events := []ScheduledEvent{
+		{Name: restartLostEvent, Params: map[string]any{"count": 2}},
+		{Name: restartLostEvent, Params: map[string]any{"wait_for_alert": true}},
+		{Name: restartLostEvent, Params: map[string]any{"register_after_alert": true}},
+		{Name: repairAtConfirmEvent},
+		{Name: resumeSessionEvent, Params: map[string]any{"sessions": 3}},
+		{Name: plantGapEvent},
+		{Name: forgetThenCompleteEvent},
+		{Name: plantUnrelayedAtBindEvent, Params: map[string]any{"planted": 2}},
+		{Name: keepOwedRecipientEvent, Params: map[string]any{"state": "unresponsive"}},
+		{Name: keepOwedRecipientEvent, Params: map[string]any{"state": "live"}},
+		{Name: reapSessionsEvent, Params: map[string]any{"sessions": 2}},
+		{Name: reapSessionsEvent, Params: map[string]any{"await": true}},
+		{Name: nakRecipientEvent},
+		{Name: expireKeptCopiesEvent},
+		{Name: deadLettersEvent},
+		{Name: relayRefusalEvent, Params: map[string]any{"reason": relayRefusalTooLarge, "count": 99}},
+		{Name: sendsUnresponsiveEvent},
+	}
+	run := newWorkloadTestRun(ctx, t, events)
+	phase := run.effective.Phases[0]
+	phase.Name = "again"
+	run.effective.Phases = append(run.effective.Phases, phase)
+	sourcePhase := run.effective.Run.Phases[0]
+	sourcePhase.Name = "again"
+	run.effective.Run.Phases = append(run.effective.Run.Phases, sourcePhase)
+	w := newLoadWorkload(&ObserverContext{
+		Run: run.effective, WorkDir: t.TempDir(),
+		Recorder: startedRecorder(t, run.store, "maker-identities", "pod-1", time.Now().UTC(), ExecutorLoad),
+	}, run.options)
+	w.secret, w.apiToken = authTestPassword, "maker-identities-token"
+	w.opts.HTTP = http.DefaultClient
+	if _, err := w.prepareCluster(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.conn.Close)
+	broker, _, err := w.startBroker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = broker.Close() })
+	want := map[string]int{
+		"restart-target": 14, "plant-gap": 2, "forget-then-complete": 2, "unrelayed": 4,
+		"owed-unresponsive": 2, "owed-live": 2, "reap-target": 4, "nak-recipient": 2,
+		"expiry-sender": 2, "expiry-claimant": 2, "dead-letter-sender": 2, "dead-letter-claimant": 2,
+		"relay-refusal": 2,
+	}
+	sessions := &workloadSessions{work: w}
+	e := &EventContext{Sessions: sessions}
+	seen := map[string]bool{}
+	for _, prefix := range slices.Sorted(maps.Keys(want)) {
+		for i := range want[prefix] {
+			id, err := freshSessionID(e, "identity-admission", prefix)
+			expected := fmt.Sprintf("%s-%08d", prefix, i+1)
+			if err != nil || id != expected || seen[id] {
+				t.Fatalf("allocate %s: id=%q error=%v reused=%t, want %s", prefix, id, err, seen[id], expected)
+			}
+			seen[id] = true
+			conn, err := nats.Connect(w.natsURLs("session-"+id), nats.Name(sessionConnectionName(id)), nats.NoReconnect())
+			if err != nil {
+				t.Fatalf("NATS admission of %s: %v", id, err)
+			}
+			sub, err := conn.SubscribeSync(bus.DeliverSubject(id))
+			if err == nil {
+				err = conn.FlushWithContext(ctx)
+			}
+			if err == nil {
+				err = w.conn.Publish(bus.DeliverSubject(id), []byte(id))
+			}
+			if err != nil {
+				conn.Close()
+				t.Fatalf("prepare %s's delivery: %v", id, err)
+			}
+			msg, err := sub.NextMsgWithContext(ctx)
+			conn.Close()
+			if err != nil || string(msg.Data) != id {
+				t.Fatalf("%s's delivery: %v %v", id, msg, err)
+			}
+			if _, ok := w.broker.Answer(id); !ok {
+				t.Fatalf("the broker has no predeclared identity for %s", id)
+			}
+		}
+		if _, err := freshSessionID(e, "identity-admission", prefix); err == nil {
+			t.Fatalf("%s allocated beyond its declared population", prefix)
+		}
+	}
+	for _, prefix := range []string{"undeclared", "unresponsive-sender", "envoyload-expiry", "envoyload-dead-letter"} {
+		if _, err := freshSessionID(e, "identity-admission", prefix); err == nil {
+			t.Errorf("%s allocated a session without a reservation", prefix)
+		}
+	}
+	for _, user := range w.auth.Users {
+		if user.Program == ProgramSession && !strings.HasPrefix(user.InstanceID, scheduleSessionPrefix) && !seen[user.InstanceID] {
+			t.Errorf("preflight provisioned an unused extra session %s", user.InstanceID)
+		}
+	}
+}
+
+func TestKeptMakerSessionsUseDistinctPredeclaredUsersAcrossPhases(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, []ScheduledEvent{
+		{Name: reapSessionsEvent, At: 100 * time.Millisecond, Params: map[string]any{"sessions": 1}},
+		{Name: reapSessionsEvent, At: 200 * time.Millisecond, Params: map[string]any{"sessions": 1}},
+	})
+	second := run.effective.Phases[0]
+	second.Name = "again"
+	run.effective.Phases = append(run.effective.Phases, second)
+	sourcePhase := run.effective.Run.Phases[0]
+	sourcePhase.Name = "again"
+	run.effective.Run.Phases = append(run.effective.Run.Phases, sourcePhase)
+	end := run.run(ctx, t, "kept-maker-identities")
+	if end.Status != StatusComplete {
+		t.Fatalf("status=%s failures=%s", end.Status, workloadRaw(end.Failures))
+	}
+	for _, id := range []string{"reap-target-00000001", "reap-target-00000002", "reap-target-00000003", "reap-target-00000004"} {
+		if len(run.rig.subscribeTimes(id)) == 0 {
+			t.Errorf("%s never registered under its own predeclared NATS user", id)
+		}
+	}
+}
+
+func TestResumeTargetsUsePredeclaredUsersOnTheRealListener(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, []ScheduledEvent{
+		{Name: resumeSessionEvent, At: 100 * time.Millisecond, Params: map[string]any{"sessions": 2}},
+	})
+	run.effective.Settle = 10 * time.Second
+	run.options.ReadyTimeout = 90 * time.Second
+	driverTestUseRealListeners(t, run, listenertest.Binary(t, listenertest.Build{}))
+	end := run.run(ctx, t, "resume-target-identities")
+	if end.Status != StatusComplete {
+		t.Fatalf("status=%s failures=%s", end.Status, workloadRaw(end.Failures))
+	}
+	var events map[string][]struct {
+		Outcome string           `json:"outcome"`
+		Resumed []resumedSession `json:"resumed"`
+	}
+	if err := json.Unmarshal(end.Events, &events); err != nil {
+		t.Fatal(err)
+	}
+	resumes := events[resumeSessionEvent]
+	if len(resumes) != 1 || resumes[0].Outcome != "made" || len(resumes[0].Resumed) != 2 {
+		t.Fatalf("resume_session did not admit and resume both fresh targets: %s", end.Events)
+	}
+	for i, resumed := range resumes[0].Resumed {
+		if resumed.SessionID != fmt.Sprintf("restart-target-%08d", i+1) || resumed.Resume.Seq == 0 ||
+			resumed.Registration.Status != http.StatusOK || resumed.Registration.ResumeSeq != resumed.Resume.Seq {
+			t.Errorf("target %d did not resume its admitted session from its done: %+v", i, resumed)
+		}
+	}
+}
+
+func TestTheCountersRunEdgeListenerUsesItsGrantedInbox(t *testing.T) {
+	run := readCommittedRun(t, "runs/h-v-counters.yaml")
+	index := slices.IndexFunc(run.Programs, func(program RunProgram) bool { return program.Edge })
+	if index < 0 {
+		t.Fatal("the counter run has no edge listener")
+	}
+	testEdgeListenerServesProject(t, run.Programs[index])
+}
+
+type identityCoverageWorld struct {
+	*lifecycleWorld
+	refused map[string]uint64
+}
+
+func (w *identityCoverageWorld) MaxPayload() int64 { return 1024 }
+
+func (w *identityCoverageWorld) PublishSized(_ context.Context, subject string, _ int) (StoredMessage, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	stored := w.store(subject)
+	w.refused[strings.TrimPrefix(subject, "notifications.agent.")] = stored.StreamSeq
+	return stored, nil
+}
+
+func (w *identityCoverageWorld) SessionConsumer(ctx context.Context, id string) (ConsumerRead, error) {
+	w.mu.Lock()
+	floor, refused := w.refused[id]
+	w.mu.Unlock()
+	if refused {
+		return ConsumerRead{Consumer: "s-" + id, Delivered: floor, AckFloor: floor, At: time.Now()}, nil
+	}
+	return w.makerWorld.SessionConsumer(ctx, id)
+}
+
+func TestEveryCommittedRunReservesTheSessionsItsMakersActuallyAllocate(t *testing.T) {
+	t.Parallel()
+	checks := sideBChecks()
+	for _, pattern := range []string{"runs/*.yaml", "runs/controls/*.yaml"} {
+		files, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			runFile := readCommittedRun(t, file)
+			if !slices.ContainsFunc(runFile.Checks, func(check string) bool { return slices.Contains(checks, check) }) {
+				continue
+			}
+			t.Run(file, func(t *testing.T) {
+				data, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				staged, err := resolveBuildCommits(data, testHarnessCommit, func(string) (string, error) { return strings.Repeat("b", 40), nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				planned, err := ParseRunFile(staged)
+				if err != nil {
+					t.Fatal(err)
+				}
+				planned.Harness.Commit = testHarnessCommit
+				run, err := ValidateRunFile(planned, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reservations, err := sessionIdentitiesOf(run)
+				if err != nil {
+					t.Fatal(err)
+				}
+				synctest.Test(t, func(t *testing.T) {
+					w := &identityCoverageWorld{lifecycleWorld: newLifecycleWorld(), refused: map[string]uint64{}}
+					pool := &sessionIdentityPool{prefixes: reservations}
+					w.identities = pool
+					defer lifecycleRuns.Delete(w)
+					defer plantGapSetups.Delete(w.conn)
+					for _, build := range run.Builds {
+						if raw := build.Settings["ENVOY_SESSION_GONE_HORIZON"]; raw != "" {
+							w.goneHorizon, err = time.ParseDuration(raw)
+							if err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					e := &EventContext{Sessions: w, ReplicaController: w, StoreMessages: w.storeMessages, SettleBound: run.Settle}
+					for _, program := range run.Run.Programs {
+						if program.Program != programListener || program.Edge {
+							continue
+						}
+						generation := program.Generations[0]
+						replica := ReplicaProcess{MachineID: program.MachineID, InstanceID: generation.InstanceID,
+							Address: generation.Address, InboxPrefix: generation.InboxPrefix}
+						e.Replicas = append(e.Replicas, replica)
+						w.running[replica.InstanceID] = true
+						if slices.ContainsFunc(run.Run.Sessions, func(share SessionShare) bool { return share.MachineID == program.MachineID }) {
+							w.session(t, e, "ordinary-"+program.MachineID, replica.InstanceID, makerDoneOnly)
+						}
+					}
+					if err := plantGapSetupOn(context.Background(), &SetupContext{Run: run.Run, Conn: w.conn}, w.makerWorld); err != nil {
+						t.Fatal(err)
+					}
+					phaseStart := time.Now()
+					for _, phase := range run.Phases {
+						e = &EventContext{Sessions: w, ReplicaController: w, StoreMessages: w.storeMessages,
+							SettleBound: run.Settle, Replicas: e.Replicas, SessionSpecs: e.SessionSpecs}
+						for _, event := range phase.Events {
+							switch event.Name {
+							case restartLostEvent, repairAtConfirmEvent, resumeSessionEvent, plantGapEvent, forgetThenCompleteEvent,
+								plantUnrelayedAtBindEvent, keepOwedRecipientEvent, reapSessionsEvent, nakRecipientEvent,
+								expireKeptCopiesEvent, deadLettersEvent, relayRefusalEvent:
+							default:
+								continue
+							}
+							if remaining := phaseStart.Add(event.At).Sub(time.Now()); remaining > 0 {
+								time.Sleep(remaining)
+							}
+							w.missingLineAfter = 0
+							if event.Name == repairAtConfirmEvent {
+								w.missingLineAfter = -1
+							}
+							record, err := RunEvent(context.Background(), e, event)
+							if err != nil || record.Outcome != "made" {
+								t.Fatalf("%s/%s did not execute its allocations: %v (%s)", phase.Name, event.Name, err, workloadRaw(record))
+							}
+						}
+						phaseStart = phaseStart.Add(phase.Length)
+						if remaining := phaseStart.Sub(time.Now()); remaining > 0 {
+							time.Sleep(remaining)
+						}
+					}
+					for prefix, reservation := range pool.prefixes {
+						if reservation.taken != reservation.count {
+							t.Errorf("%s allocated %d of %d declared sessions", prefix, reservation.taken, reservation.count)
+						}
+					}
+				})
+			})
+		}
 	}
 }

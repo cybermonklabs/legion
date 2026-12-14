@@ -73,6 +73,7 @@ go_library(
         "routes.go",
         "run.go",
         "run_rules_counters.go",
+        "session_identities.go",
         "sessions.go",
         "sessions_listener.go",
         "settle.go",

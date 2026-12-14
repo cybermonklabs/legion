@@ -179,7 +179,11 @@ func makeRelayRefusal(ctx context.Context, e *EventContext, event ScheduledEvent
 	maxPayload := stream.MaxPayload()
 	size := int(maxPayload) - relayRefusalFrameMargin
 	record.Fields["max_payload"], record.Fields["size"] = maxPayload, size
-	start := SessionSpec{ID: freshSessionID(e, "relay-refusal"), Listener: replicas[0].InstanceID, Policy: AnswerPolicy{DoneShare: 1}}
+	id, err := freshSessionID(e, event.Name, "relay-refusal")
+	if err != nil {
+		return record, err
+	}
+	start := SessionSpec{ID: id, Listener: replicas[0].InstanceID, Policy: AnswerPolicy{DoneShare: 1}}
 	record.Fields["session_id"], record.Fields["listener"] = start.ID, start.Listener
 	if err := e.Sessions.StartSession(ctx, start); err != nil {
 		return record, err

@@ -64,7 +64,7 @@ programs:
     generations:
       - instance_id: edge-0-a
         address: 127.0.0.1:18084
-        inbox_prefix: _INBOX.edge-0-a
+        inbox_prefix: _INBOX_envoy_edge_edge-0-g0
         nats_user: listener-edge-0-a
   - program: dispatch
     mode: server
