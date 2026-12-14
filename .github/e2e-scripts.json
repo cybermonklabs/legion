@@ -725,6 +725,19 @@
       "head_worker_image": true
     },
     {
+      "script": "controller-exchange.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["patch"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CONTROLLER_EXCHANGE_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "A secret-free amd64 Linux kind proof with Docker, actual cluster-issued identities, real cipherd and Dispatch, and head-image agents calling the real clients. Runs the five configurations, base comparison, resume, replacement, both load refusals and four independent compiled source mutations. Requires kind's privileged node, which an issue pod cannot create.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "automatic-upgrade-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
