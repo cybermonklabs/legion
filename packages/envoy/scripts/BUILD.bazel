@@ -553,7 +553,9 @@ exports_files(
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
 # of both packages would all skip there, and forced-order.sh fails a package whose every
 # forced-order test skipped.
-# The forced-order targets inherit RUNNER_TEMP: forced-order.sh keeps its go test -json events under it, where the job's results step reads them (.bazelrc's rule for a target that runs outside the sandbox).
+# The forced-order targets inherit RUNNER_TEMP: forced-order.sh keeps its go test -json events
+# under it, where the job's results step reads them (.bazelrc's rule for a target that runs
+# outside the sandbox).
 # keep
 harness_test(
     name = "forced_order_daemon_test",
