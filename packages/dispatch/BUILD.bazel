@@ -112,9 +112,13 @@ bun_test(
 # e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading surface's
 # proof is a test one declares).
 # e2e/__tests__/program-membership.test.ts asks git which files of the package it tracks and which
-# it ignores, so the copy is a repository whose index holds what the checkout's does, with the
-# root's .gitignore; editor-import-rule.test.ts copies biome.json into each tree it lints;
-# manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as tsc does.
+# it ignores, and module-rules.test.ts inventories tracked files and directories, so the copy is a
+# repository whose index holds what the checkout's does, with the root's .gitignore.
+# module-rules.test.ts and check-modules-fixture.ts read the root's .dependency-cruiser.json;
+# check-modules.test.ts also reads its committed dependency baseline (//:reads_dispatch_harness).
+# editor-import-rule.test.ts uses check-modules-fixture.ts for its gate rows and copies biome.json
+# and the length file it extends into its Biome tree; manifest-resolution.test.ts reads pmdoc's
+# generator's tsconfig.json as tsc does.
 # stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
@@ -128,7 +132,7 @@ bun_test(
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
     ]) + [
-        # Workflow files and scripts the lane's tests read as text.
+        # Workflow files, module-rule inputs and testing guides the lane's tests read.
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
@@ -139,8 +143,8 @@ bun_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:reads_dispatch",
         "//scripts/e2e/lib:reads_dispatch",
-        # Biome's configuration with the .gitignore git reads, and pmdoc's generator's
-        # tsconfig.json (the comment above says which tests read them).
+        # Biome's configuration and the length file it extends, the .gitignore git reads, and
+        # pmdoc's generator's tsconfig.json (the comment above says which tests read them).
         "//:biome_config",
         "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
     ],
@@ -189,9 +193,9 @@ bun_script_test(
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the lint of the dashboard and the proof
 # editor (`bun run lint`): Biome with --error-on-warnings over web/src, e2e, scripts and the proof
 # editor, under the root's configuration (//:biome_config, which extends biome-lengths.json), then
-# ESLint over web/src, e2e and the proof editor's src and tests (web/scripts/lint-eslint.ts), then
-# web/scripts/check-editor-imports.ts. ESLint's type-aware rules read the programs :typecheck
-# compiles, so the data holds every input of :typecheck, and they read @legion/contracts'
+# ESLint over web/src, e2e and the proof editor's src and tests (web/scripts/lint-eslint.ts).
+# ESLint's type-aware rules read the programs :typecheck compiles, so the data holds every input
+# of :typecheck, and they read @legion/contracts'
 # generated API modules, which the install's postinstall writes and Bazel's install runs none of,
 # so the copy writes them first (GEN_API). ESLint took 297.8 s over the four roots in a build Job
 # (dispatch://INFRA-7727/artifact/lint-measure-log-md), past Bazel's default 300 s for a short

@@ -149,6 +149,10 @@ filegroup(
 filegroup(
     name = "reads_dispatch_harness",
     srcs = [
+        # The module-rule fixtures read the root rules; check-modules.test.ts also reads the
+        # committed dependency baseline to check dependency-cruiser accepts its entries.
+        ".dependency-cruiser-known-violations.json",
+        ".dependency-cruiser.json",
         # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
         ".github/workflows/dispatch-browser.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this

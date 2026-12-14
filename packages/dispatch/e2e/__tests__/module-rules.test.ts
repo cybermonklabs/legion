@@ -210,24 +210,15 @@ test(
   "shared directory inventory refuses feature imports in every shared directory",
   async () => {
     const fixture = fixtureRepository();
-    const dirs = (
-      await fixture.git(
-        "-C",
-        repoRoot,
-        "ls-tree",
-        "-d",
-        "-z",
-        "--name-only",
-        "HEAD",
-        "--",
-        `${web}/`
-      )
-    )
-      .split("\0")
-      .filter(
-        (path) =>
-          posix.dirname(path) === web && !["features", "__tests__"].includes(posix.basename(path))
-      );
+    const dirs = [
+      ...new Set(
+        (await fixture.git("-C", repoRoot, "ls-files", "-z", "--cached", "--", web))
+          .split("\0")
+          .map((path) => path.slice(web.length + 1).split("/"))
+          .filter(([dir, file]) => dir && file && !["features", "__tests__"].includes(dir))
+          .map(([dir]) => `${web}/${dir}`)
+      ),
+    ];
     expect(dirs.length).toBeGreaterThan(0);
     const target = `${web}/features/a/value.ts`;
     fixture.write(target, "export {};");
