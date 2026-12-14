@@ -84,7 +84,8 @@ release_shares() {
 cleanup() {
   local status=$? ended
   ended=$(run_status "$status")
-  docker rm -f "$cluster-driver" "$cluster-probe" >/dev/null 2>&1 || true
+  docker logs "$cluster-privacy" >"$evidence/public-privacy.log" 2>&1 || true
+  docker rm -f "$cluster-driver" "$cluster-probe" "$cluster-privacy" >/dev/null 2>&1 || true
   release_shares "$ended"
   kind_sandbox_teardown "$ended" "$evidence"
   rm -rf "$work"
@@ -212,14 +213,32 @@ kind_k -n legion wait --for=jsonpath='{.status.phase}'=Bound pvc/team-share --ti
 note "kubectl -n legion get pvc team-share: Bound to team-share-pv ($server:/team)"
 pass
 
+begin public-privacy
+cp "$root/packages/contracts/fixtures/dispatch-privacy/public.json" "$work/public-privacy.json"
+docker run -d --name "$cluster-privacy" --cpus 1 --memory 512m --network kind --user "$(id -u):$(id -g)" \
+  -v "$work:$work" -e HOME=/tmp -e TMPDIR="$work" -e LEGION_E2E_WORK="$work" \
+  -e LEGION_E2E_SHARE_PRIVACY_HOST="$cluster-privacy" \
+  "$kind_busybox" "$work/share-volumes.test" -test.count=1 -test.timeout=0 -test.v -test.run '^TestShareVolumesPublicPrivacyLive$' >/dev/null ||
+  fail "could not start the public privacy fixture"
+for _ in $(seq 1 60); do
+  [ -s "$work/privacy-url" ] && break
+  [ "$(docker inspect -f '{{.State.Running}}' "$cluster-privacy")" = true ] ||
+    fail "the public privacy fixture stopped: $(docker logs "$cluster-privacy" 2>&1)"
+  sleep 1
+done
+[ -s "$work/privacy-url" ] || fail "the public privacy fixture did not bind within 60s: $(docker logs "$cluster-privacy" 2>&1)"
+privacy_url=$(cat "$work/privacy-url")
+note "public eligibility at $privacy_url for SHARE, NOCLAIM, NOEXPORT and SILENT, under each config's own Dispatch file credential"
+pass
+
 begin launch
 result=$work/result
 # shellcheck disable=SC2016 # expanded by the driver container's shell
 on_kind driver \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_WORK="$work" -e LEGION_E2E_RESULT="$result" \
-  -e LEGION_E2E_SHARE_SERVER="$server" \
-  mirror.gcr.io/library/busybox:1.37 sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=30m -test.v -test.run "^TestShareVolumesMountInAnIssuePodLive\$"' "$work/share-volumes.test" ||
+  -e LEGION_E2E_SHARE_SERVER="$server" -e LEGION_E2E_SHARE_PRIVACY_URL="$privacy_url" \
+  "$kind_busybox" sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=30m -test.v -test.run "^TestShareVolumesMountInAnIssuePodLive\$"' "$work/share-volumes.test" ||
   fail "the launch driver failed"
 read -r _ pod _ < <(awk '$1 == "shares"' "$result")
 [ -n "${pod:-}" ] && [ "$pod" != - ] || fail "the launch driver recorded no pod"
@@ -290,7 +309,7 @@ pass
 probe() {
   local name=$1 status=0
   shift
-  probed=$(on_kind probe mirror.gcr.io/library/busybox:1.37 timeout 900 "$work/legion" probe-boot --config "$(awk -v n="$name" '$1 == n {print $3}' "$result")" 2>&1) || status=$?
+  probed=$(on_kind probe "$kind_busybox" timeout 900 "$work/legion" probe-boot --config "$(awk -v n="$name" '$1 == n {print $3}' "$result")" 2>&1) || status=$?
   printf '%s\n' "$probed" >"$evidence/$name-probe-boot.txt"
   [ "$status" -eq 1 ] || fail "probe-boot on the $name file exited $status, want 1: $(tail -5 <<<"$probed")"
   local want

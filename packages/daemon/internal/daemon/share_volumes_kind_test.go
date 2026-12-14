@@ -1,9 +1,14 @@
 package daemon
 
+//ci:reads packages/contracts/fixtures/dispatch-privacy/public.json TestTheShareKindProofBuildsItsRuntimesFromItsConfigurations serves public eligibility
+
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -13,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 )
@@ -97,9 +103,30 @@ func TestTheShareKindProofBuildsItsRuntimesFromItsConfigurations(t *testing.T) {
 			dir := t.TempDir()
 			path := writeBurstableLiveConfig(t, filepath.Join(dir, tc.name), tc.project, "192.0.2.10",
 				"ghcr.io/cybermonklabs/legion-worker@sha256:"+strings.Repeat("a", 64), kubeconfig, "test", tc.pod)
+			dispatchURL := "http://share-privacy.internal.example:8080"
+			setShareLiveDispatchURL(t, path, dispatchURL)
 			cfg, err := config.LoadForValidation(path, nil)
 			if err != nil {
 				t.Fatalf("load %s: %v", path, err)
+			}
+			privacyServer := httptest.NewServer(shareLivePrivacyHandler(t, privacyFixture(t, "public"), dir))
+			t.Cleanup(privacyServer.Close)
+			own, err := config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := dispatch.New(privacyServer.URL, dispatch.BearerTransport(own, privacyServer.Client().Transport))
+			state, err := reader.ProjectPrivacy(ctx, cfg.Project)
+			if err != nil || state.Project != tc.project || !state.PublicReady() || state.RouteNotServed {
+				t.Fatalf("the proof's public eligibility = %+v, %v", state, err)
+			}
+			operator, err := config.ReadSecretPointer("operator_token_file", cfg.OperatorTokenFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wrongIdentity := dispatch.New(privacyServer.URL, dispatch.BearerTransport(operator, privacyServer.Client().Transport))
+			if _, err := wrongIdentity.ProjectPrivacy(ctx, cfg.Project); err == nil {
+				t.Fatal("the privacy fixture accepted the operator credential instead of the daemon's Dispatch file credential")
 			}
 			if got := cfg.Runtime.Kubernetes.Pod; !reflect.DeepEqual(got, want[tc.name]) {
 				t.Fatalf("the file's pod block = %+v, want %+v", got, want[tc.name])
@@ -133,4 +160,61 @@ func TestTheShareKindProofBuildsItsRuntimesFromItsConfigurations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func setShareLiveDispatchURL(t *testing.T, path, address string) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const placeholder = "dispatch_url: https://dispatch.internal.example\n"
+	if strings.Count(string(body), placeholder) != 1 {
+		t.Fatal("the share proof's configuration has no unique Dispatch placeholder")
+	}
+	body = []byte(strings.Replace(string(body), placeholder, "dispatch_url: "+address+"\n", 1))
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func shareLivePrivacyHandler(t *testing.T, public privacyCapturedAnswer, work string) http.Handler {
+	t.Helper()
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(public.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	for _, tc := range shareLiveCases("") {
+		project, err := json.Marshal(tc.project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body["project"] = project
+		answer := public
+		answer.Body, err = json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux.HandleFunc("GET /api/v2/projects/"+tc.project+"/privacy", func(w http.ResponseWriter, r *http.Request) {
+			cfg, err := config.LoadForValidation(filepath.Join(work, tc.name, "legion.yaml"), nil)
+			if err != nil {
+				t.Errorf("load the privacy fixture's %s configuration: %v", tc.project, err)
+				http.Error(w, "fixture configuration unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			own, err := config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile)
+			if err != nil {
+				t.Errorf("read the privacy fixture's %s credential: %v", tc.project, err)
+				http.Error(w, "fixture credential unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if r.Header.Get("Authorization") != "Bearer "+own {
+				http.Error(w, "daemon Dispatch file credential required", http.StatusUnauthorized)
+				return
+			}
+			answer.serve(w)
+		})
+	}
+	return mux
 }

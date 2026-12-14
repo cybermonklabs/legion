@@ -10,16 +10,23 @@
 // a sleep stub, the store answers as the daemon's does for an issue's first launch, the repository
 // is a public one, the roles' gh files hold a placeholder token, every case's providers Secret
 // holds placeholders (putLiveProvidersSecret; the script's probe pods mount it too), and the shared
-// public leak check is read from a stand-in GitHub in this process (serveLiveLeakCheck).
+// public leak check is read from a stand-in GitHub in this process (serveLiveLeakCheck). A separate
+// script-owned container serves public project privacy to each config's own Dispatch file bearer:
+// without public eligibility the probes would never reach the shares or image, and they run after
+// this driver returns.
 package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +47,7 @@ func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	env := map[string]string{}
-	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK", "LEGION_E2E_RESULT", "LEGION_E2E_SHARE_SERVER"} {
+	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK", "LEGION_E2E_RESULT", "LEGION_E2E_SHARE_SERVER", "LEGION_E2E_SHARE_PRIVACY_URL"} {
 		if env[name] = os.Getenv(name); env[name] == "" {
 			t.Fatalf("%s is unset; scripts/e2e/share-volumes-kind.sh sets it", name)
 		}
@@ -63,6 +70,7 @@ func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 	for _, tc := range shareLiveCases(server) {
 		path := writeBurstableLiveConfig(t, filepath.Join(env["LEGION_E2E_WORK"], tc.name), tc.project, env["LEGION_E2E_STREAM_HOST"],
 			env["LEGION_E2E_IMAGE"], env["LEGION_E2E_KUBECONFIG"], env["LEGION_E2E_KUBE_CONTEXT"], tc.pod)
+		setShareLiveDispatchURL(t, path, env["LEGION_E2E_SHARE_PRIVACY_URL"])
 		cfg, err := config.LoadForValidation(path, nil)
 		if err != nil {
 			t.Fatalf("%s: load %s: %v", tc.name, path, err)
@@ -126,6 +134,39 @@ func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 		results = append(results, fmt.Sprintf("%s %s/%s %s", tc.name, pod.Namespace, pod.Name, path))
 	}
 	if err := os.WriteFile(env["LEGION_E2E_RESULT"], []byte(strings.Join(results, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestShareVolumesPublicPrivacyLive(t *testing.T) {
+	t.Parallel()
+	host := os.Getenv("LEGION_E2E_SHARE_PRIVACY_HOST")
+	if host == "" {
+		t.Skip("scripts/e2e/share-volumes-kind.sh supplies the privacy fixture's kind-network host")
+	}
+	work := os.Getenv("LEGION_E2E_WORK")
+	if work == "" {
+		t.Fatal("LEGION_E2E_WORK is unset; scripts/e2e/share-volumes-kind.sh sets it")
+	}
+	capture, err := os.ReadFile(filepath.Join(work, "public-privacy.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var public privacyCapturedAnswer
+	if err := json.Unmarshal(capture, &public); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: shareLivePrivacyHandler(t, public, work), ReadHeaderTimeout: 10 * time.Second}
+	t.Cleanup(func() { _ = server.Close() })
+	address := "http://" + net.JoinHostPort(host, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+	if err := os.WriteFile(filepath.Join(work, "privacy-url"), []byte(address+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 		t.Fatal(err)
 	}
 }
