@@ -90,9 +90,9 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // the slots with the moment each holder's wait began (slot_waits, Slot.WaitsSince), the tree
 // lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
 // mirror with its claims (DispatchIssuesOf, DispatchChildren), the merge read of each issue a
-// link waits on, the merges a start accepted and the pull requests the record holds of a blocker it
-// records, which DispatchIssuesOf reads with the mirror (blocker_merges, blocker_acceptances,
-// pull_requests), the plan rows each issue's
+// link waits on, the merges a start accepted and what decides the merge of a blocker the record
+// holds, which DispatchIssuesOf reads with the mirror (blocker_merges, blocker_acceptances,
+// blocker_tracks, pull_requests, pull_request_links), the plan rows each issue's
 // record reads its running steps from (issueColumns' last column, pods.RunningColumn,
 // Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
 // agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
@@ -101,8 +101,8 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "blocker_merges", "blocker_acceptances", "pull_requests", "issue_plans", "plan_tasks", "plan_steps", "claims",
-	"step_starts", "admission_rank", "repository_default_branches"}
+	"dispatch_issues", "dispatch_claims", "blocker_merges", "blocker_acceptances", "blocker_tracks", "pull_requests", "pull_request_links",
+	"issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank", "repository_default_branches"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own

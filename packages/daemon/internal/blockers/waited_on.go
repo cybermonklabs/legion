@@ -60,7 +60,9 @@ const ReadFanout = 25
 // the rule does not exempt, a child a blocker can hold where it stands, and a started issue that
 // stands in the line for its wait (record.LineWaitingOnIssue). A blocker the daemon records is
 // judged from its records, which GitHub's and Dispatch's events keep current
-// (record.BlockerMerge.Recorded), so no tick reads its merge. Another blocker sends the daemon no
+// (record.BlockerMerge.Recorded), so the tick reads it only while its history or the pull requests
+// Dispatch attributes to it are unknown, and then reads those alone (record.BlockerTrack). Another
+// blocker sends the daemon no
 // event of its pull requests, so a blocker whose work has merged, which holds no issue and which
 // Blocked therefore leaves out, stays among keys and merges until every issue it held has started:
 // until then each judgement applies the rule afresh, and a blocker that opens a new pull request or
@@ -97,12 +99,13 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		if row.Merge != nil {
 			held = *row.Merge
 		}
+		held.Done = row.Status == doneStatus
 		merges = append(merges, held)
 	}
 	for _, dependent := range linksJudged(issues, line) {
 		for _, blocker := range rows[dependent].Blockers {
 			row, mirrored := rows[blocker]
-			if _, repeated := merged[blocker]; repeated || mirrored && (row.Status == doneStatus || row.Merge != nil && row.Merge.Recorded) {
+			if _, repeated := merged[blocker]; repeated || mirrored && (row.Status == doneStatus || row.Merge != nil && row.Merge.Recorded && row.Merge.Known && row.Merge.HistoryKnown) {
 				continue
 			}
 			read(blocker, row)

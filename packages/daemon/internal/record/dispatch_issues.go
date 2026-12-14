@@ -54,8 +54,6 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 			case when $14 then $3 else 0 end)
 		on conflict (key) do update set project = excluded.project,
 			dispatch_seq = greatest(held.dispatch_seq, excluded.dispatch_seq),
-			reopened_at = case when $5 and (held.status_seq = 0 or held.status_seq < $3) and held.status = 'done' and excluded.status <> 'done'
-				then now() else held.reopened_at end,
 			status = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then excluded.status else held.status end,
 			status_seq = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then $3 else held.status_seq end,
 			parent = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then excluded.parent else held.parent end,
@@ -186,13 +184,22 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	rows, err := tx.Query(ctx, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank,
 			m.read_at, m.known, m.pull_requests, m.history_known, m.reopened_at, m.seq,
 			(select jsonb_object_agg(a.blocker, a.generation) from blocker_acceptances a where a.dependent = i.key),
-			(select coalesce(jsonb_agg(jsonb_build_object('repo', p.repo, 'number', p.number, 'state', p.state, 'base', p.base,
-					'defaultBranch', case when lower(p.repo) in (lower(r.repo), lower(r.github_repo)) then r.default_branch
-						else coalesce((select d.default_branch from repository_default_branches d where d.repo = lower(p.repo)), '') end,
-					'mergedAt', p.merged_at)), '[]'::jsonb)
-				from issues r left join pull_requests p on p.issue = r.key where r.key = i.key group by r.key),
-			i.reopened_at
+			(select coalesce(jsonb_agg(jsonb_build_object('repo', coalesce(p.repo, named.repo), 'number', named.number, 'state', p.state, 'base', p.base,
+					'defaultBranch', case when lower(coalesce(p.repo, named.repo)) in (lower(r.repo), lower(r.github_repo)) then r.default_branch
+						else coalesce((select d.default_branch from repository_default_branches d where d.repo = lower(coalesce(p.repo, named.repo))), '') end,
+					'mergedAt', p.merged_at)) filter (where named.number is not null), '[]'::jsonb)
+				from issues r left join lateral (
+					select distinct on (lower(source.repo), source.number) source.repo, source.number from (
+						select own.repo, own.number from pull_requests own where own.issue = r.key
+						union all select link.repo, link.number from pull_request_links link where link.issue = r.key
+						union all select element->>'repo', (element->>'number')::int
+							from blocker_tracks held, jsonb_array_elements(coalesce(held.attributed, '[]'::jsonb)) element where held.issue = r.key
+					) source) named on true
+				left join pull_requests p on lower(p.repo) = lower(named.repo) and p.number = named.number
+				where r.key = i.key group by r.key),
+			t.history_known, t.reopened_at, t.attributed is not null
 		from dispatch_issues i left join dispatch_claims c on c.key = i.key left join blocker_merges m on m.issue = i.key
+			left join blocker_tracks t on t.issue = i.key
 		where i.key = any(array(
 			select unnest($1::text[])
 			union select unnest(judged.blockers) from dispatch_issues judged where judged.key = any($1)))
@@ -204,16 +211,17 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	var mirrored []DispatchIssueRow
 	for rows.Next() {
 		var row DispatchIssueRow
-		var readAt, reopened, leftDone *time.Time
-		var known, historyKnown *bool
+		var readAt, reopened, trackReopened *time.Time
+		var known, historyKnown, trackHistory *bool
+		var attributionKnown bool
 		var seq *int64
 		var pulls, accepted, recorded []byte
 		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Blockers, &row.Seq, &row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank,
-			&readAt, &known, &pulls, &historyKnown, &reopened, &seq, &accepted, &recorded, &leftDone); err != nil {
+			&readAt, &known, &pulls, &historyKnown, &reopened, &seq, &accepted, &recorded, &trackHistory, &trackReopened, &attributionKnown); err != nil {
 			return nil, fmt.Errorf("read the Dispatch mirror of %v: %w", keys, err)
 		}
 		if recorded != nil {
-			row.Merge, err = recordedMerge(row.Key, recorded, leftDone)
+			row.Merge, err = recordedMerge(row.Key, recorded, trackHistory != nil && *trackHistory, trackReopened, attributionKnown)
 		} else {
 			row.Merge, err = scanBlockerMerge(row.Key, readAt, known, pulls, historyKnown, reopened, seq)
 		}

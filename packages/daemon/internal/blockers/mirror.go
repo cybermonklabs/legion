@@ -3,6 +3,7 @@ package blockers
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -68,6 +69,15 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		if err := m.put(ctx, tx, reading); err != nil {
 			return intake.Result{}, err
 		}
+		if err := m.track(ctx, tx, fact.Key, fact.Seq, fact.Status, fact.At); err != nil {
+			return intake.Result{}, err
+		}
+	case intake.DispatchResultChanged:
+		if move := fact.Attribution; move != nil && fact.Seq > 0 {
+			if err := m.store.TrackBlockerAttribution(ctx, tx, fact.Key, fact.Seq, move.Repo, move.Number, move.Reached); err != nil {
+				return intake.Result{}, err
+			}
+		}
 	case intake.DispatchClaim:
 		if err := m.store.PutDispatchClaim(ctx, tx, fact.Key, fact.ClaimedBy, fact.Seq); err != nil {
 			return intake.Result{}, err
@@ -93,11 +103,22 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			if err := m.put(ctx, tx, reading); err != nil {
 				return intake.Result{}, fmt.Errorf("mirror the release's read of %s: %w", child.Issue, err)
 			}
+			if err := m.track(ctx, tx, child.Issue, child.Seq, child.Status, time.Time{}); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	case intake.ControllerTick:
 		for _, observed := range fact.Observed {
 			if err := m.put(ctx, tx, readingOf(observed)); err != nil {
 				return intake.Result{}, fmt.Errorf("mirror the turn's re-read of %s: %w", observed.Key, err)
+			}
+			if err := m.track(ctx, tx, observed.Key, observed.Seq, observed.Status, time.Time{}); err != nil {
+				return intake.Result{}, err
+			}
+		}
+		for _, track := range fact.Tracks {
+			if err := m.store.PutBlockerTrack(ctx, tx, track); err != nil {
+				return intake.Result{}, err
 			}
 		}
 		for _, merge := range fact.Merges {
@@ -117,6 +138,16 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 // show the claim leaves the claim as it stands.
 func (m *Mirror) put(ctx context.Context, tx pgx.Tx, reading record.DispatchReading) error {
 	return m.store.PutDispatchIssue(ctx, tx, reading)
+}
+
+// track applies key's status at seq to what decides the merge of a blocker the record holds
+// (record.Store.TrackBlockerStatus): at is the time of the Dispatch event that showed it, zero for
+// a read. A fact the daemon minted (seq 0) or one that shows no status says nothing of a reopen.
+func (m *Mirror) track(ctx context.Context, tx pgx.Tx, key string, seq int64, status string, at time.Time) error {
+	if seq == 0 || status == "" {
+		return nil
+	}
+	return m.store.TrackBlockerStatus(ctx, tx, key, seq, status, at)
 }
 
 // readingOf is observed as a reading of Dispatch at its sequence: it carries all five values

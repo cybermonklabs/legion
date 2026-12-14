@@ -3877,6 +3877,13 @@ type Store interface {
 	// PutRepositoryDefaultBranch keeps branch as the default branch of repo, as a read of a linked
 	// pull request found it, for the judgement of a recorded blocker's merge in that repository.
 	PutRepositoryDefaultBranch(ctx context.Context, tx pgx.Tx, repo, branch string) error
+	// PutBlockerTrack, TrackBlockerStatus and TrackBlockerAttribution keep what the daemon knows of
+	// an issue's reopens from done and of the pull requests Dispatch attributes to it (BlockerTrack):
+	// from a read of the issue and its event log, from each issue event, and from each attribution
+	// event.
+	PutBlockerTrack(ctx context.Context, tx pgx.Tx, track BlockerTrack) error
+	TrackBlockerStatus(ctx context.Context, tx pgx.Tx, issue string, seq int64, status string, at time.Time) error
+	TrackBlockerAttribution(ctx context.Context, tx pgx.Tx, issue string, seq int64, repo string, number int, reached bool) error
 	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
 	// parents, grouped by parent and in key order within each group; a parent with no children has
 	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's

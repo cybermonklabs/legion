@@ -45,8 +45,11 @@ type Fact interface{ namedIssue() (string, bool) }
 // the raw list rides on the fact as well (Labels), for the copy of Dispatch's issues, which is
 // its one reader (blockers.Mirror).
 type DispatchIssue struct {
-	Key    string
-	Seq    int64
+	Key string
+	Seq int64
+	// At is when Dispatch made the event the fact was decoded from, zero for a fact from a read of
+	// the issue: the mirror times a reopen from done by it (record.Store.TrackBlockerStatus).
+	At     time.Time
 	Type   string
 	Status string
 	Title  string
@@ -1057,6 +1060,19 @@ type DispatchResultChanged struct {
 	Check    string
 	Verdict  string
 	Commit   string `json:",omitempty"`
+	// Attribution is the move of an issue.pull_request_attribution_changed, nil for every other
+	// event: the mirror keeps the pull requests Dispatch attributes to each issue from it
+	// (record.Store.TrackBlockerAttribution).
+	Attribution *PullRequestAttribution `json:",omitempty"`
+}
+
+// PullRequestAttribution is one pull request reaching Key (Reached) or leaving it, as an
+// issue.pull_request_attribution_changed names it. A zero Number is a move whose pull request the
+// payload did not name, which makes the issue's attributed pull requests unknown.
+type PullRequestAttribution struct {
+	Repo    string
+	Number  int
+	Reached bool
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
@@ -1168,6 +1184,9 @@ type ControllerTick struct {
 	// work (record.BlockerMerge), read before the fact as Observed is. The mirror handler writes
 	// them after Observed, and none is written where the turn read none.
 	Merges []record.BlockerMerge
+	// Tracks is what the turn read of the history and the attributed pull requests of each blocker
+	// the daemon records whose track was unknown (record.BlockerTrack), written as Merges are.
+	Tracks []record.BlockerTrack
 }
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }

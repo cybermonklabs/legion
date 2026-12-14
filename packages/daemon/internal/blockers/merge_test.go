@@ -14,16 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// mergedAt is when the blocker's pull request merged in these tests.
 var mergedAt = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 
-// mergedPull is a pull request merged into its repository's default branch at mergedAt.
 func mergedPull(number int) record.BlockerPullRequest {
 	return record.BlockerPullRequest{Repo: "other/repo", Number: number, State: record.PullRequestMerged,
 		Base: "trunk", DefaultBranch: "trunk", MergedAt: mergedAt}
 }
 
-// readMerge is a read of the blocker that Dispatch and the event log both answered.
 func readMerge(pulls ...record.BlockerPullRequest) *record.BlockerMerge {
 	return &record.BlockerMerge{Issue: "OTHER-9", ReadAt: mergedAt.Add(time.Hour), Known: true, HistoryKnown: true, PullRequests: pulls}
 }
@@ -386,15 +383,27 @@ func TestAMergeThatEndsAWaitLeavesTheRankDecisionBehind(t *testing.T) {
 	})
 }
 
+// knowTrack records what a read of blocker's Dispatch issue and event log found at seq: the issue in
+// status, never reopened from done, and attributed no pull request the record does not hold.
+func knowTrack(t *testing.T, tx pgx.Tx, records record.Store, blocker string, seq int64, status string) {
+	t.Helper()
+	if err := records.PutBlockerTrack(context.Background(), tx, record.BlockerTrack{Issue: blocker, Seq: seq, Status: status,
+		HistoryKnown: true, AttributionKnown: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A blocker the daemon records is judged from its own pull_requests rows, which GitHub's events
 // keep, with no read: its merge into the issue's default branch ends the wait, an open pull request
-// beside it holds the wait, and the mirror's reopen of the blocker from done after the merge holds
-// it again. The turn reads no merge of such a blocker, and a started issue that accepted the merge
-// as admission judged it keeps its slot when a pull request opens on the blocker's branch.
+// beside it holds the wait, and a reopen of the blocker from done after the merge, timed by its
+// event, holds it again. The turn reads no merge of such a blocker once its history and
+// attribution are known, and a started issue that accepted the merge as admission judged it keeps
+// its slot when a pull request opens on the blocker's branch.
 func TestARecordedBlockerIsJudgedFromItsPullRequestRecords(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	records := record.NewStore()
+	mirror := NewMirror(records, testProject)
 	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
 	const waiting, started, blocker = "LEGION-1", "LEGION-2", "LEGION-9"
 	pull := func(number int, state record.PullRequestState) record.PullRequest {
@@ -418,6 +427,7 @@ func TestARecordedBlockerIsJudgedFromItsPullRequestRecords(t *testing.T) {
 		if err := records.PutPullRequest(ctx, tx, pull(7, record.PullRequestMerged)); err != nil {
 			t.Fatal(err)
 		}
+		knowTrack(t, tx, records, blocker, 1, "verifying")
 		rows, err := Load(ctx, tx, records, testProject, []string{waiting})
 		if err != nil {
 			t.Fatal(err)
@@ -453,7 +463,8 @@ func TestARecordedBlockerIsJudgedFromItsPullRequestRecords(t *testing.T) {
 		if err := records.PutPullRequest(ctx, tx, pull(7, record.PullRequestMerged)); err != nil {
 			t.Fatal(err)
 		}
-		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: testProject, Seq: 2, Status: record.Carry("in_progress")}); err != nil {
+		knowTrack(t, tx, records, blocker, 1, "done")
+		if _, err := mirror.Apply(ctx, tx, intake.DispatchIssue{Key: blocker, Seq: 2, Status: "in_progress", At: mergedAt.Add(time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
 		rows, err := Load(ctx, tx, records, testProject, []string{waiting})
@@ -495,6 +506,7 @@ func TestALinkedPullRequestReopenedTakesNoSlotFromAStartedIssue(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		knowTrack(t, tx, records, blocker, 1, "verifying")
 		acceptAsAdmissionDoes(t, tx, records, now)
 		linked.State = record.PullRequestOpen
 		if err := records.PutPullRequest(ctx, tx, linked); err != nil {
@@ -530,6 +542,7 @@ func TestARecordedBlockersLinkedMergeCountsOnceItsDefaultBranchIsKept(t *testing
 			State: record.PullRequestMerged, HeadSHA: "head11", MergedAt: mergedAt}); err != nil {
 			t.Fatal(err)
 		}
+		knowTrack(t, tx, records, blocker, 1, "verifying")
 		judge := func() []string {
 			rows, err := Load(ctx, tx, records, testProject, []string{waiting})
 			if err != nil {
@@ -564,7 +577,6 @@ func seedDoneForeignBlocker(t *testing.T, tx pgx.Tx, records record.Store, start
 	}
 }
 
-// mergeReadsOf is the keys of the merges WaitedOn names.
 func mergeReadsOf(t *testing.T, tx pgx.Tx, records record.Store, now time.Time) []string {
 	t.Helper()
 	_, _, merges, err := WaitedOn(context.Background(), tx, records, testProject, nil, now)
@@ -679,6 +691,123 @@ func TestAnUnchangedNewerReadMovesTheFence(t *testing.T) {
 		}
 		if got := Unfinished(rows, "LEGION-1"); !slices.Equal(got, []string{"OTHER-9"}) {
 			t.Fatalf("the issue waits on %v, want OTHER-9: the newest read shows a pull request open", got)
+		}
+	})
+}
+
+// seedRecordedMergedBlocker records blocker as an issue the daemon runs, with one pull request
+// merged into its default branch at mergedAt, and waiting, a root that waits on it.
+func seedRecordedMergedBlocker(t *testing.T, tx pgx.Tx, records record.Store, waiting, blocker string) {
+	t.Helper()
+	ctx := context.Background()
+	seedMergeWaiter(t, tx, records, waiting, blocker, "verifying")
+	if err := records.PutIssue(ctx, tx, record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "verifying",
+		Phase: phase.Merging, Generation: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: blocker, Repo: "acme/widgets", Number: 7, Branch: "legion/" + blocker,
+		Base: "main", State: record.PullRequestMerged, HeadSHA: "head7", MergedAt: mergedAt}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func unfinishedOf(t *testing.T, tx pgx.Tx, records record.Store, waiting string) []string {
+	t.Helper()
+	rows, err := Load(context.Background(), tx, records, testProject, []string{waiting})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Unfinished(rows, waiting)
+}
+
+// A link of a recorded blocker the record holds no pull request of — its read pending, or refused
+// — names a pull request whose state is unread, and it holds the wait beside the merged one.
+func TestALinkWithNoReadPullRequestHoldsARecordedBlockersWait(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	const waiting, blocker = "LEGION-1", "LEGION-9"
+	for _, refused := range []record.LinkRefusal{"", record.LinkRefusedUnreadable} {
+		inTx(t, pool, func(tx pgx.Tx) {
+			seedRecordedMergedBlocker(t, tx, records, waiting, blocker)
+			knowTrack(t, tx, records, blocker, 1, "verifying")
+			if err := records.ReplacePullRequestLinks(ctx, tx, blocker, []record.PullRequestLink{{Issue: blocker, Repo: "acme/widgets", Number: 12, Refused: refused}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := unfinishedOf(t, tx, records, waiting); !slices.Equal(got, []string{blocker}) {
+				t.Fatalf("with a link refused %q and no pull request read of it, the blocker holds %s on %v, want %s", refused, waiting, got, blocker)
+			}
+		})
+	}
+}
+
+// Dispatch's pull requests of a recorded blocker are part of what it must merge: one the record
+// holds no row of has an unread state and holds the wait, and once Dispatch moves it off the issue
+// it holds nothing. Until a read of the issue says which pull requests Dispatch attributes to it,
+// the attribution is unknown and holds the wait, and the turn reads it.
+func TestDispatchsPullRequestOfARecordedBlockerHoldsUntilTheRecordHoldsIt(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	mirror := NewMirror(records, testProject)
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	const waiting, blocker = "LEGION-1", "LEGION-9"
+	inTx(t, pool, func(tx pgx.Tx) {
+		seedRecordedMergedBlocker(t, tx, records, waiting, blocker)
+		if got := unfinishedOf(t, tx, records, waiting); !slices.Equal(got, []string{blocker}) {
+			t.Fatalf("with Dispatch's pull requests of the blocker unknown it holds %s on %v, want %s", waiting, got, blocker)
+		}
+		if got := mergeReadsOf(t, tx, records, now); !slices.Equal(got, []string{blocker}) {
+			t.Fatalf("the turn reads the merges of %v, want %s: its attribution and history are unknown", got, blocker)
+		}
+		knowTrack(t, tx, records, blocker, 1, "verifying")
+		if got := mergeReadsOf(t, tx, records, now); len(got) != 0 {
+			t.Fatalf("with its history and attribution known the turn reads the merges of %v, want none", got)
+		}
+		attributed := intake.DispatchResultChanged{Key: blocker, Seq: 3, Attribution: &intake.PullRequestAttribution{Repo: "other/repo", Number: 20, Reached: true}}
+		if _, err := mirror.Apply(ctx, tx, attributed); err != nil {
+			t.Fatal(err)
+		}
+		if got := unfinishedOf(t, tx, records, waiting); !slices.Equal(got, []string{blocker}) {
+			t.Fatalf("with a pull request Dispatch attributes and the record holds no row of, the blocker holds %s on %v, want %s", waiting, got, blocker)
+		}
+		left := intake.DispatchResultChanged{Key: blocker, Seq: 4, Attribution: &intake.PullRequestAttribution{Repo: "other/repo", Number: 20}}
+		if _, err := mirror.Apply(ctx, tx, left); err != nil {
+			t.Fatal(err)
+		}
+		if got := unfinishedOf(t, tx, records, waiting); len(got) != 0 {
+			t.Fatalf("once Dispatch moved the pull request off the blocker, it holds %s on %v, want nothing", waiting, got)
+		}
+	})
+}
+
+// The reopen that voids a recorded blocker's earlier merge is timed by its Dispatch event, not by
+// when the daemon applied it: a merge after the reopen counts though the event is applied later.
+// A reopen the daemon saw only through a read, with no time, makes the history unknown, which
+// holds the wait until a read of the event log times it.
+func TestARecordedBlockersReopenIsTimedByItsEvent(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	mirror := NewMirror(records, testProject)
+	const waiting, blocker = "LEGION-1", "LEGION-9"
+	inTx(t, pool, func(tx pgx.Tx) {
+		seedRecordedMergedBlocker(t, tx, records, waiting, blocker)
+		knowTrack(t, tx, records, blocker, 1, "done")
+		if _, err := mirror.Apply(ctx, tx, intake.DispatchIssue{Key: blocker, Seq: 2, Status: "in_progress", At: mergedAt.Add(-time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if got := unfinishedOf(t, tx, records, waiting); len(got) != 0 {
+			t.Fatalf("with the merge after the reopen's event the blocker holds %s on %v, want nothing", waiting, got)
+		}
+		if _, err := mirror.Apply(ctx, tx, intake.DispatchIssue{Key: blocker, Seq: 3, Status: "done", At: mergedAt.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mirror.Apply(ctx, tx, intake.DispatchIssue{Key: blocker, Seq: 5, Status: "in_progress"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := unfinishedOf(t, tx, records, waiting); !slices.Equal(got, []string{blocker}) {
+			t.Fatalf("with a reopen seen only through a read the blocker holds %s on %v, want %s", waiting, got, blocker)
 		}
 	})
 }

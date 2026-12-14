@@ -661,7 +661,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, At: event.CreatedAt, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
@@ -929,7 +929,18 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		// A pull request reached the issue or left it, which can change the commits Dispatch
 		// compares each check's results with. Dispatch appends the event on each issue the move
 		// concerns, so this one is the event's issue.
-		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
+		var move struct {
+			Repo   string  `json:"repo"`
+			Number int     `json:"number"`
+			To     *string `json:"to"`
+		}
+		if err := json.Unmarshal(event.Payload, &move); err != nil || move.Repo == "" || move.Number <= 0 {
+			*unread = append(*unread, event.Type+" names no pull request")
+			move.Number = 0
+		}
+		reached := move.To != nil && *move.To == event.IssueKey
+		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq,
+			Attribution: &PullRequestAttribution{Repo: move.Repo, Number: move.Number, Reached: reached}}, nil
 	case "deploy.recorded":
 		// A new deploy of a program: Dispatch appends it on each open issue that holds a result,
 		// not retracted, of a live check that reads that program or names none, so this one is the

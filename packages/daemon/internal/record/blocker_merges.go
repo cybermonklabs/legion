@@ -45,10 +45,12 @@ type BlockerMerge struct {
 	// from, 0 where Dispatch answered none: a read at or past the mirror's sequence of the issue
 	// covers the issue as the mirror shows it (blockers.WaitedOn).
 	Seq int64
-	// Recorded says the merge was judged from the record of an issue the daemon holds
-	// (pull_requests, kept current by events) rather than from a read: no read refreshes it, and
-	// it is never stored.
+	// Recorded says the merge was judged from the record of an issue the daemon holds and from
+	// its track (DispatchIssuesOf, BlockerTrack) rather than from a stored read, and Done that the
+	// mirror showed the issue done when the tick chose to read it, for a started issue that lists
+	// it with no read covering its close (blockers.WaitedOn). Neither is stored.
 	Recorded bool
+	Done     bool
 }
 
 func (s *Postgres) PutBlockerMerge(ctx context.Context, tx pgx.Tx, merge BlockerMerge) error {
@@ -134,16 +136,18 @@ func scanBlockerMerge(key string, readAt *time.Time, known *bool, pulls []byte, 
 	return merge, nil
 }
 
-// recordedMerge is the merge of key, an issue the record holds, from what the record keeps of it
-// rather than from any read: each pull request recorded for it (pull_requests), its state, base
-// and merge time, which GitHub's pull-request events and the link reads keep current, the issue's
-// own default branch for a pull request of its own repository, and "" (unread, which holds the
-// wait) for one of another, and leftDone, when the mirror last applied a reading that moved the
-// issue out of done. pulls is DispatchIssuesOf's JSON of those pull requests.
-func recordedMerge(key string, pulls []byte, leftDone *time.Time) (*BlockerMerge, error) {
-	merge := &BlockerMerge{Issue: key, Known: true, HistoryKnown: true, Recorded: true}
-	if leftDone != nil {
-		merge.ReopenedAt = leftDone.UTC()
+// recordedMerge is the merge of key, an issue the record holds, from what the record keeps rather
+// than from a read of its pull requests: each pull request R14 names for it — those the record
+// holds of its task branches, those its links name, and those Dispatch attributes to it
+// (BlockerTrack.Attributed) — with the state, base and merge time of the record's row of it, which
+// GitHub's events and the link reads keep, and no state where the record holds no row of it, which
+// holds the wait. pulls is DispatchIssuesOf's JSON of them. historyKnown and reopened are the
+// track's last reopen from done, and attributionKnown says the track knows Dispatch's pull requests
+// of the issue: either unknown holds the wait.
+func recordedMerge(key string, pulls []byte, historyKnown bool, reopened *time.Time, attributionKnown bool) (*BlockerMerge, error) {
+	merge := &BlockerMerge{Issue: key, Known: attributionKnown, HistoryKnown: historyKnown, Recorded: true}
+	if reopened != nil {
+		merge.ReopenedAt = reopened.UTC()
 	}
 	var read []struct {
 		Repo          string           `json:"repo"`

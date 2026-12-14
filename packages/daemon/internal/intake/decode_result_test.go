@@ -12,8 +12,9 @@ import (
 // issue reads are each a fact of the issue Dispatch appends them on, which for a result is the
 // issue whose document holds the check, whichever issue the result was recorded on.
 // result.recorded carries its result id, its check, its verdict and its sequence;
-// result.retracted its result id, its check and its sequence, with no verdict; and
-// issue.pull_request_attribution_changed and deploy.recorded their issue and their sequence alone.
+// result.retracted its result id, its check and its sequence, with no verdict;
+// issue.pull_request_attribution_changed its issue, its sequence and the pull request that reached
+// the issue or left it; and deploy.recorded its issue and its sequence alone.
 // Each decodes the same from the live stream and from the issue's event log, which the boot
 // catch-up reads. A result event that names no result or no check still wakes its issue, with
 // what it could not read named.
@@ -48,12 +49,12 @@ func TestAResultEventIsAFactOfItsIssue(t *testing.T) {
 		name: "a pull request that reached the issue", eventType: "issue.pull_request_attribution_changed", actor: attribution,
 		payload: map[string]any{"repo": "acme/widgets", "number": 5, "url": "https://github.com/acme/widgets/pull/5",
 			"from": nil, "to": "LEGION-7", "source": "branch"},
-		want: DispatchResultChanged{Key: "LEGION-7", Seq: 12},
+		want: DispatchResultChanged{Key: "LEGION-7", Seq: 12, Attribution: &PullRequestAttribution{Repo: "acme/widgets", Number: 5, Reached: true}},
 	}, {
 		name: "a pull request that left the issue", eventType: "issue.pull_request_attribution_changed", actor: attribution,
 		payload: map[string]any{"repo": "acme/widgets", "number": 5, "url": "https://github.com/acme/widgets/pull/5",
 			"from": "LEGION-7", "to": "LEGION-9", "source": "link"},
-		want: DispatchResultChanged{Key: "LEGION-7", Seq: 12},
+		want: DispatchResultChanged{Key: "LEGION-7", Seq: 12, Attribution: &PullRequestAttribution{Repo: "acme/widgets", Number: 5}},
 	}, {
 		name: "a deploy of a program a live check reads", eventType: "deploy.recorded", actor: tester,
 		payload: map[string]any{"repo": "acme/widgets", "program": "widgets-api", "commit": commit,

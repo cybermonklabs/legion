@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 
@@ -14,29 +15,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// readMerges is the turn's read of whether each blocker among stored, a blocker the daemon does not
-// record, has merged its work: the merges blockers.WaitedOn names, each with the read the store
-// holds of it, a done one among them where a started issue lists it with nothing that says whether
-// it merged. Each blocker is read whole
-// (readMerge), from Dispatch's answer of it: the turn's own single read where it made one
-// (issues), else one read of the issue the turn saw in the project's listing, which names no pull
-// request. A blocker the turn neither read singly nor saw listed is one Dispatch does not serve
-// now, or one whose listing failed, and is read as the zero Issue, with no request: that holds the
-// wait, as every failed read does. The mirror handler writes what it returns (blockers.Mirror).
+// readMerges is the turn's read of each blocker among stored, the merges blockers.WaitedOn names,
+// each with what the store holds of it: of a blocker the daemon does not record, whether it has
+// merged its work (readMerge), a done one among them where a started issue lists it with nothing
+// that says whether it merged; of one it records (record.BlockerMerge.Recorded), its history and
+// the pull requests Dispatch attributes to it (readTrack). A blocker the turn first sees done is not
+// read: done finishes it, and if a started issue lists it, the next turn reads it as a done one
+// (record.BlockerMerge.Done). Each is read from Dispatch's answer of
+// it: the turn's own single read where it made one (issues), else one read of the issue the turn
+// saw in the project's listing, which names no pull request. A blocker the turn neither read singly
+// nor saw listed is one Dispatch does not serve now, or one whose listing failed, and is read as the
+// zero Issue, with no request: that holds the wait, as every failed read does. The mirror handler
+// writes what it returns (blockers.Mirror).
 func (w *workflowRuntime) readMerges(ctx context.Context, stored []record.BlockerMerge, issues map[string]dispatch.Issue,
 	observed []intake.IssueStatus,
-) []record.BlockerMerge {
+) ([]record.BlockerMerge, []record.BlockerTrack) {
 	if len(stored) == 0 {
-		return nil
+		return nil, nil
 	}
 	ctx = githubrate.WithCaller(ctx, callerBlockerMergeReads)
 	status := make(map[string]string, len(observed))
 	for _, seen := range observed {
 		status[seen.Key] = seen.Status
 	}
-	merges := make([]record.BlockerMerge, 0, len(stored))
+	var merges []record.BlockerMerge
+	var tracks []record.BlockerTrack
 	for _, held := range stored {
-		_, listed := status[held.Issue]
+		seen, listed := status[held.Issue]
+		if seen == "done" && !held.Done {
+			continue
+		}
 		issue, read := issues[held.Issue]
 		if !read && listed {
 			var err error
@@ -44,9 +52,40 @@ func (w *workflowRuntime) readMerges(ctx context.Context, stored []record.Blocke
 				w.log.Warn("the controller tick's read of a blocker's pull requests failed; it holds its waits until the next read", "issue", held.Issue, "error", err)
 			}
 		}
+		if held.Recorded {
+			if track, ok := w.readTrack(ctx, held.Issue, issue); ok {
+				tracks = append(tracks, track)
+			}
+			continue
+		}
 		merges = append(merges, w.readMerge(ctx, held, issue))
 	}
-	return merges
+	return merges, tracks
+}
+
+// readTrack is the turn's read of the history and the attributed pull requests of key, a blocker
+// the daemon records, from issue, Dispatch's answer of it, and its event log (intake.BlockerReopenedAt).
+// An answer that is no read of the issue gives nothing; one that names no pull request leaves the
+// attribution unknown, and an event log that cannot be read the history.
+func (w *workflowRuntime) readTrack(ctx context.Context, key string, issue dispatch.Issue) (record.BlockerTrack, bool) {
+	if issue.LastSeq == 0 {
+		return record.BlockerTrack{}, false
+	}
+	track := record.BlockerTrack{Issue: key, Seq: issue.LastSeq, Status: issue.Status, AttributionKnown: issue.PullRequestKnown}
+	if issue.PullRequest != nil {
+		track.Attributed = []record.BlockerPullRequest{{Repo: issue.PullRequest.Repo, Number: issue.PullRequest.Number}}
+	}
+	events, err := w.dispatch.EventsAfter(ctx, key, 0)
+	if err == nil {
+		track.ReopenedAt, err = intake.BlockerReopenedAt(events, issue.LastSeq, issue.Status)
+	}
+	if err != nil {
+		w.log.Warn("the controller tick could not read when a blocker it records was last reopened; it holds its waits until the next read", "issue", key, "error", err)
+		track.ReopenedAt = time.Time{}
+		return track, true
+	}
+	track.HistoryKnown = true
+	return track, true
 }
 
 // readMerge is the turn's read of one blocker's merge from issue, Dispatch's answer of it, at the

@@ -29,8 +29,8 @@ import (
 // (queueBasisSeedsOfOtherProjects), whose events the daemon never hears.
 func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time) {
 	eventID := fmt.Sprintf("controller-tick:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
-	observed, merges := w.observeWaitedOn(ctx)
-	fact := intake.ControllerTick{Observed: observed, Merges: merges}
+	observed, merges, tracks := w.observeWaitedOn(ctx)
+	fact := intake.ControllerTick{Observed: observed, Merges: merges, Tracks: tracks}
 	if _, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...); err != nil {
 		w.log.Warn("apply the controller wake tick failed", "error", err)
 	}
@@ -47,19 +47,20 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 // A failed read never costs the turn: it is logged and the tick is applied with whatever was
 // read, since the tick is also the controller's daily-report wake and the only wake a tree
 // waiting on a refused root claim gets.
-func (w *workflowRuntime) observeWaitedOn(ctx context.Context) ([]intake.IssueStatus, []record.BlockerMerge) {
+func (w *workflowRuntime) observeWaitedOn(ctx context.Context) ([]intake.IssueStatus, []record.BlockerMerge, []record.BlockerTrack) {
 	keys, parents, stored, err := w.waitedOn(ctx)
 	if err != nil {
 		w.log.Warn("the controller tick's read of what this project waits on failed", "error", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 	if len(keys) == 0 && len(parents) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	readings := make(map[string]intake.DispatchIssue)
 	issues := make(map[string]dispatch.Issue)
 	observed := w.sourceTodoReadings(ctx, w.readObserved(ctx, keys, parents, readings, issues), readings)
-	return observed, w.readMerges(ctx, stored, issues, observed)
+	merges, tracks := w.readMerges(ctx, stored, issues, observed)
+	return observed, merges, tracks
 }
 
 // waitedOn is the distinct keys of everything this daemon holds something back for, in one short
