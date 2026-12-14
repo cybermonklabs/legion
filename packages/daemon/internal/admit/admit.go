@@ -3394,6 +3394,14 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.markSlotWaits(ctx, tx, issues, slots, rows, facts); err != nil {
 		return 0, released, err
 	}
+	// Each issue this judgement finds started accepts the merge of each blocker it reads merged, so
+	// no later pull request or reopen of the blocker takes its slot (blockers.AcceptMerges). It is
+	// judged here, from the rows the line was built from and after the releases, so an issue whose
+	// wait the release found unfinished accepts nothing; an issue the promotion below starts
+	// accepts with its start.
+	if err := blockers.AcceptMerges(ctx, tx, a.store, rows, issues, record.OwnSlots(issues, slots), facts, nil); err != nil {
+		return 0, released, err
+	}
 	if err := a.tellChildrenFirst(ctx, tx, issues, facts); err != nil {
 		return 0, released, err
 	}
@@ -3445,6 +3453,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		rule := facts.Rule.OrMain()
 		held := record.HoldersOf(issues, slots)
 		stopped, opened, resumed := false, false, false
+		var promoted []record.Issue
 		moves.round()
 		for at, candidate := range line {
 			issue := candidate.Issue
@@ -3738,6 +3747,13 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			admitted++
+			promoted = append(promoted, issue)
+		}
+		// Each issue this round started or resumed accepts the merge of each blocker it started
+		// past, judged by the rows this round promoted it by: a later pull request or reopen of
+		// the blocker then takes no slot from it (blockers.AcceptMerges).
+		if err := blockers.AcceptMerges(ctx, tx, a.store, rows, nil, nil, facts, promoted); err != nil {
+			return admitted, released, err
 		}
 		// A resume, or a tree opened above whose design gate already stands open, releases
 		// members of its own tree that stood at admitted on the snapshot this round read and
@@ -3770,15 +3786,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	a.logWaits(ctx, waits)
 	if err := a.resumeSlottedWorkers(ctx, tx, issues, slots, facts, floor); err != nil {
-		return admitted, released, err
-	}
-	// Each issue that started or resumed on this pass, or runs, accepts the merge of each blocker
-	// it stands past by that merge, so no later pull request or reopen of the blocker takes its slot.
-	final, err := a.finalJudgement(ctx, tx)
-	if err != nil {
-		return admitted, released, err
-	}
-	if err := blockers.AcceptMerges(ctx, tx, a.store, final.rows, final.issues, record.OwnSlots(final.issues, final.slots), final.judgedFacts); err != nil {
 		return admitted, released, err
 	}
 	// A step leaving gates.design needs nothing here. A root left at admitted by a step that has

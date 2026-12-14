@@ -154,7 +154,7 @@ func acceptAsAdmissionDoes(t *testing.T, tx pgx.Tx, records record.Store, now ti
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := AcceptMerges(ctx, tx, records, rows, issues, own, facts); err != nil {
+	if err := AcceptMerges(ctx, tx, records, rows, issues, own, facts, nil); err != nil {
 		t.Fatal(err)
 	}
 }
