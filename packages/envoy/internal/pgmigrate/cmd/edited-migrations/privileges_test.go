@@ -370,6 +370,19 @@ func TestAnotherOwnersRunCodeResolvesAsAfterTheFile(t *testing.T) {
 			sql: `create function public.length(text) returns int language sql immutable as $$ select 41 $$;
 				insert into public.issues values (1);`},
 	})
+	judgeAsOwnersRole(t, []string{
+		"create table issues (id int); create table events (id int);",
+		`create function platform_sync() returns trigger language plpgsql as $$ begin delete from public.events where id::text = '4' || '\061'; return new; end $$;`,
+		"create trigger platform_sync after insert on issues for each row execute function platform_sync();",
+	}, records, []roleRow{
+		{name: "a setting that changes how the trigger's body reads its strings", sentinels: "events",
+			sql: `set standard_conforming_strings = off;
+				insert into public.issues values (1);`,
+			refusal: `the file changed setting standard_conforming_strings from "on" to "off"`},
+		{name: "a timeout the file sets", sentinels: "events",
+			sql: `set lock_timeout = '5s';
+				insert into public.issues values (1);`},
+	})
 }
 
 // A deferred trigger runs at the commit of a transactional file, in the file's session: platform's

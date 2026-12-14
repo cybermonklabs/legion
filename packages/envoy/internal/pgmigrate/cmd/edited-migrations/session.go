@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -35,6 +36,9 @@ type session struct {
 	// under afterPath, and no relation name to a temporary relation.
 	persistentDepth int
 	afterPath       string
+	// pinned are the session's settings as the runner's pin left them, before the file's first
+	// statement: a body that runs after the file runs under them there (persistent).
+	pinned map[string]string
 }
 
 type querier interface {
@@ -63,11 +67,68 @@ func (r *scratchRun) openSession(ctx context.Context, nonTransactional bool, own
 		return nil, fmt.Errorf("connect to the scratch database: %w", err)
 	}
 	s := &session{ctx: ctx, run: r, conn: conn, login: owner}
-	if err := s.ready(nonTransactional); err != nil {
+	err = s.ready(nonTransactional)
+	if err == nil {
+		s.pinned, err = s.settings()
+	}
+	if err != nil {
 		_ = conn.Close(context.Background())
 		return nil, err
 	}
 	return s, nil
+}
+
+// settings reads each setting of the session by its name.
+func (s *session) settings() (map[string]string, error) {
+	rows, err := s.q().Query(s.ctx, "select name, setting from pg_catalog.pg_settings")
+	if err != nil {
+		return nil, fmt.Errorf("read the settings: %w", err)
+	}
+	settings := map[string]string{}
+	var name, setting string
+	_, err = pgx.ForEachRow(rows, []any{&name, &setting}, func() error {
+		settings[name] = setting
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the settings: %w", err)
+	}
+	return settings, nil
+}
+
+// changesNoResult reports whether the setting name changes no row a statement reads or writes, so
+// a file may change it before it runs a body that runs after the file too: a timeout, which can
+// only refuse; a planner, cost or memory setting; a message or log setting; and search_path, whose
+// effect on names the session's reads compare with after the file (relation, functions).
+func changesNoResult(name string) bool {
+	for _, prefix := range []string{"enable_", "log_", "geqo", "jit", "max_parallel_", "parallel_"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	switch name {
+	case "search_path", "lock_timeout", "statement_timeout", "idle_in_transaction_session_timeout", "idle_session_timeout",
+		"transaction_timeout", "application_name", "client_min_messages", "work_mem", "maintenance_work_mem", "temp_buffers",
+		"hash_mem_multiplier", "effective_cache_size", "random_page_cost", "seq_page_cost", "cpu_tuple_cost",
+		"cpu_index_tuple_cost", "cpu_operator_cost", "from_collapse_limit", "join_collapse_limit", "cursor_tuple_fraction":
+		return true
+	}
+	return false
+}
+
+// unchangedSettings refuses a setting that the file changed from the runner's pin and that can
+// change what a body computes: the body runs under the pinned value after the file.
+func (s *session) unchangedSettings() error {
+	current, err := s.settings()
+	if err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(current)) {
+		if pinned, ok := s.pinned[name]; ok && current[name] != pinned && !changesNoResult(name) {
+			return fmt.Errorf("a function that runs after the file cannot run here: the file changed setting %s from %q to %q, and the function runs under %q after the file", name, pinned, current[name], pinned)
+		}
+	}
+	return nil
 }
 
 func (s *session) ready(nonTransactional bool) error {
@@ -251,10 +312,16 @@ func (s *session) outside(read func() error) error {
 
 // persistent runs read, a read of a body that runs after the file too, under afterPath there, with
 // each name resolved in the file's session (relation, functions). It refuses a relation name that
-// resolves to a temporary relation, and a name that resolves otherwise than it does after the file:
-// the body would act on one object here and on another after the file, and another owner's body
-// could take from the file's object which of its own rows to change.
+// resolves to a temporary relation, a name that resolves otherwise than it does after the file, and
+// a setting the file changed that can change what the body computes (unchangedSettings): the body
+// would act on one object, or compute another result, here than after the file, and another
+// owner's body could take from the file which of its own rows to change.
 func (s *session) persistent(afterPath string, read func() error) error {
+	if s.persistentDepth == 0 {
+		if err := s.unchangedSettings(); err != nil {
+			return err
+		}
+	}
 	outerPath := s.afterPath
 	s.persistentDepth++
 	s.afterPath = afterPath
