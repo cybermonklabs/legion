@@ -785,6 +785,7 @@ go_test(
         "podupdate_round_terms_test.go",
         "podupdate_sets_test.go",
         "podupdate_slot_wait_test.go",
+        "podupdate_state_read_floor_test.go",
         "podupdate_suspended_test.go",
         "podupdate_takeover_kept_test.go",
         "podupdate_test.go",

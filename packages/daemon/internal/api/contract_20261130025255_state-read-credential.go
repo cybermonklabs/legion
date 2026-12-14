@@ -15,11 +15,18 @@ package api
 // every project's issues, claims, repositories and intake records. The plugin of this contract
 // sends the credential on both reads (`packages/pi-shared/src/daemon-client.ts`'s `StateReader`):
 // a role its claim's, the controller its registration's. A plugin before this entry sends none and
-// is refused until it is relaunched onto the daemon's own plugin, which this entry's number makes
-// stale (the stale-plugin lane for an Oh My Pi role, the pod's update round for a Claude Code
-// role); the refusal is immediate rather than warned first, since what it closes is a read of a
-// private project's state. A caller's address and the contract it states choose the shape it is
-// served, as before, and never whether it is served. `POST /legion/v1/claims/owed` no longer
+// is refused at once rather than warned first, since what the refusal closes is a read of a private
+// project's state; such a role can still push and answer an update round, since the plugin's
+// `ready_for_update` reads neither. This entry's number makes that plugin stale, so the stale-plugin
+// lane relaunches an Oh My Pi role onto the daemon's own plugin. No relaunch reaches a Claude Code
+// role's plugin, the claude-envoy of the worker image its pod was made from, so this entry raises
+// the floor to itself (DaemonAPIFloor, version.go's floor rule): every issue pod made before it
+// records a contract below the floor, or none, so the drift read gives it the floor kind, which
+// breaks, and the daemon opens an update round over it at the pace `pod_update_max_open_rounds` and
+// `pod_update_rounds_per_minute` set. The round replaces the pod with one of the configured worker
+// image once its roles have answered, no turn runs and no reported background work runs, or at the
+// round's bound whatever they did. A caller's address and the contract it states choose the shape
+// it is served, as before, and never whether it is served. `POST /legion/v1/claims/owed` no longer
 // answers a claim the daemon has failed without the claim's secret: a failed claim holds none, so
 // the route refuses it claim.InvalidSecret, as every caller that cannot prove its claim (owed.go's
 // claimOwed); its answer of nothing owed stood on the unauthenticated state read this entry

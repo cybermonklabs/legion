@@ -101,6 +101,9 @@ func TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon(t *testing.T) {
 				want   int
 			}{
 				{"no credential", nil, http.StatusForbidden},
+				// A plugin of the release before states its own contract and sends no credential: the
+				// contract it states chooses the shape it would be served and never whether it is.
+				{"a plugin of the contract before this entry, with no credential", http.Header{pluginContractHeader: {strconv.Itoa(entryNumber(stateReadCredentialContract) - 1)}}, http.StatusForbidden},
 				{"an empty bearer", http.Header{"Authorization": {"Bearer "}}, http.StatusForbidden},
 				{"the operator token without its scheme", http.Header{"Authorization": {testOperatorToken}}, http.StatusForbidden},
 				{"another project's operator bearer", readerHeader("operator-bearer-of-another-project", ""), http.StatusForbidden},

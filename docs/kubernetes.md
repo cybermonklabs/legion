@@ -2912,7 +2912,15 @@ Roll it out in this order:
    Add `state_token_file` to each project's `legion.yaml` in the same change, naming the file step 1 mounted.
    The daemon refuses a state read without a credential from its first request.
    A role on an earlier plugin reads its record with no credential, so until it runs this release's plugin it cannot complete a step: the record read that comes before each `handoff_complete` answers the 403, and so do its `read_record` and the controller's `read_state`.
-   Its contract number is one above the release before, so every such role is moved onto this release's plugin: an Oh My Pi role when the stale-plugin lane relaunches it, a Claude Code role only when its pod's update round replaces the pod with one of the new worker image, since no relaunch reaches the claude-envoy of the pod it runs in.
+   Such a role can still push its work and answer an update round, since the plugin's `ready_for_update` reads neither the state nor a record.
+   The stale-plugin lane relaunches an Oh My Pi role onto this release's plugin, because the role registered with a contract below this release's.
+   No relaunch reaches a Claude Code role's plugin, which is the claude-envoy of the worker image its pod was made from, so this release raises the daemon API floor to its own contract entry (`DaemonAPIFloor`, [Contract discipline](#contract-discipline)).
+   Every issue pod made before this release records a contract below the floor, or none, so its drift read gives it the floor kind, which breaks, and the orphan sweep opens an update round over it, whatever backend its roles run on.
+   The rounds open as fast as `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` allow, and a project's pause holds an opening.
+   Each round asks the pod's roles to push their work and answer, and replaces the pod once every role it asks has answered, no turn runs and no role reports running background work, or at the round's bound, `pod_update_grace_minutes` (30 by default) after it opened, whatever the roles did.
+   The floor kind breaks the pod, so work a role has not pushed by then goes with the pod's disk, unless that disk is a kept volume ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
+   The pod that replaces it is made from `runtime.kubernetes.image` and records this release's contract, and its roles resume their sessions on this release's plugin, a Claude Code role on that image's claude-envoy.
+   A Claude Code role therefore completes no step from the daemon release until its pod's round has replaced its pod.
    Scripts that read `GET /legion/v1/state` with `curl` must send a bearer: `scripts/e2e/multi-repo-acceptance.sh` reads `LEGION_E2E_DAEMON_TOKEN_FILE`.
 
 **Rolling back.**
@@ -3927,7 +3935,7 @@ A release that breaks a pod with no record raises the floor above the first floo
 A release that raises no floor reaches each running issue pod at its idle release, when the issue's next pod is made on the configured image ([Idle release](#idle-release)).
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ("Pinning a release that drops what a running pod still uses" above).
 
-The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
+The contract floor is the `state-read-credential` entry (id 20261130025255), above the `reviewer-own-clone` entry (id 20261130013039) that held it before ([Rolling out the release that requires a credential of each state read](#rolling-out-the-release-that-requires-a-credential-of-each-state-read)).
 The reviewer starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
 Fresh and resumed reviewers use the ordinary workspace launch and backend session-resume paths.
 The reviewer can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
