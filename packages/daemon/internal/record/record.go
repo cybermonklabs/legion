@@ -4019,9 +4019,10 @@ type Store interface {
 	HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, projectToken, projectKey, issue string) ([]HolderClaim, error)
 	// AddParkedDecision keeps a relayed decision under the issue it was decided on, for the next
 	// start or catch-up of the tree that issue stands in, and says whether it kept it. A ref that
-	// issue already keeps keeps its newest decision: a later one, by At, replaces it, KEPT again, so
-	// a changes request the person has since followed with an approval of the same spec is not what
-	// the start names, and an earlier one is not kept.
+	// issue already keeps keeps its newest decision by Dispatch's order (EventMark.After): a later
+	// one, or another delivery of the same one, replaces it, so a changes request the person has
+	// since followed with an approval of the same spec is not what the start names, and an
+	// earlier one is not kept.
 	AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) (bool, error)
 	// ParkedDecisions is every decision owed to tree — every row whose issue stands in tree now,
 	// in any state — newest first, ties by ref. It is what the close of a tree reads: the tree

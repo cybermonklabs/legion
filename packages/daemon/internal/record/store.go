@@ -3351,19 +3351,34 @@ func keptCounts(row, owner string) string {
 // keptNameable is keptCounts for a kept decision, read through the issues row of its own issue.
 var keptNameable = builtSQL(keptCounts("kept", "owner"))
 
+// AddParkedDecision locks the row it writes over and judges the write in Go, since which of two
+// marks is the later is EventMark.After's rule and not one SQL can state: Dispatch's sequence where
+// both decisions carry one, since the times of two transactions can run backward against it.
 func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) (bool, error) {
-	tag, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version)
+	var at time.Time
+	var seq *int64
+	err := tx.QueryRow(ctx, `select at, seq from parked_decisions where issue = $1 and ref = $2 for update`,
+		decision.Issue, decision.Ref).Scan(&at, &seq)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return false, fmt.Errorf("read the decision %s kept on %s: %w", decision.Ref, decision.Issue, err)
+	default:
+		kept, next := scannedMark(seq, &at), EventMark{Seq: decision.Seq, At: decision.At}
+		if !next.After(kept) && !next.Same(kept) {
+			return false, nil
+		}
+	}
+	if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version)
 		values ($1, $2, $3, $4, $5, nullif($6::bigint, 0), $7, nullif($8::integer, 0))
 		on conflict (issue, ref) do update set decision = excluded.decision, actor = excluded.actor,
 		at = excluded.at, seq = excluded.seq, artifact = excluded.artifact, version = excluded.version,
-		claimed_by = null, held_by_claim = null, held_by_delivery = null
-		where parked_decisions.at <= excluded.at`,
+		claimed_by = null, held_by_claim = null, held_by_delivery = null`,
 		decision.Issue, decision.Ref, string(decision.Decision), decision.Actor, decision.At, decision.Seq,
-		decision.Artifact, decision.Version)
-	if err != nil {
+		decision.Artifact, decision.Version); err != nil {
 		return false, fmt.Errorf("keep the decision %s on %s: %w", decision.Ref, decision.Issue, err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return true, nil
 }
 
 func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error) {

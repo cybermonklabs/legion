@@ -20,16 +20,17 @@ const approvalTransitionRelease = "the release that makes approval one transitio
 // approval (readmitted_approvals). LEGION-902's and LEGION-903's specs stand open on LEGION-900's
 // basis at the version each registered, 5, which no person approved: a person approved version 2
 // of LEGION-902's own spec (kept_person_*), and nobody approved LEGION-903's. LEGION-904's spec
-// waits on LEGION-900's open request, closed at its person's approval of version 1. The queue holds
-// a seed of each gate kind, a design-gates publish, a resting-root notice, and a catch-up whose tree
-// states its `gates`.
+// waits on LEGION-900's open request, closed at its person's approval of version 1. LEGION-905's
+// spec carries the basis columns an earlier release left beside a person's own approval of version
+// 4, with its mark, which ended that basis. The queue holds a seed of each gate kind, a
+// design-gates publish, a resting-root notice, and a catch-up whose tree states its `gates`.
 //
 // After the migration design_approvals holds LEGION-900's spec at approved version 2,
 // LEGION-901's criteria with no approval, LEGION-902's spec at the person's version 2,
-// LEGION-903's with no approval and LEGION-904's at version 1, and nothing else; the gate's other
-// tables are gone. LEGION-900 stands at admitted with no wait, and LEGION-901 still waits on its
-// ask. The seeds, the publish and the notice are deleted, and the catch-up keeps its tree without
-// `gates` and decodes in this release.
+// LEGION-903's with no approval, LEGION-904's at version 1 and LEGION-905's at version 4, and
+// nothing else; the gate's other tables are gone. LEGION-900 stands at admitted with no wait, and
+// LEGION-901 still waits on its ask. The seeds, the publish and the notice are deleted, and the
+// catch-up keeps its tree without `gates` and decodes in this release.
 //
 // The way back, the last paragraph of the migration's header, leaves the schema as the release
 // before had it, takes the approval seed, the approval-unread notice and a catch-up's `approvals`
@@ -53,7 +54,8 @@ func TestTheApprovalTransitionConvertsTheGateAndRollsBack(t *testing.T) {
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 			('LEGION-902', 'LEGION-902', 'LEGION', 'root open on a basis', 'admitted', 1, 'in_progress', 'C', 1),
 			('LEGION-903', 'LEGION-903', 'LEGION', 'root open on a basis, unapproved', 'admitted', 1, 'in_progress', 'D', 1),
-			('LEGION-904', 'LEGION-904', 'LEGION', 'root pending on a basis', 'admitted', 1, 'in_progress', 'E', 1)`,
+			('LEGION-904', 'LEGION-904', 'LEGION', 'root pending on a basis', 'admitted', 1, 'in_progress', 'E', 1),
+			('LEGION-905', 'LEGION-905', 'LEGION', 'root past a basis', 'admitted', 1, 'in_progress', 'F', 1)`,
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at,
 			basis_issue, basis_artifact_id, basis_version, basis_approved_seq, basis_approved_at, basis_approver, basis_pending_ask,
 			kept_person_version, kept_person_seq, kept_person_at) values
@@ -62,7 +64,9 @@ func TestTheApprovalTransitionConvertsTheGateAndRollsBack(t *testing.T) {
 			('LEGION-903', 'spec', 'doc-903', 5, 5, null, null, 'LEGION-900', 'doc-900', 2, 7, '2026-12-12T09:00:00Z', 'user:alice', null,
 				null, null, null),
 			('LEGION-904', 'spec', 'doc-904', 2, 1, 31, '2026-12-10T09:00:00Z', 'LEGION-900', 'doc-900', 3, null, null, null, 'ask-900',
-				null, null, null)`,
+				null, null, null),
+			('LEGION-905', 'spec', 'doc-905', 4, 4, 41, '2026-12-13T09:00:00Z', 'LEGION-900', 'doc-900', 2, 7, '2026-12-12T09:00:00Z', 'user:alice', null,
+				2, 22, '2026-12-11T09:00:00Z')`,
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at) values
 			('LEGION-900', 'spec', 'doc-900', 3, 2, 7, '2026-12-12T09:00:00Z'),
 			('LEGION-900', 'decisions', 'doc-900-decisions', 1, 1, 8, '2026-12-12T09:30:00Z')`,
@@ -86,8 +90,8 @@ func TestTheApprovalTransitionConvertsTheGateAndRollsBack(t *testing.T) {
 		t.Fatalf("queue the catch-up the release before wrote: %v", err)
 	}
 	const gateRows = `select count(*)::text from design_gates`
-	if got := rowsAsText(t, st, gateRows); !slices.Equal(got, []string{"7"}) {
-		t.Fatalf("the gate rows before the upgrade = %q, want the seven seeded", got)
+	if got := rowsAsText(t, st, gateRows); !slices.Equal(got, []string{"8"}) {
+		t.Fatalf("the gate rows before the upgrade = %q, want the eight seeded", got)
 	}
 
 	if applied := migrateThrough(t, st, approvalTransitionVersion); applied != 1 {
@@ -104,12 +108,12 @@ func TestTheApprovalTransitionConvertsTheGateAndRollsBack(t *testing.T) {
 		{"the approvals", `select issue || ' ' || step || ' ' || artifact_id || ' ' || coalesce(approved_version::text, '-') || ' '
 			|| coalesce(approved_seq::text, '-') from design_approvals order by 1`,
 			[]string{"LEGION-900 spec doc-900 2 7", "LEGION-901 criteria doc-901-criteria - -", "LEGION-902 spec doc-902 2 21",
-				"LEGION-903 spec doc-903 - -", "LEGION-904 spec doc-904 1 31"}},
+				"LEGION-903 spec doc-903 - -", "LEGION-904 spec doc-904 1 31", "LEGION-905 spec doc-905 4 41"}},
 		{"the gate's tables", `select relname::text from pg_class where relnamespace = current_schema()::regnamespace
 			and relname in ('design_gates', 'readmitted_approvals', 'design_gate_verdict_boots') order by 1`, nil},
 		{"the waits", `select key || ' ' || phase || ' ' || coalesce(awaiting_ask, '-') || ' ' || coalesce(awaiting_since_seq::text, '-')
 			from issues order by key`, []string{"LEGION-900 admitted - -", "LEGION-901 awaiting_person ask-901 13",
-			"LEGION-902 admitted - -", "LEGION-903 admitted - -", "LEGION-904 admitted - -"}},
+			"LEGION-902 admitted - -", "LEGION-903 admitted - -", "LEGION-904 admitted - -", "LEGION-905 admitted - -"}},
 		{"the queue", `select kind || ' ' || coalesce(payload->>'kind', '') || ' ' || coalesce((payload -> 'catch_up') ? 'gates', false)::text
 			|| ' ' || coalesce(payload #>> '{catch_up,issues,0,key}', '-') from outbox order by id`,
 			[]string{"notice catch-up false LEGION-900"}},
@@ -150,7 +154,7 @@ func TestTheApprovalTransitionConvertsTheGateAndRollsBack(t *testing.T) {
 			from outbox order by id`, []string{"notice catch-up false"}},
 		{"the waits", `select key || ' ' || phase || ' ' || coalesce(awaiting_ask, '-') from issues order by key`,
 			[]string{"LEGION-900 admitted -", "LEGION-901 awaiting_person ask-901", "LEGION-902 admitted -", "LEGION-903 admitted -",
-				"LEGION-904 admitted -"}},
+				"LEGION-904 admitted -", "LEGION-905 admitted -"}},
 	} {
 		if got := rowsAsText(t, st, check.query); !slices.Equal(got, check.want) {
 			t.Fatalf("%s after the way back = %q, want %q", check.what, got, check.want)

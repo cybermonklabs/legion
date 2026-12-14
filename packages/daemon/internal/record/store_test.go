@@ -3487,13 +3487,14 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 	})
 }
 
-// A root keeps one relayed decision per Dispatch reference, the newest by its time: a later one
-// replaces it (an approval after a changes request of the same spec), an older one arriving late
-// does not, and the keep says which it did. A read names them all, newest first and ties by
-// reference, each with Dispatch's mark of it, the document reviewed and its version, and leaves
-// them; the forget of what a delivered start named deletes exactly those, so a decision kept on a
-// named reference since stays for the next start to name, with the document and the version it
-// was kept with, none where it was kept with none.
+// A root keeps one relayed decision per Dispatch reference, the newest by Dispatch's order (its
+// sequence where both carry one, else its time): a later one replaces it (an approval after a
+// changes request of the same spec), an older one arriving late does not, a sequence decides over
+// a time that runs backward against it, and the keep says which it did. A read names them all,
+// newest first and ties by reference, each with Dispatch's mark of it, the document reviewed and
+// its version, and leaves them; the forget of what a delivered start named deletes exactly those,
+// so a decision kept on a named reference since stays for the next start to name, with the
+// document and the version it was kept with, none where it was kept with none.
 func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -3511,6 +3512,10 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 		{ParkedDecision{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignChangesRequested, Actor: "user:alice", At: t0}, true},
 		{ParkedDecision{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second),
 			Seq: 12, Artifact: "artifact-210", Version: 3}, true},
+		{ParkedDecision{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignChangesRequested, Actor: "user:dave", At: t0.Add(3 * time.Second),
+			Seq: 11}, false},
+		{ParkedDecision{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(1500 * time.Millisecond),
+			Seq: 13, Artifact: "artifact-210", Version: 4}, true},
 		{ParkedDecision{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskResolved, Actor: "user:bob", At: t0.Add(time.Second)}, true},
 		{ParkedDecision{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:carol", At: t0.Add(-time.Second)}, false},
 	} {
@@ -3527,8 +3532,8 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 		must(t, err)
 	})
 	want := []ParkedDecision{
-		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second), Seq: 12,
-			Artifact: "artifact-210", Version: 3},
+		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(1500 * time.Millisecond), Seq: 13,
+			Artifact: "artifact-210", Version: 4},
 		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskResolved, Actor: "user:bob", At: t0.Add(time.Second)},
 	}
 	if len(named) != len(want) {
@@ -3557,7 +3562,7 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 			t.Fatal("a newer decision on the named spec was not kept")
 		}
 		must(t, records.ForgetKeptDecisions(ctx, tx, "LEGION-210", KeptDecisions{Decisions: []DecisionMark{
-			{Ref: spec, At: t0.Add(2 * time.Second)}, {Ref: ask, At: t0.Add(time.Second)}}}, 0))
+			{Ref: spec, At: t0.Add(1500 * time.Millisecond)}, {Ref: ask, At: t0.Add(time.Second)}}}, 0))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		left, err := records.ParkedDecisions(ctx, tx, "LEGION-210")
