@@ -9,7 +9,9 @@ package pmdoc
 //     go test -count=1 -run '^TestTouchingMarksProbeRender$' ./internal/dispatch/pmdoc/
 //   PROBE_IN=<markdowns.json> PROBE_OUT=<out.json> GOWORK=off \
 //     go test -count=1 -run '^TestTouchingMarksProbeParse$' ./internal/dispatch/pmdoc/
-// FromJSON is fixtures_test.go's, so this file must sit in the package's test build.
+// FromJSON is node_json.go's. At an older commit, such as one the probe compares with, it is
+// fixtures_test.go's, which only the package's test build compiles, so this file goes into the
+// copy as a test file.
 
 import (
 	"encoding/json"
