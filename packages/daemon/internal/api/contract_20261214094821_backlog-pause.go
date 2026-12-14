@@ -11,7 +11,7 @@ package api
 // record's `issues.backlog_paused_at`, `backlog_saved_at` and `backlog_save_failure`,
 // record.Issue.Backlog): absent where no pause stands; `savedAt` absent while the save has still
 // to succeed, during which the issue keeps its slot and `saveFailure` says why the last save
-// failed. The migration 20261214064144_backlog_pause adds the columns. Why: a paused issue runs no
+// failed. The migration 20261214120200_backlog_pause adds the columns. Why: a paused issue runs no
 // agent and, while its save fails, holds a slot, and without the key a reader of the state cannot
 // tell either from a fault. The owning architect's backlog
 // write on its child is set back like any other session's status write, with a notice that only a

@@ -1,4 +1,4 @@
--- 20261214064144_backlog_pause.up.sql — a move to backlog pauses an issue at its generation.
+-- 20261214120200_backlog_pause.up.sql — a move to backlog pauses an issue at its generation.
 --
 -- backlog_paused_at is the move; backlog_saved_at is when every working copy's unsaved work was on
 -- origin under the branches legion-saved/<KEY>/<copy>, its claims stopped and its pod released, null while
@@ -17,7 +17,7 @@
 -- alter table issues drop column if exists backlog_save_failure;
 -- alter table issues drop column if exists backlog_saved_at;
 -- alter table issues drop column if exists backlog_paused_at;
--- delete from schema_version where version = 20261214064144;
+-- delete from schema_version where version = 20261214120200;
 -- commit;
 alter table issues add column backlog_paused_at timestamptz;
 alter table issues add column backlog_saved_at timestamptz;
