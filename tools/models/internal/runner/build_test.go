@@ -233,3 +233,77 @@ func TestBuildGoLeavesRunsGoTestNothingToCompile(t *testing.T) {
 		t.Errorf("after the fill, with an absolute replacement, run's go test compiled %v, want the test main alone", got)
 	}
 }
+
+func TestBuildGoPreparesLeanArtifacts(t *testing.T) {
+	r, model, _ := leanFixture(t)
+	fuzzFixture(r, &model, t)
+	file(t, r.Root, "lean/go.mod", "module example.com/comparison\n\ngo 1.21\n")
+	file(t, r.Root, "lean/comparison_test.go", `package comparison
+
+import (
+	"fmt"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	header, err := os.ReadFile(".lake/build/cgo/include/lean/lean.h")
+	if err != nil || string(header) != "generated header" {
+		fmt.Fprintln(os.Stderr, "Lean header missing from Go test tree:", err)
+		os.Exit(2)
+	}
+	if _, err := os.Stat(os.Getenv("MODEL_EXE")); err != nil {
+		fmt.Fprintln(os.Stderr, "Lean executable missing:", err)
+		os.Exit(2)
+	}
+	os.Exit(m.Run())
+}
+
+func TestComparison(t *testing.T) { t.Fatal("cache fill ran a test") }
+`)
+	again := model.GoTests[0]
+	again.Name = "again"
+	tagged := again
+	tagged.Name, tagged.Tags = "tagged", []string{"other"}
+	model.GoTests = append(model.GoTests, again, tagged)
+	other := model.Model
+	other.ID = "other"
+	builds, goTests := 0, 0
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if slices.Equal(c.Args, []string{"lake", "build"}) {
+			builds++
+			file(t, c.Dir, ".lake/build/cgo/include/lean/lean.h", "generated header")
+			file(t, c.Dir, ".lake/build/bin/airlock-model", "")
+			return checker.Output{Text: "Build completed successfully.\n"}
+		}
+		if c.Args[0] == "go" && c.Args[1] == "test" {
+			goTests++
+		}
+		return checker.Capture(ctx, c)
+	}
+	if err := r.BuildGo(t.Context(), []manifest.Model{model.Model, other}); err != nil {
+		t.Fatal(err)
+	}
+	if builds != 2 || goTests != 4 {
+		t.Fatalf("Lean builds = %d, Go builds = %d; want one Lean build and two tag sets per model", builds, goTests)
+	}
+}
+
+func TestBuildGoStopsWhenLeanPreparationFails(t *testing.T) {
+	for name, code := range map[string]int{"no executable": 0, "lake exits 1": 1} {
+		t.Run(name, func(t *testing.T) {
+			r, model, _ := leanFixture(t)
+			fuzzFixture(r, &model, t)
+			r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if !slices.Equal(c.Args, []string{"lake", "build"}) {
+					t.Fatalf("started %v without a successful Lean build and executable", c.Args)
+				}
+				return checker.Output{Code: code, Text: "Build completed successfully.\n"}
+			}
+			err := r.BuildGo(t.Context(), []manifest.Model{model.Model})
+			if err == nil || !strings.Contains(err.Error(), "airlock: Lean build") {
+				t.Fatalf("BuildGo = %v, want the model's Lean preparation failure", err)
+			}
+		})
+	}
+}

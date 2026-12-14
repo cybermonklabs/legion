@@ -292,9 +292,8 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 // always runs at deep, so with run --depth deep what they share is the tree's workspace, the
 // depth's name, its Go inputs, seeds and cases; a run at ci gets the ci depth's name, Go inputs,
 // seeds and cases instead, and its Go inputs leave out the deep-only ones (manifest.InputAt). The
-// session's own environment and the executable differ: run's adds NO_COLOR, FORCE_COLOR and a
-// Quint run's pinned tools (run.go:76-90), and run passes the Lean executable, where BuildGo
-// starts from the caller's environment and passes none.
+// session's own environment differs: run adds NO_COLOR, FORCE_COLOR and a Quint run's pinned
+// tools, while BuildGo starts from the caller's environment. Both pass the Lean executable.
 func (s *session) goEnv(m manifest.Model, tree, exe string, depth manifest.Depth) checker.Env {
 	env := maps.Clone(s.env)
 	env["GOWORK"] = filepath.Join(tree, "go.work")

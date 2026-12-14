@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
 // BuildGo builds the test binary of each Go test of the models as run builds it - in a scratch tree
@@ -22,16 +23,20 @@ import (
 // every check compiles its test main again. The binary's TestMain runs, so the fill needs what each
 // TestMain needs at its start. It builds at the deep depth: goEnv gives the fill the tree's own
 // workspace, the depth's name, and the Go inputs, seeds and cases it gives run's check of the entry
-// at that depth. The fill does not get what run adds: NO_COLOR, FORCE_COLOR, a Quint run's pinned
-// tools and the Lean executable; it starts from the caller's environment. A package two entries
-// share, under the same tags, is built once. A fuzz build is left out: -fuzz instruments the build,
-// so its objects are cache entries of their own.
+// at that depth. Lean artifacts must exist before Go compiles packages that link them, and before
+// TestMain starts, so one Lean build supplies every test tree of that model. Different Lean models
+// keep separate Go builds because their native artifacts may differ. The fill starts from the
+// caller's environment without run's color settings or pinned Quint tools. A fuzz build is left
+// out: -fuzz instruments the build, so its objects are cache entries of their own.
 func (r Runner) BuildGo(ctx context.Context, models []manifest.Model) error {
 	if r.Capture == nil {
 		r.Capture = checker.Capture
 	}
 	if r.Packages == nil {
 		r.Packages = (&selection.Packages{Root: r.Root, Run: r.Capture}).List
+	}
+	if r.InstallLean == nil {
+		r.InstallLean = r.installLean
 	}
 	work, err := os.MkdirTemp("", "legion-models-")
 	if err != nil {
@@ -41,30 +46,59 @@ func (r Runner) BuildGo(ctx context.Context, models []manifest.Model) error {
 	// The deep depth copies every Go input, whichever depth then reads it; its seeds and cases are
 	// the ones the fill's TestMain sees.
 	s := session{Runner: r, work: work, env: checker.Environment(), options: Options{Depth: "deep"}}
-	built := map[[3]string]bool{}
+	built := map[[4]string]bool{}
 	for _, m := range models {
-		for _, test := range m.GoTests {
-			key := [3]string{filepath.Clean(test.Module), filepath.Clean(test.Package), strings.Join(slices.Sorted(slices.Values(test.Tags)), ",")}
-			if built[key] {
-				continue
-			}
-			built[key] = true
-			if err := s.buildGo(ctx, m, test); err != nil {
-				return fmt.Errorf("%s %s: %w", m.ID, test.Name, err)
-			}
+		if err := s.buildModelGo(ctx, m, built); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.GoTest) error {
-	tree, err := s.tree(ctx, m, treeOptions{test: &test})
+func (s *session) buildModelGo(ctx context.Context, m manifest.Model, built map[[4]string]bool) error {
+	var modelID, warm, exe string
+	if m.Kind == "lean" && len(m.GoTests) != 0 {
+		modelID = m.ID
+		if _, err := s.prepareModelTools(ctx, m, modelChecks{lean: true}, nil); err != nil {
+			return fmt.Errorf("%s: prepare Lean: %w", m.ID, err)
+		}
+		defer func() { s.leanEnv = nil }()
+		var err error
+		warm, err = s.tree(ctx, m, treeOptions{lean: true})
+		if err != nil {
+			return fmt.Errorf("%s: prepare Lean tree: %w", m.ID, err)
+		}
+		defer os.RemoveAll(warm)
+		_, result, builtExe, _, err := s.leanBuild(ctx, m, filepath.Join(warm, m.Dir))
+		if err != nil {
+			return fmt.Errorf("%s: Lean build: %w", m.ID, err)
+		}
+		if result.Status != verdict.Pass {
+			return fmt.Errorf("%s: Lean build did not pass: %s", m.ID, result.Detail)
+		}
+		exe = builtExe
+	}
+	for _, test := range m.GoTests {
+		key := [4]string{modelID, filepath.Clean(test.Module), filepath.Clean(test.Package), strings.Join(slices.Sorted(slices.Values(test.Tags)), ",")}
+		if built[key] {
+			continue
+		}
+		built[key] = true
+		if err := s.buildGo(ctx, m, test, warm, exe); err != nil {
+			return fmt.Errorf("%s %s: %w", m.ID, test.Name, err)
+		}
+	}
+	return nil
+}
+
+func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.GoTest, warm, exe string) error {
+	tree, err := s.tree(ctx, m, treeOptions{test: &test, warm: warm})
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tree)
 	pkg := selection.GoPackage(test.Package)
-	out := s.Capture(ctx, checker.Command{Args: buildGoCommand(test, pkg), Dir: filepath.Join(tree, test.Module), Env: s.goEnv(m, tree, "", m.Depths[s.options.Depth])})
+	out := s.Capture(ctx, checker.Command{Args: buildGoCommand(test, pkg), Dir: filepath.Join(tree, test.Module), Env: s.goEnv(m, tree, exe, m.Depths[s.options.Depth])})
 	if out.Problem != "" {
 		return fmt.Errorf("go test: %s", out.Problem)
 	}
