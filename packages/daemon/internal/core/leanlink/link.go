@@ -174,35 +174,41 @@ func (m Module) Load(state []byte) (*Handle, error) {
 
 // Step applies one encoded event to the handle's state and keeps the next state. It returns the
 // copy's encoding of the next state and the effects. After an error the handle holds no state.
+// Every read and write of the handle's state runs on the Lean thread, so calls on one handle from
+// several goroutines are applied one after another.
 func (h *Handle) Step(event []byte) ([]byte, error) {
-	if h.state == nil {
-		return nil, fmt.Errorf("leanlink: the handle of %s holds no state", h.m.Name)
+	if h.m.StepFn == nil {
+		return nil, fmt.Errorf("leanlink: %s exports no step", h.m.Name)
 	}
 	var out []byte
+	var err error
 	run(h.m.Name+" step", func() {
+		if h.state == nil {
+			err = fmt.Errorf("leanlink: the handle of %s holds no state", h.m.Name)
+			return
+		}
 		p, n := data(event)
 		pair := C.ll_step(h.m.StepFn, h.state, p, n)
 		h.state = nil
 		if pair == nil {
+			err = fmt.Errorf("leanlink: %s did not decode the event", h.m.Name)
 			return
 		}
 		h.state = C.ll_fst(pair)
 		out = copyBytes(C.ll_snd(pair))
 		C.ll_dec(pair)
 	})
-	if h.state == nil {
-		return nil, fmt.Errorf("leanlink: %s did not decode the event", h.m.Name)
-	}
-	return out, nil
+	return out, err
 }
 
 // Close drops the handle's state.
 func (h *Handle) Close() {
-	if h.state == nil {
-		return
-	}
-	run(h.m.Name+" close", func() { C.ll_dec(h.state) })
-	h.state = nil
+	run(h.m.Name+" close", func() {
+		if h.state != nil {
+			C.ll_dec(h.state)
+			h.state = nil
+		}
+	})
 }
 
 // RoundTrip has the copy decode a value of type number kind and encode it again.
