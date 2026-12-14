@@ -971,6 +971,51 @@ func (s *server) mentionResolutionFor(
 	return resumed, pending.ResolveError
 }
 
+// writeHoldingCommentOwners runs write in a transaction of its own that holds owners, the owners
+// of the comment lists its rows of comment_deliveries are on, from before it begins
+// (beginHolding), takes their locks first inside it, and commits it where write answers commit.
+// Each write of such a row raises its list's watermark at commit, in a deferred trigger, on the
+// list's one comment_watermarks row (migrations 20261106020619 and 20261213074229), and every
+// other writer of the list's comments, mentions and attempts holds the list's owner through its
+// commit; so a write holding the owners too finds that row free at its commit, and its wait for
+// another writer of the list is its wait for the owners, before its transaction begins. Beside an
+// earlier build, an owner call that finds an owner's row held rolls the transaction back and
+// answers a busy (store.HoldRowsBusy), and the write waits for that row holding nothing and runs
+// again (store.RetryHeld), on ctx, which bounds the waits.
+func writeHoldingCommentOwners[T any](ctx context.Context, s *server, owners []store.Owner, write func(pgx.Tx) (T, bool, error)) (T, error) {
+	var zero T
+	pool, err := s.readyPool()
+	if err != nil {
+		return zero, err
+	}
+	return store.RetryHeld(ctx, pool, func() (T, error) {
+		tx, err := s.beginHolding(ctx, store.HoldOwners(owners...))
+		if err != nil {
+			return zero, err
+		}
+		defer tx.Rollback(ctx)
+		if err := store.LockOwners(ctx, tx, owners...); err != nil {
+			return zero, err
+		}
+		answer, commit, err := write(tx)
+		if err != nil || !commit {
+			return answer, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return zero, err
+		}
+		return answer, nil
+	})
+}
+
+// commentListOwners is the owner of comment's list, which writeHoldingCommentOwners holds.
+func commentListOwners(comment model.Comment) []store.Owner {
+	if owner := store.OwnerOf(comment.IssueKey, comment.ArtifactID); owner != nil {
+		return []store.Owner{*owner}
+	}
+	return nil
+}
+
 // recordCommentDeliveryResolution writes onto the claimed attempt row, before a send, the
 // resolution that send is made with, renews the claim, and returns the row that write left and
 // the claim renewed. A pending attempt names the session its frame is going to, so the mentioned
@@ -990,6 +1035,10 @@ func (s *server) mentionResolutionFor(
 // that session or nothing at all: a listener that cannot answer - the outage this shape exists
 // for - must not un-name the session holding the frame, or that session's reply is refused for
 // the life of the comment.
+//
+// It writes in a transaction of its own, as every write a keyed request makes does, so the
+// request's commit mark hooks it (markRequestKeyCommitted), holding the comment's owner
+// (writeHoldingCommentOwners).
 func (s *server) recordCommentDeliveryResolution(
 	ctx context.Context,
 	comment model.Comment,
@@ -997,69 +1046,72 @@ func (s *server) recordCommentDeliveryResolution(
 	claim attemptClaim,
 	resolveError *string,
 ) (model.CommentDelivery, attemptClaim, bool, error) {
-	renewed := claim
-	// In a transaction of its own, as every write a keyed request makes is, so the request's
-	// commit mark hooks it (markRequestKeyCommitted).
-	tx, err := s.begin(ctx)
+	type recordedResolution struct {
+		row   model.CommentDelivery
+		claim attemptClaim
+		held  bool
+	}
+	recorded, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), func(tx pgx.Tx) (recordedResolution, bool, error) {
+		renewed := claim
+		row, err := scanCommentDelivery(tx.QueryRow(ctx, `
+			update comment_deliveries
+			set claimed_at = now(), delivery = $5, session_id = coalesce(session_id, $6), resolve_error = $7
+			where comment_id = $1 and target = $2 and attempt = $3
+			  and state = 'pending' and claimed_at = $4
+			returning `+commentDeliveryColumns+`, claimed_at`,
+			comment.ID, target.Target, claim.attempt, claim.claimedAt, target.Delivery, target.SessionID, resolveError,
+		), &renewed.claimedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return recordedResolution{row: model.CommentDelivery{
+				CommentID: comment.ID, Target: target.Target, Attempt: claim.attempt,
+				Delivery: target.Delivery, SessionID: target.SessionID,
+			}, claim: claim}, false, nil
+		}
+		if err != nil {
+			return recordedResolution{}, false, err
+		}
+		return recordedResolution{row: row, claim: renewed, held: true}, true, nil
+	})
 	if err != nil {
 		return model.CommentDelivery{}, claim, false, err
 	}
-	defer tx.Rollback(ctx)
-	recorded, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries
-		set claimed_at = now(), delivery = $5, session_id = coalesce(session_id, $6), resolve_error = $7
-		where comment_id = $1 and target = $2 and attempt = $3
-		  and state = 'pending' and claimed_at = $4
-		returning `+commentDeliveryColumns+`, claimed_at`,
-		comment.ID, target.Target, claim.attempt, claim.claimedAt, target.Delivery, target.SessionID, resolveError,
-	), &renewed.claimedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.CommentDelivery{
-			CommentID: comment.ID, Target: target.Target, Attempt: claim.attempt,
-			Delivery: target.Delivery, SessionID: target.SessionID,
-		}, claim, false, nil
-	}
-	if err != nil {
-		return model.CommentDelivery{}, claim, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.CommentDelivery{}, claim, false, err
-	}
-	return recorded, renewed, true, nil
+	return recorded.row, recorded.claim, recorded.held, nil
 }
 
 // holdCommentDeliveryClaim is the re-check of the claim a mention's sender holds on its attempt,
 // made after the copy rule and before the send (deliverResolvedCommentMention), the comment twin
 // of holdMessageDeliveryClaim: it renews that claim in one statement scoped to it, as the settle's
 // statements are, in a transaction of its own, as every write a keyed request makes is
-// (markRequestKeyCommitted). It answers the claim it renewed, and held = false, with claim
-// unchanged, when the claim is no longer this sender's: the attempt was answered, taken by
-// another sender, or settled by its post's delete meanwhile, and the settle that follows reads
-// which.
+// (markRequestKeyCommitted), holding the comment's owner (writeHoldingCommentOwners). It answers
+// the claim it renewed, and held = false, with claim unchanged, when the claim is no longer this
+// sender's: the attempt was answered, taken by another sender, or settled by its post's delete
+// meanwhile, and the settle that follows reads which.
 func (s *server) holdCommentDeliveryClaim(
 	ctx context.Context, comment model.Comment, target string, claim attemptClaim,
 ) (attemptClaim, bool, error) {
-	tx, err := s.begin(ctx)
+	type renewedClaim struct {
+		claim attemptClaim
+		held  bool
+	}
+	renewed, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), func(tx pgx.Tx) (renewedClaim, bool, error) {
+		renewed := claim
+		err := tx.QueryRow(ctx, `
+			update comment_deliveries set claimed_at = now()
+			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and claimed_at = $4
+			returning claimed_at
+		`, comment.ID, target, claim.attempt, claim.claimedAt).Scan(&renewed.claimedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return renewedClaim{claim: claim}, false, nil
+		}
+		if err != nil {
+			return renewedClaim{}, false, err
+		}
+		return renewedClaim{claim: renewed, held: true}, true, nil
+	})
 	if err != nil {
 		return claim, false, err
 	}
-	defer tx.Rollback(ctx)
-	renewed := claim
-	err = tx.QueryRow(ctx, `
-		update comment_deliveries set claimed_at = now()
-		where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and claimed_at = $4
-		returning claimed_at
-	`, comment.ID, target, claim.attempt, claim.claimedAt).Scan(&renewed.claimedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return claim, false, nil
-	}
-	if err != nil {
-		return claim, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return claim, false, err
-	}
-	return renewed, true, nil
+	return renewed.claim, renewed.held, nil
 }
 
 // deliverResolvedCommentMention delivers one mention of a comment: it claims an attempt in one
@@ -1274,7 +1326,7 @@ func (s *server) deliverResolvedCommentMention(
 	// attempt stays pending and unclaimed for the delivery sweep to send again while it waits for
 	// the role's holder (awaitMentionRoleHolder).
 	if outcome.roleNotKept {
-		waiting, released, err := s.awaitMentionRoleHolder(ctx, recorded, held)
+		waiting, released, err := s.awaitMentionRoleHolder(ctx, stored, recorded, held)
 		if err != nil || released {
 			return waiting, nil, err
 		}
@@ -1294,32 +1346,37 @@ func (s *server) deliverResolvedCommentMention(
 	return settled, nil, nil
 }
 
-// awaitMentionRoleHolder gives back this sender's claim on a refused role mention. The sweep
-// retries the same attempt under the mention's original key, with no extra receipt or copy.
-func (s *server) awaitMentionRoleHolder(ctx context.Context, attempt model.CommentDelivery, claim attemptClaim) (model.CommentDelivery, bool, error) {
-	tx, err := s.begin(ctx)
+// awaitMentionRoleHolder gives back this sender's claim on a refused role mention of comment,
+// holding the comment's owner (writeHoldingCommentOwners). The sweep retries the same attempt
+// under the mention's original key, with no extra receipt or copy.
+func (s *server) awaitMentionRoleHolder(
+	ctx context.Context, comment model.Comment, attempt model.CommentDelivery, claim attemptClaim,
+) (model.CommentDelivery, bool, error) {
+	type releasedClaim struct {
+		row      model.CommentDelivery
+		released bool
+	}
+	waiting, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), func(tx pgx.Tx) (releasedClaim, bool, error) {
+		row, err := scanCommentDelivery(tx.QueryRow(ctx, `
+			update comment_deliveries set claimed_at = null
+			where comment_id = $1 and target = $2 and attempt = $3
+			  and state = 'pending' and claimed_at = $4
+			  and created_at > now() - make_interval(secs => $5)
+			returning `+commentDeliveryColumns,
+			attempt.CommentID, attempt.Target, claim.attempt, claim.claimedAt, roleHolderWait.Seconds(),
+		))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return releasedClaim{}, false, nil
+		}
+		if err != nil {
+			return releasedClaim{}, false, err
+		}
+		return releasedClaim{row: row, released: true}, true, nil
+	})
 	if err != nil {
 		return model.CommentDelivery{}, false, err
 	}
-	defer tx.Rollback(ctx)
-	waiting, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries set claimed_at = null
-		where comment_id = $1 and target = $2 and attempt = $3
-		  and state = 'pending' and claimed_at = $4
-		  and created_at > now() - make_interval(secs => $5)
-		returning `+commentDeliveryColumns,
-		attempt.CommentID, attempt.Target, claim.attempt, claim.claimedAt, roleHolderWait.Seconds(),
-	))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.CommentDelivery{}, false, nil
-	}
-	if err != nil {
-		return model.CommentDelivery{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.CommentDelivery{}, false, err
-	}
-	return waiting, true, nil
+	return waiting.row, waiting.released, nil
 }
 
 // mentionWaitsFailure is what a try that waited for an earlier event answers the take-over loop:
