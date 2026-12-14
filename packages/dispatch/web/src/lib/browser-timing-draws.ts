@@ -378,12 +378,12 @@ export class BrowserDraws {
       output({ at, context: { render_source: RENDER_SOURCE.element } });
       return true;
     };
-    const drawn = (entry: ElementPaint, lower = since) => {
+    const drawn = (entry: ElementPaint) => {
       const { element, renderTime } = entry;
       if (
         isCurrent() &&
         Number.isFinite(renderTime) &&
-        renderTime > lower &&
+        renderTime > since &&
         element?.isConnected &&
         root.contains(element) &&
         (inboxOpen === undefined
@@ -453,10 +453,10 @@ export class BrowserDraws {
     );
     let timeout = setTimeout(finish, untilBound(started));
     // No completion runs synchronously from replay: the first sample judges completeness, once
-    // the caller has the watch's cancel handle. All entry checks still apply, from the press.
+    // the caller has the watch's cancel handle. The commit's lower bound and all live checks apply.
     for (const entry of inboxOpen?.held?.entries ?? []) {
       if (entry.element !== null && clipped?.has(entry.element)) continue;
-      drawn(entry, started);
+      drawn(entry);
     }
     return finish;
   }
