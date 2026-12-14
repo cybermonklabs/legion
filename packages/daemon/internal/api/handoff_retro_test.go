@@ -471,8 +471,8 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	}
 	done := lastCompletion(t, facts)
 	if done.Issue != key || done.Role != claim.RoleImplementer || done.Claim != implementer.token ||
-		done.Generation != run || done.Entry != start.Entry || done.HandoffRecord != unrated.HandoffID ||
-		done.HandoffVersion != unrated.HandoffVersion || done.Commit != unrated.Commit {
+		done.Generation != run || done.Entry != start.Entry || done.HandoffRecord != h.writtenRecord(unrated.Report).ID ||
+		done.Report != unrated.Report || done.Commit != unrated.Commit {
 		t.Fatalf("the phase completion = %+v, want the same report at entry %d of run %d", done, start.Entry, run)
 	}
 	if keys := completionKeys(t, h, key); len(keys) != 1 {

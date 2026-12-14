@@ -129,9 +129,11 @@ type HandoffCompleteResponse struct{}
 // handoffComplete is the completion route: it answers the call (answerCompletion) and writes one
 // line in the daemon's log for that answer, `api: handoff completion answered`, naming the issue,
 // the role and the claim of the grant the call redeemed (empty for a call refused before it
-// redeemed one), the handoff record the daemon wrote for it (none where it wrote none) and the
-// commit the call named, the status and the refusal code it was answered with, took from arrival
-// to answer, and the next-step worker it queued (started).
+// redeemed one), as `handoffId` and `handoffVersion` the handoff record the daemon wrote for it
+// (empty and 0 where it wrote none), the key the line has always named the completion's record by,
+// so a reader of the log reads lines of every release alike, and the commit the call named, the
+// status and the refusal code it was answered with, took from arrival to answer, and the
+// next-step worker it queued (started).
 // Every return of answerCompletion writes its answer through the one
 // completionAnswer, so every answer is one line and one call is one line: a client's retry is a
 // line of its own, which is how a reader of the log counts the requests one tool call made. The
@@ -144,7 +146,7 @@ func (s *server) handoffComplete(w http.ResponseWriter, r *http.Request) {
 	answer := &completionAnswer{ResponseWriter: w}
 	grant, req, started, recorded := s.answerCompletion(answer, r)
 	s.log.Info("api: handoff completion answered", "issue", grant.Issue, "role", grant.Role, "claim", grant.Claim,
-		"handoffRecord", recorded.ID, "handoffVersion", recorded.Version, "commit", req.Commit,
+		"handoffId", recorded.ID, "handoffVersion", recorded.Version, "commit", req.Commit,
 		"status", answer.answered(), "code", answer.code, "took", time.Since(began), "started", started)
 }
 

@@ -697,7 +697,7 @@ func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, re
 	t := r.t
 	t.Helper()
 	if word != "" {
-		req.HandoffID, req.HandoffVersion = r.writeHandoffOf(issue, c.session, word)
+		req.Report = handoffReport(issue, c.session, word)
 	}
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the %s's completion of %s = %d %s, want 200", c.role, issue, status, body)
@@ -958,40 +958,16 @@ func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved created
 	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", id), string(event))
 }
 
-// writeHandoff is writeHandoffOf the walk's issue.
-func (r *stepRecordsRig) writeHandoff(session, word string) (string, int) {
-	r.t.Helper()
-	return r.writeHandoffOf(r.key, session, word)
+// report is handoffReport of the walk's issue.
+func (r *stepRecordsRig) report(session, word string) string {
+	return handoffReport(r.key, session, word)
 }
 
-// writeHandoffOf writes issue's handoff record of word under session, its body the record's
-// schema, phase, issue and a summary naming session (writeHandoffBodyOf), and answers its id and
-// version.
-func (r *stepRecordsRig) writeHandoffOf(issue, session, word string) (string, int) {
-	r.t.Helper()
-	body := fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
-	return r.writeHandoffBodyOf(issue, session, word, body)
-}
-
-// writeHandoffBodyOf writes issue's handoff record of word under session with body, as
-// `dispatch handoff-write` does with the agent's bearer (agent), and answers its id and version.
-func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (string, int) {
-	t := r.t
-	t.Helper()
-	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+word, map[string]any{
-		"actor": map[string]string{"kind": "session", "id": session}, "body": body,
-	})
-	if status != http.StatusCreated {
-		t.Fatalf("write the %s handoff of %s as %s = %d %s, want 201", word, issue, session, status, answer)
-	}
-	var written struct {
-		ID      string `json:"id"`
-		Version int    `json:"version"`
-	}
-	if err := json.Unmarshal(answer, &written); err != nil || written.ID == "" {
-		t.Fatalf("decode the written handoff %s: %v", answer, err)
-	}
-	return written.ID, written.Version
+// handoffReport is the report of word a completion of issue by session carries, which the daemon
+// writes as the handoff record under session: one JSON object naming the record's schema, the
+// phase, the issue and session.
+func handoffReport(issue, session, word string) string {
+	return fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
 }
 
 func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
