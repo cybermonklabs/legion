@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -315,6 +316,7 @@ func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...
 	}
 	w.engine = workflow.New(record.NewStore(), cfg, log)
 	w.handlers = []intake.Handler{w.engine}
+	w.runner = workflowcore.Runner(pool, workflowcore.New(record.NewStore(), w.engine)).WithClock(w.engine)
 	rig.w = w
 	return rig
 }
