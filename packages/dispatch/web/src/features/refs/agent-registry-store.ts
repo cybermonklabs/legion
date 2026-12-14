@@ -89,9 +89,10 @@ class RegistryPage extends Subscribed {
   #stale = false;
   #telling = false;
   #awaiting = 0;
-  // Each view's chunk array, kept across every cut that leaves its chunks as they were, so an
-  // external-store reader sees a change only where one of its own chunks changed: a new name in
-  // another chunk would otherwise draw every reader on the page again.
+  // Each view's chunk array, kept while every chunk it holds stays the same array: a cut that
+  // changes a chunk drops the views holding it and keeps the rest, so an external-store reader
+  // sees a change only where one of its own chunks changed, and a new name in another chunk does
+  // not draw every reader on the page again.
   #views = new Map<string, readonly (readonly string[])[]>();
   // Readers of the polling mode must not subscribe to every change in page membership.
   readonly full = new ReaderCount();
@@ -182,12 +183,11 @@ class RegistryPage extends Subscribed {
     }
     const ordered = [...indices].sort((left, right) => left - right);
     const view = ordered.join(",");
-    const kept = this.#views.get(view);
-    if (kept?.every((chunk, at) => chunk === this.#chunks[ordered[at]])) {
-      return kept;
+    let chunks = this.#views.get(view);
+    if (chunks === undefined) {
+      chunks = ordered.map((index) => this.#chunks[index] ?? []);
+      this.#views.set(view, chunks);
     }
-    const chunks = ordered.map((index) => this.#chunks[index] ?? []);
-    this.#views.set(view, chunks);
     return chunks;
   }
 
@@ -242,6 +242,10 @@ class RegistryPage extends Subscribed {
     this.#chunks = chunks;
     this.#chunkOf = new Map(chunks.flatMap((chunk, index) => chunk.map((value) => [value, index])));
     this.#poll = { ...this.#poll, chunks };
+    for (const [view, held] of this.#views) {
+      const indices = view === "" ? [] : view.split(",").map(Number);
+      if (!held.every((chunk, at) => chunk === chunks[indices[at]])) this.#views.delete(view);
+    }
   }
 }
 
