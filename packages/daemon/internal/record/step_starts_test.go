@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // runStart is the start of a run of place by agent at at, raising no entry, whose record names
@@ -757,6 +758,35 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The SQL map of a role to the phase its step runs as (stepRolePhasesSQL), which the issue's read
+// takes for the role of a plan step (standsAtStepSQL) as for the role of a run (stepRoleSQL,
+// stepStandsFence), answers in the database what plan.RunsAs answers in Go for each of Legion's roles
+// of a step and for a role the deployment defines. The empty role is left out: no plan step holds
+// it (plan.ParseSteps), and the map reads it as the role of a run no plan step named, which runs as
+// no phase (pods.RunPhase). So is architect, the role of the owner's acceptance run, which the map
+// reads as accepting: plan.Validate refuses it as the role of a plan step.
+//
+// The fault it catches is a map that drifts from RunsAs: its control is the map reading every role
+// it does not list as implementing, which fails the deployment's role.
+func TestTheStepRolePhaseSQLRunsEachRoleAsPlanRunsAs(t *testing.T) {
+	t.Parallel()
+	roles := []string{"checker"}
+	for _, role := range plan.BuiltinRolesInOrder() {
+		roles = append(roles, role.Name)
+	}
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		for _, role := range roles {
+			var got string
+			if err := tx.QueryRow(t.Context(), `select coalesce(case $1::text`+string(stepRolePhasesSQL)+`, '')`, role).Scan(&got); err != nil {
+				t.Fatalf("the phase the SQL map runs the role %s as: %v", role, err)
+			}
+			if want := string(plan.RunsAs(role)); got != want {
+				t.Errorf("the SQL map runs the role %s as %q, want %q, as plan.RunsAs runs it", role, got, want)
+			}
+		}
+	})
 }
 
 // A step that started under the release before has no run. The daemon's boot opens its run
