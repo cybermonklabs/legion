@@ -270,6 +270,7 @@ go_test(
         "gate_basis_wire_test.go",
         "gate_step_test.go",
         "gated_steps_test.go",
+        "handler_chain_test.go",
         "handoff_base_test.go",
         "handoff_check_look_id_test.go",
         "handoff_check_named_test.go",
