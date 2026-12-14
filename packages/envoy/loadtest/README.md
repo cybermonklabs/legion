@@ -5632,21 +5632,32 @@ build accepts the head's database, since its migration runner judges only the ve
 file of (`pgmigrate.Reconcile`) and every migration the head holds past main's only widens the
 schema, the rule a rolling release already keeps (`cmd/dispatch/README.md`, "A migration must
 leave the release before it able to read and write the schema"). A second restored copy for main
-would read rows the measured window never wrote, under another cache. Once each boot's warm-up of
-its comment lists has logged its end (600 s at most), the issue with the most comments and the
-issue at the median are read as the web app sends the read (its session cookie,
+would read rows the measured window never wrote, under another cache. Nothing is timed until each
+boot has logged the end of its warm-up of its comment lists (600 s at most); a build that logs
+none stops the step with that problem, since its warm-up would build lists beside the timed reads.
+The large list is the largest of the five issues with the most comments that both builds keep: a
+list charged past the kept lists' bound is built whole on every read, so each candidate is read
+once at each server, one comment is written, and the read after it must take the kept list's
+update at both; each larger list passed over is named with the build that did not keep it. That
+list and the issue at the median are read as the web app sends the read (its session cookie,
 `Dispatch-Trees: 1`, gzip), once at each server to keep the list, then in three forms, the two
 servers in turn: the read after one comment written through the head's server (40 rounds), which
 builds the list from the one kept (`updateCommentList`), the path the fix changes; the web app's
 revalidation with the ETag it holds, a 304 (200 rounds); and a read without the tag, the kept
-answer (200 rounds). Each read's median, p90 and statements per read (each top-level statement's
-median calls in `pg_stat_statements` around the read, so a server loop's statement beside a few
-reads counts for none) are kept per list and server, with round trips per read (one a statement,
-since the read path sends no batch) and the head/main ratio. The summary reports them under
-`comment_list_speed`, the read after a write first, and flags each form whose median the head
-reads more than 1.2 times main's on the large list; it counts them for nothing. The timed reads
-have a bound of their own (1200 s), and the step's whole bound (`comment_list_s` of
-`post-window-bounds`) is in the diagnostic Job's deadline.
+answer (200 rounds). A read counts only where it answered its form's status by its form's path,
+told by the statements it ran in `pg_stat_statements`, matched by the text both builds share: the
+read after a write must run the update's read of the comments marked past the kept list and no
+whole build of the owner's comments; the read without the tag must run neither. A round counts
+only where both servers' reads count, and a form is timed only where every round of the read after
+a write and 95 % of the others count; otherwise it is named and left without figures. Over the
+counted rounds alone, each read's median, p90 and statements per read (each top-level statement's
+median calls around the read, so a server loop's statement beside a few reads counts for none) are
+kept per list and server, with round trips per read (one a statement, since the read path sends
+no batch) and the head/main ratio. The summary reports them under `comment_list_speed`, the read
+after a write first, and flags each timed form whose median the head reads more than 1.2 times
+main's on the large list; it counts them for nothing. The timed reads have a bound of their own
+(1200 s), and the step's whole bound (`comment_list_s` of `post-window-bounds`) is in the
+diagnostic Job's deadline.
 
 The storage gate stops a drive in its first minutes: the embedding commit's time per block read,
 taken from `pg_stat_statements` alone as the analysis takes it, must be no faster than
@@ -6346,6 +6357,33 @@ holder. The proof's event and tuple watermarks are read again at the pause, so t
 transaction cannot satisfy that proof. The holder keeps the lock 8 s after the waiter appears,
 as for every other site. The proxy pauses only while the holder takes its lock, not for those
 8 s; it does not extend Dispatch's 5 s listener-call window.
+
+Five more delivery sites drive the writers of a comment list's rows that took no owner lock and,
+at `cceaaed0`, waited at their commit for the list's watermark row (`comment_watermarks`, raised by
+the deferred watermark triggers) inside their transaction; the head takes the list owner's lock
+before `BEGIN` (`writeHoldingCommentOwners`). Each holder (`watermark-row`) holds, in one
+transaction, the issue's owner lock and then its watermark row `for update`, so the base's writer
+runs its update and waits on the row at its commit, and the head's queues on `owner_lock_hold`
+outside any transaction and writes after the release in another virtualtransaction; a waiter on the
+row pairs with its captured write of the row, a waiter on the owner key with its write under it.
+`delivery-resolution` holds a mention's Retry at its lookup of the session
+(`GET /v1/registry/<session>`), after its claim, so `recordCommentDeliveryResolution` is the first
+write to reach the hold; it completes once the Retry's attempt records its session.
+`mention-role-wait` holds the Retry's `POST /v1/messages/send` and answers it as the listener
+answers a marked send that kept nothing (404, `role_not_kept`), so `awaitMentionRoleHolder` gives
+the claim back; it completes once that attempt is pending and unclaimed. Three sites hold a lane
+of the mention sender: a first comment's send stays at the proxy until the site ends, and a second
+comment mentioning the same session queues behind it, claimed. `mention-claim-refresh` waits for
+the sender's refresh of that claim, every 20 s (`refreshMentionClaims`), and completes once the
+claim was written after the hold. `mention-claim-release` stops the auxiliary server: its drain
+gives back the claim of the send it never started (`releaseMentionClaims`) under a 5 s bound of
+its own (`mentionReleaseTimeout`), so its hold drive completes with the claim kept and its second
+drive, released 2 s after the wait is seen, with the claim given back. `mention-queued-claim`
+writes the second comment under an `Idempotency-Key`, stops the auxiliary server so its drain
+leaves that attempt owed, boots it again, and sends the keyed repeat (`replayComment`,
+`claimQueuedMention`); it completes once the attempt is claimed after the hold, or sent. Until the
+diagnostic measures them, each takes the measured time of the drive most like it in the schedule
+(`timedLike`) and stays missing for a counted run.
 
 Three more sites exercise an ask's Rewrite on the auxiliary Dispatch: starting the rewrite,
 applying it, and recording a failed rewrite. The auxiliary process enables the existing

@@ -38,12 +38,19 @@ import {
   type CommentListIO,
   type CommentListRead,
   type ContentionRecord,
+  call,
   catalogIndex,
   changedWindowMarkdown,
+  chooseKeptList,
   claimCommitCase,
+  commentListFormPair,
+  commentListKept,
+  commentListReach,
   commentListRead,
   commentListRecord,
+  commentListRequired,
   commentListSpeedSummary,
+  commentListUnwarmed,
   DECISIONS_STEP_HELD,
   type DrainPoll,
   drainSettled,
@@ -82,6 +89,7 @@ import {
   reconcileProblems,
   rollbackLines,
   rollbackTable,
+  rowHoldStatements,
   runSiteCleanups,
   SampleOutput,
   type SearchExclusionRecord,
@@ -94,6 +102,7 @@ import {
   setupSite,
   shutdownProblems,
   siteBounds,
+  startListenerGate,
   statementExecutions,
   statementLogWitness,
   storageGate,
@@ -744,7 +753,12 @@ function pacedSamples(
  * its committed write of that row (rowLockOf).
  */
 function contentionOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared") {
-  const cursor = site.lock === "cursor" || site.lock === "claim" || site.lock in ROW_TABLES;
+  // A watermark row's holder holds the issue's owner too: the head's writer asks for that key
+  // before its transaction (rowHoldStatements), the base's waits on the row at its commit.
+  const cursor =
+    site.lock === "cursor" ||
+    site.lock === "claim" ||
+    (site.lock in ROW_TABLES && !(site.lock === "watermark-row" && pairing === "separate"));
   return {
     samples: 600,
     first_us: LOAD_END + 0.5 * S,
@@ -1030,6 +1044,7 @@ const HEAD_STATEMENTS: Record<string, string> = {
     "insert into merge_window_merge_groups as kept (repo, head_sha, head_ref, base_sha) values ($1, $2, $3, $4) on conflict (repo, head_sha) do update set head_ref = excluded.head_ref",
   "merge-bot-judgement-row": "select 1 from merge_bot_judgements where repo = $1 for update",
   "merge-bot-outcome-claim": "select pg_advisory_lock(hashtext('merge_bot_outcome_claims:' || $1))",
+  "watermark-row": "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
 };
 
 /** sites is the plan's sites; the plan is read once the inputs are written. */
@@ -2786,6 +2801,8 @@ const BASE_STATEMENTS: Record<string, string> = {
     "select judgement from merge_bot_judgements where repo = $1 for update",
   "merge-bot-outcome-claim":
     "select pg_advisory_xact_lock(hashtext('merge_bot_outcome_claims:' || $1))",
+  "watermark-row":
+    "update comment_deliveries d set claimed_at = now() from unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[]) as queued(comment_id, target, attempt, claimed_at) where d.comment_id = queued.comment_id",
   cursor: "select event_id from suggestion_outcome_cursor for update",
 };
 
@@ -13393,23 +13410,30 @@ test("F9: the diagnostic's cases after the window are judged by no window analys
   expect(summary.comment_list_speed.problems).toEqual([
     "the run holds no comment-list-speed.json: the comment-list read was not timed against main",
   ]);
-  const slower = (ms: number): CommentListRead[] =>
-    [ms, ms, ms].map((one) => ({ status: 200, ms: one, bytes: 1, statements: null }));
+  // Each read took its form's path: the basis, and after a write the update of the kept list too.
+  const slower = (ms: number, update = false): CommentListRead[] =>
+    [ms, ms, ms].map((one) => ({
+      status: 200,
+      ms: one,
+      bytes: 1,
+      statements: (update ? { "10": 1, "12": 1 } : { "10": 1 }) as Record<string, number>,
+    }));
   const timed = commentListRecord(
     { which: "large", key: "LWP-1", comments: 4000 },
     {
       forms: {
-        "after-write": { head: slower(30), main: slower(20) },
+        "after-write": { head: slower(30, true), main: slower(20, true) },
         revalidate: {
           head: slower(1).map((read) => ({ ...read, status: 304 })),
           main: slower(1).map((read) => ({ ...read, status: 304 })),
         },
         kept: { head: slower(4), main: slower(4) },
       },
-      queries: new Map(),
+      queries: commentListQueries(),
       writes: 3,
       stopped: null,
-    }
+    },
+    { "after-write": 3, revalidate: 3, kept: 3 }
   );
   writeFileSync(
     join(dir, "comment-list-speed.json"),
@@ -14236,14 +14260,44 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
 }, 20_000);
 
 /**
+ * The statements a comment-list read runs, as pg_stat_statements kept their texts when a Postgres
+ * 18 ran the builds' statements (comment_queries.go, comment_list_rows.go), their column lists cut:
+ * the list's basis, which every read reads; the whole build's read of the owner's comments; the
+ * update's read of the comments marked past the kept list, and its read of those comments.
+ */
+const COMMENT_LIST_TEXTS = {
+  basis:
+    "select coalesce(w.seq, $2) from (values ($3)) as one(x) left join (select seq, xmin from comment_watermarks where issue_key = $1) w on true",
+  whole:
+    "select id::text, issue_key, body, created_at from comments where issue_key = $1 and ($2 = $3 or anchor->>$4 = $2) order by created_at, id",
+  marks:
+    "select coalesce(w.seq, $3), array(select m.comment_id from comment_list_marks m where m.issue_key = $1 and m.seq > $2 order by m.comment_id) from (values (1)) as one(x) left join (select seq, xmin from comment_watermarks where issue_key = $1) w on true",
+  among:
+    "select id::text, issue_key, body, created_at from comments where issue_key = $1 and ($2 = $4 or anchor->>$5 = $2) and id = any($3::uuid[]) order by created_at, id",
+  loop: "select ... from embeddings",
+};
+const COMMENT_LIST_IDS = { basis: "10", whole: "11", marks: "12", among: "13", loop: "22" };
+const commentListQueries = () =>
+  new Map(
+    (Object.keys(COMMENT_LIST_IDS) as (keyof typeof COMMENT_LIST_IDS)[]).map((name) => [
+      COMMENT_LIST_IDS[name],
+      COMMENT_LIST_TEXTS[name],
+    ])
+  );
+
+/**
  * commentListStandIns stands in for the head's server and main's over one database: each answers a
  * list read 304 to the ETag of the database's present version and 200 otherwise, logs each read's
- * headers, and counts the statements each read runs (1 for a 304, 3 for a 200); a write moves the
- * version. snapshot answers those counts as pg_stat_statements would, with a server loop's
+ * headers, and runs a server's statements: the basis for every read; a whole build where it keeps
+ * no list (its first read, or each read of a build that does not keep it, keeps[name] false); the
+ * update of its kept list where a write has passed it; nothing more for its kept answer. A write
+ * moves the version. snapshot answers the calls as pg_stat_statements would, with a server loop's
  * statement that runs beside every third read.
  */
-function commentListStandIns(warmStatus = 200) {
-  const database = { version: 0, statements: 0, loop: 0, snapshots: 0 };
+function commentListStandIns(warmStatus = 200, keeps = { head: true, main: true }) {
+  const database = { version: 0, loop: 0, snapshots: 0 };
+  const calls = { basis: 0, whole: 0, marks: 0, among: 0 };
+  const kept: Record<"head" | "main", number | null> = { head: null, main: null };
   const log: {
     build: string;
     path: string;
@@ -14271,11 +14325,17 @@ function commentListStandIns(warmStatus = 200) {
         });
         if (log.length <= 2 && warmStatus !== 200)
           return new Response("no", { status: warmStatus });
-        if (sent === etag) {
-          database.statements += 1;
-          return new Response(null, { status: 304, headers: { ETag: etag } });
+        calls.basis++;
+        if (sent === etag) return new Response(null, { status: 304, headers: { ETag: etag } });
+        const list = kept[name];
+        if (list === null || !keeps[name]) {
+          calls.whole++;
+          if (keeps[name]) kept[name] = database.version;
+        } else if (list < database.version) {
+          calls.marks++;
+          calls.among++;
+          kept[name] = database.version;
         }
-        database.statements += 3;
         return Response.json([{ id: "c", version: database.version }], { headers: { ETag: etag } });
       },
     });
@@ -14295,10 +14355,15 @@ function commentListStandIns(warmStatus = 200) {
     },
     snapshot: async () => {
       if (++database.snapshots % 6 === 0) database.loop++;
-      return new Map([
-        ["11", { calls: database.statements, query: "select ... from comments" }],
-        ["22", { calls: database.loop, query: "select ... from embeddings" }],
-      ]);
+      return new Map(
+        (["basis", "whole", "marks", "among", "loop"] as const).map((name) => [
+          COMMENT_LIST_IDS[name],
+          {
+            calls: name === "loop" ? database.loop : calls[name],
+            query: COMMENT_LIST_TEXTS[name],
+          },
+        ])
+      );
     },
   };
   const stop = () => {
@@ -14373,18 +14438,29 @@ test("G1: the comment-list measurement reads each list as the web app does, the 
     ]);
   }
   // The statements of each read, from the counts around it; the loop's statement, beside a few
-  // reads, counts for none.
-  const record = commentListRecord({ which: "large", key: "LWP-7", comments: 9 }, measured);
+  // reads, counts for none. Each read took its form's path, so every round matched.
+  const record = commentListRecord({ which: "large", key: "LWP-7", comments: 9 }, measured, {
+    "after-write": 3,
+    revalidate: 4,
+    kept: 4,
+  });
+  expect(record.forms.revalidate).toMatchObject({ rounds: 4, matched: 4, unproven: null });
   expect(record.forms.revalidate.head).toMatchObject({
     expected_status: 304,
     reads: 4,
     unexpected: 0,
+    unwitnessed: 0,
     statements_per_read: 1,
     round_trips_per_read: 1,
-    statements: [{ queryid: "11", query: "select ... from comments", per_read: 1 }],
+    statements: [{ queryid: "10", query: COMMENT_LIST_TEXTS.basis, per_read: 1 }],
   });
-  expect(record.forms.kept.main.statements_per_read).toBe(3);
+  // The kept answer runs the basis alone; the read after a write, the update of the kept list.
+  expect(record.forms.kept.main).toMatchObject({ unwitnessed: 0, statements_per_read: 1 });
+  expect(record.forms["after-write"]).toMatchObject({ matched: 3, unproven: null });
   expect(record.forms["after-write"].head.statements_per_read).toBe(3);
+  expect(record.forms["after-write"].head.statements.map((statement) => statement.queryid)).toEqual(
+    ["10", "12", "13"]
+  );
   expect(Object.keys(record.forms)).toEqual(["after-write", "revalidate", "kept"]);
 });
 
@@ -14427,24 +14503,32 @@ test("G1: the comment-list measurement stops, saying why, at its bound, at a war
 });
 
 test("G2: the summary reports each list's forms with the head/main ratio, the read after a write first, flags a ratio over 1.2 on the large list alone, and names what the record lacks, counted for nothing", () => {
-  const reads = (status: number, times: number[]): CommentListRead[] =>
-    times.map((ms) => ({ status, ms, bytes: 100, statements: { "11": 2 } }));
+  // Each read runs the basis, and a read after a write the update of the kept list too.
+  const reads = (status: number, times: number[], update = false): CommentListRead[] =>
+    times.map((ms) => ({
+      status,
+      ms,
+      bytes: 100,
+      statements: (update ? { "10": 1, "12": 1 } : { "10": 1 }) as Record<string, number>,
+    }));
   const measured = (headMs: number[], mainMs: number[]) => ({
     forms: {
-      "after-write": { head: reads(200, headMs), main: reads(200, mainMs) },
+      "after-write": { head: reads(200, headMs, true), main: reads(200, mainMs, true) },
       revalidate: { head: reads(304, [1, 1, 1]), main: reads(304, [1, 1, 1]) },
       kept: {
         head: [...reads(200, [4, 4, 4]), { status: 500, ms: 1, bytes: 0, statements: null }],
         main: reads(200, [4, 4, 4]),
       },
     },
-    queries: new Map([["11", "select ... from comment_list_marks"]]),
+    queries: commentListQueries(),
     writes: 3,
     stopped: null,
   });
+  const repeats = (afterWrite: number) => ({ "after-write": afterWrite, revalidate: 3, kept: 3 });
   const large = commentListRecord(
     { which: "large", key: "LWP-1", comments: 4000 },
-    measured([30, 31, 32, 33, 40], [20, 20, 21, 22, 30])
+    measured([30, 31, 32, 33, 40], [20, 20, 21, 22, 30]),
+    repeats(5)
   );
   expect(large.forms["after-write"]).toMatchObject({
     head: { median_ms: 32, p90_ms: 40, statements_per_read: 2 },
@@ -14455,7 +14539,8 @@ test("G2: the summary reports each list's forms with the head/main ratio, the re
   expect(large.forms.kept.head).toMatchObject({ reads: 4, unexpected: 1, median_ms: 4 });
   const median = commentListRecord(
     { which: "median", key: "LWP-2", comments: 3 },
-    measured([30, 30, 30], [10, 10, 10])
+    measured([30, 30, 30], [10, 10, 10]),
+    repeats(3)
   );
   const summary = commentListSpeedSummary({ lists: [large, median], problems: [] });
   expect(summary.counts_for).toContain("nothing");
@@ -14608,4 +14693,389 @@ test("G5: a drive takes main's build only for a diagnostic, and its binary and c
     exit: 2,
     stderr: "short-transactions.sh: --main-server-binary and --main-server-commit go together\n",
   });
+});
+
+test("G6: a comment-list form counts a round only where both builds answered it as the form expects, takes its figures and ratio from those rounds alone, and is not timed short of every read after a write or 95 % of the others", () => {
+  const queries = commentListQueries();
+  const kept = (ms: number, status = 200): CommentListRead => ({
+    status,
+    ms,
+    bytes: 10,
+    statements: { "10": 1 },
+  });
+  const after = (ms: number, status = 200): CommentListRead => ({
+    status,
+    ms,
+    bytes: 10,
+    statements: { "10": 1, "12": 1, "13": 1 },
+  });
+  expect(
+    (["after-write", "revalidate", "kept"] as const).map((form) => commentListRequired(form))
+  ).toEqual([40, 190, 190]);
+  // Round 4: the head answered, main did not, so the head's slow read there is in no figure.
+  const pair = commentListFormPair(
+    "kept",
+    [kept(4), kept(4), kept(4), kept(100)],
+    [kept(2), kept(2), kept(2), kept(1, 500)],
+    queries,
+    { "after-write": 1, revalidate: 1, kept: 3 }
+  );
+  expect(pair).toMatchObject({
+    rounds: 4,
+    matched: 3,
+    required: 3,
+    unproven: null,
+    head: { reads: 4, unexpected: 0, median_ms: 4, p90_ms: 4 },
+    main: { reads: 4, unexpected: 1, median_ms: 2, p90_ms: 2 },
+    ratio: { median: 2, p90: 2 },
+  });
+  // One read after a write missing at main leaves 39 of 40: that form is not timed at all.
+  const short = commentListFormPair(
+    "after-write",
+    Array.from({ length: 40 }, () => after(90)),
+    Array.from({ length: 40 }, (_, index) => after(10, index === 7 ? 500 : 200)),
+    queries
+  );
+  expect(short).toMatchObject({
+    rounds: 40,
+    matched: 39,
+    required: 40,
+    unproven:
+      "39 of its 40 rounds were answered 200 by the kept list's update at both builds, short of the 40 it needs",
+    head: { median_ms: null, p90_ms: null, statements_per_read: null, statements: [] },
+    ratio: { median: null, p90: null },
+  });
+  // 190 of 200 revalidations is 95 %, and 189 is short.
+  const revalidations = (failed: number) =>
+    commentListFormPair(
+      "revalidate",
+      Array.from({ length: 200 }, () => kept(1, 304)),
+      Array.from({ length: 200 }, (_, index) => kept(1, index < failed ? 500 : 304)),
+      queries
+    );
+  expect(revalidations(10)).toMatchObject({ matched: 190, unproven: null, ratio: { median: 1 } });
+  expect(revalidations(11)).toMatchObject({
+    matched: 189,
+    unproven: "189 of its 200 rounds were answered 304 at both builds, short of the 190 it needs",
+    ratio: { median: null },
+  });
+  // A form not timed is named, and flags nothing however slow the head's reads were.
+  const summary = commentListSpeedSummary({
+    lists: [
+      {
+        which: "large",
+        key: "LWP-1",
+        comments: 4000,
+        writes: 40,
+        stopped: null,
+        forms: { "after-write": short, revalidate: revalidations(10), kept: revalidations(10) },
+      },
+    ],
+    problems: [],
+  });
+  expect(summary.flags).toEqual([]);
+  expect(summary.problems).toContain(
+    "the large list's after-write read is not timed: 39 of its 40 rounds were answered 200 by the kept list's update at both builds, short of the 40 it needs"
+  );
+});
+
+test("G7: a comment-list read counts for its form only by its form's path, told by the statements both builds share, and the large-list figure is of the largest list both builds keep", async () => {
+  const queries = commentListQueries();
+  const read = (statements: Record<string, number> | null, status = 200): CommentListRead => ({
+    status,
+    ms: 1,
+    bytes: 1,
+    statements,
+  });
+  expect(commentListReach(read({ "10": 1, "11": 1 }), queries)).toBe("whole");
+  expect(commentListReach(read({ "10": 1, "12": 1, "13": 1 }), queries)).toBe("update");
+  expect(commentListReach(read({ "10": 1, "22": 1 }), queries)).toBe("none");
+  expect(commentListReach(read(null), queries)).toBeNull();
+  // The head's fix orders and limits the marks it reads: still the update.
+  const fixed = new Map(queries);
+  fixed.set(
+    "12",
+    COMMENT_LIST_TEXTS.marks.replace("order by m.comment_id", "order by m.seq limit $4")
+  );
+  expect(commentListReach(read({ "12": 1 }), fixed)).toBe("update");
+  // A read after a write that built the list whole, or whose statements were not read, is not
+  // the update's; a tagless read that updated the list is not the kept answer.
+  const repeats = { "after-write": 3, revalidate: 2, kept: 2 };
+  const afterWrite = commentListFormPair(
+    "after-write",
+    [read({ "10": 1, "12": 1 }), read({ "10": 1, "11": 1 }), read(null)],
+    [read({ "10": 1, "12": 1 }), read({ "10": 1, "12": 1 }), read({ "10": 1, "12": 1 })],
+    queries,
+    repeats
+  );
+  expect(afterWrite).toMatchObject({
+    matched: 1,
+    unproven:
+      "1 of its 3 rounds were answered 200 by the kept list's update at both builds, short of the 3 it needs",
+    head: { unexpected: 0, unwitnessed: 2 },
+    main: { unwitnessed: 0 },
+  });
+  const keptForm = commentListFormPair(
+    "kept",
+    [read({ "10": 1 }), read({ "10": 1, "12": 1, "13": 1 })],
+    [read({ "10": 1 }), read({ "10": 1 })],
+    queries,
+    repeats
+  );
+  expect(keptForm).toMatchObject({ matched: 1, head: { unwitnessed: 1 } });
+  // A revalidation is its 304, whatever its statements.
+  expect(
+    commentListFormPair(
+      "revalidate",
+      [read(null, 304), read(null, 304)],
+      [read(null, 304), read(null, 304)],
+      queries,
+      repeats
+    )
+  ).toMatchObject({ matched: 2, unproven: null });
+  const summary = commentListSpeedSummary({
+    lists: [
+      {
+        which: "large",
+        key: "LWP-1",
+        comments: 4000,
+        writes: 3,
+        stopped: null,
+        forms: { "after-write": afterWrite, revalidate: keptForm, kept: keptForm },
+      },
+    ],
+    problems: [],
+  });
+  expect(summary.problems).toContain(
+    "2 of the large list's after-write reads at head took another path than the form's"
+  );
+  // The probe: a build that keeps the list reads it after a write by the update, one that does not
+  // builds it whole.
+  for (const [keeps, expected] of [
+    [
+      { head: true, main: true },
+      { head: "update", main: "update" },
+    ],
+    [
+      { head: true, main: false },
+      { head: "update", main: "whole" },
+    ],
+  ] as const) {
+    const stand = commentListStandIns(200, { ...keeps });
+    try {
+      expect(await commentListKept("LWP-7", stand.builds, stand.io, Date.now() + 60_000)).toEqual(
+        expected
+      );
+      expect(stand.writes).toEqual(["LWP-7"]);
+    } finally {
+      stand.stop();
+    }
+  }
+  // The largest list both builds keep, largest first, naming each larger one passed over.
+  const reaches: Record<string, Record<"head" | "main", string | null>> = {
+    "LWP-1": { head: "whole", main: "whole" },
+    "LWP-2": { head: "update", main: null },
+    "LWP-3": { head: "update", main: "update" },
+    "LWP-4": { head: "update", main: "update" },
+  };
+  const candidates = [5000, 4000, 3000, 2000].map((comments, index) => ({
+    key: `LWP-${index + 1}`,
+    comments,
+  }));
+  const probed: string[] = [];
+  const choice = await chooseKeptList(candidates, async (key) => {
+    probed.push(key);
+    return reaches[key] as Record<"head" | "main", string | null>;
+  });
+  expect(probed).toEqual(["LWP-1", "LWP-2", "LWP-3"]);
+  expect(choice).toEqual({
+    chosen: { key: "LWP-3", comments: 3000 },
+    unkept: [
+      { key: "LWP-1", comments: 5000, not_kept_at: ["head", "main"] },
+      { key: "LWP-2", comments: 4000, not_kept_at: ["main"] },
+    ],
+  });
+  expect(
+    commentListSpeedSummary({
+      lists: [
+        { which: "large", key: "LWP-3", comments: 3000, writes: 0, stopped: null, forms: {} },
+      ],
+      unkept: choice.unkept,
+      problems: [],
+    }).problems.slice(0, 2)
+  ).toEqual([
+    "the list of LWP-1 (5000 comments) is not kept at head and main, so the large-list figure is LWP-3's (3000 comments)",
+    "the list of LWP-2 (4000 comments) is not kept at main, so the large-list figure is LWP-3's (3000 comments)",
+  ]);
+  expect(
+    await chooseKeptList(
+      candidates.slice(0, 2),
+      async (key) => reaches[key] as Record<"head" | "main", string | null>
+    )
+  ).toMatchObject({ chosen: null });
+});
+
+test("G8: the comment-list measurement times nothing unless both builds' boots logged the end of their warm-up of comment lists", () => {
+  const line = 'time=2026-12-14T05:00:02Z level=INFO msg="dispatch: warmed comment lists" lists=0';
+  expect(commentListUnwarmed({ head: { line }, main: { line } })).toEqual([]);
+  expect(commentListUnwarmed({ head: { line }, main: { line: null } })).toEqual([
+    "main's boot logged no end of its warm-up of comment lists within 600 s, so nothing was timed",
+  ]);
+  expect(commentListUnwarmed({ head: { line: null }, main: { line: null } })).toEqual([
+    "head's boot logged no end of its warm-up of comment lists within 600 s, so nothing was timed",
+    "main's boot logged no end of its warm-up of comment lists within 600 s, so nothing was timed",
+  ]);
+});
+
+const WATERMARK_SITES = [
+  "delivery-resolution",
+  "mention-role-wait",
+  "mention-claim-refresh",
+  "mention-claim-release",
+  "mention-queued-claim",
+];
+
+test("B1: a watermark drive's holder takes the issue's owner, then its watermark row for update, in one transaction; another row hold takes its row alone", () => {
+  expect(rowHoldStatements("watermark-row", ["LW-7"])).toEqual([
+    {
+      sql: "select pg_advisory_xact_lock(1331121746, hashtext($1::text))",
+      args: ["issue:LW-7"],
+    },
+    { sql: "select 1 from comment_watermarks where issue_key = $1 for update", args: ["LW-7"] },
+  ]);
+  expect(rowHoldStatements("owner-row", ["LW-7"])).toEqual([
+    { sql: "select 1 from issues where key = $1 for no key update", args: ["LW-7"] },
+  ]);
+  // Every watermark drive is a site of the plan, held on its issue's row, on the auxiliary server.
+  for (const id of WATERMARK_SITES) {
+    const planned = SITES.find((candidate) => candidate.id === id);
+    expect(planned).toMatchObject({ lock: "watermark-row", on: "aux" });
+    expect(
+      planned?.key({
+        session: "s",
+        login: "l",
+        project: "P",
+        otherProject: "Q",
+        o: { key: "LW-7" },
+      })
+    ).toBe("LW-7");
+  }
+});
+
+test("B2: the head's watermark writer pairs with its write under the owner key it queued on, the base's with its write of the row in the transaction that waited", () => {
+  const head = analyze(writeRun({}), "head");
+  const base = analyze(
+    baselineRun(() => true),
+    "baseline"
+  );
+  for (const id of WATERMARK_SITES) {
+    const atHead = head.lock_waits.find((wait) => wait.id === id);
+    expect(atHead?.contention).toMatchObject({ verdict: "separate", problems: [] });
+    const atBase = base.lock_waits.find((wait) => wait.id === id);
+    expect(atBase?.contention).toMatchObject({ verdict: "shared", problems: [] });
+  }
+  expect(head.failures.filter((line) => WATERMARK_SITES.some((id) => line.includes(id)))).toEqual(
+    []
+  );
+  expect(base.failures).toEqual([]);
+});
+
+test("B3: an unmeasured site takes the measured time of the drive most like it in the schedule and stays missing", () => {
+  const table = {
+    recipe_sha256: "r",
+    rows: [
+      { id: "delivery-claim", status: "ok", elapsed_s: 120 },
+      { id: "delivery-settle", status: "ok", elapsed_s: 140 },
+    ],
+  };
+  const schedule = lockWaitSchedule(
+    ["delivery-resolution", "mention-role-wait", "mention-claim-release"],
+    table,
+    "r"
+  );
+  const estimated = Object.fromEntries(
+    schedule.waves.flatMap((wave) => wave.sites).map((site) => [site.id, site])
+  );
+  expect(estimated["delivery-resolution"]).toMatchObject({
+    estimated_s: 120,
+    measured: false,
+    estimated_from: "delivery-claim",
+  });
+  expect(estimated["mention-role-wait"]).toMatchObject({
+    estimated_s: 140,
+    estimated_from: "delivery-settle",
+  });
+  // undeliverable-mention is not measured here, so its like takes the default.
+  expect(estimated["mention-claim-release"]).toMatchObject({ estimated_s: 900 });
+  expect(estimated["mention-claim-release"]).not.toHaveProperty("estimated_from");
+  expect(schedule.missing.sort()).toEqual([
+    "delivery-resolution",
+    "mention-claim-release",
+    "mention-role-wait",
+  ]);
+  expect(lockWaitBudget(schedule, 86400).pass).toBe(false);
+});
+
+test("B4: the listener gate answers its held call itself when armed with an answer, and forwards every other call", async () => {
+  const seen: string[] = [];
+  const listener = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      seen.push(`${request.method} ${new URL(request.url).pathname}`);
+      return Response.json({ ok: true });
+    },
+  });
+  const gate = startListenerGate(listener.url.origin);
+  try {
+    const held = gate.arm("POST", "/v1/messages/send", {
+      status: 404,
+      body: { error: "kept nothing", code: "role_not_kept" },
+    });
+    const sent = fetch(`${gate.url}/v1/messages/send`, { method: "POST", body: "{}" });
+    await held.arrived;
+    await held.open();
+    const answer = await sent;
+    expect(answer.status).toBe(404);
+    expect(await answer.json()).toEqual({ error: "kept nothing", code: "role_not_kept" });
+    // The answer was the gate's alone; the next send, unarmed, goes to the listener.
+    const next = await fetch(`${gate.url}/v1/messages/send`, { method: "POST", body: "{}" });
+    expect(next.status).toBe(200);
+    const plain = gate.arm("GET", "/v1/registry/s");
+    const lookup = fetch(`${gate.url}/v1/registry/s`);
+    await plain.arrived;
+    await plain.open();
+    expect((await lookup).status).toBe(200);
+    expect(seen).toEqual(["POST /v1/messages/send", "GET /v1/registry/s"]);
+  } finally {
+    gate.stop();
+    listener.stop(true);
+  }
+});
+
+test("B5: a request carries the extra headers it is given beside its credential, as a keyed repeat carries its Idempotency-Key", async () => {
+  const got: { key: string | null; bearer: string | null } = { key: null, bearer: null };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      got.key = request.headers.get("idempotency-key");
+      got.bearer = request.headers.get("authorization");
+      return Response.json({ id: "c" }, { status: 201 });
+    },
+  });
+  try {
+    const answer = await call(
+      server.url.origin,
+      "POST",
+      "/api/v1/issues/LW-1/comments",
+      { bearer: "token" },
+      { body: "x" },
+      { "Idempotency-Key": "k-1" }
+    );
+    expect(answer.status).toBe(201);
+    expect(got).toEqual({ key: "k-1", bearer: "Bearer token" });
+  } finally {
+    server.stop(true);
+  }
 });

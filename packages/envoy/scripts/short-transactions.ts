@@ -1204,14 +1204,16 @@ interface Answer {
 /** The longest a request of the recipe waits for its answer before it records a timeout. */
 const REQUEST_TIMEOUT_MS = 120_000;
 
-async function call(
+/** call sends one request as credential, with extra headers (a keyed write's Idempotency-Key). */
+export async function call(
   url: string,
   method: string,
   path: string,
   credential: Credential,
-  body?: unknown
+  body?: unknown,
+  extra: Record<string, string> = {}
 ): Promise<Answer> {
-  const headers: Record<string, string> = { Accept: "application/json" };
+  const headers: Record<string, string> = { Accept: "application/json", ...extra };
   if ("bearer" in credential) {
     headers.Authorization = `Bearer ${credential.bearer}`;
   } else {
@@ -4294,9 +4296,11 @@ function quantiles(values: number[]): Record<string, number | null> {
  *   request's facts, the checks of one of its heads, or a merge group;
  * - merge-bot-judgement-row: a repository's merge bot judgement marker (merge_bot_judgements),
  *   held the same way;
- * - watermark-row: an issue's comment-list watermark (comment_watermarks), held `for no key update`
- *   the same way, the row every write of the list's comments, mentions and deliveries raises at
- *   its commit (the deferred watermark triggers' upsert, comment_list_mark);
+ * - watermark-row: an issue's comment-list watermark (comment_watermarks), held `for update` the
+ *   same way after the issue's owner lock in the same transaction (rowHoldStatements): the row
+ *   every write of the list's comments, mentions and deliveries raises at its commit (the deferred
+ *   watermark triggers' upsert, comment_list_mark), which the base's writers wait for there, and
+ *   the owner the head's writers take before their transaction (writeHoldingCommentOwners);
  * - merge-bot-outcome-claim: a repository's merge bot outcome claim key, the hashtext of
  *   `merge_bot_outcome_claims:<repo>` (mergebotstore.outcomeClaimKey), which a bot's claim of the
  *   repository's outcome step holds before its transaction (ClaimOutcomeStep).
@@ -4479,11 +4483,37 @@ const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: s
     mode: "update",
   },
   "merge-bot-judgement-row": { table: "merge_bot_judgements", columns: ["repo"], mode: "update" },
-  "watermark-row": { table: "comment_watermarks", columns: ["issue_key"], mode: "no key update" },
+  "watermark-row": { table: "comment_watermarks", columns: ["issue_key"], mode: "update" },
 };
 
 function isRowLock(lock: LockKind): lock is RowLockKind {
   return lock in ROW_HOLDS;
+}
+
+/**
+ * rowHoldStatements is what a row lock's holder runs in its own transaction after BEGIN, each with
+ * its arguments: the take of the row by its columns' values in order (ROW_HOLDS), and for the
+ * watermark row, first, the take of its issue's owner lock (store.LockOwner of the issue, the key
+ * OWNER_LOCK_NAMESPACE and the hashtext of `issue:<key>`), so a base writer runs its write and
+ * waits on the row at its commit, and a head writer waits on the owner before its transaction.
+ */
+export function rowHoldStatements(
+  lock: RowLockKind,
+  values: string[]
+): { sql: string; args: string[] }[] {
+  const { table, columns, mode } = ROW_HOLDS[lock];
+  const take = {
+    sql: `select 1 from ${table} where ${columns.map((column, index) => `${column} = $${index + 1}`).join(" and ")} for ${mode}`,
+    args: values,
+  };
+  if (lock !== "watermark-row") return [take];
+  return [
+    {
+      sql: `select pg_advisory_xact_lock(${OWNER_LOCK_NAMESPACE}, hashtext($1::text))`,
+      args: [`issue:${values[0] ?? ""}`],
+    },
+    take,
+  ];
 }
 
 /** The cursor's row lock, as pg_stat_statements holds the statement that takes it (an ARE). */
@@ -4524,6 +4554,8 @@ interface SiteRequest {
   env?: Record<string, string>;
   /** A COMMAND's arguments after its name (runCommand). */
   args?: string[];
+  /** Headers the request carries beside its credential: a keyed write's Idempotency-Key. */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -4649,7 +4681,10 @@ type SetupName =
   | "window-group-row"
   | "window-queued-row"
   | "merge-bot-judgement-row"
-  | "merge-bot-outcome-claim";
+  | "merge-bot-outcome-claim"
+  | "held-mention-lane"
+  | "queued-mention"
+  | "owed-keyed-mention";
 
 /**
  * Site is one wait the head moves out of its transaction, by the code that waits: the lock and
@@ -4735,6 +4770,11 @@ interface Site {
    * and SELECT, then followed the same way (watchProtectedRead).
    */
   readWitness?: string;
+  /**
+   * The site whose measured time stands for this one's in the schedule until this one is measured
+   * (lockWaitSchedule), the drive most like it; the site stays missing for a counted run.
+   */
+  timedLike?: string;
 }
 
 interface ExpectedAnswer {
@@ -4768,7 +4808,13 @@ interface BaseBound {
 
 /** SiteGate is the call a site's gate holds: a listener call by method and path, or a model call. */
 type SiteGate =
-  | { door: "listener"; method: string; path: (c: SiteContext) => string }
+  | {
+      door: "listener";
+      method: string;
+      path: (c: SiteContext) => string;
+      /** What the gate answers the held call in place of the listener (ListenerAnswer). */
+      answer?: ListenerAnswer;
+    }
   | { door: "model"; reply: "rewrite" | "failure" }
   | {
       door: "document";
@@ -4844,6 +4890,19 @@ function asDaemon(c: SiteContext, body: Record<string, unknown>): Record<string,
  * listener-session): one of the site's own, so no site's deliveries reach another's.
  */
 const listenerSession = (c: SiteContext) => c.o.listenerSession ?? "";
+
+/**
+ * The listener's answer to a send marked with a role that kept nothing (listenerwire.CodeRoleNotKept,
+ * dispatchenvoy.ErrRoleNotKept): a 404 naming its reason. Its reason does not start with "no live
+ * session", so no take-over tries the send again (retryableDeliveryFailure).
+ */
+const ROLE_NOT_KEPT_ANSWER: ListenerAnswer = {
+  status: 404,
+  body: {
+    error: "the role's claim no longer names this session and no daemon took the send",
+    code: "role_not_kept",
+  },
+};
 
 /** A comment mentioning the site's listener session, as an agent writes one, in mode btw. */
 function mentioning(c: SiteContext, body: Record<string, unknown>): Record<string, unknown> {
@@ -6622,6 +6681,138 @@ export const SITES: Site[] = [
       body: withActor(c, { delivery: "btw" }),
     }),
     proof: settledAttempt,
+  },
+  // The writers of a comment list's rows that took no owner lock and waited, at their commit, for
+  // the list's watermark row inside their transaction (cceaaed0); the head's take the list owner's
+  // lock before BEGIN (writeHoldingCommentOwners). Each holder holds the issue's owner and then
+  // its watermark row in one transaction (rowHoldStatements).
+  {
+    id: "delivery-resolution",
+    site: "api.recordCommentDeliveryResolution, then holdCommentDeliveryClaim, a mention's Retry (POST /api/v1/comments/{id}/deliveries) once the listener has looked its session up, on the auxiliary server",
+    lock: "watermark-row",
+    key: (c) => c.o.key ?? "",
+    setup: ["issue", "listener-session", "mention"],
+    on: "aux",
+    // The Retry claims its attempt under the owner first, then looks the session up; the hold
+    // comes during that lookup, so the resolution's write is the first to reach it.
+    gate: { door: "listener", method: "GET", path: (c) => `/v1/registry/${listenerSession(c)}` },
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/comments/${c.o.comment}/deliveries`,
+      as: "agent",
+      body: withActor(c, { delivery: "btw" }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the Retry's attempt records the session its resolution pinned after the release",
+        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt > 1 and session_id is not null",
+        [c.o.comment ?? ""]
+      ),
+    timedLike: "delivery-claim",
+  },
+  {
+    id: "mention-role-wait",
+    site: "api.awaitMentionRoleHolder, a mention's Retry whose send the listener refuses role_not_kept (POST /api/v1/comments/{id}/deliveries), on the auxiliary server",
+    lock: "watermark-row",
+    key: (c) => c.o.key ?? "",
+    setup: ["issue", "listener-session", "mention"],
+    on: "aux",
+    // The gate holds the send and answers it as the listener answers a marked send that kept
+    // nothing: the attempt gives its claim back to wait for the role's holder.
+    gate: {
+      door: "listener",
+      method: "POST",
+      path: () => "/v1/messages/send",
+      answer: ROLE_NOT_KEPT_ANSWER,
+    },
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/comments/${c.o.comment}/deliveries`,
+      as: "agent",
+      body: withActor(c, { delivery: "btw" }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the Retry's attempt pending with its claim given back after the release",
+        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt > 1 and state = 'pending' and claimed_at is null",
+        [c.o.comment ?? ""]
+      ),
+    timedLike: "delivery-settle",
+  },
+  {
+    id: "mention-claim-refresh",
+    site: "api.refreshMentionClaims, the mention sender's refresh every 20 s of a send queued behind its recipient's held lane, on the auxiliary server",
+    lock: "watermark-row",
+    key: (c) => c.o.key ?? "",
+    setup: ["issue", "listener-session", "held-mention-lane", "queued-mention"],
+    on: "aux",
+    reach: "pass",
+    eventual: true,
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the queued attempt's claim written again after the hold",
+        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt = 1 and state = 'pending' and claimed_at > to_timestamp($2::float8 / 1000000)",
+        [c.o.queuedComment ?? "", c.o.heldUs ?? "0"]
+      ),
+    timedLike: "delivery-settle",
+  },
+  {
+    id: "mention-claim-release",
+    site: "api.releaseMentionClaims, the mention sender's drain giving back the claim of a send it never started as its server stops, on the auxiliary server",
+    lock: "watermark-row",
+    key: (c) => c.o.key ?? "",
+    setup: ["issue", "listener-session", "held-mention-lane", "queued-mention"],
+    on: "aux",
+    request: () => ({ method: "STOP", path: "the auxiliary server's stop", as: "agent" }),
+    // The drain's release runs under its own 5 s bound (mentionReleaseTimeout), so the release
+    // the holder keeps past it gives up, and the claim lapses instead.
+    proof: (c) =>
+      rowProof(
+        "the queued attempt keeps its claim, the drain's release having given up at its bound",
+        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt = 1 and state = 'pending' and claimed_at is not null",
+        [c.o.queuedComment ?? ""]
+      ),
+    baseBound: {
+      bound_ms: 5000,
+      bound:
+        "mentionReleaseTimeout: the drain's release of the claims of the sends it never started runs under a 5 s context, at the base and at the head (api/comment_mention_sender.go)",
+    },
+    contention: {
+      release_after_ms: 2000,
+      deadline_ms: 5000,
+      reason:
+        "The holder lets go 2 s after the release is seen waiting, inside its 5 s bound, so the drain gives the queued claim back.",
+    },
+    contentionProof: (c) =>
+      rowProof(
+        "the queued attempt pending with its claim given back by the drain",
+        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt = 1 and state = 'pending' and claimed_at is null",
+        [c.o.queuedComment ?? ""]
+      ),
+    timedLike: "undeliverable-mention",
+  },
+  {
+    id: "mention-queued-claim",
+    site: "api.claimQueuedMention, a keyed repeat of a comment create (POST /api/v1/issues/{key}/comments) whose mention's attempt is owed, on the auxiliary server",
+    lock: "watermark-row",
+    key: (c) => c.o.key ?? "",
+    setup: ["issue", "listener-session", "held-mention-lane", "owed-keyed-mention"],
+    on: "aux",
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/comments`,
+      as: "agent",
+      body: JSON.parse(c.o.queuedBody ?? "{}"),
+      headers: { "Idempotency-Key": c.o.queuedKey ?? "" },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the owed attempt claimed again by the repeat after the hold, or sent since",
+        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt = 1 and (state <> 'pending' or claimed_at > to_timestamp($2::float8 / 1000000))",
+        [c.o.queuedComment ?? "", c.o.heldUs ?? "0"]
+      ),
+    timedLike: "delivery-claim",
   },
   {
     id: "comment-answer",
@@ -9593,6 +9784,8 @@ interface LaneSite {
   estimated_s: number;
   raw_span_s: number | null;
   measured: boolean;
+  /** The site whose measured time stands for this unmeasured one's (Site.timedLike). */
+  estimated_from?: string;
 }
 
 interface LockWaitSchedule {
@@ -9766,7 +9959,8 @@ interface SiteTimeRows {
  * lockWaitSchedule assigns ids to waves of at most `lanes` sites, each wave free of any shared
  * resource two of its sites would both use (siteResources; "*" runs alone), and estimates each
  * wave by its slowest site. A site is measured only by one ok whole-site row of this recipe
- * (recipeSha256, where given); any other takes the named conservative default and is missing.
+ * (recipeSha256, where given); any other is missing, and takes the measured time of the site most
+ * like it (Site.timedLike) where that one is measured, else the named conservative default.
  */
 export function lockWaitSchedule(
   ids: string[],
@@ -9782,21 +9976,27 @@ export function lockWaitSchedule(
   const seen = new Set<string>();
   const defaultS = 900;
   const missing: string[] = [];
+  const measuredS = (id: string): number | null => {
+    const rows = table?.rows.filter((row) => row.id === id) ?? [];
+    const raw = rows[0]?.elapsed_s ?? null;
+    return rows.length === 1 &&
+      rows[0]?.status === "ok" &&
+      typeof raw === "number" &&
+      Number.isFinite(raw) &&
+      raw >= 5 &&
+      (recipeSha256 === undefined || table?.recipe_sha256 === recipeSha256)
+      ? raw
+      : null;
+  };
   const pending = ids.map((id): LaneSite => {
     const site = SITES.find((site) => site.id === id);
     if (site === undefined || seen.has(id)) throw new InputError(`unknown or duplicate site ${id}`);
     seen.add(id);
-    const rows = table?.rows.filter((row) => row.id === id) ?? [];
-    const row = rows[0];
-    const raw = row?.elapsed_s ?? null;
-    const measured =
-      rows.length === 1 &&
-      row?.status === "ok" &&
-      typeof raw === "number" &&
-      Number.isFinite(raw) &&
-      raw >= 5 &&
-      (recipeSha256 === undefined || table?.recipe_sha256 === recipeSha256);
+    const raw = table?.rows.find((row) => row.id === id)?.elapsed_s ?? null;
+    const own = measuredS(id);
+    const measured = own !== null;
     if (!measured) missing.push(id);
+    const like = !measured && site.timedLike !== undefined ? measuredS(site.timedLike) : null;
     const resources = siteResources(site);
     return {
       id,
@@ -9806,9 +10006,10 @@ export function lockWaitSchedule(
         resources.length === 0
           ? "holder and setup use this site's own issue/document"
           : `serialized phase paths: ${resources.join(", ")}`,
-      estimated_s: measured ? (raw as number) : defaultS,
+      estimated_s: own ?? like ?? defaultS,
       raw_span_s: raw,
       measured,
+      ...(like === null ? {} : { estimated_from: site.timedLike }),
     };
   });
   // Longest first, so a wave's sites take similar times and a short site never waits out a long one.
@@ -10500,6 +10701,7 @@ const CAPTURE_ROW_TABLES = [
   "pull_request_window_checks",
   "merge_window_merge_groups",
   "merge_bot_judgements",
+  "comment_watermarks",
 ];
 
 /** How many probe statements each of the capture's calibration's means is over. */
@@ -11731,6 +11933,17 @@ function contentionVerdict(
       ([classid, objid, objsubid]) =>
         classid === request.classid && objid === request.objid && objsubid === request.objsubid
     );
+  // The write of the call that asked for an advisory key: its own backend's first, else another's.
+  const keyedWrite = (request: ContentionRequest): CapturedWrite | undefined =>
+    evidence.writes.find(
+      (candidate) =>
+        candidate.pid === request.pid &&
+        candidate.backend_start_us === request.backend_start_us &&
+        underKey(request, candidate)
+    ) ??
+    evidence.writes.find(
+      (candidate) => candidate.pid !== request.pid && underKey(request, candidate)
+    );
   for (const request of requests) {
     const write =
       record.holder.lock === "claim"
@@ -11747,18 +11960,14 @@ function contentionVerdict(
             )
           : isRowLock(record.holder.lock)
             ? // A held row's protected write can run on another connection after a rolled-back try.
+              // The watermark's holder holds the issue's owner too, which the head's writer waits
+              // on before its transaction and writes under (rowHoldStatements).
               request.locktype === "transactionid" || request.locktype === "tuple"
               ? record.row_lock?.rows.find((row) => row.at_us >= request.first_us)
-              : undefined
-            : (evidence.writes.find(
-                (candidate) =>
-                  candidate.pid === request.pid &&
-                  candidate.backend_start_us === request.backend_start_us &&
-                  underKey(request, candidate)
-              ) ??
-              evidence.writes.find(
-                (candidate) => candidate.pid !== request.pid && underKey(request, candidate)
-              ));
+              : record.holder.lock === "watermark-row"
+                ? keyedWrite(request)
+                : undefined
+            : keyedWrite(request);
     if (write !== undefined) {
       pairs.push({
         pid: request.pid,
@@ -12850,7 +13059,8 @@ export async function setupSite(
     path: string,
     as: "agent" | "person" | "reader",
     body?: unknown,
-    base: string = phase.url
+    base: string = phase.url,
+    headers: Record<string, string> = {}
   ): Promise<unknown> => {
     const answer = await call(
       base,
@@ -12861,7 +13071,8 @@ export async function setupSite(
         : as === "reader"
           ? { cookie: c.o.readerCookie ?? "" }
           : phase.person,
-      body
+      body,
+      headers
     );
     const ok = answer.status >= 200 && answer.status < 300;
     record.setup.push({
@@ -12886,6 +13097,91 @@ export async function setupSite(
       });
     } else if (name === "quiet-owner") {
       await awaitQuietOwner(phase, c.o.key ?? "", record);
+    } else if (name === "held-mention-lane") {
+      // A comment mentioning the site's listener session, whose send the listener gate holds, so
+      // the mention sender's lane for that recipient stays busy until the site ends: a later
+      // mention of it queues behind, claimed, and is refreshed every 20 s while it waits
+      // (mentionClaimRefresh), or given back by a drain that never starts it.
+      const aux = await auxServer(phase);
+      if (phase.gate === null) throw new Error("the held mention lane needs the listener gate");
+      const gate = phase.gate.arm("POST", "/v1/messages/send");
+      resources.cleanups.push(async () => {
+        phase.gate?.disarm();
+        await gate.open();
+      });
+      const written = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/comments`,
+        "agent",
+        mentioning(c, { body: "A comment whose send holds its recipient's lane." }),
+        aux.url
+      );
+      c.o.laneComment = id(stringMember(written, "id"), name);
+      const arrived = await Promise.race([
+        gate.arrived.then(() => true),
+        Bun.sleep(phase.plan.reach_limit_s * 1000).then(() => false),
+      ]);
+      if (!arrived) throw new Error("the lane's send never reached the listener gate");
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `the send of comment ${c.o.laneComment} is held at the listener gate, so its recipient's lane is busy`,
+      });
+    } else if (name === "queued-mention" || name === "owed-keyed-mention") {
+      // A second comment mentioning the same session, queued behind the held lane with its attempt
+      // claimed. The keyed one is written under an Idempotency-Key, and the auxiliary server is
+      // then stopped: its drain gives back the claim of the send it never started
+      // (releaseMentionClaims), so the attempt is owed, and a keyed repeat claims it again
+      // (replayComment, claimQueuedMention) within the claim lease before the delivery sweep may.
+      const aux = await auxServer(phase);
+      const keyed = name === "owed-keyed-mention";
+      c.o.queuedKey = keyed ? crypto.randomUUID() : "";
+      c.o.queuedBody = JSON.stringify(
+        mentioning(c, { body: `A comment queued behind its recipient's held lane (${site.id}).` })
+      );
+      const written = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/comments`,
+        "agent",
+        JSON.parse(c.o.queuedBody),
+        aux.url,
+        keyed ? { "Idempotency-Key": c.o.queuedKey } : {}
+      );
+      c.o.queuedComment = id(stringMember(written, "id"), name);
+      const claimed = async (wanted: boolean): Promise<string> => {
+        const by = performance.now() + phase.plan.reach_limit_s * 1000;
+        while (true) {
+          const rows: { claimed_at: string | null }[] = await phase.watch`
+            select claimed_at::text from comment_deliveries
+            where comment_id = ${c.o.queuedComment}::uuid and attempt = 1 and state = 'pending'`;
+          const at = rows[0]?.claimed_at ?? null;
+          if (rows.length === 1 && (at !== null) === wanted) return at ?? "";
+          if (performance.now() >= by)
+            throw new Error(
+              `the queued comment's attempt is not pending ${wanted ? "and claimed" : "and unclaimed"}`
+            );
+          await Bun.sleep(phase.plan.poll_ms);
+        }
+      };
+      const at = await claimed(true);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `comment ${c.o.queuedComment} queued behind the held lane, its attempt claimed at ${at}`,
+      });
+      if (keyed) {
+        await aux.booted.stop();
+        phase.aux = null;
+        await claimed(false);
+        await auxServer(phase);
+        record.setup.push({
+          name,
+          status: 200,
+          detail: `the auxiliary server stopped and its drain gave back the queued claim, so the attempt is owed; the server booted again for the keyed repeat`,
+        });
+      }
     } else if (name === "legacy-process") {
       const old: { seen_at: string }[] =
         await phase.stage`select seen_at::text from owner_lock_legacy_mark`;
@@ -15899,17 +16195,25 @@ async function armDocumentGate(
  * the real listener, and holds the one call a site arms it for until the site's holder holds its
  * lock, so the transaction that follows that call waits on the holder. Dispatch calls the
  * listener with no transaction open (AGENTS.md) and gives each call 5 s
- * (dispatchenvoy.CallWindow), and a gate holds a call only for the holder's one statement.
+ * (dispatchenvoy.CallWindow), and a gate holds a call only for the holder's one statement. A gate
+ * armed with an answer (ListenerAnswer) answers its held call with it in place of the listener's.
  */
 interface ListenerGate {
   url: string;
-  arm: (method: string, path: string) => Gate;
+  arm: (method: string, path: string, answer?: ListenerAnswer) => Gate;
   disarm: () => void;
   stop: () => void;
 }
 
-function startListenerGate(listener: string): ListenerGate {
+/** ListenerAnswer is a listener's answer a gate gives its held call: its status and JSON body. */
+interface ListenerAnswer {
+  status: number;
+  body: unknown;
+}
+
+export function startListenerGate(listener: string): ListenerGate {
   let armed: ArmedGate<true> | null = null;
+  let armedAnswer: ListenerAnswer | undefined;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -15921,9 +16225,12 @@ function startListenerGate(listener: string): ListenerGate {
           : await request.arrayBuffer();
       const gate = armed;
       if (gate?.matches(request.method, url.pathname)) {
+        const answer = armedAnswer;
         armed = null;
+        armedAnswer = undefined;
         gate.reached();
         await gate.opened;
+        if (answer !== undefined) return Response.json(answer.body, { status: answer.status });
       }
       const headers = new Headers(request.headers);
       headers.delete("host");
@@ -15941,16 +16248,18 @@ function startListenerGate(listener: string): ListenerGate {
   });
   return {
     url: `http://127.0.0.1:${server.port}`,
-    arm: (method, path) => {
+    arm: (method, path, answer) => {
       const made = armGate(
         (called, calledPath) => called === method && calledPath.startsWith(path),
         true as const
       );
       armed = made.armed;
+      armedAnswer = answer;
       return made.gate;
     },
     disarm: () => {
       armed = null;
+      armedAnswer = undefined;
     },
     stop: () => server.stop(true),
   };
@@ -17328,6 +17637,16 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
           ? request.body.map(String)
           : [String(request.body ?? "")];
         pending = natsPublish(phase.natsUrl, request.path, bodies);
+      } else if (request.method === "STOP") {
+        // The auxiliary server stops as a deploy stops it (SIGTERM), its drain among the work that
+        // reaches the lock; the next site that needs it boots it again (auxServer).
+        const aux = phase.aux;
+        if (aux === null) throw new Error("no auxiliary server runs to stop");
+        phase.aux = null;
+        const startUs = nowMicros();
+        pending = aux.booted
+          .stop()
+          .then(() => ({ status: 200, text: "", startUs, endUs: nowMicros() }));
       } else {
         pending = call(
           base,
@@ -17338,7 +17657,8 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
             : request.as === "reader"
               ? { cookie: c.o.readerCookie ?? "" }
               : phase.person,
-          request.body
+          request.body,
+          request.headers
         );
       }
       mark("sent");
@@ -17378,7 +17698,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       } else {
         gate =
           site.gate.door === "listener"
-            ? phase.gate.arm(site.gate.method, site.gate.path(c))
+            ? phase.gate.arm(site.gate.method, site.gate.path(c), site.gate.answer)
             : site.gate.door === "model"
               ? phase.model.arm(site.gate.reply)
               : await armDocumentGate(base, phase.bearer, site.gate.artifact(c), site.gate.point);
@@ -17444,17 +17764,17 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       record.holder.vxid = own[0]?.vxid ?? "";
     } else if (isRowLock(site.lock)) {
       // The row as another writer of it holds it, in a transaction of the holder's own, rolled
-      // back at the release (ROW_HOLDS).
-      const { table, columns, mode: rowMode } = ROW_HOLDS[site.lock];
+      // back at the release (ROW_HOLDS, rowHoldStatements).
+      const { table, columns } = ROW_HOLDS[site.lock];
       const key = site.key(c);
       const values = site.rowKey?.(c) ?? [key];
       if (values.length !== columns.length)
         throw new Error(
           `${site.id} gives ${values.length} values for ${table}'s ${columns.join(", ")}`
         );
-      const take = `select 1 from ${table} where ${columns.map((column, index) => `${column} = $${index + 1}`).join(" and ")} for ${rowMode}`;
-      record.holder.statement = `begin; ${take}`;
-      record.holder.args = values;
+      const statements = rowHoldStatements(site.lock, values);
+      record.holder.statement = `begin; ${statements.map((statement) => statement.sql).join("; ")}`;
+      record.holder.args = statements.flatMap((statement) => statement.args);
       if (site.lock === "owner-row") {
         const keys: { classid: number; objid: number; objsubid: number }[] = await phase.stage`
           insert into short_transactions_watched_keys (classid, objid, objsubid, holder)
@@ -17478,7 +17798,8 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         await holder.unsafe("rollback");
         return true;
       };
-      const rows: unknown[] = await holder.unsafe(take, values);
+      let rows: unknown[] = [];
+      for (const statement of statements) rows = await holder.unsafe(statement.sql, statement.args);
       if (rows.length !== 1)
         throw new Error(`${table} holds ${rows.length} rows of ${values.join(", ")}`);
       const own: { vxid: string }[] = await holder`
@@ -20534,19 +20855,85 @@ export async function measureCommentList(
   return measured;
 }
 
+/**
+ * The statements that tell which path served a comment-list read, matched by the text both builds
+ * share as pg_stat_statements keeps it, its literals made parameters: the update's read of the
+ * comments marked past the kept list (updateCommentList; the head's fix adds an order and a limit
+ * after this part), and the whole build's read of every comment of the owner (buildCommentList,
+ * readOwnerComments, which names no ids, where the update's read of the marked ones does).
+ */
+const COMMENT_LIST_MARKS_STATEMENT =
+  /\bfrom\s+comment_list_marks\s+m\s+where\s+m\.issue_key\s*=\s*\$1\s+and\s+m\.seq\s*>\s*\$2\b/i;
+const COMMENT_LIST_WHOLE_STATEMENT =
+  /\bfrom\s+comments\s+where\s+issue_key\s*=\s*\$1\s+and\s+\([^)]*\)\s+order\s+by\s+created_at\s*,\s*id\b/i;
+
+/**
+ * commentListReach is the path a read took, by the statements it ran: whole where the whole build's
+ * read ran, update where the update's read of the marked comments ran and no whole build, none
+ * where neither ran (a kept answer, or the basis alone); null where its statements were not read.
+ */
+export function commentListReach(
+  read: CommentListRead,
+  queries: ReadonlyMap<string, string>
+): "whole" | "update" | "none" | null {
+  if (read.statements === null) return null;
+  const texts = Object.keys(read.statements).map((queryid) => queries.get(queryid) ?? "");
+  if (texts.some((text) => COMMENT_LIST_WHOLE_STATEMENT.test(text))) return "whole";
+  if (texts.some((text) => COMMENT_LIST_MARKS_STATEMENT.test(text))) return "update";
+  return "none";
+}
+
+/**
+ * The path a form's read must have taken to count, its reach witness: the read after a write, the
+ * update of the kept list; the read without a tag, no build and no update (the kept answer). The
+ * web app's revalidation is its 304, which builds nothing.
+ */
+const COMMENT_LIST_REACH: Record<CommentListForm, "update" | "none" | null> = {
+  "after-write": "update",
+  revalidate: null,
+  kept: "none",
+};
+
+/** commentListCounts says whether a read answered its form's status by its form's path. */
+function commentListCounts(
+  form: CommentListForm,
+  read: CommentListRead,
+  queries: ReadonlyMap<string, string>
+): boolean {
+  const reach = COMMENT_LIST_REACH[form];
+  return (
+    read.status === COMMENT_LIST_STATUS[form] &&
+    (reach === null || commentListReach(read, queries) === reach)
+  );
+}
+
+/**
+ * commentListRequired is how many rounds of a form must match for it to be timed: every round of
+ * the read after a write, the path the fix changes, and 95 % of the others.
+ */
+export function commentListRequired(
+  form: CommentListForm,
+  repeats: Record<CommentListForm, number> = COMMENT_LIST_REPEATS
+): number {
+  return form === "after-write" ? repeats[form] : Math.ceil(repeats[form] * 0.95);
+}
+
 /** One form's reads of one list at one build, as the record keeps them. */
 export interface CommentListFormRecord {
   expected_status: number;
   reads: number;
-  /** The reads that answered another status, which no figure below counts. */
+  /** The reads that answered another status. */
   unexpected: number;
+  /** The reads that answered the status by another path than the form's (commentListReach). */
+  unwitnessed: number;
+  /** Over the matched rounds alone, and null where the form is not timed. */
   median_ms: number | null;
   p90_ms: number | null;
   median_bytes: number | null;
   /**
    * The statements a read runs: the sum, over each top-level statement, of the median of its calls
-   * across the reads, so a statement of the servers' own loops that ran beside a few reads counts
-   * for none.
+   * across the matched reads, so a statement of the servers' own loops that ran beside a few reads
+   * counts for none.
    */
   statements_per_read: number | null;
   /**
@@ -20558,37 +20945,61 @@ export interface CommentListFormRecord {
   statements: { queryid: string; query: string; per_read: number }[];
 }
 
-/** commentListFormRecord is one form's reads of one list at one build as the record keeps them. */
-export function commentListFormRecord(
+/**
+ * One form of one list at both builds: its rounds, those both builds answered as the form expects
+ * by its path (matched), how many it needs (commentListRequired), why it is not timed where too few
+ * matched, each build's figures over the matched rounds, and the head/main ratio of them.
+ */
+export interface CommentListFormPair {
+  rounds: number;
+  matched: number;
+  required: number;
+  unproven: string | null;
+  head: CommentListFormRecord;
+  main: CommentListFormRecord;
+  ratio: { median: number | null; p90: number | null };
+}
+
+/** How much of a statement's text the record keeps. */
+const COMMENT_LIST_QUERY_KEPT = 200;
+
+/** commentListFigures is one build's figures of a form over its reads of the matched rounds. */
+function commentListFigures(
   form: CommentListForm,
   reads: CommentListRead[],
+  matched: CommentListRead[] | null,
   queries: ReadonlyMap<string, string>
 ): CommentListFormRecord {
   const expected = COMMENT_LIST_STATUS[form];
   const answered = reads.filter((read) => read.status === expected);
-  const times = quantiles(answered.map((read) => read.ms));
-  const counted = answered.filter((read) => read.statements !== null);
-  const ids = new Set(counted.flatMap((read) => Object.keys(read.statements ?? {})));
+  const timed = matched ?? [];
+  const times = quantiles(timed.map((read) => read.ms));
+  const ids = new Set(timed.flatMap((read) => Object.keys(read.statements ?? {})));
   const statements = [...ids]
     .map((queryid) => ({
       queryid,
-      query: queries.get(queryid) ?? "",
-      per_read: quantiles(counted.map((read) => read.statements?.[queryid] ?? 0)).p50 ?? 0,
+      query: (queries.get(queryid) ?? "").slice(0, COMMENT_LIST_QUERY_KEPT),
+      per_read: quantiles(timed.map((read) => read.statements?.[queryid] ?? 0)).p50 ?? 0,
     }))
     .filter((one) => one.per_read >= 1)
     .sort((a, b) => b.per_read - a.per_read || a.queryid.localeCompare(b.queryid));
+  const counted = timed.filter((read) => read.statements !== null);
   const perRead =
-    counted.length === 0 ? null : statements.reduce((sum, one) => sum + one.per_read, 0);
+    matched === null || counted.length === 0
+      ? null
+      : statements.reduce((sum, one) => sum + one.per_read, 0);
   return {
     expected_status: expected,
     reads: reads.length,
     unexpected: reads.length - answered.length,
-    median_ms: times.p50 ?? null,
-    p90_ms: times.p90 ?? null,
-    median_bytes: quantiles(answered.map((read) => read.bytes)).p50 ?? null,
+    unwitnessed: answered.filter((read) => !commentListCounts(form, read, queries)).length,
+    median_ms: matched === null ? null : (times.p50 ?? null),
+    p90_ms: matched === null ? null : (times.p90 ?? null),
+    median_bytes:
+      matched === null ? null : (quantiles(timed.map((read) => read.bytes)).p50 ?? null),
     statements_per_read: perRead,
     round_trips_per_read: perRead,
-    statements,
+    statements: matched === null ? [] : statements,
   };
 }
 
@@ -20599,54 +21010,102 @@ function headOverMain(head: number | null | undefined, main: number | null | und
     : Math.round((head / main) * 1000) / 1000;
 }
 
-/** One list as the record keeps it: which list, its issue and size, and each form at each build. */
+/**
+ * commentListFormPair is one form of one list at both builds. Round i is each build's ith read of
+ * the form (measureCommentList reads both in every round). A round counts only where both builds
+ * answered the form's status by the form's path (commentListCounts), and the figures and their
+ * ratio are those of the counted rounds alone; a form with fewer than it requires is not timed.
+ */
+export function commentListFormPair(
+  form: CommentListForm,
+  head: CommentListRead[],
+  main: CommentListRead[],
+  queries: ReadonlyMap<string, string>,
+  repeats: Record<CommentListForm, number> = COMMENT_LIST_REPEATS
+): CommentListFormPair {
+  const rounds = Math.min(head.length, main.length);
+  const counted: number[] = [];
+  for (let index = 0; index < rounds; index++) {
+    const ours = head[index];
+    const theirs = main[index];
+    if (
+      ours !== undefined &&
+      theirs !== undefined &&
+      commentListCounts(form, ours, queries) &&
+      commentListCounts(form, theirs, queries)
+    )
+      counted.push(index);
+  }
+  const required = commentListRequired(form, repeats);
+  const timed = counted.length >= required;
+  const pick = (reads: CommentListRead[]) =>
+    timed ? counted.map((index) => reads[index] as CommentListRead) : null;
+  const headFigures = commentListFigures(form, head, pick(head), queries);
+  const mainFigures = commentListFigures(form, main, pick(main), queries);
+  return {
+    rounds,
+    matched: counted.length,
+    required,
+    unproven: timed
+      ? null
+      : `${counted.length} of its ${rounds} rounds were answered ${COMMENT_LIST_STATUS[form]}${COMMENT_LIST_REACH[form] === null ? "" : ` by the ${COMMENT_LIST_REACH[form] === "update" ? "kept list's update" : "kept answer"}`} at both builds, short of the ${required} it needs`,
+    head: headFigures,
+    main: mainFigures,
+    ratio: {
+      median: headOverMain(headFigures.median_ms, mainFigures.median_ms),
+      p90: headOverMain(headFigures.p90_ms, mainFigures.p90_ms),
+    },
+  };
+}
+
+/** One list as the record keeps it: which list, its issue and size, and each form at both builds. */
 export interface CommentListRecord {
   which: "large" | "median";
   key: string;
   comments: number;
   writes: number;
   stopped: string | null;
-  forms: Record<
-    CommentListForm,
-    {
-      head: CommentListFormRecord;
-      main: CommentListFormRecord;
-      ratio: { median: number | null; p90: number | null };
-    }
-  >;
+  forms: Record<CommentListForm, CommentListFormPair>;
 }
 
-/** commentListRecord is one list's measurement as the record keeps it, with each form's ratio. */
+/** commentListRecord is one list's measurement as the record keeps it, each form paired. */
 export function commentListRecord(
   list: { which: "large" | "median"; key: string; comments: number },
-  measured: CommentListMeasured
+  measured: CommentListMeasured,
+  repeats: Record<CommentListForm, number> = COMMENT_LIST_REPEATS
 ): CommentListRecord {
   const forms = Object.fromEntries(
-    COMMENT_LIST_FORMS.map((form) => {
-      const head = commentListFormRecord(form, measured.forms[form].head, measured.queries);
-      const main = commentListFormRecord(form, measured.forms[form].main, measured.queries);
-      return [
+    COMMENT_LIST_FORMS.map((form) => [
+      form,
+      commentListFormPair(
         form,
-        {
-          head,
-          main,
-          ratio: {
-            median: headOverMain(head.median_ms, main.median_ms),
-            p90: headOverMain(head.p90_ms, main.p90_ms),
-          },
-        },
-      ];
-    })
+        measured.forms[form].head,
+        measured.forms[form].main,
+        measured.queries,
+        repeats
+      ),
+    ])
   ) as CommentListRecord["forms"];
   return { ...list, writes: measured.writes, stopped: measured.stopped, forms };
 }
 
 /**
+ * A candidate for the large list that a build did not keep: its issue and size, and the builds
+ * that did not keep it, as its probe found (commentListKept).
+ */
+export interface CommentListUnkept {
+  key: string;
+  comments: number;
+  not_kept_at: string[];
+}
+
+/**
  * commentListSpeedSummary is the comment-list read's speed as the diagnostic summary reports it,
  * counted for nothing: each list's forms, the read after a write first, with each build's median,
- * p90, statements and round trips per read and the head/main ratio; a flag for each form whose
- * median the head reads more than COMMENT_LIST_RATIO_FLAG times main's on the large list; and each
- * way the record falls short (none at all, a list missing, a stop, reads of another status).
+ * p90, statements and round trips per read over the matched rounds and the head/main ratio; a flag
+ * for each timed form whose median the head reads more than COMMENT_LIST_RATIO_FLAG times main's
+ * on the large list; and each way the record falls short (none at all, a list missing, a larger
+ * list neither build keeps, a stop, reads of another status or by another path, a form not timed).
  */
 export function commentListSpeedSummary(record: unknown): {
   counts_for: string;
@@ -20671,8 +21130,13 @@ export function commentListSpeedSummary(record: unknown): {
     problems.push(
       `pg_stat_statements was not read, so no read's statements are counted: ${unread}`
     );
-  if (!lists.some((list) => list.which === "large"))
-    problems.push("comment-list-speed.json holds no large list");
+  const large = lists.find((list) => list.which === "large");
+  if (large === undefined) problems.push("comment-list-speed.json holds no large list");
+  const unkept = (member(record, "unkept") as CommentListUnkept[] | undefined) ?? [];
+  for (const list of unkept)
+    problems.push(
+      `the list of ${list.key} (${list.comments} comments) is not kept at ${list.not_kept_at.join(" and ")}, so the large-list figure is ${large === undefined ? "of no list" : `${large.key}'s (${large.comments} comments)`}`
+    );
   const flags: string[] = [];
   for (const list of lists) {
     for (const form of COMMENT_LIST_FORMS) {
@@ -20681,11 +21145,18 @@ export function commentListSpeedSummary(record: unknown): {
         problems.push(`the ${list.which} list (${list.key}) records no ${form} reads`);
         continue;
       }
-      for (const build of ["head", "main"] as const)
+      for (const build of ["head", "main"] as const) {
         if (entry[build].unexpected > 0)
           problems.push(
             `${entry[build].unexpected} of the ${list.which} list's ${form} reads at ${build} answered another status than ${entry[build].expected_status}`
           );
+        if (entry[build].unwitnessed > 0)
+          problems.push(
+            `${entry[build].unwitnessed} of the ${list.which} list's ${form} reads at ${build} took another path than the form's`
+          );
+      }
+      if (entry.unproven !== null)
+        problems.push(`the ${list.which} list's ${form} read is not timed: ${entry.unproven}`);
       if (
         list.which === "large" &&
         entry.ratio.median !== null &&
@@ -20713,7 +21184,14 @@ export function commentListSpeedSummary(record: unknown): {
           });
           return [
             form,
-            { head: figures(entry.head), main: figures(entry.main), ratio: entry.ratio },
+            {
+              matched: entry.matched,
+              required: entry.required,
+              unproven: entry.unproven,
+              head: figures(entry.head),
+              main: figures(entry.main),
+              ratio: entry.ratio,
+            },
           ];
         })
       ),
@@ -20762,11 +21240,12 @@ export async function commentListRead(
 
 /**
  * statementCalls reads pg_stat_statements' calls of each top-level statement of database, by
- * queryid across its users, leaving out its own reads of the view.
+ * queryid across its users, leaving out its own reads of the view. Each text is whole, since the
+ * part that tells a read's path (commentListReach) comes after the columns it selects.
  */
 async function statementCalls(stats: SQL, database: string): Promise<StatementCalls> {
   const rows: { id: string; calls: number; query: string }[] = await stats`
-    select queryid::text as id, sum(calls)::float8 as calls, min(left(query, 200)) as query
+    select queryid::text as id, sum(calls)::float8 as calls, min(query) as query
     from pg_stat_statements
     where toplevel and dbid = (select oid from pg_database where datname = ${database})
       and query not like '%pg_stat_statements%'
@@ -20774,22 +21253,70 @@ async function statementCalls(stats: SQL, database: string): Promise<StatementCa
   return new Map(rows.map((row) => [row.id, { calls: Number(row.calls), query: row.query }]));
 }
 
+/** How many of the largest lists the measurement tries for one both builds keep. */
+const COMMENT_LIST_LARGE_CANDIDATES = 5;
+
 /**
- * commentListsToTime is the lists the measurement times: the issue with the most comments, and the
- * median of the issues with any, by count.
+ * commentListsToTime is the lists the measurement may time: the issues with the most comments,
+ * largest first, each a candidate for the large list, and the median of the issues with any.
  */
-async function commentListsToTime(
-  admin: SQL
-): Promise<{ which: "large" | "median"; key: string; comments: number }[]> {
+async function commentListsToTime(admin: SQL): Promise<{
+  large: { key: string; comments: number }[];
+  median: { key: string; comments: number } | null;
+}> {
   const rows: { key: string; comments: number }[] = await admin`
     select issue_key as key, count(*)::int as comments from comments
     where issue_key is not null group by issue_key order by count(*) desc, issue_key`;
-  const large = rows[0];
-  const median = rows[Math.floor(rows.length / 2)];
-  return [
-    ...(large === undefined ? [] : [{ which: "large" as const, ...large }]),
-    ...(rows.length < 2 || median === undefined ? [] : [{ which: "median" as const, ...median }]),
-  ];
+  return {
+    large: rows.slice(0, COMMENT_LIST_LARGE_CANDIDATES),
+    median: rows.length < 2 ? null : (rows[Math.floor(rows.length / 2)] ?? null),
+  };
+}
+
+/**
+ * chooseKeptList is the first of candidates, largest first, whose list both builds keep: probe
+ * answers the path each build's read after one write took (commentListKept), and a list a build
+ * read whole, or not by the kept list's update, is one that build did not keep (a list charged more
+ * than the kept lists' bound is not kept, comment_list_rows.go put). It answers that list, or null,
+ * and each larger one passed over with the builds that did not keep it.
+ */
+export async function chooseKeptList(
+  candidates: { key: string; comments: number }[],
+  probe: (key: string) => Promise<Record<CommentListBuild["name"], string | null>>
+): Promise<{ chosen: { key: string; comments: number } | null; unkept: CommentListUnkept[] }> {
+  const unkept: CommentListUnkept[] = [];
+  for (const candidate of candidates) {
+    const reaches = await probe(candidate.key);
+    const notKept = (["head", "main"] as const).filter((name) => reaches[name] !== "update");
+    if (notKept.length === 0) return { chosen: candidate, unkept };
+    unkept.push({ ...candidate, not_kept_at: notKept });
+  }
+  return { chosen: null, unkept };
+}
+
+/**
+ * commentListKept is the probe chooseKeptList takes: key's list read once at each build to keep
+ * it, one comment written, and each build's read after it, by the path it took (commentListReach).
+ */
+export async function commentListKept(
+  key: string,
+  builds: CommentListBuild[],
+  io: CommentListIO,
+  deadlineMs: number
+): Promise<Record<CommentListBuild["name"], string | null>> {
+  const probed = await measureCommentList(key, builds, io, deadlineMs, {
+    "after-write": 1,
+    revalidate: 0,
+    kept: 0,
+  });
+  if (probed.stopped !== null) throw new Error(probed.stopped);
+  const reach = (name: CommentListBuild["name"]) => {
+    const read = probed.forms["after-write"][name][0];
+    return read === undefined || read.status !== 200
+      ? null
+      : commentListReach(read, probed.queries);
+  };
+  return { head: reach("head"), main: reach("main") };
 }
 
 /**
@@ -20814,15 +21341,32 @@ async function awaitCommentListWarmUp(
 }
 
 /**
+ * commentListUnwarmed is the problems that stop the measurement before any timed read, one for each
+ * build whose boot logged no end of its warm-up of comment lists (awaitCommentListWarmUp), since a
+ * warm-up still running builds lists beside the timed reads; none where both builds logged it.
+ */
+export function commentListUnwarmed(
+  warm: Record<CommentListBuild["name"], { line: string | null }>
+): string[] {
+  return (["head", "main"] as const)
+    .filter((name) => warm[name].line === null)
+    .map(
+      (name) =>
+        `${name}'s boot logged no end of its warm-up of comment lists within ${COMMENT_LIST_WARM_LIMIT_S} s, so nothing was timed`
+    );
+}
+
+/**
  * runCommentListSpeed is a diagnostic's measurement of the warm comment-list read, after the
  * measured window has closed and every other server has stopped: the head's server and main's
  * (--main-binary, built from --main-commit) are each booted a second time on the run's database
  * (bootServer), each checked to serve its commit; both read the same rows under the same cache,
  * which main's build accepts, since its migration runner judges only the versions it has a file
  * of and the head's every migration past main's only widens the schema (cmd/dispatch/README.md,
- * "A migration must leave the release before it able to read and write the schema"). Once each
- * boot's warm-up of its lists has ended (awaitCommentListWarmUp), it times the largest list and
- * the median one (commentListsToTime) in each form (measureCommentList), writing each comment
+ * "A migration must leave the release before it able to read and write the schema"). Only once
+ * each boot has logged the end of its warm-up of its lists (awaitCommentListWarmUp) does it time
+ * anything, so no warm-up runs beside the timed reads; it times the largest list both builds keep
+ * (chooseKeptList) and the median one in each form (measureCommentList), writing each comment
  * through the head's server as the agent, and writes comment-list-speed.json (--out). It exits 0
  * only where both lists were timed whole.
  */
@@ -20861,6 +21405,8 @@ async function runCommentListSpeed(flags: Flags): Promise<number> {
       warm_up: null as unknown,
     },
     lists: [] as CommentListRecord[],
+    /** The larger lists passed over for the large-list figure, as a build did not keep them. */
+    unkept: [] as CommentListUnkept[],
     /** Why pg_stat_statements could not be read around a read, the first time it could not. */
     statements_unread: null as string | null,
     problems: [] as string[],
@@ -20897,50 +21443,64 @@ async function runCommentListSpeed(flags: Flags): Promise<number> {
       builds.push({ name, url, cookie: "" });
     }
     if (builds.length === 2) {
-      const [headWarm, mainWarm] = await Promise.all(
-        (["head", "main"] as const).map((name) =>
-          awaitCommentListWarmUp(logOf(name), COMMENT_LIST_WARM_LIMIT_S)
-        )
-      );
+      const [headWarm, mainWarm] = await Promise.all([
+        awaitCommentListWarmUp(logOf("head"), COMMENT_LIST_WARM_LIMIT_S),
+        awaitCommentListWarmUp(logOf("main"), COMMENT_LIST_WARM_LIMIT_S),
+      ]);
       record.head.warm_up = headWarm;
       record.main.warm_up = mainWarm;
-      for (const build of builds) build.cookie = await signIn(build.url, fixture.person);
-      const lists = await commentListsToTime(admin);
-      if (lists.length < 2)
-        record.problems.push(
-          `the run's database holds ${lists.length} issues with comments, not two`
+      const unwarmed = commentListUnwarmed({ head: headWarm, main: mainWarm });
+      if (unwarmed.length > 0) {
+        record.problems.push(...unwarmed);
+      } else {
+        for (const build of builds) build.cookie = await signIn(build.url, fixture.person);
+        const lists = await commentListsToTime(admin);
+        const head = builds[0] as CommentListBuild;
+        const io: CommentListIO = {
+          read: commentListRead,
+          write: async (key, index) => {
+            const answer = await call(
+              head.url,
+              "POST",
+              `/api/v1/issues/${encodeURIComponent(key)}/comments`,
+              bearer,
+              {
+                body: `A comment the comment-list measurement writes, ${index + 1}.`,
+                actor: actor(COMMENT_LIST_SESSION),
+              }
+            );
+            return answer.status >= 200 && answer.status < 300
+              ? null
+              : `${answer.status} ${answer.error ?? answer.text.slice(0, 300)}`;
+          },
+          snapshot: () =>
+            statementCalls(stats, database).catch((error: unknown) => {
+              record.statements_unread ??= messageOf(error);
+              return null;
+            }),
+        };
+        const deadline = Date.now() + COMMENT_LIST_MEASURE_LIMIT_S * 1000;
+        const { chosen, unkept } = await chooseKeptList(lists.large, (key) =>
+          commentListKept(key, builds, io, deadline)
         );
-      const head = builds[0] as CommentListBuild;
-      const io: CommentListIO = {
-        read: commentListRead,
-        write: async (key, index) => {
-          const answer = await call(
-            head.url,
-            "POST",
-            `/api/v1/issues/${encodeURIComponent(key)}/comments`,
-            bearer,
-            {
-              body: `A comment the comment-list measurement writes, ${index + 1}.`,
-              actor: actor(COMMENT_LIST_SESSION),
-            }
+        record.unkept = unkept;
+        if (chosen === null)
+          record.problems.push(
+            `none of the ${lists.large.length} largest lists is kept at both builds`
           );
-          return answer.status >= 200 && answer.status < 300
-            ? null
-            : `${answer.status} ${answer.error ?? answer.text.slice(0, 300)}`;
-        },
-        snapshot: () =>
-          statementCalls(stats, database).catch((error: unknown) => {
-            record.statements_unread ??= messageOf(error);
-            return null;
-          }),
-      };
-      const deadline = Date.now() + COMMENT_LIST_MEASURE_LIMIT_S * 1000;
-      for (const list of lists) {
-        const measured = await measureCommentList(list.key, builds, io, deadline);
-        record.lists.push(commentListRecord(list, measured));
-        if (measured.stopped !== null) {
-          record.problems.push(measured.stopped);
-          break;
+        if (lists.median === null)
+          record.problems.push("the run's database holds fewer than two issues with comments");
+        const timed = [
+          ...(chosen === null ? [] : [{ which: "large" as const, ...chosen }]),
+          ...(lists.median === null ? [] : [{ which: "median" as const, ...lists.median }]),
+        ];
+        for (const list of timed) {
+          const measured = await measureCommentList(list.key, builds, io, deadline);
+          record.lists.push(commentListRecord(list, measured));
+          if (measured.stopped !== null) {
+            record.problems.push(measured.stopped);
+            break;
+          }
         }
       }
     }
@@ -20956,7 +21516,12 @@ async function runCommentListSpeed(flags: Flags): Promise<number> {
         record.problems.push(`${name}'s server: ${messageOf(stopped.reason)}`);
     await Promise.all([admin.close(), stats.close()]);
   }
-  record.complete = record.problems.length === 0;
+  // A form too few of whose rounds matched is not timed, which the summary names.
+  record.complete =
+    record.problems.length === 0 &&
+    record.lists.every((list) =>
+      COMMENT_LIST_FORMS.every((form) => list.forms[form].unproven === null)
+    );
   writeFileSync(out, canonical(record));
   const summary = commentListSpeedSummary(record);
   for (const line of [...summary.flags, ...summary.problems])
