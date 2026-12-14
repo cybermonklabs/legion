@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -37,11 +38,7 @@ func TestClaudeBridgeBackgroundFailureIsJudgedOnce(t *testing.T) {
 			generation := h.generation()
 			ctx, cancel := context.WithCancel(h.ctx)
 			defer cancel()
-			dir, err := os.MkdirTemp(os.TempDir(), "lc")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			dir := testtmp.Dir(t, claudebridge.InboxLongestPath)
 			t.Setenv("TMPDIR", dir)
 			boot := filepath.Join(dir, "boot")
 			if err := os.WriteFile(boot, []byte("consumer-test-boot"), 0o600); err != nil {
