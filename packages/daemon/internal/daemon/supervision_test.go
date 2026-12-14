@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -450,7 +451,9 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 // wall clock, or at when set, so a deadline the daemon names as a time is armed as an exact wait
 // from at; advance moves at, so a lease or a backoff the daemon measured from it lapses. A timer
 // armed for a moment (At) keeps that moment, which fireAt fires it by; fire matches it by the wait
-// from the clock's time at the arm.
+// from the clock's time at the arm. supervise.Clock names no timer's kind, and two kinds can be
+// armed for one wait or one moment, so each timer also keeps the call stack that armed it, which
+// fireArmedBy fires it by.
 type heldClock struct {
 	mu     sync.Mutex
 	at     time.Time
@@ -462,6 +465,8 @@ type heldTimer struct {
 	after time.Duration
 	// moment is the time an At timer was armed for, zero for an AfterFunc one.
 	moment time.Time
+	// arming is the call stack from the caller of AfterFunc or At (armedBy).
+	arming []uintptr
 	f      func()
 	done   bool
 }
@@ -510,19 +515,42 @@ func (c *heldClock) armed(after time.Duration) (live, total int) {
 func (c *heldClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
 func (c *heldClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
+	arming := armingStack()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	timer := &heldTimer{clock: c, after: d, f: f}
+	timer := &heldTimer{clock: c, after: d, arming: arming, f: f}
 	c.timers = append(c.timers, timer)
 	return timer
 }
 
 func (c *heldClock) At(at time.Time, f func()) supervise.Cancel {
+	arming := armingStack()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	timer := &heldTimer{clock: c, after: max(0, at.Sub(c.nowLocked())), moment: at, f: f}
+	timer := &heldTimer{clock: c, after: max(0, at.Sub(c.nowLocked())), moment: at, arming: arming, f: f}
 	c.timers = append(c.timers, timer)
 	return timer
+}
+
+// armingStack is the call stack from the caller of heldClock's AfterFunc or At, which calls it.
+func armingStack() []uintptr {
+	pcs := make([]uintptr, 16)
+	return pcs[:goruntime.Callers(3, pcs)]
+}
+
+// armedBy says whether function, a function's full name as the runtime gives it
+// (runtime.Frame.Function), is on the call stack that armed t.
+func (t *heldTimer) armedBy(function string) bool {
+	frames := goruntime.CallersFrames(t.arming)
+	for {
+		frame, more := frames.Next()
+		if frame.Function == function {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 func (t *heldTimer) Stop() bool {
@@ -545,6 +573,25 @@ func (c *heldClock) fire(after time.Duration) int {
 // the arm made of it.
 func (c *heldClock) fireAt(at time.Time) int {
 	return c.run(func(timer *heldTimer) bool { return !timer.moment.IsZero() && timer.moment.Equal(at) })
+}
+
+// liveArmedBy counts the timers function armed (armedBy) that have neither fired nor been stopped.
+func (c *heldClock) liveArmedBy(function string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	live := 0
+	for _, timer := range c.timers {
+		if !timer.done && timer.armedBy(function) {
+			live++
+		}
+	}
+	return live
+}
+
+// fireArmedBy is fire for the timers function armed (armedBy), whatever wait or moment they were
+// armed for.
+func (c *heldClock) fireArmedBy(function string) int {
+	return c.run(func(timer *heldTimer) bool { return timer.armedBy(function) })
 }
 
 // run runs, once each, every timer due matches that has neither fired nor been stopped, and
