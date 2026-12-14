@@ -88,6 +88,63 @@ func TestCompareStoreProjectsOnlyResponseObservations(t *testing.T) {
 	}
 }
 
+// A stream source's active is the time since its last activity, read at the moment of the
+// request, so a time of 0 or more is no difference; -1, a source the server never heard from, and
+// every other field of the source and of the configured sources stay compared.
+func TestCompareStoreOmitsOnlyASourcesTimeSinceActivity(t *testing.T) {
+	t.Parallel()
+	withSource := func(change func(info map[string]any, source map[string]any)) wirerecord.StoreSnapshot {
+		store := syntheticStore(syntheticConsumer("wire-intake", time.Unix(10, 0), 1, "", 1, 1))
+		var info map[string]any
+		if err := json.Unmarshal(store.Streams[0].Info, &info); err != nil {
+			t.Fatal(err)
+		}
+		source := map[string]any{"name": "SOURCE", "lag": 0, "active": 813451648, "subject_transforms": []any{map[string]any{"src": "source.*", "dest": "wire.*"}}}
+		info["sources"] = []any{source}
+		info["config"].(map[string]any)["sources"] = []any{map[string]any{"name": "SOURCE"}}
+		change(info, source)
+		encoded, err := json.Marshal(info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.Streams[0].Info = encoded
+		return store
+	}
+	base := withSource(func(map[string]any, map[string]any) {})
+	for _, row := range []struct {
+		name   string
+		base   func(info, source map[string]any)
+		head   func(info, source map[string]any)
+		passes bool
+	}{
+		{"another time since activity", nil, func(_, source map[string]any) { source["active"] = 975223917 }, true},
+		{"a source never heard from on both sides", func(_, source map[string]any) { source["active"] = -1 }, func(_, source map[string]any) { source["active"] = -1 }, true},
+		{"another lag", nil, func(_, source map[string]any) { source["lag"] = 1 }, false},
+		{"other subject transforms", nil, func(_, source map[string]any) {
+			source["subject_transforms"] = []any{map[string]any{"src": "source.>", "dest": "wire.>"}}
+		}, false},
+		{"other configured sources", nil, func(info, _ map[string]any) {
+			info["config"].(map[string]any)["sources"] = []any{map[string]any{"name": "OTHER"}}
+		}, false},
+		{"a source the head never heard from", nil, func(_, source map[string]any) { source["active"] = -1 }, false},
+		{"a source the base never heard from", func(_, source map[string]any) { source["active"] = -1 }, nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before, head := base, withSource(func(map[string]any, map[string]any) {})
+			if row.base != nil {
+				before = withSource(row.base)
+			}
+			if row.head != nil {
+				head = withSource(row.head)
+			}
+			differences := wirerecord.CompareStore(before, before, head, wirerecord.StoreStarts{})
+			if (len(differences) == 0) != row.passes {
+				t.Fatalf("differences=%v, want none=%t", differences, row.passes)
+			}
+		})
+	}
+}
+
 func TestCompareCountsAStepsAPICalls(t *testing.T) {
 	t.Parallel()
 	for _, subject := range []string{"$JS.API.STREAM.INFO.WIRE", "$JS.API.CONSUMER.MSG.NEXT.WIRE.intake"} {

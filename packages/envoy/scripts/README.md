@@ -2922,8 +2922,10 @@ Only these response observation paths are omitted from equality, never from raw 
 
 | Response | Paths |
 | --- | --- |
-| `STREAM.INFO` | `.ts`, `.cluster`, `.state.first_ts`, `.state.last_ts` |
+| `STREAM.INFO` | `.ts`, `.cluster`, `.state.first_ts`, `.state.last_ts`, `.sources[].active` |
 | `CONSUMER.INFO` | `.ts`, `.cluster`, `.delivered.last_active`, `.ack_floor.last_active` |
+
+A source's `.active` is the time since its last activity, so it is omitted only while it is 0 or more on both sides; `-1`, a source the server never heard from, stays compared.
 
 Creation times use the separate restart rules.
 The projection never removes a matching name inside `.config`.

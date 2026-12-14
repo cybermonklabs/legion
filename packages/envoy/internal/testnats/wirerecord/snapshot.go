@@ -87,10 +87,11 @@ func Snapshot(ctx context.Context, conn *natsgo.Conn) (StoreSnapshot, error) {
 }
 
 // ProjectionPaths lists response observations, not stored configuration. These paths alone are
-// omitted; creation times and generated inboxes use their separate run-local renaming rules.
+// omitted, "[]" naming each element of an array; creation times and generated inboxes use their
+// separate run-local renaming rules.
 func ProjectionPaths() map[string][]string {
 	return map[string][]string{
-		"STREAM.INFO":   {"ts", "cluster", "state.first_ts", "state.last_ts"},
+		"STREAM.INFO":   {"ts", "cluster", "state.first_ts", "state.last_ts", "sources[].active"},
 		"CONSUMER.INFO": {"ts", "cluster", "delivered.last_active", "ack_floor.last_active"},
 	}
 }
@@ -253,22 +254,39 @@ func field(raw json.RawMessage, name string) any {
 	return value[name]
 }
 
+// stateWhenNegative are the omitted paths whose negative value is a state, not a reading: a stream
+// source's active is the time since its last activity, or -1 while the server has never heard from
+// the source (nats-server v2.15.1 sourceInfo), so a -1 stays compared.
+var stateWhenNegative = []string{"sources[].active"}
+
 func withoutLocal(prefix string, value any, omitted []string) any {
-	object, ok := value.(map[string]any)
-	if !ok {
-		return value
-	}
-	kept := map[string]any{}
-	for name, each := range object {
-		path := name
-		if prefix != "" {
-			path = prefix + "." + name
-		}
-		if !slices.Contains(omitted, path) {
+	switch value := value.(type) {
+	case map[string]any:
+		kept := map[string]any{}
+		for name, each := range value {
+			path := name
+			if prefix != "" {
+				path = prefix + "." + name
+			}
+			if slices.Contains(omitted, path) && !(slices.Contains(stateWhenNegative, path) && negative(each)) {
+				continue
+			}
 			kept[name] = withoutLocal(path, each, omitted)
 		}
+		return kept
+	case []any:
+		kept := make([]any, len(value))
+		for i, each := range value {
+			kept[i] = withoutLocal(prefix+"[]", each, omitted)
+		}
+		return kept
 	}
-	return kept
+	return value
+}
+
+func negative(value any) bool {
+	number, ok := value.(json.Number)
+	return ok && strings.HasPrefix(number.String(), "-")
 }
 
 func renamedDeliveryInbox(subject string, renaming map[string]string) string {
