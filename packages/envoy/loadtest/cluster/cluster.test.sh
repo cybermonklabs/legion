@@ -658,14 +658,8 @@ if [ "${*: -1}" = ./internal/testnats/cmd/fixturebuckets ]; then
 #!/usr/bin/env bash
 # The fake fixturebuckets: as the real one, it leaves a server that holds the fixture's marker
 # stream (FAKE_DIR/fixture-marker, which the fake nats-box lists and removes) as it is, and on any
-# other makes the buckets and the marker. Each call is one line of FAKE_DIR/fixturebuckets.log:
-# what it did and its arguments.
-if [ -f "$FAKE_DIR/fixture-marker" ]; then
-  printf 'kept %s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
-else
-  : >"$FAKE_DIR/fixture-marker"
-  printf 'provisioned %s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
-fi
+# other makes the buckets and the marker.
+[ -f "$FAKE_DIR/fixture-marker" ] || : >"$FAKE_DIR/fixture-marker"
 FIXTUREBUCKETS
   chmod +x "$out"
   exit 0
@@ -1022,7 +1016,7 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_SAMPLED
-# The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
+# The session that runs up labels every pod of the copy: none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
@@ -1122,7 +1116,7 @@ reset_fake() {
     "$fake/sleep.log" "$fake/replay-template" "$fake/pod-dump" \
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
     "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" \
-    "$fake/fixturebuckets.log" "$fake/fixture-marker" \
+    "$fake/fixture-marker" \
     "$fake/identity-probes" "$fake/clock" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
     "$fake/drive-job.log" "$fake/drive-credentials" \

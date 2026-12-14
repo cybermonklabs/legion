@@ -17,6 +17,7 @@ go_test(
         "host_picks_test.go",
         "refusal_codes_test.go",
         "server_origins_test.go",
+        "test_executables_test.go",
         "test_support_test.go",
     ],
     # The tests that run the host's go (go list ./... and go list -deps ./cmd/cipher from
@@ -37,6 +38,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
     ],
 )
 

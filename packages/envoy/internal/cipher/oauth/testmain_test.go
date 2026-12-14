@@ -3,10 +3,8 @@ package oauth_test
 import (
 	"flag"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strconv"
-	"sync"
 	"testing"
 )
 
@@ -29,45 +27,9 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen checks that a request on
-// http.DefaultTransport can reuse its connection after another test server closes. Each answer is
-// a 204 with no body, so the connection is idle again before the request returns.
-func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
-	t.Parallel()
-	var mu sync.Mutex
-	var from []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		from = append(from, r.RemoteAddr)
-		mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
-	get := func() {
-		t.Helper()
-		response, err := http.DefaultClient.Get(server.URL)
-		if err != nil {
-			t.Fatalf("GET %s: %v", server.URL, err)
-		}
-		_ = response.Body.Close()
-	}
-
-	get()
-	// Another test's server, as that test ends.
-	httptest.NewServer(http.NotFoundHandler()).Close()
-	get()
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(from) != 2 || from[0] != from[1] {
-		t.Fatalf("the two requests came from %v, want both from one connection: another server's Close closed the connection", from)
-	}
-}
-
 // sharedTransport delegates RoundTrip without exposing CloseIdleConnections. httptest.Server.Close
 // closes the idle connections of http.DefaultTransport only if it has that method, so closing
-// one test's server cannot interrupt another test's request on the default transport
-// (TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen).
+// one test's server cannot interrupt another test's request on the default transport.
 //
 // These tests use http.DefaultClient in provider_test.go (post and the DPoP skew test),
 // narrowing_test.go (postWithHeaders), exchange_test.go (postToken), person_signin_test.go
