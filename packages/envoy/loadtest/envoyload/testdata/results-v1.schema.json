@@ -370,7 +370,7 @@
       ]
     },
     "consumer_sample": {
-      "$comment": "A complete consumer read is STREAM.INFO, every CONSUMER.LIST page and a CONSUMER.INFO of each name a page answers in missing, within ten seconds: each missing name has its info or the server's consumer not found (gone), and no page names an offline consumer. Each page and direct read is sent once. Earlier accepted replies remain recoverable when a later request fails. Timing, page and direct-read evidence are additive; older samples remain readable.",
+      "$comment": "A complete consumer read is STREAM.INFO, every CONSUMER.LIST page and a CONSUMER.INFO of each name a page answers in missing, within ten seconds: each missing name has its info or the server's consumer not found (gone), and no page names an offline consumer. Each page and direct read is sent once. Earlier accepted replies remain recoverable when a later request fails. In a planted server kill's window (kill_window) a sample is instead the /jsz of each server the kill left running (jsz_reads), complete when the answers together name as many consumers as any answer counts; it holds no API row, and its values hold null num_pending, num_waiting and cluster.leader. source names which read a sample is. Timing, page, direct-read, source and /jsz evidence are additive; older samples remain readable.",
       "type": "object",
       "required": ["at", "values"],
       "properties": {
@@ -413,8 +413,62 @@
               }
             ]
           }
+        },
+        "source": { "enum": ["api", "jsz"] },
+        "jsz_reads": {
+          "type": "array",
+          "items": {
+            "$comment": "One server's /jsz read, paged as the step reads pages: each page begun, its reply stored byte-for-byte after the timed read. A page with no answer has a null completed_at, object and its error; error is set where the read did not answer or could not begin because the server had not answered an earlier one.",
+            "type": "object",
+            "required": ["server", "pages", "error"],
+            "properties": {
+              "server": { "type": "string", "minLength": 1 },
+              "pages": { "type": "array", "items": { "$ref": "#/$defs/read" } },
+              "error": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "kill_window": {
+          "$comment": "From when the harness asked the node for the kill until the first complete sample whose answers name, for every consumer, one leader on a server the kill left running: ended_at is when that sample's last answer came, null in the samples before it.",
+          "type": "object",
+          "required": ["killed", "started_at", "ended_at"],
+          "properties": {
+            "killed": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "started_at": { "$ref": "#/$defs/time" },
+            "ended_at": { "$ref": "#/$defs/nullable_time" }
+          }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "source": { "const": "jsz" } }, "required": ["source"] },
+          "then": {
+            "required": ["jsz_reads", "kill_window"],
+            "properties": {
+              "requests": { "maxItems": 0 },
+              "pages": { "maxItems": 0 },
+              "direct_reads": { "maxItems": 0 },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "num_pending", "num_waiting"],
+                  "properties": {
+                    "name": { "type": "string", "minLength": 1 },
+                    "num_pending": { "type": "null" },
+                    "num_waiting": { "type": "null" },
+                    "cluster": { "type": "object", "required": ["leader"], "properties": { "leader": { "type": "null" } } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "source": { "const": "api" } }, "required": ["source"] },
+          "then": { "properties": { "jsz_reads": false, "kill_window": false } }
+        }
+      ]
     },
     "event_part_line": {
       "$comment": "An event-parts JSONL envelope. Existing other kinds remain readable; current timing proof validates individual observations and their aggregates, not just this additive shape.",

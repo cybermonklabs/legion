@@ -1199,7 +1199,7 @@ A refused or undecodable page or direct read ends the sample at once, and so doe
 The read counts once in `reads`; a sample that is not complete, within the bound or at all, is one `missed` read, keeps its error and the consumers of the pages and direct reads answered before it ended, and fails the step.
 No answer of the server is read again, no answer of an abandoned request is used, and no earlier sample stands in for one.
 `values` holds the infos of the answered pages, less each name a page lists in `missing` or `offline`, then the infos of the direct reads, each consumer once by name.
-Each `consumers` line keeps `at` (the timed read's end), `values` and any `error`, and adds `started_at`, the whole sample's `duration_ms`, `requests`, `pages` and `direct_reads`.
+Each `consumers` line keeps `at` (the timed read's end), `values` and any `error`, and adds `started_at`, the whole sample's `duration_ms`, `source` (`api`), `requests`, `pages` and `direct_reads`.
 Each request holds its `name` (`STREAM.INFO`, `CONSUMER.LIST offset <n>` or `CONSUMER.INFO <consumer>`), `started_at` (the first send), `sends` and `answered_at` (null if none answered), so a page's or a direct read's one send has its start and end times there.
 Each accepted `CONSUMER.LIST` and `CONSUMER.INFO` reply, including a refused or malformed reply, is stored unchanged through `storeRead` under `reads/` after the timed read ends and releases the authorization-reload lock.
 No file or object-storage call occurs inside the timed sample, and storage uses the caller's context, not the sample's ended context.
@@ -1211,11 +1211,26 @@ If storage fails, that page or direct read has `raw: null` and `error`, and the 
 Samples remain sequential on the ten-second cadence; a slow sample delays the next start, and `max_gap_s` still measures actual start-to-start gaps.
 At a step's end the sampler's read in flight is waited for, never cut, so that wait ends within the same bound.
 
+During a planted server kill the sampler reads the servers the kill left running instead of the API, since no `CONSUMER.LIST` or `CONSUMER.INFO` answers for a group with no leader (`readKillWindow`).
+`kill_nats_server` opens a kill window when the harness asks the server's node for the kill, and each sample until the window ends is a `/jsz` sample.
+A `/jsz` sample reads the step's `/jsz` query of each server the kill left running, paged as the step reads its pages ("Step reads"), within the same 10 s bound, and takes no authorization-reload lock.
+The sample in flight when the window opens gives up its API read, keeps none of its rows, and reads `/jsz` within what is left of its own bound.
+A server serves one of the sampler's `/jsz` reads at a time.
+A read waits for its server's answer past its sample's bound, with no client timeout, since nats-server goes on building an answer its client gave up on, and a read still unanswered when the next sample is due fails that sample, which begins no read.
+The sample is complete once every server read answered and the answers together name as many consumers of the stream as any answer's `consumer_count`.
+A server that does not answer, a consumer no answer names, and a sample past 10 s each make the sample one `missed` read that fails the step, as an API sample's failure does.
+`values` holds each consumer the answered pages name, once, by name, as the first server read that names it answered it, with `num_pending`, `num_waiting` and `cluster.leader` null: a follower's values of those are not the leader's.
+The window ends at the first complete sample whose answers name, for every consumer, the same leader on a server the kill left running; the next sample reads the API again.
+A `/jsz` sample's line has `source` `jsz`, no `requests`, `pages` or `direct_reads`, and `jsz_reads` and `kill_window`.
+Each `jsz_reads` entry names its `server` and holds each page the read began, with `started_at`, `completed_at`, `object` and `error` as a step read holds them and its reply stored unchanged after the timed read, and the read's `error`, null where it answered.
+`kill_window` holds `killed`, the servers the window's kills took down, `started_at`, when the harness asked for the kill, and `ended_at`, when the last answer of the sample that ended the window came, null in the samples before it.
+A run with no planted kill reads the API in every sample.
+
 The focused paging cases run from `packages/envoy`:
 
 ```sh
 go test -count=1 -parallel=1 -timeout=3m \
-  -run '^(TestConsumerPaging.*|TestIncompleteLoadRunPreservesNATSServerLogs)$' ./loadtest/envoyload
+  -run '^(TestConsumerPaging.*|TestIncompleteLoadRunPreservesNATSServerLogs|TestAKillWindow.*|TestTheSampleInFlightAtAKill.*|TestAJszSample.*|TestASurvivorServesOneSamplerJszReadAtATime)$' ./loadtest/envoyload
 ```
 
 `TestConsumerPagingAtScaleOne2169` retains the scale-1 population of 2169 and the ten-second whole-sample bound.
@@ -1224,6 +1239,13 @@ Two cases must complete with every page answering after four seconds: the captur
 Three controls must each fail the sample: a direct read that stays unanswered, an `offline` name, and a page answered after the bound.
 In each case every page is sent once, all at the sample's start, and each direct read once, when its page answers.
 These cases test the reader against a scripted server; only a run on a three-server cluster shows a live sample's pages overlapping.
+
+The kill window cases kill `nats-2` of a three-server cluster through the workload's own node exchange and serve the other two servers' `/jsz` from a script.
+`TestAKillWindowRunsFromTheKillToTheFirstAnswersThatNameALiveLeaderForEveryConsumer` reads the API before the kill and after the window, and `/jsz` from the kill until the first answers that name one live leader for every consumer, with the window's start and end in the record; a consumer with no leader, one led by the killed server and one the survivors name different leaders for each keep the window open.
+`TestTheSampleInFlightAtAKillReadsTheSurvivorsJszWithinItsOwnBound` kills three seconds into a sample whose page never answers: it completes at seven seconds with no API row, or misses at ten where the survivors answer eight seconds after the kill.
+`TestAJszSampleRecordsTheLeadersOwnFieldsAsNullAndEveryOtherFieldAsAnswered` checks the null fields, every other field as answered, the stored pages and their times, and the schema.
+Three controls must each fail the sample: a survivor that does not answer and a consumer no answer names (`TestAKillWindowSampleFailsWhereASurvivorDoesNotAnswerOrNoAnswerNamesAConsumer`), and a second read started beside an unanswered one (`TestASurvivorServesOneSamplerJszReadAtATime`, which also reads a server again once it answered).
+These cases use no real server kill; the proof is an `h-v-events` run on a Job.
 
 ### Event parts
 
@@ -1245,7 +1267,7 @@ The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`
 | `route_probe` | once, after the first generation of each listener and of Dispatch starts, before the probe starts | every route probe, as `routes[]` holds them |
 | `dispatch_seed` | once in a run with Dispatch, after the harness makes its `LOAD` project and seed issue | `project` and `artifact_id` |
 | `process_sample` | before the first step, at each sample of a step's sampler, before each `SIGKILL` and `SIGTERM` the harness sends a replica and each `SIGKILL` the probe's control sends, and after the last step | each process's `R3Process`, as `processes[]` holds them, with its peak and end values so far |
-| `consumers` | at each sample of a step's sampler, and once more at each step's end | `at`, healthy `values`, `error` for a missed read, `started_at`, whole-sample `duration_ms`, per-request `requests`, each accepted page's metadata and raw-object reference in `pages`, and each accepted direct read's in `direct_reads` (`$defs.consumer_sample`) |
+| `consumers` | at each sample of a step's sampler, and once more at each step's end | `at`, healthy `values`, `error` for a missed read, `started_at`, whole-sample `duration_ms`, `source`, per-request `requests`, each accepted page's metadata and raw-object reference in `pages`, and each accepted direct read's in `direct_reads`; in a kill window's `/jsz` sample, each server's read in `jsz_reads` and the window in `kill_window` (`$defs.consumer_sample`) |
 | `request_answer` | at step end, in bounded batches, including failed and out-of-window requests and native publishes | `request_id`, `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status`, `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`, and `transport` (`http`, `nats_jetstream` or `nats_core`; absent from rows captured before it, which are `http`). An HTTP row's `status` is an HTTP status as a string, or `transport_error`. A native publish is `publish` with its `subject`, null targets and `status` `pub_ack` (JetStream, with `stream_seq`), `flushed` (core) or `publish_error`; no bodies, payloads or authorization headers |
 | `current_again`, `next_delivery` | at step end, one row for every session the reconnect or kill acted on, including unobserved sessions | `session_id`, `listener_instance` (the harness's assignment), `event_started_at`, `phase`, `step`, `origin_at`, `observed_at`, `observed_through_at`, `ms`, `stream_seq` and `stored_at`; the last two are null for reconnects or a missing delivery |
 | `webhook_delivery` | after a corpus replay, one line for each delivery it sent | `index`, `route`, `event`, `delivery_id`, `status` (`null` for a delivery with no HTTP answer), `answer_ms`, `outcome` (`accepted`, `refused` or `transport_error`), `foreign_secret`, `request_id`, `phase`, `step`, `window`, `started_at`, `answered_at` and `request_kind` (`webhook`) |
@@ -1262,6 +1284,7 @@ The recorder accepts any line with `at` and `kind` (`AttemptRecorder.WriteEventP
 ### Step reads (R4)
 
 At the end of each step the driver reads from each NATS server: the heap profile on `prof_port` in its default form and as `/debug/pprof/heap?debug=1`, `/varz`, `/jsz?accounts=true&streams=true&consumers=true&config=true` with each of its pages, `/raftz`, and the container's `memory.current` and `memory.stat`.
+In a planted kill's window the consumer sampler reads the same `/jsz` pages of each server the kill left running ("R3: counts, times and reads"), apart from these reads and outside their window.
 In the run with no audit it also reads `/subsz?subs=1&test=$JS.EVENT.ADVISORY.API` of each account, which must list no subscriber (`advisory_subscribers`).
 
 - **One five-second window.**

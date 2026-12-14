@@ -207,6 +207,17 @@ type loadWorkload struct {
 	// authReloadMu keeps consumer API reads outside authorization reloads, which temporarily
 	// remove the account's JetStream API service import.
 	authReloadMu sync.Mutex
+	// killMu guards killWindow, the open window of a planted server kill, nil where none is open;
+	// windowOpens, closed when the next window opens; and jszReading, when each server's /jsz read
+	// of the consumer sampler that it has not answered yet began. A kill opens a window on the
+	// event's goroutine while the sampler reads it on its own (sampleConsumers).
+	killMu      sync.Mutex
+	killWindow  *consumerKillWindow
+	windowOpens chan struct{}
+	jszReading  map[string]time.Time
+	// jszHTTP is opts.HTTP without its client timeout: a sampler /jsz read waits for the server's
+	// answer however long it takes, so the sampler knows when the server stops building it.
+	jszHTTP *http.Client
 	// recordMu guards what a driver view reads from an observer's goroutine while the run writes
 	// it (DriverView.Record): programs, phases, events, faults, drives, consumerReads,
 	// lastConsumers, sessions, abandoned and roleSends. Each write holds it for that write alone.
@@ -362,6 +373,9 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	}
 	client.Transport = workloadTransport{base: transport, work: w}
 	w.opts.HTTP = client
+	untimed := *client
+	untimed.Timeout = 0
+	w.jszHTTP = &untimed
 	for _, spec := range oc.Run.Builds {
 		w.beforeCounters[spec.Program] = spec.BeforeCounters
 	}
@@ -1516,10 +1530,14 @@ func (w *loadWorkload) node(ctx context.Context, name, command string) (nodeAnsw
 
 type workloadNodes struct{ work *loadWorkload }
 
+// KillServer opens the consumer sampler's kill window before it asks the node for the kill, so
+// that no consumer read the kill cuts short can end its sample before the sampler turns to the
+// servers the kill leaves running.
 func (n workloadNodes) KillServer(ctx context.Context, name string) error {
 	w := n.work
 	w.sampleMu.Lock()
 	defer w.sampleMu.Unlock()
+	w.openKillWindow(name)
 	if _, err := w.node(ctx, name, "kill"); err != nil {
 		return err
 	}
@@ -1552,9 +1570,9 @@ func (n workloadNodes) WaitStreamAccepts(ctx context.Context) error {
 	}
 }
 
-// stepRead reads path of server: through ReadStep where it is set, else from the route of the
-// server's monitor, or of its profiler for /debug/pprof/.
-func (w *loadWorkload) stepRead(ctx context.Context, server StepServer, path string) ([]byte, error) {
+// stepRead reads path of server: through ReadStep where it is set, else with client from the route
+// of the server's monitor, or of its profiler for /debug/pprof/.
+func (w *loadWorkload) stepRead(ctx context.Context, client *http.Client, server StepServer, path string) ([]byte, error) {
 	if w.opts.ReadStep != nil {
 		return w.opts.ReadStep(ctx, server, path)
 	}
@@ -1570,7 +1588,7 @@ func (w *loadWorkload) stepRead(ctx context.Context, server StepServer, path str
 	if err != nil {
 		return nil, err
 	}
-	response, err := w.opts.HTTP.Do(req)
+	response, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1592,7 +1610,7 @@ func (w *loadWorkload) stepReads() func(context.Context, StepServer, string) ([]
 	cgroups := map[string]func() (nodeAnswer, error){}
 	return func(ctx context.Context, server StepServer, path string) ([]byte, error) {
 		if w.opts.ReadStep != nil || (path != "memory.current" && path != "memory.stat") {
-			return w.stepRead(ctx, server, path)
+			return w.stepRead(ctx, w.opts.HTTP, server, path)
 		}
 		mu.Lock()
 		read := cgroups[server.Name]
@@ -1691,7 +1709,7 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 	for i, server := range w.opts.Servers {
 		asked.Go(func() {
 			if w.opts.StartCluster != nil {
-				reads[i].varz, reads[i].err = w.stepRead(ctx, StepServer{Name: server.Name}, "/varz")
+				reads[i].varz, reads[i].err = w.stepRead(ctx, w.opts.HTTP, StepServer{Name: server.Name}, "/varz")
 				return
 			}
 			readCtx, cancel := context.WithTimeoutCause(ctx, cmp.Or(w.opts.NodeLostAfter, defaultNodeLostAfter), errNodeSilent)
@@ -1918,10 +1936,35 @@ func (w *loadWorkload) processSnapshot() []R3Process {
 	return processes
 }
 
+// consumerSampleRecord is one consumer sample. Source is api for a read of the JetStream API and
+// jsz for a read of the survivors' /jsz in a kill window; a sample holds the rows of its source
+// alone, so a jsz sample has no requests, pages or direct reads, and an api sample no jsz reads.
 type consumerSampleRecord struct {
 	ConsumerReadRecord
+	Source      string                     `json:"source"`
 	Pages       []consumerPageRecord       `json:"pages"`
 	DirectReads []consumerDirectReadRecord `json:"direct_reads"`
+	JszReads    []consumerJszRead          `json:"jsz_reads,omitempty"`
+	KillWindow  *consumerKillWindow        `json:"kill_window,omitempty"`
+}
+
+// consumerKillWindow is the window of a planted server kill: from when the harness asked the
+// node for the kill until the first sample whose /jsz answers name, for every consumer, one
+// leader on a server the kill left running. EndedAt is when that sample's last answer came, null
+// while the window is open. Killed is each server the window's kills took down.
+type consumerKillWindow struct {
+	Killed    []string   `json:"killed"`
+	StartedAt time.Time  `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at"`
+}
+
+// consumerJszRead is a kill window sample's /jsz read of one server the kill left running: each
+// page it began, timed as the step collector times one, with its reply stored after the timed
+// sample, and Error where the read did not answer or could not begin.
+type consumerJszRead struct {
+	Server string      `json:"server"`
+	Pages  []TimedRead `json:"pages"`
+	Error  *string     `json:"error"`
 }
 
 type consumerPageRecord struct {
@@ -1957,14 +2000,47 @@ type consumerDirectReadRecord struct {
 // direct read is sent once. Only infos of answered pages and direct reads enter values.
 // A server error or a sample not complete within the bound is missed and fails the step.
 // authReloadMu is held from before the read's start until its requests' contexts have ended.
+//
+// From a planted server kill until the kill window it opens ends, the read is instead the /jsz of
+// each server the kill left running (readKillWindow), which takes no authReloadMu. The sample in
+// flight when a window opens gives up its API read, keeps none of its rows, and reads /jsz within
+// what is left of its own bound. The first complete sample whose answers name one live leader for
+// every consumer ends the window, and its record keeps when.
 func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) (time.Time, error) {
-	w.authReloadMu.Lock()
+	window, opens := w.currentKillWindow()
+	if window == nil {
+		w.authReloadMu.Lock()
+	}
 	start := time.Now()
 	if w.consumerLimit == nil {
 		w.consumerLimit = bus.WithReadLimit(context.WithoutCancel(ctx))
 	}
 	readCtx, cancel := context.WithTimeout(consumerReadContext{Context: ctx, limits: w.consumerLimit}, bus.RequestTimeout)
-	read, err := w.readConsumers(readCtx)
+	var read consumerRead
+	var survivors killWindowRead
+	var err error
+	if window == nil {
+		apiCtx, stopAPI := context.WithCancel(readCtx)
+		go func() {
+			select {
+			case <-opens:
+				stopAPI()
+			case <-apiCtx.Done():
+			}
+		}()
+		read, err = w.readConsumers(apiCtx)
+		stopAPI()
+		w.authReloadMu.Unlock()
+		select {
+		case <-opens:
+			window, _ = w.currentKillWindow()
+		default:
+		}
+	}
+	if window != nil {
+		read = consumerRead{}
+		survivors, err = w.readKillWindow(ctx, readCtx, *window)
+	}
 	ended := time.Now()
 	duration := ended.Sub(start)
 	if err == nil {
@@ -1976,14 +2052,13 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 	}
 	durationMS := float64(duration) / float64(time.Millisecond)
 	cancel()
-	w.authReloadMu.Unlock()
 	at := ended.UTC()
 	record := consumerSampleRecord{ConsumerReadRecord: ConsumerReadRecord{At: at, Values: read.values, StartedAt: start.UTC(),
-		DurationMS: &durationMS, Requests: read.requests}, Pages: make([]consumerPageRecord, 0, len(read.pages)),
+		DurationMS: &durationMS, Requests: read.requests}, Source: "api", Pages: make([]consumerPageRecord, 0, len(read.pages)),
 		DirectReads: make([]consumerDirectReadRecord, 0, len(read.directReads))}
 	var storageErr error
-	store := func(request, path string, raw []byte) (*ObjectRef, string) {
-		ref, err := w.storeRead(ctx, "cluster", path, raw)
+	store := func(server, request, path string, raw []byte) (*ObjectRef, string) {
+		ref, err := w.storeRead(ctx, server, path, raw)
 		if err != nil {
 			storageErr = errors.Join(storageErr, fmt.Errorf("store %s reply: %w", request, err))
 			return nil, err.Error()
@@ -1993,13 +2068,37 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 	for _, page := range read.pages {
 		evidence := consumerPageRecord{Request: page.request, Total: page.Total, Offset: page.Offset, Limit: page.Limit,
 			ConsumerInfos: len(page.Consumers), Missing: page.Missing, Offline: page.Offline}
-		evidence.Raw, evidence.Error = store(page.request, fmt.Sprintf("consumer-list-offset-%d.json", page.offset), page.raw)
+		evidence.Raw, evidence.Error = store("cluster", page.request, fmt.Sprintf("consumer-list-offset-%d.json", page.offset), page.raw)
 		record.Pages = append(record.Pages, evidence)
 	}
 	for _, info := range read.directReads {
 		evidence := consumerDirectReadRecord{Request: info.request, Name: info.name, Gone: info.gone}
-		evidence.Raw, evidence.Error = store(info.request, fmt.Sprintf("consumer-info-%s.json", info.name), info.raw)
+		evidence.Raw, evidence.Error = store("cluster", info.request, fmt.Sprintf("consumer-info-%s.json", info.name), info.raw)
 		record.DirectReads = append(record.DirectReads, evidence)
+	}
+	if window != nil {
+		if err == nil && survivors.led {
+			w.closeKillWindow()
+			window.EndedAt = &survivors.answered
+		}
+		record.Source, record.KillWindow, record.Values = "jsz", window, survivors.values()
+		for _, answer := range survivors.answers {
+			evidence := consumerJszRead{Server: answer.server, Pages: make([]TimedRead, 0, len(answer.pages))}
+			if answer.err != nil {
+				text := answer.err.Error()
+				evidence.Error = &text
+			}
+			for _, page := range answer.pages {
+				if page.raw != nil {
+					var failure string
+					if page.read.Object, failure = store(answer.server, answer.server+" "+page.read.Path, page.read.Path, page.raw); failure != "" {
+						page.read.Error = &failure
+					}
+				}
+				evidence.Pages = append(evidence.Pages, page.read)
+			}
+			record.JszReads = append(record.JszReads, evidence)
+		}
 	}
 	if err != nil {
 		record.Error = err.Error()
@@ -2033,6 +2132,286 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 	}
 	w.recordMu.Unlock()
 	return start, errors.Join(err, storageErr, w.emit(ctx, "consumers", value))
+}
+
+// openKillWindow opens the consumer sampler's kill window for a kill of server, or adds server to
+// the window already open.
+func (w *loadWorkload) openKillWindow(server string) {
+	w.killMu.Lock()
+	defer w.killMu.Unlock()
+	if w.killWindow == nil {
+		w.killWindow = &consumerKillWindow{StartedAt: time.Now().UTC()}
+	}
+	w.killWindow.Killed = append(w.killWindow.Killed, server)
+	if w.windowOpens != nil {
+		close(w.windowOpens)
+	}
+	w.windowOpens = make(chan struct{})
+}
+
+// currentKillWindow is a copy of the open kill window, nil where none is open, and a channel that
+// closes when the next window opens.
+func (w *loadWorkload) currentKillWindow() (*consumerKillWindow, <-chan struct{}) {
+	w.killMu.Lock()
+	defer w.killMu.Unlock()
+	if w.windowOpens == nil {
+		w.windowOpens = make(chan struct{})
+	}
+	if w.killWindow == nil {
+		return nil, w.windowOpens
+	}
+	window := *w.killWindow
+	window.Killed = slices.Clone(window.Killed)
+	return &window, w.windowOpens
+}
+
+func (w *loadWorkload) closeKillWindow() {
+	w.killMu.Lock()
+	defer w.killMu.Unlock()
+	w.killWindow = nil
+}
+
+// killWindowRead is what one sample in a kill window read: each answer, one for each server the
+// kill left running, or for each of them still serving an earlier read; whether the answers name
+// one leader on such a server for every consumer they name; and when the last answer came.
+type killWindowRead struct {
+	answers  []jszServerAnswer
+	led      bool
+	answered time.Time
+}
+
+// jszServerAnswer is what one server's /jsz read of a sample came to: each page it began, the
+// pages CollectJszPages parsed and the error that ended the read, once ended is set.
+type jszServerAnswer struct {
+	server string
+	pages  []jszPageReply
+	parsed []JszPage
+	err    error
+	ended  bool
+}
+
+// jszPageReply is one /jsz page of a read, timed as the step collector times a page (its path in
+// read.Path), with its raw reply where it answered.
+type jszPageReply struct {
+	read TimedRead
+	raw  []byte
+}
+
+// jszServerRead is a read's answer, which its goroutine fills under mu while the sample waits.
+type jszServerRead struct {
+	mu     sync.Mutex
+	answer jszServerAnswer
+}
+
+// readKillWindow reads within ctx's sample bound the /jsz of each server the window's kills left
+// running, paged as the step collector pages it (CollectJszPages, jszPagePath). A server serves one
+// of the sampler's reads at a time: a read lives until its server answers or caller ends, past the
+// sample's bound, since nats-server goes on building an answer its client gave up on; while a read
+// is unanswered, a sample fails at once and begins no read. A read that fails ends the sample at
+// once, and a read unanswered at the bound fails it.
+//
+// The sample is complete once every read answered and the answers together name as many consumers
+// of the stream as any answer counts in the stream's consumer_count. The answers name a live
+// leader for every consumer where each answer that names a consumer names the same leader, and that
+// leader is a server the kill left running.
+func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window consumerKillWindow) (killWindowRead, error) {
+	var result killWindowRead
+	var survivors []string
+	for _, server := range w.opts.Servers {
+		if !slices.Contains(window.Killed, server.Name) {
+			survivors = append(survivors, server.Name)
+		}
+	}
+	if len(survivors) == 0 {
+		return result, errors.New("consumer sample: the kill left no server running")
+	}
+	w.killMu.Lock()
+	var busy []error
+	for _, name := range survivors {
+		if began, ok := w.jszReading[name]; ok {
+			err := fmt.Errorf("%s /jsz: the read begun at %s is still unanswered, so no second read begins beside it", name, began.UTC().Format(time.RFC3339Nano))
+			result.answers = append(result.answers, jszServerAnswer{server: name, err: err, ended: true})
+			busy = append(busy, err)
+		}
+	}
+	if len(busy) > 0 {
+		w.killMu.Unlock()
+		return result, errors.Join(busy...)
+	}
+	if w.jszReading == nil {
+		w.jszReading = map[string]time.Time{}
+	}
+	for _, name := range survivors {
+		w.jszReading[name] = time.Now()
+	}
+	w.killMu.Unlock()
+	reads := make([]*jszServerRead, len(survivors))
+	ended := make(chan int, len(survivors))
+	for i, name := range survivors {
+		r := &jszServerRead{answer: jszServerAnswer{server: name}}
+		reads[i] = r
+		go func() {
+			parsed, err := CollectJszPages(caller, func(ctx context.Context, offset int) ([]byte, error) {
+				path := jszPagePath(jszPageLimit, offset)
+				r.mu.Lock()
+				page := len(r.answer.pages)
+				r.answer.pages = append(r.answer.pages, jszPageReply{read: TimedRead{StartedAt: time.Now().UTC(), Path: path}})
+				r.mu.Unlock()
+				raw, err := w.stepRead(ctx, w.jszHTTP, StepServer{Name: name}, path)
+				at := time.Now().UTC()
+				r.mu.Lock()
+				reply := &r.answer.pages[page]
+				reply.read.finish(at, err)
+				if err == nil {
+					reply.raw = raw
+				}
+				r.mu.Unlock()
+				return raw, err
+			})
+			r.mu.Lock()
+			r.answer.parsed, r.answer.err, r.answer.ended = parsed, err, true
+			r.mu.Unlock()
+			w.killMu.Lock()
+			delete(w.jszReading, name)
+			w.killMu.Unlock()
+			ended <- i
+		}()
+	}
+	var failed, bound error
+	for waiting := len(reads); waiting > 0 && failed == nil && bound == nil; {
+		select {
+		case i := <-ended:
+			waiting--
+			reads[i].mu.Lock()
+			if err := reads[i].answer.err; err != nil {
+				failed = fmt.Errorf("%s /jsz: %w", survivors[i], err)
+			}
+			reads[i].mu.Unlock()
+		case <-ctx.Done():
+			bound = ctx.Err()
+		}
+	}
+	result.answered = time.Now().UTC()
+	var unanswered []error
+	for _, r := range reads {
+		r.mu.Lock()
+		answer := r.answer
+		answer.pages = slices.Clone(answer.pages)
+		r.mu.Unlock()
+		if !answer.ended {
+			answer.err = fmt.Errorf("no answer when the sample ended: %w", cmp.Or(bound, errOtherJszReadFailed))
+			for i := range answer.pages {
+				if answer.pages[i].read.FinishedAt.IsZero() {
+					answer.pages[i].read.finish(result.answered, answer.err)
+				}
+			}
+			unanswered = append(unanswered, fmt.Errorf("%s /jsz: %w", answer.server, answer.err))
+		}
+		result.answers = append(result.answers, answer)
+	}
+	switch {
+	case failed != nil:
+		return result, failed
+	case bound != nil:
+		return result, cmp.Or(errors.Join(unanswered...), bound)
+	}
+	held, counted := false, 0
+	leaders := map[string]string{}
+	for _, answer := range result.answers {
+		for _, page := range answer.parsed {
+			for _, account := range page.AccountDetails {
+				for _, stream := range account.Streams {
+					if stream.Name != bus.Stream {
+						continue
+					}
+					held, counted = true, max(counted, stream.State.ConsumerCount)
+					for _, consumer := range stream.Consumers {
+						leader := ""
+						if consumer.Cluster != nil {
+							leader = consumer.Cluster.Leader
+						}
+						if named, ok := leaders[consumer.Name]; ok && named != leader {
+							leader = ""
+						}
+						leaders[consumer.Name] = leader
+					}
+				}
+			}
+		}
+	}
+	if !held {
+		return result, fmt.Errorf("consumer sample incomplete: no /jsz answer holds stream %s", bus.Stream)
+	}
+	if len(leaders) < counted {
+		return result, fmt.Errorf("consumer sample incomplete: the /jsz answers together name %d consumers of stream %s, and an answer counts %d", len(leaders), bus.Stream, counted)
+	}
+	result.led = true
+	for _, leader := range leaders {
+		result.led = result.led && slices.Contains(survivors, leader)
+	}
+	return result, nil
+}
+
+// jszNull is the value a /jsz sample records for a consumer's num_pending, num_waiting and
+// cluster.leader: a follower's are not the leader's, and no answer can tell a leader's own.
+var jszNull = json.RawMessage("null")
+
+// errOtherJszReadFailed ends the reads of a kill window sample that another read's failure ended.
+var errOtherJszReadFailed = errors.New("another /jsz read of the sample failed")
+
+// values is each consumer the answered pages name, once, in name order, as the first server read
+// that names it answered it, with num_pending, num_waiting and cluster.leader null.
+func (r killWindowRead) values() []any {
+	type entry struct {
+		name  string
+		value json.RawMessage
+	}
+	var entries []entry
+	seen := map[string]bool{}
+	for _, answer := range r.answers {
+		for _, page := range answer.pages {
+			var reply struct {
+				Accounts []struct {
+					Streams []struct {
+						Name      string            `json:"name"`
+						Consumers []json.RawMessage `json:"consumer_detail"`
+					} `json:"stream_detail"`
+				} `json:"account_details"`
+			}
+			// A reply that does not decode is its read's error already, and names no consumer.
+			if page.raw == nil || json.Unmarshal(page.raw, &reply) != nil {
+				continue
+			}
+			for _, account := range reply.Accounts {
+				for _, stream := range account.Streams {
+					if stream.Name != bus.Stream {
+						continue
+					}
+					for _, raw := range stream.Consumers {
+						var fields map[string]json.RawMessage
+						var name string
+						if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["name"], &name) != nil || name == "" || seen[name] {
+							continue
+						}
+						seen[name] = true
+						fields["num_pending"], fields["num_waiting"] = jszNull, jszNull
+						var cluster map[string]json.RawMessage
+						if json.Unmarshal(fields["cluster"], &cluster) == nil && cluster != nil {
+							cluster["leader"] = jszNull
+							fields["cluster"] = workloadRaw(cluster)
+						}
+						entries = append(entries, entry{name, workloadRaw(fields)})
+					}
+				}
+			}
+		}
+	}
+	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.name, b.name) })
+	values := make([]any, 0, len(entries))
+	for _, e := range entries {
+		values = append(values, e.value)
+	}
+	return values
 }
 
 // consumerReadContext keeps each sample's cancellation, deadline and values while sharing the

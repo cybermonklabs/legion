@@ -210,12 +210,12 @@ func (c *StepCollector) collectServer(ctx context.Context, server StepServer) St
 	r.Varz = c.read(ctx, server, "/varz", func(raw []byte) (err error) { r.VarzSnapshot, err = ParseVarz(raw); return err })
 	limit := c.JSZPageLimit
 	if limit <= 0 {
-		limit = 1024
+		limit = jszPageLimit
 	}
 	var terminalOffset int
 	pages, err := CollectJszPages(ctx, func(ctx context.Context, offset int) ([]byte, error) {
 		terminalOffset = offset
-		path := "/jsz?accounts=true&streams=true&consumers=true&config=true&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset)
+		path := jszPagePath(limit, offset)
 		var data []byte
 		read := c.read(ctx, server, path, func(raw []byte) error { data = raw; _, err := ParseJszPage(raw); return err })
 		r.JSZPages = append(r.JSZPages, read)
@@ -235,7 +235,7 @@ func (c *StepCollector) collectServer(ctx context.Context, server StepServer) St
 		}
 	}
 	if err == nil && c.RequireEmptyTerminalPage {
-		path := "/jsz?accounts=true&streams=true&consumers=true&config=true&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(terminalOffset) + "&terminal=true"
+		path := jszPagePath(limit, terminalOffset) + "&terminal=true"
 		r.JSZPages = append(r.JSZPages, c.read(ctx, server, path, func(raw []byte) error {
 			page, err := ParseJszPage(raw)
 			if err != nil {
@@ -297,6 +297,16 @@ func (c *StepCollector) collectServer(ctx context.Context, server StepServer) St
 		}
 	}
 	return r
+}
+
+// jszPageLimit is the accounts of one /jsz page where the step collector names no limit, and of
+// each page the consumer sampler reads in a kill window.
+const jszPageLimit = 1024
+
+// jszPagePath is the step's /jsz read of the page at the account offset: accounts, streams,
+// consumers and their configurations, limit accounts to a page.
+func jszPagePath(limit, offset int) string {
+	return "/jsz?accounts=true&streams=true&consumers=true&config=true&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset)
 }
 
 func allStepReads(server StepServerReads) []TimedRead {

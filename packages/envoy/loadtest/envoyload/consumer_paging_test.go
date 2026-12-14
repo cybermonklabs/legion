@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -517,4 +518,526 @@ func TestIncompleteLoadRunPreservesNATSServerLogs(t *testing.T) {
 		t.Fatalf("stored log = %+v, %q (%v); want the real server's log through the failure with its exact hash", artifact, data, err)
 	}
 	requireStoredRecordSchema(t, run.store, resultsObject)
+}
+
+// windowConsumer is one consumer a survivor's /jsz answer names, with the leader the answer names
+// for it; an empty leader is one not elected yet.
+type windowConsumer struct{ name, leader string }
+
+// windowLed is the three consumers of the kill window tests, each led by a server that the kill of
+// nats-2 left running.
+var windowLed = []windowConsumer{{"load-a", "nats-0"}, {"load-b", "nats-1"}, {"load-c", "nats-0"}}
+
+// windowAnswer is one /jsz read of a survivor: page 0 lists consumers under the stream's
+// consumer_count count, their number where count is 0, after delay; the page after it, which
+// holds no account, answers at once.
+type windowAnswer struct {
+	delay     time.Duration
+	consumers []windowConsumer
+	count     int
+}
+
+// windowRead is one /jsz read a survivor served: when it began and ended, ended zero while it is
+// unanswered, the pages it answered, and whether another read of the same server was in flight
+// when it began.
+type windowRead struct {
+	server       string
+	began, ended time.Time
+	pages        [][]byte
+	beside       bool
+}
+
+// windowMonitors stands in, as ReadStep, for the /jsz of the servers a kill left running. script
+// gives each server's successive reads; a read past its server's script answers nothing until its
+// context ends. It answers the step collector's query alone.
+type windowMonitors struct {
+	t      *testing.T
+	script map[string][]windowAnswer
+	mu     sync.Mutex
+	reads  []*windowRead
+}
+
+func (m *windowMonitors) read(ctx context.Context, server StepServer, path string) ([]byte, error) {
+	query, offset, _ := strings.Cut(path, "&offset=")
+	if query != "/jsz?accounts=true&streams=true&consumers=true&config=true&limit=1024" {
+		m.t.Errorf("%s was read at %q, want the step collector's /jsz query", server.Name, path)
+		return nil, errors.New("not the step collector's /jsz query")
+	}
+	m.mu.Lock()
+	var current *windowRead
+	earlier := 0
+	for _, read := range m.reads {
+		if read.server == server.Name {
+			earlier++
+			if read.ended.IsZero() {
+				current = read
+			}
+		}
+	}
+	if offset != "0" {
+		defer m.mu.Unlock()
+		if current == nil {
+			m.t.Errorf("%s was read at %q outside a read", server.Name, path)
+			return nil, errors.New("no read in flight")
+		}
+		page := workloadRaw(map[string]any{"server_id": "ID-" + server.Name, "now": time.Now().UTC(), "total": 1})
+		current.pages = append(current.pages, page)
+		current.ended = time.Now()
+		return page, nil
+	}
+	read := &windowRead{server: server.Name, began: time.Now(), beside: current != nil}
+	m.reads = append(m.reads, read)
+	script := m.script[server.Name]
+	m.mu.Unlock()
+	unanswered := func(err error) ([]byte, error) {
+		m.mu.Lock()
+		read.ended = time.Now()
+		m.mu.Unlock()
+		return nil, err
+	}
+	if earlier >= len(script) {
+		<-ctx.Done()
+		return unanswered(ctx.Err())
+	}
+	answer := script[earlier]
+	timer := time.NewTimer(answer.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return unanswered(ctx.Err())
+	case <-timer.C:
+	}
+	page := windowPage(server.Name, answer)
+	m.mu.Lock()
+	read.pages = append(read.pages, page)
+	m.mu.Unlock()
+	return page, nil
+}
+
+// served is each read server served, in the order they began.
+func (m *windowMonitors) served(server string) []windowRead {
+	synctest.Wait()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var reads []windowRead
+	for _, read := range m.reads {
+		if read.server == server {
+			reads = append(reads, *read)
+		}
+	}
+	return reads
+}
+
+// windowEntry is the /jsz entry server answers for c as a follower answers it: num_pending and
+// num_waiting 0, and the group's members other than server as its replicas.
+func windowEntry(server string, c windowConsumer) map[string]any {
+	cluster := map[string]any{"name": "envoy-load", "raft_group": "C-R3F-" + c.name, "system_account": true, "traffic_account": "SYS"}
+	if c.leader != "" {
+		cluster["leader"] = c.leader
+	}
+	replicas := []any{}
+	for _, peer := range []string{"nats-0", "nats-1", "nats-2"} {
+		if peer != server {
+			replicas = append(replicas, map[string]any{"name": peer, "current": peer != "nats-2", "active": 250000000, "peer": "peer-" + peer})
+		}
+	}
+	cluster["replicas"] = replicas
+	return map[string]any{"stream_name": bus.Stream, "name": c.name, "created": "2026-12-14T08:07:17.123456789Z",
+		"config": map[string]any{"durable_name": c.name, "name": c.name, "deliver_policy": "by_start_sequence", "opt_start_seq": 1,
+			"ack_policy": "explicit", "ack_wait": 60000000000, "max_deliver": -1, "num_replicas": 0},
+		"delivered": map[string]any{"consumer_seq": 2, "stream_seq": 9}, "ack_floor": map[string]any{"consumer_seq": 1, "stream_seq": 8},
+		"num_ack_pending": 1, "num_redelivered": 0, "num_waiting": 0, "num_pending": 0, "cluster": cluster, "ts": "2026-12-14T08:21:03.5Z"}
+}
+
+// windowPage is server's /jsz page 0 of answer: the stream's account, with answer's consumers.
+func windowPage(server string, answer windowAnswer) []byte {
+	entries := []any{}
+	for _, c := range answer.consumers {
+		entries = append(entries, windowEntry(server, c))
+	}
+	count := answer.count
+	if count == 0 {
+		count = len(answer.consumers)
+	}
+	return workloadRaw(map[string]any{"server_id": "ID-" + server, "now": time.Now().UTC(), "total": 1, "account_details": []any{
+		map[string]any{"name": "ENVOY", "id": "ENVOY", "stream_detail": []any{map[string]any{"name": bus.Stream,
+			"state": map[string]any{"messages": 9, "consumer_count": count}, "consumer_detail": entries}}}}})
+}
+
+// windowSampler is a consumer sampler of a three-server cluster whose /jsz monitors answers, with
+// a node control directory for nats-2, the server each kill window test kills.
+func windowSampler(t *testing.T, server *sampledConsumerServer, monitors *windowMonitors) (*loadWorkload, memoryStore) {
+	t.Helper()
+	w, store := consumerSampler(t, server)
+	monitors.t = t
+	w.opts.ReadStep = monitors.read
+	w.opts.Servers = []WorkloadServer{{Name: "nats-0"}, {Name: "nats-1"}, {Name: "nats-2", ControlDir: t.TempDir()}}
+	return w, store
+}
+
+// plantKill kills nats-2 as kill_nats_server does, through the workload's node exchange with a
+// stand-in node, and answers when the kill began.
+func plantKill(t *testing.T, w *loadWorkload) time.Time {
+	t.Helper()
+	node := &workloadTestNode{dir: w.opts.Servers[2].ControlDir, answer: func(command string) nodeAnswer {
+		return nodeAnswer{Command: command, At: time.Now().UTC()}
+	}}
+	ctx, stop := context.WithCancel(t.Context())
+	var serving sync.WaitGroup
+	serving.Go(func() { node.serve(ctx, nil) })
+	began := time.Now()
+	err := (workloadNodes{w}).KillServer(ctx, "nats-2")
+	stop()
+	serving.Wait()
+	if err != nil {
+		t.Fatalf("kill nats-2: %v", err)
+	}
+	return began
+}
+
+// sampledLine is the value of the consumers line in event part n, as JSON values.
+func sampledLine(t *testing.T, store memoryStore, part int) map[string]any {
+	t.Helper()
+	data, err := store.ReadObject(context.Background(), fmt.Sprintf("events-%d.jsonl", part), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var line struct {
+		Value map[string]any `json:"value"`
+	}
+	if err := json.Unmarshal(data, &line); err != nil {
+		t.Fatal(err)
+	}
+	return line.Value
+}
+
+// A planted kill opens the consumer sampler's kill window when the harness asks the node for the
+// kill. From then on each sample reads the /jsz of the two servers the kill left running, and the
+// API not at all, until the first sample whose answers name, for every consumer, one leader on a
+// server the kill left running: that sample keeps the time the window ended, and the next sample
+// reads the API again, as the sample before the kill did. A consumer with no leader yet, one the
+// answers name the killed server for, and one the two survivors name different leaders for each
+// keep the window open.
+func TestAKillWindowRunsFromTheKillToTheFirstAnswersThatNameALiveLeaderForEveryConsumer(t *testing.T) {
+	t.Parallel()
+	names := []string{"load-a", "load-b", "load-c"}
+	for _, tc := range []struct {
+		name         string
+		nats0, nats1 windowConsumer // load-b as each survivor names it in the sample that keeps the window open
+	}{
+		{"a consumer with no leader yet", windowConsumer{"load-b", ""}, windowConsumer{"load-b", ""}},
+		{"a consumer led by the killed server", windowConsumer{"load-b", "nats-2"}, windowConsumer{"load-b", "nats-2"}},
+		{"survivors naming different leaders", windowConsumer{"load-b", "nats-0"}, windowConsumer{"load-b", "nats-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				electing := func(b windowConsumer) []windowConsumer { return []windowConsumer{windowLed[0], b, windowLed[2]} }
+				server := &sampledConsumerServer{script: map[string][]sampledReply{
+					"STREAM.INFO":            {{total: 3}, {total: 3}},
+					"CONSUMER.LIST offset 0": {{names: names, total: 3}, {names: names, total: 3}},
+				}}
+				monitors := &windowMonitors{script: map[string][]windowAnswer{
+					"nats-0": {{delay: time.Second, consumers: electing(tc.nats0)}, {delay: time.Second, consumers: windowLed}},
+					"nats-1": {{delay: time.Second, consumers: electing(tc.nats1)}, {delay: 2 * time.Second, consumers: windowLed}},
+				}}
+				w, store := windowSampler(t, server, monitors)
+				defer w.conn.Close()
+				var starts []time.Time
+				sample := func() {
+					t.Helper()
+					start, err := w.sampleConsumers(t.Context(), time.Time{})
+					if err != nil {
+						t.Fatalf("sample %d = %v, want a complete sample", len(starts), err)
+					}
+					starts = append(starts, start)
+				}
+				sample()
+				time.Sleep(time.Second)
+				killed := plantKill(t, w)
+				sample()
+				sample()
+				sample()
+				records := sampledRecords(t, store, 4)
+				for _, i := range []int{0, 3} {
+					if r := records[i]; r.Source != "api" || r.KillWindow != nil || len(r.JszReads) != 0 || len(r.Requests) != 2 || len(r.Pages) != 1 || !slices.Equal(sampledNames(r), names) {
+						t.Fatalf("sample %d = %+v, want an API read of the three consumers with no kill window", i, r)
+					}
+				}
+				for _, i := range []int{1, 2} {
+					r := records[i]
+					if r.Source != "jsz" || len(r.Requests) != 0 || len(r.Pages) != 0 || len(r.DirectReads) != 0 || !slices.Equal(sampledNames(r), names) {
+						t.Fatalf("sample %d = %+v, want a /jsz read of the three consumers and no API row", i, r)
+					}
+					if window := r.KillWindow; window == nil || !window.StartedAt.Equal(killed) || !slices.Equal(window.Killed, []string{"nats-2"}) {
+						t.Fatalf("sample %d kill window = %+v, want nats-2's from %v", i, window, killed)
+					}
+					if len(r.JszReads) != 2 || r.JszReads[0].Server != "nats-0" || r.JszReads[1].Server != "nats-1" {
+						t.Fatalf("sample %d jsz reads = %+v, want one of nats-0 and one of nats-1", i, r.JszReads)
+					}
+				}
+				if ended := records[1].KillWindow.EndedAt; ended != nil {
+					t.Fatalf("the window ended at %v, at answers that name no one live leader for load-b", ended)
+				}
+				if ended, want := records[2].KillWindow.EndedAt, starts[2].Add(2*time.Second); ended == nil || !ended.Equal(want) || !records[2].At.Equal(want) {
+					t.Fatalf("the window ended at %v, want %v, when the last answer naming a live leader for every consumer came", ended, want)
+				}
+				if sends := sentNames(server); !slices.Equal(sends, []string{"CONSUMER.LIST offset 0", "CONSUMER.LIST offset 0", "STREAM.INFO", "STREAM.INFO"}) {
+					t.Fatalf("API sends = %v, want only those of the samples outside the window", sends)
+				}
+				for _, name := range []string{"nats-0", "nats-1"} {
+					if reads := monitors.served(name); len(reads) != 2 || !reads[0].began.Equal(starts[1]) || !reads[1].began.Equal(starts[2]) {
+						t.Fatalf("%s served %+v, want one read in each window sample", name, reads)
+					}
+				}
+				if reads := monitors.served("nats-2"); len(reads) != 0 {
+					t.Fatalf("the killed server was read: %+v", reads)
+				}
+			})
+		})
+	}
+}
+
+// The sample in flight when a kill opens the window gives up its API read, keeps none of its rows,
+// and reads the survivors' /jsz within what is left of its own ten-second bound: survivors that
+// answer four seconds after a kill three seconds into the sample complete it at seven seconds, and
+// survivors that answer eight seconds after the kill leave it missed at ten.
+func TestTheSampleInFlightAtAKillReadsTheSurvivorsJszWithinItsOwnBound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+		took  time.Duration
+		fails bool
+	}{
+		{"survivors answering within the bound", 4 * time.Second, 7 * time.Second, false},
+		{"survivors answering past the bound", 8 * time.Second, bus.RequestTimeout, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := &sampledConsumerServer{script: map[string][]sampledReply{"STREAM.INFO": {{total: 3}}}}
+				monitors := &windowMonitors{script: map[string][]windowAnswer{
+					"nats-0": {{delay: tc.delay, consumers: windowLed}},
+					"nats-1": {{delay: tc.delay, consumers: windowLed}},
+				}}
+				w, store := windowSampler(t, server, monitors)
+				defer w.conn.Close()
+				type sampled struct {
+					start time.Time
+					err   error
+				}
+				done := make(chan sampled, 1)
+				go func() {
+					start, err := w.sampleConsumers(t.Context(), time.Time{})
+					done <- sampled{start, err}
+				}()
+				time.Sleep(3 * time.Second)
+				killed := plantKill(t, w)
+				got := <-done
+				record := sampledRecords(t, store, 1)[0]
+				requireSampleTiming(t, record, got.start, tc.took)
+				if made := server.sentRequests(); len(made) != 2 || made[0].name != "STREAM.INFO" || made[1].name != "CONSUMER.LIST offset 0" || !made[1].began.Equal(got.start) {
+					t.Fatalf("API sends = %+v, want the stream read and page 0, each sent once before the kill", made)
+				}
+				if record.Source != "jsz" || len(record.Requests) != 0 || len(record.Pages) != 0 || len(record.DirectReads) != 0 {
+					t.Fatalf("sample = %+v, want a /jsz sample that keeps no row of its unanswered API read", record)
+				}
+				if window := record.KillWindow; window == nil || !window.StartedAt.Equal(killed) || !killed.Equal(got.start.Add(3*time.Second)) {
+					t.Fatalf("kill window = %+v, want one from the kill at %v", window, killed)
+				}
+				if len(record.JszReads) != 2 {
+					t.Fatalf("jsz reads = %+v, want one of each survivor", record.JszReads)
+				}
+				for _, read := range record.JszReads {
+					if len(read.Pages) == 0 || !read.Pages[0].StartedAt.Equal(killed) {
+						t.Fatalf("%s read = %+v, want its first page begun at the kill", read.Server, read)
+					}
+				}
+				missed := 0
+				if tc.fails {
+					missed = 1
+					if !errors.Is(got.err, context.DeadlineExceeded) || record.Error != got.err.Error() {
+						t.Fatalf("sample = %v, %q; want a miss at its own ten-second bound", got.err, record.Error)
+					}
+					for _, read := range record.JszReads {
+						if read.Error == nil || read.Pages[0].CompletedAt != nil || read.Pages[0].Object != nil {
+							t.Fatalf("%s read = %+v, want its page unanswered at the bound", read.Server, read)
+						}
+					}
+				} else if got.err != nil || record.Error != "" || !slices.Equal(sampledNames(record), []string{"load-a", "load-b", "load-c"}) {
+					t.Fatalf("sample = %v, %q, %v; want the three consumers of the survivors' answers", got.err, record.Error, sampledNames(record))
+				}
+				if w.consumerReads.Reads != 1 || w.consumerReads.Missed != missed {
+					t.Fatalf("consumer reads = %+v, want one read, %d missed", w.consumerReads, missed)
+				}
+				requireReloadLockFree(t, w)
+			})
+		})
+	}
+}
+
+// In a /jsz sample num_pending, num_waiting and cluster.leader are null, not a follower's values,
+// and every other field of each consumer is kept as the first survivor that names it answered it.
+// Each page is stored as it came, after the timed sample, with its start and end times, and the
+// line holds to its schema.
+func TestAJszSampleRecordsTheLeadersOwnFieldsAsNullAndEveryOtherFieldAsAnswered(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		monitors := &windowMonitors{script: map[string][]windowAnswer{
+			"nats-0": {{delay: time.Second, consumers: windowLed[:2]}},
+			"nats-1": {{delay: 2 * time.Second, consumers: windowLed}},
+		}}
+		server := &sampledConsumerServer{}
+		w, store := windowSampler(t, server, monitors)
+		defer w.conn.Close()
+		plantKill(t, w)
+		start, err := w.sampleConsumers(t.Context(), time.Time{})
+		if err != nil || time.Since(start) != 2*time.Second {
+			t.Fatalf("sample = %v after %v, want a complete sample once both survivors answered", err, time.Since(start))
+		}
+		value := sampledLine(t, store, 0)
+		if err := resultsSchema(t, "#/$defs/consumer_sample").Validate(value); err != nil {
+			t.Fatalf("the /jsz sample violates its schema: %v", err)
+		}
+		values, _ := value["values"].([]any)
+		if len(values) != len(windowLed) {
+			t.Fatalf("values = %v, want one of each of the three consumers", values)
+		}
+		for i, c := range windowLed {
+			from := "nats-0"
+			if i == 2 {
+				from = "nats-1"
+			}
+			want := windowEntry(from, c)
+			want["num_pending"], want["num_waiting"] = nil, nil
+			want["cluster"].(map[string]any)["leader"] = nil
+			if got, wantRaw := workloadRaw(values[i]), workloadRaw(want); !bytes.Equal(got, wantRaw) {
+				t.Fatalf("value %d = %s, want %s's entry with null num_pending, num_waiting and cluster.leader: %s", i, got, from, wantRaw)
+			}
+		}
+		record := sampledRecords(t, store, 1)[0]
+		if len(record.JszReads) != 2 {
+			t.Fatalf("jsz reads = %+v, want one of each survivor", record.JszReads)
+		}
+		for i, name := range []string{"nats-0", "nats-1"} {
+			read, served := record.JszReads[i], monitors.served(name)
+			if read.Server != name || read.Error != nil || len(read.Pages) != 2 || len(served) != 1 || len(served[0].pages) != 2 {
+				t.Fatalf("%s read = %+v, served %d reads; want both answered pages of its one read", name, read, len(served))
+			}
+			answered := start.Add(monitors.script[name][0].delay)
+			for j, page := range read.Pages {
+				began := start
+				if j == 1 {
+					began = answered
+				}
+				if !page.StartedAt.Equal(began) || page.CompletedAt == nil || !page.CompletedAt.Equal(answered) || page.Error != nil {
+					t.Fatalf("%s page %d = %+v, want begun at %v and answered at %v", name, j, page, began, answered)
+				}
+				requireStoredReply(t, store, page.Object, "", served[0].pages[j])
+			}
+		}
+		if made := server.sentRequests(); len(made) != 0 {
+			t.Fatalf("API sends = %+v, want none inside the window", made)
+		}
+		values[0].(map[string]any)["num_pending"] = 0
+		if err := resultsSchema(t, "#/$defs/consumer_sample").Validate(value); err == nil {
+			t.Fatal("the schema takes a /jsz sample that records a follower's num_pending")
+		}
+	})
+}
+
+// Each control fails a sample in a kill window: a survivor that does not answer within the
+// ten-second bound, and a consumer the stream's consumer_count holds that no answer names.
+func TestAKillWindowSampleFailsWhereASurvivorDoesNotAnswerOrNoAnswerNamesAConsumer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		script   map[string][]windowAnswer
+		deadline bool
+		took     time.Duration
+		values   []string
+	}{
+		{name: "control: a survivor that does not answer", script: map[string][]windowAnswer{"nats-0": {{delay: time.Second, consumers: windowLed}}},
+			deadline: true, took: bus.RequestTimeout, values: []string{"load-a", "load-b", "load-c"}},
+		{name: "control: a consumer no answer names", script: map[string][]windowAnswer{
+			"nats-0": {{delay: time.Second, consumers: windowLed[:2], count: 3}},
+			"nats-1": {{delay: time.Second, consumers: windowLed[:2], count: 3}},
+		}, took: time.Second, values: []string{"load-a", "load-b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				monitors := &windowMonitors{script: tc.script}
+				w, store := windowSampler(t, &sampledConsumerServer{}, monitors)
+				defer w.conn.Close()
+				plantKill(t, w)
+				start, err := w.sampleConsumers(t.Context(), time.Time{})
+				took := time.Since(start)
+				if err == nil || errors.Is(err, context.DeadlineExceeded) != tc.deadline || took != tc.took {
+					t.Fatalf("sample = %v after %v, want a miss after %v (at the bound: %t)", err, took, tc.took, tc.deadline)
+				}
+				record := sampledRecords(t, store, 1)[0]
+				if record.Source != "jsz" || record.Error != err.Error() || !slices.Equal(sampledNames(record), tc.values) || record.KillWindow == nil || record.KillWindow.EndedAt != nil {
+					t.Fatalf("sample = %+v, want the missed /jsz sample with %v from the answers, its window still open", record, tc.values)
+				}
+				if tc.deadline {
+					if read := record.JszReads[1]; read.Server != "nats-1" || read.Error == nil || len(read.Pages) != 1 || read.Pages[0].CompletedAt != nil {
+						t.Fatalf("nats-1 read = %+v, want its one page unanswered", read)
+					}
+				}
+				if w.consumerReads.Reads != 1 || w.consumerReads.Missed != 1 {
+					t.Fatalf("consumer reads = %+v, want one missed read", w.consumerReads)
+				}
+			})
+		})
+	}
+}
+
+// A survivor serves one of the sampler's /jsz reads at a time. A read still unanswered when the
+// next sample is due fails that sample, which starts no second read beside it (the control of a
+// second read started beside an unanswered one); once the server has answered, the next sample
+// reads it again.
+func TestASurvivorServesOneSamplerJszReadAtATime(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		monitors := &windowMonitors{script: map[string][]windowAnswer{
+			"nats-0": {{delay: time.Second, consumers: windowLed}, {delay: time.Second, consumers: windowLed}},
+			"nats-1": {{delay: 12 * time.Second, consumers: windowLed}, {delay: time.Second, consumers: windowLed}},
+		}}
+		w, store := windowSampler(t, &sampledConsumerServer{}, monitors)
+		defer w.conn.Close()
+		plantKill(t, w)
+		late, err := w.sampleConsumers(t.Context(), time.Time{})
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(late) != bus.RequestTimeout {
+			t.Fatalf("sample = %v after %v, want a miss at the bound while nats-1 has not answered", err, time.Since(late))
+		}
+		beside, err := w.sampleConsumers(t.Context(), late)
+		if err == nil || errors.Is(err, context.DeadlineExceeded) || time.Since(beside) != 0 {
+			t.Fatalf("control: sample = %v after %v, want an immediate miss while nats-1's read is unanswered", err, time.Since(beside))
+		}
+		for _, name := range []string{"nats-0", "nats-1"} {
+			if reads := monitors.served(name); len(reads) != 1 {
+				t.Fatalf("control: %s served %+v, want no read begun beside nats-1's unanswered one", name, reads)
+			}
+		}
+		time.Sleep(3 * time.Second)
+		if reads := monitors.served("nats-1"); !reads[0].ended.Equal(late.Add(12 * time.Second)) {
+			t.Fatalf("nats-1's read ended at %v, want its answer at %v", reads[0].ended, late.Add(12*time.Second))
+		}
+		next, err := w.sampleConsumers(t.Context(), beside)
+		if err != nil || time.Since(next) != time.Second {
+			t.Fatalf("sample = %v after %v, want a complete sample once nats-1 has answered", err, time.Since(next))
+		}
+		for _, name := range []string{"nats-0", "nats-1"} {
+			reads := monitors.served(name)
+			if len(reads) != 2 || !reads[1].began.Equal(next) || reads[0].beside || reads[1].beside {
+				t.Fatalf("%s served %+v, want two reads, never one beside another", name, reads)
+			}
+		}
+		records := sampledRecords(t, store, 3)
+		if r := records[1]; r.Source != "jsz" || len(r.JszReads) != 1 || r.JszReads[0].Server != "nats-1" || len(r.JszReads[0].Pages) != 0 || r.JszReads[0].Error == nil {
+			t.Fatalf("control sample = %+v, want nats-1's unanswered read as its error and no page", r)
+		}
+		if w.consumerReads.Reads != 3 || w.consumerReads.Missed != 2 {
+			t.Fatalf("consumer reads = %+v, want three reads, two missed", w.consumerReads)
+		}
+	})
 }
