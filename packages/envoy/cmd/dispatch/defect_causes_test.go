@@ -346,7 +346,10 @@ func defectsDatabase(t *testing.T) string {
 //
 // With no setting the process is this head's build (cmdtest.Build). It is given an issue whose
 // spec holds three requirements and an ask, which bob answers, and an agent's decision in another
-// document of the issue, and no decisions.md. Then:
+// document of the issue, and no decisions.md. A process that settles a document 200 ms after a
+// write seeds the issue; once the spec has settled, the test stops it and starts the same build
+// again over the same database, settling an hour after a write, and every read below is that
+// process's. Then:
 //
 //  1. the Decisions read answers every decision the issue holds in its entries member - the
 //     answered ask's node and the decision's block node, and no other - rather than an empty list;
@@ -437,6 +440,17 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 		held[refs.BlockNodeKind+":"+run.issue+"/choices-md#d1"] = "the agent's decision d1 of its choices.md"
 	}
 	run.awaitSpecSettled("before the first Decisions read")
+	// An upload keeps no server-owned attribute (docs' asUploaded), so the write that ties the ask
+	// leaves the answered ask's block without its state, answerer and time, and the settlement that
+	// write arms puts them back in a version of its own one settle delay later (docs' keptAskState).
+	// At 200 ms a slow runner's first Decisions read after the tie can come after that version, and
+	// the run then cannot hold that read to no second write; an hour outlasts any run.
+	process.Terminate(t)
+	process.WaitExit(t, "SIGTERM")
+	options.SettleDelay = time.Hour
+	process = startDispatchProcessWith(t, databaseURL, options)
+	process.waitHealthy(t)
+	run.process = process
 
 	// ───── defect 1: every decision the issue holds, rather than an empty list ─────
 	read := run.readDecisions("after the seeding")
