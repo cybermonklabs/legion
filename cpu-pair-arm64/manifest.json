@@ -1,0 +1,71 @@
+{
+  "status": "UNRUN",
+  "label": "Axion/C4A paired evidence; not identical-runner evidence or a CI pass",
+  "method": "dispatch://LINUX-3830/comment/b4986fef-cbc7-4719-b684-07591df753a0",
+  "supersedes": "Reversed-order repeats and calibration runs from the preceding instruction are withdrawn.",
+  "base": "bd820770ac4475b2a67483b2efa509722a8e97ec",
+  "head": "9828ae9e0bdac3e41ee31aaa328295352b876ea6",
+  "current_ci": {
+    "run": 49211612013,
+    "job": 151395144075,
+    "executed_merge": "76aed2aae3639c69b08f2f8232e1bf393a23a772",
+    "head_and_merge_tree": "bd35191b9b46f9186006f6eb4bda3f1d9dd11c74",
+    "architecture": "aarch64",
+    "model": "Neoverse-N2",
+    "source": "/legion/scratch/tmp/l3830-impl.GZdSuF/ci-9828ae9e/envoy-leg4.log:974-982"
+  },
+  "predecessor_ci": {
+    "executed_merge": "cae0fb1b093e95a6316b4c54ba8e687106c09ef0",
+    "exact_base_tree_equality": "ESTABLISHED: both GitHub objects have tree 381573d7a3ecb10132d1936e653ce318dd7196ce",
+    "missing_leaf_rows": "zero-wait deadline collateral; not CPU measurements"
+  },
+  "leaves": [
+    {
+      "id": "delimiter-parse",
+      "test": "TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*~a…~*…/Parse",
+      "filter": "^TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText$/^\\*~a…~\\*…$/^Parse$",
+      "measurement_name": "*~a…~*…/Parse"
+    },
+    {
+      "id": "escaped-pipe-rendering",
+      "test": "TestParseIsLinearInATableOfEscapedPipes/a_table_of_\\|_cells/ParseRendering",
+      "filter": "^TestParseIsLinearInATableOfEscapedPipes$/^a_table_of_\\\\\\|_cells$/^ParseRendering$",
+      "measurement_name": "a table of \\| cells/ParseRendering"
+    }
+  ],
+  "order": [
+    ["base", "delimiter-parse"],
+    ["head", "delimiter-parse"],
+    ["base", "escaped-pipe-rendering"],
+    ["head", "escaped-pipe-rendering"]
+  ],
+  "harness_git_blobs": {
+    "packages/envoy/internal/dispatch/pmdoc/timed_row_test.go": "803ea001151d8cd9f39011564870d41996f8cce7",
+    "packages/envoy/internal/dispatch/pmdoc/counted_work_test.go": "267f6df2892b0bd02bfadcaec4c2683182451f4b",
+    "packages/envoy/internal/dispatch/pmdoc/linear_test.go": "67db373f6db971d1ce1af31c44ae541f09784b19"
+  },
+  "pin_git_blobs": {
+    ".github/ci-images.yaml": "62a220d9a98f1115865d050f3e06348f9c144685",
+    ".github/ci-tools.yaml": "934805a0cd846c2075268be521480609f3cf1cc7"
+  },
+  "pins": {
+    "go": "go1.27.3",
+    "bun": "1.4.4",
+    "bun_image_index": "sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d",
+    "go_image_index": "sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb",
+    "llvm_image": "ghcr.io/cybermonklabs/legion/ci@sha256:46217caa92dbc7ec59fc2e41f1f30db7ed454105a1859646ae93f2650c715f31",
+    "crane_arm64_archive_sha256": "898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110",
+    "v8_go_module": "github.com/tommie/v8go",
+    "v8_go_module_version": "v0.45.0",
+    "v8_arm64_module": "github.com/tommie/v8go/deps/linux_arm64",
+    "v8_arm64_module_version": "v0.0.0-20261205081245-0b015d583a76"
+  },
+  "attempts": {
+    "outer_executions_per_leaf_per_tree": 1,
+    "internal_engineCostSamples": 3,
+    "growth_bound": 2.5,
+    "child_GOMAXPROCS": 1,
+    "shared_reads": "withoutSharedReads unchanged",
+    "visibility": "The unchanged harness logs retained per-size CPU values, not each internal sampling attempt. Do not invent hidden attempt counts."
+  }
+}

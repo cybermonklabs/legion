@@ -1,0 +1,51 @@
+legion-remote-test: 05:31:11Z +0s ref 9828ae9e0bdac3e41ee31aaa328295352b876ea6, run 20261214T052922Z-9828ae9e0bda-a6f1, class build-arm-spot, image ghcr.io/cybermonklabs/legion/ci@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d, 8 CPUs visible, kernel 6.12.114+, AppArmor none
+go version go1.27.3 linux/arm64
+legion-remote-test: 05:31:37Z +26s toolchain: go1.27.3, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.47.3, tmux 3.5a, jj 0.46.0-sami.20261209-063922-c3e850bd1a43e06b73f9117ab4041de5d3b81b46
+legion-remote-test: 05:32:01Z +50s checked out 9828ae9e0bdac3e41ee31aaa328295352b876ea6 test(dispatch): record corrected reader fixtures and exact Go decode answers
+legion-remote-test: 05:32:27Z +76s checked out second bd820770ac4475b2a67483b2efa509722a8e97ec test(dispatch): the rollback row skips without its build, as main does, under the two-build harness (LINUX-3461)
+legion-remote-test: 05:32:27Z +76s input run.sh object linux/LINUX-3830/cpu-pair-arm64-20261214T052909Z-58623/run.sh generation 1797226151370589 size 1036 sha256 2c9cc7c8e250339a2c88c3d9f3e808e26dc94625f1386ae6fbaff53e2d594b0a
+legion-remote-test: 05:32:27Z +76s input pair.py object linux/LINUX-3830/cpu-pair-arm64-20261214T052909Z-58623/pair.py generation 1797226155500937 size 16705 sha256 2266c8b391e119c9f73a69fb4ab158986b26abaabbe76c73309976b4f187315b
+legion-remote-test: 05:32:28Z +77s input manifest.json object linux/LINUX-3830/cpu-pair-arm64-20261214T052909Z-58623/manifest.json generation 1797226159461763 size 3417 sha256 1529b0b276c855e8e7810dfd000a5714bf9feadea0d230cb4e15ac564ee1c3fb
+legion-remote-test: 05:32:28Z +77s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1000, shared_preload_libraries [pg_textsearch], nats-server 2.15.3 with JetStream
+legion-remote-test: 05:32:42Z +91s go cache: restored gs://theorem-build-io/out/legion/gocache/go1.27.3/sh-arm64.tar.gz, generation 1797222682752615: 680064796 compressed bytes, 14941 entries, in 14 s; expired test results and refreshed trim.txt
+legion-remote-test: 05:32:42Z +91s --store-key: /work/bin/rt-store (RT_STORE) stores under gs://theorem-build-io/out/legion/scored/20261214T052922Z-9828ae9e0bda-a6f1/, which holds 0 names; uid 1000 listed it
+legion-remote-test: 05:32:42Z +91s setup done: since the pod started its network received 1158070993 bytes and sent 7936116 bytes, every interface but lo
+legion-remote-test: 05:32:42Z +91s running in . as uid 1000: bash "$RT_INPUTS/run.sh"
+legion-remote-test: the test command runs on CPUs 0-7
+sources/base-commit: native returncode 0
+sources/base-tree: native returncode 0
+sources/base-blob-0: native returncode 0
+sources/base-blob-1: native returncode 0
+sources/base-blob-2: native returncode 0
+sources/base-blob-3: native returncode 0
+sources/base-blob-4: native returncode 0
+sources/head-commit: native returncode 0
+sources/head-tree: native returncode 0
+sources/head-blob-0: native returncode 0
+sources/head-blob-1: native returncode 0
+sources/head-blob-2: native returncode 0
+sources/head-blob-3: native returncode 0
+sources/head-blob-4: native returncode 0
+hardware/lscpu: native returncode 0
+hardware/lscpu-json: native returncode 0
+hardware/uname: native returncode 0
+tools/go-version: native returncode 0
+tools/go-arch: native returncode 0
+tools/bun-version: native returncode 0
+tools/crane-fetch: native returncode 0
+tools/crane-extract: native returncode 0
+tools/llvm-manifest: native returncode 0
+tools/llvm-extract: native returncode 0
+tools/llvm-arm64-digest: native returncode 0
+tools/bun-arm64-digest: native returncode 0
+tools/go-arm64-digest: native returncode 0
+tools/go-root: native returncode 0
+cpu-pair-arm64: [Errno 2] No such file or directory: '/toolchain/go/pkg/tool/linux_arm64/test2json'
+legion-remote-test: 05:32:55Z +104s the test command exited 2
+legion-remote-test: 05:32:55Z +104s --artifacts: /work/tmp/cpu-pair-arm64-out packed, 7863 bytes, sha256 9939cac6e14627bc01b1fd045bd59d51042c990ab2a91d423be4c9cc92ee84d2
+legion-remote-test: 05:32:55Z +104s --artifacts: stored as gs://theorem-build-io/out/legion/20261214T052922Z-9828ae9e0bda-a6f1/artifacts.tar.gz
+legion-remote-test: usage: 13 s, mean 0.41 cores, busiest minute 0.00 cores, memory peak 1.03 GiB (the test container cgroup), PostgreSQL data peak 0.04 GiB
+legion-remote-test: 05:32:56Z +105s disk: /work/src 678M, /work/gopath 4.0K, /work/gocache 3.0G, /work/tmp 774M, /work/home 36K, /work/cache 4.0K, 
+legion-remote-test: 05:32:56Z +105s go cache: no used or new entries remain; nothing stored
+LEGION_REMOTE_TEST_EXIT=2
+legion-remote-test: 05:32:56Z +105s log copied to gs://theorem-build-io/out/legion/20261214T052922Z-9828ae9e0bda-a6f1/pod.log

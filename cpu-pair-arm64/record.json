@@ -1,0 +1,81 @@
+{
+  "run": "20261214T053823Z-9828ae9e0bda-bc0d",
+  "archive": "gs://theorem-build-io/out/legion/20261214T053823Z-9828ae9e0bda-bc0d/artifacts.tar.gz",
+  "archive_generation": "1797227013100213",
+  "archive_sha256": "d8932fe4fce84b994e0444ab3c85ded07bea92bdd3689b2608c82a8cfcb56bb2",
+  "pod_attempts": 1,
+  "hardware": "aarch64 Neoverse-V2, 8 CPUs visible, cgroup cpu.max 200000/100000, class build-arm-spot",
+  "method": "dispatch://LINUX-3830/comment/b4986fef-cbc7-4719-b684-07591df753a0",
+  "base": "bd820770ac4475b2a67483b2efa509722a8e97ec",
+  "base_tree": "381573d7a3ecb10132d1936e653ce318dd7196ce",
+  "head": "9828ae9e0bdac3e41ee31aaa328295352b876ea6",
+  "head_tree": "bd35191b9b46f9186006f6eb4bda3f1d9dd11c74",
+  "observations": [
+    {
+      "sequence": 1,
+      "tree": "base",
+      "commit": "bd820770ac4475b2a67483b2efa509722a8e97ec",
+      "leaf": "delimiter-parse",
+      "outcome": "cpu-growth-fail",
+      "native_returncode": 1,
+      "harness_failure": [
+        "*~a…~*…/Parse: the CPU time grew 2.94 times, from 108.733319ms at 13104 units to 319.224839ms at 26208 units, want at most 2.5 times"
+      ],
+      "largest_two_logged_cpu": [
+        "114.142649ms",
+        "319.224839ms"
+      ]
+    },
+    {
+      "sequence": 2,
+      "tree": "head",
+      "commit": "9828ae9e0bdac3e41ee31aaa328295352b876ea6",
+      "leaf": "delimiter-parse",
+      "outcome": "cpu-growth-fail",
+      "native_returncode": 1,
+      "harness_failure": [
+        "*~a…~*…/Parse: the CPU time grew 3.05 times, from 105.999839ms at 13104 units to 323.302183ms at 26208 units, want at most 2.5 times"
+      ],
+      "largest_two_logged_cpu": [
+        "115.200771ms",
+        "323.302183ms"
+      ]
+    },
+    {
+      "sequence": 3,
+      "tree": "base",
+      "commit": "bd820770ac4475b2a67483b2efa509722a8e97ec",
+      "leaf": "escaped-pipe-rendering",
+      "outcome": "cpu-growth-fail",
+      "native_returncode": 1,
+      "harness_failure": [
+        "a table of \\| cells/ParseRendering: the CPU time grew 2.62 times, from 301.724187ms at 6544 units to 789.204004ms at 13088 units, want at most 2.5 times"
+      ],
+      "largest_two_logged_cpu": [
+        "301.724187ms",
+        "789.204004ms"
+      ]
+    },
+    {
+      "sequence": 4,
+      "tree": "head",
+      "commit": "9828ae9e0bdac3e41ee31aaa328295352b876ea6",
+      "leaf": "escaped-pipe-rendering",
+      "outcome": "cpu-growth-fail",
+      "native_returncode": 1,
+      "harness_failure": [
+        "a table of \\| cells/ParseRendering: the CPU time grew 2.59 times, from 304.596573ms at 6544 units to 788.501006ms at 13088 units, want at most 2.5 times"
+      ],
+      "largest_two_logged_cpu": [
+        "304.596573ms",
+        "788.501006ms"
+      ]
+    }
+  ],
+  "setup_attempt": {
+    "run": "20261214T052922Z-9828ae9e0bda-a6f1",
+    "archive_sha256": "9939cac6e14627bc01b1fd045bd59d51042c990ab2a91d423be4c9cc92ee84d2",
+    "stopped": "toolchain metadata: no prebuilt test2json in the image Go root; no build or leaf observation"
+  },
+  "not_claimed": "Not CI evidence, not identical-runner evidence (CI leg 4 ran on Neoverse-N2), and not a pass of either leaf."
+}
