@@ -191,6 +191,39 @@
           "markdown": "Plain live.\n"
         }
       ]
+    },
+    {
+      "name": "live-writer-item",
+      "source": "live-document",
+      "artifact": "live-writer-item",
+      "versions": [
+        {
+          "markdown": "Plain.\n"
+        }
+      ],
+      "live_markdown": "Plain.\n\n- -\n\n  y\n"
+    },
+    {
+      "name": "live-writer-typed-quote",
+      "source": "live-document",
+      "artifact": "live-writer-typed-quote",
+      "versions": [
+        {
+          "markdown": "Plain.\n"
+        }
+      ],
+      "live_markdown": "Plain.\n\n> :::callout{#w1 kind=\"note\" title=\"T\"}\n> - -\n>\n>   y\n> :::\n"
+    },
+    {
+      "name": "live-writer-quote-control",
+      "source": "live-document",
+      "artifact": "live-writer-quote-control",
+      "versions": [
+        {
+          "markdown": "Plain.\n"
+        }
+      ],
+      "live_markdown": "Plain.\n\n> - -\n>\n>   y\n"
     }
   ],
   "expected": {
@@ -265,5 +298,6 @@
     "engine": 16,
     "engine read-only": 16,
     "askgate question blocks": 2
-  }
+  },
+  "expected_live_writer_shape": 2
 }
