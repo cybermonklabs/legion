@@ -32,9 +32,9 @@ It comes only with `reason: "escalated"`: check `phase: held` and `holdReason: e
 
 The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`. When the root reads `done` by the time you read it, the tree is parked: take nothing. Else look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root. Where `reason` says it is the owner of the root's acceptance, which only it is told, and the daemon starts it again at each failure, or a start of it is queued, take nothing; where it fails at each start for a cause that stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`, under the key of an owner of a root's acceptance), as `reason` says. Otherwise, with no cause, or one that is gone, restart the root in the same turn (`skill://legion-controller/references/session.md#restarting-a-root`); when the cause stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`).
 
-## `worker-stalled` (architect)
+## `worker-stalled`
 
-It comes only when the stall's replacement failed the architect's claim and the runtime did not confirm the stop of the stalled process. Open a finding ask for that stop, and answer the `worker-died` that comes with it.
+The runtime did not confirm the stalled role's stop. Open a finding ask for that stop.
 
 ## `session-store-fault`
 

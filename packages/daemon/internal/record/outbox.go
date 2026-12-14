@@ -2252,6 +2252,13 @@ type RoleMessage struct {
 	Role     string            `json:"role"`
 	Body     string            `json:"body"`
 	Conflict *ConflictDelivery `json:"conflict,omitempty"`
+	Wake     *RoleMessageWake  `json:"wake,omitempty"`
+}
+
+// RoleMessageWake fences a message to the issue generation and phase that owed it.
+type RoleMessageWake struct {
+	Generation uint64      `json:"generation"`
+	Phase      phase.Phase `json:"phase"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
@@ -4328,6 +4335,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Body == "" {
 			return fmt.Errorf("role message requires body")
+		}
+		if w := value.Wake; w != nil {
+			if value.Conflict != nil {
+				return fmt.Errorf("role message cannot carry both wake and conflict")
+			}
+			if _, _, valid := claim.Token(value.Role).Cut(); !valid || w.Generation == 0 || w.Phase == "" {
+				return fmt.Errorf("waking role message requires a claim token, generation and phase")
+			}
 		}
 		if c := value.Conflict; c != nil {
 			if _, _, valid := claim.Token(value.Role).Cut(); !valid || c.Generation == 0 ||

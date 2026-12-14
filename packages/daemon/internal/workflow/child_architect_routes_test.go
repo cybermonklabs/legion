@@ -71,7 +71,10 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 
 			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
 			body := toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")
-			want := []record.RoleMessage{{Role: token(tc.owner, claim.RoleArchitect), Body: body}}
+			var want []record.RoleMessage
+			if tc.at == phase.Accepting {
+				want = append(want, record.RoleMessage{Role: token(tc.owner, claim.RoleArchitect), Body: body})
+			}
 			for _, role := range tc.roles {
 				want = append(want, record.RoleMessage{Role: token(child, role), Body: body})
 			}

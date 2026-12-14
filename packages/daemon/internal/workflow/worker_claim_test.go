@@ -12,20 +12,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// While the reviewer's step runs, the reviewer's phases row names the claim that works it, here
-// `…-tester`, an agent that started as the tester. What the engine tells the reviewer reaches that
-// claim: a role message the engine addresses to the reviewer is addressed to it, the stuck message
-// of a round GitHub will not merge from is a role message to it, the stuck notice names its topic,
-// and the session a review-App review is judged by is its session. A reviewer's token derived from
-// the role names `…-reviewer`, which is not the claim on the step.
-func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
+// A reviewer step can be worked by another role's agent. Both review messages
+// must go to that agent, not a token derived from the reviewer role.
+func TestAReviewStuckMessageNamesTheReviewersAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
@@ -52,25 +47,33 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 		if held != keyed {
 			t.Errorf("the reviewer's claim is read as %s, want %s", held, keyed)
 		}
-		if err := engine.tellStuckReview(ctx, tx, root, stuck, "the reviewer"); err != nil {
+		if err := engine.tellStuckReview(ctx, tx, root, reviewer, stuck, nil, "the reviewer"); err != nil {
 			return err
 		}
 		return engine.tellStuckMergeState(ctx, tx, root, reviewer, stuck, "the reviewer")
 	})
 
-	var told string
-	if err := pool.QueryRow(ctx, `select payload->>'role' from outbox where issue = $1 and kind = 'role_message'`, root.Key).Scan(&told); err != nil {
-		t.Fatalf("read the stuck round's role message: %v", err)
+	rows, err := pool.Query(ctx, `select payload->>'role' from outbox where issue = $1 and kind = 'role_message'`, root.Key)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if told != string(keyed) {
-		t.Fatalf("the stuck round's role message went to %s, want the reviewer's agent %s", told, keyed)
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var told string
+		if err := rows.Scan(&told); err != nil {
+			t.Fatal(err)
+		}
+		if told != string(keyed) {
+			t.Fatalf("the stuck round's role message went to %s, want %s", told, keyed)
+		}
+		count++
 	}
-	var topic string
-	if err := pool.QueryRow(ctx, `select payload->>'topic' from outbox where issue = $1 and kind = 'notice' and payload->>'topic' <> ''`, root.Key).Scan(&topic); err != nil {
-		t.Fatalf("read the stuck round's notice: %v", err)
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
-	if want := notify.RoleTopicPrefix + string(keyed); topic != want {
-		t.Fatalf("the stuck round's notice names the topic %s, want %s", topic, want)
+	if count != 2 {
+		t.Fatalf("got %d messages, want one for each stuck case", count)
 	}
 }
 

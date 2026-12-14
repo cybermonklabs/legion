@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -419,9 +418,9 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 // dispatch://INFRA-714/spec R1). In reviewing the head's arrival re-asks the round (settleRound):
 // any push may change code, so an approval of the previous head does not approve the new one
 // (classify.ApprovalStands), whether the push that left it is known yet or not. The push's own
-// handler re-asks it again when it arrives, and a round stuck the same way at the same head is
-// told once (stuckAs). A synchronize that moves nothing - a redelivery, or one carrying no head -
-// changes nothing the round reads, and applies and re-asks nothing. A synchronize of a pull
+// handler re-asks it again when it arrives; the review decision records the ask for each head.
+// A synchronize that moves nothing - a redelivery, or one carrying no head - changes nothing the
+// round reads, and applies and re-asks nothing. A synchronize of a pull
 // request recorded merged changes nothing either: GitHub synchronizes only an open pull request,
 // so one observed after the merge is older than it, a late redelivery the merge's missing clock
 // cannot fence, as a close or a reopen of a merged pull request is (closed, pullRequestOpened). A
@@ -481,7 +480,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		if !moved {
 			return intake.Result{}, nil
 		}
-		return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
+		return intake.Result{}, e.reaskRound(ctx, tx, s, pr, byPush)
 	case phase.Implementing:
 		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, pr, moved)
 	}
@@ -526,7 +525,6 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 
 // pushedTo records fact, a push to the branch of pr, an open pull request on it, as push reads it.
 func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *record.PullRequest) error {
-	prior := *pr
 	var dropped classify.Dropped
 	*pr, dropped = classify.ApplyPushDropping(*pr, record.ClassifiedPush{SHA: fact.After, Before: fact.Before,
 		ByReviewApp: e.byReviewApp(fact.Pusher), Sender: fact.Sender})
@@ -555,14 +553,11 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 	if err != nil || !ok {
 		return err
 	}
-	return e.reaskRound(ctx, tx, s, pr, prior, byPush)
+	return e.reaskRound(ctx, tx, s, pr, byPush)
 }
 
-// reaskRound re-asks the review round of s's task (settleRound) after a fact that changed one of
-// its pull requests - a push, the head it left arriving, GitHub's merge state, the merge - with by
-// the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
-// the fact found it. An issue outside reviewing has no round to re-ask, and nothing is read for it.
-func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
+// reaskRound reconsiders the review round after a fact changed a pull request.
+func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, by string) error {
 	issue := s.issue
 	if issue.Phase != phase.Reviewing {
 		return nil
@@ -575,7 +570,7 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	if err != nil {
 		return err
 	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(issue, reviewer, e.withPull(pulls, prior)), by)
+	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, by)
 	return err
 }
 
@@ -668,7 +663,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if earlier, err := e.earlierRunChange(ctx, tx, *pr, "merged", fact.MergedAt); err != nil || earlier {
 		return intake.Result{}, err
 	}
-	prior := *pr
 	if fact.HeadSHA != "" {
 		if fact.HeadSHA != pr.HeadSHA {
 			*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, fact.HeadSHA)
@@ -732,7 +726,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			return intake.Result{}, err
 		}
 		if pr.Linked {
-			if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
+			if err := e.reaskRound(ctx, tx, s, pr, byMerge); err != nil {
 				return intake.Result{}, err
 			}
 			if _, err := e.judgeMergeWait(ctx, tx, issue.Key, pr, fmt.Sprintf("its linked pull request %s merged into %s", prName(pr.Repo, pr.Number), pr.Base)); err != nil {
@@ -742,7 +736,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
 	if !own {
-		if err := e.mergedNotOwn(ctx, tx, s, pr, prior); err != nil {
+		if err := e.mergedNotOwn(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
@@ -797,7 +791,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			Reason: fmt.Sprintf("pull request %s merged while %s was in %s, not merging", prName(pr.Repo, pr.Number), issue.Key, issue.Phase)}); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
+		if err := e.reaskRound(ctx, tx, s, pr, byMerge); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -1661,22 +1655,7 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, rep
 	return ""
 }
 
-// pullRequestMissing tells the architect that the issue's implementer completed and GitHub shows
-// no open pull request on its branch (intake.PullRequestMissing, the daemon's per-issue read of
-// GitHub): the issue waits in implementing for a pull request recorded open at the handoff commit
-// (heldImplementationReady), and nothing else tells anybody it is missing - the implementer's
-// completion was applied with GitHub unread, or the pull request it read was closed without
-// merging since. The notice names the issue, the repository, the branch and the handoff commit,
-// and the topic of the implementer to tell: the claim that works the implementer's step
-// (rowWorker, over the implementer's row read here). It says what to do. It tells
-// nothing when the issue has left implementing, its implementer's handoff is another commit, or an
-// open or merged pull request is recorded: the read asked GitHub before the record changed, or the
-// merge told the architect (merged) and a completion moves the issue on it. A pull request
-// recorded open at another head than the handoff commit is told where the workflow records it
-// (tellPullRequestAtAnotherHead). The fact is of the task whose branch it names
-// (issueOfPullRequest), read on that task's copy of the issue, so a held task, whose copy stands
-// held, is told nothing; the pull request that lets it move is the row of that branch, the task's
-// own.
+// pullRequestMissing tells the implementer while its completion still waits for an open pull request.
 func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
 	s, ok, err := e.issueOfPullRequest(ctx, tx, record.PullRequest{Issue: fact.Issue, Repo: fact.Repo, Branch: fact.Branch})
 	if err != nil || !ok || s.issue.Phase != phase.Implementing {
@@ -1695,35 +1674,22 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
-			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
-			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
+	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.RoleMessage{
+		Role: string(worker), Wake: &record.RoleMessageWake{Generation: issue.Generation, Phase: phase.Implementing},
+		Body: fmt.Sprintf("You completed %s at %s, and GitHub shows no open pull request on %s %s. Open the pull request from %s. The daemon then moves %s on.",
+			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, fact.Branch, issue.Key),
+	})
 }
 
-// tellPullRequestAtAnotherHead tells issue's architect, under pullRequestMissing's kind, that the
-// completion its implementer's row holds waits on a pull request at its own commit while pr, the
-// pull request the record holds open for the issue, stands at another head: the issue stays in
-// implementing (heldImplementationReady, and handoff's hold of a completion applied with GitHub
-// unread). The reason names both heads and the topic of the implementer to tell
-// (rowWorker), and says what moves the issue on in a way the `legion` tool takes, which
-// holds an implementing round's record to the commit the workspace stands on, `@-`, and that
-// commit to the branch at origin: where the pull request's head holds the completion's commit,
-// the implementer stands on that head and completes there; where the completion's commit is newer,
-// GitHub did not move the pull request onto the push, and the implementer carries it with an empty
-// commit of its own, pushes it and completes there.
+// tellPullRequestAtAnotherHead tells the implementer how to align its handoff and pull request.
 func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr record.PullRequest) error {
 	worker, err := rowWorker(issue, claim.RoleImplementer, row)
 	if err != nil {
 		return err
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s's implementer completed at %s, and its pull request #%d on %s %s is open at %s as the daemon records it, so %s stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. "+
-			"Tell its implementer (envoy_publish to `%s%s`): if %s holds %s, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`), write its handoff record with `head` set to %s and complete again; "+
-			"if %s is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete at that new `@-` with a handoff record that names it. "+
-			"The daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. "+
-			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, row.HandoffCommit, pr.Number, pr.Repo, pr.Branch, pr.HeadSHA, issue.Key, notify.RoleTopicPrefix, worker,
-			pr.HeadSHA, row.HandoffCommit, pr.Branch, pr.HeadSHA, row.HandoffCommit, issue.Key, issue.Key, issue.Key)})
+	return e.enqueue(ctx, tx, issue.Key, record.RoleMessage{
+		Role: string(worker), Wake: &record.RoleMessageWake{Generation: issue.Generation, Phase: phase.Implementing},
+		Body: fmt.Sprintf("You completed %s at %s, but pull request #%d on %s %s is open at %s. If %s holds %s, fetch and stand on %s@origin, then complete with head %s. If %s is newer, carry it with an empty commit, push, and complete at the new head.",
+			issue.Key, row.HandoffCommit, pr.Number, pr.Repo, pr.Branch, pr.HeadSHA, pr.HeadSHA, row.HandoffCommit, pr.Branch, pr.HeadSHA, row.HandoffCommit),
+	})
 }

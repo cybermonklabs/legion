@@ -13,7 +13,7 @@
 // synchronize to a new head made by the implement App, which the merger merges as: the merger is
 // told the merge landed, with the landed message the daemon composes for it, and the reviewer is
 // asked nothing. A required check that settles red on the new head
-// is told to the merger and the architect, and not to the implementer. GitHub's merge of the pull
+// is told to the merger, and not to the architect or the implementer. GitHub's merge of the pull
 // request moves the issue to verifying, and the first read of its checks after it closes the
 // issue: the project runs no production check and the issue has no check to wait for. Throughout,
 // the issue never enters implementing: every move the daemon logs for it goes from accepting to
@@ -421,11 +421,8 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	r.note("read back: %s is still in merging, its pull request at %s", r.key, mergerMergeHead)
 }
 
-// Step 4. CI settles a required check red on the merger's head. In merging the CI result is the
-// merger's and the architect's (workflow's tellChecks): each is told on its own role topic, and the
-// implementer, whose claim is live and would take a message published to it, is told nothing, and
-// the daemon logs no role message to it; no role topic refuses a publish. The issue stays in
-// merging.
+// Step 4. CI settles a required check red on the merger's head. The merger is told, and
+// neither the architect nor the implementer is told. The issue stays in merging.
 func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	t := r.t
 	r.published(r.key)
@@ -439,7 +436,7 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	r.note("drove CI's settlement of #%d at %s: %s failed", r.number, mergerMergeHead, conflictRequiredCheck)
 	bound := testwait.Bounded(t, time.Minute, time.Second)
 	prefix := fmt.Sprintf("Pull request %s#%d: ", liveRepo, r.number)
-	for _, role := range []claim.Role{claim.RoleMerger, claim.RoleArchitect} {
+	for _, role := range []claim.Role{claim.RoleMerger} {
 		told := r.awaitHeard(role, 1, bound)
 		if !strings.HasPrefix(told[0].Message, prefix) || !strings.Contains(told[0].Message, strconv.Quote(conflictRequiredCheck)) {
 			t.Fatalf("the %s was told %q after the settlement, want the settled checks of #%d naming %s", role, told[0].Message, r.number, conflictRequiredCheck)
@@ -450,9 +447,8 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	time.Sleep(liveSettle)
 	want := maps.Clone(r.heard)
 	want[claim.RoleMerger]++
-	want[claim.RoleArchitect]++
 	if heard := r.heardOn(r.key); !maps.Equal(heard, want) {
-		t.Fatalf("the role topics of %s took %v messages after the settlement, want %v: the merger and the architect once each, the implementer nothing", r.key, heard, want)
+		t.Fatalf("the role topics of %s took %v messages after the settlement, want %v: only the merger", r.key, heard, want)
 	}
 	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
 		t.Fatalf("the role topics of %s refused %v publishes after the settlement, want %v as before it: the daemon sent nothing to a role nobody holds", r.key, refused, r.refused)

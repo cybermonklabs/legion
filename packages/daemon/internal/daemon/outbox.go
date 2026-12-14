@@ -2881,6 +2881,9 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	if payload.Conflict != nil {
 		return r.conflictRoleMessage(ctx, row, payload)
 	}
+	if payload.Wake != nil {
+		return r.wakingRoleMessage(ctx, row, payload)
+	}
 	// stopped is the pause of the stop under which the row is owed to its role, and 0 for a row
 	// not owed.
 	var stopped int64

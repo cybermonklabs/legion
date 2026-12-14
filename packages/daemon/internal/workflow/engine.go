@@ -1606,17 +1606,11 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if refusal := planRatingRefusal(fact, current && issue.Phase == phase.Retro, reported); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
-	// The round as the completion found it is what a notice is deduped against (settleRound): a
-	// round already stuck at this head before the completion was told then, and the completion
-	// adds nothing to it; a round the completion itself leaves stuck - one it completed with no
-	// decision, or with an approval of other code - was not stuck before it, and is told. The round
-	// judges its task's own pull request and, for the task that works the issue's links, each open
-	// linked pull request (roundPullsOn).
+	// The round judges its task's own pull request and its open linked requests.
 	pulls, err := e.roundPullsOn(ctx, tx, s, pr)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	found := e.reviewRound(*issue, row, pulls)
 	row.Claim, row.HandoffCommit, row.Verdict, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Verdict, fact.Summary, e.now()
 	row.HandoffRecord, row.HandoffVersion = fact.HandoffRecord, fact.HandoffVersion
 	if current && e.technicalReviewReadOwed(*issue, row, pr) {
@@ -1685,7 +1679,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return intake.Result{}, e.transition(ctx, tx, s, TriggerTesterPassed, record.TaskPlace{}, row, pr, "")
 		}
 	case phase.Reviewing:
-		_, err := e.settleRound(ctx, tx, s, row, pulls, found, byCompletion)
+		_, err := e.settleRound(ctx, tx, s, row, pulls, byCompletion)
 		return intake.Result{}, err
 	case phase.Step:
 		// A role the deployment defines reports pass or fail and writes no handoff record; its fail
@@ -1829,6 +1823,36 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, nil
 		}
 		failed.Reason = childRestartReason(*issue, restart)
+		role := phase.RoleFor(record.StandsAt(*issue))
+		if role != "" && role != claim.RoleArchitect {
+			worker, err := e.stepWorker(ctx, tx, *issue, role, nil)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			project, err := claim.ProjectToken(issue.Project)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if worker != "" && slices.ContainsFunc(claims, func(c record.IssueClaim) bool { return c.Token == worker }) {
+				owner, err := e.owningArchitect(ctx, tx, *issue)
+				if err != nil {
+					return intake.Result{}, err
+				}
+				ownerToken, err := claim.NewToken(project, owner, claim.RoleArchitect)
+				if err != nil {
+					return intake.Result{}, err
+				}
+				if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: string(worker),
+					Wake: &record.RoleMessageWake{Generation: issue.Generation, Phase: record.StandsAt(*issue)},
+					Body: fmt.Sprintf("%s's own architect failed. Send your questions about %s to %s.", issue.Key, issue.Key, ownerToken)}); err != nil {
+					return intake.Result{}, err
+				}
+			}
+		}
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 	}
 	// The failure of the role an open check records ends the look of its merged issue's production
@@ -3182,13 +3206,13 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		if err != nil {
 			return "", err
 		}
-		// The retry tells nothing of a stuck round: passed as its own before, it is stuck the same way.
+		// A retry marks an undecided round without sending another message.
 		pulls, err := e.roundPullsOn(ctx, tx, s, pr)
 		if err != nil {
 			return "", err
 		}
 		r := e.reviewRound(issue, reviewer, pulls)
-		settled, err := e.settleRound(ctx, tx, s, reviewer, pulls, r, "")
+		settled, err := e.settleRound(ctx, tx, s, reviewer, pulls, "")
 		if err != nil {
 			return "", err
 		}

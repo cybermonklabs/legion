@@ -109,6 +109,7 @@ go_test(
         "accepted_child_handover_test.go",
         "accepted_parent_test.go",
         "accepting_test.go",
+        "act_to_doer_test.go",
         "adopt_member_test.go",
         "agent_wait_test.go",
         "any_order_test.go",

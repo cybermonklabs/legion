@@ -1968,6 +1968,13 @@ type ReviewDecision struct {
 	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
 	Person         bool                 `json:"person,omitempty"`
 	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
+	StuckAsked     *StuckAsk            `json:"stuckAsked,omitempty"`
+}
+
+// StuckAsk records how far an undecided review's escalation has gone at a head.
+type StuckAsk struct {
+	Head string `json:"head"`
+	Told int    `json:"told"`
 }
 
 // DeferredReviewStuck identifies the completed handoff whose undecided-round notice is waiting

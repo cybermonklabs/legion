@@ -704,11 +704,11 @@ func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) 
 	}
 	var told int
 	if err := h.store.Pool().QueryRow(context.Background(), `select count(*) from outbox
-		where issue = 'LEGION-208' and kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&told); err != nil {
-		t.Fatalf("count the pull-request-missing notices: %v", err)
+		where issue = 'LEGION-208' and kind = 'role_message' and payload->'wake'->>'phase' = 'implementing'`).Scan(&told); err != nil {
+		t.Fatalf("count the waking implementer messages: %v", err)
 	}
 	if told != 0 {
-		t.Fatalf("the architect was told pull-request-missing %d times, want none: the completion that moved the issue came in the request whose read applied #42's opened", told)
+		t.Fatalf("the implementer was sent %d waking messages, want none: the completion moved the issue on its own GitHub read", told)
 	}
 }
 

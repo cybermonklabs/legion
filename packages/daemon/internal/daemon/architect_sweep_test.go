@@ -360,12 +360,20 @@ func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
 	at := time.Now()
 	w.applyEntrySweep(ctx, at)
 	w.applyEntrySweep(ctx, at.Add(time.Second))
+	var messages int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox
+		where issue = $1 and kind = 'role_message' and payload->'wake'->>'phase' = 'reviewing'`, key).Scan(&messages); err != nil {
+		t.Fatal(err)
+	}
+	if messages != 1 {
+		t.Fatalf("reviewer messages after two idle sweeps = %d, want one", messages)
+	}
 	var notices int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox
 		where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, key).Scan(&notices); err != nil {
 		t.Fatal(err)
 	}
-	if notices != 1 {
-		t.Fatalf("review-stuck notices after two idle sweeps = %d, want one", notices)
+	if notices != 0 {
+		t.Fatalf("architect notices after two idle sweeps = %d, want none", notices)
 	}
 }

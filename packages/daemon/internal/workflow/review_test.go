@@ -704,14 +704,13 @@ func TestAnApprovalEndsTheRoundWhateverCISays(t *testing.T) {
 				if !containsNotice(kinds, "phase-finished") || containsNotice(kinds, "checks-red") {
 					t.Fatalf("notices %v, want the reviewer's phase-finished and no checks-red", kinds)
 				}
-				told, want := reviewStuckNotices(t, pool), 0
-				if completeFirst {
-					// The completion before the decision leaves the round undecided until the
-					// approval lands, as it always has; the approval tells nothing more.
-					want = 1
+				if told := reviewStuckNotices(t, pool); len(told) != 0 {
+					t.Fatalf("the architect received undecided notices: %+v", told)
 				}
-				if len(told) != want {
-					t.Fatalf("the architect was told the round was stuck %d times (%+v), want %d", len(told), told, want)
+				if completeFirst {
+					if messages := roleMessagesOf(t, pool, "LEGION-208"); len(messages) == 0 || messages[0].Role != roleToken(t, claim.RoleReviewer) {
+						t.Fatalf("the undecided completion did not address the reviewer: %+v", messages)
+					}
 				}
 			})
 		}
@@ -939,12 +938,14 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("the issue is in %s, want %s", got, tc.want)
 			}
-			got := reviewStuckNotices(t, pool)
-			if tc.quiet && len(got) != 0 {
-				t.Fatalf("the architect was told the round was stuck: %+v, want nothing", got)
+			if notices := reviewStuckNotices(t, pool); tc.quiet && len(notices) != 0 {
+				t.Fatalf("the architect was told the round was stuck: %+v, want nothing", notices)
 			}
-			if tc.told != "" && (len(got) != 1 || !strings.Contains(got[0].Reason, tc.told)) {
-				t.Fatalf("review-stuck notices %+v, want one naming %q", got, tc.told)
+			if tc.told != "" {
+				messages := reviewAskMessages(t, pool)
+				if len(messages) != 1 || !strings.Contains(messages[0].Body, tc.told) {
+					t.Fatalf("reviewer messages %+v, want one naming %q", messages, tc.told)
+				}
 			}
 		})
 	}
@@ -1188,17 +1189,19 @@ func TestARetryOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("the issue is in %s, want reviewing", got)
 	}
-	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 {
-		t.Fatalf("the architect was told %d times (%+v), want once: at the completion, not at the retry", len(told), told)
+	if told := reviewStuckNotices(t, pool); len(told) != 0 {
+		t.Fatalf("the architect received undecided notices: %+v", told)
+	}
+	if messages := roleMessagesOf(t, pool, "LEGION-208"); len(messages) == 0 || messages[0].Role != roleToken(t, claim.RoleReviewer) {
+		t.Fatalf("the reviewer was not asked: %+v", messages)
 	}
 	var task string
 	if err := pool.QueryRow(t.Context(), `select payload->>'task' from outbox where kind = 'supervise' and payload->>'op' = 'start'
 		and payload->>'role' = 'reviewer' order by id desc limit 1`).Scan(&task); err != nil {
 		t.Fatalf("read the reviewer's retry task: %v", err)
 	}
-	if !strings.Contains(task, told[0].Reason) {
-		t.Fatalf("the reviewer's retry task = %q, want it to carry the reason the architect was told, %q", task, told[0].Reason)
+	if !strings.Contains(task, "no review that decides") {
+		t.Fatalf("the reviewer's retry task = %q, want the undecided-review reason", task)
 	}
 }
 
@@ -1279,8 +1282,8 @@ func TestALateDeliveredApprovalEndsAStuckRound(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Accepting {
 		t.Fatalf("the issue is in %s, want accepting", got)
 	}
-	if got := reviewStuckNotices(t, pool); len(got) != 1 {
-		t.Fatalf("the architect was told %d times (%+v), want once: at the completion", len(got), got)
+	if got := reviewStuckNotices(t, pool); len(got) != 0 {
+		t.Fatalf("the architect was told %+v, want no escalation", got)
 	}
 }
 
@@ -1346,24 +1349,18 @@ func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("after the reviews that followed the completion the issue is in %s, want reviewing", got)
 			}
-			told := reviewStuckNotices(t, pool)
-			if len(told) != tc.told {
-				t.Fatalf("the architect was told %d times (%+v), want %d", len(told), told, tc.told)
+			if told := reviewStuckNotices(t, pool); len(told) != 0 {
+				t.Fatalf("the architect received %+v before a second completion", told)
 			}
-			for _, notice := range told {
-				if notice.Role != claim.RoleReviewer || notice.Phase != phase.Reviewing || !strings.Contains(notice.Reason, headOne) ||
-					notice.Topic != "notifications.role.legion-legion-legion-208-reviewer" {
-					t.Fatalf("notice %+v, want the reviewer's reviewing round, naming the head, at the reviewer's role topic", notice)
-				}
-			}
-			if told[0].Summary != "the reviewer's completion" || len(told) == 2 && told[1].Summary != "the reviewer's review" {
-				t.Fatalf("notices %+v, want the first written by the reviewer's completion and any second by its review", told)
+			messages := roleMessagesOf(t, pool, "LEGION-208")
+			if len(messages) != 1 || messages[0].Role != roleToken(t, claim.RoleReviewer) || !strings.Contains(messages[0].Body, headOne) {
+				t.Fatalf("reviewer messages %+v, want one naming %s", messages, headOne)
 			}
 			review("decides", intake.PullRequestReview{State: tc.decision, Author: testReviewApp, Body: reviewBody("the decision", headOne), SubmittedAt: late})
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("after the %s review the issue is in %s, want %s", tc.decision, got, tc.want)
 			}
-			if got := reviewStuckNotices(t, pool); len(got) != tc.told {
+			if got := reviewStuckNotices(t, pool); len(got) != 0 {
 				t.Fatalf("the deciding review told the architect again: %+v", got)
 			}
 		})
@@ -1401,8 +1398,8 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 			seedReviewOf(t, pool, headOne, "green")
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
-			if got := reviewStuckNotices(t, pool); len(got) != 1 {
-				t.Fatalf("the reviewer's completion told the architect %d times (%+v), want once", len(got), got)
+			if got := reviewStuckNotices(t, pool); len(got) != 0 {
+				t.Fatalf("the architect received %+v before a second completion", got)
 			}
 			apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 8, SubmittedAt: submitted.Add(time.Minute), State: tc.state,
 				CommitID: headOne, Author: tc.author, AuthorCanWrite: tc.canWrite, Body: reviewBodyOf(tc.author, "the review", headOne)})
@@ -1412,7 +1409,7 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 			if tc.want != phase.Reviewing {
 				return
 			}
-			if got := reviewStuckNotices(t, pool); len(got) != 1 {
+			if got := reviewStuckNotices(t, pool); len(got) != 0 {
 				t.Fatalf("a review that decides nothing told the architect again: %+v", got)
 			}
 			apply("the reviewer's decision", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 7, SubmittedAt: submitted, State: "approved",
@@ -1495,22 +1492,17 @@ func TestARoundItsApprovalCannotEndTellsTheArchitect(t *testing.T) {
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("the issue is in %s, want reviewing", got)
 			}
-			told := reviewStuckNotices(t, pool)
-			if len(tc.told) == 0 && len(told) != 0 {
-				t.Fatalf("the architect was told %+v, want nothing while the push's new head is on its way", told)
+			told := reviewAskMessages(t, pool)
+			if len(told) != len(tc.told) {
+				t.Fatalf("reviewer messages %+v, want one per head %+v", told, tc.told)
 			}
-			if len(tc.told) != 0 {
-				if len(told) != 1 {
-					t.Fatalf("the architect was told %d times (%+v), want once", len(told), told)
+			for i, head := range tc.told {
+				if told[i].Role != string(reviewClaim) || !strings.Contains(told[i].Body, head) {
+					t.Fatalf("reviewer message %+v does not name %s", told[i], head)
 				}
-				for _, want := range tc.told {
-					if !strings.Contains(told[0].Reason, want) {
-						t.Fatalf("the notice's reason %q does not name %q", told[0].Reason, want)
-					}
-				}
-				if told[0].Summary != tc.by {
-					t.Fatalf("the notice was written by %q, want %q", told[0].Summary, tc.by)
-				}
+			}
+			if notices := reviewStuckNotices(t, pool); len(notices) != 0 {
+				t.Fatalf("the architect received notices before a second completion: %+v", notices)
 			}
 			for i, fact := range tc.then {
 				if result := apply(fmt.Sprintf("then-%d", i), fact); result.Refusal != nil {
@@ -1520,8 +1512,8 @@ func TestARoundItsApprovalCannotEndTellsTheArchitect(t *testing.T) {
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("the issue is in %s, want %s", got, tc.want)
 			}
-			if got := reviewStuckNotices(t, pool); len(got) != len(told) {
-				t.Fatalf("the round's end told the architect again: %+v", got)
+			if got := reviewAskMessages(t, pool); len(got) != len(told) {
+				t.Fatalf("the round's end sent another reviewer message: %+v", got)
 			}
 		})
 	}
@@ -1546,9 +1538,7 @@ func TestAHeadArrivingReasksAStuckRoundInEitherOrder(t *testing.T) {
 	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp, Body: reviewBody("approved", headOne)}
 	sync := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo}
 	push := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"}
-	// told is each review-stuck notice in the order written: the fact that wrote it, and what its
-	// reason names.
-	told := []record.Notice{{Summary: byCompletion, Reason: "APPROVE of head " + headOne + " or"}, {Summary: byPush, Reason: "APPROVE of head " + headTwo + " or"}}
+	told := []string{headOne, headTwo}
 	for _, tc := range []struct {
 		name  string
 		steps []step
@@ -1564,20 +1554,20 @@ func TestAHeadArrivingReasksAStuckRoundInEitherOrder(t *testing.T) {
 				if result := apply(fmt.Sprintf("step-%d", i), s.fact); result.Refusal != nil {
 					t.Fatalf("step %d (%T) was refused: %+v", i, s.fact, result.Refusal)
 				}
-				if got := reviewStuckNotices(t, pool); len(got) != s.told {
-					t.Fatalf("after step %d (%T) the architect was told %d times (%+v), want %d", i, s.fact, len(got), got, s.told)
+				if got := reviewAskMessages(t, pool); len(got) != s.told {
+					t.Fatalf("after step %d (%T) the reviewer received %d messages (%+v), want %d", i, s.fact, len(got), got, s.told)
 				}
 			}
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("the issue is in %s, want reviewing", got)
 			}
-			got := reviewStuckNotices(t, pool)
+			got := reviewAskMessages(t, pool)
 			if len(got) != len(told) {
-				t.Fatalf("the architect was told %d times (%+v), want %d", len(got), got, len(told))
+				t.Fatalf("reviewer messages %+v, want %d", got, len(told))
 			}
-			for i, want := range told {
-				if got[i].Summary != want.Summary || !strings.Contains(got[i].Reason, want.Reason) {
-					t.Fatalf("notice %d was written by %q naming %q, want by %q naming %q", i, got[i].Summary, got[i].Reason, want.Summary, want.Reason)
+			for i, head := range told {
+				if got[i].Role != string(reviewClaim) || !strings.Contains(got[i].Body, head) {
+					t.Fatalf("reviewer message %d = %+v, want head %s", i, got[i], head)
 				}
 			}
 		})
@@ -1626,13 +1616,13 @@ func TestAnApprovalOfAHeadTheRecordHasNotReachedDecidesOnlyOnceItArrives(t *test
 			}
 			told := func(step string) {
 				t.Helper()
-				got := reviewStuckNotices(t, pool)
+				got := reviewAskMessages(t, pool)
 				if len(got) != len(tc.told) {
-					t.Fatalf("after %s the architect was told %+v, want %d times", step, got, len(tc.told))
+					t.Fatalf("after %s reviewer messages = %+v, want %d", step, got, len(tc.told))
 				}
-				for i, want := range tc.told {
-					if got[i].Summary != want {
-						t.Fatalf("after %s notice %d was written by %q, want by %q", step, i, got[i].Summary, want)
+				for i, head := range []string{headOne, tc.head} {
+					if got[i].Role != string(reviewClaim) || !strings.Contains(got[i].Body, head) {
+						t.Fatalf("after %s reviewer message %d = %+v, want head %s", step, i, got[i], head)
 					}
 				}
 			}
@@ -1680,6 +1670,7 @@ func reviewStuckNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 	}
 	return notices
 }
+
 
 // reviewClaim is LEGION-208's reviewer claim as the daemon names it here, the reviewer role's own
 // token claim.NewToken spells for the issue's project, key and role: the claim of the worker on the
@@ -1747,8 +1738,8 @@ func TestAReviewAppReviewFromAnotherSessionIsSetAside(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after another session's review the issue is in %s, want reviewing", got)
 	}
-	if got := reviewerDecision(t, pool); got != nil {
-		t.Fatalf("the reviewer's decision = %+v, want nil", got)
+	if got := reviewerDecision(t, pool); got == nil || got.State != "" || got.StuckAsked == nil || got.StuckAsked.Told != 1 {
+		t.Fatalf("the reviewer's decision = %+v, want no decision and the first ask", got)
 	}
 	if got := logs.String(); !strings.Contains(got, "a review decides nothing: the review App submitted it from a session that is not the reviewer's") ||
 		!strings.Contains(got, "footer_session=ses-controller") || !strings.Contains(got, "reviewer_session=ses-reviewer") {
@@ -1861,32 +1852,32 @@ func TestInTheReviewersFirstRoundOnlyItsOwnSessionDecides(t *testing.T) {
 	}
 }
 
-// A comment delivered after the reviewer completes an undecided round is the reviewer's answer
-// only from the reviewer's own review-App session (byReviewer); one from another session - the
-// controller's - is nobody's answer and tells the architect nothing more.
-func TestACommentFromAnotherSessionIsNotTheReviewersAnswer(t *testing.T) {
+// A comment from either session is no second completion and causes no escalation.
+func TestACommentDoesNotEscalateAnUndecidedReview(t *testing.T) {
 	t.Parallel()
 	late := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
 		session string
-		want    int
 	}{
-		{name: "a comment from another review-App session", session: "ses-controller", want: 1},
-		{name: "a comment from the reviewer's own session", session: "ses-reviewer", want: 2},
+		{name: "a comment from another review-App session", session: "ses-controller"},
+		{name: "a comment from the reviewer's own session", session: "ses-reviewer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-			if got := reviewStuckNotices(t, pool); len(got) != 1 {
-				t.Fatalf("the completion told the architect %d times (%+v), want once", len(got), got)
+			if got := reviewAskMessages(t, pool); len(got) != 1 {
+				t.Fatalf("the completion sent reviewer messages %+v, want one", got)
 			}
 			apply("comment", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "commented", CommitID: headOne, Author: testReviewApp,
 				Body: "one more thought\n\n<!-- legion: {\"session\":\"" + tc.session + "\",\"phase\":\"review\"} -->", SubmittedAt: late})
-			if got := reviewStuckNotices(t, pool); len(got) != tc.want {
-				t.Fatalf("after the comment the architect was told %d times (%+v), want %d", len(got), got, tc.want)
+			if got := reviewStuckNotices(t, pool); len(got) != 0 {
+				t.Fatalf("the comment escalated to the architect: %+v", got)
+			}
+			if got := reviewAskMessages(t, pool); len(got) != 1 {
+				t.Fatalf("the comment sent another reviewer message: %+v", got)
 			}
 		})
 	}
@@ -1908,8 +1899,8 @@ func TestAReviewWithNoFooterWhileTheReviewersSessionIsRecordedIsSetAside(t *test
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the footer-less review the issue is in %s, want reviewing", got)
 	}
-	if got := reviewerDecision(t, pool); got != nil {
-		t.Fatalf("the reviewer's decision = %+v, want nil", got)
+	if got := reviewerDecision(t, pool); got == nil || got.State != "" || got.StuckAsked == nil || got.StuckAsked.Told != 1 {
+		t.Fatalf("the reviewer's decision = %+v, want no decision and the first ask", got)
 	}
 	if got := logs.String(); !strings.Contains(got, "a review decides nothing: the review App submitted it from a session that is not the reviewer's") ||
 		!strings.Contains(got, `footer_session=""`) {
@@ -2027,8 +2018,8 @@ func TestATruncatedReviewWithNoFooterIsSetAsideAndLogsTruncation(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the truncated review the issue is in %s, want reviewing", got)
 	}
-	if got := reviewerDecision(t, pool); got != nil {
-		t.Fatalf("the reviewer's decision = %+v, want nil", got)
+	if got := reviewerDecision(t, pool); got == nil || got.State != "" || got.StuckAsked == nil || got.StuckAsked.Told != 1 {
+		t.Fatalf("the reviewer's decision = %+v, want no decision and the first ask", got)
 	}
 	if got := logs.String(); !strings.Contains(got, "body_truncated=true") {
 		t.Fatalf("logs = %s, want the set-aside line to carry body_truncated=true", got)
@@ -2150,10 +2141,10 @@ func TestARequestForChangesNamingAnOlderHeadLeavesTheRoundStuck(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the reviewer completed the issue is in %s, want reviewing: the round is stuck", got)
 	}
-	told := reviewStuckNotices(t, pool)
-	want := "a review that would otherwise have decided this round was set aside - footer names " + headEarlier + ", not the head " + headOne
-	if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
-		t.Fatalf("review-stuck notices %+v, want one naming the refusal %q", told, want)
+	messages := roleMessagesOf(t, pool, "LEGION-208")
+	want := "footer names " + headEarlier + ", not the head " + headOne
+	if len(messages) != 1 || !strings.Contains(messages[0].Body, want) {
+		t.Fatalf("reviewer messages %+v, want one naming the refusal %q", messages, want)
 	}
 }
 
@@ -2193,8 +2184,8 @@ func TestAPersonsReviewDecidesByWebhookAndNotFromTheList(t *testing.T) {
 			if !tc.readFromList {
 				return
 			}
-			if got := reviewerDecision(t, pool); got != nil {
-				t.Fatalf("the reviewer's decision = %+v, want nothing recorded: the refusal stands at every head", got)
+			if got := reviewerDecision(t, pool); got == nil || got.State != "" || got.StuckAsked == nil || got.StuckAsked.Told != 1 {
+				t.Fatalf("the reviewer's decision = %+v, want no decision and the first ask", got)
 			}
 			if got := logs.String(); !strings.Contains(got, "a review decides nothing: a person's review read from the list") ||
 				!strings.Contains(got, "author=a-writer") {
@@ -2230,9 +2221,9 @@ func TestANewRoundInheritsNoRefusal(t *testing.T) {
 	}
 	apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 		Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
-	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || strings.Contains(told[0].Reason, "was set aside") {
-		t.Fatalf("review-stuck notices %+v, want one naming no refusal of the round before it", told)
+	messages := roleMessagesOf(t, pool, "LEGION-208")
+	if len(messages) != 1 || strings.Contains(messages[0].Body, "was set aside") {
+		t.Fatalf("reviewer messages %+v, want one naming no refusal of the earlier round", messages)
 	}
 }
 

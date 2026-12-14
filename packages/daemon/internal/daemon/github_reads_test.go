@@ -187,6 +187,27 @@ func noticeReasons(t *testing.T, pool *store.Pool, kind string) []string {
 	}
 	return reasons
 }
+func wakingBodies(t *testing.T, pool *store.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), "select payload->>'body' from outbox where kind = 'role_message' and payload ? 'wake' order by id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var bodies []string
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, body)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return bodies
+}
+
 
 // GitHub sends no event when it computes a pull request's mergeability, so a head that starts
 // conflicting with its base - someone merged another pull request into it - is learned only from

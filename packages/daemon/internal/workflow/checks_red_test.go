@@ -17,18 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A CI settlement moves no issue, in any phase (dispatch://INFRA-714/spec R1): a failed check is
-// information the worker holding the phase decides on - re-run, wait, or fix - and not the
-// daemon's to read the semantics of. What the settlement says is told instead, as one message per
-// role to the roles that decide: the worker holding the issue's phase, the implementer, whose code
-// the checks ran on, and the architect that owns the issue, here the root's, since the issue is the
-// tree's root. In merging the implementer is not told: the merge and what breaks it are the
-// merger's, which asks the implementer when it needs it (cybermonklabs/legion#4979). Each message
-// names every check the settlement reports and the conclusion it reports for it, in name order. A
-// role named twice - the implementer holding the phase, the architect holding admitted or
-// accepting - is told once, and a phase no worker holds names none. Nothing else happens: no phase
-// moves, no architect hears checks-red, no worker is started, and no return is counted.
-func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
+// A CI settlement tells the phase worker and implementer; the architect is told
+// only in accepting. It moves no issue.
+func TestASettlementMovesNothingAndTellsItsWorkers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		from   phase.Phase
@@ -36,13 +27,13 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 		// roles are the roles told, in the order tellChecks addresses them.
 		roles []claim.Role
 	}{
-		{phase.Admitted, "in_progress", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{phase.Implementing, "in_progress", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{phase.Testing, "testing", []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
-		{phase.Reviewing, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
+		{phase.Admitted, "in_progress", []claim.Role{claim.RoleImplementer}},
+		{phase.Implementing, "in_progress", []claim.Role{claim.RoleImplementer}},
+		{phase.Testing, "testing", []claim.Role{claim.RoleTester, claim.RoleImplementer}},
+		{phase.Reviewing, "needs_review", []claim.Role{claim.RoleReviewer, claim.RoleImplementer}},
 		{phase.Accepting, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{phase.Retro, "retro", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{phase.Merging, "retro", []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
+		{phase.Retro, "retro", []claim.Role{claim.RoleImplementer}},
+		{phase.Merging, "retro", []claim.Role{claim.RoleMerger}},
 	} {
 		t.Run(string(tc.from), func(t *testing.T) {
 			pool := migratedPool(t)
@@ -77,7 +68,7 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 }
 
 // A settlement on an issue of one task whose owner stopped it in testing tells the tester, the role
-// of the step the stop ended, beside the architect and the implementer: a stopped task's step is no
+// of the step the stop ended, beside the implementer: a stopped task's step is no
 // running step, so the roles told are read with the step its stop ended (record.WorkingRoles).
 //
 // The fault it catches is a settlement that reads the running steps alone (its control: the roles
@@ -106,7 +97,7 @@ func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
 	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
 
 	want := make([]record.RoleMessage, 0, 3)
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleImplementer} {
 		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
 	}
 	assertRoleMessages(t, pool, key, want)
@@ -141,7 +132,7 @@ func TestASettlementThatSaysNothingNewTellsNobodyAgain(t *testing.T) {
 	} {
 		applyRefusingNothing(t, pool, engine, step.fact)
 		if step.settled != "" {
-			for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
+			for _, role := range []claim.Role{claim.RoleTester, claim.RoleImplementer} {
 				messages = append(messages, record.RoleMessage{Role: roleToken(t, role), Body: toldBody(step.settled)})
 			}
 		}
@@ -229,7 +220,7 @@ func TestACheckGitHubNeverRanIsToldLikeAnyOtherConclusion(t *testing.T) {
 	}
 	assertOutboxCount(t, pool, "supervise", 0)
 	want := []record.RoleMessage{}
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleImplementer} {
 		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"pr-checks-result\" failed, \"unit\" succeeded")})
 	}
 	assertRoleMessages(t, pool, "LEGION-208", want)
@@ -349,7 +340,7 @@ func TestAReopenStartsTheCheckSettlementAfreshAndTellsItAgain(t *testing.T) {
 
 	want := []record.RoleMessage{}
 	for range 2 {
-		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
+		for _, role := range []claim.Role{claim.RoleTester, claim.RoleImplementer} {
 			want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
 		}
 	}
@@ -656,12 +647,12 @@ func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 		hold  record.Hold
 		roles []claim.Role
 	}{
-		{"testing", record.Hold{From: phase.Testing}, []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
-		{"reviewing", record.Hold{From: phase.Reviewing}, []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
-		{"merging", record.Hold{From: phase.Merging}, []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
-		{"merging, escalated", record.Hold{From: phase.Merging, Reason: record.HoldEscalated}, []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
-		{"retro, for its children", record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{"merging, for its children", record.Hold{From: phase.Merging, Reason: record.HoldForChildren}, []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
+		{"testing", record.Hold{From: phase.Testing}, []claim.Role{claim.RoleTester, claim.RoleImplementer}},
+		{"reviewing", record.Hold{From: phase.Reviewing}, []claim.Role{claim.RoleReviewer, claim.RoleImplementer}},
+		{"merging", record.Hold{From: phase.Merging}, []claim.Role{claim.RoleMerger}},
+		{"merging, escalated", record.Hold{From: phase.Merging, Reason: record.HoldEscalated}, []claim.Role{claim.RoleMerger}},
+		{"retro, for its children", record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, []claim.Role{claim.RoleImplementer}},
+		{"merging, for its children", record.Hold{From: phase.Merging, Reason: record.HoldForChildren}, []claim.Role{claim.RoleImplementer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -60,8 +58,8 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 			if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)
 			}
-			if told := slices.Contains(noticeKinds(t, pool, "LEGION-208"), "pull-request-missing"); told != tc.told {
-				t.Fatalf("pull-request-missing told: %v, want %v (notices %v)", told, tc.told, noticeKinds(t, pool, "LEGION-208"))
+			if told := len(outboxStrings(t, pool, "select payload->>'body' from outbox where kind = 'role_message' and issue = $1 and payload ? 'wake'", "LEGION-208")) != 0; told != tc.told {
+				t.Fatalf("implementer told: %v, want %v", told, tc.told)
 			}
 		})
 	}
@@ -71,7 +69,7 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 // so it holds back no missing-pull-request notice: LEGION-208, of acme/widgets, has no pull
 // request of its own and links acme/gadgets#7, open on legion/LEGION-208. Its implementer's
 // completion waits in implementing for a pull request of acme/widgets, which the read of that
-// branch finds none of, and the architect is told pull-request-missing.
+// branch finds none of, and the implementer is told.
 //
 // The fault it catches is a read of the issue's own pull request on a branch that answers a row of
 // another repository where the issue's repository has none on it
@@ -99,15 +97,13 @@ func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch
 	if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the missing pull request: %v", err)
 	}
-	if !slices.Contains(noticeKinds(t, pool, key), "pull-request-missing") {
-		t.Fatalf("after GitHub showed no pull request of %s on %s the notices of %s are %v, want pull-request-missing: acme/gadgets#7 is no pull request of %s",
-			repo, branch, key, noticeKinds(t, pool, key), repo)
+	if messages := outboxStrings(t, pool, "select payload->>'body' from outbox where kind = 'role_message' and issue = $1 and payload ? 'wake'", key); len(messages) != 1 {
+		t.Fatalf("after GitHub showed no pull request of %s on %s, got %d messages, want one", repo, branch, len(messages))
 	}
 }
 
-// An implementer's completion the workflow holds for a pull request at its own commit is told to
-// the architect as a missing pull request is (pull-request-missing) when the pull request it waits
-// on stands at another head: one recorded there after the completion, by its opened or by a push,
+// An implementer's completion held for a pull request at its commit is told to the implementer
+// when the pull request it waits on stands at another head: one recorded after the completion,
 // and one the record held there when a completion the route applied with GitHub unread arrived.
 // The reason names both heads and what moves the issue on in a way the `legion` tool takes: where
 // the pull request's head holds the completion's commit, the implementer stands on that head and
@@ -120,13 +116,13 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
 	told := func(t *testing.T, pool *pgxpool.Pool) []string {
 		t.Helper()
-		return outboxStrings(t, pool, "select payload->>'reason' from outbox where kind = 'notice' and issue = $1 and payload->>'kind' = 'pull-request-missing' order by id", "LEGION-208")
+		return outboxStrings(t, pool, "select payload->>'body' from outbox where kind = 'role_message' and issue = $1 and payload ? 'wake' order by id", "LEGION-208")
 	}
 	namesBoth := func(t *testing.T, reason, head string) {
 		t.Helper()
-		for _, want := range []string{"implementer completed at " + handoff, "is open at " + head,
-			"if " + head + " holds " + handoff + ", to stand on it", "`jj -R \"$LEGION_WORKSPACE\" new legion/LEGION-208@origin`), write its handoff record with `head` set to " + head,
-			"if " + handoff + " is newer, GitHub did not move the pull request onto the push", "-m 'LEGION-208: carry the pull request to the pushed commit'"} {
+		for _, want := range []string{"completed LEGION-208 at " + handoff, "is open at " + head,
+			"If " + head + " holds " + handoff, "stand on legion/LEGION-208@origin", "head " + head,
+			"If " + handoff + " is newer", "empty commit"} {
 			if !strings.Contains(reason, want) {
 				t.Fatalf("the pull-request-missing notice says %q, want it to say %q", reason, want)
 			}
@@ -212,13 +208,12 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 			if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)
 			}
-			var reason string
-			if err := pool.QueryRow(context.Background(), `select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&reason); err != nil {
-				t.Fatalf("read the notice: %v", err)
+			var role string
+			if err := pool.QueryRow(context.Background(), `select payload->>'role' from outbox where kind = 'role_message' and payload ? 'wake'`).Scan(&role); err != nil {
+				t.Fatalf("read the message: %v", err)
 			}
-			// The topic is the one the notice names in backticks, whatever words it says around it.
-			if want := "`" + notify.RoleTopicPrefix + tc.topic + "`"; !strings.Contains(reason, want) {
-				t.Fatalf("the notice names no topic %q: %q", want, reason)
+			if want := tc.topic; role != want {
+				t.Fatalf("the message addresses %q, want %q", role, want)
 			}
 		})
 	}

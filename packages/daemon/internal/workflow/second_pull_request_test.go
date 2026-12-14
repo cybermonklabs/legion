@@ -250,8 +250,8 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 		t.Fatalf("after implementer completion %s stands in %s, want %s: open #4582 on %s lets implementation move on",
 			key, got.Phase, phase.Testing, branch)
 	}
-	if missing := noticesOf(t, pool, key, "pull-request-missing"); len(missing) != 0 {
-		t.Fatalf("after implementer completion %s sent pull-request-missing %+v, want none", key, missing)
+	if messages := outboxStrings(t, pool, `select payload->>'body' from outbox where issue = $1 and kind = 'role_message' and payload->'wake'->>'phase' = 'implementing'`, key); len(messages) != 0 {
+		t.Fatalf("after implementer completion %s sent waking messages %+v, want none", key, messages)
 	}
 	if pr := storedPullRequest(t, pool, repo, 4582); pr == nil || pr.State != record.PullRequestOpen {
 		t.Fatalf("#4582 = %+v, want open", pr)

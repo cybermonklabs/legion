@@ -61,7 +61,7 @@ func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
 // pull request after b's completion lists b's branch alone; the daemon's start read lists it too,
 // after a's, since the start reads the branch of each task that has begun with no pull request
 // recorded on it (taskBranchesUnrecorded, dispatch://INFRA-5910 D3), where a's read tells nothing,
-// a's row holding no commit. Each read tells the architect pull-request-missing naming
+// a's row holding no commit. Each read tells the implementer, naming
 // legion/CAPTURE-1.b and handoff-b once.
 //
 // The faults it catches are the read telling the commit of the implementer's row now, a's, which
@@ -106,7 +106,7 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 			if got := listed(); err != nil || strings.Join(got, " ") != strings.Join(tc.listed, " ") {
 				t.Fatalf("the read listed the open pull requests on %v, %v; want %v, no error", got, err, tc.listed)
 			}
-			reasons := noticeReasons(t, pool, "pull-request-missing")
+			reasons := wakingBodies(t, pool)
 			if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
 				t.Fatalf("the read told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and b's handoff commit handoff-b", reasons)
 			}

@@ -2,13 +2,13 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -45,7 +45,7 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 	decision := *row.Decision
 	decision.DeferredStuck = nil
 	row.Decision = &decision
-	if decision.Refused == "" && decision.State == "" {
+	if decision.Refused == "" && decision.State == "" && decision.StuckAsked == nil {
 		row.Decision = nil
 	}
 	return e.store.PutPhase(ctx, tx, row)
@@ -72,23 +72,53 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	return e.tellStuckReview(ctx, tx, issue, e.reviewRound(issue, row, pulls), by)
+	decision := reviewDecisionCopy(row.Decision)
+	decision.DeferredStuck = nil
+	row.Decision = &decision
+	return e.tellStuckReview(ctx, tx, issue, row, e.reviewRound(issue, row, pulls), pr, by)
 }
 
-// tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
-// whose topic is the topic of the claim of the worker on the reviewer's step (stepWorker).
-// With no reviewer claim, the notice has no topic.
-func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, r round, by string) error {
-	reviewer, err := e.stepWorker(ctx, tx, issue, claim.RoleReviewer, nil)
-	if err != nil {
+// tellStuckReview records the escalation and its message in the same transaction.
+func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, r round, pr *record.PullRequest, by string) error {
+	decision := reviewDecisionCopy(row.Decision)
+	told := 0
+	if decision.StuckAsked != nil && decision.StuckAsked.Head == r.head {
+		told = decision.StuckAsked.Told
+	}
+	if told == 0 {
+		decision.StuckAsked = &record.StuckAsk{Head: r.head, Told: 1}
+		row.Decision = &decision
+		if err := e.store.PutPhase(ctx, tx, row); err != nil {
+			return err
+		}
+		if by == "" || !recordsSteps(issue) {
+			return nil
+		}
+		reviewer, err := rowWorker(issue, claim.RoleReviewer, row)
+		if err != nil || reviewer == "" {
+			return err
+		}
+		number := 0
+		if pr != nil {
+			number = pr.Number
+		}
+		body := fmt.Sprintf("Your review round on pull request #%d has no review that decides it. Submit an APPROVE of %s or a REQUEST_CHANGES. If you cannot decide, write a new handoff and complete again: the daemon then tells your architect.", number, r.head)
+		if decision.Refused != "" {
+			body += " A review was set aside: " + decision.Refused
+		}
+		return e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: string(reviewer), Body: body,
+			Wake: &record.RoleMessageWake{Generation: issue.Generation, Phase: phase.Reviewing}})
+	}
+	if told != 1 || by != byCompletion {
+		return nil
+	}
+	decision.StuckAsked = &record.StuckAsk{Head: r.head, Told: 2}
+	row.Decision = &decision
+	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return err
 	}
-	var topic string
-	if reviewer != "" {
-		topic = notify.RoleTopicPrefix + string(reviewer)
-	}
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
-		Summary: by, Reason: r.reason, Topic: topic})
+		Summary: by, Reason: r.reason})
 }
 
 // HasDeferredReviewDue lets the daemon skip an entry sweep when no review needs it.

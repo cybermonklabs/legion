@@ -105,7 +105,7 @@ func listingStandIn(t *testing.T) (*httptest.Server, func() []string) {
 // A missing pull request is the completing task's own. CAPTURE-1's task a stands at its review
 // with its pull request #86 open on legion/CAPTURE-1; its task b's implementer completed at
 // handoff-b, and GitHub lists no open pull request on b's branch legion/CAPTURE-1.b. The read of
-// b's pull request lists b's branch alone and tells the architect pull-request-missing naming
+// b's pull request lists b's branch alone and tells its implementer, naming
 // legion/CAPTURE-1.b and handoff-b.
 //
 // The fault it catches is a's open pull request read as b's, so b stays in implementing and
@@ -122,7 +122,7 @@ func TestAMissingPullRequestIsOfTheCompletingTask(t *testing.T) {
 	if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
 		t.Fatalf("the read listed the open pull requests on %v, %v; want b's branch alone, no error", got, err)
 	}
-	reasons := noticeReasons(t, pool, "pull-request-missing")
+	reasons := wakingBodies(t, pool)
 	if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
 		t.Fatalf("the read told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and its handoff commit", reasons)
 	}
@@ -200,8 +200,7 @@ func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 // is chosen for each task (record.Store.HandedOffWithoutOpenOrMergedPullRequest), not for the
 // issue. CAPTURE-1's task a has its pull request #86 open on legion/CAPTURE-1, and its task b's
 // implementer completed at handoff-b with none recorded on legion/CAPTURE-1.b, where GitHub lists
-// none either. The start reads #86 once, lists b's branch once, and tells the architect
-// pull-request-missing for b.
+// none either. The start reads #86 once, lists b's branch once, and tells b's implementer.
 //
 // The fault it catches is an issue left out of the start's look-up because one of its tasks has a
 // pull request open, so another task's completion waits for one with nobody told.
@@ -239,7 +238,7 @@ func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *test
 	if a != 1 || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
 		t.Fatalf("the start read a's #86 %d times and listed the open pull requests on %v, want #86 once and b's branch alone, once", a, got)
 	}
-	reasons := noticeReasons(t, pool, "pull-request-missing")
+	reasons := wakingBodies(t, pool)
 	if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
 		t.Fatalf("the start told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and its handoff commit", reasons)
 	}
@@ -293,7 +292,7 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:"+tc.branch {
 				t.Fatalf("the read listed the open pull requests on %v, %v; want the held task's branch %s alone, no error", got, err, tc.branch)
 			}
-			if applied, reasons := headReads(t, pool, "pull-request-missing"), noticeReasons(t, pool, "pull-request-missing"); applied != 0 || len(reasons) != 0 {
+			if applied, reasons := headReads(t, pool, "implementer-pr-missing"), wakingBodies(t, pool); applied != 0 || len(reasons) != 0 {
 				t.Fatalf("the read applied %d missing pull requests and told %q, want none: task %s is held", applied, reasons, tc.task)
 			}
 		})

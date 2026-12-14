@@ -252,9 +252,8 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
 - **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
   is in.
 - **A missing pull request.** An issue in `implementing` whose implementer completed, with no open
-  or merged pull request recorded and none GitHub lists on its branch, is told to its architect as
-  `pull-request-missing`, once per handoff commit
-  ([Troubleshooting](/legion/legion/troubleshooting/#an-architect-is-told-pull-request-missing)).
+  or merged pull request recorded and none GitHub lists on its branch, is told to its implementer.
+  See [Troubleshooting](/legion/legion/troubleshooting/#an-implementer-is-told-its-pull-request-is-missing).
 
 Each fact the read applies carries an id built from what GitHub showed, never from the time, so
 one observation is applied once however many reads see it, and the webhook arriving after it

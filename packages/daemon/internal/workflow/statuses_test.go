@@ -59,7 +59,7 @@ func seedSettlingRound(t *testing.T, pool *pgxpool.Pool) {
 // order the daemon queues them.
 func tell(t *testing.T, messages []record.RoleMessage, settled string) []record.RoleMessage {
 	t.Helper()
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleImplementer} {
 		messages = append(messages, record.RoleMessage{Role: roleToken(t, role), Body: toldBody(settled)})
 	}
 	return messages
@@ -175,12 +175,11 @@ func TestAFailedStatusMovesNoIssue(t *testing.T) {
 		status string
 		roles  []claim.Role
 	}{
-		{phase.Implementing, "in_progress", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{phase.Testing, "testing", []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
-		{phase.Reviewing, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
+		{phase.Implementing, "in_progress", []claim.Role{claim.RoleImplementer}},
+		{phase.Testing, "testing", []claim.Role{claim.RoleTester, claim.RoleImplementer}},
+		{phase.Reviewing, "needs_review", []claim.Role{claim.RoleReviewer, claim.RoleImplementer}},
 		{phase.Accepting, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		// In merging the implementer is not told (cybermonklabs/legion#4979).
-		{phase.Merging, "retro", []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
+		{phase.Merging, "retro", []claim.Role{claim.RoleMerger}},
 	} {
 		t.Run(string(tc.from), func(t *testing.T) {
 			pool := migratedPool(t)

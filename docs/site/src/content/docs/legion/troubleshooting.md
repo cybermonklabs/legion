@@ -2276,10 +2276,10 @@ These arrive as messages on the Dispatch issue:
   the daemon logs a warning, `api: read the open pull request on a completing implementer's
   branch; …`; the issue moves on once a pull request is recorded open at the completion's commit,
   by its opened, a reopen or a push of that commit. A merge recorded after such a completion moves
-  nothing: it tells the architect `pr-merged`, and the implementer's next completion moves the
-  issue on it. A pull request recorded open at another head tells the architect, and when the
-  daemon's next read of the issue finds none open on the branch the architect is told too
-  ([An architect is told `pull-request-missing`](#an-architect-is-told-pull-request-missing)).
+  nothing: the implementer's next completion moves the issue on it. A pull request recorded open
+  at another head, or a later read finding none open, sends a message to the implementer
+  ([missing pull request](#an-implementer-is-told-its-pull-request-is-missing)).
+ 
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
   working ended under that turn, and the role has since been handed the phase's work again: the
   issue left the phase and came back, as when a request for changes ended a review round the
@@ -2801,43 +2801,17 @@ The line comes back at each attempt, every 10 minutes once the interval has reac
 The retry ends only once the daemon applies the issue's next event or the issue leaves the workflow.
 A person ends the line: any change to the issue in Dispatch, such as a new title or a move to another status, writes the issue's next event, and once the daemon has applied that event the retry no longer reads the issue.
 
-## An architect is told `pull-request-missing`
+## An implementer is told its pull request is missing
 
-The notice's reason names the issue, the repository, the branch and the handoff commit: `<KEY>'s
-implementer completed at <commit>, and GitHub shows no open pull request on <owner>/<repo>
-legion/<KEY>, so <KEY> stays in implementing.` The daemon's read of that issue — made at its own start and after
-every handoff — found an issue in `implementing` whose implementer recorded its handoff, with no
-open or merged pull request recorded and none GitHub lists open on its branch. That happens
-when the implementer's completion was applied without GitHub's answer (the read failed), or when
-the pull request was closed without merging since. An own pull request merged since tells the architect
-`pr-merged` instead, and the implementer's completion moves the issue on it.
+The daemon messages the implementer when its completion waits for an open pull request on the
+issue's branch, or when that pull request is open at another head. The message names the
+repository, branch and completion commit. Open the pull request, or align the completion and its
+head: stand on the pull request head when it contains the completion, or carry the newer completion
+with an empty commit and push it. Complete again at the resulting head.
 
-For a next change after a retained predecessor merge, with no own pull request and only an external record corrected,
-the architect uses the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
+For a next change after a retained predecessor merge that corrects only an external record, use the
+[independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 Do not open an empty pull request or claim a completion for that route.
-
-For ordinary PR-based work, the issue stays in `implementing` until a pull request is open on the branch at the handoff commit.
-The implementer opens it, and the daemon records it from its webhook or its next read of the issue.
-The daemon then moves the issue to its task's next step, or to its merge and its retro where implementing is the last step.
-When the work should not go on, the architect decides the issue's phase as for a pull request closed without merging.
-The notice comes once per handoff commit, from whichever read finds it first.
-
-The same notice tells of a completion that waits on a pull request open at another head:
-`<KEY>'s implementer completed at <commit>, and its pull request #<n> on <owner>/<repo>
-legion/<KEY> is open at <head> as the daemon records it, so <KEY> stays in implementing: …`. The
-daemon moves an issue on only on a pull request at the commit its implementer's completion
-reports, so a pull request that opens, reopens or is pushed at another head after that completion
-leaves the issue waiting, and so does one recorded at another head when the completion was
-applied without GitHub's answer. The reason gives the way on for the two heads it names: where the
-pull request's head holds the completion's commit, the implementer stands on that head
-(`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a handoff record that
-names it; where the completion's commit is newer, GitHub did not move the pull request onto the
-push, and the implementer carries it with an empty commit of its own, pushes it and completes at
-that new commit. The daemon then moves the issue on. This notice comes each time the pull request
-opens or reopens, or its head moves, at a head other than the completion's commit, a head already
-told among them, and once when the daemon holds a completion applied without GitHub's answer on
-such a pull request. A pull request the daemon records from a completion's own read of GitHub
-tells nothing: that completion decides the issue.
 
 ## GitHub, NATS and the Secrets Broker
 
@@ -2876,9 +2850,8 @@ tells nothing: that completion decides the issue.
   (`consumers` in `--json`) show how many wait and how old the oldest is now, and whether the
   consumer has stalled ([GitHub events wait](#github-events-wait)). The daemon's read of an
   issue's pull request, at its start and after every handoff, still records the pull request
-  GitHub lists, applies a lost head, review or approval-carrying push, and tells an architect
-  `pull-request-missing`, so an issue whose next handoff lands does not wait for the backlog to
-  drain.
+  GitHub lists, applies a lost head, review or approval-carrying push, and tells the implementer
+  when its pull request is missing, without waiting for the backlog to drain.
 - **A head got no `CI settled` message.** The Envoy listener and the daemon each write a line
   that says where the settlement stopped. Each line names the head and the generation, and the
   publish line and the drop lines also name the snapshot, so a drop line matches the publish line

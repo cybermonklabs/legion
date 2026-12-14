@@ -97,6 +97,7 @@ go_library(
         "tools.go",
         "wake.go",
         "wake_set.go",
+        "waking_message.go",
         "workflow.go",
         "workspace_check.go",
     ],
@@ -216,6 +217,7 @@ go_test(
     name = "daemon_test",
     timeout = "eternal",  # keep
     srcs = [
+        "act_to_doer_test.go",
         "addressing_owner_test.go",
         "admission_boot_bound_test.go",
         "admission_issues_live_test.go",

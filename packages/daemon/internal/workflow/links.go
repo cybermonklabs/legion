@@ -583,7 +583,7 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // at it (judgeVerifyingSet); either way pr's check opens at a later read in verifying or at the
 // leave, beside the checks that stand. A pull request that is neither linked nor on a branch held
 // by the issue is none of its set, and its merge tells nobody.
-func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
+func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
 		return nil
@@ -594,7 +594,7 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 			issue.Phase, issue.Key)}); err != nil {
 		return err
 	}
-	if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
+	if err := e.reaskRound(ctx, tx, s, pr, byMerge); err != nil {
 		return err
 	}
 	_, err := e.judgeMergeWait(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name))

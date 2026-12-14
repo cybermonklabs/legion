@@ -65,9 +65,67 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
+
+func undecidedReviewReachesItsDoerLive(t *testing.T) {
+	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t,
+		"scripts/e2e/merge-wait-readable.sh", conflictBase, "an undecided review")}}
+	r.serveGitHub(&liveGitHub{sha: afterReviewHead, also: conflictRulesFor(conflictBase, false), reportEmptyChecks: true})
+	r.seedImplementing(afterReviewHead)
+	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
+		Token: r.token(claim.RoleArchitect), Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
+		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		ServingGeneration: 1,
+	}); err != nil { t.Fatal(err) }
+	writePrompt(t, r.cfg, r.token(claim.RoleArchitect))
+	r.bootLogged()
+	r.arch = r.claimant(claim.RoleArchitect, "ses_architect")
+	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
+	r.imp.startTurn("")
+	if status, failure := r.imp.complete("implemented", afterReviewHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+		t.Fatalf("implementer completion = %d %+v", status, failure)
+	}
+	r.imp.endTurn()
+	r.waitFor("testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
+	tester := r.claimant(claim.RoleTester, "ses_tester")
+	tester.takeTask("Phase: testing")
+	if status, failure := tester.complete("tested", afterReviewHead, "pass", tester.handoff("test")); status != http.StatusOK {
+		t.Fatalf("tester completion = %d %+v", status, failure)
+	}
+	tester.endTurn()
+	r.waitFor("reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
+	reviewer := r.claimant(claim.RoleReviewer, "ses_reviewer")
+	reviewer.takeTask("Phase: reviewing")
+	r.published(r.key)
+	r.heard = r.heardOn(r.key)
+	if status, failure := reviewer.complete("no decision", afterReviewHead, "", reviewer.handoff("review")); status != http.StatusOK {
+		t.Fatalf("first reviewer completion = %d %+v", status, failure)
+	}
+	bound := testwait.Bounded(t, time.Minute, time.Second)
+	messages := r.awaitHeard(claim.RoleReviewer, 1, bound)
+	if !strings.Contains(messages[0].Message, "REQUEST_CHANGES") || !strings.Contains(messages[0].Message, afterReviewHead) {
+		t.Fatalf("reviewer's message = %q", messages[0].Message)
+	}
+	r.published(r.key)
+	if heard := r.heardOn(r.key); heard[claim.RoleArchitect] != r.heard[claim.RoleArchitect] {
+		t.Fatalf("architect was told before the second completion: %v", heard)
+	}
+	reviewer.endTurn()
+	reviewer.startTurn("")
+	r.heard = r.heardOn(r.key)
+	if status, failure := reviewer.complete("still no decision", afterReviewHead, "", reviewer.handoff("review")); status != http.StatusOK {
+		t.Fatalf("second reviewer completion = %d %+v", status, failure)
+	}
+	r.awaitHeard(claim.RoleArchitect, 1, testwait.Bounded(t, time.Minute, time.Second))
+	notices := r.architectNoticesSince()
+	if len(notices) != 1 || notices[0].Kind != "review-stuck" || notices[0].Topic != "" {
+		t.Fatalf("architect notices = %+v, want one review-stuck without a topic", notices)
+	}
+	reviewer.endTurn()
+}
 
 // mergeWaitBase is the base branch every pull request of the proof sits on, the repository's
 // default: the branch a push onto it asks the daemon to read every open pull request's head again
@@ -131,6 +189,7 @@ func TestTheMergeWaitSaysWhatAReviewRoundWaitsOnFromGitHubLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
 	// would share, and its steps watch liveSettle's 3 s for what must not happen.
+	t.Run("undecided-review-routing", undecidedReviewReachesItsDoerLive)
 	r := newMergeWaitReadableLive(t)
 	r.step("merge-wait-appears", r.mergeWaitAppears)
 	r.step("a-confirming-read-moves-the-stamp", r.aConfirmingReadMovesTheStamp)

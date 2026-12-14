@@ -111,9 +111,18 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("after the reviewer completed at %q the issue is in %s, want reviewing: the reviewer never read %s", tc.commit, got, headTwo)
 			}
-			told := reviewStuckNotices(t, pool)
-			if len(told) != 1 || !strings.Contains(told[0].Reason, "a person approved head "+headTwo) || !strings.Contains(told[0].Reason, tc.told) {
-				t.Fatalf("review-stuck notices %+v, want one naming the person's approval of %s and %q", told, headTwo, tc.told)
+			if told := reviewStuckNotices(t, pool); len(told) != 0 {
+				t.Fatalf("architect notices %+v, want none before a second completion", told)
+			}
+			messages := roleMessagesOf(t, pool, "LEGION-208")
+			if len(messages) != 1 || messages[0].Role != roleToken(t, claim.RoleReviewer) || !strings.Contains(messages[0].Body, headTwo) {
+				t.Fatalf("reviewer messages %+v, want one naming %s", messages, headTwo)
+			}
+			row := phaseRowOf(t, pool, claim.RoleReviewer)
+			pr := recordedPR(t, pool, "LEGION-208")
+			oldReason := personApprovalUnreadReason(row, pr)
+			if len(messages[0].Body) >= len(oldReason) {
+				t.Fatalf("reviewer message is %d bytes; old reason was %d", len(messages[0].Body), len(oldReason))
 			}
 			apply("the reviewer's approval of the new head", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 3, State: "approved",
 				CommitID: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headTwo), SubmittedAt: submitted.Add(2 * time.Minute)})

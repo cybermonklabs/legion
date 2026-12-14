@@ -675,14 +675,8 @@ func TestATreeArchitectsFailedStallOverAConfirmedStopIsNotCopiedToTheController(
 	}
 }
 
-// A worker's stall is its issue's architect's alone, whatever its end and whatever the runtime
-// said of the stop: the controller is copied on a tree architect's own stall that failed its claim
-// over a stop the runtime did not confirm, since nobody inside the tree is left to act on that one
-// (enqueueStallNotice), and a worker's architect is there to act on the worker's. So every end that
-// tells an owner writes the architect's notice and nothing for the controller, the ends that left
-// the claim working and the one that failed it alike, the stop confirmed or not, for a worker on
-// the tree's root issue and for one on a child.
-func TestTheStallBackstopTellsTheControllerNothingOfAWorkersStall(t *testing.T) {
+// Every unconfirmed stop reaches the controller, whatever role and end.
+func TestTheStallBackstopTellsTheControllerOfAnUnconfirmedWorkersStop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, issue string
@@ -708,11 +702,20 @@ func TestTheStallBackstopTellsTheControllerNothingOfAWorkersStall(t *testing.T) 
 						t.Fatal("the worker's stall reports its owner untold, want it told")
 					}
 					rows := rig.written(tc.issue)
-					if len(rows) != 1 {
-						t.Fatalf("rows = %+v, want the architect's notice alone: a worker's stall is its architect's whatever its end", rows)
+					want := 1
+					if unconfirmed {
+						want = 2
+					}
+					if len(rows) != want {
+						t.Fatalf("rows = %+v, want %d", rows, want)
 					}
 					if notice, isNotice := rows[0].(record.Notice); !isNotice || notice.Kind != stallBackstopNotice || notice.Role != claim.RoleTester {
 						t.Fatalf("rows = %+v, want a worker-stalled notice of the tester to its architect", rows)
+					}
+					if unconfirmed {
+						if _, ok := rows[1].(record.ControllerNotice); !ok {
+							t.Fatalf("rows = %+v, want controller notice second", rows)
+						}
 					}
 				})
 			}
@@ -720,12 +723,8 @@ func TestTheStallBackstopTellsTheControllerNothingOfAWorkersStall(t *testing.T) 
 	}
 }
 
-// The same rule holds on the retried path: a tree architect's stall notice whose first write the
-// store refuses is kept and written by the next sweep (oweStallNotice, tellStallsOwed), and that
-// write is the one enqueueStallNotice makes, so the controller is copied when the end failed the
-// claim over a stop the runtime did not confirm and for no other end. The copy is written once:
-// the sweep after the one that wrote it finds nothing owed and tries no write.
-func TestARetriedStallNoticeOfATreeArchitectCopiesTheControllerOnlyWhenItFailedTheClaimOverAnUnconfirmedStop(t *testing.T) {
+// A retried notice copies an unconfirmed stop once, whatever its end.
+func TestARetriedStallNoticeCopiesTheControllerForAnUnconfirmedStop(t *testing.T) {
 	t.Parallel()
 	for _, end := range supervise.ProcessEnds() {
 		if !end.TellsOwner() {
@@ -755,13 +754,13 @@ func TestARetriedStallNoticeOfATreeArchitectCopiesTheControllerOnlyWhenItFailedT
 					t.Fatalf("supervision tried %d writes, want 2: the refused one and the next sweep's", tried)
 				}
 				rows := rig.written("LEGION-232")
-				copied := end == supervise.EndFailed && unconfirmed
+				copied := unconfirmed
 				want := 1
 				if copied {
 					want = 2
 				}
 				if len(rows) != want {
-					t.Fatalf("rows after the retry = %+v, want %d: the architect's notice, and the controller's copy only for an end that failed the claim over a stop the runtime did not confirm", rows, want)
+					t.Fatalf("rows after the retry = %+v, want %d", rows, want)
 				}
 				notice, isNotice := rows[0].(record.Notice)
 				if !isNotice || notice.Kind != stallBackstopNotice {

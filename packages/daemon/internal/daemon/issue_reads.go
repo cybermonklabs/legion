@@ -198,21 +198,8 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 	return after, nil
 }
 
-// tellMissing tells the architect of recorded's issue that the implementer of the task the read
-// judges completed and GitHub lists no open pull request on that task's branch, with none open or
-// merged recorded for that task either (intake.PullRequestMissing, which the workflow decides and
-// tells: workflow's pullRequestMissing, which reads the task from the branch the fact names). The
-// per-issue read reaches it where the pass once did: an implementer's completion queues the read
-// of its own task's pull request (handoffCompleted), and the daemon's start reads each task whose
-// implementer completed with no pull request recorded (readIssuesAtStart). A task in any other
-// phase, a held one, or one whose record lets the implementation move, is told nothing, and only
-// then is the handoff commit read, in a read-only transaction of its own, off the row of the
-// implementer's step the task runs (issueRecords.implementing, record.StepRowOf), or the
-// implementer's row now for a run with no plan rows (record.PhaseRowOf): an implementer that has
-// recorded no handoff commit there is told nothing either. The event id names the issue's
-// generation and the handoff commit, so the architect is told once per handoff commit, whichever
-// read finds it, and again only for a completion at another commit. A failed apply is logged, and
-// the next read of the issue tells it.
+// tellMissing applies a missing-pull-request fact for a completed implementer.
+// Its event id includes the issue's generation and handoff commit.
 func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords, pr *record.PullRequest) {
 	step, implementing := recorded.implementing()
 	if !implementing || record.LetsImplementationMove(pr) {
@@ -239,8 +226,8 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 		return
 	}
 	branch := recorded.branch
-	eventID := fmt.Sprintf("pull-request-missing:%s:%s:%d:%s", w.dispatchProject, issue.Key, issue.Generation, commit)
-	w.log.Warn("workflow: GitHub lists no open pull request on the branch of a task whose implementer completed; telling its architect",
+	eventID := fmt.Sprintf("implementer-pr-missing:%s:%s:%d:%s", w.dispatchProject, issue.Key, issue.Generation, commit)
+	w.log.Warn("workflow: GitHub lists no open pull request on the branch of a task whose implementer completed; telling its implementer",
 		"repo", issue.GitHubRepo, "issue", issue.Key, "task", recorded.task, "branch", branch, "handoff", commit)
 	fact := intake.PullRequestMissing{Issue: issue.Key, Repo: issue.GitHubRepo, Branch: branch, HandoffCommit: commit}
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {

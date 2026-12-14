@@ -286,7 +286,6 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if readAt.IsZero() {
 		readAt = e.now()
 	}
-	prior := *pr
 	conflicting, first, decide := pr.ConflictingHead, pr.ConflictRead, false
 	switch fact.Mergeable {
 	case record.MergeabilityConflicting:
@@ -409,7 +408,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil {
 		return intake.Result{}, err
 	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(*issue, reviewer, e.withPull(pulls, prior)), byMergeState)
+	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, byMergeState)
 	return intake.Result{}, err
 }
 
@@ -780,17 +779,10 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	// Acceptance stays with the issue's own architect, even with no claim.
-	// In other phases the ordinary owner walk selects the architect. If this
-	// settlement already woke the architect, the wake delivers its task.
-	owner := issue.Key
-	if issue.Phase != phase.Accepting {
-		owner, err = e.owningArchitect(ctx, tx, *recorded)
-		if err != nil {
-			return err
-		}
+	var recipients []roleRecipient
+	if issue.Phase == phase.Accepting {
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleArchitect, row: issue.Key})
 	}
-	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
 	at := record.StandsAt(issue)
 	var roles []claim.Role
 	for _, step := range ownSteps(issue.RunningAt(at), task) {
@@ -848,19 +840,8 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return walk.Owner(issue, false), nil
 }
 
-// answerSkew bounds how far GitHub's clock, which stamps a review's submission, and the daemon's,
-// which stamps the reviewer's completion (record.PhaseRow.CompletedAt), may disagree. No ordering
-// between the two avoids comparing those clocks: the delivery order is the race itself, and the
-// completion has no GitHub-side stamp. GitHub's review ids come closest, but GitHub assigns one
-// when a review is created, not when it is submitted, so a draft created before the completion
-// and submitted after it would read as already seen; reading them would also put a GitHub call on
-// the completion path. The bound is sized to skew alone, since a real answer follows the completion
-// within the minute the stuck notice, the architect's request and the reviewer's review take. Its
-// two costs: a GitHub clock more than answerSkew ahead makes a review submitted before the
-// completion read as the reviewer's answer, and tell again; an answer submitted within answerSkew
-// of the completion reads as delivered late, and tells only when the round's stuck cause or head
-// changes (stuckAs). The same two clocks meet where a review is placed against the raise of the
-// reviewer's entry (earlierRound), which takes a review submitted within answerSkew of it.
+// answerSkew bounds clock skew between a review's GitHub submission time and
+// the daemon's completion time. It also orders reviews against a phase entry.
 const answerSkew = 10 * time.Second
 
 // byReviewer says whether review is the reviewer's own review-App session, not merely a review the
@@ -1070,10 +1051,10 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			return intake.Result{}, err
 		}
 	}
-	before, by := e.reviewRound(*issue, reviewer, pulls), byOtherReview
+	by := byOtherReview
 	reviewerAnswered := e.reviewersAnswer(fact, reviewer, reviewerSession)
 	if reviewerAnswered {
-		before, by = round{}, byAnswer
+		by = byAnswer
 	}
 	state := strings.ToLower(fact.State)
 	decides := fact.Decides()
@@ -1137,7 +1118,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			}
 			pulls = e.withPull(pulls, *pr)
 		}
-		_, err := e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
+		_, err := e.settleReview(ctx, tx, s, reviewer, pulls, by, reviewerAnswered)
 		return intake.Result{}, err
 	}
 	if fact.ID != 0 {
@@ -1159,6 +1140,9 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		return intake.Result{}, err
 	}
 	if ownDecided {
+		if reviewer.Decision != nil {
+			decision.StuckAsked = reviewer.Decision.StuckAsked
+		}
 		reviewer.Decision = &decision
 		if e.byReviewer(fact, reviewerSession) {
 			if why := reviewedCommitStays(fact, reviewer); why != "" {
@@ -1172,7 +1156,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			return intake.Result{}, err
 		}
 	}
-	_, err = e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
+	_, err = e.settleReview(ctx, tx, s, reviewer, pulls, by, reviewerAnswered)
 	return intake.Result{}, err
 }
 
@@ -1339,7 +1323,7 @@ func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, *pr, byMergeStateUnread)
+	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, byMergeStateUnread)
 }
 
 // roundOutcome is what a review round comes to after a fact (reviewRound).
@@ -1422,18 +1406,6 @@ func (r round) decisionOf(row record.PhaseRow) *record.ReviewDecision {
 	return r.other.ReviewDecision
 }
 
-// stuckAs says whether r is stuck in the same way as other: the same cause at the same head. A
-// fact that is not the reviewer's own tells only when the round is stuck in a new way, so a second
-// push classified late at the same head tells nothing. It is read for the two causes a review
-// decides - the round nothing decided, and the approval of other code - and not for a round GitHub
-// will not merge from, which is deduped against the mark the notice leaves on the decision instead
-// (settleRound, told): other is recomputed from the record as the fact found it, so it remembers
-// nothing of an answer GitHub gave and took back, and `behind`, `unknown`, `behind` would tell
-// twice.
-func (r round) stuckAs(other round) bool {
-	return r.outcome == roundStuck && other.outcome == roundStuck &&
-		r.cause == other.cause && r.head == other.head
-}
 
 // stuckMergeStateReason is what the architect and the reviewer are told of an approval standing
 // on a head whose merge state the round waits on and is told of (outcome, one of
@@ -1716,21 +1688,13 @@ func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskS
 	return nil
 }
 
-// settleRound acts on what the review round of s's task comes to (reviewRound, with row its
-// reviewer's and pulls the pull requests of its round as the fact left them), and says whether it
-// moved the issue. An ended round moves on, its request for changes back to implementing; a stuck
-// round is told to the architect, in a notice whose summary is by, the fact that wrote it. A
-// technical handoff can defer its notice to a decisive read or the deadline (finishDeferredReview).
-// Other undecided or mismatched reviews use the prior round for deduplication (stuckAs).
-//
-// A round GitHub will not merge from (stuckMergeState) is the one cause the reviewer cannot
-// decide, and the whole of its path - its own dedup, its own message to the reviewer, a notice
-// with no topic - is tellStuckMergeState's, which this asks for once.
-func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string) (bool, error) {
-	return e.settleReview(ctx, tx, s, row, pulls, before, by, false)
+// settleRound moves a decided round or tells the worker of an undecided round.
+// A technical handoff can defer the message until a read or deadline.
+func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, by string) (bool, error) {
+	return e.settleReview(ctx, tx, s, row, pulls, by, false)
 }
 
-func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string, reviewerAnswered bool) (bool, error) {
+func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, by string, reviewerAnswered bool) (bool, error) {
 	issue := s.issue
 	r := e.reviewRound(issue, row, pulls)
 	switch r.outcome {
@@ -1765,13 +1729,10 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				}
 			}
 		}
-		if r.stuckAs(before) {
-			return false, nil
-		}
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		return false, e.tellStuckReview(ctx, tx, issue, r, by)
+		return false, e.tellStuckReview(ctx, tx, issue, row, r, stuckPR, by)
 	}
 	return false, nil
 }

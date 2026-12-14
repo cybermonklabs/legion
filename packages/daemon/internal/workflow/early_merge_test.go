@@ -140,9 +140,9 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		notices  []record.NoticeKind
 		// held is the pushes the record ends holding, none where it is empty.
 		held []record.ClassifiedPush
-		// head is the head the record ends at, and stuckBy the summary of its one review-stuck
-		// notice; each is checked only where it is set.
-		head, stuckBy string
+		// head is the head the record ends at; asked marks a review sent to its worker.
+		head string
+		asked bool
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{deletion, approval},
@@ -155,7 +155,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}},
 		{name: "a merge at a head the record does not hold", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{mergeOfAnotherHead},
-			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged", "review-stuck"}, head: headTwo, stuckBy: byMerge},
+			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, head: headTwo, asked: true},
 		{name: "a merged record holding the deletion push stored before the guard", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			pushes: storedDeletion(headOne), reviewer: reviewer, facts: []intake.Fact{approval},
 			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}, held: storedDeletion(headOne), head: headOne},
@@ -167,7 +167,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}, head: headOne},
 		{name: "an approval of another head on a merged record that holds a push", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			at: headTwo, pushes: storedDeletion(headTwo), reviewer: approved, facts: []intake.Fact{completion},
-			want: phase.Reviewing, notices: []record.NoticeKind{"review-stuck"}, held: storedDeletion(headTwo), head: headTwo, stuckBy: byCompletion},
+			want: phase.Reviewing, notices: []record.NoticeKind{}, held: storedDeletion(headTwo), head: headTwo, asked: true},
 		{name: "a merged record at a head its merge did not name, holding a push from it", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			pushes: heldPush, reviewer: reviewer, facts: []intake.Fact{approval},
 			want: phase.Reviewing, notices: []record.NoticeKind{}, held: heldPush, head: headOne},
@@ -216,8 +216,11 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			if !slices.Equal(got.Pushes, tc.held) {
 				t.Fatalf("the record ends holding pushes %+v, want %+v", got.Pushes, tc.held)
 			}
-			if got := reviewStuckNotices(t, pool); tc.stuckBy != "" && (len(got) != 1 || got[0].Summary != tc.stuckBy) {
-				t.Fatalf("review-stuck notices %+v, want one written by %q", got, tc.stuckBy)
+			if tc.asked {
+				messages := roleMessagesOf(t, pool, "LEGION-208")
+				if len(messages) != 1 || messages[0].Role != roleToken(t, claim.RoleReviewer) || !strings.Contains(messages[0].Body, tc.head) {
+					t.Fatalf("reviewer messages %+v, want one naming %s", messages, tc.head)
+				}
 			}
 		})
 	}

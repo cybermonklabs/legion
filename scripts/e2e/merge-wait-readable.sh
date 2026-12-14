@@ -18,7 +18,8 @@
 # /legion/v1/state, from the object it decodes to and from the body's own keys, which is what the
 # negative control holds (packages/daemon/internal/daemon/merge_wait_readable_live_test.go, which
 # this script builds with `-tags e2e`). Each check prints `== <name>`, what it observed and
-# `ok <name>`; the first that fails ends the run non-zero, naming it.
+# `ok <name>`; the first that fails ends the run non-zero, naming it. The driver also checks
+# that an undecided review reaches the reviewer before the architect.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), awk and python3, as

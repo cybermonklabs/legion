@@ -205,8 +205,11 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 				}
 				return
 			}
-			if got := capNotices(t, pool, "review-stuck"); got != 1 {
-				t.Errorf("review-stuck notices after two reads = %d, want one", got)
+			if messages := roleMessagesOf(t, pool, key); len(messages) != 1 || messages[0].Role != roleToken(t, claim.RoleReviewer) {
+				t.Errorf("reviewer messages after two reads = %+v, want one", messages)
+			}
+			if got := capNotices(t, pool, "review-stuck"); got != 0 {
+				t.Errorf("architect notices after two reads = %d, want none", got)
 			}
 			if tc.comment {
 				seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
@@ -215,8 +218,8 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 					CommitID: conflictHead, Author: testReviewApp, Body: reviewBody("I cannot approve", conflictHead),
 					SubmittedAt: firstConflictRead.Add(4 * time.Minute),
 				})
-				if got := reviewStuckNotices(t, pool); len(got) != 2 || got[1].Summary != byAnswer {
-					t.Errorf("review-stuck notices after the reviewer's answer = %+v, want the read and the answer", got)
+				if got := reviewStuckNotices(t, pool); len(got) != 0 {
+					t.Errorf("reviewer's comment escalated: %+v", got)
 				}
 			}
 		})
@@ -239,15 +242,15 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	}
 	for _, at := range []time.Duration{bound, bound + time.Minute} {
 		applyRefusingNothing(t, pool, readsAfter(at), intake.EntrySweep{})
-		if got := capNotices(t, pool, "review-stuck"); got != 1 {
-			t.Fatalf("review-stuck notices after the sweep at %s = %d, want one", at, got)
+		if got := capNotices(t, pool, "review-stuck"); got != 0 {
+			t.Fatalf("architect notices after the sweep at %s = %d, want none", at, got)
 		}
 	}
-	if got := reviewStuckNotices(t, pool); len(got) != 1 || got[0].Summary != "the wait for a merge-state answer expired" {
-		t.Fatalf("review-stuck notices after two sweeps = %+v, want one at the deadline", got)
+	if got := roleMessagesOf(t, pool, key); len(got) != 1 || got[0].Role != roleToken(t, claim.RoleReviewer) {
+		t.Fatalf("reviewer messages after two sweeps = %+v, want one", got)
 	}
-	if got := reviewerDecision(t, pool); got != nil {
-		t.Errorf("the deadline left a decision = %+v, want none", got)
+	if got := reviewerDecision(t, pool); got == nil || got.StuckAsked == nil || got.StuckAsked.Told != 1 || got.DeferredStuck != nil {
+		t.Errorf("the deadline left decision = %+v, want first ask and no deferred wait", got)
 	}
 }
 

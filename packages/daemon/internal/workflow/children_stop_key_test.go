@@ -165,11 +165,13 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		wantNotice(t, pool)
 	})
 	t.Run("tellStuckReview", func(t *testing.T) {
-		pool, _ := reviewIssue(t)
+		pool, row := reviewIssue(t)
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			return engine.tellStuckReview(ctx, tx, issue, stuck, "the reviewer")
+			return engine.tellStuckReview(ctx, tx, issue, row, stuck, nil, "the reviewer")
 		})
-		wantNotice(t, pool)
+		if rows := issueOutboxOf(t, pool, key, string(record.OutboxKindRoleMessage)); len(rows) != 0 {
+			t.Fatalf("the undecided review queued %d role messages, want none without a reviewer claim", len(rows))
+		}
 	})
 	t.Run("stepMovedRefusal", func(t *testing.T) {
 		pool := migratedPool(t)
