@@ -30,7 +30,11 @@ reach the round-robin proxy's receiver through Dispatch's forward (`GET /_proxy/
 For each layout (1440, 1024 and 390 px wide) and kind it takes `SAMPLES` first presses, each in a
 fresh context once the list has settled, with alice's read marks as the seed left them, and as many
 repeated presses in one context with the cache the earlier ones left, clicks and `j`, `k` and
-Enter in turn. The modes:
+Enter in turn.
+The report requires both dispatched pointer and keyboard opens in each repeated sequence of at least 20 samples.
+An already-focused list row opens with Enter; pressing an already-selected desktop reading-pane row is not another open.
+The recorded input, not the requested mode, decides this coverage.
+The modes:
 
 - `gate` adds nothing to the page but what each press's evidence needs at little cost: its inputs'
   times, its `/api/` Resource Timing entries and long tasks, its marks with what the result showed
