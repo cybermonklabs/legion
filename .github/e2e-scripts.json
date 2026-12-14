@@ -764,7 +764,7 @@
     },
     {
       "script": "dispatch-identifier-refusals-recovery.sh",
-      "needs": "a caller-supplied signed recovery or rehearsal container image pinned by digest (--recovery-image), expected commit (--recovery-commit), head and warning commits, a Kubernetes cluster and MultiKueue manager kubeconfig authorized to create and delete Jobs in the target build namespace, Cloud Storage write access for --out, and kubectl, jq and python3 on PATH"
+      "needs": "a checkout of the pushed head commit, a caller-supplied signed recovery or rehearsal container image pinned by digest (--recovery-image) with its expected commit (--recovery-commit), its signature and provenance record (--image-evidence) and, for an index, the signed index bytes (--index-manifest), a Kubernetes cluster and MultiKueue manager kubeconfig authorized to create and delete Jobs in the target build namespace, Cloud Storage write access for --out, and kubectl, jq, python3 and gcloud on PATH"
     },
     {
       "script": "leading-mark-reads.sh",

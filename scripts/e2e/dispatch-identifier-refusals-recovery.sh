@@ -1,573 +1,482 @@
 #!/usr/bin/env bash
-# Reviewed builds-linux Job launcher for exact signed recovery image (R) or explicitly
-# labelled recovery-route rehearsal exercises of Dispatch lone-CR identifier refusals.
-#
-# Runs the exact signed R image unmodified as a co-located service container executing
-# /usr/local/bin/envoy-dispatch (overriding the image's default envoy-listener entrypoint),
-# beside a shared isolated Postgres sidecar and the reviewed head's harness container on the
-# pod's loopback test network. Creates and drops only its own isolated database; never
-# touches production or any shared sessions database.
-#
-# Every deployment-private value (namespace, kubeconfig, compute class, bucket prefix,
-# admission labels/annotations) is a required caller input; none is hardcoded here.
-#
-#   bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
-#     --recovery-image <ref>@sha256:<64 hex> \
-#     --recovery-commit <40-hex> \
-#     [--recovery-index-digest sha256:<64 hex>] \
-#     [--role recovery|rehearsal] \
-#     --head-commit <40-hex> \
-#     [--warning-commit <40-hex>] \
-#     --namespace <namespace> [--kubeconfig <path>] \
-#     --node-selector <key=value>[,<key=value>...] \
-#     [--label <key=value>]... [--annotation <key=value>]... \
-#     --out gs://<bucket>/<prefix> \
-#     [--deadline <secs>] [--dry-run]
-set -euo pipefail
-
-repo_url="https://github.com/cybermonklabs/legion"
-# Pinned images from .github/ci-images.yaml (by digest, never by tag).
-default_harness_image="ghcr.io/cybermonklabs/legion/ci@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d"
-default_go_image="ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb"
-default_postgres_image="ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7"
-default_warning_commit="6cece6d2631cdcae657df24b08c873a9acc6e08d"
-
-recovery_image=""
-recovery_commit=""
-recovery_index_digest=""
-role="recovery"
-head_commit=""
-warning_commit="$default_warning_commit"
-harness_image="$default_harness_image"
-go_image="$default_go_image"
-postgres_image="$default_postgres_image"
-namespace=""
-kubeconfig=""
-node_selector=""
-labels=()
-annotations=()
-out=""
-deadline=3600
-dry_run=0
+# The reviewed builds-linux Job launcher of LINUX-3242's exact-image recovery exercise; its guide is
+# scripts/e2e/docs/dispatch-identifier-refusals.md.
 
 usage() {
   cat <<'USAGE'
 usage: scripts/e2e/dispatch-identifier-refusals-recovery.sh
-         --recovery-image <ref>@sha256:<64 hex>
-         --recovery-commit <40-hex>
-         [--recovery-index-digest sha256:<64 hex>]
-         [--role recovery|rehearsal]
-         --head-commit <40-hex>
-         [--warning-commit <40-hex>]
-         [--harness-image <ref>@sha256:<64 hex>]
-         [--postgres-image <ref>@sha256:<64 hex>]
-         --namespace <namespace>
-         [--kubeconfig <path>]
-         --node-selector <key=value>[,<key=value>...]
-         [--label <key=value>]... [--annotation <key=value>]...
-         --out gs://<bucket>/<prefix>
-         [--deadline <secs>] [--dry-run]
+  --recovery-image <repository>@sha256:<platform manifest digest>
+  --recovery-commit <40-hex>
+  --image-evidence <signature and provenance record, JSON>
+  [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>]
+  --head-commit <40-hex> [--role recovery|rehearsal]
+  --namespace <namespace> --node-selector <key=value>[,<key=value>...]
+  [--label <key=value>]... [--annotation <key=value>]...
+  --out gs://<bucket>/<prefix>
+  [--kubeconfig <manager kubeconfig>] [--worker-kubeconfig <worker kubeconfig>]
+  [--harness-image <ref>@sha256:<64 hex>] [--go-image <ref>@sha256:<64 hex>]
+  [--postgres-image <ref>@sha256:<64 hex>] [--deadline <seconds, default 7200>]
+  [--dry-run]
 
-Runs the exact signed recovery image (or an explicitly labelled rehearsal image)
-running /usr/local/bin/envoy-dispatch against an isolated Postgres sidecar in a
-builds-linux Job submitted through the MultiKueue manager.
+Runs TestIdentifierRefusalsRecoveryLive from the head checkout against the unmodified
+image's /usr/local/bin/envoy-dispatch, and fails unless every assertion, the running
+image binding and both evidence uploads pass.
 USAGE
 }
 
 refuse() {
-  echo "dispatch-identifier-refusals-recovery: $*" >&2
+  printf 'dispatch-identifier-refusals-recovery: %s%s\n' "${notice:+$notice: }" "$*" >&2
   exit 2
 }
+say() { printf '%s%s\n' "${notice:+$notice: }" "$*"; }
 
-while [ $# -gt 0 ]; do
+# Runs in the harness container; the launcher passes it as text (declare -f), so it reads nothing
+# of the launcher's but its environment.
+harness_main() {
+  set -euo pipefail
+  say() { printf '%s%s\n' "${NOTICE:+$NOTICE: }" "$*"; }
+  upload() {
+    UPLOAD_SOURCE=$1 UPLOAD_NAME=$2 bun -e '
+      const host = process.env.GCE_METADATA_HOST || "metadata.google.internal";
+      const auth = await fetch(`http://${host}/computeMetadata/v1/instance/service-accounts/default/token`, {headers: {"Metadata-Flavor": "Google"}});
+      if (!auth.ok) throw new Error(`metadata token status ${auth.status}`);
+      const {access_token} = await auth.json();
+      if (!access_token) throw new Error("the metadata server gave no token");
+      const out = new URL(process.env.OUT_URI);
+      const name = `${out.pathname.slice(1)}/${process.env.UPLOAD_NAME}`;
+      const put = await fetch(`https://storage.googleapis.com/upload/storage/v1/b/${out.hostname}/o?uploadType=media&ifGenerationMatch=0&name=${encodeURIComponent(name)}`, {
+        method: "POST",
+        headers: {Authorization: `Bearer ${access_token}`, "Content-Type": "application/gzip"},
+        body: Bun.file(process.env.UPLOAD_SOURCE),
+      });
+      if (!put.ok) throw new Error(`evidence upload status ${put.status}: ${await put.text()}`);
+    '
+  }
+  finish() {
+    local rc=$? waited
+    trap - EXIT
+    set +e
+    touch /coord/done
+    if [ -f /coord/start-recovery ]; then
+      for waited in {1..60}; do
+        [ -f /coord/recovery-stopped ] && break
+        sleep 1
+      done
+      [ -f /coord/recovery-stopped ] || { say "the recovery container did not stop after ${waited}s"; rc=1; }
+    fi
+    [ ! -f /coord/recovery-unexpected-exit.rc ] || { say "the recovery server exited before the exercise ended"; rc=1; }
+    for f in /coord/recovery-*; do
+      [ ! -f "$f" ] || cp "$f" /work/out/ || rc=1
+    done
+    printf '%s\n' "$rc" > /work/out/harness.rc
+    printf '%s\n' "${NOTICE:-exact-image recovery exercise}" > /work/out/ROLE.txt
+    if ! tar -C /work/out -czf /work/evidence.tar.gz .; then
+      rc=1
+    elif ! upload /work/evidence.tar.gz evidence.tar.gz; then
+      rc=1
+    fi
+    say "harness exit=$rc evidence=$OUT_URI/evidence.tar.gz"
+    exit "$rc"
+  }
+  mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /work/out/go
+  trap finish EXIT
+  printf '%s\n' "$INPUT_MANIFEST" > /work/out/inputs.json
+  printf '%s\n' "$IMAGE_EVIDENCE" > /work/out/image-evidence.json
+  printf '%s\n' "$MEMBERSHIP_EVIDENCE" > /work/out/index-membership.json
+  fetch_source() {
+    local commit=$1 dest=$2
+    mkdir -p "$dest"
+    SOURCE_COMMIT=$commit SOURCE_ARCHIVE="$dest.tar.gz" bun -e '
+      const response = await fetch(`https://codeload.github.com/cybermonklabs/legion/tar.gz/${process.env.SOURCE_COMMIT}`);
+      if (!response.ok) throw new Error(`source download status ${response.status}`);
+      await Bun.write(process.env.SOURCE_ARCHIVE, response);
+    '
+    sha256sum "$dest.tar.gz" >> /work/out/source-archives.sha256
+    tar -xzf "$dest.tar.gz" --strip-components=1 -C "$dest"
+  }
+  say "fetching head $HEAD_COMMIT and warning release $WARNING_COMMIT"
+  fetch_source "$HEAD_COMMIT" /work/head
+  fetch_source "$WARNING_COMMIT" /work/warning
+  source /work/head/scripts/e2e/lib/go-tests-passed.sh
+  say "building the warning release W and the head H"
+  go -C /work/warning/packages/envoy build \
+    -ldflags "-X main.buildCommit=$WARNING_COMMIT -X github.com/sjawhar/envoy/internal/buildversion.commit=$WARNING_COMMIT" \
+    -o /work/bin-w ./cmd/dispatch > /work/out/w-build.log 2>&1
+  go -C /work/head/packages/envoy build \
+    -ldflags "-X main.buildCommit=$HEAD_COMMIT -X github.com/sjawhar/envoy/internal/buildversion.commit=$HEAD_COMMIT" \
+    -o /work/bin-h ./cmd/dispatch > /work/out/h-build.log 2>&1
+  go version -m /work/bin-w > /work/out/w-go-version-m.txt
+  go version -m /work/bin-h > /work/out/h-go-version-m.txt
+  sha256sum /work/bin-w /work/bin-h > /work/out/binaries.sha256
+  local ready=0 test_rc=0 missing
+  for _ in {1..120}; do
+    if (echo > /dev/tcp/127.0.0.1/5432) 2>/dev/null; then ready=1; break; fi
+    sleep 1
+  done
+  [ "$ready" -eq 1 ] || { say "the isolated Postgres never took a connection"; exit 1; }
+  export DISPATCH_TEST_DATABASE_URL='postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable'
+  export IDENTIFIER_REFUSALS_E2E_WARNING_BIN=/work/bin-w IDENTIFIER_REFUSALS_E2E_WARNING_COMMIT=$WARNING_COMMIT
+  export IDENTIFIER_REFUSALS_E2E_DISPATCH_BIN=/work/bin-h IDENTIFIER_REFUSALS_E2E_DISPATCH_COMMIT=$HEAD_COMMIT
+  export IDENTIFIER_REFUSALS_RECOVERY_URL=http://127.0.0.1:8790 IDENTIFIER_REFUSALS_RECOVERY_COORD_DIR=/coord
+  export IDENTIFIER_REFUSALS_RECOVERY_COMMIT=$RECOVERY_COMMIT IDENTIFIER_REFUSALS_RECOVERY_ROLE=$RECOVERY_ROLE
+  export IDENTIFIER_REFUSALS_RECOVERY_IMAGE=$RECOVERY_IMAGE IDENTIFIER_REFUSALS_RECOVERY_INDEX_DIGEST=$RECOVERY_INDEX_DIGEST
+  export IDENTIFIER_REFUSALS_RECOVERY_EVIDENCE_DIR=/work/out/go
+  say "running TestIdentifierRefusalsRecoveryLive"
+  go -C /work/head/packages/envoy test -tags e2e ./cmd/dispatch/ \
+    -run '^TestIdentifierRefusalsRecoveryLive$' -count=1 -v -timeout=60m 2>&1 |
+    tee /work/out/go-test.log | while IFS= read -r line; do say "$line"; done || test_rc=$?
+  [ "$test_rc" -eq 0 ] || { say "go test exited $test_rc"; exit "$test_rc"; }
+  missing=$(go_tests_passed /work/out/go-test.log TestIdentifierRefusalsRecoveryLive) ||
+    { say "no --- PASS line for $missing"; exit 1; }
+  if grep -Eq -- '^[[:space:]]*--- (FAIL|SKIP):|^FAIL([[:space:]]|$)' /work/out/go-test.log; then
+    say "the recovery exercise printed a FAIL or SKIP line"
+    exit 1
+  fi
+  bun -e '
+    const report = await Bun.file("/work/out/go/recovery-exercise-report.json").json();
+    const ok = report.versions_exit_code === 0 && report.historical_identity_exact === true &&
+      report.negative_controls_passed === true && report.sidecar_starts === 1 &&
+      report.healthz_commit === process.env.RECOVERY_COMMIT && report.role === process.env.RECOVERY_ROLE &&
+      (report.rehearsal_notice ?? "") === process.env.NOTICE && report.records?.length > 0;
+    if (!ok) throw new Error("the recovery report does not hold every passed assertion");
+  '
+  say "every recovery assertion passed"
+}
+
+recovery_image='' recovery_commit='' recovery_index_digest='' image_evidence='' index_manifest=''
+head_commit='' role=recovery namespace='' kubeconfig='' worker_kubeconfig='' node_selector='' out=''
+harness_image='ghcr.io/cybermonklabs/legion/ci@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d'
+go_image='ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb'
+postgres_image='ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7'
+warning_commit=6cece6d2631cdcae657df24b08c873a9acc6e08d
+deadline=7200 dry_run=0 notice=''
+labels=() annotations=()
+while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run) dry_run=1; shift; continue ;;
     -h | --help) usage; exit 0 ;;
     --*=*) opt=${1%%=*}; val=${1#*=}; shift ;;
-    --*) [ $# -ge 2 ] || refuse "$1 requires a value"; opt=$1; val=$2; shift 2 ;;
+    --*) [ "$#" -ge 2 ] || refuse "$1 requires a value"; opt=$1; val=$2; shift 2 ;;
     *) refuse "unknown argument $1" ;;
   esac
   case "$opt" in
     --recovery-image) recovery_image=$val ;;
     --recovery-commit) recovery_commit=$val ;;
     --recovery-index-digest) recovery_index_digest=$val ;;
-    --role) role=$val ;;
+    --image-evidence) image_evidence=$val ;;
+    --index-manifest) index_manifest=$val ;;
     --head-commit) head_commit=$val ;;
-    --warning-commit) warning_commit=$val ;;
-    --harness-image) harness_image=$val ;;
-    --postgres-image) postgres_image=$val ;;
+    --role) role=$val ;;
     --namespace) namespace=$val ;;
     --kubeconfig) kubeconfig=$val ;;
+    --worker-kubeconfig) worker_kubeconfig=$val ;;
     --node-selector) node_selector=$val ;;
     --label) labels+=("$val") ;;
     --annotation) annotations+=("$val") ;;
     --out) out=$val ;;
     --deadline) deadline=$val ;;
+    --harness-image) harness_image=$val ;;
+    --go-image) go_image=$val ;;
+    --postgres-image) postgres_image=$val ;;
     *) refuse "unknown option $opt" ;;
   esac
 done
-
-digest_re='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
-sha256_re='^sha256:[0-9a-f]{64}$'
-commit_re='^[0-9a-f]{40}$'
-qualified_re='^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'
-
-[[ $recovery_image =~ $digest_re ]] || refuse "--recovery-image must be pinned by digest (<ref>@sha256:<64 hex>)"
-[[ $recovery_commit =~ $commit_re ]] || refuse "--recovery-commit must be a 40-char lowercase hex SHA"
-if [ -n "$recovery_index_digest" ]; then
-  [[ $recovery_index_digest =~ $sha256_re ]] || refuse "--recovery-index-digest must be sha256:<64 hex>"
-fi
 case "$role" in
-  recovery | rehearsal) ;;
-  *) refuse "--role must be 'recovery' (signed R) or 'rehearsal' (recovery-route rehearsal)" ;;
+  recovery) ;;
+  rehearsal) notice='recovery route rehearsed, not actual future image proved' ;;
+  *) refuse "--role must be recovery or rehearsal" ;;
 esac
+set -e
+set -o pipefail
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+[ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] || refuse "TMPDIR must name a scratch directory"
+for tool in kubectl jq python3 gcloud; do
+  command -v "$tool" >/dev/null || refuse "$tool is required on PATH"
+done
+digest_re='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
+commit_re='^[0-9a-f]{40}$'
+for image in "$recovery_image" "$harness_image" "$go_image" "$postgres_image"; do
+  [[ $image =~ $digest_re ]] || refuse "every image must be pinned by digest: $image"
+done
+[[ $recovery_commit =~ $commit_re ]] || refuse "--recovery-commit must be a 40-char lowercase hex SHA"
 [[ $head_commit =~ $commit_re ]] || refuse "--head-commit must be a 40-char lowercase hex SHA"
-[[ $warning_commit =~ $commit_re ]] || refuse "--warning-commit must be a 40-char lowercase hex SHA"
-[[ $harness_image =~ $digest_re ]] || refuse "--harness-image must be pinned by digest"
-[[ $postgres_image =~ $digest_re ]] || refuse "--postgres-image must be pinned by digest"
-[ -n "$namespace" ] && [[ $namespace =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || refuse "--namespace must be a valid Kubernetes name"
+if [ -n "$recovery_index_digest" ]; then
+  [[ $recovery_index_digest =~ ^sha256:[0-9a-f]{64}$ ]] || refuse "--recovery-index-digest must be sha256:<64 hex>"
+  [ -r "$index_manifest" ] || refuse "--recovery-index-digest needs --index-manifest naming the index bytes"
+elif [ -n "$index_manifest" ]; then
+  refuse "--index-manifest needs --recovery-index-digest"
+fi
+[ -r "$image_evidence" ] || refuse "--image-evidence must name a readable record"
+[[ $namespace =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || refuse "--namespace must be a Kubernetes name"
 [ -n "$node_selector" ] || refuse "--node-selector is required"
 [[ $deadline =~ ^[1-9][0-9]*$ ]] && [ "$deadline" -le 43200 ] || refuse "--deadline must be 1..43200 seconds"
-[[ $out =~ ^gs://([a-z0-9][-a-z0-9_.]*[a-z0-9])/([A-Za-z0-9._/-]+)$ ]] ||
-  refuse "--out must be gs://<bucket>/<prefix>"
+[[ $out =~ ^gs://[a-z0-9][-a-z0-9_.]*[a-z0-9]/[A-Za-z0-9._/-]+$ ]] || refuse "--out must be gs://<bucket>/<prefix>"
 case "/${out#gs://}/" in
-  *//* | */../* | */./*) refuse "--out contains empty, . or .. path segment" ;;
+  *//* | */../* | */./*) refuse "--out holds an empty, . or .. path segment" ;;
 esac
 if [ -n "$kubeconfig" ]; then
   [ -r "$kubeconfig" ] || refuse "--kubeconfig $kubeconfig is not readable"
   export KUBECONFIG=$kubeconfig
 fi
+manager=(kubectl -n "$namespace")
+worker=(kubectl -n "$namespace")
+if [ -n "$worker_kubeconfig" ]; then
+  [ -r "$worker_kubeconfig" ] || refuse "--worker-kubeconfig $worker_kubeconfig is not readable"
+  worker=(env "KUBECONFIG=$worker_kubeconfig" KUBECTL_ROUTE=off kubectl -n "$namespace")
+fi
+postgres_command=$(bash "$repo_root/.github/scripts/postgres-service-settings.sh" --command)
+# shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
+. "$repo_root/scripts/e2e/lib/run-verdict.sh"
 
-for tool in kubectl jq python3; do
-  command -v "$tool" >/dev/null || refuse "$tool is required on PATH"
-done
-
-yaml_quote() {
-  local t=$1
-  [[ ! $t =~ [[:cntrl:]] ]] || refuse "control character in YAML value"
-  t=${t//\\/\\\\}
-  t=${t//\"/\\\"}
-  printf '"%s"' "$t"
-}
-
-selector_yaml=""
-IFS=, read -r -a sel_pairs <<< "$node_selector"
-for pair in "${sel_pairs[@]}"; do
-  [[ $pair == *=* ]] || refuse "invalid --node-selector pair $pair"
-  k=${pair%%=*}
-  v=${pair#*=}
-  [[ $k =~ $qualified_re ]] || refuse "invalid node-selector key $k"
-  selector_yaml+="        $k: $(yaml_quote "$v")"$'\n'
-done
-
-render_kv_yaml() {
-  local indent=$1
-  shift
-  local out_yaml="" pair k v
-  for pair in "$@"; do
-    [[ $pair == *=* ]] || refuse "invalid key=value pair: $pair"
-    k=${pair%%=*}
-    v=${pair#*=}
-    [[ $k =~ $qualified_re ]] || refuse "invalid key: $k"
-    out_yaml+="${indent}$k: $(yaml_quote "$v")"$'\n'
-  done
-  printf '%s' "$out_yaml"
-}
-
-job_labels_yaml=$(render_kv_yaml "    " ${labels[@]+"${labels[@]}"})
-pod_labels_yaml=$(render_kv_yaml "        " ${labels[@]+"${labels[@]}"})
-job_annots_yaml=$(render_kv_yaml "    " ${annotations[@]+"${annotations[@]}"})
-pod_annots_yaml=$(render_kv_yaml "        " ${annotations[@]+"${annotations[@]}"})
-
-prefix="idref-${role}-"
 run_id="idref-${role}-$(date -u +%Y%m%dT%H%M%SZ)-${head_commit:0:10}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 out_uri="${out%/}/$run_id"
-
-work=$(mktemp -d "${TMPDIR:-/tmp}/idref-recovery.XXXXXXXX")
-manifest="$work/job.yaml"
-job_name=""
-watch_pid=""
-
+work=$(mktemp -d "$TMPDIR/idref-recovery.XXXXXXXX")
+job_name=''
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM
   set +e
-  [ -n "$watch_pid" ] && kill "$watch_pid" 2>/dev/null || true
-  if [ -n "$job_name" ] && [ "$dry_run" -eq 0 ]; then
-    kubectl -n "$namespace" delete job "$job_name" --ignore-not-found --wait=false >&2 || true
+  if [ "$dry_run" -eq 1 ]; then
+    rm -rf "$work"
+    exit "$rc"
+  fi
+  if [ -n "$job_name" ]; then
+    "${manager[@]}" get "job/$job_name" -o json > "$work/manager-job-final.json"
+    run_status "$rc" > "$work/launcher.rc"
+    printf '%s\n' "${notice:-exact-image recovery exercise}" > "$work/ROLE.txt"
+    if ! tar -C "$work" --exclude=submitter.tar.gz -czf "$work/submitter.tar.gz" .; then
+      rc=1
+    elif ! gcloud storage cp --if-generation-match=0 "$work/submitter.tar.gz" "$out_uri/submitter.tar.gz"; then
+      rc=1
+    fi
+    "${manager[@]}" delete "job/$job_name" --ignore-not-found --wait=false >&2 || rc=1
   fi
   rm -rf "$work"
-  exit "$rc"
+  run_verdict "$rc" \
+    "${notice:+$notice: }dispatch-identifier-refusals-recovery: PASS: every recovery assertion, the running image binding and both evidence uploads; evidence=$out_uri" \
+    "${notice:+$notice: }dispatch-identifier-refusals-recovery: FAIL: the recovery exercise, its image binding or its evidence did not pass; evidence=$out_uri"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-cat > "$manifest" <<EOF
-apiVersion: batch/v1
-kind: Job
-metadata:
-  generateName: ${prefix}
-  namespace: ${namespace}
-  labels:
-${job_labels_yaml}
-    idref.recovery/role: $(yaml_quote "$role")
-    idref.recovery/run: $(yaml_quote "$run_id")
-  annotations:
-${job_annots_yaml}
-    idref.recovery/recovery-commit: $(yaml_quote "$recovery_commit")
-    idref.recovery/head-commit: $(yaml_quote "$head_commit")
-spec:
-  backoffLimit: 1
-  podReplacementPolicy: Failed
-  ttlSecondsAfterFinished: 86400
-  activeDeadlineSeconds: ${deadline}
-  template:
-    metadata:
-      labels:
-${pod_labels_yaml}
-        idref.recovery/role: $(yaml_quote "$role")
-        idref.recovery/run: $(yaml_quote "$run_id")
-      annotations:
-${pod_annots_yaml}
-        idref.recovery/recovery-commit: $(yaml_quote "$recovery_commit")
-        idref.recovery/head-commit: $(yaml_quote "$head_commit")
-    spec:
-      restartPolicy: Never
-      automountServiceAccountToken: false
-      runtimeClassName: gvisor
-      activeDeadlineSeconds: ${deadline}
-      terminationGracePeriodSeconds: 30
-      nodeSelector:
-${selector_yaml}      volumes:
-        - name: work
-          emptyDir: {sizeLimit: 12Gi}
-        - name: toolchain
-          emptyDir: {sizeLimit: 2Gi}
-        - name: pgdata
-          emptyDir: {sizeLimit: 4Gi}
-        - name: coord
-          emptyDir: {sizeLimit: 64Mi}
-      initContainers:
-        - name: go-toolchain
-          image: ${go_image}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities: {drop: ["ALL"]}
-            seccompProfile: {type: RuntimeDefault}
-          command: ["/bin/sh", "-c", "cp -a /usr/local/go /toolchain/go"]
-          volumeMounts:
-            - {name: toolchain, mountPath: /toolchain}
-          resources:
-            requests: {cpu: "1", memory: 1Gi, ephemeral-storage: 1Gi}
-            limits: {cpu: "2", memory: 1Gi, ephemeral-storage: 1Gi}
-        - name: postgres
-          image: ${postgres_image}
-          restartPolicy: Always
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities: {drop: ["ALL"]}
-            seccompProfile: {type: RuntimeDefault}
-          env:
-            - {name: POSTGRES_PASSWORD, value: ci}
-            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256"}
-          args: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements,pg_textsearch", "-c", "max_connections=200"]
-          volumeMounts:
-            - {name: pgdata, mountPath: /var/lib/postgresql}
-          resources:
-            requests: {cpu: "1", memory: 2Gi, ephemeral-storage: 1Gi}
-            limits: {cpu: "2", memory: 2Gi, ephemeral-storage: 1Gi}
-        - name: recovery-dispatch
-          image: ${recovery_image}
-          restartPolicy: Always
-          securityContext:
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-            capabilities: {drop: ["ALL"]}
-            seccompProfile: {type: RuntimeDefault}
-          command: ["/bin/sh", "-c"]
-          args:
-            - |
-              set -eu
-              while [ ! -f /coord/start-recovery ]; do
-                if [ -f /coord/done ]; then exit 0; fi
-                sleep 1
-              done
-              . /coord/db.env
-              export DATABASE_URL DISPATCH_SIGNING_KEY DISPATCH_AGENT_TOKEN
-              export DISPATCH_IDENTITY="header:X-Dispatch-User"
-              export DISPATCH_IDENTITY_HEADER_TRUSTED=1
-              export DISPATCH_LISTEN_HOST=127.0.0.1
-              export DISPATCH_PORT=8790
-              export DISPATCH_NATS_DISABLED=1
-              rc=0
-              /usr/local/bin/envoy-dispatch versions > /coord/recovery-versions.out 2>&1 || rc=\$?
-              printf '%s\n' "\$rc" > /coord/recovery-versions.rc
-              /usr/local/bin/envoy-dispatch > /coord/recovery-dispatch.log 2>&1 &
-              srv=\$!
-              while [ ! -f /coord/done ]; do
-                if ! kill -0 "\$srv" 2>/dev/null; then
-                  wait "\$srv" || true
-                  exit 1
-                fi
-                sleep 1
-              done
-              kill -TERM "\$srv" 2>/dev/null || true
-              wait "\$srv" || true
-          volumeMounts:
-            - {name: coord, mountPath: /coord}
-          resources:
-            requests: {cpu: "1", memory: 1Gi, ephemeral-storage: 1Gi}
-            limits: {cpu: "2", memory: 1Gi, ephemeral-storage: 1Gi}
-      containers:
-        - name: harness
-          image: ${harness_image}
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            allowPrivilegeEscalation: false
-            capabilities: {drop: ["ALL"]}
-            seccompProfile: {type: RuntimeDefault}
-          env:
-            - {name: PATH, value: "/toolchain/go/bin:/usr/local/bin:/usr/bin:/bin"}
-            - {name: HOME, value: /work/home}
-            - {name: TMPDIR, value: /work/tmp}
-            - {name: GOCACHE, value: /work/gocache}
-            - {name: GOMODCACHE, value: /work/gomod}
-            - {name: REPO_URL, value: $(yaml_quote "$repo_url")}
-            - {name: RECOVERY_ROLE, value: $(yaml_quote "$role")}
-            - {name: RECOVERY_IMAGE, value: $(yaml_quote "$recovery_image")}
-            - {name: RECOVERY_INDEX_DIGEST, value: $(yaml_quote "$recovery_index_digest")}
-            - {name: RECOVERY_COMMIT, value: $(yaml_quote "$recovery_commit")}
-            - {name: HEAD_COMMIT, value: $(yaml_quote "$head_commit")}
-            - {name: WARNING_COMMIT, value: $(yaml_quote "$warning_commit")}
-            - {name: RUN_ID, value: $(yaml_quote "$run_id")}
-            - {name: OUT_URI, value: $(yaml_quote "$out_uri")}
-          volumeMounts:
-            - {name: work, mountPath: /work}
-            - {name: toolchain, mountPath: /toolchain}
-            - {name: coord, mountPath: /coord}
-          command: ["/bin/bash", "-c"]
-          args:
-            - |
-              set -euo pipefail
-              mkdir -p "\$HOME" "\$TMPDIR" "\$GOCACHE" "\$GOMODCACHE" /work/out
-              trap 'touch /coord/done' EXIT
+cp "$image_evidence" "$work/image-evidence.json"
+[ -z "$index_manifest" ] || cp "$index_manifest" "$work/signed-index.json"
+python3 - "$work" "$recovery_image" "$recovery_commit" "$recovery_index_digest" "$role" <<'PY'
+import hashlib, json, pathlib, sys
 
-              # Wait for isolated Postgres sidecar on pod loopback.
-              for _ in \$(seq 1 90); do
-                if (echo > /dev/tcp/127.0.0.1/5432) 2>/dev/null; then break; fi
-                sleep 1
-              done
+work, image, commit, index_digest, role = sys.argv[1:]
+p = pathlib.Path(work)
+raw_evidence = (p / 'image-evidence.json').read_bytes()
+evidence = json.loads(raw_evidence)
+platform = image.rsplit('@', 1)[1]
+def need(ok, why):
+    if not ok:
+        sys.exit(f'dispatch-identifier-refusals-recovery: --image-evidence {why}')
+for key, want in (('image', image), ('platform_digest', platform), ('index_digest', index_digest),
+                  ('source_commit', commit), ('role', role)):
+    need(evidence.get(key) == want, f'names {key}={evidence.get(key)!r}, the run names {want!r}')
+for key in (('signature', 'provenance') if role == 'recovery' else ('rehearsal_source',)):
+    need(bool(evidence.get(key)), f'holds no {key} record')
+result = {'image': image, 'platform_digest': platform, 'index_digest': index_digest, 'source_commit': commit,
+          'role': role, 'image_evidence_sha256': hashlib.sha256(raw_evidence).hexdigest(), 'member_of_index': False}
+if index_digest:
+    raw = (p / 'signed-index.json').read_bytes()
+    actual = 'sha256:' + hashlib.sha256(raw).hexdigest()
+    if actual != index_digest:
+        sys.exit(f'dispatch-identifier-refusals-recovery: --index-manifest bytes are {actual}, not {index_digest}')
+    members = [m for m in json.loads(raw).get('manifests', []) if m.get('digest') == platform]
+    if len(members) != 1 or members[0].get('platform', {}).get('os') != 'linux' or members[0].get('platform', {}).get('architecture') != 'amd64':
+        sys.exit(f'dispatch-identifier-refusals-recovery: {platform} is not the one linux/amd64 member of index {index_digest}')
+    result.update(member_of_index=True, member=members[0])
+(p / 'index-membership.json').write_text(json.dumps(result, indent=2) + '\n')
+PY
 
-              db_name="idref_recovery_\$(printf '%s' "\$RUN_ID" | tr -c 'a-z0-9' '_' | cut -c1-42)"
-              admin_dsn="postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable"
-              rec_dsn="postgres://postgres:ci@127.0.0.1:5432/\${db_name}?sslmode=disable"
+export RECOVERY_IMAGE=$recovery_image RECOVERY_COMMIT=$recovery_commit RECOVERY_INDEX_DIGEST=$recovery_index_digest
+export RECOVERY_ROLE=$role HEAD_COMMIT=$head_commit WARNING_COMMIT=$warning_commit NOTICE=$notice
+export RUN_ID=$run_id OUT_URI=$out_uri JOB_NAMESPACE=$namespace NODE_SELECTOR=$node_selector DEADLINE=$deadline
+export HARNESS_IMAGE=$harness_image GO_IMAGE=$go_image POSTGRES_IMAGE=$postgres_image POSTGRES_COMMAND=$postgres_command
+IMAGE_EVIDENCE=$(cat "$work/image-evidence.json")
+MEMBERSHIP_EVIDENCE=$(cat "$work/index-membership.json")
+HARNESS_COMMAND="$(declare -f harness_main)"$'\nharness_main\n'
+LABELS_JSON=$(jq -cn '$ARGS.positional' --args ${labels[@]+"${labels[@]}"})
+ANNOTATIONS_JSON=$(jq -cn '$ARGS.positional' --args ${annotations[@]+"${annotations[@]}"})
+export IMAGE_EVIDENCE MEMBERSHIP_EVIDENCE HARNESS_COMMAND LABELS_JSON ANNOTATIONS_JSON
+python3 - "$work" <<'PY'
+import json, os, pathlib, re, sys
 
-              # Clone head and warning commits shallowly.
-              git init -q /work/head
-              git -C /work/head fetch -q --depth=1 "\$REPO_URL" "\$HEAD_COMMIT"
-              git -C /work/head checkout -q --detach FETCH_HEAD
+e = os.environ
+p = pathlib.Path(sys.argv[1])
+def pairs(items, what):
+    result = {}
+    for item in items:
+        key, sep, value = item.partition('=')
+        if not sep or not re.fullmatch(r'([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?', key) or key in result:
+            sys.exit(f'dispatch-identifier-refusals-recovery: invalid or repeated {what} {item!r}')
+        result[key] = value
+    return result
+postgres = e['POSTGRES_COMMAND'].split()
+if len(postgres) < 3 or postgres[0] != 'postgres' or postgres[1::2] != ['-c'] * (len(postgres) // 2):
+    sys.exit('dispatch-identifier-refusals-recovery: postgres-service-settings.sh --command printed an unexpected line')
+labels = pairs(json.loads(e['LABELS_JSON']), '--label')
+annotations = pairs(json.loads(e['ANNOTATIONS_JSON']), '--annotation')
+labels.update({'idref.recovery/role': e['RECOVERY_ROLE'], 'idref.recovery/run': e['RUN_ID']})
+annotations.update({'idref.recovery/recovery-commit': e['RECOVERY_COMMIT'], 'idref.recovery/head-commit': e['HEAD_COMMIT']})
+security = {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']}, 'seccompProfile': {'type': 'RuntimeDefault'}}
+def resources(cpu, cpu_limit, memory, disk):
+    return {'requests': {'cpu': cpu, 'memory': memory, 'ephemeral-storage': disk},
+            'limits': {'cpu': cpu_limit, 'memory': memory, 'ephemeral-storage': disk}}
+def mount(name, path):
+    return {'name': name, 'mountPath': path}
+# The image's own user, environment and binary run; only the command around envoy-dispatch is
+# this script's, because the image's entrypoint is envoy-listener.
+recovery_script = r'''set -eu
+srv=''
+stop_server() {
+  if [ -n "$srv" ]; then kill -TERM "$srv" 2>/dev/null || true; wait "$srv" || true; srv=''; fi
+  touch /coord/recovery-stopped
+}
+trap 'stop_server; exit 0' TERM INT
+idle() {
+  while :; do sleep 3600 & wait $! || true; done
+}
+while [ ! -f /coord/start-recovery ]; do
+  if [ -f /coord/done ]; then stop_server; idle; fi
+  sleep 1
+done
+printf 'start\n' >> /coord/recovery-starts
+if [ -f /coord/recovery-versions.rc ]; then
+  printf 'restarted\n' > /coord/recovery-unexpected-exit.rc
+  stop_server
+  idle
+fi
+while IFS= read -r row; do
+  case "$row" in
+    DATABASE_URL=* | DISPATCH_SIGNING_KEY=* | DISPATCH_AGENT_TOKEN=*) export "$row" ;;
+    *) printf 'unexpected db.env row\n' > /coord/recovery-unexpected-exit.rc; stop_server; idle ;;
+  esac
+done < /coord/db.env
+export DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1
+export DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=8790 DISPATCH_NATS_DISABLED=1
+rc=0
+/usr/local/bin/envoy-dispatch versions > /coord/recovery-versions.out 2>&1 || rc=$?
+printf '%s\n' "$rc" > /coord/recovery-versions.rc.tmp
+mv /coord/recovery-versions.rc.tmp /coord/recovery-versions.rc
+if [ "$rc" -eq 0 ]; then
+  /usr/local/bin/envoy-dispatch > /coord/recovery-dispatch.log 2>&1 &
+  srv=$!
+  while [ ! -f /coord/done ]; do
+    if ! kill -0 "$srv" 2>/dev/null; then
+      rc=0
+      wait "$srv" || rc=$?
+      srv=''
+      printf '%s\n' "$rc" > /coord/recovery-unexpected-exit.rc
+      break
+    fi
+    sleep 1
+  done
+fi
+while [ ! -f /coord/done ]; do sleep 1; done
+stop_server
+idle
+'''
+inputs = {k.lower(): e[k] for k in ('RECOVERY_ROLE', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST',
+                                    'HEAD_COMMIT', 'WARNING_COMMIT', 'RUN_ID', 'OUT_URI', 'NOTICE',
+                                    'HARNESS_IMAGE', 'GO_IMAGE', 'POSTGRES_IMAGE', 'POSTGRES_COMMAND')}
+(p / 'inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
+env = {k: e[k] for k in ('RECOVERY_ROLE', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST', 'HEAD_COMMIT',
+                         'WARNING_COMMIT', 'OUT_URI', 'NOTICE', 'IMAGE_EVIDENCE', 'MEMBERSHIP_EVIDENCE')}
+env.update({'INPUT_MANIFEST': json.dumps(inputs), 'PATH': '/toolchain/go/bin:/usr/local/bin:/usr/bin:/bin',
+            'HOME': '/work/home', 'TMPDIR': '/work/tmp', 'GOCACHE': '/work/gocache', 'GOMODCACHE': '/work/gomod',
+            'CGO_ENABLED': '0'})
+pod = {
+    'restartPolicy': 'Never', 'automountServiceAccountToken': False, 'enableServiceLinks': False,
+    'runtimeClassName': 'gvisor', 'activeDeadlineSeconds': int(e['DEADLINE']), 'terminationGracePeriodSeconds': 30,
+    'nodeSelector': pairs(e['NODE_SELECTOR'].split(','), '--node-selector pair'),
+    'volumes': [
+        {'name': 'work', 'emptyDir': {'sizeLimit': '16Gi'}},
+        {'name': 'toolchain', 'emptyDir': {'sizeLimit': '2Gi'}},
+        {'name': 'pgdata', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '2Gi'}},
+        {'name': 'pgshm', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Gi'}},
+        {'name': 'coord', 'emptyDir': {'sizeLimit': '256Mi'}},
+    ],
+    'initContainers': [
+        {'name': 'go-toolchain', 'image': e['GO_IMAGE'],
+         'command': ['/bin/sh', '-c', 'cp -a /usr/local/go /toolchain/go'],
+         'volumeMounts': [mount('toolchain', '/toolchain')], 'resources': resources('1', '2', '1Gi', '1Gi')},
+        {'name': 'postgres', 'image': e['POSTGRES_IMAGE'], 'restartPolicy': 'Always',
+         'args': postgres,
+         'env': [{'name': 'POSTGRES_PASSWORD', 'value': 'ci'}, {'name': 'POSTGRES_INITDB_ARGS', 'value': '--auth-host=scram-sha-256'}],
+         'volumeMounts': [mount('pgdata', '/var/lib/postgresql'), mount('pgshm', '/dev/shm')],
+         'resources': resources('1', '2', '3Gi', '1Gi')},
+        {'name': 'recovery-dispatch', 'image': e['RECOVERY_IMAGE'], 'restartPolicy': 'Always', 'securityContext': security,
+         'command': ['/bin/sh', '-c', recovery_script], 'volumeMounts': [mount('coord', '/coord')],
+         'resources': resources('1', '2', '2Gi', '1Gi')},
+    ],
+    'containers': [
+        {'name': 'harness', 'image': e['HARNESS_IMAGE'],
+         'securityContext': dict(security, runAsNonRoot=True, runAsUser=1000, runAsGroup=1000),
+         'env': [{'name': k, 'value': v} for k, v in env.items()],
+         'volumeMounts': [mount('work', '/work'), mount('toolchain', '/toolchain'), mount('coord', '/coord')],
+         'command': ['/bin/bash', '-c', e['HARNESS_COMMAND']], 'resources': resources('4', '6', '8Gi', '20Gi')},
+    ],
+}
+job = {
+    'apiVersion': 'batch/v1', 'kind': 'Job',
+    'metadata': {'generateName': f"idref-{e['RECOVERY_ROLE']}-", 'namespace': e['JOB_NAMESPACE'],
+                 'labels': labels, 'annotations': annotations},
+    'spec': {'backoffLimit': 0, 'podReplacementPolicy': 'Failed', 'ttlSecondsAfterFinished': 86400,
+             'activeDeadlineSeconds': int(e['DEADLINE']),
+             'template': {'metadata': {'labels': labels, 'annotations': annotations}, 'spec': pod}},
+}
+(p / 'job.json').write_text(json.dumps(job, indent=2) + '\n')
+PY
 
-              git init -q /work/warning
-              git -C /work/warning fetch -q --depth=1 "\$REPO_URL" "\$WARNING_COMMIT"
-              git -C /work/warning checkout -q --detach FETCH_HEAD
-
-              go -C /work/warning/packages/envoy build \
-                -ldflags "-X main.buildCommit=\$WARNING_COMMIT -X github.com/sjawhar/envoy/internal/buildversion.commit=\$WARNING_COMMIT" \
-                -o /work/bin-w ./cmd/dispatch
-              go -C /work/head/packages/envoy build \
-                -ldflags "-X main.buildCommit=\$HEAD_COMMIT -X github.com/sjawhar/envoy/internal/buildversion.commit=\$HEAD_COMMIT" \
-                -o /work/bin-h ./cmd/dispatch
-
-              # Create isolated database with file_copy strategy and jit = off, drop only on exit.
-              go -C /work/head/packages/envoy run -e /dev/null 2>/dev/null || true
-              cat > /work/dbctl.go <<'GODB'
-              package main
-              import (
-                "context"
-                "fmt"
-                "os"
-                "github.com/jackc/pgx/v5"
-              )
-              func main() {
-                ctx := context.Background()
-                conn, err := pgx.Connect(ctx, os.Args[2])
-                if err != nil { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
-                defer conn.Close(ctx)
-                switch os.Args[1] {
-                case "create":
-                  if _, err := conn.Exec(ctx, "CREATE DATABASE "+os.Args[3]+" STRATEGY file_copy"); err != nil { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
-                  if _, err := conn.Exec(ctx, "ALTER DATABASE "+os.Args[3]+" SET jit = off"); err != nil { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
-                case "drop":
-                  if _, err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+os.Args[3]+" WITH (FORCE)"); err != nil { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
-                }
-              }
-              GODB
-              go -C /work/head/packages/envoy run /work/dbctl.go create "\$admin_dsn" "\$db_name"
-              trap 'touch /coord/done; sleep 2; go -C /work/head/packages/envoy run /work/dbctl.go drop "\$admin_dsn" "\$db_name" || true' EXIT
-
-              signing_key="idref-recovery-shared-signing-key"
-              agent_token="idref-recovery-shared-agent-token"
-
-              # Step 1: Boot W on empty isolated DB, verify /healthz, seed W-era keys, stop W.
-              DATABASE_URL="\$rec_dsn" DISPATCH_SIGNING_KEY="\$signing_key" DISPATCH_AGENT_TOKEN="\$agent_token" \
-                DISPATCH_IDENTITY="header:X-Dispatch-User" DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-                DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=8788 DISPATCH_NATS_DISABLED=1 \
-                /work/bin-w > /work/out/w.log 2>&1 &
-              wpid=\$!
-              for _ in \$(seq 1 60); do
-                curl -sf http://127.0.0.1:8788/healthz > /work/out/w-healthz.json && break
-                sleep 1
-              done
-              curl -sf -X POST http://127.0.0.1:8788/api/v1/projects \
-                -H "X-Dispatch-User: recovery@example.test" -H "Content-Type: application/json" \
-                -d '{"key":"RCV","name":"Recovery","default_assignee":"recovery@example.test"}' > /work/out/w-proj.json
-              curl -sf -X POST http://127.0.0.1:8788/api/v1/issues \
-                -H "X-Dispatch-User: recovery@example.test" -H "Content-Type: application/json" \
-                -H "Idempotency-Key: w-seeded-object-key-1" \
-                -d '{"project":"RCV","title":"W seeded object key","labels":["plain"]}' > /work/out/w-issue.json
-              kill -TERM "\$wpid"; wait "\$wpid" || true
-
-              # Step 2: Migrate the same DB forward with H, seed H-written keys, stop H.
-              DATABASE_URL="\$rec_dsn" DISPATCH_SIGNING_KEY="\$signing_key" DISPATCH_AGENT_TOKEN="\$agent_token" \
-                DISPATCH_IDENTITY="header:X-Dispatch-User" DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-                DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=8789 DISPATCH_NATS_DISABLED=1 \
-                /work/bin-h > /work/out/h.log 2>&1 &
-              hpid=\$!
-              for _ in \$(seq 1 60); do
-                curl -sf http://127.0.0.1:8789/healthz > /work/out/h-healthz.json && break
-                sleep 1
-              done
-              curl -sf -X POST http://127.0.0.1:8789/api/v1/issues \
-                -H "X-Dispatch-User: recovery@example.test" -H "Content-Type: application/json" \
-                -H "Idempotency-Key: h-written-object-key-1" \
-                -d '{"project":"RCV","title":"H written object key","labels":["plain"]}' > /work/out/h-issue.json
-              kill -TERM "\$hpid"; wait "\$hpid" || true
-
-              # Step 3: Start exact signed recovery container against the H-prepared DB.
-              cat > /coord/db.env <<ENVEOF
-              DATABASE_URL=\$rec_dsn
-              DISPATCH_SIGNING_KEY=\$signing_key
-              DISPATCH_AGENT_TOKEN=\$agent_token
-              ENVEOF
-              touch /coord/start-recovery
-
-              for _ in \$(seq 1 90); do
-                if curl -sf http://127.0.0.1:8790/healthz > /work/out/r-healthz.json; then break; fi
-                sleep 1
-              done
-              [ -s /work/out/r-healthz.json ] || { echo "recovery container never became healthy" >&2; cat /coord/recovery-dispatch.log >&2; exit 1; }
-
-              # Verify recovery /healthz commit equals RECOVERY_COMMIT and exercise replays + warning acceptance.
-              got_commit=\$(bun -e 'const d = JSON.parse(await Bun.file("/work/out/r-healthz.json").text()); console.log(d.commit ?? "");')
-              [ "\$got_commit" = "\$RECOVERY_COMMIT" ] || { echo "recovery /healthz commit=\$got_commit want=\$RECOVERY_COMMIT" >&2; exit 1; }
-
-              curl -sS -D /work/out/r-replay-w.headers -o /work/out/r-replay-w.body \
-                -X POST http://127.0.0.1:8790/api/v1/issues \
-                -H "X-Dispatch-User: recovery@example.test" -H "Content-Type: application/json" \
-                -H "Idempotency-Key: w-seeded-object-key-1" \
-                -d '{"project":"RCV","title":"W seeded object key","labels":["plain"]}'
-              curl -sS -D /work/out/r-replay-h.headers -o /work/out/r-replay-h.body \
-                -X POST http://127.0.0.1:8790/api/v1/issues \
-                -H "X-Dispatch-User: recovery@example.test" -H "Content-Type: application/json" \
-                -H "Idempotency-Key: h-written-object-key-1" \
-                -d '{"project":"RCV","title":"H written object key","labels":["plain"]}'
-
-              grep -qi '^Idempotency-Replayed: ?1' /work/out/r-replay-w.headers || { echo "W-seeded key was not replayed by recovery image" >&2; exit 1; }
-              grep -qi '^Idempotency-Replayed: ?1' /work/out/r-replay-h.headers || { echo "H-written key was not replayed by recovery image" >&2; exit 1; }
-
-              cp -f /coord/recovery-versions.out /work/out/recovery-versions.out
-              cp -f /coord/recovery-versions.rc /work/out/recovery-versions.rc
-              cp -f /coord/recovery-dispatch.log /work/out/recovery-dispatch.log
-
-              bun -e '
-                const health = JSON.parse(await Bun.file("/work/out/r-healthz.json").text());
-                const vrc = Number((await Bun.file("/work/out/recovery-versions.rc").text()).trim());
-                const manifest = {
-                  role: process.env.RECOVERY_ROLE,
-                  recovery_image: process.env.RECOVERY_IMAGE,
-                  recovery_index_digest: process.env.RECOVERY_INDEX_DIGEST,
-                  recovery_commit: process.env.RECOVERY_COMMIT,
-                  head_commit: process.env.HEAD_COMMIT,
-                  warning_commit: process.env.WARNING_COMMIT,
-                  versions_rc: vrc,
-                  healthz: health,
-                };
-                await Bun.write("/work/out/recovery-manifest.json", JSON.stringify(manifest, null, 2) + "\n");
-              '
-              cat /work/out/recovery-manifest.json
-              tar -C /work/out -czf /work/recovery-evidence.tar.gz .
-              # Upload complete evidence archive to OUT_URI using the pod service account metadata token.
-              bucket="\${OUT_URI#gs://}"; bucket="\${bucket%%/*}"
-              obj="\${OUT_URI#gs://\$bucket/}/evidence.tar.gz"
-              tok=\$(curl -sf -H 'Metadata-Flavor: Google' "http://\${GCE_METADATA_HOST:-metadata.google.internal}/computeMetadata/v1/instance/service-accounts/default/token" | bun -e 'const d = JSON.parse(await new Response(Bun.stdin).text()); console.log(d.access_token ?? "");')
-              enc_obj=\$(bun -e 'console.log(encodeURIComponent(process.argv[1]))' "\$obj")
-              curl -sf -X POST -H "Authorization: Bearer \$tok" -H "Content-Type: application/gzip" \
-                --data-binary @/work/recovery-evidence.tar.gz \
-                "https://storage.googleapis.com/upload/storage/v1/b/\${bucket}/o?uploadType=media&name=\${enc_obj}" > /dev/null
-          resources:
-            requests: {cpu: "2", memory: 4Gi, ephemeral-storage: 2Gi}
-            limits: {cpu: "6", memory: 4Gi, ephemeral-storage: 2Gi}
-EOF
-
-managed_by=$(kubectl -n "$namespace" create --dry-run=server -f "$manifest" -o jsonpath='{.spec.managedBy}')
+managed_by=$("${manager[@]}" create --dry-run=server -f "$work/job.json" -o jsonpath='{.spec.managedBy}')
+[ "$managed_by" = kueue.x-k8s.io/multikueue ] ||
+  refuse "server dry-run spec.managedBy=$managed_by, want kueue.x-k8s.io/multikueue"
 if [ "$dry_run" -eq 1 ]; then
-  echo "server dry-run managedBy=$managed_by"
-  cat "$manifest"
+  say "server dry-run managedBy=$managed_by"
+  while IFS= read -r line; do say "$line"; done < "$work/job.json"
   exit 0
 fi
 
-[ "$managed_by" = "kueue.x-k8s.io/multikueue" ] ||
-  refuse "server dry-run spec.managedBy=$managed_by, want kueue.x-k8s.io/multikueue"
-
-job_name=$(kubectl -n "$namespace" create -f "$manifest" -o jsonpath='{.metadata.name}')
-echo "created recovery Job $namespace/$job_name (role=$role run_id=$run_id)"
-
-worker_kubectl=(kubectl -n "$namespace")
-if command -v job-where >/dev/null; then
-  for _ in $(seq 1 120); do
-    where_out=$(job-where "$job_name" "$namespace" 2>/dev/null || true)
-    if [[ $where_out == *"kubectl"* ]]; then
-      echo "$where_out"
-      break
-    fi
-    sleep 5
-  done
-fi
-
-# Wait for pod creation, record exact running imageID of recovery-dispatch, and stream logs.
-pod_name=""
-for _ in $(seq 1 120); do
-  pod_name=$("${worker_kubectl[@]}" get pods -l "batch.kubernetes.io/job-name=$job_name" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-  [ -n "$pod_name" ] && break
-  sleep 5
-done
-[ -n "$pod_name" ] || refuse "no pod appeared for Job $job_name"
-
-"${worker_kubectl[@]}" get pods -l "batch.kubernetes.io/job-name=$job_name" --watch \
-  -o jsonpath='{.metadata.name}{" "}{.status.phase}{" "}{.status.initContainerStatuses[*].imageID}{"\n"}' >> "$work/pod-watch.log" &
-watch_pid=$!
-
-for _ in $(seq 1 120); do
-  phase=$("${worker_kubectl[@]}" get pod "$pod_name" -o jsonpath='{.status.phase}' 2>/dev/null || true)
-  case "$phase" in
-    Running | Succeeded | Failed) break ;;
-  esac
+job_name=$("${manager[@]}" create -f "$work/job.json" -o jsonpath='{.metadata.name}')
+say "created Job $namespace/$job_name role=$role evidence=$out_uri"
+end=$((SECONDS + deadline + 1800))
+pod_name='' image_id='' harness_started='' condition=''
+while [ "$SECONDS" -lt "$end" ]; do
+  if "${worker[@]}" get pods -l "batch.kubernetes.io/job-name=$job_name" -o json > "$work/pods.json" 2>> "$work/pods-read.stderr"; then
+    pod_name=$(jq -r '.items[0].metadata.name // empty' "$work/pods.json")
+    image_id=$(jq -r '.items[0].status.initContainerStatuses[]? | select(.name == "recovery-dispatch") | .imageID // empty' "$work/pods.json")
+    harness_started=$(jq -r '.items[0].status.containerStatuses[]? | select(.name == "harness") | (.state.running.startedAt // .state.terminated.startedAt // empty)' "$work/pods.json")
+    [ -z "$image_id" ] || [ -z "$harness_started" ] || break
+  fi
+  condition=$("${manager[@]}" get "job/$job_name" -o jsonpath='{.status.conditions[?(@.status=="True")].type}' || true)
+  case " $condition " in *" Failed "* | *" Complete "*) break ;; esac
   sleep 3
 done
-
-recovery_image_id=$("${worker_kubectl[@]}" get pod "$pod_name" -o jsonpath='{.status.initContainerStatuses[?(@.name=="recovery-dispatch")].imageID}' 2>/dev/null || true)
-echo "recovery-dispatch running imageID=${recovery_image_id:-unavailable}"
-
-"${worker_kubectl[@]}" logs -f "pod/$pod_name" -c harness || true
-
-cond=""
-for _ in $(seq 1 60); do
-  cond=$(kubectl -n "$namespace" get "job/$job_name" -o jsonpath='{.status.conditions[?(@.status=="True")].type}' 2>/dev/null || true)
-  [ -n "$cond" ] && break
-  sleep 5
+[ -n "$pod_name" ] && [ -n "$image_id" ] || refuse "no running recovery-dispatch imageID was read (Job condition: ${condition:-none})"
+cp "$work/pods.json" "$work/running-pod.json"
+running_digest=${image_id##*@}
+if [ "$running_digest" = "${recovery_image##*@}" ]; then
+  say "verified running imageID=$image_id is the pinned platform image"
+elif [ -n "$recovery_index_digest" ] && [ "$running_digest" = "$recovery_index_digest" ]; then
+  say "verified running imageID=$image_id is the signed index whose linux/amd64 member is the pinned platform image"
+else
+  refuse "running imageID $image_id is neither $recovery_image nor its verified signed index"
+fi
+printf '%s\n' "$image_id" > "$work/running-image-id.txt"
+"${worker[@]}" logs -f "pod/$pod_name" -c harness 2> "$work/harness-follow.stderr" | tee "$work/harness-follow.log" || true
+condition=''
+while [ "$SECONDS" -lt "$end" ]; do
+  condition=$("${manager[@]}" get "job/$job_name" -o jsonpath='{.status.conditions[?(@.status=="True")].type}' || true)
+  case " $condition " in *" Failed "* | *" Complete "*) break ;; esac
+  sleep 3
 done
-echo "Job $namespace/$job_name condition=${cond:-unknown} out_uri=$out_uri"
-[ "$cond" = "Complete" ] || exit 1
+case " $condition " in
+  *" Failed "*) refuse "Job conditions: $condition" ;;
+  *" Complete "*) ;;
+  *) refuse "Job conditions: ${condition:-none} at the launcher's deadline" ;;
+esac
+run_end
