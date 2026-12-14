@@ -32,7 +32,8 @@
  *   content ranks above every time; the others have unknown time.
  * - `membership`: a comment read that holds any comment of the selected thread holds no other.
  * - `driver`: the press selected the row it pressed. A press that did not is judged by this gate
- *   alone, with unknown time.
+ *   alone, with unknown time. A repeated sequence with enough samples must contain dispatched
+ *   pointer and keyboard opens; a requested keyboard mode that fell back to clicks is insufficient.
  * - `p90`: the 90th percentile of the native times, a late-content run above every time, is at
  *   most `GATE_P90_MS`, decided only on the production seed with `REQUIRED_PRESSES` presses, and
  *   only where it holds whatever each open of unknown time took.

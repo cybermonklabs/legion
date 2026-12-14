@@ -34,6 +34,11 @@ import { baseUrl, replyToMessageDelivery, rotateLiveSockets } from "./api";
 import { apiPinCookie, binaryB, pagePinCookie, processPinHeader } from "./harness-processes";
 import { inboxPane, selectRow } from "./inbox-pane";
 import {
+  observePairPage,
+  readEventReceipt,
+  readRegistryReceipt,
+} from "./inbox-thread-pair-observations";
+import {
   agentRootWindow,
   evictAgentRoot,
   PARITY_KINDS,
@@ -59,6 +64,7 @@ import {
   launchPaintBrowsers,
   measureNativePaint,
   normalizedJson,
+  openPairedParityThreads,
   openParityThread,
   PAINT_BROWSER_FLAGS,
   PAINT_FRAME_INTERVAL_MS,
@@ -902,29 +908,35 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     const controlEvents = await paint.stages.run("retention/control-event-hook", () =>
       holdConversationEvents(control.page)
     );
+    await Promise.all([page, control.page].map((tab) => observePairPage(tab)));
     const selectedMark = await paint.stages.run("retention/selected-read-mark-hook", () =>
       holdAgentReadMark(page)
     );
     const controlMark = await paint.stages.run("retention/control-read-mark-hook", () =>
       holdAgentReadMark(control.page)
     );
-    await paint.stages.run("retention/selected-open", () => openSelected(fixture), 20_000);
-    await paint.stages.run("retention/control-navigation", () =>
-      control.page.goto("/?assignee=everyone")
+    await Promise.all(
+      [page, control.page].map((tab, side) =>
+        paint.stages.run(`retention/${side}/navigation`, () => tab.goto("/?assignee=everyone"))
+      )
     );
-    await paint.stages.run("retention/control-observer", () =>
-      watchConversation(control.page, control.thread, seed.aliases)
+    await Promise.all([
+      watchConversation(page, thread, seed.aliases),
+      watchConversation(control.page, control.thread, seed.aliases),
+    ]);
+    await paint.stages.run(
+      "retention/paired-open",
+      () => openPairedParityThreads(paint, seed, [thread, control.thread]),
+      30_000
     );
-    await paint.stages.run("retention/control-open", () =>
-      openParityThread(control.page, seed, control.thread)
+    await Promise.all(
+      [page, control.page].map((tab, side) =>
+        paint.stages.run(`retention/${side}/expand`, async () => {
+          await expandThread(tab);
+          await inboxPane(tab).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
+        })
+      )
     );
-    await paint.stages.run("retention/control-expand", async () => {
-      await expandThread(control.page);
-      await inboxPane(control.page)
-        .locator("[data-inbox-thread-turn]")
-        .last()
-        .scrollIntoViewIfNeeded();
-    });
     const stages: ConversationStage[] = [await currentStage("selected", fixture)];
     const selectedPayload = (await paint.stages.run(
       "retention/selected-read-mark-arrival",
@@ -989,6 +1001,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
       let selectedKeys: string[] = [];
       let controlKeys: string[] = [];
+      const receiptIds: [string[], string[]] = [[], []];
       let mutatedAt: number;
       let rename: Awaited<ReturnType<typeof registryResponsePair>> | undefined;
       let title: string | undefined;
@@ -1060,6 +1073,14 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
           .events()
           .filter((event) => event.type === eventType && event.message === controlMessage)
           .map((event) => `${event.type}:corresponding-message`);
+        receiptIds[0] = selectedEvents
+          .events()
+          .filter((event) => event.type === eventType && event.message === selectedMessage)
+          .map((event) => event.id);
+        receiptIds[1] = controlEvents
+          .events()
+          .filter((event) => event.type === eventType && event.message === controlMessage)
+          .map((event) => event.id);
         windows.push(await frozenConversationWindow(context, seed.aliases));
       }
       const expected = await readAuthoritativeConversation(
@@ -1093,6 +1114,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         },
         selectedKeys,
         controlKeys,
+        receiptIds,
         title
       );
       if (rename !== undefined) {
@@ -1399,6 +1421,7 @@ async function measureConversationUpdate(
   release: (releasedAt: number) => unknown,
   selectedEvents: string[],
   controlEvents: string[],
+  receiptIds: readonly [string[], string[]],
   title?: string
 ): Promise<RelativeConversationUpdate> {
   for (const side of [0, 1] as const) {
@@ -1422,7 +1445,17 @@ async function measureConversationUpdate(
   }
   const measured = await paint.stages.run(
     `${key}/measure`,
-    () => measureNativePaint(paint, release, info, key, readStart),
+    () =>
+      measureNativePaint(paint, release, info, key, readStart, async (releasedAt) => {
+        const receipts = await Promise.all(
+          paint.pages.map((page, side) =>
+            title === undefined
+              ? readEventReceipt(page, receiptIds[side], releasedAt)
+              : readRegistryReceipt(page, THREAD_SESSION.session_id, title, releasedAt)
+          )
+        );
+        return [receipts[0], receipts[1]];
+      }),
     30_000
   );
   return {
@@ -1431,6 +1464,7 @@ async function measureConversationUpdate(
     mutatedAt,
     releasedAt: measured.releasedAt,
     readSetup: measured.readSetup,
+    observations: measured.observations,
     selected: measured.applications[0],
     control: measured.applications[1],
     selectedContent: expected[0],
@@ -1541,25 +1575,37 @@ async function runNativeCalibration(
           );
         }
         paint = await controlledPaintPair([contexts[0], contexts[1]], diagnostic);
+        const measuring = paint;
         runtimes.push({ fixture, version: paint.version, browserVersion: paint.browserVersion });
         const pages = paint.pages;
         const holds = await diagnostic.run(`calibration/${fixture}/event-hooks`, () =>
           Promise.all(pages.map((page) => holdConversationEvents(page)))
         );
-        for (const side of [0, 1] as const) {
-          const page = paint.pages[side];
-          await diagnostic.run(`calibration/${fixture}/${side}/navigation`, () =>
-            page.goto("/?assignee=everyone")
-          );
-          await diagnostic.run(`calibration/${fixture}/${side}/observer`, () =>
-            watchConversation(page, threads[side], aliases)
-          );
-          await diagnostic.run(`calibration/${fixture}/${side}/open`, () =>
-            openParityThread(page, seed, threads[side])
-          );
-          await diagnostic.run(`calibration/${fixture}/${side}/expand`, () => expandThread(page));
-        }
-        const measuring = paint;
+        await Promise.all(pages.map((page) => observePairPage(page)));
+        await Promise.all(
+          pages.map((page, side) =>
+            diagnostic.run(`calibration/${fixture}/${side}/navigation`, () =>
+              page.goto("/?assignee=everyone")
+            )
+          )
+        );
+        await Promise.all(
+          pages.map((page, side) =>
+            diagnostic.run(`calibration/${fixture}/${side}/observer`, () =>
+              watchConversation(page, threads[side], aliases)
+            )
+          )
+        );
+        await diagnostic.run(
+          `calibration/${fixture}/paired-open`,
+          () => openPairedParityThreads(measuring, seed, [threads[0], threads[1]]),
+          30_000
+        );
+        await Promise.all(
+          pages.map((page, side) =>
+            diagnostic.run(`calibration/${fixture}/${side}/expand`, () => expandThread(page))
+          )
+        );
         for (const kind of kinds) {
           let rename: Awaited<ReturnType<typeof registryResponsePair>> | undefined;
           let update: RelativeConversationUpdate | null = null;
@@ -1574,6 +1620,7 @@ async function runNativeCalibration(
                 const window = await frozenConversationWindow(contexts[0], aliases);
                 const bothRootsInWindow = roots.every((root) => window.includes(root));
                 const keys: [string[], string[]] = [[], []];
+                const receiptIds: [string[], string[]] = [[], []];
                 let title: string | undefined;
                 let mutatedAt: number;
                 if (kind === "registry-rename") {
@@ -1622,6 +1669,12 @@ async function runNativeCalibration(
                         (event) => event.type === eventType && event.message === messages[side]
                       )
                       .map((event) => `${event.type}:corresponding-message`);
+                    receiptIds[side] = holds[side]
+                      .events()
+                      .filter(
+                        (event) => event.type === eventType && event.message === messages[side]
+                      )
+                      .map((event) => event.id);
                   }
                 }
                 const expected = await Promise.all(
@@ -1651,6 +1704,7 @@ async function runNativeCalibration(
                   },
                   keys[0],
                   keys[1],
+                  receiptIds,
                   title
                 );
                 if (rename !== undefined) {

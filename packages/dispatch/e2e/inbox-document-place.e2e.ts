@@ -1,21 +1,47 @@
 /** @stack real the thread is the server's comment thread, the document opens the server's live
  *  room, and a reply is a write the server answers or refuses */
-import type { Browser } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import type { Browser, TestInfo } from "@playwright/test";
 
+import type { ArtifactText } from "../web/src/api/types";
+import { setInterests, setLiveSessions } from "./agents";
 import {
   answerAsk,
   createArtifactComment,
+  createAsk,
   createComment,
   createIssue,
   createIssueArtifact,
   createProject,
   createProjectDocument,
+  getArtifactText,
+  getAsk,
+  getComment,
   getInbox,
+  listAskFollowers,
+  listMyDefinitions,
   markThreadRead,
   patchIssue,
 } from "./api";
+import {
+  badgeOf,
+  defineRule,
+  keptRewrite,
+  pressMenuItem,
+  rewriteRule,
+  selectWords,
+} from "./ask-card";
+import { recordClipboard } from "./clipboard";
+import { setModelRules } from "./fake-model-helpers";
 import { inboxPane, paneScroller } from "./inbox-pane";
-import { asSession, holdReadMarks, replyRowId } from "./inbox-threads";
+import {
+  asSession,
+  holdReadMarks,
+  OTHER_SESSION,
+  replyRowId,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -104,6 +130,69 @@ async function holdGets(page: Page, pattern: string): Promise<() => void> {
  *  its document is read. */
 function holdDocument(page: Page, artifactId: string): Promise<() => void> {
   return holdGets(page, `**/api/v1/artifacts/${artifactId}`);
+}
+
+interface ComputedResponse {
+  body: Buffer;
+  delivered: boolean;
+  url: string;
+}
+
+interface ComputedHold {
+  release: () => void;
+  releaseRefreshes: () => void;
+  snapshots: ComputedResponse[];
+}
+
+async function holdComputedGets(
+  page: Page,
+  pattern: string,
+  holdRefreshes = false,
+  passInitial = false
+): Promise<ComputedHold> {
+  const held = Promise.withResolvers<void>();
+  const refreshes = Promise.withResolvers<void>();
+  const snapshots: ComputedResponse[] = [];
+  await page.route(pattern, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    expect(response.ok(), `the held placement read ${response.url()}`).toBe(true);
+    const snapshot = { body: await response.body(), delivered: false, url: response.url() };
+    snapshots.push(snapshot);
+    const position = snapshots.length - 1;
+    if (!passInitial || position !== 0) {
+      await (holdRefreshes && position > (passInitial ? 1 : 0) ? refreshes.promise : held.promise);
+    }
+    await route.fulfill({ body: snapshot.body, response });
+    snapshot.delivered = true;
+  });
+  return { release: held.resolve, releaseRefreshes: refreshes.resolve, snapshots };
+}
+
+async function computedSnapshot(hold: ComputedHold, position = 0): Promise<ComputedResponse> {
+  await expect.poll(() => hold.snapshots.length).toBeGreaterThan(position);
+  const snapshot = hold.snapshots[position];
+  expect(snapshot.delivered).toBe(false);
+  return snapshot;
+}
+
+async function placementEvidence(
+  info: TestInfo,
+  name: string,
+  evidence: Record<string, unknown>
+): Promise<void> {
+  const path = info.outputPath(`${name}.json`);
+  await writeFile(path, JSON.stringify(evidence, null, 2));
+  await info.attach(name, { contentType: "application/json", path });
+}
+
+function responseEvidence(snapshot: ComputedResponse) {
+  return {
+    bytes: snapshot.body.length,
+    delivered: snapshot.delivered,
+    path: new URL(snapshot.url).pathname,
+    sha256: createHash("sha256").update(snapshot.body).digest("hex"),
+  };
 }
 
 /** Each document the page opens a live room for, in order. */
@@ -304,6 +393,73 @@ test("a reply answered before placement stays in the thread once it is placed", 
     await expect(placed).toContainText("Answered before the document");
     await expect(placed.locator("[data-inbox-thread-turn]")).toHaveCount(3);
     await expect(field).toHaveValue("");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): actual document responses are computed before the successful early reply and delivered after it.
+test("precomputed placement: a successful early reply survives older document bytes", async ({
+  browser,
+}, info) => {
+  const replies = Array.from({ length: 6 }, (_, index) => `An older reply ${index + 1}.`);
+  const seeded = await seedSpecThread(replies, replies.length);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const document = await holdComputedGets(page, `**/api/v1/artifacts/${seeded.artifactId}`);
+    const text = await holdComputedGets(page, `**/api/v1/artifacts/${seeded.artifactId}/text*`);
+    const pane = await openThread(page, seeded.root.id);
+    const oldDocument = await computedSnapshot(document);
+    const oldText = await computedSnapshot(text);
+    const older = await getComment(seeded.root.id);
+    expect(older.replies?.map((reply) => reply.body)).toEqual(replies);
+    const early = earlyThread(pane, seeded.root.id);
+    await early.getByRole("button", { name: "Show 4 earlier replies" }).click();
+    await expect(early.locator("[data-inbox-thread-turn]")).toHaveCount(7);
+    const field = early.getByRole("textbox", { name: "Reply" });
+    const body = "A successful reply before the computed document arrives";
+    await field.fill(body);
+    await early.getByRole("button", { exact: true, name: "Send" }).click();
+    await page.mouse.move(0, 0);
+    await expect(early).toContainText(body);
+    await expect(field).toHaveValue("");
+    const stored = (await getComment(seeded.root.id)).replies?.find((reply) => reply.body === body);
+    expect(stored).toMatchObject({
+      artifact_id: null,
+      ask_id: null,
+      issue_key: seeded.issueKey,
+      reply_to: seeded.root.id,
+    });
+    await expect(page.locator(`[data-inbox-row="${replyRowId(seeded.root.id)}"]`)).toHaveAttribute(
+      "data-inbox-selected",
+      "true"
+    );
+    await field.fill("A second draft after the successful early reply.");
+    await field.evaluate((box) => {
+      if (!(box instanceof HTMLTextAreaElement)) throw new Error("the reply box is no textarea");
+      box.setSelectionRange(3, 8, "backward");
+    });
+    expect(oldDocument.delivered).toBe(false);
+    expect(oldText.delivered).toBe(false);
+    document.release();
+    text.release();
+    const placed = placedThread(pane, seeded.blockId, seeded.root.id);
+    await expect(placed).toContainText(body);
+    await expect(placed.locator("[data-inbox-thread-turn]")).toHaveCount(8);
+    const placedField = placed.getByRole("textbox", { name: "Reply" });
+    await expect(placedField).toHaveValue("A second draft after the successful early reply.");
+    expect(await caretOf(placedField)).toEqual({ caret: [3, 8, "backward"], focused: true });
+    await expect(page.locator(`[data-inbox-row="${replyRowId(seeded.root.id)}"]`)).toHaveAttribute(
+      "data-inbox-selected",
+      "true"
+    );
+    await placementEvidence(info, "precomputed-reply", {
+      document: responseEvidence(oldDocument),
+      text: responseEvidence(oldText),
+      olderReplyIds: older.replies?.map((reply) => reply.id),
+      stored,
+    });
   } finally {
     await alice.close();
   }
@@ -537,22 +693,33 @@ async function indexedDecision(blockId: string): Promise<{ artifactId: string; a
  *  Inbox opens it from. An open decision is a question row of its own. An `answered` one has left
  *  her questions, and the session's comment under her answer makes it a Reply row, as the press
  *  seed's answered decisions are. */
-async function seedDecision(blockId: string, answered = false) {
+async function seedDecision(blockId: string, answered = false, authored = false) {
   const project = answered ? "ANSWERED" : "DECIDE";
   await createProject({ key: project, name: answered ? "Answered decisions" : "Decisions" });
-  const issue = await createIssue({
-    project,
-    spec: [
-      "# Rollout",
-      "",
-      "## Rollout order",
-      "",
-      "The ledger and the mirrors move in turn.",
-      "",
-      ...decisionLines(blockId, DECISION_QUESTION),
-    ].join("\n"),
-    title: "Rollout order",
-  });
+  const issue = await createIssue(
+    {
+      project,
+      spec: [
+        "# Rollout",
+        "",
+        "## Rollout order",
+        "",
+        "The ledger and the mirrors move in turn.",
+        "",
+        ...decisionLines(blockId, DECISION_QUESTION),
+      ].join("\n"),
+      title: "Rollout order",
+    },
+    authored
+      ? {
+          ...asSession(),
+          actor: {
+            ...asSession().actor,
+            origin: { session_title: "Placement planner", tmux: "placement:1.2" },
+          },
+        }
+      : {}
+  );
   const { artifactId, askId } = await indexedDecision(blockId);
   if (answered) {
     await answerAsk(askId, { expected_edited_at: null, selected: ["Ledger first"] });
@@ -964,6 +1131,711 @@ test("a decision placed through its early form offers the controls the base's pl
   expect(closed.filter((line) => line.startsWith("- radio"))).toEqual([]);
   expect(closed).toEqual(await placedControls(browser, answered.row, answered.blockId, "failed"));
 });
+
+interface DecisionFixture {
+  artifactId: string;
+  askId: string;
+  blockId: string;
+  issueKey: string;
+  row: string;
+}
+
+async function openEarlyDecision(page: Page, seeded: DecisionFixture) {
+  const release = await holdDocument(page, seeded.artifactId);
+  await holdReadMarks(page);
+  await page.goto("/");
+  await selectInboxRow(page, seeded.row);
+  const pane = inboxPane(page);
+  const early = earlyDecision(pane);
+  await expect(early).toContainText(DECISION_QUESTION);
+  await expect(pane.locator("[data-inbox-placed]")).toHaveCount(0);
+  return { early, pane, release };
+}
+
+async function decisionCensus(page: Page, scope: Locator) {
+  const controls = await settledValue("the decision's controls", async () =>
+    (await scope.ariaSnapshot())
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => /^- (button|checkbox|radio|textbox|combobox)\b/.test(line))
+      .map((line) => line.replace(/:.*$/, ""))
+      .sort()
+  );
+  const hasMenu = await settledValue("the decision's menu availability", () =>
+    scope.locator("[data-ask-menu-button]").count()
+  );
+  let menu: { id: string | null; refused: string | null }[] = [];
+  if (hasMenu !== 0) {
+    await scope.locator("[data-ask-menu-button]").click();
+    await expect(page.locator("[data-ask-menu]")).toBeVisible();
+    menu = await page.locator("[data-ask-menu-item]").evaluateAll((items) =>
+      items.map((item) => ({
+        id: item.getAttribute("data-ask-menu-item"),
+        refused: item.getAttribute("aria-disabled"),
+      }))
+    );
+    await page.keyboard.press("Escape");
+  }
+  return { controls, menu };
+}
+
+async function readOnlyDecision(page: Page) {
+  await page.addInitScript(() => {
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        const raised = new URL(String(url), window.location.href);
+        if (raised.pathname.startsWith("/ws/doc/")) {
+          raised.searchParams.set(
+            "schema_creatable",
+            String(Number(raised.searchParams.get("schema_version")) + 1)
+          );
+        }
+        super(raised.toString(), protocols);
+      }
+    };
+  });
+  await page.route(READINESS, async (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.set(
+      "schema_creatable",
+      String(Number(url.searchParams.get("schema_version")) + 1)
+    );
+    const response = await route.fetch({ url: url.toString() });
+    expect((await response.json()).admission.state).toBe("read_only");
+    await route.fulfill({ response });
+  });
+}
+
+for (const state of ["open", "answered", "closed", "schema-read-only"] as const) {
+  // SLOW(>=2s): the base card's completed path and the held early form read the same stored decision.
+  test(`early actions: ${state} availability matches the base placed card before presentation is released`, async ({
+    browser,
+  }, info) => {
+    const seeded = await seedDecision(`census-${state}`, state !== "open");
+    if (state === "closed") await patchIssue(seeded.issueKey, { status: "done" });
+    const baseReader = await asUser(browser, "alice");
+    const earlyReader = await asUser(browser, "alice");
+    try {
+      const basePage = await baseReader.newPage();
+      if (state === "schema-read-only") await readOnlyDecision(basePage);
+      await failReadiness(basePage);
+      await holdReadMarks(basePage);
+      await basePage.goto("/");
+      await selectInboxRow(basePage, seeded.row);
+      const baseBlock = inboxPane(basePage).locator(
+        `[data-dispatch-ask-block="${seeded.blockId}"]`
+      );
+      await expect(baseBlock).toContainText(DECISION_QUESTION);
+      await expect(inboxPane(basePage).locator("[data-inbox-pane-early]")).toHaveCount(0);
+      const base = await decisionCensus(basePage, baseBlock);
+      const page = await earlyReader.newPage();
+      const copied = await recordClipboard(page);
+      if (state === "schema-read-only") await readOnlyDecision(page);
+      const { early, pane, release } = await openEarlyDecision(page, seeded);
+      const actual = await decisionCensus(page, early);
+      expect(actual).toEqual(base);
+      if (state === "open") {
+        expect(actual.menu.map((item) => item.id)).toEqual([
+          "rewrite",
+          "hand-on",
+          "decline",
+          "define",
+        ]);
+        expect(actual.menu.at(-1)?.refused).toBe("true");
+      } else if (state === "answered") {
+        expect(actual.controls).toContain('- button "Change answer"');
+        expect(actual.controls).toContain('- button "Write a reply"');
+      } else {
+        expect(actual.menu).toEqual([]);
+        await expect(early.getByRole("textbox")).toHaveCount(0);
+        await expect(
+          early.getByRole("button", { name: /Change answer|Write a reply/ })
+        ).toHaveCount(0);
+        const reference = `dispatch://${seeded.issueKey}/ask/${seeded.askId}`;
+        await early
+          .getByRole("button", { name: `Copy reference ${reference}`, exact: true })
+          .click();
+        await expect.poll(copied).toEqual([reference]);
+      }
+      release();
+      await expect(placedDecision(pane, seeded.blockId, seeded.askId)).toBeVisible();
+      await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
+      expect(
+        await decisionCensus(page, pane.locator(`[data-dispatch-ask-block="${seeded.blockId}"]`))
+      ).toEqual(base);
+      await placementEvidence(info, `early-${state}-census`, {
+        actual,
+        base,
+        copied: await copied(),
+      });
+    } finally {
+      await baseReader.close();
+      await earlyReader.close();
+    }
+  });
+}
+
+// SLOW(>=2s): an early answer commits while actual document bytes holding the open state remain undelivered.
+test("precomputed placement: a successful early answer keeps its row advance and its new state", async ({
+  browser,
+}, info) => {
+  const seeded = await seedDecision("computed-answer");
+  const next = await createAsk(seeded.issueKey, { question: "Which service moves next?" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const document = await holdComputedGets(page, `**/api/v1/artifacts/${seeded.artifactId}`);
+    const text = await holdComputedGets(page, `**/api/v1/artifacts/${seeded.artifactId}/text*`);
+    await holdReadMarks(page);
+    await page.goto("/");
+    await selectInboxRow(page, seeded.row);
+    const pane = inboxPane(page);
+    const early = earlyDecision(pane);
+    await expect(early).toContainText(DECISION_QUESTION);
+    const oldDocument = await computedSnapshot(document);
+    const oldText = await computedSnapshot(text);
+    const oldTextData: ArtifactText = JSON.parse(oldText.body.toString());
+    const oldAsks = oldTextData.asks ?? [];
+    expect(oldAsks.find((ask) => ask.block_id === seeded.blockId)).toMatchObject({
+      state: "open",
+    });
+    await early.getByRole("radio", { name: "Mirrors first", exact: true }).click();
+    await early.locator("[data-ask-answer]").fill("The mirrors go before the ledger.");
+    await early.getByRole("button", { name: "Answer", exact: true }).click();
+    await page.mouse.move(0, 0);
+    await expect(page.locator(`[data-inbox-row="${next.id}"]`)).toHaveAttribute(
+      "data-inbox-selected",
+      "true"
+    );
+    const stored = (await getAsk(seeded.askId)).ask;
+    expect(stored).toMatchObject({
+      answer: { selected: ["Mirrors first"], text: "The mirrors go before the ledger." },
+      state: "answered",
+    });
+    expect(oldDocument.delivered).toBe(false);
+    expect(oldText.delivered).toBe(false);
+    document.release();
+    text.release();
+    await expect.poll(() => oldDocument.delivered && oldText.delivered).toBe(true);
+    await expect(page.locator(`[data-inbox-row="${next.id}"]`)).toHaveAttribute(
+      "data-inbox-selected",
+      "true"
+    );
+    await expect(pane).toContainText("Which service moves next?");
+    await createComment(
+      seeded.issueKey,
+      { ask_id: seeded.askId, body: "Now that it is answered, keep discussing the order." },
+      asSession()
+    );
+    await selectInboxRow(page, replyRowId(seeded.askId));
+    const placed = placedDecision(pane, seeded.blockId, seeded.askId);
+    await expect(placed).toContainText("The mirrors go before the ledger.");
+    await expect(placed.getByRole("button", { name: "Change answer" })).toBeVisible();
+    await placementEvidence(info, "precomputed-answer", {
+      document: responseEvidence(oldDocument),
+      olderAsk: oldAsks.find((ask) => ask.block_id === seeded.blockId),
+      selectedAfterDelivery: next.id,
+      stored,
+      text: responseEvidence(oldText),
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+for (const destination of ["same-document", "different-document"] as const) {
+  // SLOW(>=2s): a recorded answer is changed in the early form, then older presentation bytes arrive.
+  test(`early actions: Change answer saves and Cancel restores before older placement arrives (${destination})`, async ({
+    browser,
+  }, info) => {
+    const seeded = await seedDecision("change-early", true);
+    const next =
+      destination === "same-document"
+        ? await createComment(seeded.issueKey, {
+            anchor: { artifact: "spec", quote: "The ledger and the mirrors move in turn." },
+            body: "Which correction comes next?",
+          })
+        : await createAsk(seeded.issueKey, { question: "Which correction comes next?" });
+    const nextRow = destination === "same-document" ? replyRowId(next.id) : next.id;
+    if (destination === "same-document") {
+      await createComment(
+        seeded.issueKey,
+        { body: "The mirrored reading needs another check.", reply_to: next.id },
+        asSession()
+      );
+    }
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const rooms = watchRooms(page);
+      const document = await holdComputedGets(page, `**/api/v1/artifacts/${seeded.artifactId}`);
+      const text = await holdComputedGets(
+        page,
+        `**/api/v1/artifacts/${seeded.artifactId}/text*`,
+        true,
+        true
+      );
+      await holdReadMarks(page);
+      await page.goto("/");
+      await selectInboxRow(page, seeded.row);
+      const pane = inboxPane(page);
+      const early = earlyDecision(pane);
+      const oldDocument = await computedSnapshot(document);
+      document.release();
+      const oldText = await computedSnapshot(text, 1);
+      expect(text.snapshots[0].delivered).toBe(true);
+      await expect(early.getByRole("button", { name: "Change answer", exact: true })).toBeVisible();
+      await expect(pane.locator("[data-inbox-placed]")).toHaveCount(0);
+      const oldTextData: ArtifactText = JSON.parse(oldText.body.toString());
+      const olderAsk = oldTextData.asks?.find((ask) => ask.block_id === seeded.blockId);
+      expect(olderAsk).toMatchObject({ selected: ["Ledger first"], state: "answered" });
+      await early.getByRole("button", { name: "Change answer" }).click();
+      await early.getByRole("radio", { name: "Mirrors first", exact: true }).click();
+      await early.locator("[data-ask-answer]").fill("An abandoned correction.");
+      await early.getByRole("button", { name: "Cancel", exact: true }).click();
+      expect((await getAsk(seeded.askId)).ask.answer?.selected).toEqual(["Ledger first"]);
+      await early.getByRole("button", { name: "Change answer" }).click();
+      await early.getByRole("radio", { name: "Mirrors first", exact: true }).click();
+      await early.locator("[data-ask-answer]").fill("A correction saved before placement.");
+      const saved = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
+      );
+      await early.getByRole("button", { name: "Save answer", exact: true }).click();
+      expect((await saved).ok()).toBe(true);
+      await page.mouse.move(0, 0);
+      await expect(page.locator(`[data-inbox-row="${nextRow}"]`)).toHaveAttribute(
+        "data-inbox-selected",
+        "true"
+      );
+      const stored = (await getAsk(seeded.askId)).ask;
+      expect(stored.answer).toMatchObject({
+        selected: ["Mirrors first"],
+        text: "A correction saved before placement.",
+      });
+      expect(oldDocument.delivered).toBe(true);
+      expect(oldText.delivered).toBe(false);
+      await createComment(
+        seeded.issueKey,
+        { ask_id: seeded.askId, body: "Discuss the corrected order before its document arrives." },
+        asSession()
+      );
+      await selectInboxRow(page, seeded.row);
+      await expect(early.getByRole("button", { name: "Change answer", exact: true })).toBeVisible();
+      await expect(early.locator("[data-ask-record]")).toContainText(
+        "A correction saved before placement."
+      );
+      await early.getByRole("button", { name: "Write a reply", exact: true }).click();
+      const draft = "A reply kept through older and fresher placement reads.";
+      await early.getByRole("textbox", { name: "Reply", exact: true }).fill(draft);
+      await early.getByRole("textbox", { name: "Reply", exact: true }).evaluate((field) => {
+        if (!(field instanceof HTMLTextAreaElement))
+          throw new Error("the reply box is no textarea");
+        field.setSelectionRange(3, 9, "backward");
+      });
+      expect(oldText.delivered).toBe(false);
+      expect(text.snapshots.filter((snapshot) => snapshot.delivered)).toHaveLength(1);
+      if (destination === "same-document") expect(text.snapshots).toHaveLength(2);
+      text.release();
+      if (destination === "different-document") {
+        const remountText = await computedSnapshot(text, 2);
+        const remountData: ArtifactText = JSON.parse(remountText.body.toString());
+        expect(remountData.asks?.find((ask) => ask.block_id === seeded.blockId)).toMatchObject({
+          answer: "A correction saved before placement.",
+          selected: ["Mirrors first"],
+        });
+        text.releaseRefreshes();
+      }
+      const placed = placedDecision(pane, seeded.blockId, seeded.askId);
+      await expect(placed).toContainText("A correction saved before placement.");
+      expect(oldText.delivered).toBe(true);
+      if (destination === "same-document") {
+        expect(text.snapshots.filter((snapshot) => snapshot.delivered)).toHaveLength(2);
+      } else {
+        expect(
+          text.snapshots.filter((snapshot) => snapshot.delivered).length
+        ).toBeGreaterThanOrEqual(3);
+      }
+      await expect(placed.getByRole("button", { name: "Change answer" })).toBeVisible();
+      await expect(page.locator(`[data-inbox-row="${seeded.row}"]`)).toHaveAttribute(
+        "data-inbox-selected",
+        "true"
+      );
+      const reply = placed.getByRole("textbox", { name: "Reply", exact: true });
+      await expect(reply).toHaveValue(draft);
+      expect(await caretOf(reply)).toEqual({ caret: [3, 9, "backward"], focused: true });
+      expect(rooms()).toEqual([seeded.artifactId]);
+      const placementReadsBeforeRefresh = text.snapshots.map((snapshot, response) => ({
+        ...responseEvidence(snapshot),
+        computedBeforeAnswer: response < 2,
+        response,
+      }));
+      text.releaseRefreshes();
+      await expect.poll(() => text.snapshots.every((snapshot) => snapshot.delivered)).toBe(true);
+      await expect(placed.locator("[data-ask-record]")).toContainText(
+        "A correction saved before placement."
+      );
+      await expect(reply).toHaveValue(draft);
+      expect(await caretOf(reply)).toEqual({ caret: [3, 9, "backward"], focused: true });
+      await expect(page.locator(`[data-inbox-row="${seeded.row}"]`)).toHaveAttribute(
+        "data-inbox-selected",
+        "true"
+      );
+      await placementEvidence(info, "early-change-answer", {
+        advancedTo: nextRow,
+        destination,
+        placementAdmissionResponse: destination === "same-document" ? 1 : 2,
+        draft,
+        placementTextReads: text.snapshots.length,
+        placementReadsBeforeRefresh,
+        document: responseEvidence(oldDocument),
+        olderAsk,
+        stored,
+        text: responseEvidence(oldText),
+      });
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+async function storedAskReply(seeded: DecisionFixture, body: string) {
+  const read = await getAsk(seeded.askId);
+  const reply = read.replies?.find((reply) => reply.body === body);
+  expect(reply, "the early send is stored under this decision").toBeDefined();
+  expect(reply).toMatchObject({
+    artifact_id: null,
+    ask_id: seeded.askId,
+    issue_key: seeded.issueKey,
+    reply_to: null,
+  });
+  expect(reply?.deliveries ?? []).toEqual([]);
+  return reply;
+}
+
+for (const send of ["primary", "menu"] as const) {
+  // SLOW(>=2s): a question back commits through the real comment writer while presentation stays held.
+  test(`early actions: Ask back through its ${send} stores the decision target and survives placement`, async ({
+    browser,
+  }, info) => {
+    const seeded = await seedDecision(`ask-back-${send}`);
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const { early, pane, release } = await openEarlyDecision(page, seeded);
+      const box = early.locator("[data-ask-answer]");
+      await early.locator("[data-ask-card]").focus();
+      await page.keyboard.press("b");
+      await expect(early.getByText("Write something first.")).toBeVisible();
+      expect((await getAsk(seeded.askId)).replies ?? []).toHaveLength(0);
+      const body = `Which mirror do you mean, through the ${send}?`;
+      await box.fill(body);
+      if (send === "menu") {
+        await early.getByRole("radio", { name: "Ledger first", exact: true }).click();
+        await pressMenuItem(early, "ask-back");
+      } else {
+        await early.getByRole("button", { name: "Ask back", exact: true }).click();
+      }
+      await expect(box).toHaveValue("");
+      await expect(early).toContainText(body);
+      const stored = await storedAskReply(seeded, body);
+      expect((await getAsk(seeded.askId)).ask.state).toBe("open");
+      await expect(pane.locator("[data-inbox-placed]")).toHaveCount(0);
+      release();
+      const placed = placedDecision(pane, seeded.blockId, seeded.askId);
+      await expect(placed).toContainText(body);
+      await expect(placed.locator("[data-ask-answer]")).toHaveValue("");
+      await placementEvidence(info, `early-ask-back-${send}`, { stored });
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): the early settled thread sends a reply and retains a second draft and its open fold through placement.
+test("early actions: settled-thread replies and header copies retain their targets through placement", async ({
+  browser,
+}, info) => {
+  const seeded = await seedDecision("settled-early", true);
+  for (const index of [1, 2, 3, 4]) {
+    await createComment(
+      seeded.issueKey,
+      { ask_id: seeded.askId, body: `An earlier settled reply ${index}.` },
+      asSession()
+    );
+  }
+  const before = await getAsk(seeded.askId);
+  const newest = before.replies?.at(-1);
+  if (newest === undefined) throw new Error("the settled thread has no seeded reply");
+  await markThreadRead(seeded.askId, newest.created_at);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const copied = await recordClipboard(page);
+    const { early, pane, release } = await openEarlyDecision(page, seeded);
+    await early.getByRole("button", { name: "Show 3 earlier replies" }).click();
+    await expect(early.locator("[data-reply]")).toHaveCount(5);
+    await early.getByRole("button", { name: "Write a reply", exact: true }).click();
+    const box = early.getByRole("textbox", { name: "Reply", exact: true });
+    const body = "An actual settled reply before presentation.";
+    await box.fill(body);
+    await early.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(box).toHaveValue("");
+    await expect(early).toContainText(body);
+    const stored = await storedAskReply(seeded, body);
+    const reference = `dispatch://${seeded.issueKey}/ask/${seeded.askId}`;
+    await early.getByRole("button", { name: `Copy reference ${reference}`, exact: true }).click();
+    const replyReference = `dispatch://${seeded.issueKey}/comment/${stored?.id}`;
+    await early
+      .getByRole("button", { name: `Copy reference ${replyReference}`, exact: true })
+      .click();
+    await expect.poll(copied).toEqual([reference, replyReference]);
+    await box.fill("A second settled draft.");
+    await box.evaluate((field) => {
+      if (!(field instanceof HTMLTextAreaElement)) throw new Error("the reply box is no textarea");
+      field.setSelectionRange(2, 7, "backward");
+    });
+    await expect(pane.locator("[data-inbox-placed]")).toHaveCount(0);
+    release();
+    const placed = placedDecision(pane, seeded.blockId, seeded.askId);
+    await expect(placed).toContainText(body);
+    await expect(placed.locator("[data-reply]")).toHaveCount(6);
+    const placedBox = placed.getByRole("textbox", { name: "Reply", exact: true });
+    await expect(placedBox).toHaveValue("A second settled draft.");
+    expect(await caretOf(placedBox)).toEqual({ caret: [2, 7, "backward"], focused: true });
+    await placementEvidence(info, "early-settled-reply", { copied: await copied(), stored });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Define and Rewrite call the real server/model boundary before the document is released.
+test("early actions: Define and Rewrite execute while presentation is held and keep their results", async ({
+  browser,
+}, info) => {
+  const seeded = await seedDecision("word-actions");
+  const rewritten = "Do the ledger or the mirrors move before the other service?";
+  await setModelRules([
+    defineRule("Ledger first", "Move the ledger before the mirrors.", []),
+    rewriteRule(await keptRewrite(seeded.askId, () => rewritten)),
+  ]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const copied = await recordClipboard(page);
+    const { early, pane, release } = await openEarlyDecision(page, seeded);
+    const reference = `dispatch://${seeded.issueKey}/ask/${seeded.askId}`;
+    await early.getByRole("button", { name: `Copy reference ${reference}`, exact: true }).click();
+    await expect.poll(copied).toEqual([reference]);
+    await selectWords(early.locator("fieldset").first(), "Ledger first");
+    const defined = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/api/v1/definitions"
+    );
+    await pressMenuItem(early, "define");
+    const definitionResponse = await defined;
+    expect(definitionResponse.ok()).toBe(true);
+    expect(definitionResponse.request().postDataJSON()).toEqual({
+      ask_id: seeded.askId,
+      words: ["Ledger first"],
+    });
+    await expect(page.locator("[data-define-popover]")).toContainText(
+      "Move the ledger before the mirrors."
+    );
+    const definitions = await listMyDefinitions();
+    expect(definitions.items).toHaveLength(1);
+    await page.keyboard.press("Escape");
+    await pressMenuItem(early, "rewrite");
+    await expect(badgeOf(early)).toHaveText("Rewritten", { timeout: 20_000 });
+    await expect
+      .poll(async () => (await getArtifactText(seeded.artifactId)).markdown)
+      .toContain(rewritten);
+    await badgeOf(early).click();
+    await expect(badgeOf(early)).toHaveText("Original");
+    await expect(early.locator("[data-ask-card] [data-ask-question]")).toContainText(
+      DECISION_QUESTION
+    );
+    await badgeOf(early).click();
+    await expect(badgeOf(early)).toHaveText("Rewritten");
+    const stored = (await getAsk(seeded.askId)).ask;
+    expect(stored.state).toBe("open");
+    expect(stored.rewrite).toMatchObject({ state: "rewritten" });
+    await expect(pane.locator("[data-inbox-placed]")).toHaveCount(0);
+    release();
+    const placed = placedDecision(pane, seeded.blockId, seeded.askId);
+    await expect(placed).toBeVisible();
+    await expect(pane.locator(`[data-dispatch-ask-block="${seeded.blockId}"]`)).toContainText(
+      rewritten
+    );
+    await expect(badgeOf(placed)).toHaveText("Rewritten");
+    await placementEvidence(info, "early-word-actions", { definitions, stored });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): header recipient removals write the actual follower/subscriber targets before placement.
+test("early actions: the asker header copies its handles and removes only the chosen recipients", async ({
+  browser,
+}, info) => {
+  const seeded = await seedDecision("header-early", false, true);
+  await createComment(
+    seeded.issueKey,
+    { ask_id: seeded.askId, body: "The reviewer follows this ordinary decision." },
+    asSession(OTHER_SESSION)
+  );
+  const watcher = "placement-watcher";
+  await setLiveSessions([
+    THREAD_SESSION,
+    OTHER_SESSION,
+    { session_id: watcher, title: "Placement watcher" },
+  ]);
+  await setInterests([
+    { session_id: watcher, topics: [`notifications.dispatch.issue.${seeded.issueKey}.>`] },
+  ]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const copied = await recordClipboard(page);
+    const { early, pane, release } = await openEarlyDecision(page, seeded);
+    await early.locator('[data-control="panel-trigger"]').click();
+    const header = page.getByRole("dialog").filter({
+      has: page.getByRole("button", { name: `Copy session ID ${THREAD_SESSION.session_id}` }),
+    });
+    for (const name of [
+      `Copy session ID ${THREAD_SESSION.session_id}`,
+      "Copy session title Placement planner",
+      "Copy tmux target placement:1.2",
+    ]) {
+      await header.getByRole("button", { name, exact: true }).click();
+    }
+    await expect
+      .poll(copied)
+      .toEqual([THREAD_SESSION.session_id, "Placement planner", "placement:1.2"]);
+    const recipients = header.getByRole("region", { name: "Recipients", exact: true });
+    await expect(recipients).toContainText("Reaches 3");
+    await recipients
+      .getByRole("list", { name: "Followers", exact: true })
+      .getByRole("listitem")
+      .filter({ has: page.locator(`[title="${OTHER_SESSION.session_id}"]`) })
+      .getByRole("button", { name: "Unfollow", exact: true })
+      .click();
+    await page
+      .getByRole("dialog", { name: "Unfollow", exact: true })
+      .getByRole("button", { name: "Confirm", exact: true })
+      .click();
+    await expect
+      .poll(async () =>
+        ((await listAskFollowers(seeded.askId)).followers ?? []).map((row) => row.session_id)
+      )
+      .toEqual([THREAD_SESSION.session_id]);
+    await recipients
+      .getByRole("list", { name: "Via issue subscription", exact: true })
+      .getByRole("button", { name: "Unsubscribe", exact: true })
+      .click();
+    await page
+      .getByRole("dialog", { name: "Unsubscribe", exact: true })
+      .getByRole("button", { name: "Confirm", exact: true })
+      .click();
+    await expect(recipients).toContainText("Reaches 1");
+    const subscribers = await page.request.get(`/api/v1/issues/${seeded.issueKey}/subscribers`);
+    expect(subscribers.ok()).toBe(true);
+    expect(await subscribers.json()).toEqual([]);
+    await expect(pane.locator("[data-inbox-placed]")).toHaveCount(0);
+    await early.locator('[data-control="panel-trigger"]').click();
+    await expect(header).toHaveCount(0);
+    release();
+    const placed = placedDecision(pane, seeded.blockId, seeded.askId);
+    await expect(placed).toBeVisible();
+    await placed.locator('[data-control="panel-trigger"]').click();
+    await expect(page.getByRole("region", { name: "Recipients", exact: true })).toContainText(
+      "Reaches 1"
+    );
+    await placementEvidence(info, "early-header-actions", {
+      copied: await copied(),
+      followers: (await listAskFollowers(seeded.askId)).followers,
+      subscribers: await subscribers.json(),
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+for (const action of ["decline", "hand-on"] as const) {
+  // SLOW(>=2s): a terminal early action writes the real decision and legitimately advances the selected row.
+  test(`early actions: ${action} commits its outcome before presentation is released`, async ({
+    browser,
+  }, info) => {
+    const seeded = await seedDecision(`terminal-${action}`);
+    const next = await createAsk(seeded.issueKey, { question: "Which action comes next?" });
+    const bob = await asUser(browser, "bob");
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const { early, pane, release } = await openEarlyDecision(page, seeded);
+      await pressMenuItem(early, action);
+      if (action === "decline") {
+        const dialog = page.getByRole("dialog", { name: "Decline to answer", exact: true });
+        await dialog.getByRole("textbox").fill("Proceed without my answer.");
+        await dialog.getByRole("button", { name: "Decline to answer", exact: true }).click();
+      } else {
+        await page
+          .getByRole("dialog", { name: "Hand this question to", exact: true })
+          .locator('[data-ask-hand-on-person="bob"]')
+          .click();
+      }
+      await page.mouse.move(0, 0);
+      await expect(page.locator(`[data-inbox-row="${next.id}"]`)).toHaveAttribute(
+        "data-inbox-selected",
+        "true"
+      );
+      const stored = (await getAsk(seeded.askId)).ask;
+      if (action === "decline") {
+        expect(stored).toMatchObject({
+          resolution: {
+            actor: { id: "alice", kind: "user" },
+            kind: "declined",
+            reason: "Proceed without my answer.",
+          },
+          state: "resolved",
+        });
+      } else {
+        expect(stored).toMatchObject({
+          asked_of: "bob",
+          asked_of_by: "alice",
+          state: "open",
+          waiting_on_person: "bob",
+        });
+        expect((await getInbox({ login: "bob" })).map((ask) => ask.id)).toContain(seeded.askId);
+      }
+      release();
+      await expect(pane).toContainText("Which action comes next?");
+      await expect(page.locator(`[data-inbox-row="${next.id}"]`)).toHaveAttribute(
+        "data-inbox-selected",
+        "true"
+      );
+      expect((await getAsk(seeded.askId)).ask).toEqual(stored);
+      if (action === "hand-on") {
+        const receivingPage = await bob.newPage();
+        await holdReadMarks(receivingPage);
+        await receivingPage.goto("/");
+        await selectInboxRow(receivingPage, seeded.askId);
+        const received = placedDecision(inboxPane(receivingPage), seeded.blockId, seeded.askId);
+        await expect(received.locator("[data-ask-handed-on]")).toContainText("handed on by alice");
+        await expect(
+          received.getByRole("radio", { name: "Ledger first", exact: true })
+        ).toBeEnabled();
+      }
+      await placementEvidence(info, `early-${action}`, { selected: next.id, stored });
+    } finally {
+      await bob.close();
+      await alice.close();
+    }
+  });
+}
 
 /** A pre-mortem whose retained questions hold decision block `blockId`, the shape the
  *  conversion that retires a document reads. */
