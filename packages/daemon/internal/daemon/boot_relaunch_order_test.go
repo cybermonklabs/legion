@@ -185,7 +185,7 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 	r.wantNextTurn(n)
 }
 
-// A restart places each queue's relaunches in the rank admission reads of their issues
+// A restart places each queue's relaunches in the rank of their issues
 // (supervise.Deps.IssueRank), and the relaunches of one rank in the order their work was owed:
 // claims[i] is the tester of LEGION-(i+1), its work owed i+1 minutes before the rig's start, so the
 // owed order alone lets claims[3] out first. A pass that placed by owed order alone, or joined its
@@ -207,6 +207,48 @@ func TestABootPlacesRelaunchesInTheRankOfTheirIssues(t *testing.T) {
 
 	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims))); len(refused) != 0 {
 		t.Fatalf("the relaunch refused %v", refused)
+	}
+
+	r.wantSpawned()
+	for turn, i := range []int{1, 2, 0, 3} {
+		r.wantWaitingAt(i, turn+1)
+	}
+	r.wantNextTurn(n + 1)
+}
+
+// The places a refused release kept go back to the claims of the retry in the rank of their issues:
+// the store refuses all four releases at the boot, whose pass placed the claims in rank order
+// (TestABootPlacesRelaunchesInTheRankOfTheirIssues), and the retry, before any turn, hands the
+// kept places out again, the earliest to the claim of the highest rank. A retry that handed them
+// out in owed order alone gives the earliest place to claims[3], the lowest-ranked claim owed
+// longest.
+func TestABootRetryHandsTheKeptPlacesOutInTheRankOfTheirIssues(t *testing.T) {
+	t.Parallel()
+	const n = 4
+	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}
+	r := newBootRig(t, n, store)
+	ranks := map[string]wakepace.Rank{
+		"LEGION-1": {Ranked: true, Band: 3, Board: "a"},
+		"LEGION-2": {Ranked: true, Band: 1, Board: "b"},
+		"LEGION-3": {Ranked: true, Band: 3, Board: "a"},
+		"LEGION-4": {Ranked: true, Band: 3, Board: "c"},
+	}
+	r.sup.deps.IssueRank = func(_ context.Context, issue string) (wakepace.Rank, error) { return ranks[issue], nil }
+	if _, out := r.pacer.Join(wakepace.Second, wakepace.Rank{}).Let(); !out {
+		t.Fatal("the fresh pacer's first place waits, want it let out at its join")
+	}
+	store.refuse = map[claim.Token]bool{}
+	for _, c := range r.claims {
+		store.refuse[c.Token] = true
+	}
+
+	refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims)))
+	if len(refused) != n {
+		t.Fatalf("the relaunch refused %v, want all %d claims", refused, n)
+	}
+	r.clock.advance(bootRigProbe)
+	if again := r.s.launchUnfinished(context.Background(), refused); len(again) != 0 {
+		t.Fatalf("the retry refused %v", again)
 	}
 
 	r.wantSpawned()

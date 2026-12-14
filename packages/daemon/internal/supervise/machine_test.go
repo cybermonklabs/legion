@@ -900,8 +900,8 @@ func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
 		h, sent := crash(t)
 		h.advance(pastARestartsBound)
 		again := h.wantPrompts(2)[1]
-		if stored, ok := h.store.delivery(testToken); again.DeliveryID == sent.DeliveryID || !ok || stored.ID != again.DeliveryID {
-			t.Errorf("sent again %+v with the stored delivery %+v (held %t), want the task sent under the new id it is stored under", again, stored, ok)
+		if stored, ok := h.store.delivery(testToken); again.DeliveryID != sent.DeliveryID || !ok || stored.ID != again.DeliveryID {
+			t.Errorf("sent again %+v with the stored delivery %+v (held %t), want the task sent under its id %s", again, stored, ok, sent.DeliveryID)
 		}
 	})
 }

@@ -1451,10 +1451,10 @@ type SuperviseRequest struct {
 	// steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
 	// Branch is the start's task branch, where it is not the issue's own: the branch of the plan
-	// task of a phase start (workflow's nameStartBranch), whose working copy its delivery adopts,
-	// or of the retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery
-	// adopts none and names it as the branch it works on (supervise.Delivery.BranchOf). Empty means
-	// the issue's own branch.
+	// task of a phase start (workflow's nameStartBranch), whose working copy the role makes by the
+	// `legion working-copy` line its task opens with, or of the retro beside the merge (workflow's
+	// handRetroTask), a task of no phase whose delivery names it as the branch it works on
+	// (supervise.Delivery.BranchOf). Empty means the issue's own branch.
 	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
@@ -1733,11 +1733,12 @@ type SuperviseRequest struct {
 	// a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
-	// StartAt is where a phase worker's start of a next change starts the working copy before the
-	// task reaches its role: the machine asks the role's shim to start the working copy at the
-	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
-	// change whose start merge names a merge (Issue.NextChangeStart) carries it until the issue's
-	// mark says the start at the branch ran in that generation (Issue.BranchStartedGeneration,
+	// StartAt is where a phase worker's start of a next change starts the working copy before its
+	// role changes a file: the task's first line names `legion working-copy`, which the role runs
+	// to start the working copy at the branch the merge moved (supervise's workingCopyLine). Every
+	// start of a phase worker on a next change whose start merge names a merge
+	// (Issue.NextChangeStart) carries it until the issue's mark says a task of that generation was
+	// sent with that start (Issue.BranchStartedGeneration,
 	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
 	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
 	// run before merged nothing in the issue's own repository among them.
@@ -4845,9 +4846,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // the merged head holds, and does not hold the base, which the daemon left where it stands
 // (internal/daemon's startBranchAtBase, branchLeftNotice); a start of the change that knows no head
 // of the merge its branch starts from, which waits until that head is recorded or read
-// (internal/daemon's noStartMergedHead); and a task of the change, written before the generation's
-// start at the branch ran, whose start of the working copy at the branch the shim refused
-// (internal/daemon's startAtRefused, once for each claim and task), which waits. No earlier release
+// (internal/daemon's noStartMergedHead). No earlier release
 // decodes it, so block A of the done-by-checks migration deletes its unsent rows.
 //
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,

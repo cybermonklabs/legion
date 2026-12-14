@@ -567,7 +567,7 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	switch {
 	// The real store tells the two refusals of a delete that removed no row apart, because its
 	// table is keyed on the claim: nothing stored under the claim is the retirement it has
-	// already made, and a delivery stored under another id is a write that rotated the id and
+	// already made, and a delivery stored under another id is a write of another delivery that
 	// committed after its answer was lost.
 	case !ok:
 		s.mu.Unlock()
@@ -1006,6 +1006,27 @@ func rootClaim() Claim {
 	}
 }
 
+// controllerClaim is the project controller's claim, queued: the controller role, its token, and no
+// issue and no tree.
+func controllerClaim() Claim {
+	return Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
+}
+
+// testerToken and testerClaim are the tester of the implementer's own issue (queuedClaim): two
+// roles of one issue, and so of the one jj workspace its roles share.
+const testerToken claim.Token = "legion-LEGION-209-tester"
+
+func testerClaim() Claim {
+	return Claim{
+		Token:   testerToken,
+		Project: "legion",
+		Tree:    "LEGION-208",
+		Issue:   "LEGION-209",
+		Role:    claim.RoleTester,
+		State:   StateQueued,
+	}
+}
+
 // newHarness is a machine over a queued claim the store already holds, as the spawn route would
 // leave it.
 func newHarness(t *testing.T) *harness {
@@ -1195,13 +1216,16 @@ func (h *harness) promptInTurn() string {
 	return delivery
 }
 
-// outstanding is every prompt of the pending task the machine waits on a result for
-// (Machine.outstanding), read under the machine's lock, since a send's goroutine may be handling
-// its acknowledgement.
+// outstanding is the prompt of the pending task the machine waits on a result for
+// (Machine.outstanding), as its one id or none, read under the machine's lock, since a send's
+// goroutine may be handling its acknowledgement.
 func (h *harness) outstanding() []string {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
-	return h.m.outstanding.ids()
+	if o := h.m.outstanding; o != nil {
+		return []string{o.id}
+	}
+	return nil
 }
 
 func (h *harness) must(ev Event) {
@@ -1496,15 +1520,6 @@ func waitFor(t *testing.T, what string, ch <-chan string) string {
 }
 
 var errBoom = errors.New("boom")
-
-// adoptRefusal is the shim answering an adoption `ok: false`, as that answer reaches the machine
-// from the stream: an error that is runtime.ErrAdoptRefused (stream.RefusedError.Is) and carries
-// the shim's own words, which the refusal's log line names. The sentinel is passed in from here
-// rather than scripted on the runtime double, so what a test drives is the error the connection
-// really returns.
-func adoptRefusal(reason string) error {
-	return fmt.Errorf("worker-stream: %s refused adopt-working-copy: %s: %w", testToken, reason, runtime.ErrAdoptRefused)
-}
 
 // fakeEnroller is the broker as the machine sees it: it records every enrollment and revocation,
 // mints ids, and fails what the test told it to. It verifies the pod token's expiry against now

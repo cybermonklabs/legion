@@ -1304,7 +1304,7 @@ The flag picks the directory and nothing else: it grants no permission and adds 
 A fresh launch's `--session-id <id>` names an id the runtime chose just then, which no stored session holds, so it resumes nothing and carries no such flag.
 
 A pod this daemon makes runs the configured image, which the image probe held to `omp-resume-in-cwd=taken`.
-The known-support threshold is the `task-branch-adoption` entry (`api.DaemonAPITaskBranchAdoption`, already read as `Contracts.TaskBranch`).
+The known-support threshold is the `task-branch-adoption` entry (`api.DaemonAPITaskBranchAdoption`, read as `Contracts.ResumeInCWD`).
 Its worker image pins Oh My Pi `18.18.6-sami.20261203-095017`, which takes the option, and the image probe requires the image's plugin to declare the maker's own contract.
 Every later pin also takes the option.
 So a pod alive at rollout whose maker is recorded at or above that entry resumes with the flag, even on another image than the configured one.
@@ -1843,7 +1843,7 @@ No other process of the role passes the check:
 
 - An orphan that runs `legion worker-shim` is younger than the real shim, and the check takes the oldest.
 
-- The shim's other direct children (the secrets renewer, the working copy's adoption, the CodeGraph warm-up) run other executables.
+- The shim's other direct children (the secrets renewer, the CodeGraph warm-up) run other executables.
   Oh My Pi's own helpers are its children, not the shim's.
 
 The start command names the agent's executable as `agentExecutable` (`shimwire.LauncherStart.AgentExecutable`).
@@ -1939,7 +1939,7 @@ The answer says whether the session was shortened and, when it was not, why
 Neither of the daemon's two sentences resets the claim's run of provider errors, since neither says the session was shortened.
 A task whose prompt Oh My Pi had accepted when the compaction was asked for is sent once: the handoff aborts no turn, so that prompt's turn is the task's.
 So is a prompt that reaches Oh My Pi while the handoff runs: Oh My Pi parks it until the handoff ends, and the daemon keeps a send whose prompt it wrote and whose wait ran out meanwhile as the task's prompt rather than sending it again.
-A send that runs out before its prompt is written, such as an adoption of the working copy that times out, sent nothing, so the task stays owed and goes at the next send.
+A send that runs out before its prompt is written sent nothing, so the task stays owed and goes at the next send.
 The command's `--wait` bounds the whole call, one minute by default, as it does for every `legion claims` command, and the daemon goes on with a compaction that outlasts it.
 The daemon bounds that model call over the whole transcript at ten minutes (`runtime.CompactTimeout`).
 While it runs the claim reads `working`, the daemon's one word for a busy agent, so the ladder's re-send and any newer task wait for its end, a second compaction is refused in its own words, and a fresh session is refused `CLAIM_IN_A_TURN`, since a claim whose session is being compacted is read before its process and the compaction in flight owns what becomes of its agent.
@@ -3129,8 +3129,8 @@ The patch that suspends the pod also names it on the Sandbox, as the `legion.dev
 one merge patch, so a suspension the API server refuses names nothing and every other annotation of the Sandbox stays.
 Once the named pod is being deleted or is gone, the runtime reports each role recorded in it as displaced.
 When its cached copy of the Sandbox does not name the pod yet, it reads the Sandbox from the API server before it reports the end, and reports it uncertain, to be read again, if that read fails.
-The supervisor then resumes the role's session in the new pod at once where its claim owes work: its step is open and wants its agent, or it holds a task its agent has not confirmed.
-A claim that owes nothing is not relaunched: its process is let go with its session kept, as the daemon's own suspension, and the next start or delivery of its step starts it (`supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for the next start of its step`).
+The supervisor then resumes the role's session in the new pod at once where its claim owes work: it is the project controller's; its step is open and wants its agent, a wait the agent declared there included; it is the architect of an issue in the workflow whose tree runs; or it holds a task its agent has not confirmed.
+A claim that owes nothing is not relaunched: its process is let go with its session kept, as the daemon's own suspension, and the daemon's next start of the role starts it (`supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for its next start`).
 It charges neither a launch failure nor a death.
 A turn the role was in is lost: its task goes back to waiting and is sent again once the session resumes, as a moved address's relaunch does, and that task is work the claim owes, so the claim is relaunched.
 The annotation lives on the Sandbox, so a daemon restarted mid-replacement reads it as well.
@@ -3336,9 +3336,9 @@ where handed_over_from <> '' and memory_drawn_at is null
 **The issue key in a pane's commits (daemon API contract 52).**
 A release at contract 52 tells a pane the issue key it stamps into its commits, `LEGION_ISSUE_TRAILER`, whenever `projects.<KEY>.commit_issue_trailer_repos` names the repository that pane works:
 the pane's jj then appends a `Dispatch: <KEY>` line to every commit made in any jj workspace of the clone the pane's workspace belongs to, after the `Omp-Session:` and `Legion-Role:` lines it appends to every commit, so a squash landing that branch carries the issue key in its message.
-In a Kubernetes issue pod that clone is the pod's own, so its workspaces are the issue's working copy and, from the release that adopts a task's branch on, each task's working copy beside it.
+In a Kubernetes issue pod that clone is the pod's own, so its workspaces are the issue's working copy and each task's working copy beside it.
 Under tmux it is the one clone of the repository on the host, and every issue's working copy of that repository is a workspace of it, so a commit the pane makes in another issue's working copy of that repository carries this pane's key too.
-The scope cannot be narrower there: jj matches it as a path prefix, and a task's working copy, from that release on, sits beside the issue's under a name of its own, as every other issue's working copy does.
+The scope cannot be narrower there: jj matches it as a path prefix, and a task's working copy sits beside the issue's under a name of its own, as every other issue's working copy does.
 `legion.yaml` names no other repository of the project, since the daemon takes each issue's repository from Dispatch, and this key names repositories of its own:
 a pane stamps the commit when its launch's repository is one of the names, and the daemon compares the list with nothing at boot, so a misspelled name stamps no commit and no line says so.
 The variable is the runtime's own under both runtimes, so `runtime.kubernetes.pod.env` and `runtime.tmux.pane_env` are refused for setting it, and a pane of a repository the key does not name is told nothing and carries the session and role lines alone.
@@ -3916,7 +3916,7 @@ A release that breaks a pod with no record raises the floor above the first floo
 A release that raises no floor reaches each running issue pod at its idle release, when the issue's next pod is made on the configured image ([Idle release](#idle-release)).
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ("Pinning a release that drops what a running pod still uses" above).
 
-The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
+The contract floor is the `stable-delivery-id` entry (id 20261214145907): a pod an earlier release made runs a worker shim that forgets a delivery only at a refusal and keeps no result, so it would answer a provider error's retry, or a send after a turn that ran none, from its record under the task's one delivery id.
 The reviewer starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
 Fresh and resumed reviewers use the ordinary workspace launch and backend session-resume paths.
 The reviewer can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
@@ -5515,7 +5515,7 @@ The 3 s are `roleNamespaceDrain` and a second more, which the launcher passes th
 A session process that shows the sign before it leaves, as an agent that the kernel stopped does while it is a zombie its shim has not reaped, is named as any process is.
 Where a session process of its role, that process itself among them, has left by the time the pass that would name it looks for those processes, it is set aside instead, and its kill ends on the `killed unnamed` line, unless a pass names another process in its place within the rule's one limit, as above.
 
-The classifier counts every direct child of the shim as a session process, by its place in the tree: the agent, and the shim's other direct children, the secrets renewer, the working copy's adoption and the CodeGraph warm-up, alike.
+The classifier counts every direct child of the shim as a session process, by its place in the tree: the agent, and the shim's other direct children, the secrets renewer and the CodeGraph warm-up, alike.
 Where one of those ends by itself, the watch names no process of its role for the rest of that wait either.
 That costs kills left unnamed, and a wrong name only within the rule's one limit ("What the sign does not show", below).
 
@@ -6633,7 +6633,7 @@ Every pod runs:
     An issue pod given a lower `cpu_request` or `memory_request` is `Burstable` and carries the annotation not at all:
     it asks GKE Autopilot for no extended run time, so Autopilot gives it no node of its own, and the pod shares a node and bursts ([Issue sizing](#issue-sizing-one-reservation-per-pod), "Guaranteed or Burstable").
     What such a pod gives up is the seven-day protection, since the cluster may end it to repack a node, and the work its roles did not push goes with that pod's disk unless the disk is a kept volume;
-    what it keeps is its roles, because the daemon continues every role of a pod the cluster ended in that role's own session, with no death charged and no launch failure, however often the cluster ends it, except for the pod's own ends, an `Evicted` end with no `DisruptionTarget` condition and a node-pressure eviction whose kubelet message names a container of the pod using more memory, or more ephemeral storage, than it requested, which are not read as ends from outside the pod and are counted as a stop of each role's process ([The disk dies with its pod](#the-disk-dies-with-its-pod), "What ended the pod", which also says what becomes of disk use in the pod's `emptyDir` volumes);
+    what it keeps is its roles, because the daemon continues every role that owes work, of a pod the cluster ended, in that role's own session, with no death charged and no launch failure, however often the cluster ends it, except for the pod's own ends, an `Evicted` end with no `DisruptionTarget` condition and a node-pressure eviction whose kubelet message names a container of the pod using more memory, or more ephemeral storage, than it requested, which are not read as ends from outside the pod and are counted as a stop of each role's process ([The disk dies with its pod](#the-disk-dies-with-its-pod), "What ended the pod", which also says what becomes of disk use in the pod's `emptyDir` volumes);
 
   - on GKE Autopilot this second annotation also adds a required node affinity (`cloud.google.com/extended-duration-pods`) and gives the pod a node of its own whenever possible, which usually costs each pod it creates (an issue's first launch, or a relaunch that replaces the pod) a fresh node and a cold image pull ([Image size and pull time](#image-size-and-pull-time));
 
@@ -8091,7 +8091,7 @@ The first ends a role's agent, its Oh My Pi process (`rule=agent`, `endAgent`).
 The agent is the oldest direct child of the role's shim whose executable matches the one the launcher expects for that generation (`resolveAgentExecutable`, `roleAgent`).
 For a marked Oh My Pi installation wrapper, the expected executable is `omp.real`.
 So a start wrapper that has not run `exec` yet is no agent, and a Claude Code role has none: its shim's child is `legion claude-bridge`, a Legion process.
-Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, the CodeGraph warm-up, the agent-secrets renewer, the working copy's adoption, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
+Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, the CodeGraph warm-up, the agent-secrets renewer, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
 The agent stays protected ("What it protects, and why", below): the order of ends never chooses it, and this rule alone ends it.
 Its base is its size in the stay's base scan, the first scan of every process, of any trigger, that started in the stay and finished ("The lines", below), counted as that scan counts a size, its `smaps` with the memfds it holds by a descriptor and no process maps, whatever the `processes` line's floor and cap leave out.
 The stay begins at its first reading at or above the band's start and ends at its first reading below it, so neither a dip below the mark in the band nor a give-up ends it, and its bases go with it.
@@ -8144,7 +8144,7 @@ In each role it protects:
 
 - the role's shim, the oldest direct child of that `role-init` that is the launcher's own executable run as `worker-shim`;
 
-- every direct child of the shim but the CodeGraph warm-up: the agent, whether its start wrapper has run `exec` yet or not, the agent-secrets renewer and the jj of the working copy's adoption;
+- every direct child of the shim but the CodeGraph warm-up: the agent, whether its start wrapper has run `exec` yet or not, and the agent-secrets renewer;
 
 - Oh My Pi's helpers, each reached from the agent through a chain of helpers:
   a process that runs the agent's own executable with a first argument that starts `__omp_worker_`, except `__omp_worker_js_eval_process`, the kernel of Oh My Pi's JavaScript eval tool, which runs the code the agent writes, and whose parent is the agent or another such helper.
@@ -8671,7 +8671,7 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   the same name, a new uid, the new pod as its owner.
   Nothing waits for a detach, since the replacement mounts no volume the pod it replaces held, so the `FailedAttachVolume` and `Multi-Attach` events a reattached `ReadWriteOnce` volume used to produce do not arise for an issue's disk.
   Its role launchers' first hello binds the role Secrets to it, so the roles' next launches keep it rather than replace it again ([The daemon's Kubernetes request rate](#the-daemons-kubernetes-request-rate)).
-  The daemon reads what ended the pod and logs that reading, continues the roles of such a pod uncharged where it read the end as one from outside the pod, and counts the end as a stop of each role's process where it did not (below).
+  The daemon reads what ended the pod and logs that reading, continues the roles of such a pod that owe work uncharged where it read the end as one from outside the pod, and counts the end as a stop of each role's process where it did not (below).
 
 **What ended the pod.**
 The daemon reads what ended each watched pod where its informer delivers the end, and writes one line for the reading that decides the end, the daemon's own end or one from outside the pod (below), whether the first event of the end made that reading or a later event read the end again (`captureEndReading`, `internal/runtime/sandbox/end_reading.go`):
@@ -8706,7 +8706,7 @@ The daemon keeps each reading for as long as the pod stays in its informer's sto
 That is for a node that fails: its pods stay in the store under their deletion timestamps through the taint manager's evictions and the node's grace, which can run well past ten minutes, and no role of such a pod is judged for its end until the pod has left the store or its Sandbox holds a new pod.
 A later event of the same pod, such as a second eviction, leaves an end read from outside the pod, or as the daemon's own, as it was read; it reads again only an end of neither reading, so that end is read as it would have been had all its facts come in one event.
 An end the informer never saw is read neither way: a pod deleted while the daemon was restarting, since the readings are held in memory alone, or a pod the informer saw only while it was `Running`, because its watch missed the deletion and the relist that followed found the pod gone or replaced.
-An end from outside the pod that the daemon read is continued uncharged however each later report of that role's process is read, because the daemon keeps a record of that end from its first reading.
+An end from outside the pod that the daemon read is charged nothing, and relaunched where its claim owes work, however each later report of that role's process is read, because the daemon keeps a record of that end from its first reading.
 A restarted daemon does the same where that record reached the daemon's store, whichever of the runtime's report of the ended pod and the boot's relaunch reaches each role first.
 The record goes into the store with any write of the role's claim.
 Where no write of the claim reached the store between the end and the restart, the new daemon continues the role uncharged only if it reads the end again as one from outside the pod, and otherwise counts the end as a stop of the role's process as an end of neither reading is (below): one death where the role held a task or a turn, and a task the role held is still sent to it again.
@@ -8727,17 +8727,17 @@ Where that result was a clean one the daemon has not taken since it last started
 An earlier end that a prompt run to its result told is not told again where the daemon has taken that result since it last started, and the task sent again then says nothing of an interruption.
 The daemon judges a later end of that process afresh, and the role is told what the same end would tell with no false death before it, so an earlier untold end that the read put back is still told in its own words.
 An end that cut off the role's work tells its cause, and so does a death the daemon tells in plain words, for memory or for the pod's own disk, of a role that holds its task; any other end tells nothing of itself, so where no earlier end is still untold a role that holds a task is sent its task alone, and a role that holds none is not woken.
-An end the daemon first judged its own replacement of the pod stays that replacement: a later report of the pod read neither way, as after a restart that lost the daemon's record of its act, relaunches the role uncharged in its own session, telling it that its pod was replaced where the end cut off its work, on the daemon that judged it and after a restart where a write of the claim carried the record of the replacement into the daemon's store.
+An end the daemon first judged its own replacement of the pod stays that replacement: a later report of the pod read neither way, as after a restart that lost the daemon's record of its act, relaunches the role uncharged in its own session where it owes work (above), telling it that its pod was replaced where the end cut off its work, on the daemon that judged it and after a restart where a write of the claim carried the record of the replacement into the daemon's store.
 
 An end read `pod_end_not_ours`, by either of the two readings above, costs its roles nothing, however often it comes.
-The daemon continues each role of that pod that owes work in that role's own session, charges no death and no launch failure, and sends each role the task it owed again; a role that owes nothing is not relaunched, its session kept for the next start of its step, as a role whose pod the daemon replaced is (above).
+The daemon continues each role of that pod that owes work in that role's own session, charges no death and no launch failure, and sends each role the task it owed again; a role that owes nothing is not relaunched, its session kept for its next start, as a role whose pod the daemon replaced is (above).
 The turn each role was in is lost with the pod, and the task goes back to waiting until that session resumes.
 The daemon keeps no count of these ends, so the tenth in a row costs a role what the first did, whether its agent was ready or still starting and whatever work it held.
 So a pod evicted because a neighbour's memory or disk use drove its node into pressure restarts free each time, since that eviction carries `DisruptionTarget` and its message names no container of the pod over its request.
 That is chosen: the role cannot fix a cause outside its pod, and charging such ends at a limit would only turn a loop of restarts into a claim that runs nothing.
 Such an end ends the turn it interrupted, as a charged death does, since the agent that turn belonged to is gone and never ends it, so a later death of the relaunched agent is not charged against that turn.
-Each claim writes its own line for what it got, at info:
-`supervise: the claim's pod ended from outside it; continued in its own session and charged nothing`, with `starting`, which says whether the claim's agent was still starting when its pod ended, and the `detail` of the reading.
+Each claim writes its own line for what it got, at info, once it is decided:
+`supervise: the claim's pod ended from outside it; continued in its own session and charged nothing`, with `starting`, which says whether the claim's agent was still starting when its pod ended, and the `detail` of the reading; a claim that owes nothing writes `supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for its next start` instead, and a claim whose held suspension the end completes writes neither.
 
 An end of neither reading is one of the pod's own, or one the daemon cannot place.
 An end of neither reading is counted as before this release, as a stop of each role's process the pod ran ([Liveness rules](#liveness-rules)):
@@ -8871,7 +8871,7 @@ A commit that a fetch left visible is no work either: the clone keeps unreachabl
 Nor is a side head that no working copy and no bookmark reaches, although such a head can hold this issue's own unpushed work: that loss goes unnamed, and it is the cost of a read that names no other issue's commits.
 The read is sent the same merged heads as the idle release's read and leaves each and its ancestors out ([Idle release](#idle-release)).
 A read whose merged heads the daemon cannot read from its store is not made, and has failed.
-The read is bounded by `slow_command_timeout_seconds` (300 s by default), the budget the daemon gives the role's shim or the pod's launcher, which an adoption of a working copy also has, and one sweep interval more for the request and its answer; a read that runs out of it has failed.
+The read is bounded by `slow_command_timeout_seconds` (300 s by default), the budget the daemon gives the role's shim or the pod's launcher, and one sweep interval more for the request and its answer; a read that runs out of it has failed.
 The sweep makes its reads one after another after its walk, so each read holds the sweep's later passes for as long as it runs, and a launch into the round's pod makes its read under the pod's launch turn.
 A launcher built before the read says nothing of it in its hello, and the daemon sends it no read.
 For a shim built before the read, see [A pod no reader can read](#a-pod-no-reader-can-read).
@@ -9119,7 +9119,8 @@ it then lives until one of the ends above, and its disk dies with it.
 A role launched while that pod is live, built with that role, and nothing above replaces it starts in that pod and provisions nothing:
 no init container runs, the daemon mints no provisioning token, and the role finds the workspace as the roles before it left it, unpushed work included (`relaunch`, `internal/runtime/sandbox/relaunch.go`, which provisions only inside the branch that replaces the pod;
 `TestRoleStartsShareOneIssuePodAndDoNotReinitializeIt`).
-A role of the deployment that the live pod was built without, or an agent the issue's plan names whose slot the pod was built without, starts in no pod: its start waits on its row (its last error begins `the start waits for its issue's pod: `, and the row's `awaits_pod_since` records the wait) until the pod's update round or its release replaces the pod, and a launch the supervisor makes itself (a resume, a retry or a delivery) is refused `the issue's pod was built without a slot or role this launch needs, or before it could run this task's branch, and only its update round or its release replaces it`, naming the pod and what it was built without (the slot of the claim's agent, the role of its step, or both), as a wait for the pod's round that is charged nothing and tried again every minute.
+A role of the deployment that the live pod was built without, or an agent the issue's plan names whose slot the pod was built without, starts in no pod: its start waits on its row (its last error begins `the start waits for its issue's pod: `, and the row's `awaits_pod_since` records the wait) until the pod's update round or its release replaces the pod, and a launch the supervisor makes itself (a resume, a retry or a delivery) is refused ``the issue's pod was built without a slot or role this launch needs, or before its `legion` could run `legion working-copy`, and only its update round or its release replaces it``, naming the pod and what it was built without (the slot of the claim's agent, the role of its step, or both), as a wait for the pod's round that is charged nothing and tried again every minute.
+A start whose task names a task's own branch, or the start of a next change's working copy at the issue's branch, waits the same way while the live pod was made by a daemon below contract entry `20261214113738` (working-copy-command) or records no maker, whatever image the pod runs: the role runs the `legion working-copy` line its task opens with, and an older pod's `legion` has no such command.
 In an issue's ordinary run that is every role but the first: the first launch creates the pod and the others start into it.
 So only a new or replacement pod provisions afresh, and an agent resumed into a pod created after the one it last worked in finds a workspace newer than its session's last write;
 it is told so before its next turn, by `LEGION_WORKSPACE_RECREATED` and the message its plugin saves from it ([Selecting the store](#selecting-the-store)).
@@ -11068,8 +11069,9 @@ each issue's pod (every role of it alike) and the image probe's.
   The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
-  Each queue is ordered by the rank admission reads of the wake's issue (`Rank`, `issueRank` in `internal/daemon/owed_work.go`): the priority Dispatch resolves the issue to, P0 first and an issue of none after P3, then its board rank, or the board rank alone where the project's stored rank decision says `board_rank_alone`; wakes of one rank keep the order they joined in, and a wake whose rank the daemon could not read goes after every ranked one.
-  The share between the queues reads no rank: a first-queue wake of a low rank still goes ahead of a second-queue wake of a high one.
+  Each queue is ordered by the rank of the wake's issue (`Rank`, `issueRank` in `internal/daemon/owed_work.go`): its priority band, the priority Dispatch resolves the issue to, P0 first and an issue of none after P3, or one band where the project's stored rank decision says `board_rank_alone`, then its own board rank; wakes of one rank keep the order they joined in, and a wake whose rank the daemon could not read goes after every ranked one.
+  That is not the order Dispatch gives the waiting line: Dispatch's decision ranks only the issues that wait for a slot, so a wake's issue takes no band it would inherit from an issue it blocks and no delivery rank.
+  The share between the queues reads no rank: a first-queue wake of a low rank still goes ahead of a second-queue wake of a high one. Rank orders the wakes of one queue among themselves, and the share keeps the first queue's bound below whatever ranks wait in the second; a second-queue wake waits behind at most three first-queue wakes for each second-queue wake let out up to its own, and an owed start leaves at its 10-minute bound (below).
   A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
@@ -12341,7 +12343,6 @@ Containers, in order:
    --root /legion --credential-helper '!/opt/legion/bin/legion credential'`:
    the same `provisionIssueWorkspace` a tmux daemon runs in-process, rooted at the volume
    — a shared clone under `/legion/repos/github.com/<owner>/<repo>` plus one jj workspace per issue under `/legion/workspaces/<owner>/<repo>/<key-lower>`, cloning or fetching with the repository token (`LEGION_PROVISION_TOKEN_FILE`, the GitHub App installation token the daemon clones with on a single machine, mounted from the per-pod Secret into this container **only**).
-   It adopts nothing for any identity: the working copy is adopted for the assigned role at each assignment, through the main container's shim (below).
    The shared clone is written under an exclusive `flock(2)` on `/legion/repos/github.com/<owner>/<repo>.lock`, held for the init container's lifetime, so two pods of one tree provisioning together never write it at once;
    a contended pod logs that it is waiting and waits up to `LEGION_WORKSPACE_INIT_LOCK_WAIT_SECONDS`, which the daemon sets from its boot deadline (see *Liveness rules*).
    It then writes `credential.helper` so `git` inside the pod redeems the agent's per-command grant through `legion credential` at `daemon_url`, installs the `gh` shim at `/legion/worker-bin/gh`, and creates `/legion/sessions` and `/legion/gh`.
@@ -12353,12 +12354,6 @@ Containers, in order:
    — OMP's flag is last-wins, so several flags would hand the model only the last text.
    No argument grows with the prompt; a prompt whose start command would pass the 1 MiB a launcher reads in one frame is refused before anything starts ([Kubernetes runtime: the Go daemon on Agent Sandbox](#kubernetes-runtime-the-go-daemon-on-agent-sandbox), the role's launch credentials).
    The shim dials the daemon, sends its boot token in one `hello` line, and only after the daemon's `hello_ack` spawns OMP.
-   Every assignment to this pod -- the first, and a live idle worker re-prompted after another role's pod has touched the shared working copy -- first adopts `@` for the assigned role:
-   the daemon sends the shim an `adopt-working-copy` frame (`jjUser`, `jjEmail`, `timeoutMs`, and from contract entry `20261128211104` an optional `branch` — never a command or a path), the shim runs the same `jj metaedit --update-author` in its own workspace (`LEGION_WORKSPACE`/`LEGION_ROOT_WORKSPACE`), or, for a `branch` of a task of the issue's plan, in that task's working copy beside it, a jj workspace of the same clone it first makes when it is not there and checks out when an earlier checkout of it did not finish, and answers `adopt-working-copy-result`;
-   a frame with no `branch` is the frame of the release before, and the daemon sends no `branch` while a plan has one task;
-   `ok: false` fails the delivery exactly as a failed `metaedit` does on tmux.
-   The metaedit fills an empty author.
-   `jj git push` refuses a commit with an empty author, but the push step of `legion jj` first gives such a commit the author of the role that its `Legion-Role` trailer names, where the step's rules let it (`docs/deployment.md`).
 
 Volumes and mounts:
 

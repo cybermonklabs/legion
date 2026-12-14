@@ -192,8 +192,8 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 }
 
 // The read through a pod's launcher asks the launcher to read within the runtime's
-// slow-command budget (Options.SlowCommandTimeout), the budget of the adoption, which snapshots
-// the same working copy.
+// slow-command budget (Options.SlowCommandTimeout), the budget of the same read through a role's
+// shim.
 func TestALauncherIsAskedToReadWithinTheSlowCommandBudget(t *testing.T) {
 	t.Parallel()
 	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"

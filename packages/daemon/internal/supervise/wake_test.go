@@ -282,17 +282,20 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 
 // A parked wake runs at the turn its claim's view names, however far the clock moved between the
 // decision's read of it and the arm of the timer of the turn its place waits for (Clock.At). Here
-// the pacer's arm moves the clock a second, as the test goroutine of internal/daemon's
+// that arm moves the clock a second, as the test goroutine of internal/daemon's
 // TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst moved the wave clock inside
 // another goroutine's park, which failed it with "timed out waiting for the launch of … at its
-// turn" (awaitLaunchAtItsTurn).
+// turn" (awaitLaunchAtItsTurn). The arm of the place's bound (boundPlace) moves nothing.
 func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) {
 	const moved = time.Second
-	var h *harness
+	var (
+		h    *harness
+		turn time.Time
+	)
 	h = pacedHarness(t, wakeRate, func(d *Deps) {
 		limiter, clock := wakepace.New(wakeRate, 1), d.Clock
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
-			if at.After(clock.Now()) {
+			if at.Equal(turn) {
 				h.clock.Advance(moved)
 			}
 			clock.At(at, f)
@@ -300,16 +303,17 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 	})
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	start := h.clock.Now()
+	turn = start.Add(wakeInterval)
 
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 
 	held := second.View().WakeWaiting
-	if want := start.Add(wakeInterval); held == nil || !held.At.Equal(want) {
-		t.Fatalf("the waiting claim names wake %+v, want its turn at %s, one interval after the first", held, want)
+	if held == nil || !held.At.Equal(turn) {
+		t.Fatalf("the waiting claim names wake %+v, want its turn at %s, one interval after the first", held, turn)
 	}
 	if now := h.clock.Now(); !now.Equal(start.Add(moved)) {
-		t.Fatalf("the clock reads %s after the park, want %s: the pacer's arm moved it %s", now, start.Add(moved), moved)
+		t.Fatalf("the clock reads %s after the park, want %s: the arm of the turn's timer moved it %s", now, start.Add(moved), moved)
 	}
 	h.clock.Advance(held.At.Sub(h.clock.Now()) - time.Nanosecond)
 	second.Wait()
@@ -1185,8 +1189,8 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 // confirmed by that turn is one settle retires as served the moment the launch writes the claim
 // launching, though the turn was cut off by the launch itself (retirePending). So the launch's
 // turn takes such a turn back before it lets the process go, exactly as replaceProcess does
-// before the relaunch it makes (interrupted): the task goes back unconfirmed under a new id,
-// marked interrupted, and the resumed agent is told to carry on from where the turn stopped.
+// before the relaunch it makes (interrupted): the task goes back unconfirmed under its id, marked
+// interrupted, and the resumed agent is told to carry on from where the turn stopped.
 //
 // A prompt acknowledged before the park is not one of those turns any more: the park disarms the
 // wait for it with the rest of the dead-or-replaced process's timers (waitOnMachine), so a bare
@@ -1217,9 +1221,9 @@ func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.
 
 	h.wantState(StateLaunching)
 	p := h.pending()
-	if !p.ConfirmedAt.IsZero() || !p.Interrupted || p.ID == sent {
-		t.Fatalf("the task at the launch's turn is %+v, want it taken back unconfirmed under a new id and marked interrupted: the launch cut its turn off",
-			p)
+	if !p.ConfirmedAt.IsZero() || !p.Interrupted || p.ID != sent {
+		t.Fatalf("the task at the launch's turn is %+v, want %s taken back unconfirmed under its id and marked interrupted: the launch cut its turn off",
+			p, sent)
 	}
 	if p.Task != task || p.DeliveredAt.IsZero() {
 		t.Fatalf("the task taken back is %+v, want %q with the read mark it kept: its turn ran", p, task)
@@ -2062,8 +2066,7 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 // an unpaced daemon's refusal leaves it charged and waiting (noTurn, promptFailed).
 //
 // The negative control is the arming reverted (runWake's watchAgain): nothing then bounds the
-// acknowledged prompt, so the task keeps its id past the wait and nothing is charged, which
-// this test reads at the pending task and the budgets.
+// acknowledged prompt, so nothing is charged past the wait, which this test reads at the budgets.
 func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
@@ -2103,8 +2106,8 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	h.advance(testRPC)
 
 	h.wantBudgets(Budgets{PromptFailures: 1})
-	if p := h.pending(); p.ID == acked || p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want it back under a new id with its read mark, past the bound of prompt %s", p, acked)
+	if p := h.pending(); p.ID != acked || p.DeliveredAt.IsZero() {
+		t.Fatalf("the task is %+v, want %s back under its id with its read mark, past the bound of its prompt", p, acked)
 	}
 }
 

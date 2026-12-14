@@ -53,7 +53,7 @@ import (
 const (
 	// outboxDeliveryPrefix namespaces a delivery id the outbox mints from its row id, so a row's
 	// id cannot collide with a minted one. What a delivery is for is its phase, not its id: the
-	// id is rotated by a prompt retry.
+	// id names the task entry and nothing of the step it serves.
 	outboxDeliveryPrefix = "outbox:"
 	// outboxLease is how long a claim holds a row, and the sweep's default interval
 	// (sweepInterval, outbox_lanes.go): a running row renews its lease every third of it, and a
@@ -4213,9 +4213,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
-		// So does a step of a task on a branch of its own where a daemon below the contract whose
-		// shim adopts a task's branch made the live pod (taskBranchWaitsForItsPod).
-		if err := r.taskBranchWaitsForItsPod(issue, payload); err != nil {
+		// So does a start whose role runs `legion working-copy` where a daemon below the contract
+		// from which a pod's `legion` carries it made the live pod (workingCopyWaitsForItsPod).
+		if err := r.workingCopyWaitsForItsPod(issue, payload); err != nil {
 			return err
 		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
@@ -4256,21 +4256,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("start %s of %s: %w", payload.Role, issue.Key, held.RuleHoldError())
 			}
 		}
-		// A task of a next change written before the generation's start at the branch ran
-		// starts the working copy at the branch its merge moved before it is sent
-		// (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt). The start carries the
-		// final head of the merge the change's branch starts from, which the shim's frame requires
-		// (shimwire.StartAtBranch), and that head is found here, before any claim is created or
+		// A task of a next change written before the generation's start at the branch was sent
+		// names that start (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt), which its
+		// role makes with `legion working-copy` before it changes a file, as the task's first line
+		// names. The start carries the final head of the merge the change's branch starts from,
+		// which that command is given, and that head is found here, before any claim is created or
 		// told of the start (startMergedHead): the head the start was written with, else the head
 		// the issue's start merge names now (record.Issue.NextChangeStart.Head), else the head
 		// GitHub answers for the pull request that start merge names. Where none of them gives one,
 		// the role's start waits: the owning architect is told once which head is missing
 		// (noStartMergedHead), and the row answers a routine wait (mergedHeadWait), so no claim is
 		// created, no role starts and no task is queued. The row runs again on its backoff, and the
-		// attempt that finds a head starts the role at the branch with that head. A start that
-		// carries no start at the branch skips all of this and waits for no head: a start of a next
-		// change whose run merged nothing in the issue's own repository carries none (workflow's
-		// nextChangeStartAt).
+		// attempt that finds a head starts the role with that head. A start that carries no start
+		// at the branch skips all of this and waits for no head: a start of a next change whose run
+		// merged nothing in the issue's own repository carries none (workflow's nextChangeStartAt).
 		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
 		var startAt runtime.StartAt
 		if at := payload.StartAt; at != nil && carriesTask {
@@ -7085,32 +7084,38 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.No
 	return nil
 }
 
-// taskBranchWaitsForItsPod is roleWaitsForItsPod's fence for a start of a step on a task's own
-// branch (record.SuperviseRequest.Branch) where the issue's live pod records a maker below the
-// first contract whose shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption), or
-// records none (runtime.IssuePodTaskBranches): that pod's shim cannot adopt the working copy of a
-// task's branch, which the delivery of this start would ask of it. The image the pod runs decides
-// nothing. It answers the same wait in the same words, naming the branch too, which is
-// runtime.ErrAwaitsPodUpdate. The row tries again on its own backoff; once the pod is gone, the
-// start creates or reaches its claim, whose launch builds the new pod, which records this daemon's
-// contract. The pod's roles keep working in it: the waiting start opens the pod's update round
-// over a draining kind (waitingStartDrift, waitBegan), as roleWaitsForItsPod's wait does, so the
-// round asks each role to push first and keeps a pod that holds work origin does not hold
-// (roundKeeps). A start on the issue's own branch names no branch and never waits here, and a
-// runtime with no pods answers nothing.
-func (r *outbox) taskBranchWaitsForItsPod(issue record.Issue, start record.SuperviseRequest) error {
-	if start.Branch == "" {
+// workingCopyWaitsForItsPod is roleWaitsForItsPod's fence for a start whose role runs `legion
+// working-copy`, which the first line of its task names: a step on a task's own branch
+// (record.SuperviseRequest.Branch) or a next change's task that names a start at the issue's
+// branch (record.SuperviseRequest.StartAt). It holds such a start where the issue's live pod
+// records a maker below the first contract whose `legion` carries that command
+// (api.DaemonAPIWorkingCopyCommand), or records none (runtime.IssuePodWorkingCopy): that pod's
+// `legion` cannot run the line the start's task opens with. The image the pod runs decides nothing.
+// It answers the same wait in the same words as roleWaitsForItsPod, naming the branch where the
+// start has one, which is runtime.ErrAwaitsPodUpdate. The row tries again on its own backoff; once
+// the pod is gone, the start creates or reaches its claim, whose launch builds the new pod, which
+// records this daemon's contract. The pod's roles keep working in it: the waiting start opens the
+// pod's update round over a draining kind (waitingStartDrift, waitBegan), as roleWaitsForItsPod's
+// wait does, so the round asks each role to push first and keeps a pod that holds work origin does
+// not hold (roundKeeps). A start that names neither never waits here, and a runtime with no pods
+// answers nothing.
+func (r *outbox) workingCopyWaitsForItsPod(issue record.Issue, start record.SuperviseRequest) error {
+	if !runsWorkingCopy(start.Branch, start.StartAt != nil) {
 		return nil
 	}
-	branches, ok := r.supervisor.deps.Runtime.(runtime.IssuePodTaskBranches)
+	copies, ok := r.supervisor.deps.Runtime.(runtime.IssuePodWorkingCopy)
 	if !ok {
 		return nil
 	}
-	pod, lacks := branches.PodLacksTaskBranch(issue.Key)
+	pod, lacks := copies.PodLacksWorkingCopy(issue.Key)
 	if !lacks {
 		return nil
 	}
-	return wait.Errorf("%s%s of %s on %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, start.Role, issue.Key, start.Branch, pod, runtime.ErrAwaitsPodUpdate)
+	on := ""
+	if start.Branch != "" {
+		on = " on " + start.Branch
+	}
+	return wait.Errorf("%s%s of %s%s, in the pod %s: %w", pods.StartWaitsForPodPrefix, start.Role, issue.Key, on, pod, runtime.ErrAwaitsPodUpdate)
 }
 
 // checkLookHolds reads the check and look named by the start row. The issue must be out of the
@@ -7657,8 +7662,8 @@ func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 // base GitHub no longer has, or one the start merge does not name, is the recorded default branch.
 // Any other tip is left where it stands: its commits are someone's work. The
 // owning architect is told so (`next-change-workspace`), and has the base merged forward before the
-// change's work goes on, which the start of the working copy at the branch also says to the role
-// whose task's send runs it, where the branch is behind the base (supervise's startedNote). Only a
+// change's work goes on, which the role's `legion working-copy` also says where the branch is
+// behind the base (cmd/legion's startWorkingCopy). Only a
 // write GitHub took (Moved, Made) clears the issue's refusals (branchWritten): a branch left or
 // already at the base was written by nobody, so a refusal of its write still stands. Each outcome
 // writes in one transaction at most: the clear, or the notice. An outcome Reset gains later is the

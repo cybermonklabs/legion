@@ -287,20 +287,16 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 	}
 }
 
-// A busy answer can name an earlier prompt of the task, one whose wait for its turn already ran
-// out (noTurn) and took the task back under a new id: Oh My Pi answers each prompt once, and that
-// answer can come after the wait has moved on. It is the same statement that the agent's session
-// is in a prompt, so a ready claim is recorded working on it as on the busy answer to the pending
-// prompt (waitedOutAnswer, recordBusyTurn): no sweep or hello sends the task into the turn the
-// agent named, and the next send is the one that turn's end makes. Before, the claim stayed ready
-// and the next sweep sent the task into the busy agent. The wait's own charge stands, and nothing
-// more is charged. The earlier pin's busy answer, which carries no code, is read by the same rule
-// as on the pending prompt (agentRefusalOutcome): the agent says it is streaming when asked, so
+// A busy answer can name the prompt of the task whose wait for its turn already ran out (noTurn)
+// and took the task back: Oh My Pi answers each prompt once, and that answer can come after the
+// wait has moved on. It is the same statement that the agent's session is in a prompt, so a ready
+// claim is recorded working on it as on the busy answer to a prompt still waited on
+// (waitedOutAnswer, recordBusyTurn): no sweep or hello sends the task into the turn the agent
+// named, and the next send is the one that turn's end makes. Before, the claim stayed ready and
+// the next sweep sent the task into the busy agent. The wait's own charge stands, and nothing more
+// is charged. The earlier pin's busy answer, which carries no code, is read by the same rule as on
+// a prompt still waited on (agentRefusalOutcome): the agent says it is streaming when asked, so
 // the claim is recorded working the same way.
-//
-// Where a later prompt of the task is outstanding, the turn the agent is in is that prompt's
-// (Machine.outstanding): the claim is recorded working all the same, nothing more is sent, and that
-// turn's start confirms the task and its result settles it.
 func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 	// waitedOut delivers the task of run 7 to a ready worker whose agent is in a prompt, has Oh
 	// My Pi acknowledge it, and lets the wait for its turn run out. It returns the prompt's id.
@@ -310,8 +306,8 @@ func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T)
 		h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 		first := h.wantPrompts(1)[0].DeliveryID
 		h.advance(testRPC)
-		if p := h.pending(); p.ID == first {
-			t.Fatalf("pending after the wait ran out = %+v, want the task back under an id of its own", p)
+		if p := h.pending(); p.ID != first {
+			t.Fatalf("pending after the wait ran out = %+v, want the task back under its own id %s", p, first)
 		}
 		h.wantState(StateReady)
 		h.wantBudgets(Budgets{PromptFailures: 1})
@@ -370,30 +366,6 @@ func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T)
 			}
 		})
 	}
-
-	t.Run("its result answering busy while a later prompt is outstanding", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-		first := waitedOut(t, h)
-		h.observe(runtime.Alive) // the next sweep sends the task again, as a silent prompt's bound has it
-		resend := h.wantPrompts(2)[1].DeliveryID
-
-		h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-		if got := h.outstanding(); !slices.Equal(got, []string{resend}) {
-			t.Fatalf("outstanding after the busy answer = %v, want the later prompt %s alone", got, resend)
-		}
-		noSendInto(t, h, 2)
-
-		h.must(StreamTurnStart{Claim: testToken}) // the later prompt's turn
-		if p := h.pending(); p.ConfirmedAt.IsZero() {
-			t.Fatalf("pending in the later prompt's turn = %+v, want it confirmed", p)
-		}
-		h.must(StreamTurnEnd{Claim: testToken}) // the later prompt's result follows its end
-		if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
-			t.Fatalf("after the later prompt's turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
-		}
-		h.wantPrompts(2)
-	})
 }
 
 // The control: a worker in no turn is sent its task the moment it is delivered, and the
@@ -440,7 +412,7 @@ func TestAWorkerInNoTurnIsSentAtOnce(t *testing.T) {
 // is in no prompt, the turn ends through turnEnded at that sweep, and the task goes. An ask the
 // agent leaves unanswered says nothing, and is asked again. A prompt of the task the agent
 // acknowledged and never answered goes with the turn (Machine.outstanding), so it cannot hold the
-// task.
+// task: the send the end makes is waited on as a prompt of its own.
 func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T) {
 	t.Run("an agent still streaming stays working", func(t *testing.T) {
 		h := newHarness(t)
@@ -515,25 +487,31 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 		first := h.wantPrompts(1)[0].DeliveryID
-		h.advance(testRPC)       // the wait for the turn runs out, and the prompt stays outstanding
-		h.observe(runtime.Alive) // the sweep sends the task again
-		resend := h.wantPrompts(2)[1].DeliveryID
-		h.must(StreamPromptResult{Claim: testToken, DeliveryID: resend, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+		h.advance(testRPC) // the wait for the turn runs out, and the prompt stays outstanding
+		// The sweep sends the task again; the shim answers from its record of the prompt, and
+		// the agent says it is streaming, so the claim is recorded working for that prompt.
+		h.conn.SetStreaming(true)
+		h.observe(runtime.Alive)
+		h.wantPrompts(2)
 		h.wantState(StateWorking)
 		if got := h.outstanding(); !slices.Equal(got, []string{first}) {
-			t.Fatalf("outstanding after the busy answer = %v, want the first prompt %s", got, first)
+			t.Fatalf("outstanding after the shim's answer = %v, want the first prompt %s", got, first)
 		}
 
-		// The first prompt's turn never comes: the agent is in no prompt at the next sweep.
+		// The prompt's turn never comes: the agent is in no prompt at the next sweep.
+		h.conn.SetStreaming(false)
 		h.observe(runtime.Alive)
 		h.wantState(StateIdle)
-		third := h.wantPrompts(3)[2].DeliveryID
-		if third != h.pending().ID {
-			t.Fatalf("the send at the sweep's end went under %s, want the pending id %s", third, h.pending().ID)
+		if lines := h.logs.lines("the turn it reported is over"); len(lines) != 1 {
+			t.Fatalf("lines of the sweep's end = %v, want one", lines)
 		}
-		if got := h.outstanding(); slices.Contains(got, first) {
-			t.Fatalf("outstanding after the sweep ended the turn = %v, want the first prompt %s gone with it", got, first)
+		if third := h.wantPrompts(3)[2].DeliveryID; third != first {
+			t.Fatalf("the send at the sweep's end went under %s, want the task's own id %s", third, first)
 		}
+		if !h.armed(TimerTurn) {
+			t.Fatal("the send at the sweep's end arms no wait for its turn: the forgotten prompt still holds the task")
+		}
+		h.wantBudgets(Budgets{PromptFailures: 1})
 	})
 }
 
@@ -645,24 +623,22 @@ func TestTheStartOfATurnABusyAnswerRecordedWritesNoSecondStartLine(t *testing.T)
 	h.wantPrompts(2)
 }
 
-// While a prompt of the task Oh My Pi acknowledged is still outstanding, the turn a later send's
-// busy answer refused that send for is that prompt's (Machine.outstanding). The busy answer records
-// the claim working all the same, and the turn's agent_start, when it comes, confirms the task as a
-// start of a ready claim would (turnStartedWhileBusy, beginTurn): its line names the task, and the
-// end line names the task the start named. The prompt's own result settles the task, and nothing
-// is sent after it.
-func TestTheStartOfATurnABusyAnswerRecordedConfirmsAnOutstandingPromptsTask(t *testing.T) {
+// While the prompt of the task Oh My Pi acknowledged is still outstanding, the turn the agent is
+// in when the shim answers a later send from its record of that prompt, the agent streaming, is
+// that prompt's (Machine.outstanding, acked). The claim is recorded working for it, and the turn's
+// agent_start, when it comes, confirms the task as a start of a ready claim would
+// (turnStartedWhileBusy, beginTurn): its line names the task, and the end line names the task the
+// start named. The prompt's own result settles the task, and nothing is sent after it.
+func TestTheStartOfATurnRecordedFromTheShimsAnswerConfirmsTheOutstandingPromptsTask(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-	first := h.wantPrompts(1)[0].DeliveryID
+	task := h.wantPrompts(1)[0].DeliveryID
 	h.advance(testRPC)
+	h.conn.SetStreaming(true)
 	h.observe(runtime.Alive)
-	resend := h.wantPrompts(2)[1].DeliveryID
-	h.must(StreamPromptResult{Claim: testToken, DeliveryID: resend, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+	h.wantPrompts(2)
 	h.wantState(StateWorking)
-	task := h.pending().ID
-
 	h.must(StreamTurnStart{Claim: testToken}) // the first prompt's turn, late
 	if p := h.pending(); p.ID != task || p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending after the start = %+v, want %s confirmed by the outstanding prompt's turn", p, task)
@@ -692,7 +668,7 @@ func TestTheStartOfATurnABusyAnswerRecordedConfirmsAnOutstandingPromptsTask(t *t
 	if delivery, named := ends[0].attr("delivery"); !named || delivery.String() != task {
 		t.Errorf("the end line names delivery %v (named %v), want the task %s its start confirmed", delivery, named, task)
 	}
-	h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true})
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: task, AgentInvoked: true})
 	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
 		t.Fatalf("after the first prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
