@@ -76,7 +76,12 @@ const rows = [
   },
 ] as const;
 
-const policy = { softBreaks: "space", rawHtml: "refuse", typedBlocks: "strict", mintIds: false } as const;
+const policy = {
+  softBreaks: "space",
+  rawHtml: "refuse",
+  typedBlocks: "strict",
+  mintIds: false,
+} as const;
 
 for (const row of rows) {
   for (const caller of ["browser", "server"] as const) {
@@ -100,12 +105,16 @@ for (const row of rows) {
 }
 
 test("the live writer keeps its frozen label and destination colons", async () => {
-  await withMarksEditor("", ({ handle }) => {
-    for (const row of rows) {
-      handle.setDocumentJSON(browser.parseMarkdown(row.source).toJSON() as DocumentJSON);
-      expect(handle.getMarkdown(), row.name).toBe(row.browser);
-    }
-  }, { blockSchema: serverBlockSchema });
+  await withMarksEditor(
+    "",
+    ({ handle }) => {
+      for (const row of rows) {
+        handle.setDocumentJSON(browser.parseMarkdown(row.source).toJSON() as DocumentJSON);
+        expect(handle.getMarkdown(), row.name).toBe(row.browser);
+      }
+    },
+    { blockSchema: serverBlockSchema }
+  );
 });
 
 test("a refused directive line stays refused in both caller paths", () => {
