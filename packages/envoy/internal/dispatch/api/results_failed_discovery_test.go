@@ -98,8 +98,9 @@ var (
 // repository and once for the comparison of its branch with the commit, whether GitHub answers
 // that comparison or answers it 404, each result answering as a read of its own spelling alone
 // answers it and naming the repository as its row does.
+//
+//nolint:paralleltest // its row of checks CI proves writes a ci_repo under the next release's manifest (useTheNextReleasesManifest, pmdoc.UseManifestForTest), which swaps pmdoc's schema manifest for the whole process; that row runs alone, and the others run beside each other after it.
 func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
-	// Not parallel: its row of checks CI proves writes a ci_repo under the next release's manifest (useTheNextReleasesManifest, pmdoc.UseManifestForTest), which swaps pmdoc's schema manifest for the whole process; that row runs alone, and the others run beside each other after it.
 	appKey := fixtureAppPEM(t)
 
 	t.Run("a check CI proves whose heads the failed discovery could add to reads unknown for read_failed, its subject keeping its runs' answer, and a check whose ci_repo names another repository keeps its answer", func(t *testing.T) {
