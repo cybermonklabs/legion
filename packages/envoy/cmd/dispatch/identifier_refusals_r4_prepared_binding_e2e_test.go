@@ -96,6 +96,31 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 			t.Fatal("unbound UUIDs compared equal")
 		}
 	})
+	t.Run("stored-timestamp-in-a-read", func(t *testing.T) {
+		caseStart := leftTime.Add(-time.Hour)
+		stored := leftTime.Add(-30 * time.Minute)
+		makeRead := func(role, method string, served time.Time) *r4Observation {
+			obs := r4PreparedNewObservation(role)
+			obs.Window = identifierTimeWindow{Start: caseStart, End: leftTime.Add(time.Minute)}
+			body, err := json.Marshal(map[string]any{"updated_at": served.Format(time.RFC3339Nano)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			obs.Answers["read"] = identifierObservedAnswer{Method: method, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body,
+				Window: identifierTimeWindow{Start: leftTime, End: leftTime.Add(time.Second)}}
+			r4PreparedRememberSource(obs, "answer:read:$.updated_at", r4PreparedSource{Value: stored.Format(time.RFC3339Nano), Source: "delivery_settings.updated_at", Clock: true})
+			return obs
+		}
+		if result := compare(makeRead("B", http.MethodGet, stored), makeRead("H", http.MethodGet, stored)); !result.Equal {
+			t.Fatalf("a read's stored source timestamp written before the read did not bind: %v", result.Differences)
+		}
+		if result := compare(makeRead("B", http.MethodPost, stored), makeRead("H", http.MethodPost, stored)); result.Equal {
+			t.Fatal("a write's timestamp written before its own request bound as preexisting")
+		}
+		if result := compare(makeRead("B", http.MethodGet, stored), makeRead("H", http.MethodGet, stored.Add(time.Second))); result.Equal {
+			t.Fatal("a read's timestamp that differs from its stored source bound")
+		}
+	})
 }
 
 type r4PreparedSource struct {
@@ -494,7 +519,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 	if cfg.TableTimestamps == nil {
 		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
 	}
-	bind := func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding) error {
+	bind := func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding, lStart, rStart time.Time) error {
 		for _, permission := range cfg.TablePermissions {
 			if permission.Location.canonicalPath() == path {
 				return nil
@@ -561,7 +586,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 			lt, _ := time.Parse(time.RFC3339Nano, ls.Value.(string))
 			rt, _ := time.Parse(time.RFC3339Nano, rs.Value.(string))
 			times[path] = identifierTimestampBinding{SourceColumn: ls.Source, LeftExpected: lt, RightExpected: rt,
-				Preexisting: lt.Before(left.Window.Start) || rt.Before(right.Window.Start)}
+				Preexisting: lt.Before(lStart) || rt.Before(rStart)}
 			return nil
 		}
 		if !reflect.DeepEqual(ls.Value, lv) || !reflect.DeepEqual(rs.Value, rv) {
@@ -575,8 +600,8 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 		ids[path] = ls.Source
 		return cfg.IDBinder.BindPair(lid, rid, ls.Source)
 	}
-	var walk func(string, string, any, any, map[string]string, map[string]identifierTimestampBinding) error
-	walk = func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding) error {
+	var walk func(string, string, any, any, map[string]string, map[string]identifierTimestampBinding, time.Time, time.Time) error
+	walk = func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding, lStart, rStart time.Time) error {
 		switch node := lv.(type) {
 		case map[string]any:
 			other, ok := rv.(map[string]any)
@@ -584,7 +609,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 				return nil
 			}
 			for key, value := range node {
-				if err := walk(path+"."+key, rightPath+"."+key, value, other[key], ids, times); err != nil {
+				if err := walk(path+"."+key, rightPath+"."+key, value, other[key], ids, times, lStart, rStart); err != nil {
 					return err
 				}
 			}
@@ -595,12 +620,12 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 			}
 			for index := range node {
 				suffix := "[" + strconv.Itoa(index) + "]"
-				if err := walk(path+suffix, rightPath+suffix, node[index], other[index], ids, times); err != nil {
+				if err := walk(path+suffix, rightPath+suffix, node[index], other[index], ids, times, lStart, rStart); err != nil {
 					return err
 				}
 			}
 		default:
-			return bind(path, rightPath, lv, rv, ids, times)
+			return bind(path, rightPath, lv, rv, ids, times, lStart, rStart)
 		}
 		return nil
 	}
@@ -623,7 +648,13 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 		}
 		ids, times := map[string]string{}, map[string]identifierTimestampBinding{}
 		prefix := "answer:" + name + ":"
-		if err := walk(prefix+"$", prefix+"$", lv, rv, ids, times); err != nil {
+		// A read stores nothing, so a stored timestamp it returns was written before the read began.
+		lStart, rStart := left.Window.Start, right.Window.Start
+		if reads := func(method string) bool { return method == http.MethodGet || method == http.MethodHead }; reads(answer.Method) && reads(other.Method) &&
+			!answer.Window.Start.IsZero() && !other.Window.Start.IsZero() {
+			lStart, rStart = answer.Window.Start, other.Window.Start
+		}
+		if err := walk(prefix+"$", prefix+"$", lv, rv, ids, times, lStart, rStart); err != nil {
 			return err
 		}
 		for path, source := range ids {
@@ -677,7 +708,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 				continue
 			}
 			rightRoot := fmt.Sprintf("table:%s[%s]", table, other.Key)
-			if err := walk(root, rightRoot, row.Columns, other.Columns, cfg.TableIDPaths, cfg.TableTimestamps); err != nil {
+			if err := walk(root, rightRoot, row.Columns, other.Columns, cfg.TableIDPaths, cfg.TableTimestamps, left.Window.Start, right.Window.Start); err != nil {
 				return err
 			}
 		}
@@ -710,7 +741,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 				}
 				path := fmt.Sprintf("log:%s[%d].%s", stream, index, attr)
 				ids := map[string]string{}
-				if err := bind(path, path, value, others[index].Attrs[attr], ids, map[string]identifierTimestampBinding{}); err != nil {
+				if err := bind(path, path, value, others[index].Attrs[attr], ids, map[string]identifierTimestampBinding{}, left.Window.Start, right.Window.Start); err != nil {
 					return err
 				}
 				if source, ok := ids[path]; ok {

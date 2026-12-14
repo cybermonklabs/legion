@@ -500,12 +500,7 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 						obsB.PairedGET = upgradedB.sendPairedGET(t, "B "+name, reqB, ansB, winB)
 						obsH.PairedGET = upgradedH.sendPairedGET(t, "H "+name, reqH, ansH, winH)
 					}
-					cmp := compareIdentifierAnswers(obsB, obsH, identifierComparisonConfig{
-						Mode: compareBToH,
-						TimestampPaths: map[string]identifierTimestampBinding{
-							"$.measures.computed_at": {SourceColumn: "delivery.computed_at"},
-						},
-					})
+					cmp := compareIdentifierAnswers(obsB, obsH, identifierComparisonConfig{Mode: compareBToH})
 					if !cmp.Equal {
 						t.Errorf("%s %s: B-to-H mismatch: %s", method, path, strings.Join(cmp.Differences, "; "))
 					}
