@@ -118,10 +118,10 @@ function writtenElsewhere(
   return `${WRITTEN_ELSEWHERE_WORDS.address.before}${addressWords(held, "for")}${WRITTEN_ELSEWHERE_WORDS.address.after}`;
 }
 
-/** Whether an edit whose save is `sent`, written over the comment's body `base`, waits beside the
- *  comment rather than going in the field, now that the comment reads `body` (`changed`): the
- *  comment changed since the edit was written, and not to what the edit would save
- *  (`readsAsSent`). */
+/** Whether an edit whose text is `sent`, read by its trim rule and written over the comment's body
+ *  `base`, waits beside the comment rather than going in the field, now that the comment reads
+ *  `body` (`changed`): the comment changed since the edit was written, and not to what the edit
+ *  would save (`readsAsSent`). */
 function changedUnder(
   sent: Pick<SentRequest, "draft" | "trimsBody">,
   base: string | undefined,
@@ -706,7 +706,11 @@ export function useKeptDrafts({
       changed === undefined &&
       !(holdsSend && heldRefusal === undefined) &&
       body !== writtenOver &&
-      changedUnder({ draft: written }, writtenOver, editBody)
+      changedUnder(
+        { draft: written, trimsBody: heldRefusal?.request.trimsBody },
+        writtenOver,
+        editBody
+      )
     ) {
       if (heldRefusal !== undefined) keepDraft.current();
       else if (awayName !== undefined) {

@@ -183,8 +183,8 @@ export type HeldSend = {
 type RefusedSend = Extract<HeldSend, { status: "refused" }>;
 type RefusedComposeWrite = Extract<Write<ComposerSend>, { status: "refused" }>;
 
-/** The text `held`'s composer shows, with the rule its save reads it by (`readsAsSent`): the
- *  reader's own draft, which they may have written over the send's refusal, and whether its
+/** The text `held`'s composer shows, with the trim rule its record was sent by (`readsAsSent`):
+ *  the reader's own draft, which they may have written over the send's refusal, and whether its
  *  record is the build before's, which saved trimmed (`SentRequest.trimsBody`). */
 export function heldText(held: HeldSend): Pick<SentRequest, "draft" | "trimsBody"> {
   return { draft: held.draft.draft, trimsBody: held.request.trimsBody };

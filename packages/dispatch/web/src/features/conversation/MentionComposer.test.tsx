@@ -2603,6 +2603,65 @@ test("an edit opened on a body that differs from the comment's only between its 
   }
 });
 
+// The build before this one saved an edit trimmed, and its kept refusal comes back after a reload
+// with that rule (`trimsBody`). While the editor holds it, another writer saves the reader's text
+// as the build before would have saved it, without the whitespace at its ends: the field takes
+// the comment and offers nothing beside it, as a remount over that comment does (`mountDraft`).
+test("an open edit holding a refusal the build before kept takes a comment that reads as its text trimmed", async () => {
+  const user = userEvent.setup();
+  const mutationKey: MutationKey = ["comment-edit", "comment-1"];
+  const written = "  T2 \n";
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockRejectedValue(
+    new ApiError(422, { code: "INVALID", error: "no" })
+  );
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("B"));
+  const options = {
+    edit: { body: "B", id: "comment-1" },
+    mutationKey,
+  };
+  const before = renderComposer({ ...options, queryClient: signedInAsReader(newQueryClient()) });
+  let unmountAfter = () => {};
+  try {
+    await waitFor(() => expect(getCommentBody).toHaveBeenCalledWith("comment-1"));
+    await act(async () => {});
+    await user.click(screen.getByLabelText("Edit comment"));
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste(written);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("button", { name: "Retry" });
+    // The tab's record of the refused save, as the build before kept it: without the mark of a
+    // send that goes as written.
+    for (let at = 0; at < window.sessionStorage.length; at++) {
+      const name = window.sessionStorage.key(at);
+      if (name?.startsWith("dispatch.write:") !== true) continue;
+      const kept = JSON.parse(window.sessionStorage.getItem(name) ?? "{}") as {
+        detail: { request: Record<string, unknown> };
+      };
+      const { asWritten: _mark, ...request } = kept.detail.request;
+      window.sessionStorage.setItem(
+        name,
+        JSON.stringify({ ...kept, detail: { ...kept.detail, request } })
+      );
+    }
+    endAsAReload(() => before.view.unmount());
+    const queryClient = signedInAsReader(newQueryClient());
+    const after = renderComposer({ ...options, queryClient });
+    unmountAfter = () => after.view.unmount();
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLTextAreaElement>("Edit comment").value).toBe(written)
+    );
+    after.rerender({ ...options, edit: { body: "T2", id: "comment-1" }, queryClient });
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLTextAreaElement>("Edit comment").value).toBe("T2")
+    );
+    expect(screen.queryByRole("button", { name: "Use my edit" })).toBeNull();
+  } finally {
+    unmountAfter();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
 // A browser's textarea holds LF where the value it was given had CR LF, as the followed spans do,
 // while the composer's own draft keeps the comment's stored text. A save made without typing
 // works out its ids from the body it sends, the field's text, so it carries them.
