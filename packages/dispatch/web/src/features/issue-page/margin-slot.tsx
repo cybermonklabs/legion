@@ -13,7 +13,12 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { afterComponents, afterFrameAhead, FRAME_WAIT_MS } from "../../components/after-components";
+import {
+  afterComponents,
+  afterFrameAhead,
+  FRAME_WAIT_MS,
+  inNextFrame,
+} from "../../components/after-components";
 import { useFollowing } from "./slots/following";
 
 /**
@@ -476,9 +481,9 @@ export class DetailsHold {
   }
 
   /** Each section commits in a task of its own, including when both answers arrived before the
-   *  ack paint; the second waits for the first one's frame, and the parts until the second
-   *  section has painted. */
-  #drawReady(batch: DetailsOpeningReads): void {
+   *  ack paint; the second waits for the first one's frame, then commits inside the callbacks of
+   *  the frame after it, and the parts wait until the second section has painted. */
+  #drawReady(batch: DetailsOpeningReads, inFrame = false): void {
     const from = this.#held.opening;
     if (this.#openingReads !== batch || !batch.ackPainted || batch.painting || !from) return;
     const section =
@@ -488,6 +493,18 @@ export class DetailsHold {
           ? "history"
           : undefined;
     if (section === undefined && (!from.rows || !from.history)) return;
+    // The second section commits in a frame's own callbacks, so that frame paints it at once
+    // rather than after the tasks queued before it - TanStack's notifications among them.
+    if (section !== undefined && (from.rows || from.history) && !inFrame) {
+      batch.painting = true;
+      this.#stopStage = inNextFrame(() => {
+        if (this.#openingReads !== batch) return;
+        this.#stopStage = undefined;
+        batch.painting = false;
+        this.#drawReady(batch, true);
+      });
+      return;
+    }
     const opening: DetailsOpening = {
       ...from,
       ...(section === undefined ? {} : { [section]: true }),

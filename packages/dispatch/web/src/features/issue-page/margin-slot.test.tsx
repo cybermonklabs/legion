@@ -452,7 +452,10 @@ test("rows draw at their first answered read, and each later rows read draws the
   });
 });
 
-test("the second section waits for the first one's frame, then commits in a user-blocking task", async () => {
+// The second section waits for the frame that paints the first, and then for the next frame, in
+// whose own callbacks it commits: that frame paints it at once, before the tasks already queued
+// - TanStack's notifications among them - run.
+test("the second section waits for the first one's frame, then commits inside the next frame's callbacks", async () => {
   await onFakeClock(async () => {
     const hold = new DetailsHold();
     const frames = framesByHand();
@@ -478,6 +481,9 @@ test("the second section waits for the first one's frame, then commits in a user
       expect(tasks.posted.map(({ priority }) => priority)).toEqual(["user-blocking"]);
       expect(hold.held().opening?.history, "history committed inside the rows' frame").toBe(false);
       await act(async () => tasks.posted[0]?.run());
+      expect(hold.held().opening?.history, "history committed in a task, before a frame").toBe(false);
+      expect(frames.asked(), "the release asked for no frame to commit in").toHaveLength(1);
+      await frames.run();
       expect(hold.held().opening?.history).toBe(true);
       expect(hold.held().opening?.drawn).toBe(2);
     } finally {

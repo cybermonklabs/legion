@@ -54,6 +54,16 @@ export function afterFrameAhead(then: () => void): () => void {
   });
 }
 
+/** Runs `then` inside the next animation frame's callbacks, before that frame's rendering steps,
+ *  so what it commits is painted in that frame rather than after the tasks already queued; where
+ *  no frame comes in `FRAME_WAIT_MS` it runs then, in that task. Answers what cancels it. */
+export function inNextFrame(then: () => void): () => void {
+  return afterFrame(then, (run) => {
+    run();
+    return () => undefined;
+  });
+}
+
 /** Waits for a frame, or `FRAME_WAIT_MS` where none comes, then has `post` queue the task that
  *  runs `then`; answers what cancels the wait, the task and `then`. */
 function afterFrame(then: () => void, post: (run: () => void) => () => void): () => void {

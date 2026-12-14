@@ -26,12 +26,14 @@ import type {
 } from "../../api/types";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
 import type { DecisionsRead } from "../issue/decision-entries";
+import { eventItemId, pinnedEventIds, pinnedItemMarker } from "../issue/pins";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
   anchoredThreadComments,
   fetchPinnedEvents,
   type MarginOwner,
+  type MarginTab,
   marginItemId,
   useMarginItems,
 } from "./useMarginItems";
@@ -1470,5 +1472,59 @@ test("a Decisions read of the release before, with no entries, still draws its d
   } finally {
     view.unmount();
     getIssueDecisions.mockRestore();
+  }
+});
+
+function PinnedEvents({ renders, tab }: { renders: { count: number }; tab: MarginTab }): ReactNode {
+  renders.count += 1;
+  const { pinned } = useMarginItems(ISSUE_OWNER, tab, artifact, new Map(), new Map(), undefined);
+  return createElement("output", { "aria-label": "Pinned events" }, String(pinned.length));
+}
+
+// The margin draws pinned events only in its Pinned tab (`MarginSheet`), so on any other tab a
+// read of them that lands - a Details opening's, which shares their key - draws it no further
+// time; its Pinned tab still draws them from that read.
+test("a margin on another tab is drawn no further time as its pinned events' read lands", async () => {
+  const pinnedEvent = event("3");
+  const marker = pinnedItemMarker(eventItemId(pinnedEvent));
+  const spies = [
+    spyOn(api, "getInbox"),
+    spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": { dismissed: [marker] } }),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    spyOn(api, "listComments").mockResolvedValue([]),
+  ];
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const renders = { count: 0 };
+  const page = (tab: MarginTab) =>
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PinnedEvents, { renders, tab })
+      )
+    );
+  const view = render(page("comments"));
+  try {
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await waitFor(() => expect(queryClient.getQueryData(["user-state"])).toBeDefined());
+    const drawn = renders.count;
+    // The tests' TanStack notifications are synchronous (`setup.ts`), so the act holds the redraw.
+    act(() => {
+      queryClient.setQueryData(
+        ["events", "CORE-1", "margin-pinned", pinnedEventIds([marker])],
+        [pinnedEvent]
+      );
+    });
+    expect(renders.count, "the pinned events' read drew the margin again").toBe(drawn);
+    view.rerender(page("pinned"));
+    await waitFor(() => expect(screen.getByLabelText("Pinned events").textContent).toBe("1"));
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const spy of spies) spy.mockRestore();
   }
 });
