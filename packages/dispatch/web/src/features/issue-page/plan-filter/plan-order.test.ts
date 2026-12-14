@@ -22,12 +22,12 @@ const NOW = Date.parse("2026-11-24T19:00:00Z");
 const HOUR = 3_600_000;
 const OPTIONS = { now: NOW, ticks: 12, timeZone: "America/Los_Angeles" };
 
-/** Task nodes go through the same adapter as the view. Chart cases give each block 1h. */
+/** Task nodes go through the same adapter as the view. Chart cases give each block 60m. */
 function taskOrder(tasks: readonly TreeNode[], estimated = false): readonly GanttEntry[] {
   const plan = artifact("artifact-plan", PLAN);
   const blocks: ArtifactBlock[] = estimated
     ? tasks.map((task) => ({
-        attributes: [{ kind: "string", name: "size", value: "1h" }],
+        attributes: [{ kind: "minutes", name: "size", value: "60m" }],
         from: 0,
         id: blockOf(task.id),
         references: { asks: 0, comments: 0 },

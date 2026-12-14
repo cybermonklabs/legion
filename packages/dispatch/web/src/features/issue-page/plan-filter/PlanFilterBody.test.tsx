@@ -1136,11 +1136,11 @@ function issueRead(verification?: Artifact): IssueDetails {
   };
 }
 
-/** A plan task's block, as the plan document's blocks read holds it, with its `size` attribute
- *  where a case gives one. */
+/** A plan task's block, as the plan document's blocks read holds it, with its `size` item, of kind
+ *  `minutes` as the server answers it, where a case gives one. */
 function taskBlock(id: string, size?: string): ArtifactBlock {
   return {
-    attributes: size === undefined ? [] : [{ kind: "string", name: "size", value: size }],
+    attributes: size === undefined ? [] : [{ kind: "minutes", name: "size", value: size }],
     from: 0,
     id,
     references: { asks: 0, comments: 0 },
@@ -2590,9 +2590,9 @@ function spyNames() {
 }
 
 // Check v-reads: while the plan's blocks read is out, no row says "No estimate"; once it answers,
-// each task whose size is of the written form shows its estimate as `estimateWords` writes it,
-// its planned bar as long, and the task with a value of another form and the task with no size
-// say "No estimate" and draw no planned bar.
+// each task whose size is in the form the server answers (`main`'s encoder) shows its estimate as
+// `estimateWords` writes it, its planned bar as long, and the tasks with 1h30m, with 0m and with
+// no size say "No estimate" and draw no planned bar.
 test("while the plan's blocks read is out no row says No estimate, and once it answers each size reads as `estimateWords` writes it", async () => {
   setViewport(1440);
   const planAnswer = Promise.withResolvers<ArtifactBlock[]>();
@@ -2608,18 +2608,20 @@ test("while the plan's blocks read is out no row says No estimate, and once it a
     await act(async () =>
       planAnswer.resolve([
         taskBlock("t1", "45m"),
-        taskBlock("t2", "2h"),
-        taskBlock("t3", "1h30m"),
-        taskBlock("t4", "3d"),
-        taskBlock("t5"),
+        taskBlock("t2", "120m"),
+        taskBlock("t3", "90m"),
+        taskBlock("t4", "1h30m"),
+        taskBlock("t5", "0m"),
+        taskBlock("t6"),
       ])
     );
-    const ids = ["t1", "t2", "t3", "t4", "t5"];
+    const ids = ["t1", "t2", "t3", "t4", "t5", "t6"];
     await waitFor(() =>
       expect(ids.map((id) => estimateOf(rowOf(view, id)))).toEqual([
         "45m",
         "2h",
         "1h30m",
+        PLAN_WORDS.no_estimate,
         PLAN_WORDS.no_estimate,
         PLAN_WORDS.no_estimate,
       ])
@@ -2629,7 +2631,14 @@ test("while the plan's blocks read is out no row says No estimate, and once it a
         const bar = shapeOf(rowOf(view, id), "[data-plan-bar]");
         return bar === null ? rowOf(view, id).getAttribute("data-plan-reason") : bar.to - bar.from;
       })
-    ).toEqual([45 * MINUTE, 120 * MINUTE, 90 * MINUTE, "no-estimate", "no-estimate"]);
+    ).toEqual([
+      45 * MINUTE,
+      120 * MINUTE,
+      90 * MINUTE,
+      "no-estimate",
+      "no-estimate",
+      "no-estimate",
+    ]);
   } finally {
     view.unmount();
     blocks.mockRestore();

@@ -1,7 +1,12 @@
 import type { StepTask } from "@legion/contracts";
 
 import { roleDocument } from "../../../api/issue-cache";
-import type { ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
+import type {
+  ArtifactBlock,
+  BlockAttributeValue,
+  IssueDetails,
+  IssueSteps,
+} from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
@@ -15,13 +20,19 @@ import { type GanttRow, neededId } from "./plan-order";
  * Neither adapter reads a clock or makes a request; planChart owns every layout rule.
  */
 
-/** Minutes and hours only, in whole minutes, bounded by INFRA-1253 R18. */
-export function estimateMinutes(written: string | undefined): number | undefined {
-  if (written === undefined) return undefined;
-  const match = /^(?:(\d+)h(?:(\d+)m)?|(\d+)m)$/u.exec(written);
+/**
+ * A `size` item's value as `main`'s encoder writes it, its total minutes followed by `m`
+ * (`pmdoc/schema.go`'s `encodeTypedAttribute`), as whole minutes from 1 to 10,000, the bound of
+ * INFRA-1253 R18. The server also stores 0 and more than 10,000, which give no estimate.
+ */
+export function estimateMinutes(
+  value: BlockAttributeValue["value"] | undefined
+): number | undefined {
+  if (value === undefined) return undefined;
+  const match = /^(\d+)m$/u.exec(value);
   if (match === null) return undefined;
-  const minutes = Number(match[1] ?? 0) * 60 + Number(match[2] ?? match[3] ?? 0);
-  return Number.isSafeInteger(minutes) && minutes > 0 && minutes <= 10_000 ? minutes : undefined;
+  const minutes = Number(match[1]);
+  return minutes >= 1 && minutes <= 10_000 ? minutes : undefined;
 }
 
 /** The one written form for estimates: 45m, 2h, 1h30m. */

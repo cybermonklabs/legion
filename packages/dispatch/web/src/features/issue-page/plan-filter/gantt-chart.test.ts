@@ -100,10 +100,11 @@ function needs(...ids: string[]): NodeChip[] {
   }));
 }
 
-/** A plan blocks read with the sizes written on the blocks, not on tree nodes. */
+/** A plan blocks read with the sizes written on the blocks, not on tree nodes, each `size` item
+ *  of kind `minutes` as the server answers it. */
 function blocks(sizes: Readonly<Record<string, string>> = {}): ArtifactBlock[] {
   return Object.entries(sizes).map(([id, size]) => ({
-    attributes: [{ kind: "string", name: "size", value: size }],
+    attributes: [{ kind: "minutes", name: "size", value: size }],
     from: 0,
     id,
     references: { asks: 0, comments: 0 },
@@ -294,7 +295,7 @@ function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
     blocks: blocks(
       Object.fromEntries(
         sketches.flatMap((one) =>
-          one.estimate === undefined ? [] : [[blockOf(one.label), estimateWords(one.estimate)]]
+          one.estimate === undefined ? [] : [[blockOf(one.label), `${one.estimate}m`]]
         )
       )
     ),
@@ -384,17 +385,17 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
   ]);
 });
 
-test("plan task blocks whose size attribute reads 45m, 2h, 1h30m, 90m and 3d, and one with no size", () => {
+test("plan task blocks whose size item, of kind minutes, reads 45m, 120m, 90m, 3d and 1h30m, and one with no size", () => {
   const rows = planTaskRows({
-    blocks: blocks({ a: "45m", b: "2h", c: "1h30m", d: "90m", e: "3d" }),
+    blocks: blocks({ a: "45m", b: "120m", c: "90m", d: "3d", e: "1h30m" }),
     issue: theIssue(),
     steps: undefined,
     tasks: ["a", "b", "c", "d", "e", "f"].map((id) => task(id)),
   });
-  expect(rows.map((row) => row.estimate)).toEqual([45, 120, 90, 90, undefined, undefined]);
+  expect(rows.map((row) => row.estimate)).toEqual([45, 120, 90, undefined, undefined, undefined]);
   expect(
     rows.flatMap((row) => (row.estimate === undefined ? [] : [estimateWords(row.estimate)]))
-  ).toEqual(["45m", "2h", "1h30m", "1h30m"]);
+  ).toEqual(["45m", "2h", "1h30m"]);
   const layout = chartOf(rows);
   expect(
     layout.rows.map((line) =>
@@ -402,38 +403,73 @@ test("plan task blocks whose size attribute reads 45m, 2h, 1h30m, 90m and 3d, an
         ? (line.planned.to - line.planned.from) / MINUTE
         : undefined
     )
-  ).toEqual([45, 120, 90, 90, undefined, undefined]);
-  expect(drawing(layout)["Task e."]?.reason).toBe("no-estimate");
-  expect(drawing(layout)["Task f."]?.reason).toBe("no-estimate");
+  ).toEqual([45, 120, 90, undefined, undefined, undefined]);
+  for (const label of ["Task d.", "Task e.", "Task f."]) {
+    expect(drawing(layout)[label]?.reason, label).toBe("no-estimate");
+  }
 });
 
-test("estimates refuse zero, fractions, negatives, days, garbage and totals above 10,000 minutes", () => {
+// Check size: the `size` items of `GET /api/v1/artifacts/{id}/blocks` as a Dispatch built from this
+// head answered them, for a plan written with the sizes 45m, 2h and 1h30m and a fourth task with
+// none (the pull request quotes that read).
+test("the size items the blocks read answers for sizes written 45m, 2h and 1h30m, and a task with none", () => {
+  const answered: ArtifactBlock[] = [
+    { id: "t1", attributes: [{ name: "size", value: "45m", kind: "minutes" }] },
+    { id: "t2", attributes: [{ name: "size", value: "120m", kind: "minutes" }] },
+    { id: "t3", attributes: [{ name: "size", value: "90m", kind: "minutes" }] },
+    { id: "t4" },
+  ].map((block) => ({
+    ...block,
+    from: 0,
+    references: { asks: 0, comments: 0 },
+    to: 1,
+    token: block.id,
+    type: "plan_task",
+  }));
+  const rows = planTaskRows({
+    blocks: answered,
+    issue: theIssue(),
+    steps: undefined,
+    tasks: ["t1", "t2", "t3", "t4"].map((id) => task(id)),
+  });
+  expect(rows.map((row) => row.estimate)).toEqual([45, 120, 90, undefined]);
+});
+
+// The server stores sizes of 0 and above 10,000 minutes, up to the largest safe integer, which the
+// chart draws as no estimate.
+test("plan task blocks whose size item reads 0m, 10001m and 9007199254740991m", () => {
+  const rows = planTaskRows({
+    blocks: blocks({ a: "0m", b: "10001m", c: "9007199254740991m" }),
+    issue: theIssue(),
+    steps: undefined,
+    tasks: ["a", "b", "c"].map((id) => task(id)),
+  });
+  expect(rows.map((row) => row.estimate)).toEqual([undefined, undefined, undefined]);
+  const drawn = drawing(chartOf(rows));
+  for (const label of ["Task a.", "Task b.", "Task c."]) {
+    expect(drawn[label]?.planned, label).toBeUndefined();
+    expect(drawn[label]?.reason, label).toBe("no-estimate");
+  }
+});
+
+test("an estimate is decimal digits followed by m, from 1 to 10,000 minutes", () => {
   for (const value of [
     undefined,
     "",
-    "0m",
-    "0h",
-    "0h0m",
     "-1m",
-    "-2h",
-    "1.5h",
     "1.5m",
-    "3d",
+    "2h",
+    "166h40m",
     "45m later",
     "45m\n",
     " 45m",
-    "1h 30m",
-    "30m1h",
     "45",
-    "10001m",
-    "167h",
-    "166h41m",
+    "45M",
   ]) {
     expect(estimateMinutes(value), String(value)).toBeUndefined();
   }
+  expect(estimateMinutes("1m")).toBe(1);
   expect(estimateMinutes("10000m")).toBe(10_000);
-  expect(estimateMinutes("166h40m")).toBe(10_000);
-  expect(estimateMinutes("1h90m")).toBe(150);
   expect(estimateWords(10_000)).toBe("166h40m");
 });
 
@@ -1116,7 +1152,7 @@ test("one task with two records, the second still running", () => {
   expect(chart.steps?.map((one) => one.ended_at === null)).toEqual([false, true]);
   const rows = planTaskRows({
     issue: theIssue(),
-    blocks: blocks({ chart: "10h" }),
+    blocks: blocks({ chart: "600m" }),
     steps: steps(chart),
     tasks: [task("chart", { text: "Chart" })],
   });
@@ -1281,7 +1317,7 @@ test("the task default whose newest record ended with the result stopped, and a 
   const captured = capturedSteps("INFRA-5519");
   const rows = planTaskRows({
     issue: theIssue(),
-    blocks: blocks({ chart: "10h" }),
+    blocks: blocks({ chart: "600m" }),
     steps: captured,
     tasks: [task("chart", { text: "Chart" })],
   });
