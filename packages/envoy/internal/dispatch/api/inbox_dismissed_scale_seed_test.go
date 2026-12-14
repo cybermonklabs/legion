@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // How a14's three shapes are built: the seeding statements, the counts every shape is held to
@@ -54,7 +56,7 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismiss
 
 	// Statistics, as a production table has them: without them the planner reads this seed as the
 	// 24-row fixture every other test in this package leaves behind.
-	if _, err := database.Pool.Exec(context.Background(), "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze %s: %v", name, err)
 	}
 

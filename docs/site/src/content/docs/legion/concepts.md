@@ -592,9 +592,9 @@ task names the version the daemon accepted, which it reads with
 comes back after a restart, or a memory disagrees with a record, the record wins. The issue's
 Conversation in Dispatch lists every version, and opens each to its fields. The merger writes
 none, and nor does the architect. A step of a role of the deployment writes none either: it
-reports the verdict `pass` or `fail` and the commit its workspace stands on, and the task of the
-step after it, or of the step its fail sends the work back to, names
-`Step <i> (<role>) reported: <verdict>.` with its summary.
+reports the verdict `pass` or `fail` and the commit its workspace stands on. The task of each
+later step of its task names `Step <i> (<role>) reported: <verdict>.` with its summary, at that
+step's start and at a resume, and so does the task of the step its fail sends the work back to.
 
 A handoff's body is `head`, the commit the phase ended at, and, where the role has one, a `note`
 of at most 1,000 characters that tells the next role how to run the issue's checks in the worker

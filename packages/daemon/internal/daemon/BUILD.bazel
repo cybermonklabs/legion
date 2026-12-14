@@ -108,6 +108,7 @@ go_library(
         "wake.go",
         "wake_set.go",
         "watched_run_replaced.go",
+        "worker_events.go",
         "workflow.go",
         "workspace_check.go",
     ],
@@ -451,6 +452,7 @@ go_test(
         "dispatch_broker_live_test.go",
         "dispatch_copy_refill_test.go",
         "dispatch_copy_test.go",
+        "dispatch_floor_live_test.go",
         "dispatch_status_write_fixture_test.go",
         "dispatchcredential_test.go",
         "document_versions_scratch_dispatch_test.go",
@@ -654,6 +656,7 @@ go_test(
         "outbox_deployment_role_test.go",
         "outbox_entry_test.go",
         "outbox_failed_start_test.go",
+        "outbox_first_publish_test.go",
         "outbox_fresh_session_test.go",
         "outbox_integration_test.go",
         "outbox_issue_branch_test.go",
@@ -737,6 +740,7 @@ go_test(
         "pause_rig_test.go",
         "pause_rounds_test.go",
         "pause_stall_test.go",
+        "pause_stop_release_mark_test.go",
         "pause_stop_test.go",
         "pause_test.go",
         "pause_unowned_release_test.go",
@@ -887,6 +891,7 @@ go_test(
         "review_round_news_test.go",
         "reviewer_head_test.go",
         "reviewer_pod_test.go",
+        "rig_cleanup_live_test.go",
         "rig_daemon_case_repository_test.go",
         "rig_daemon_live_test.go",
         "rig_daemon_moments_test.go",
@@ -1042,6 +1047,7 @@ go_test(
         "who_approved_bus_test.go",
         "who_approved_readers_test.go",
         "who_approved_register_test.go",
+        "worker_events_test.go",
         "workflow_start_after_stop_test.go",
         "workflow_test.go",
         "workspace_dir_test.go",
@@ -1432,14 +1438,17 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The sources of this package's test binary and of everything it imports, which
-# packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
-# host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.
+# The sources of this package's test binary and everything it imports, compiled by the host go
+# for the plugin's label-text scenarios and scripts/e2e/dispatch-floor.sh's named live proof.
+# The go_test itself is visible to this package alone.
 # keep
 go_srcs(
     name = "test_go_srcs",
     testonly = True,
-    visibility = ["//packages/pi-legion:__pkg__"],
+    visibility = [
+        "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
+    ],
     deps = [":daemon_test"],
 )
 

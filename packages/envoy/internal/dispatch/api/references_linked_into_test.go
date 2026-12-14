@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The blocks each of the issue's own documents holds and the blocks each linking document holds in
@@ -301,7 +302,7 @@ func seedLinkedIntoIssue(t *testing.T, ownDocuments, linkingDocuments int) linke
 	seeded := time.Now()
 	seedDocumentCopies(t, served, ownTemplate, ownCopies)
 	seedDocumentCopies(t, served, linkingTemplate, linkingCopies)
-	if _, err := served.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, served.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatalf("vacuum and analyze the seeded database: %v", err)
 	}
 	var ownBlocks, linksInto int

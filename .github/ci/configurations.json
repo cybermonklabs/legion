@@ -618,6 +618,30 @@
       ]
     },
     {
+      "name": "dispatch-floor",
+      "architecture": "x86-64",
+      "execution": "native",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-plugin-pack.yaml",
+        "job": "dispatch-floor",
+        "matrix": [{}],
+        "deadline_minutes": 25,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-floor/dispatch-floor",
+          "patterns": [
+            "//scripts:dispatch_floor_test",
+            "//scripts:dispatch_floor_control_test",
+            "//.github/ci/jobs:dispatch-floor_steps"
+          ]
+        }
+      ]
+    },
+    {
       "name": "dispatch-memory-cistore",
       "architecture": "arm64",
       "execution": "bazel",
@@ -1375,6 +1399,7 @@
             "//packages/envoy/internal/oidc:oidc_test",
             "//packages/envoy/internal/dispatch/delivery/...",
             "//packages/envoy/internal/dispatch/store/...",
+            "//packages/envoy/rolegeneration/...",
             "-//packages/envoy/internal/dispatch/store:all",
             "-//packages/envoy/internal/dispatch/delivery:delivery_alone_test",
             "-//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test"

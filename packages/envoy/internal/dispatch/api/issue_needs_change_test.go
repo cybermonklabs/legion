@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A needs_add adds each key the issue does not hold and keeps every link it holds. The answer
@@ -248,14 +247,53 @@ func TestAWriteWithoutANeedsChangeAnswersNoNeedsChange(t *testing.T) {
 	}
 }
 
+// A null needs or blocked_by beside needs_add or needs_remove names no list, as a null names none
+// in every other write, so the write merges its change. The same member sent as [] names a list,
+// which would replace the whole list, and is refused 400 BLOCKED_BY_INPUT, leaving the links and
+// last_seq as they were.
+func TestANullListBesideANeedsChangeIsAbsentAndAnEmptyListIsRefused(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	keys := createListedIssues(t, handler, "CORE", 3)
+	issue, held, other := keys[0], keys[1], keys[2]
+	setBlockerLinks(t, handler, issue, held)
+
+	for _, list := range []string{"needs", "blocked_by"} {
+		t.Run(list, func(t *testing.T) {
+			before := readTestIssue(t, handler, issue)
+			added := sendBlockerChange(t, handler, "v1", issue, map[string]any{list: nil, "needs_add": []string{other}})
+			requireBlockerChange(t, "a needs_add beside a null "+list, added, []string{held, other}, []string{other}, nil)
+			requireOneBlockerEvent(t, handler, issue, before.LastSeq, []string{held, other})
+
+			before = readTestIssue(t, handler, issue)
+			removed := sendBlockerChange(t, handler, "v2", issue, map[string]any{list: nil, "needs_remove": []string{other}})
+			requireBlockerChange(t, "a needs_remove beside a null "+list+" on /api/v2", removed, []string{held}, nil, []string{other})
+			requireOneBlockerEvent(t, handler, issue, before.LastSeq, []string{held})
+
+			want := list + " cannot be set beside needs_add or needs_remove"
+			for _, change := range []string{"needs_add", "needs_remove"} {
+				before := readTestIssue(t, handler, issue)
+				response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{list: []string{}, change: []string{held}}, "alice")
+				if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "BLOCKED_BY_INPUT" || text != want {
+					t.Errorf("%s beside an empty %s answered %d %s %q, want 400 BLOCKED_BY_INPUT %q", change, list, response.Code, code, text, want)
+				}
+				if after := readTestIssue(t, handler, issue); !sameBlockerKeys(after.BlockedBy, before.BlockedBy) || after.LastSeq != before.LastSeq {
+					t.Errorf("after %s beside an empty %s %s reads blocked_by %v and last_seq %d, want %v and %d as they were",
+						change, list, issue, after.BlockedBy, after.LastSeq, before.BlockedBy, before.LastSeq)
+				}
+			}
+		})
+	}
+}
+
 // Three writes of needs_add and needs_remove that change different links of one issue
-// at once each keep their change. The test holds the issue's project dependency lock until all
-// three wait on it, so each reads the links it merges into only once the write before it has
-// committed: the issue ends with every change, and each write appends one issue.updated whose list
-// is the one before it with that write's change.
+// at once each keep their change. The test holds the issue's project dependency lock until each
+// of the three, on a backend of its own, queues behind it, so each reads the links it merges into
+// only once the write before it has committed: the issue ends with every change, and each write
+// appends one issue.updated whose list is the one before it with that write's change.
 func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	keys := createListedIssues(t, handler, "CORE", 5)
 	issue, a, b, c, d := keys[0], keys[1], keys[2], keys[3], keys[4]
 	setBlockerLinks(t, handler, issue, a, b)
@@ -266,7 +304,7 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testcleanup.Add(t, func() { _ = gate.Rollback(context.Background()) })
+	defer gate.Rollback(context.Background())
 	if err := lockProjectIssueDependencies(ctx, gate, "CORE"); err != nil {
 		t.Fatal(err)
 	}
@@ -275,22 +313,27 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 		{"needs_add": []string{d}},
 		{"needs_remove": []string{a}},
 	}
-	responses := make(chan *httptest.ResponseRecorder, len(writes))
-	for _, body := range writes {
+	answers := make([]<-chan *httptest.ResponseRecorder, len(writes))
+	for index, body := range writes {
+		writeHandler, pid := oneConnectionHandler(t, deps)
 		request := newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+issue, body, "alice")
+		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			responses <- response
+			writeHandler.ServeHTTP(response, request)
+			answered <- response
 		}()
+		if response, early := storetest.WaitForQueuedBehind(t, gate, pid, answered); early {
+			t.Fatalf("the write %v answered %d %s before it queued behind CORE's dependency lock", body, response.Code, response.Body.String())
+		}
+		answers[index] = answered
 	}
-	waitForDatabaseLocks(t, gate, len(writes))
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var added, removed []string
-	for range writes {
-		response := awaitResponse(t, responses)
+	for index := range writes {
+		response := awaitResponse(t, answers[index])
 		if response.Code != http.StatusOK {
 			t.Fatalf("a write of the three: status=%d body=%s", response.Code, response.Body.String())
 		}
@@ -379,7 +422,7 @@ func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock(t *tes
 			taken = append(taken, add)
 			requireBlockerChange(t, "the add of "+add, decodeBody[blockerChangeAnswer](t, response), slices.Concat(held, []string{add}), []string{add}, nil)
 		case http.StatusBadRequest:
-			if code, text := refusalOf(t, response); code != "BLOCKED_BY_INPUT" {
+			if code, text := refusalOf(t, response); code != "BLOCKED_BY_INPUT" || text != "blocked_by is 1 over the 20-item limit (21/20)" {
 				t.Errorf("the add of %s was refused %s %q, want BLOCKED_BY_INPUT at the 20-item limit", add, code, text)
 			}
 		default:

@@ -21,10 +21,11 @@ import (
 )
 
 // TestBothIntakesKeepTheirSubscriptions starts the two intakes as StartIntakes does (startIntakes,
-// beside a client of its own that owns the stream and publishes) and holds that each connects under
-// its own name, keeps its durable push-bound and handles what is published to it. A bus.Client
-// keeps one JetStream subscription, so two intakes binding through one client leave whichever bound
-// first with its durable unbound: its messages stay pending and its handler never runs.
+// beside a publishing client connected with bus.Connect after bustest.ProvisionStream) and holds
+// that each connects under its own name, keeps its durable push-bound and handles what is
+// published to it. A bus.Client keeps one JetStream subscription, so two intakes binding through
+// one client leave whichever bound first with its durable unbound: its messages stay pending and
+// its handler never runs.
 //
 // The intakes run by the row's tuning, which holds production's values (tuningFor, newIntakeTuning),
 // and on a fake clock the row sets on it and moves (intakeTuning.clock, which startIntakes gives

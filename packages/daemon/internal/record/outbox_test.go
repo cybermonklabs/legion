@@ -416,8 +416,8 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound,
-		OutboxKindGatewayClass}
-	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
+		OutboxKindGatewayClass, OutboxKindWorkerEvent}
+	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
 	}
@@ -556,6 +556,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindStateChange:    "",
 		OutboxKindStateAdmission: "",
 		OutboxKindStateBoot:      "",
+		OutboxKindWorkerEvent:    "",
 		// A gateway-class row patches a Sandbox pod template's label and fencing counter and starts
 		// no turn, so a project's pause never holds it.
 		OutboxKindGatewayClass: "",

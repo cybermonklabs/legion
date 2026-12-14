@@ -424,7 +424,8 @@ const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 // pushBus is the way a push of GitHub's reaches the importer in the server: a NATS server, the
 // delivery intakes (delivery.StartIntakes), which hand each push of a branch to the importer, and
-// a publisher that owns the notification stream, as Envoy's webhook does.
+// a bus.Connect publisher on the stream bustest.ProvisionStream provisions. It publishes each
+// push as Envoy's webhook does.
 type pushBus struct {
 	publisher *bus.Client
 	// sent counts the pushes published so far; it numbers each push's delivery id.

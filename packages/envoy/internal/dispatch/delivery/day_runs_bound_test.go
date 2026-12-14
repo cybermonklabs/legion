@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // TestOneDaysRunsPastTheBoundLeaveEveryOtherDayAnswered: a read of several days answers each day
@@ -61,7 +63,7 @@ func TestOneDaysRunsPastTheBoundLeaveEveryOtherDayAnswered(t *testing.T) {
 		t.Fatalf("seed the second day's jobs: %v", err)
 	}
 	// The planner reads the tables as a database that has run its autovacuum does.
-	if _, err := pool.Exec(ctx, `analyze delivery_runs, delivery_run_jobs`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze delivery_runs, delivery_run_jobs`); err != nil {
 		t.Fatalf("analyze the runs: %v", err)
 	}
 	day := days[1]

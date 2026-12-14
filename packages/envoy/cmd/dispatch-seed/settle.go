@@ -354,12 +354,21 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 // vacuum ends the run with `vacuum (analyze)`, not `analyze`. A freshly loaded table has no
 // all-visible pages, so the planner avoids an index-only scan on it however good the statistics
 // are, and a measurement taken there would read a plan production never chooses.
+// This database-wide bulk operation uses a disposable session with statement_timeout off.
+// The caller's context still cancels it, and no pooled session keeps the override.
 func (r *seedRun) vacuum(ctx context.Context) error {
-	connection, err := r.database.Pool.Acquire(ctx)
+	connection, err := r.database.Pool.Dedicated(ctx, "dispatch-seed-vacuum")
 	if err != nil {
 		return err
 	}
-	defer connection.Release()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return err
+	}
 	_, err = connection.Exec(ctx, `vacuum (analyze)`)
 	return err
 }

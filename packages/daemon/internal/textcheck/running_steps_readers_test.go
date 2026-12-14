@@ -107,6 +107,12 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// again so its copy holds that step: every running step of the issue, read from the store.
 	{file: "internal/workflow/effects.go", fn: "Engine.waitForAgent"}: {calls: 1, tests: []string{
 		"TestAStepWaitsForItsAgentInAnotherTask", "TestAFreedAgentTakesTheStepThatWaitedLongest"}},
+	// The running step of the scoped task where it stands after a move: a forward start's standing
+	// already names the report of an earlier step of that task, and a return to an earlier step keeps
+	// the failed later step's report. Another task's running step decides nothing.
+	{file: "internal/workflow/effects.go", fn: "deploymentReportInStanding"}: {calls: 1, tests: []string{
+		"TestEveryEarlierDeploymentStepReportReachesALaterStep", "TestADeploymentStepReportIsReplacedAfterAReturn",
+		"TestEarlierDeploymentReportsKeepTheirTaskAndStep", "TestADeploymentRoleOfAnyTypeStartsAndReports"}},
 	// The running steps of the issue a release of a hold starts again, read fresh after the hold's
 	// task is released, so the restart reads the step of each task the release put back.
 	{file: "internal/workflow/engine.go", fn: "Engine.retryPhaseAs"}: {calls: 1, tests: []string{"TestAnIssueHeldAtTheReleaseIsRetriedAsBefore"}},
