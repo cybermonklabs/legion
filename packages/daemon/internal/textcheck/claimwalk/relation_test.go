@@ -217,7 +217,7 @@ func TestEachInventoryTextReadsTheTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	relation := newTableRelation("claims")
+	relation := newTableRelation("claims", newLibpgReadings())
 	read := 0
 	for line := range strings.SplitSeq(strings.TrimRight(string(raw), "\n"), "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
