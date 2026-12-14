@@ -2477,6 +2477,15 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // outcome is that failure (runtime.OutcomeBranchStartMarkUnavailable), which keeps a start this
 // send ran, and the next send reads or writes again.
 //
+// The send's start, its adoption and its prompt run in that order outside the lock, after
+// sendPending's holds were read, and the adoption alone can take hundreds of milliseconds. An
+// answer of an earlier prompt of the task can make the send moot in that time (sending.resulted):
+// a result reporting the turn that prompt ran — one whose wait ran out, or whose turn the daemon
+// matched to no prompt — confirms the task and, in an idle claim, retires it. So the send asks
+// once more just before its prompt is written (answeredBeforePrompt), and one an answer reached
+// writes none; its outcome (errSendAnswered) is moot at the fence (fenceOutcome), whether or not
+// the machine still holds the send.
+//
 // The news of the approved design this prompt carries is the pending delivery's own (d.News, as
 // sendPending's render and currentWorkingCopy left it), and nothing keeps a second copy of it:
 // every rendering takes a new id (currentNews, currentRootTask, currentWorkingCopy) and the fence
@@ -2486,9 +2495,10 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // credits the same (turnAnswers).
 //
 // With worker events on (Deps.WorkerEvent), the send records the prompt on the worker lane after
-// the adoption and before the prompt, and its result once the send returns (recordPromptResult),
-// each by the delivery's id and under the bound of a decision's store call. A prompt the lane could
-// not record is not sent: the outcome is that failure, marked as the store's
+// the adoption and the last ask (answeredBeforePrompt) and before the prompt, and its result once
+// the send returns (recordPromptResult), each by the delivery's id and under the bound of a
+// decision's store call. A send an answer reached records nothing, since it writes no prompt. A
+// prompt the lane could not record is not sent: the outcome is that failure, marked as the store's
 // (runtime.ErrWorkerEventUnavailable) so that it is logged by that name rather than as the
 // transport's silence, and no prompt reaches a worker that the lane does not hold.
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
@@ -2545,6 +2555,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		if err == nil && adopting {
 			err = m.adopt(working, role, loc, &d)
 		}
+		if err == nil && m.answeredBeforePrompt(send) {
+			err = errSendAnswered
+		}
 		if err == nil && recordsPrompt {
 			if err = m.writeWorkerEvent(working, workerEvent); err != nil {
 				err = fmt.Errorf("%w: record the prompt of send %s: %w", runtime.ErrWorkerEventUnavailable, prompted.ID, err)
@@ -2574,6 +2587,24 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		m.mu.Unlock()
 	}()
 	return nil
+}
+
+// errSendAnswered is the outcome of a send whose prompt was not written because an answer of the
+// task reached the send first (answeredBeforePrompt).
+var errSendAnswered = errors.New("an answer of the task reached the send before its prompt was written, so the prompt was not sent")
+
+// answeredBeforePrompt is whether an answer of the task has made send moot (sending.resulted),
+// read under the machine's lock, which every answer is decided under, just before the send's
+// prompt is written (startSend). An answer decided after this read does not stop the prompt.
+func (m *Machine) answeredBeforePrompt(send *sending) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !send.resulted {
+		return false
+	}
+	m.log.Info("supervise: an answer of the task reached its send before the prompt was written; the prompt is not sent",
+		"delivery", send.id)
+	return true
 }
 
 // currentWorkingCopy writes a phase worker's held task back to the working copy the process it
@@ -3091,7 +3122,9 @@ func (m *Machine) sendUnproven() bool {
 // stays outstanding, since its turn at the pin is still the session's next. Whatever stays
 // outstanding is what the take-back reads (takeBackPending).
 func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool) error {
-	if err := m.takeBackPending(ctx, read); err != nil {
+	err := m.takeBackPending(ctx, read)
+	m.disownTurn()
+	if err != nil {
 		return err
 	}
 	return m.chargePrompt(ctx, o)

@@ -113,7 +113,7 @@ import {
   readingView,
   readingViewOf,
 } from "./inbox-pane";
-import { seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { holdReadMarks, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,
@@ -2796,6 +2796,13 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   };
   const alices = idsOf((row) => row.assignee === "alice");
 
+  // The drawer draws each thread whole, and the page marks one read once its newest reply has
+  // stood on screen for a second (`useMarkThreadRead`). A run slow enough to leave the threads
+  // there that long had read every one of them before Mark all read below, which is offered only
+  // while a thread is unread. The marks are held, so a slow run reaches Mark all read with the
+  // threads a fast one has; the marks are `inbox-read-state.e2e.ts`'s subject.
+  await holdReadMarks(page);
+
   // `i`, over the project List, and the dialog's own Escape.
   await openIssuesTab(page, "CORE", "List");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
@@ -3081,6 +3088,13 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   );
   const size = page.viewportSize();
   await page.setViewportSize({ height: 900, width: 720 });
+  // The bar reads its own width with a ResizeObserver, so it lays itself out again a frame or
+  // more after the window changes, and until then its line holds what the old width put there.
+  // At 640 px or wider View stands in the line.
+  await expect(
+    control(controlRow(peek), CONTROL.displayMenu),
+    "View in the bar's line"
+  ).toBeVisible();
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -3104,6 +3118,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
   expect(page.url(), "the drawer wrote its choices into the page's address").toBe(address);
   if (size !== null) await page.setViewportSize(size);
+  // Narrower than 640 px again, so View is back in More once the bar has laid itself out.
+  await expect(control(controlRow(peek), CONTROL.displayMenu), "View in More").toHaveCount(0);
   const kept = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
     ["Sort by", "priority"],

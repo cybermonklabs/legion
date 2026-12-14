@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// postgresImage is the client every Dispatch database task but the backup's dump runs; it matches
-// the server's major version, 16, so a dump the backup writes restores as built.
-const postgresImage = "postgres:16.11-alpine"
+// postgresImage is the client every Dispatch database task runs, by digest so a tag pushed again
+// changes nothing a task runs; it matches the server's major version, 16, so a dump the backup
+// writes restores as built. databaseClientImage replaces it for the bootstrap and the restore,
+// never for the backup's dump.
+const postgresImage = "postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
 
 // databaseServer is the PostgreSQL server Dispatch's database lives on: its endpoint, the
 // valueFrom of the master password, the secret the bootstrap's execution role reads it from, the
@@ -211,7 +213,7 @@ func (b *dispatchBuild) newBootstrap() error {
 			}
 			return core.PyJSON([]core.Object{{
 				{Key: "name", Value: container},
-				{Key: "image", Value: postgresImage},
+				{Key: "image", Value: s.databaseClientImage},
 				{Key: "essential", Value: true},
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
 				{Key: "command", Value: []string{bootstrapScript(bundle, roles)}},
