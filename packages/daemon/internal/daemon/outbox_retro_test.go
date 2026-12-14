@@ -936,6 +936,96 @@ func TestARetroAfterTheTreesCloseReopensAndClosesTheTree(t *testing.T) {
 	}
 }
 
+func TestAParkWithinTheRetroHourDoesNotStrandTheClosedTreesCleanup(t *testing.T) {
+	t.Parallel()
+	root := checkRoot()
+	parent := root.Key
+	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}
+	r := newRetroOutboxRig(t, []record.Issue{root, child})
+	podRecords, err := r.st.PodRecordsOf("LEGION")
+	if err != nil {
+		t.Fatalf("read the project's pod records: %v", err)
+	}
+	clock := time.Now()
+	engine := workflow.New(r.records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		Pods: podRecords, Clock: func() time.Time { return clock }}, quietLogger())
+	r.runner.handlers = append(r.runner.handlers, engine)
+	machine, token := r.claimOf(child, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	architect, architectToken := r.claimOfSession(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByDaemon, retroArchitectSession)
+	drain := func(what string) {
+		t.Helper()
+		for range 3 {
+			if err := r.runner.RunOnce(r.ctx); err != nil {
+				t.Fatalf("run %s: %v", what, err)
+			}
+		}
+	}
+	drainDue := func(what string) {
+		t.Helper()
+		for range 10 {
+			if _, err := r.pool.Exec(r.ctx, `update outbox set next_at = now() where next_at > now()`); err != nil {
+				t.Fatalf("bring %s due: %v", what, err)
+			}
+			drain(what)
+		}
+	}
+	status := func(seq int64, to string) {
+		t.Helper()
+		applyFact(t, r.pool, "dispatch", fmt.Sprintf("%s-%s-%d", root.Key, to, seq), intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets",
+			Seq: seq, Type: "issue.updated", Status: to, Title: root.Title, Rank: root.Rank}, engine)
+		if _, err := r.pool.Exec(r.ctx, `update issues set status = $2, dispatch_status = $2, last_dispatch_seq = $3 where key = $1`, root.Key, to, seq); err != nil {
+			t.Fatalf("record the root's %s: %v", to, err)
+		}
+	}
+
+	applyFact(t, r.pool, "outbox", workflow.CloseTreeEventID(root.Key, root.Generation), intake.CloseTree{Issue: root.Key, Generation: root.Generation}, engine)
+	drainDue("the tree's first close")
+	if lc := r.lifecycle(root.Tree); !lc.CleanupStarted || lc.CleanupConfirmedAt.IsZero() || lc.Epoch != 1 {
+		t.Fatalf("the lifecycle after the tree's first close = %+v, want epoch 1's cleanup confirmed", lc)
+	}
+	removedAtClose := r.removed.Load()
+
+	child.Phase, child.Status = phase.Done, "done"
+	putOutboxIssue(t, r.pool, r.records, child)
+	run := r.openRetroAfterClose(child, token)
+	const startRow = 1
+	if err := r.runner.execute(r.ctx, retroStart(t, child, claim.RoleImplementer, run, startRow)); err != nil {
+		t.Fatalf("the retro start in the closed tree: %v", err)
+	}
+	bringUp(r.ctx, t, machine, token)
+	applyFact(t, r.pool, "api", fmt.Sprintf("retro-after-close:%s:%d", child.Key, run), intake.RetroReport{Issue: child.Key, Claim: token,
+		Generation: run, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan fit the work."}}, engine)
+	applyFact(t, r.pool, "listener", "finding-of-"+root.Key, intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(architectToken),
+		At: time.Now(), Report: "finding-of-" + root.Key}, engine)
+	drain("the retro's end and the finding's wake")
+	readyUpAs(r.ctx, t, architect, architectToken, retroArchitectSession)
+	awaitSent(t, architect)
+	if err := architect.Handle(r.ctx, supervise.RequestSuspend{Claim: architectToken, Reason: "the issue's pod is released", By: supervise.SuspendedByReleased}); err != nil {
+		t.Fatalf("release the woken architect: %v", err)
+	}
+	drain("the root's pod suspension")
+	if lc := r.lifecycle(root.Tree); !lc.OpenUnderWorkflow() || lc.Epoch != 2 {
+		t.Fatalf("the lifecycle before the park = %+v, want the retro's reopened epoch 2", lc)
+	}
+
+	status(1, "backlog")
+	clock = clock.Add(pods.RetroWakeWindow + time.Minute)
+	drainDue("the retros-ended close after the park")
+	status(2, "done")
+	drainDue("the root's second done")
+
+	if got := architect.Claim().State; got != supervise.StateRetired {
+		t.Fatalf("the architect after park, retro hour and done = %s, want retired by the tree's close", got)
+	}
+	if lc := r.lifecycle(root.Tree); lc.Epoch < 2 || lc.Epoch == 2 && (!lc.CleanupStarted || lc.CleanupConfirmedAt.IsZero()) {
+		t.Fatalf("the lifecycle after park, retro hour and done = %+v, want epoch 2's cleanup reserved and confirmed", lc)
+	}
+	if got := r.removed.Load(); got <= removedAtClose {
+		t.Fatalf("workspace removals = %d after the first close had %d, want the reopened retro workspace removed", got, removedAtClose)
+	}
+}
+
 // The agent the close keeps for the retro is mid-turn in another phase (INFRA-5602's P3, s20): a
 // person sets a root done while its implementer's turn of implementing runs. The close keeps that
 // claim working, so its turn finishes, and the retro's start, which the outbox runs behind the

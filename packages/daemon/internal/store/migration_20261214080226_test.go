@@ -87,3 +87,48 @@ func TestTheLingerDeletionCarriesTheQueuedClosesAndRollsBack(t *testing.T) {
 		t.Fatalf("the rows after the roll forward = %q, want %q", got, carried)
 	}
 }
+
+func TestLingerDeletionRollbackKeepsLeftRootsOutOfWorkflow(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, lingerAndPromotionDeletedVersion)
+	execAll(t, st,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+			('LEGION-10', 'LEGION-10', 'LEGION', 'parked', 'done', 1, 'backlog', 'A', 1),
+			('LEGION-11', 'LEGION-11', 'LEGION', 'closed', 'done', 1, 'done', 'A', 1),
+			('LEGION-12', 'LEGION-12', 'LEGION', 'operator parked', 'done', 1, 'backlog', 'A', 1),
+			('LEGION-13', 'LEGION-13', 'LEGION', 'operator closed', 'done', 1, 'done', 'A', 1),
+			('LEGION-14', 'LEGION-14', 'LEGION', 'live', 'implementing', 1, 'in_progress', 'A', 1)`,
+		`insert into tree_lifecycles (project, tree, epoch, authority) values
+			('legion', 'LEGION-10', 1, 'workflow'), ('legion', 'LEGION-11', 1, 'workflow'),
+			('legion', 'LEGION-12', 1, 'operator'), ('legion', 'LEGION-13', 1, 'operator'),
+			('legion', 'LEGION-14', 1, 'workflow')`,
+		`insert into processed_events (source, event_id) values
+			('outbox', 'close-tree:LEGION-11:1'), ('outbox', 'close-tree:LEGION-13:1')`,
+	)
+	if err := runWayBack(t, st, wayBackOf(t, lingerAndPromotionDeletedVersion, lingerAndPromotionDeletedRelease)); err != nil {
+		t.Fatalf("the way back: %v", err)
+	}
+	want := []string{"LEGION-10 true", "LEGION-11 true", "LEGION-12 false", "LEGION-13 false", "LEGION-14 false"}
+	if got := rowsAsText(t, st, `select key || ' ' || (linger_until is not null and linger_until <= now())::text from issues order by key`); !reflect.DeepEqual(got, want) {
+		t.Fatalf("roots with an ended linger after rollback = %v, want %v", got, want)
+	}
+}
+
+func TestLingerDeletionKeepsStepRunWitnessCompatible(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, lingerAndPromotionDeletedVersion-1)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
+		('LEGION-20', 'LEGION-20', 'LEGION', 'left', 'done', 1, 'done', 'A', 1, now()),
+		('LEGION-21', 'LEGION-21', 'LEGION', 'live', 'implementing', 1, 'in_progress', 'A', 1, null)`)
+	query := `select key || ' ' || coalesce(step_run_witness(key, tree)->>'lingers', '<missing>') from issues order by key`
+	want := []string{"LEGION-20 true", "LEGION-21 false"}
+	if got := rowsAsText(t, st, query); !reflect.DeepEqual(got, want) {
+		t.Fatalf("witness before migration = %v, want %v", got, want)
+	}
+	migrateThrough(t, st, lingerAndPromotionDeletedVersion)
+	if got := rowsAsText(t, st, query); !reflect.DeepEqual(got, want) {
+		t.Fatalf("witness after migration = %v, want %v for the existing roll-forward reader", got, want)
+	}
+}

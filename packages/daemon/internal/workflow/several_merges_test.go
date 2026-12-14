@@ -121,6 +121,66 @@ func TestEachOfTwoTopLevelTasksMergesByItselfAndTheIssueClosesAfterBoth(t *testi
 	}
 }
 
+func TestClosingChildSparesEachMergedTasksCheckingWorker(t *testing.T) {
+	t.Parallel()
+	r := newRetroRig(t)
+	r.root(t, phase.Admitted)
+	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+	key := "LEGION-209"
+	retro := record.TaskPlace{Kind: record.PlaceRetro}
+	seedTasks(t, r.pool, key, 3,
+		planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: retro},
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester-2"}, state: record.TaskRunning, place: retro})
+	seedTaskBranch(t, r.pool, key, "a", claim.IssueBranch(key))
+	seedTaskBranch(t, r.pool, key, "b", "legion/LEGION-209.b")
+	seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 45,
+		Branch: "legion/LEGION-209.b", HeadSHA: "head-b", Failing: []string{}})
+	first := claim.Token(treeRoleToken(t, key, claim.RoleTester))
+	second := walkSecondAgent(t, key, claim.RoleTester)
+	seedRunClaim(t, r.pool, key, claim.RoleTester, 3, "idle", "", "session-tester-a")
+	if _, err := r.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', 'LEGION-208', 'LEGION-209', 'tester', 3, 'session-tester-b', '', 'idle', 0, 0, 0, 0)`, string(second)); err != nil {
+		t.Fatalf("seed the second checking claim: %v", err)
+	}
+	for _, worker := range []struct {
+		task  string
+		token claim.Token
+	}{{"a", first}, {"b", second}} {
+		seedRunAt(t, r.pool, key, 3, record.StepPlace{Task: worker.task, Kind: record.PlaceStep, Place: 2},
+			worker.token, record.RunEntry{Entry: 1}, r.clock.now, false)
+	}
+	taskMoves(t, r.pool, r.engine, key, "a", TriggerRetroCompleted, "")
+	taskMoves(t, r.pool, r.engine, key, "b", TriggerRetroCompleted, "")
+	mustSpend(t, "a's merge", r.apply("child-merge-a", intake.PullRequestMerged{
+		Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-a", HeadSHA: retroHead(43), MergedAt: r.clock.now}))
+	mark := lastOutboxID(t, r.pool)
+	r.person(t, key, "done")
+	check := productionCheck(t, r.pool, key)
+	if check == nil || !check.Open() || check.Task != "a" || check.Number != 43 {
+		t.Fatalf("production check after child close = %+v, want the open check of task a's merge", check)
+	}
+	secondClosed := false
+	for _, row := range supervisesSince(t, r.pool, key, mark) {
+		if row.Op != "issue_close" {
+			continue
+		}
+		token, err := row.ClaimOf("legion", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token == first {
+			t.Errorf("child close retired %s while it owns task a's open production check", first)
+		}
+		if token == second {
+			secondClosed = true
+		}
+	}
+	if !secondClosed {
+		t.Errorf("child close did not retire %s, whose task has no production check", second)
+	}
+}
+
 // A task's move into a merge GitHub already made of its own pull request runs no merger, whatever
 // another task that merges by itself still awaits. Tasks a and b of LEGION-208 each merge by
 // themselves and stand at their retro; a person merged a's #42 while a was at its retro, and b's

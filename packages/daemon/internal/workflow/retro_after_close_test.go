@@ -1758,6 +1758,71 @@ func TestATreesCloseDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testing.T) {
 	}
 }
 
+func TestOperatorHeldTreeParkThenDoneDoesNotQueueWorkflowClose(t *testing.T) {
+	t.Parallel()
+	r := newRetroRig(t)
+	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1,
+		Status: "todo", Rank: "U", LastDispatchSeq: 1}
+	seedIssue(t, r.pool, root)
+	seedOperatorTree(t, r.pool, root.Tree)
+	r.member(t, "LEGION-209", root.Key, phase.Admitted, 43)
+	mark := lastOutboxID(t, r.pool)
+	r.person(t, root.Key, "backlog")
+	recordTheStatusAMoveShows(t, r.pool, root.Key, "backlog")
+	r.person(t, root.Key, "done")
+	recordTheStatusAMoveShows(t, r.pool, root.Key, "done")
+	if rows := rowsSince(t, r.pool, root.Key, string(record.OutboxKindCloseTree), mark); len(rows) != 0 {
+		t.Fatalf("operator-held tree queued %d workflow closes after park and done, want none", len(rows))
+	}
+	for _, key := range []string{root.Key, "LEGION-209"} {
+		for _, row := range supervisesSince(t, r.pool, key, mark) {
+			if row.Op == "tree_close" {
+				t.Errorf("operator-held member %s queued a tree_close: %+v", key, row)
+			}
+		}
+		if rows := rowsSince(t, r.pool, key, string(record.OutboxKindWorkspaceRemove), mark); len(rows) != 0 {
+			t.Errorf("operator-held member %s queued %d workspace removals", key, len(rows))
+		}
+	}
+}
+
+func TestAppliedCloseFinishesAfterRetroEvenIfRootParks(t *testing.T) {
+	t.Parallel()
+	h := newHourAfterRetros(t)
+	h.person(t, "LEGION-208", "backlog")
+	recordTheStatusAMoveShows(t, h.pool, "LEGION-208", "backlog")
+	mark := lastOutboxID(t, h.pool)
+	h.after(pods.RetroWakeWindow + time.Minute)
+	result, err := intake.ApplyFact(context.Background(), h.pool, "outbox", h.id, h.due, h.engine, admissionStub{})
+	if err != nil || result.Unspent {
+		t.Fatalf("the persisted retros-ended close after the park = %+v, %v, want it applied", result, err)
+	}
+	h.person(t, "LEGION-208", "done")
+	recordTheStatusAMoveShows(t, h.pool, "LEGION-208", "done")
+	result, err = intake.ApplyFact(context.Background(), h.pool, "outbox", CloseTreeEventID("LEGION-208", 1),
+		intake.CloseTree{Issue: "LEGION-208", Generation: 1}, h.engine, admissionStub{})
+	if err != nil || !result.Duplicate {
+		t.Fatalf("the original close after the second done = %+v, %v, want the already-applied event", result, err)
+	}
+	for _, key := range []string{"LEGION-208", "LEGION-209"} {
+		for _, role := range claim.Roles {
+			found := false
+			for _, row := range supervisesSince(t, h.pool, key, mark) {
+				if row.Op == "tree_close" && row.Role == role {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("member %s has no tree_close for %s after the retro ended", key, role)
+			}
+		}
+		if rows := rowsSince(t, h.pool, key, string(record.OutboxKindWorkspaceRemove), mark); len(rows) == 0 {
+			t.Errorf("member %s has no workspace removal after the retro ended", key)
+		}
+	}
+}
+
 // A root architect woken while a retro after a close of its tree is open (P6) is the daemon's to
 // suspend again once no such retro of the tree is open (P7). The tree here has three: the root's
 // own, since its run started when its children's did, and one of each child. The end of the root's

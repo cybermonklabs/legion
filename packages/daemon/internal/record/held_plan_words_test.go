@@ -207,3 +207,26 @@ func TestAnIssueInVerifyingReadsCloseWaitsNotAtWork(t *testing.T) {
 		t.Fatalf("HeldReasonOf(a merging issue) = %s, want at_work", word)
 	}
 }
+
+func TestMemberOfLeftTreeKeepsTreeHeldReasonWhenRootStatusChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		at     phase.Phase
+		want   HeldReason
+	}{
+		{name: "left with an in-workflow status", status: "todo", at: phase.Done, want: HeldTreeParked},
+		{name: "parked", status: "backlog", at: phase.Done, want: HeldTreeParked},
+		{name: "closed", status: "done", at: phase.Done, want: HeldTreeClosed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := linePartIssue("LEGION-90", "LEGION-90", tc.status, tc.at, "LEGION-90")
+			child := planChild("LEGION-91", root.Key, root.Key, "in_progress", phase.Implementing)
+			issues := []Issue{root, child}
+			word, by := HeldReasonOf(child, heldFactsOf(issues, planHoldFacts([]string{root.Key})))
+			if word != tc.want || !reflect.DeepEqual(by, []string{root.Key}) {
+				t.Fatalf("held reason = %s %v, want %s [%s]", word, by, tc.want, root.Key)
+			}
+		})
+	}
+}

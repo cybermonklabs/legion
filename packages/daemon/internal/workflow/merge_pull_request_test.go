@@ -337,6 +337,54 @@ func cutoverStopped(t *testing.T, m mergingIssue) bool {
 	return stopped
 }
 
+func TestCutoverMergerRepairReadsEachTopLevelTasksOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	engine.cfg.Pods = wakePods(t, pool)
+	root := stepRoot(t, pool, phase.Retro)
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: merge},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: merge})
+	seedTaskBranch(t, pool, key, "a", claim.IssueBranch(key))
+	seedTaskBranch(t, pool, key, "b", "legion/LEGION-208.b")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(key), HeadSHA: "head", MergeSHA: "merge-a", MergedAt: stepClock, Failing: []string{}})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 45,
+		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
+	token := wakeTokenOf(t, key, claim.RoleMerger)
+	for _, task := range []string{"a", "b"} {
+		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: token, StepTask: task, HandoffCommit: "head-" + task})
+	}
+	stopped := func(task string) bool {
+		t.Helper()
+		var got bool
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			issue, err := engine.store.Issue(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			s, err := engine.scopeOf(ctx, tx, *issue, task)
+			if err != nil {
+				return err
+			}
+			owner := suspendedOwner{scope: s, root: *issue, role: claim.RoleMerger, token: token,
+				run: record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Tree: key}}}
+			got, err = engine.cutoverStoppedMerger(ctx, tx, owner)
+			return err
+		})
+		return got
+	}
+	if stopped("a") {
+		t.Fatal("task a's released merger is selected as stopped through task b's open #45, want a's own merged #42 to end it")
+	}
+	if !stopped("b") {
+		t.Fatal("task b's released merger on its own open #45 is not selected as stopped")
+	}
+}
+
 // mergingAt is the pull request MergingAt reads for LEGION-209 at #45's head, and why the workflow
 // no longer works its merging there.
 func mergingAt(t *testing.T, m mergingIssue) (*record.PullRequest, string) {
