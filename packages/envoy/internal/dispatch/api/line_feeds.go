@@ -7,8 +7,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -47,7 +49,8 @@ func newLoneCRFieldError(code apicode.Code, field string) *apiError {
 
 // writeAPIError answers err for a helper that holds no server: a refusal (*apiError) under its
 // own code, and anything else as writeHandlerError answers an error it does not know, 500
-// INTERNAL_ERROR with the fault logged.
+// INTERNAL_ERROR with the fault logged. Holding no server, it logs to the default logger, which is
+// where a server built with no Deps.Logger writes too (server.log).
 func writeAPIError(w http.ResponseWriter, r *http.Request, err error) {
 	var apiErr *apiError
 	if errors.As(err, &apiErr) {
@@ -55,7 +58,11 @@ func writeAPIError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
-	logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
+	args := []any{"error", docs.LoggedFault(err)}
+	if route := accesslog.RouteOf(r.Context()); route != "" {
+		args = append(args, "route", route)
+	}
+	slog.Error("dispatch: API handler failed", args...)
 }
 
 func loneCRActorIDRefusal(supplied *model.Actor) error {
