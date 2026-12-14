@@ -4,6 +4,19 @@ interface Preparing<Input, Value> {
   readonly steps: Generator<undefined, Value, undefined>;
 }
 
+/** A value published, with the input it was prepared from. */
+export interface Published<Input, Value> {
+  readonly input: Input;
+  readonly value: Value;
+}
+
+/** The value `steps` give, each of them run in this task. */
+export function finished<Value>(steps: Generator<undefined, Value, undefined>): Value {
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
 /**
  * A value prepared from its input outside the render that asks for it, and handed to that render's
  * readers only once it is whole (`useSyncExternalStore`).
@@ -17,12 +30,14 @@ interface Preparing<Input, Value> {
  * Only the input asked for last is prepared: a new input stops the older one's preparation, so
  * none of its steps or its publication runs after that. An input asked for again while its value
  * stands published prepares nothing. So the value of an older input never stands over a newer one.
+ * A preparation also stops once its last reader has left, so no timer of it outlives the page
+ * that asked; the next reader's ask starts it again.
  */
 export class PreparedSnapshot<Input, Value> {
   readonly #listeners = new Set<() => void>();
   readonly #prepare: (input: Input) => Generator<undefined, Value, undefined>;
   #preparing: Preparing<Input, Value> | undefined = undefined;
-  #published: { readonly input: Input; readonly value: Value } | undefined = undefined;
+  #published: Published<Input, Value> | undefined = undefined;
   readonly #same: (one: Input, other: Input) => boolean;
   #timer: number | undefined = undefined;
 
@@ -37,9 +52,7 @@ export class PreparedSnapshot<Input, Value> {
   /** Asks for the value of `input`, which is published once it is prepared. */
   request(input: Input): void {
     if (this.#preparing !== undefined && this.#same(this.#preparing.input, input)) return;
-    window.clearTimeout(this.#timer);
-    this.#timer = undefined;
-    this.#preparing = undefined;
+    this.#stop();
     if (this.#published !== undefined && this.#same(this.#published.input, input)) return;
     const preparing = { input, steps: this.#prepare(input) };
     this.#preparing = preparing;
@@ -51,11 +64,19 @@ export class PreparedSnapshot<Input, Value> {
     this.#listeners.add(listener);
     return () => {
       this.#listeners.delete(listener);
+      if (this.#listeners.size === 0) this.#stop();
     };
   };
 
-  /** The value published last, or undefined while none is. */
-  readonly value = (): Value | undefined => this.#published?.value;
+  /** The value published last, with its input, or undefined while none is. */
+  readonly published = (): Published<Input, Value> | undefined => this.#published;
+
+  /** Stops the preparation still running, if any: none of its steps or its publication runs. */
+  #stop(): void {
+    window.clearTimeout(this.#timer);
+    this.#timer = undefined;
+    this.#preparing = undefined;
+  }
 
   /** Runs the next step of `preparing` in a task of its own, and after its last step publishes
    *  its value in another. */

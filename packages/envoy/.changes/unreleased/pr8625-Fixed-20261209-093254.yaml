@@ -60,7 +60,8 @@ body: |-
   The tree with the names, and the names the page publishes, are prepared in short tasks after
   the task that receives the names answer, so that task builds no tree. Every part of the page
   draws the prepared result in one later task. A newer answer stops an older preparation, so no
-  part draws names that a newer answer has replaced.
+  part draws names that a newer answer has replaced. An answer of any other read is still drawn
+  at once, with the names the page already holds.
 time: 2026-12-09T09:32:54Z
 custom:
     Issue: pr8625

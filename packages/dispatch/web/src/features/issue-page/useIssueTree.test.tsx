@@ -514,13 +514,8 @@ test("a names read that fails for a tree that grew keeps the names in hand, and 
       await Promise.resolve();
     });
     await waitFor(() => expect(view.result.current.tree.namesFailure).toBeDefined());
-    // The grown tree is drawn with the names in hand once its generation is prepared.
-    await waitFor(() =>
-      expect(
-        nodesInOrder(view.result.current.tree.root).some((node) => node.id === second.id)
-      ).toBe(true)
-    );
     const grown = view.result.current.tree.root;
+    expect(nodesInOrder(grown).some((node) => node.id === second.id)).toBe(true);
     expect(taskWords(grown)).toBe(TASK_WORDS);
     expect(view.result.current.name).toBe("The cited issue");
 

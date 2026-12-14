@@ -34,7 +34,7 @@ import {
   type TreeNode,
   TreeRecall,
 } from "./issue-tree";
-import { PreparedSnapshot } from "./prepared-snapshot";
+import { finished, PreparedSnapshot } from "./prepared-snapshot";
 import { addAskedReference, citedReferences } from "./row-references";
 import { NO_TARGET_NAMING } from "./target-naming";
 import { askState } from "./tree-drafts";
@@ -450,7 +450,7 @@ function sharedTree(client: QueryClient, key: string): SharedTree {
   };
   const names: PreparedSnapshot<NamesInput, NamesSnapshot> = new PreparedSnapshot(
     sameNamesInput,
-    (input) => prepareNames(tree, input, names.value())
+    (input) => prepareNames(tree, input, names.published()?.value)
   );
   const made: SharedTree = { ...tree, names };
   rememberUpTo(trees, SHARED_TREES_KEPT, key, made);
@@ -556,12 +556,14 @@ export const issueMessagesQuery = (key: string) =>
  * (`sharedTree`): one builder for each of the three trees above, the tree before its names, with
  * the first names read's answer and with both, each of which builds its tree again from what
  * changed since its last build and nothing else (`IssueTreeBuilder`). The tree before its names
- * is built by the first caller that renders after a read answers and handed to every other. Once
- * the names have answered, the trees with them, what they cite and what the page publishes of
- * them are one generation prepared in tasks after the one that told the answer, and drawn by
- * every surface in a task of its own (`SharedTree.names`): TanStack Query tells every observer
- * of an answer in one task, and React draws them all in it, so that task builds no tree. No
- * surface builds a tree of its own, and no answer has the whole tree built again.
+ * is built by the first caller that renders after a read answers and handed to every other. An
+ * answer of a names read is drawn as one generation - the trees with the names, what they cite
+ * and what the page publishes of them - prepared in tasks after the one that told the answer,
+ * and drawn by every surface in a task of its own (`SharedTree.names`): TanStack Query tells
+ * every observer of an answer in one task, and React draws them all in it, so that task builds
+ * no tree. An answer of any other read is drawn in the render that tells it, with the names of
+ * the generation drawn last. No surface builds a tree of its own, and no answer has the whole
+ * tree built again.
  */
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;
@@ -751,15 +753,24 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     [firstAnswer]
   );
   // Every consumer draws one prepared generation of the names, the tree built with them among it
-  // (`SharedTree.names`): an answer of the reads the names come from is prepared in tasks after
-  // the one that tells it, so the render it causes draws the generation drawn before. Until the
-  // first generation is published, the tree draws with no names, as before the names answer.
-  const prepared = useSyncExternalStore(shared.names.subscribe, shared.names.value);
+  // (`SharedTree.names`): an answer of a names read is prepared in tasks after the one that tells
+  // it, so the render it causes draws the generation drawn before. Until the first generation is
+  // published, the tree draws with no names, as before the names answer. An answer of a source
+  // read is drawn in the render that tells it, built with that generation's names, so the rows it
+  // brings are drawn in the commit that takes away the line of the read that failed before it.
+  const prepared = useSyncExternalStore(shared.names.subscribe, shared.names.published);
+  const drawn = useMemo((): NamesSnapshot | undefined => {
+    if (prepared === undefined) return undefined;
+    const now: NamesInput = { ...prepared.input, origins, reads, refs };
+    return sameNamesInput(prepared.input, now)
+      ? prepared.value
+      : finished(prepareNames(shared, now, prepared.value));
+  }, [origins, prepared, reads, refs, shared]);
   // What the named tree's words cite that the batched read was not given (`prepareNames`): an
   // empty set is no request; the names already in hand stand while a new non-empty set loads
   // and after its read fails, and the line stays while a read under a new set is out, as above
   // (`useLineRefusals`).
-  const extra = prepared?.extra ?? NO_REFS;
+  const extra = drawn?.extra ?? NO_REFS;
   const moreQuery = useMemo(() => referenceTargetsQuery(extra), [extra]);
   const moreHash = useMemo(() => hashKey(moreQuery.queryKey), [moreQuery]);
   const more = useQuery({ ...moreQuery, ...EVENT_FRESH });
@@ -791,7 +802,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // prepared from the first read's answer is drawn. That read is always made, since the root's
   // words cite the issue's own key. The one more read is no part of it: it names only what a
   // block's words cite, and gives no node its words.
-  const namesHeld = prepared !== undefined;
+  const namesHeld = drawn !== undefined;
   // The names stand failed, the names in hand standing through it (above), from a failure of a
   // names read that holds no answer under its set until every one of them asked for holds one,
   // by one count of their failures (`useLineRefusals`), so the line says a failure again only
@@ -848,14 +859,11 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   //
   // Before the first generation, the page publishes no names and every reference it asks for.
   const published = useMemo(
-    () => prepared?.published ?? shared.published.of(NO_TARGET_NAMING, refs, NO_REFS),
-    [prepared, refs, shared]
+    () => drawn?.published ?? shared.published.of(NO_TARGET_NAMING, refs, NO_REFS),
+    [drawn, refs, shared]
   );
   usePublishReferenceNames(published);
-  const root = useMemo(
-    () => prepared?.root ?? shared.root.of(unnamed),
-    [prepared, shared, unnamed]
-  );
+  const root = useMemo(() => drawn?.root ?? shared.root.of(unnamed), [drawn, shared, unnamed]);
   const conversation = useMemo(
     (): IssueTreeView["reads"] => ({
       asks: own.data.asks,

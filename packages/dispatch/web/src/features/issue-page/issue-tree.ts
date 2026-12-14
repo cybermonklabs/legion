@@ -22,6 +22,7 @@ import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
 import { isThreadsOnly } from "./agents-only";
 import type { GapKind, NodeState, NodeType } from "./page-words";
+import { finished } from "./prepared-snapshot";
 import { titleReading } from "./statement-rules";
 import {
   type ContextRecall,
@@ -662,10 +663,7 @@ export class IssueTreeBuilder {
 
   /** The tree of `given`, which is `buildIssueTree(given)`. */
   tree(given: IssueTreeReads): TreeNode {
-    const steps = this.steps(given);
-    let step = steps.next();
-    while (!step.done) step = steps.next();
-    return step.value;
+    return finished(this.steps(given));
   }
 
   /** The tree of `given` (`tree`), built in three steps that yield between them: the context
