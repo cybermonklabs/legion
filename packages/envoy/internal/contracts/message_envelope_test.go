@@ -124,26 +124,3 @@ func TestMessageEnvelopeReadsTheSummaryAndPayloadFromTheText(t *testing.T) {
 		})
 	}
 }
-
-// A stored envelope with no format member decodes as it did before the member existed. A member
-// whose name differs from "format" only in case is no format: the TypeScript decoder passes over
-// it as an unknown key, and encoding/json must not fold it onto Envelope.Format. The listener's
-// delivery decode (decodeStoredEnvelope in cmd/listener) unmarshals, checks the wire form and
-// validates, in that order, as this test does.
-func TestAStoredEnvelopeWithACaseFoldedFormatMemberDecodes(t *testing.T) {
-	t.Parallel()
-	for _, member := range []string{`"Format":"x"`, `"FORMAT":0`, `"fOrMaT":null`} {
-		body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1",` + member + `}`)
-		var item Envelope
-		if err := json.Unmarshal(body, &item); err != nil {
-			t.Errorf("%s: unmarshal the stored envelope = %v; want it decoded with no format", member, err)
-			continue
-		}
-		if err := ValidateWire(body); err != nil {
-			t.Errorf("%s: ValidateWire = %v", member, err)
-		}
-		if err := item.Validate(); err != nil {
-			t.Errorf("%s: Validate = %v", member, err)
-		}
-	}
-}

@@ -2682,3 +2682,17 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 		}
 	}
 }
+
+// decodeStoredEnvelope reads a stored body with no format member as it read it before the envelope
+// had one: a member whose name differs from "format" only in case is no format, as the TypeScript
+// decoder passes over it as an unknown key, so encoding/json must not fold it onto Envelope.Format.
+func TestDecodeStoredEnvelopeTakesNoCaseFoldedFormatMember(t *testing.T) {
+	t.Parallel()
+	for _, member := range []string{`"Format":"x"`, `"FORMAT":0`, `"fOrMaT":null`} {
+		body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1",` + member + `}`)
+		var item contracts.Envelope
+		if err := decodeStoredEnvelope(body, &item); err != nil {
+			t.Errorf("%s: decodeStoredEnvelope = %v; want the envelope decoded with no format", member, err)
+		}
+	}
+}
