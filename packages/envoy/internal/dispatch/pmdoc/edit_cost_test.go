@@ -3831,7 +3831,7 @@ func buildVerbatimInventory() map[verbatimField]verbatimRow {
 		fields("callout", BlockIDAttr, "kind", "title"),
 		fields("ask", BlockIDAttr, "answer", "answered_at", "answered_by", "copied_from", "copied_from_document", "invalid", "multiple", "selected", "shaped", "state", "urgency"),
 		fields("requirement", BlockIDAttr),
-		fields("plan_task", BlockIDAttr, "docs", "merges", "needs", "owner", "parent", "serves", "size", "skills", "steps"),
+		fields("plan_task", BlockIDAttr, "docs", "issue", "merges", "needs", "owner", "parent", "serves", "size", "skills", "steps"),
 		fields("check", BlockIDAttr, "ci_check", "ci_repo", "negative_control", "program", "run", "serves", "subject", "surface", "when"),
 		fields("decision", BlockIDAttr, "decided_by", "from_ask", "kept_by", "kept_text_sum", "replaced", "shaped", "uncertainty", "uncertainty_reason"),
 		fields("reading", BlockIDAttr),
