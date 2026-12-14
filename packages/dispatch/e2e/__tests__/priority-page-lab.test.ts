@@ -1,10 +1,11 @@
-/** What `e2e/acceptance/priority-page-lab.sh`, the driver of the check c-paged-page, decides before
- *  it seeds anything: the form in which the checkout's web app reads the in-flight fault list,
- *  which the script's fourth step sends it in (`listAll` is the whole read in both forms). By
- *  default the checkout must export `ISSUE_PAGE_ROWS` from `web/src/api/issue-pages.ts`, and a
- *  checkout that does not cannot be measured, whatever made its import fail; `READS_WHOLE=1`,
- *  which only the check's control at the merge base sets, names the whole form, and a checkout
- *  that exports the count cannot be measured under it.
+/** Job: bun test and Playwright run no shell driver, so these rows run
+ *  `e2e/acceptance/priority-page-lab.sh` and hold what it decides before it seeds anything: the
+ *  form in which the checkout's web app reads the in-flight fault list, which the script's fourth
+ *  step sends it in (`listAll` is the whole read in both forms). By default the checkout must
+ *  export `ISSUE_PAGE_ROWS` from `web/src/api/issue-pages.ts`, and a checkout that does not cannot
+ *  be measured, whatever made its import fail; `READS_WHOLE=1`, which only the check's control at
+ *  the merge base sets, names the whole form, and a checkout that exports the count cannot be
+ *  measured under it.
  *
  *  Every row runs the script from a checkout of its own, which holds what the script reads before
  *  its seed: `package.json`, `e2e/`, `../envoy/` and the row's `web/src/api/issue-pages.ts`, or none.

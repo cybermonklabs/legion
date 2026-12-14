@@ -1,3 +1,8 @@
+/** Job: the Playwright project the module-timing tests run under
+ *  `e2e/tools/module-timing-preload.cjs`, with no browser and no stack: one worker, the planted
+ *  specs its environment selects, the global hooks and reporter of MODULE_TIMING_LIFECYCLE, a
+ *  load hook that witnesses the heavy source's transform, and the observer faults of
+ *  `observer-fault.ts`. */
 import "../../../module-timing";
 import "./config-dependency";
 import { registerHooks } from "node:module";

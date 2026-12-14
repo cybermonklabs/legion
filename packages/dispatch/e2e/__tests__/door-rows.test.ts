@@ -1,3 +1,7 @@
+/** Job: the browser rows of the reference picker judge the rows each door lists by
+ *  `doorRowsFault` (`e2e/door-rows.ts`), and a fault in it would pass or fail them for the wrong
+ *  reason, so these rows hold which rows the ordered, `#` and `@` doors accept, with no browser. */
+
 import { expect, test } from "bun:test";
 
 import { doorRowsFault } from "../door-rows";

@@ -1,3 +1,11 @@
+/** Job: Playwright stops and starts no server of a stack, so these rows drive the stack pool's
+ *  two-process control server (`e2e/harness-pool.ts`, `e2e/harness-start.ts`,
+ *  `e2e/process-control.ts`) over the real round-robin proxy and two small stand-in listeners on
+ *  kept ports (`held-port.py keep`). Each stand-in prints the same listening report as Dispatch
+ *  and answers `/healthz` and `/info`, so every row tests real process-group signals, kept
+ *  sockets, readiness waits, proxy ordering and unexpected-exit reporting without building Go or
+ *  Postgres. */
+
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,12 +30,6 @@ import {
   stopProcess,
 } from "../process-control";
 import { eventually, watch } from "./bounded-subprocess";
-
-// Drives the stack pool's two-process control server (`e2e/harness-pool.ts`, `e2e/harness-start.ts`,
-// `e2e/process-control.ts`) over the real round-robin proxy and two small stand-in listeners on
-// kept ports (`held-port.py keep`). Each stand-in prints the same listening report as Dispatch and
-// answers `/healthz` and `/info`, so every row tests real process-group signals, kept sockets,
-// readiness waits, proxy ordering and unexpected-exit reporting without building Go or Postgres.
 
 const heldPortScript = fileURLToPath(
   new URL("../../../../scripts/e2e/lib/held-port.py", import.meta.url)

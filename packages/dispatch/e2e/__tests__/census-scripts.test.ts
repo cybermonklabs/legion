@@ -1,8 +1,9 @@
-/** The `scripts` census group (`web/scripts/census/groups/scripts.ts`), run over repositories this
- *  file writes. It must credit a `bun run` invocation in a placed shell script that starts at the
- *  repository root and runs `cd` into its package before calling `bun run <name>`, and it must
- *  return on a command whose words hold a form feed, a vertical tab, a no-break space or a
- *  byte-order mark.
+/** Job: no runner says where a package script is run from, so these rows run the `scripts` census
+ *  group (`web/scripts/census/groups/scripts.ts`) over repositories this file writes and hold
+ *  where it places each script. It must credit a `bun run` invocation in a placed shell script
+ *  that starts at the repository root and runs `cd` into its package before calling
+ *  `bun run <name>`, and it must return on a command whose words hold a form feed, a vertical
+ *  tab, a no-break space or a byte-order mark.
  *
  *  It must place a script loaded through transitive runtime imports of shared test support,
  *  including a cycle. A constructed URL can place a script, but must not cause traversal of an

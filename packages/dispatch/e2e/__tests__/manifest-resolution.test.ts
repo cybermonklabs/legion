@@ -1,13 +1,8 @@
-import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-
-import * as ts from "typescript";
-import type { Alias, AliasOptions } from "vite";
-
-import viteConfig from "../../web/vite.config";
-
 /**
+ * Job: Bun, Vite and tsc each take an alias or a `paths` map that restates where a package's
+ * modules are without a word, so these rows read the dashboard's Vite config and each consumer's
+ * tsconfig and hold that none of them restates it.
+ *
  * Bun, Vite and tsc resolve `@legion/contracts`, `@legion/proof-editor` and the editor's fork
  * (`proof-sdk-upstream`) through the `exports` of each package's own manifest, so no consumer
  * restates where those packages' modules are. A Vite alias or a tsconfig `paths` map naming one of
@@ -23,6 +18,15 @@ import viteConfig from "../../web/vite.config";
  * Bun takes `paths` from the nearest file named `tsconfig.json`, and `web/` holds none, so Bun
  * reads the solution for every file under `web/`.
  */
+
+import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import * as ts from "typescript";
+import type { Alias, AliasOptions } from "vite";
+
+import viteConfig from "../../web/vite.config";
 
 /** A key that names one of the packages each consumer resolves through its manifest. */
 const PACKAGE_KEY = /@legion\/(?:contracts|proof-editor)|proof-sdk-upstream/;

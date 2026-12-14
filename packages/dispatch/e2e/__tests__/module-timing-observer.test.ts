@@ -1,7 +1,8 @@
-/** Observer-only IO failures, made real by `fixtures/module-timing/observer-fault.ts` on the
- *  observer's own files, beside the same fixture run with the observer off. The application's
- *  rows, errors, witnessed work and exit must match the unobserved run exactly, and the reader
- *  must refuse the evidence the failure left. */
+/** Job: the module-timing preload must never change what the run it observes does, which no
+ *  runner checks, so these rows make observer-only IO failures real, through
+ *  `fixtures/module-timing/observer-fault.ts` on the observer's own files, beside the same fixture
+ *  run with the observer off. The application's rows, errors, witnessed work and exit must match
+ *  the unobserved run exactly, and the reader must refuse the evidence the failure left. */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { stripVTControlCharacters } from "node:util";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";

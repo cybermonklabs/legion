@@ -1,3 +1,8 @@
+/** Job: Playwright starts no JetStream server, so these rows hold the harness's start of one
+ *  (`stackBus`, `e2e/harness-bus.ts`) with a stand-in natsd: a natsd that is ready but has not
+ *  provisioned the stream is not handed to a stack, and one that has is handed at the port it
+ *  reported. */
+
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";

@@ -1,3 +1,10 @@
+/** Job: no browser row reads which model group `e2e/run-server.sh` gives the server, so these rows
+ *  run the script with a stand-in server binary that prints what it got. The script gives the
+ *  server Rewrite and Define's model group, read before it removes every inherited `DISPATCH_*`
+ *  variable: a caller's own `DISPATCH_REWRITE_DEFINE_MODEL_*` group where the caller sets one,
+ *  else the stand-in model's where `FAKE_MODEL_PORT` names it, and with the stand-in's a 30-second
+ *  bound on a Define (`DISPATCH_TEST_DEFINE_BOUND`) unless the caller sets its own. */
+
 import { beforeAll, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,11 +13,6 @@ import { fileURLToPath } from "node:url";
 
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-// `e2e/run-server.sh` gives the server Rewrite and Define's model group, read before the script
-// removes every inherited `DISPATCH_*` variable: a caller's own `DISPATCH_REWRITE_DEFINE_MODEL_*`
-// group where the caller sets one, else the stand-in model's where `FAKE_MODEL_PORT` names it, and
-// with the stand-in's a 30-second bound on a Define (`DISPATCH_TEST_DEFINE_BOUND`) unless the
-// caller sets its own. A stand-in server binary prints what it got.
 const runServer = fileURLToPath(new URL("../run-server.sh", import.meta.url));
 // Resolved, since the script makes a relative key file absolute against bash's own $PWD, which a
 // child given no PWD takes from getcwd().

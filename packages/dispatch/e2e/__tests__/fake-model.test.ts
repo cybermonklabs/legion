@@ -1,3 +1,7 @@
+/** Job: the browser rows reach a model only through the stand-in `e2e/fake-model.ts`, and none of
+ *  them checks that it answers as each protocol does, so these rows hold each protocol's shape,
+ *  its scripted errors and the request evidence it keeps. */
+
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";

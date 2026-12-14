@@ -1,3 +1,11 @@
+/** Job: the deployment rows of the expert-path timing CLI need the same two-build day, which no
+ *  browser row produces, so this module builds it once: the deployment file of two server builds
+ *  and their pods, and `postRollFixture`, which writes the request log, a preload that answers the
+ *  RUM and journal reads, and a stand-in `git` that answers the merge-ancestry check, and returns
+ *  the flags and environment the CLI runs with. The admission, deployment, deployment-cloud,
+ *  real-use and window tests import it; `bun test` collects only files with a `test` or `spec`
+ *  token in their names, so this module runs nowhere of its own. */
+
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { DAY, ROUTES, stamp } from "../../scripts/expert-path/expert-path-inputs";

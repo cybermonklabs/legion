@@ -1,3 +1,8 @@
+/** Job: no browser row reads real use, so these rows hand the expert-path timing report planted
+ *  inputs and hold the record it prints: the hand-counted median, nearest-rank p90 and maximum,
+ *  the refusal of a slow p90 without reviewed evidence, each build's rows beside the day's own,
+ *  and the record check of current records and those of earlier formats. */
+
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";

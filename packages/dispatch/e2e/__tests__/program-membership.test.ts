@@ -1,3 +1,12 @@
+/** Job: tsc builds each program from its include and exclude patterns and refuses no file placed
+ *  in the wrong one, so these rows hold the naming rule over every member: the package
+ *  type-checks as four composite programs joined by references, and each tracked TypeScript file
+ *  is a root of the one program its name and place name. The rule is written here
+ *  (`namedPrograms`), apart from the include and exclude patterns that carry it, so a pattern that
+ *  misses a name or a place the naming rule names fails here. The root sets are TypeScript's own
+ *  parse of each project file, as the census reads them (`parseProgram` of
+ *  `scripts/check-programs.ts`). */
+
 import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -10,13 +19,6 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 
 import { parseProgram } from "../../scripts/check-programs";
 import { runBounded } from "./bounded-subprocess";
-
-// The naming rule over every member: the package type-checks as four composite programs joined
-// by references, and each tracked TypeScript file is a root of the one program its name and place
-// name. The rule is written here (`namedPrograms`), apart from the include and exclude patterns
-// that carry it, so a pattern that misses a name or a place the naming rule names fails here. The
-// root sets are TypeScript's own parse of each project file, as the census reads them
-// (`parseProgram` of `scripts/check-programs.ts`).
 
 const repository = fileURLToPath(new URL("../../../../", import.meta.url));
 const dispatchPackage = join(repository, "packages/dispatch");

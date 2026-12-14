@@ -1,16 +1,20 @@
+/** Job: bun install takes two ranges of one package from two workspaces and resolves both without
+ *  a word, so these rows hold React and the editor stack to one range and one resolved version
+ *  for the whole repository.
+ *
+ *  React and the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown) take one
+ *  range for the whole repository: the root package.json's Bun catalog. Each manifest that
+ *  declares one of them, the root's and every workspace's, takes it with `catalog:`, so two
+ *  workspaces cannot ask for two ranges and bun.lock resolves one version of each. Every row reads
+ *  the files as Bun reads them: the manifests as JSON, the lockfile as JSONC, and the dashboard's
+ *  Vite config as the object its module exports. */
+
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import viteConfig from "../../web/vite.config";
-
-// React and the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown) take one
-// range for the whole repository: the root package.json's Bun catalog. Each manifest that
-// declares one of them, the root's and every workspace's, takes it with `catalog:`, so two
-// workspaces cannot ask for two ranges and bun.lock resolves one version of each. Every row reads
-// the files as Bun reads them: the manifests as JSON, the lockfile as JSONC, and the dashboard's
-// Vite config as the object its module exports.
 
 const repo = fileURLToPath(new URL("../../../../", import.meta.url));
 const dispatch = fileURLToPath(new URL("../../", import.meta.url));

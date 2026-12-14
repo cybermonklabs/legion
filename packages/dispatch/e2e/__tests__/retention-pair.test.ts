@@ -1,5 +1,6 @@
-/** `e2e/tools/retention-pair.ts`: the walk that finds the newest earlier release whose web dist,
- *  paired with A's, holds witnesses both ways, where the given pair lacks them.
+/** Job: no runner tests `e2e/tools/retention-pair.ts`, so these rows run its walk, which finds the
+ *  newest earlier release whose web dist, paired with A's, holds witnesses both ways, where the
+ *  given pair lacks them.
  *
  *  Each row runs the tool in a git repository of its own, made by a real git with real tags and a
  *  real `origin/main`, because the tool reads git's tag list and ancestry. The builder is the

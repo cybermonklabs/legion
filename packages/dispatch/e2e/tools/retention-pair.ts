@@ -1,4 +1,8 @@
-/** `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir> [--builder <script>]`:
+/** Job: the two-builds rows need a pair of web dists that each hold a lazy file the other lacks,
+ *  and neither Playwright nor CI's checkout finds one, so this command judges the given pair and,
+ *  where it lacks a witness in either direction, walks earlier releases for one that has both.
+ *
+ *  `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir> [--builder <script>]`:
  *  the verdict on the pair the two-builds rows were given, and, where that pair lacks a witness in
  *  either direction, the retention pair: the newest earlier release whose web dist, paired with
  *  A's, holds witnesses both ways (`e2e/two-builds-pair.ts` says what a witness is).

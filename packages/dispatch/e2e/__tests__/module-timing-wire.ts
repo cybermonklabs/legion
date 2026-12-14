@@ -1,7 +1,8 @@
-/** Timing frames written and found by code that shares nothing with the producer
- *  (`e2e/tools/module-timing-preload.cjs`) or the reader's frame classification
- *  (`e2e/tools/module-timing-records.ts`), so a negative control re-signed here, or a framing
- *  assertion made here, cannot repeat either one's mistake. */
+/** Job: a negative control of the module-timing tests must not repeat a mistake of the code it
+ *  checks, so this module writes and finds timing frames with code that shares nothing with the
+ *  producer (`e2e/tools/module-timing-preload.cjs`) or the reader's frame classification
+ *  (`e2e/tools/module-timing-records.ts`), and a control re-signed here, or a framing assertion
+ *  made here, cannot repeat either one's mistake. */
 import { createHash } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import type {

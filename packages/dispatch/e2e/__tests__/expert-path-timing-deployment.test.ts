@@ -1,3 +1,9 @@
+/** Job: no browser row reads real use, so these rows run the expert-path timing CLI over planted
+ *  deployment files and hold how it reads them: two builds each counted by asset and pod, a build
+ *  that ends at the window's boundary, one deployment read as the single-build flags are, and
+ *  overlapping or enclosing deployments, and its refusal of a gap, missing evidence or a build
+ *  whose merge ancestry it cannot check. */
+
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";

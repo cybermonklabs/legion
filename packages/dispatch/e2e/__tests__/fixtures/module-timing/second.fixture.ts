@@ -1,3 +1,7 @@
+/** Job: the second spec the module-timing fixture project selects by default: it imports
+ *  `shared.ts`, as `first.fixture.ts` does, and again as a witnessed dynamic import, and imports
+ *  `row-dependency.ts` inside its row, so the tests can hold that the collector bills a shared
+ *  module once and leaves a row's own imports out. */
 import { expect, test } from "@playwright/test";
 import { shared } from "./shared";
 import { witness } from "./witness";

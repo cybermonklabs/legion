@@ -1,5 +1,10 @@
 "use strict";
-/** Playwright 1.64.1 observation only. Never rewrite source, transforms or cache entries.
+/** Job: Playwright reports no module-load timing, so this preload, loaded with
+ * NODE_OPTIONS=--require into Playwright's runner and workers, records the module-load and hook
+ * spans of each where GITHUB_ACTIONS or DISPATCH_E2E_MODULE_TIMING=1 turns it on, and writes them
+ * to stderr as checksummed frames that `module-timing-records.ts` reads.
+ *
+ * Playwright 1.64.1 observation only. Never rewrite source, transforms or cache entries.
  * Export proxies are installed before consumers bind the bundled, getter-only exports.
  * registerHooks is installed OUTSIDE Playwright's short-circuiting transform before its graph.
  * Starts are persisted before work: neither a killed worker nor an unfinished import is a zero.

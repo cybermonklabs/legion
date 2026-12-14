@@ -1,3 +1,10 @@
+/** Job: the expert-path timing tests share one planted day of real use, which no browser row
+ *  produces, so this module builds it: the marks, journal events, turns and request lines of the
+ *  day (`allSteps`, `pressExamples`, `deliveryLogs`), the reads of the report's rows, and `cli`,
+ *  which runs `scripts/expert-path/expert-path-timing.ts` as a bounded child. `bun test` collects
+ *  only files with a `test` or `spec` token in their names, so this module runs nowhere of its
+ *  own. */
+
 import { fileURLToPath } from "node:url";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import {

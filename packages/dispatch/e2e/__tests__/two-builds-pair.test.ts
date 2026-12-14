@@ -1,6 +1,8 @@
-/** The pair verdict of `e2e/two-builds-pair.ts`: which files of two web dists a page loads lazily,
- *  and which of them only one build holds - the witnesses a roll row fetches from the surviving
- *  process after the outgoing one stopped.
+/** Job: the roll rows fetch the files only one of two builds holds, as `e2e/two-builds-pair.ts`
+ *  names them, and no row checks that verdict, so these rows hold it over dists built from
+ *  captured fixtures: which files of two web dists a page loads lazily, and which of them only one
+ *  build holds - the witnesses a roll row fetches from the surviving process after the outgoing
+ *  one stopped.
  *
  *  Each row builds its dists in a directory of its own from the fixtures under
  *  `fixtures/two-builds-pair/<name>/`: `index.html` copied as Vite wrote it, and `assets.txt`,

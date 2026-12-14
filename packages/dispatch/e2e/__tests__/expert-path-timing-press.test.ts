@@ -1,3 +1,8 @@
+/** Job: no browser row reads real use, so these rows hand the expert-path timing report planted
+ *  presses and request lines and hold how it times a named press: browser, server and Event
+ *  Timing parts ranked apart for both issues and cohorts, the 20-sample floor, exact press joins,
+ *  and which actions become timing marks. */
+
 import { expect, test } from "bun:test";
 import {
   type Mark,

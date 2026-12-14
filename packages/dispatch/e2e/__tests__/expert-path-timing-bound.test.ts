@@ -1,3 +1,9 @@
+/** Job: no browser row reads real use, so these rows hand the expert-path timing report planted
+ *  runs at and over the press bound and hold its rules there: a first screen over the bound is an
+ *  event of its step, a p90 over it needs a reviewed cause, a run over it counts toward the 20
+ *  events a row needs, how a median reads around it, and how the record check reads the counts
+ *  over it. */
+
 import { expect, test } from "bun:test";
 import {
   type Mark,

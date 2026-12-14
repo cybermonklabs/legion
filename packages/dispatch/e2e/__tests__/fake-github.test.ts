@@ -1,3 +1,7 @@
+/** Job: the browser rows read GitHub through `e2e/fake-github.ts`, and none of them checks that it
+ *  answers as GitHub does, so this row seeds it and holds its pull, commit-pulls and paginated
+ *  commit answers. */
+
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { withoutHarnessPort } from "../harness-ports";

@@ -1,4 +1,8 @@
-/** Checksummed, complete-or-unknown observations; hook events are membership, never extra cost. */
+/** Job: the module-timing preload writes its records as frames among a run's own output, so this
+ *  module reads them back and refuses a block whose checksum, counts or identities do not hold
+ *  rather than read it as a time: checksummed, complete-or-unknown observations, in which hook
+ *  events are membership, never extra cost. `bun e2e/tools/module-timing-records.ts <log file>`
+ *  prints the records of a job's log. */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";

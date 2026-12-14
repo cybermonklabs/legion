@@ -1,5 +1,7 @@
-/** Breaks only the observer's own files, never a path the application reads or writes, so a real
- *  IO failure reaches the observer while the rows, their reporter and TMPDIR stay intact. */
+/** Job: `module-timing-observer.test.ts` needs a real IO failure of the observer, so the fixture
+ *  config calls `faultObserver`, which under MODULE_TIMING_OBSERVER_FAULT breaks only the
+ *  observer's own files, never a path the application reads or writes, while the rows, their
+ *  reporter and TMPDIR stay intact. */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 

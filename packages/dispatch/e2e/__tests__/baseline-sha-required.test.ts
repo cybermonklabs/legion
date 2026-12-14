@@ -1,12 +1,11 @@
-/** Every run that boots the base release names that release: BASELINE_SHA has no default.
- *
- *  Version 39 of this change's Verification document holds that BASELINE_SHA, the release this
- *  branch lands after, has no default, and that a run which leaves it unset is refused, naming the
- *  variable. A default lets an unset run boot or read some other base, such as main's merge base
- *  or whatever binary $TMPDIR/base-dispatch holds, and pass on that base without being able to
- *  fail. This file runs `lib-baseline.sh --selftest` and each of the four drivers that boot the
- *  base with BASELINE_SHA unset, and holds that each exits 2, says that BASELINE_SHA is unset,
- *  names no default (no `merge-base`), and starts nothing.
+/** Job: bun test and Playwright run no shell driver, so these rows run each driver that boots the
+ *  base release with BASELINE_SHA unset and hold that it refuses, naming the variable.
+ *  BASELINE_SHA, the release this branch lands after, has no default: a default lets an unset run
+ *  boot or read some other base, such as main's merge base or whatever binary
+ *  $TMPDIR/base-dispatch holds, and pass on that base without being able to fail. This file runs
+ *  `lib-baseline.sh --selftest` and each of the four drivers that boot the base with BASELINE_SHA
+ *  unset, and holds that each exits 2, says that BASELINE_SHA is unset, names no default (no
+ *  `merge-base`), and starts nothing.
  *
  *  Nothing real starts in any row. The base binary and the head binary each row hands the driver
  *  are scripts of the row's own that leave a marker file and exit 1, and a `go` of the row's own

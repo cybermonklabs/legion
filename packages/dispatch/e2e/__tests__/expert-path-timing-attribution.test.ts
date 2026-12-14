@@ -1,3 +1,8 @@
+/** Job: no browser row reads real use, so these rows hand the expert-path timing report planted
+ *  marks and request lines and hold how it attributes each part to a build: delivery parts follow
+ *  the Send's pod, browser parts follow the asset, and only valid request evidence may use the
+ *  unmapped-margin exception. */
+
 import { expect, test } from "bun:test";
 import {
   DAY,

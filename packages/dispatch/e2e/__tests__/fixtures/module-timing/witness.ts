@@ -1,4 +1,7 @@
-/** Independent monotonic witnesses: the tests compare these with the printed collector. */
+/** Job: the module-timing tests need a measure of each piece of fixture work that shares nothing
+ *  with the collector, so this module writes independent monotonic witnesses, a JSON line for each
+ *  piece of work in a file of each process under MODULE_TIMING_WITNESSES, which the tests compare
+ *  with the printed collector. */
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";

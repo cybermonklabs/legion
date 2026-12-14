@@ -1,3 +1,9 @@
+/** Job: no browser row reads real use, so these rows run the expert-path timing CLI
+ *  (`scripts/expert-path/expert-path-timing.ts`) over planted deployment files and request logs
+ *  and hold which requests it admits: an in-window request of an unmapped pod or an unselected
+ *  build refuses the read, the join margin keeps those two apart, and a Send pairs with a
+ *  post-window accept only from an admitted pod. */
+
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";

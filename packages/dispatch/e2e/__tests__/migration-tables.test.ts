@@ -1,3 +1,9 @@
+/** Job: the seed's reset (`e2e/seed.ts`) skips a missing table it empties where the database does
+ *  not record the Dispatch up migration that creates it, as `e2e/migration-tables.ts` reads that
+ *  migration from the migrations' SQL, and no browser row says what that reading gets wrong; these
+ *  rows hold the reading against planted SQL and the checked-out migrations, and its selection of
+ *  tables on a database of their own where LEGION_TEST_PG_DSN names a server. */
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";

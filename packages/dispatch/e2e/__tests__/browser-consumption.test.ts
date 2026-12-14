@@ -1,5 +1,7 @@
-/** Controls for the served-body comparison, independent of Playwright's navigation machinery.
- *  The real cross-build and two-build rows exercise that machinery against the test proxy. */
+/** Job: the browser rows reach the served-body comparison only through Playwright's navigation,
+ *  so these rows hand `measureBrowserResponse` (`e2e/browser-consumption.ts`) planted responses
+ *  and hold its body hashes, its answering instance and its digest rules on their own. The real
+ *  cross-build and two-build rows exercise that navigation against the test proxy. */
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 

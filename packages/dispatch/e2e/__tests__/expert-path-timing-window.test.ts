@@ -1,3 +1,8 @@
+/** Job: no browser row reads real use, so these rows run the expert-path timing CLI and hand its
+ *  report planted marks and hold its window: seven completed days by default, its refusal of
+ *  eight days, an end off midnight or one past deployment coverage, and Draw estimates that never
+ *  grow a completed window. */
+
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";

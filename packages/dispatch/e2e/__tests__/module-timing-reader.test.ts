@@ -1,6 +1,8 @@
-/** The reader's refusals and its whole-log framing, read against one real run's evidence. Each
- *  describe starts only the runs its rows read; negative controls are re-signed by the
- *  independent writer of `module-timing-wire.ts`. */
+/** Job: the module-timing reader (`e2e/tools/module-timing-records.ts`) must refuse evidence that
+ *  is redefined, corrupt or partial rather than read it as a time, so these rows hold its refusals
+ *  and its whole-log framing against one real run's evidence. Each describe starts only the runs
+ *  its rows read; negative controls are re-signed by the independent writer of
+ *  `module-timing-wire.ts`. */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";

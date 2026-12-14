@@ -1,3 +1,8 @@
+/** Job: no browser row reads real use, so this row runs the expert-path timing CLI over a
+ *  deployment file twice, once reading the request log from a file and once through Cloud Logging
+ *  answered by a stand-in `gcloud`, and holds that the read through request pod labels gives the
+ *  same per-build figures as the file read. */
+
 import { expect, test } from "bun:test";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";

@@ -1,3 +1,8 @@
+/** Job: no browser row reads real use, so these rows run the expert-path timing CLI over planted
+ *  log files and stand-in `gcloud` answers and hold how it reads its sources: each log format,
+ *  its refusal of invalid or unreadable input without printing it, journal cursors past 64 pages,
+ *  and Cloud Logging's capped pages and its own bucket and view names. */
+
 import { expect, test } from "bun:test";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";

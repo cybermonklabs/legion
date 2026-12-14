@@ -1,4 +1,8 @@
-/** `bun e2e/tools/ask-card-pictures-diff.ts <built dir> <demo dir> <out dir>`: lays the ask
+/** Job: Playwright compares a screenshot with its own snapshot inside a run, never two
+ *  directories of pictures taken apart, so this command compares the ask card's pictures from a
+ *  build with the demo's.
+ *
+ *  `bun e2e/tools/ask-card-pictures-diff.ts <built dir> <demo dir> <out dir>`: lays the ask
  *  card's pictures taken from a build (`ask-card-pictures.e2e.ts`, run somewhere that had no copy
  *  of the demo's pictures) beside the demo's, with each one's share of changed pixels, as the spec
  *  does where it is given the demo's directory. It writes into `<out dir>` each pair, the

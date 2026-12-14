@@ -1,3 +1,11 @@
+/** Job: tsc compiles what a program holds and never names a tracked file that no program holds,
+ *  so these rows run `scripts/check-programs.ts`, the census, as `check:programs` runs it, over a
+ *  small repository each row commits: the census reads the tracked files through `git ls-files`,
+ *  the programs through TypeScript's parse of the project files, and the projects CI compiles
+ *  through the test targets of the two packages' BUILD.bazel files and the package scripts they
+ *  run, so each row writes stand-ins of those BUILD files and the few manifest, project and source
+ *  files its claim needs, and reads the lines the census printed. */
+
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,13 +14,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { parseProgram } from "../../scripts/check-programs";
 import { runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
-
-// `scripts/check-programs.ts`, the census, run as `check:programs` runs it, over a small
-// repository each row commits: the census reads the tracked files through `git ls-files`, the
-// programs through TypeScript's parse of the project files, and the projects CI compiles through
-// the test targets of the two packages' BUILD.bazel files and the package scripts they run, so
-// each row writes stand-ins of those BUILD files and the few manifest, project and source files
-// its claim needs, and reads the lines the census printed.
 
 const script = fileURLToPath(new URL("../../scripts/check-programs.ts", import.meta.url));
 const scratch = temporaryDirectories("check-programs");

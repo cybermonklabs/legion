@@ -1,3 +1,8 @@
+/** Job: no browser row reads real use, so these rows hand the expert-path timing report planted
+ *  retries and replays and hold how they join: a retried press joins its answering attempt's log
+ *  line and times its whole step from the original press, a replay with no timing ID gives no
+ *  server part, and a malformed count, replay or route claim is excluded. */
+
 import { expect, test } from "bun:test";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";

@@ -1,7 +1,8 @@
-/** What `e2e/acceptance/priority-page-production.sh` decides, the probe of the priority page's
- *  first-rows request in production that the check c-paged-page-production runs: each look that
- *  waits (exit 3), each look that cannot measure (exit 2), and the verdict a look reads from the
- *  probe's access log lines (exit 0 or 1).
+/** Job: bun test and Playwright run no shell driver, so these rows run
+ *  `e2e/acceptance/priority-page-production.sh`, the probe of the priority page's first-rows
+ *  request in production, and hold what it decides: each look that waits (exit 3), each look that
+ *  cannot measure (exit 2), and the verdict a look reads from the probe's access log lines (exit
+ *  0 or 1).
  *
  *  Every row runs the script with stand-ins for each program that reaches past this host, as
  *  `priority-list-production.test.ts` does (`production-look-fixture.ts`'s `standInFunctions`):

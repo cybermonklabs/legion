@@ -1,3 +1,8 @@
+/** Job: no browser row reads real use, so these rows hand the expert-path timing report planted
+ *  journals and delivery log lines and hold how it times delivery: a Send joined to its accept by
+ *  message and session, the 60 s bound of an eligible Send with no accept, a display's publish,
+ *  relay and draw, and the coverage of delivery evidence that is absent, invalid or unjoined. */
+
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";

@@ -1,3 +1,15 @@
+/** Job: `bun run typecheck` has to check every file on every run, and `tsc -b` alone passes a
+ *  change it never read, so this row runs the package's real script twice and holds that such a
+ *  change fails the second run. `tsc -b` holds a program up to date from its own root files, its
+ *  project files and its references, and a file the program reaches through a linked workspace
+ *  package (`@legion/contracts` serves its `src/*.ts`) or through `paths` is none of those, so a
+ *  build over the `.tsbuild/` an earlier run left would pass a change there unchecked. The row
+ *  runs the script, read from its manifest, in a scratch tree laid out so that the script runs
+ *  unchanged: a stand-in of `gen-api.ts` that does nothing, a solution of one composite program
+ *  that imports a linked package serving its `.ts` source, and the compiler this package
+ *  resolves, linked where `bunx tsc` finds it first, so nothing is installed and nothing is
+ *  fetched. */
+
 import { expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -5,16 +17,6 @@ import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { runBounded } from "./bounded-subprocess";
-
-// `bun run typecheck` has to check every file on every run. `tsc -b` holds a program up to date
-// from its own root files, its project files and its references, and a file the program reaches
-// through a linked workspace package (`@legion/contracts` serves its `src/*.ts`) or through
-// `paths` is none of those, so a build over the `.tsbuild/` an earlier run left would pass a
-// change there unchecked. The row runs the package's real script, read from its manifest, in a
-// scratch tree laid out so that the script runs unchanged: a stand-in of `gen-api.ts` that does
-// nothing, a solution of one composite program that imports a linked package serving its `.ts`
-// source, and the compiler this package resolves, linked where `bunx tsc` finds it first, so
-// nothing is installed and nothing is fetched.
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const scratch = temporaryDirectories("typecheck-script");

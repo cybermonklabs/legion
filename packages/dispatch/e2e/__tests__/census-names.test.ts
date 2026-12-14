@@ -1,3 +1,9 @@
+/** Job: no runner tests the structure census, so these rows run its `names` group as CI's lint
+ *  job runs it (`bun run census:structure --group names` in `packages/dispatch`), over a small
+ *  repository each row commits: the group lists the tracked files through `git ls-files` and reads
+ *  the old package name through `git grep`, so each row writes the few files its claim needs and
+ *  reads the lines the census printed. */
+
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,12 +11,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 import { runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
-
-// The `names` group of the structure census, run as CI's lint job runs it
-// (`bun run census:structure --group names` in `packages/dispatch`), over a small repository each
-// row commits: the group lists the tracked files through `git ls-files` and reads the old package
-// name through `git grep`, so each row writes the few files its claim needs and reads the lines
-// the census printed.
 
 const script = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-names");

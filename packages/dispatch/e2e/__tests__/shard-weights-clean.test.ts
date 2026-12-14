@@ -1,9 +1,10 @@
-/** What `e2e/tools/shard-weights.ts` leaves on disk when it ends (`shardWeights`), with `gh`
- *  answered by a stand-in that lists two of main's runs and serves each one's merged report as a
- *  zip: with `--cache`, each report it read as `<run id>.json` and no `<run id>.zip`, whether the
- *  run succeeded or a zip failed to extract; without it, nothing, since the temporary directory it
- *  made is removed whether the run succeeded or failed. And the table it writes is the one
- *  `weightsOf` makes from those reports at the read time. */
+/** Job: no runner tests what `e2e/tools/shard-weights.ts` leaves on disk when it ends
+ *  (`shardWeights`), so these rows run it with `gh` answered by a stand-in that lists two of
+ *  main's runs and serves each one's merged report as a zip: with `--cache`, each report it read
+ *  as `<run id>.json` and no `<run id>.zip`, whether the run succeeded or a zip failed to extract;
+ *  without it, nothing, since the temporary directory it made is removed whether the run
+ *  succeeded or failed. And the table it writes is the one `weightsOf` makes from those reports
+ *  at the read time. */
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

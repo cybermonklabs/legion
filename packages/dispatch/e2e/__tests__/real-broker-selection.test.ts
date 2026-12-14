@@ -1,7 +1,7 @@
-/** Whether a run starts the real secrets broker and its dev OIDC issuer, read as
- *  `e2e/harness-real-broker.ts` reads it: in the runner, from the files and projects its
- *  `playwright test` command line selects, and in every other process from the answer the runner
- *  left in the environment.
+/** Job: Playwright does not decide whether a run starts the real secrets broker and its dev OIDC
+ *  issuer, so these rows hold that decision, read as `e2e/harness-real-broker.ts` reads it: in the
+ *  runner, from the files and projects its `playwright test` command line selects, and in every
+ *  other process from the answer the runner left in the environment.
  *
  *  The pair costs a build of cipherd and a database of its own, and only
  *  `e2e/broker-approval.e2e.ts` reaches it. A reading that starts it for a run of an unrelated

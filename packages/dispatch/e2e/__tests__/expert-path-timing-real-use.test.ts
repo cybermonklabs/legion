@@ -1,3 +1,8 @@
+/** Job: no browser row reads real use, so these rows run the expert-path timing CLI over planted
+ *  journals and hold what counts as real use: a Send acting for another actor, a broadcast, a
+ *  session-authored Send and an issue-target Send never enter the delivery counts, and a RUM
+ *  action without its signed-in login refuses the read. */
+
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";

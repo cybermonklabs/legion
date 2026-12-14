@@ -1,3 +1,17 @@
+/** Job: Biome applies `noRestrictedImports` but tests no configuration of it, so these rows plant
+ *  editor-stack imports in trees of their own and hold that `bun run lint` refuses each form
+ *  outside the editor widget module.
+ *
+ *  The web app reaches the editor stack - ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown,
+ *  Hocuspocus - only through `@legion/proof-editor`, and `bun run lint` in packages/dispatch holds
+ *  it to that: Biome's `noRestrictedImports` (the root `biome.json`) in every override under
+ *  web/src, which features/doc/editor.ts, the editor widget module, alone is allowed past, and
+ *  `web/scripts/check-editor-imports.ts` for the forms Biome does not read. Each row plants files
+ *  in a tree of its own that holds what the lint reads - the root's biome.json, this package's
+ *  package.json and the check, and its node_modules - and runs the lint's own commands there. The
+ *  lint's last command, the census's fixed-wait rule, reads the repository's git history, which a
+ *  planted tree has none of, so the tree holds an empty stand-in for it; its own rows test it. */
+
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -5,16 +19,6 @@ import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import * as ts from "typescript";
 import { runBounded } from "./bounded-subprocess";
-
-// The web app reaches the editor stack - ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown,
-// Hocuspocus - only through `@legion/proof-editor`, and `bun run lint` in packages/dispatch holds
-// it to that: Biome's `noRestrictedImports` (the root `biome.json`) in every override under
-// web/src, which features/doc/editor.ts, the editor widget module, alone is allowed past, and
-// `web/scripts/check-editor-imports.ts` for the forms Biome does not read. Each row plants files
-// in a tree of its own that holds what the lint reads - the root's biome.json, this package's
-// package.json and the check, and its node_modules - and runs the lint's own commands there. The
-// lint's last command, the census's fixed-wait rule, reads the repository's git history, which a
-// planted tree has none of, so the tree holds an empty stand-in for it; its own rows test it.
 
 const dispatch = fileURLToPath(new URL("../../", import.meta.url));
 /** The configuration the package's Biome reads: the repository root's. */

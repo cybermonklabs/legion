@@ -1,4 +1,7 @@
-/** `bun e2e/tools/check-table-controls-coverage.ts <report.json>`: holds the coverage records that
+/** Job: Playwright attaches the coverage records of `table-controls.stub.e2e.ts`'s rows to its
+ *  report but compares them with nothing, so this command holds them to the base inventory.
+ *
+ *  `bun e2e/tools/check-table-controls-coverage.ts <report.json>`: holds the coverage records that
  *  `table-controls.stub.e2e.ts`'s rows `k-one-row`, `k-bar` and `k-no-growth` attached in one run's
  *  Playwright JSON report to the base inventory (`e2e/table-controls-coverage.ts`).
  *

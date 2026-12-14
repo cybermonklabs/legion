@@ -1,3 +1,10 @@
+/** Job: no runner tests the structure census, so these rows run the runner of
+ *  `web/scripts/census/census.ts` in this process over a directory of group files each row
+ *  writes, each of which answers a fixed result, and hold what the runner does with the groups it
+ *  finds and the results they give. CS7 runs the command over its own groups, for what it does
+ *  with its arguments before any group runs, and the `names` group's own rows
+ *  (`census-names.test.ts`) hold the command as CI runs it. */
+
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,12 +14,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { type CensusHit, type CensusResult, runCensus } from "../../web/scripts/census/census";
 import { runBounded } from "./bounded-subprocess";
 import { committed } from "./committed-tree";
-
-// The runner of `web/scripts/census/census.ts`, run in this process over a directory of group
-// files each row writes, each of which answers a fixed result: the rows hold what the runner does
-// with the groups it finds and the results they give. CS7 runs the command over its own groups,
-// for what it does with its arguments before any group runs, and the `names` group's own rows
-// (`census-names.test.ts`) hold the command as CI runs it.
 
 const script = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-structure");
