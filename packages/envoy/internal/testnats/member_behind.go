@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
 )
 
 // HoldMemberBehind restarts member i of the cluster, a member that holds a copy of stream, a stream
@@ -17,9 +19,9 @@ import (
 // there, and a direct get one of them sends is answered by the member's own copy alone, which holds
 // none of the writes made after the hold. config is what the cluster's start appended to every
 // member's configuration (StartClusterConfig), which the member keeps. It returns once the stream
-// has a leader on another member and member i answers a direct get of the stream, with the func
-// that starts the member again as it was and waits until its copy holds every write; that func
-// runs once however often it is called.
+// has a leader on another member, member i's routes carry that leader's stream subscriptions, and
+// member i answers a direct get of the stream, with the func that starts the member again as it was
+// and waits until its copy holds every write; that func runs once however often it is called.
 //
 // The member's stream group has no leader as far as it knows, so from 10 seconds after the hold it
 // answers a leader read of the stream itself, with JetStream's 503 for no leader, before the
@@ -69,7 +71,7 @@ func (c *Cluster) HoldMemberBehind(t testing.TB, i int, config, stream string) f
 	// The restart closed every connection to member i, and a read through the member itself would
 	// meet its own answer that the stream has no leader, so the reads go through another member.
 	js = c.MemberJetStream(t, (i+1)%len(c.Servers))
-	AwaitStreamLeader(t, js, stream, member)
+	leader := AwaitStreamLeader(t, js, stream, member).Cluster.Leader
 	// A member started again subscribes to the stream's direct gets only once it hears the stream's
 	// leader (jetstream_cluster.go:4557-4562 and 4774-4781), which a held member never does, and at
 	// once on an update that allows them again (stream.go:2880-2888), which reaches it through the
@@ -78,6 +80,37 @@ func (c *Cluster) HoldMemberBehind(t testing.TB, i int, config, stream string) f
 	withoutDirect.AllowDirect = false
 	UpdateStream(t, js, withoutDirect)
 	UpdateStream(t, js, info.Config)
+	// AwaitReady reads the system account's routes alone, and a restarted member opens the global
+	// account's pool connection to each peer last, after the system account's has answered its first
+	// PING (nats-server v2.15.1 route.go:541-549 and 2429-2443). A subscription crosses only on its
+	// account's pool connection (route.go:2640-2684), and the direct get below is answered by the
+	// member's own copy, so until that connection carries the leader's stream subscriptions a write
+	// sent through the member reaches no responder.
+	until(t, boundOf(t), fmt.Sprintf("member %s's routes from leader %s to carry stream %s's subjects", member, leader, stream), func() (string, bool) {
+		srv := c.Servers[i].natsServer()
+		if srv == nil {
+			return "the member is stopped", false
+		}
+		routes, err := srv.Routez(&natsserver.RoutezOptions{SubscriptionsDetail: true})
+		if err != nil {
+			return err.Error(), false
+		}
+	subjects:
+		for _, subject := range info.Config.Subjects {
+			for _, route := range routes.Routes {
+				if route.RemoteName != leader {
+					continue
+				}
+				for _, sub := range route.SubsDetail {
+					if sub.Subject == subject && routedAccount(route, sub) == natsserver.DEFAULT_GLOBAL_ACCOUNT {
+						continue subjects
+					}
+				}
+			}
+			return "no route from " + leader + " carries " + subject + " in the global account", false
+		}
+		return "carried", true
+	})
 	conn := Connect(t, c.Servers[i].URL())
 	defer conn.Close()
 	until(t, boundOf(t), fmt.Sprintf("member %s, held behind, to answer a direct get of stream %s", member, stream), func() (string, bool) {
