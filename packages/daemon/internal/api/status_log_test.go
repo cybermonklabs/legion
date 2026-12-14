@@ -59,7 +59,7 @@ var statusRoutes = []struct {
 	}},
 	{"rerun_child", func(t *testing.T, h *harness, handlers []intake.Handler, statuses *statusRecorder) statusCall {
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+		ownersIcebox(t, h, handlers, statuses, architect, statusChild)
 		grant := architect.grant(t)
 		answer := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": grant, "issue": statusChild}, nil)
 		return statusCall{route: "rerun_child", issue: statusChild, status: "todo", caller: "architect claim " + string(architect.token),
