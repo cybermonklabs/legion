@@ -18,7 +18,7 @@ func (s *Store) PersonOrderCandidates(ctx context.Context) ([]mergebot.PersonOrd
 			  and coalesce(e.payload->>'restored', 'false') <> 'true'
 			  and case when jsonb_typeof(e.payload->'answer') = 'object'
 			                 and jsonb_typeof(a.answer) = 'object'
-			           then (e.payload->'answer' - 'id') = (a.answer - 'id')
+			           then ((e.payload->'answer') - 'id'::text) = (a.answer - 'id'::text)
 			           else false end
 			order by e.id asc limit 1
 		) e on true
