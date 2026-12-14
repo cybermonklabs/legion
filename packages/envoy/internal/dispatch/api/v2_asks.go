@@ -828,6 +828,22 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 	written.write(w, r, http.StatusOK)
 }
 
+// unchangedAnswerActSession refuses a lone-CR body actor.id on an ask answer or decline that
+// changes nothing, whatever session the credential proved: that path never compared the body's
+// session with the credential's, so it refuses no other session. It goes through
+// actSessionFromBody, with the act's proven session left out, so the body actor's one read stays
+// where every person-scope route reads it. ok is false once it has written the refusal.
+func unchangedAnswerActSession(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) bool {
+	if actor.Act == nil {
+		return true
+	}
+	unproven := *actor.Act
+	unproven.Session = ""
+	actor.Act = &unproven
+	_, ok := actSessionFromBody(w, r, actor, supplied)
+	return ok
+}
+
 // putAskStateV2 answers PUT /api/v2/asks/{id}/state: each state's arm runs its /api/v1 route's
 // work through the transition engine (closeAsk), once the no-op rule of
 // dispatch://INFRA-4071/spec R8 has found the body is a change, answered with the ask read on the
@@ -856,11 +872,8 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ask.State == "answered" && ask.Answer != nil {
-			if actor.Act != nil && body.Actor != nil && body.Actor.Kind == "session" {
-				if err := loneCRActSessionRefusal("actor.id", body.Actor.ID, ""); err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
+			if !unchangedAnswerActSession(w, r, actor, body.Actor) {
+				return
 			}
 			// Before the compare, as recordAnswer holds every answer to it: an answer actor may not
 			// make is refused, never answered as it stands by a no-op, and an approve-only token's
@@ -914,11 +927,8 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
-			if actor.Act != nil && body.Actor != nil && body.Actor.Kind == "session" {
-				if err := loneCRActSessionRefusal("actor.id", body.Actor.ID, ""); err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
+			if !unchangedAnswerActSession(w, r, actor, body.Actor) {
+				return
 			}
 			// The notes compared with line feeds alone: the sent one as recordDecline stores it,
 			// trimmed, and the stored one as every reader of it reads it, so a note an earlier

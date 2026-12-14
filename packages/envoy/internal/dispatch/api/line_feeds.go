@@ -72,7 +72,7 @@ func loneCRActorIDRefusal(supplied *model.Actor) error {
 // a lone carriage return, unless it names a session other than provenSession, the one the
 // credential proved, whose existing refusal is ACTOR_SESSION_MISMATCH. An empty provenSession
 // refuses every lone-CR value: a write that never compares the named session with the
-// credential's, such as an ask answer or decline that changes nothing.
+// credential's, such as an ask answer or decline that changes nothing (unchangedAnswerActSession).
 func loneCRActSessionRefusal(field, value, provenSession string) error {
 	if !lonecr.HoldsALoneCR(value) {
 		return nil
