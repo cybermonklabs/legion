@@ -92,13 +92,11 @@ func Ready(repo string, pr mergewindow.PullRequest, admission mergewindow.Admiss
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
 	}
-	// The window's approval rule reads the ruleset's checks; the bot's own head
-	// checks are judged below by strict success alone.
-	rules := required
+	approvalRules := required
 	if pr.BaseRef != defaultBranch && slices.Contains(mergewindow.RepositoryRequiredChecks(repo), PrivateNamesCheck) {
-		rules = slices.DeleteFunc(slices.Clone(rules), func(name string) bool { return name == PrivateNamesCheck })
+		approvalRules = slices.DeleteFunc(slices.Clone(approvalRules), func(name string) bool { return name == PrivateNamesCheck })
 	}
-	required = mergewindow.RequiredHeadChecks(repo, defaultBranch, pr.BaseRef, required)
+	headChecks := mergewindow.RequiredHeadChecks(repo, defaultBranch, pr.BaseRef, required)
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
@@ -119,7 +117,7 @@ func Ready(repo string, pr mergewindow.PullRequest, admission mergewindow.Admiss
 	case mergewindow.QueuePlaceUnread(pr):
 		return notRead(LeftOutFactQueue)
 	}
-	if r := mergewindow.ApprovalReadiness(pr, rules, approval); !r.Ready {
+	if r := mergewindow.ApprovalReadiness(pr, approvalRules, approval); !r.Ready {
 		switch {
 		case r.Fact != "":
 			return notRead(r.Fact)
@@ -136,7 +134,7 @@ func Ready(repo string, pr mergewindow.PullRequest, admission mergewindow.Admiss
 	case pr.ChecksHead != pr.Head:
 		return notRead(LeftOutFactChecks)
 	}
-	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, required); failed {
+	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, headChecks); failed {
 		return notPassed(name)
 	}
 	if results.DesignGateNotOpen {
