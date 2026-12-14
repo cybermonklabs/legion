@@ -485,15 +485,27 @@ func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 // step's start keeps exec from starting the step: exec.Cmd.Start answers the context's error. The
 // command reports that as the signal, 128 plus it, and prints no "could not start" line, since the
 // step was stopped by the signal and not unable to run. The context here has ended with the SIGHUP
-// hangupCancels names before run is called.
+// hangupCancels names before run is called. The step is a script that notes it ran: the path an
+// in-process test links names no file, and a start of it fails whatever the context.
 func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets the package variable prepushCheckPath.
+	dir := t.TempDir()
+	script, ran := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "ran")
+	if err := execfile.Write(script, []byte("#!/bin/sh\n: >"+shellprefix.Literal(ran)+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linked := prepushCheckPath
+	t.Cleanup(func() { prepushCheckPath = linked })
+	prepushCheckPath = script
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(errHangup)
 	var stderr strings.Builder
 	step := &prepushStep{lines: []byte("refs/heads/main " + noSHA + " refs/heads/main " + noSHA + "\n"), remote: "origin", url: hostURL}
 	if got, want := step.run(ctx, &stderr), 128+int(syscall.SIGHUP); got != want || stderr.String() != "" {
 		t.Errorf("the push step's run under a context a SIGHUP ended = %d, printing %q; want %d and nothing printed", got, stderr.String(), want)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the push step ran under a context a SIGHUP had ended; want no step")
 	}
 }
 
