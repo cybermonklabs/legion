@@ -105,15 +105,17 @@ func composedReaders(t *testing.T) {
 	if err := json.Unmarshal(schemaBody, &schema); err != nil {
 		t.Fatal(err)
 	}
+	// The issue scalar is read from 17 and created only from the version after the one the server
+	// serves, whichever later release raised the schema since.
 	found := false
 	for _, typ := range schema.Types {
 		if typ.Name == "plan_task" {
 			issue, ok := typ.Attributes["issue"]
-			found = ok && issue.Kind == "issue" && issue.Since == 17 && issue.CreatableSince == 19
+			found = ok && issue.Kind == "issue" && issue.Since == 17 && schema.Version >= issue.Since && issue.CreatableSince == schema.Version+1
 		}
 	}
-	if schema.Version != 18 || !found {
-		t.Fatalf("installed reader schema lost the issue kind or staging: %s", schemaBody)
+	if !found {
+		t.Fatalf("installed reader schema lost the issue kind or staging: want since 17 and creatable_since %d, the version after the served %d: %s", schema.Version+1, schema.Version, schemaBody)
 	}
 	refused := composedHTTP(t, r, "readers-first-write-refused.json", http.MethodPost, artifacts,
 		map[string]any{"name": "binding.md", "content": markdown}, http.StatusBadRequest)
@@ -311,7 +313,7 @@ func composedReaders(t *testing.T) {
 	}
 	composedCapture(t, "readers-previous-cli.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
 	composedCapture(t, "readers-complete.json", map[string]any{
-		"case": "readers", "complete": true, "reader_schema": 18, "creatable_since": 19,
+		"case": "readers", "complete": true, "reader_schema": schema.Version, "creatable_since": schema.Version + 1,
 		"writer":            "same production binary with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CREATE_STAGED=1",
 		"previous_producer": composedPinnedWriter, "execution_writers": false,
 		"database_created_by":                composedPinnedWriter,

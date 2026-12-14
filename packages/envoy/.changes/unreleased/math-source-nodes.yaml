@@ -1,8 +1,8 @@
 kind: Added
 body: |-
-  Read and edit stored inline and block math nodes at block schema version 18, preserving LaTeX source.
-  Creation remains staged until schema 19; ordinary Markdown keeps the previous grammar and drawing.
-  The same reader release defers plan_role, check.ci_repo and plan_task.issue creation to 19, keeping every previously writable field writable.
+  Read and edit stored inline and block math nodes at block schema version 19, preserving LaTeX source.
+  Creation remains staged until schema 20; ordinary Markdown keeps the previous grammar and drawing.
+  The same reader release defers plan_role, check.ci_repo, check.branches and plan_task.issue creation to 20, keeping every previously writable field writable.
   Existing native math nodes use a lazy KaTeX renderer, and formula errors leave their source visible.
   Native display fences keep stored math distinct from legacy math-language code blocks.
   Rebuilds keep formulas only in versions stamped at or above renderer version 100, the fixed math-grammar boundary.

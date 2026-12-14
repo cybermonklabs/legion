@@ -56,8 +56,10 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 }
 
 // Creation belongs to the page's compiled manifest, not whichever server answers during a roll.
-// Reader-only additions must leave its advertised creation version at the newest writable field.
-test("the compiled manifest creates task metadata at 16 but stages task issue, plan_role, ci_repo and native math", () => {
+// R is the newest `since` among elements this page may create, not the manifest's version. Task
+// metadata makes version 16 the page's creatable version. The page reads the task's issue,
+// plan_role, check's ci_repo, check's branches and the math nodes and creates each from V+1.
+test("the compiled manifest creates task metadata at 16 but not the task's issue, plan_role, ci_repo, branches or native math", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -70,7 +72,7 @@ test("the compiled manifest creates task metadata at 16 but stages task issue, p
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(18);
+  expect(version).toBe(19);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -84,14 +86,16 @@ test("the compiled manifest creates task metadata at 16 but stages task issue, p
   const subject = check?.attributes.subject;
   const program = check?.attributes.program;
   const ciRepo = check?.attributes.ci_repo;
+  const branches = check?.attributes.branches;
   if (
     check === undefined ||
     subject === undefined ||
     program === undefined ||
-    ciRepo === undefined
+    ciRepo === undefined ||
+    branches === undefined
   ) {
     throw new Error(
-      "the compiled manifest declares the check block's subject, program and ci_repo"
+      "the compiled manifest declares the check block's subject, program, ci_repo and branches"
     );
   }
   const ask = compiledBlockSchema.types.find(({ name }) => name === "ask");
@@ -117,7 +121,8 @@ test("the compiled manifest creates task metadata at 16 but stages task issue, p
   });
 
   // The decision group is read from 12 and created from 15; plan_role is read from 13, check's
-  // ci_repo from 14 and the math nodes from V, and each of those is created from V+1.
+  // ci_repo from 14, check's branches from 18 and the math nodes from V, and each of those is
+  // created from V+1.
   for (const element of [decision, reading, shaped, ...Object.values(decision.attributes)]) {
     expect(versionsOf(element)).toEqual({ creatable: 15, since: 12 });
   }
@@ -126,9 +131,12 @@ test("the compiled manifest creates task metadata at 16 but stages task issue, p
   for (const node of math) {
     expect(versionsOf(node)).toEqual({ creatable: version + 1, since: version });
   }
+  expect(versionsOf(branches)).toEqual({ creatable: version + 1, since: 18 });
+  const withoutBranches = (schema: BlockSchema): BlockSchema =>
+    withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["ci_repo"]);
-  const withoutTheGroup = (schema: BlockSchema): BlockSchema => {
+  const withoutDecisionGroup = (schema: BlockSchema): BlockSchema => {
     const withoutShaped = withoutAttributes(schema, "ask", ["shaped"]);
     return {
       ...withoutShaped,
@@ -147,8 +155,8 @@ test("the compiled manifest creates task metadata at 16 but stages task issue, p
     withoutAttributes(schema, "plan_task", ["size", "skills", "docs"]);
   const withoutTaskIssue = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "plan_task", ["issue"]);
-  const withoutTheStaged = (schema: BlockSchema): BlockSchema =>
-    withoutTaskIssue(withoutMath(withoutCIRepo(withoutPlanRole(schema))));
+  const withoutStagedElements = (schema: BlockSchema): BlockSchema =>
+    withoutTaskIssue(withoutMath(withoutBranches(withoutCIRepo(withoutPlanRole(schema)))));
   const taskMetadata: [string, BlockAttributeKind][] = [
     ["size", "minutes"],
     ["skills", "string[]"],
@@ -161,6 +169,7 @@ test("the compiled manifest creates task metadata at 16 but stages task issue, p
       creatable_since: 16,
     });
   }
+  // The task's issue is read from 17 and created only from V+1.
   expect(task.attributes.issue).toEqual({
     kind: "issue",
     since: 17,
@@ -171,6 +180,7 @@ test("the compiled manifest creates task metadata at 16 but stages task issue, p
   expect(owner.kind).toBe("string");
   expect(parent.kind).toBe("block[]");
   expect(ciRepo.kind).toBe("string");
+  expect(branches.kind).toBe("string");
   for (const attribute of [merges, owner, parent, subject, program]) {
     const { creatable, since } = versionsOf(attribute);
     expect(creatable).toBeLessThanOrEqual(12);
@@ -180,8 +190,8 @@ test("the compiled manifest creates task metadata at 16 but stages task issue, p
 
   // At 12, the build that reads the decision group first, at 13, the build that reads plan_role
   // first, and at 14, the build that reads `ci_repo` first, R is `merges`'s `since`, each created
-  // attribute counts toward it, and the new blocks, `ask.shaped`, `ci_repo`, the task metadata and
-  // the math nodes count for nothing.
+  // attribute counts toward it, and the new blocks, `ask.shaped`, `ci_repo`, `branches`, the task
+  // metadata and the math nodes count for nothing.
   const newestFirst = ["merges", "owner", "parent"];
   const nextCreated = [owner, parent, subject];
   for (const reads of [12, 13, 14]) {
@@ -196,30 +206,38 @@ test("the compiled manifest creates task metadata at 16 but stages task issue, p
       expect(creatable).toBe(versionsOf(nextCreated[index]).since);
     }
     expect(schemaCreatable(schema)).toBe(
-      schemaCreatable(withoutTheStaged(withoutTheGroup(schema)))
+      schemaCreatable(withoutStagedElements(withoutDecisionGroup(schema)))
     );
   }
   // Version 15 creates the decision group, whose first reader is version 12.
   expect(schemaCreatable({ ...compiledBlockSchema, version: 15 })).toBe(12);
 
+  // Task metadata sets R at 16, and the task's issue, plan_role, `ci_repo`, `branches` and the
+  // math nodes count for nothing. Without it, the decision group still sets R at 12; removing that
+  // group exposes the previously created task attributes.
   expect(schemaCreatable(compiledBlockSchema)).toBe(16);
-  expect(schemaCreatable(withoutTaskIssue(compiledBlockSchema))).toBe(16);
-  expect(schemaCreatable(withoutTheStaged(compiledBlockSchema))).toBe(16);
+  expect(schemaCreatable(withoutStagedElements(compiledBlockSchema))).toBe(16);
   expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(12);
-  expect(schemaCreatable(withoutTheGroup(withoutTaskMetadata(compiledBlockSchema)))).toBe(
+  expect(schemaCreatable(withoutDecisionGroup(withoutTaskMetadata(compiledBlockSchema)))).toBe(
     versionsOf(merges).since
   );
 
-  // Removing each newly creatable element must expose the next reader requirement, not V.
+  // At V+1, the math nodes set R to V, with or without `branches`, the task's issue and task
+  // metadata; without the math nodes, `branches` sets R at 18; without `branches` too, the task's
+  // issue sets R at 17; without those, task metadata sets R at 16. Removing those exposes ci_repo,
+  // then plan_role, then the decision group, in their original reader order.
   const next = raisedByOne(compiledBlockSchema);
   expect(schemaCreatable(next)).toBe(version);
-  expect(schemaCreatable(withoutTaskIssue(next))).toBe(version);
-  expect(schemaCreatable(withoutMath(next))).toBe(17);
-  const withoutMathOrIssue = withoutTaskIssue(withoutMath(next));
-  expect(schemaCreatable(withoutMathOrIssue)).toBe(16);
-  expect(schemaCreatable(withoutTaskMetadata(withoutMathOrIssue))).toBe(14);
-  expect(schemaCreatable(withoutCIRepo(withoutTaskMetadata(withoutMathOrIssue)))).toBe(13);
-  expect(schemaCreatable(withoutTaskMetadata(withoutTheStaged(next)))).toBe(12);
+  expect(schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(next))))).toBe(
+    version
+  );
+  expect(schemaCreatable(withoutMath(next))).toBe(18);
+  expect(schemaCreatable(withoutBranches(withoutMath(next)))).toBe(17);
+  const withoutNewerReaders = withoutTaskIssue(withoutBranches(withoutMath(next)));
+  expect(schemaCreatable(withoutNewerReaders)).toBe(16);
+  expect(schemaCreatable(withoutTaskMetadata(withoutNewerReaders))).toBe(14);
+  expect(schemaCreatable(withoutCIRepo(withoutTaskMetadata(withoutNewerReaders)))).toBe(13);
+  expect(schemaCreatable(withoutTaskMetadata(withoutStagedElements(next)))).toBe(12);
 });
 
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {

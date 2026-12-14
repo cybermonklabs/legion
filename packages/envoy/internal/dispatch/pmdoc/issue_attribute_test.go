@@ -110,16 +110,20 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 	}
 }
 
-func TestTheTaskIssueIsReadAtNAndWrittenFromALaterVersion(t *testing.T) {
-	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}, 17, 19,
+// plan_task's issue is read from version 17, N, and created only from the version after this
+// build's: this build is not its writer, and a raise of the version by a change that is not an
+// element's writer sets that element's creatable_since to the new version plus one.
+func TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
+	creates := SchemaVersion() + 1
+	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}, 17, creates,
 		issueTask, strings.ReplaceAll(issueTask, "#child", "#another"))
-	restore, err := UseManifestForTest(manifestAsOf(t, 19))
+	restore, err := UseManifestForTest(manifestAsOf(t, creates))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(restore)
 	if _, err := ParseForWrite(issueTask, nil); err != nil {
-		t.Fatalf("version 19 creates issue: %v", err)
+		t.Fatalf("version %d creates issue: %v", creates, err)
 	}
 }
 

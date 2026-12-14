@@ -83,7 +83,7 @@ export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 # case and require its specific behavioral failure; compilation or setup failure is not evidence.
 if [[ -n "$control" ]]; then
   case "$control" in
-    remove-issue) assertion='want since 17 and creatable_since 19' ;;
+    remove-issue) assertion='want since 17 and creatable_since' ;;
     drop-client-issue) assertion='client dropped qualified workflow binding' ;;
     *) refuse_input "unknown control $control" ;;
   esac
@@ -200,8 +200,8 @@ set +e
     export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
     # A missing manifest row must fail its real value/creation test, not be hidden by an already
     # installed store's schema nodes. The process proof below independently reads the stored row.
-    go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndWrittenFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
-    missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndWrittenFromALaterVersion) || fail "manifest case did not run: $missing"
+    go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
+    missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
     require_dispatch_cli
     live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"
   fi

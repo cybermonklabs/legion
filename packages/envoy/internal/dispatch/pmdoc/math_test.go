@@ -71,7 +71,7 @@ func TestMathSharedFixtures(t *testing.T) {
 }
 
 func TestMathNodesAreReadAtNAndCreatedAtNPlusOne(t *testing.T) {
-	const n = 18
+	const n = 19
 	for _, row := range []struct{ name, markdown string }{
 		{"math_inline", "Before $e^{i\\pi}+\\{a_b*c\\}$ after. Literal \\$z\\$.\n"},
 		{"math_block", "$$\n\\sum_{i=1}^{n} a_i\n$$\n"},
@@ -425,7 +425,7 @@ func TestMathSourceSurvivesAdjacentEditsAndStorage(t *testing.T) {
 }
 
 func TestMathMixedStoredNodesSurviveReadBackAndEdits(t *testing.T) {
-	const n = 18
+	const n = 19
 	restore, err := UseManifestForTest(manifestAsOf(t, n))
 	if err != nil {
 		t.Fatal(err)
@@ -510,7 +510,7 @@ func TestMathHeldInlineSpellingReadBackKeepsGrammar(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			restoreNext, err := UseManifestForTest(manifestAsOf(t, 19))
+			restoreNext, err := UseManifestForTest(manifestAsOf(t, 20))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -527,7 +527,7 @@ func TestMathHeldInlineSpellingReadBackKeepsGrammar(t *testing.T) {
 				t.Fatal(err)
 			}
 			restoreNext()
-			restoreN, err := UseManifestForTest(manifestAsOf(t, 18))
+			restoreN, err := UseManifestForTest(manifestAsOf(t, 19))
 			if err != nil {
 				t.Fatal(err)
 			}

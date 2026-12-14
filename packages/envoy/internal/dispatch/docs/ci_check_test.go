@@ -216,7 +216,7 @@ func TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain(t *testing.T)
 		if err != nil {
 			t.Fatalf("parse the write adding %s: %v", marks, err)
 		}
-		introduced := introducedCIChecks(tree, prior)
+		introduced := introducedCIChecks(checkBlockNodes(tree), prior)
 		if len(introduced) != 0 {
 			t.Errorf("a write that adds %s to a check left breaking a rule introduces %v, want no block", marks, introduced)
 		}
@@ -229,7 +229,7 @@ func TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain(t *testing.T)
 		t.Fatalf("parse the write changing the run: %v", err)
 	}
 	var invalid *ErrInvalidCICheck
-	if err := refuseCICheckText(introducedCIChecks(tree, prior)); !errors.As(err, &invalid) || invalid.BlockID != "c1" {
+	if err := refuseCICheckText(introducedCIChecks(checkBlockNodes(tree), prior)); !errors.As(err, &invalid) || invalid.BlockID != "c1" {
 		t.Errorf("a write that changes the run of a check left breaking a rule = %v, want ErrInvalidCICheck naming c1", err)
 	}
 }
@@ -260,7 +260,7 @@ func TestRepositoryApplicabilityForOrdinaryChecks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = refuseCICheckText(introducedCIChecks(tree, nil))
+			err = refuseCICheckText(introducedCIChecks(checkBlockNodes(tree), nil))
 			if test.invalid == "" {
 				if err != nil {
 					t.Fatalf("valid applicability refused: %v", err)

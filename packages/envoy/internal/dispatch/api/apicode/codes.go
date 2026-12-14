@@ -267,17 +267,18 @@ var (
 	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
 	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
 	// name followed by a method call as a host under the internal domain, and refuses the push.
-	InternalError    = both("INTERNAL", http.StatusInternalServerError)
-	InvalidAdvances  = both("INVALID_ADVANCES", http.StatusBadRequest)
-	InvalidAnchor    = both("INVALID_ANCHOR", http.StatusBadRequest)
-	InvalidAnswer    = both("INVALID_ANSWER", http.StatusBadRequest)
-	InvalidArtifact  = both("INVALID_ARTIFACT", http.StatusBadRequest)
-	InvalidAsk       = both("INVALID_ASK", http.StatusBadRequest)
-	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
-	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest)
-	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest)
-	InvalidAuthor    = both("INVALID_AUTHOR", http.StatusBadRequest)
-	InvalidBody      = both("INVALID_BODY", http.StatusBadRequest)
+	InternalError        = both("INTERNAL", http.StatusInternalServerError)
+	InvalidAdvances      = both("INVALID_ADVANCES", http.StatusBadRequest)
+	InvalidAnchor        = both("INVALID_ANCHOR", http.StatusBadRequest)
+	InvalidAnswer        = both("INVALID_ANSWER", http.StatusBadRequest)
+	InvalidArtifact      = both("INVALID_ARTIFACT", http.StatusBadRequest)
+	InvalidAsk           = both("INVALID_ASK", http.StatusBadRequest)
+	InvalidAskBlock      = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
+	InvalidAskState      = both("INVALID_ASK_STATE", http.StatusBadRequest)
+	InvalidAskThread     = both("INVALID_ASK_THREAD", http.StatusBadRequest)
+	InvalidAuthor        = both("INVALID_AUTHOR", http.StatusBadRequest)
+	InvalidBody          = both("INVALID_BODY", http.StatusBadRequest)
+	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest)
 	// InvalidCICheck is INVALID_CI_CHECK.
 	//
 	// A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
