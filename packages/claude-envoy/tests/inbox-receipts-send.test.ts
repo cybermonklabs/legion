@@ -184,6 +184,7 @@ async function pane(
           state,
           reply: async (target, result) => {
             replies.push({ target, result })
+            return undefined
           },
           taken: (take) => {
             takes.push(take)

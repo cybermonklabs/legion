@@ -855,6 +855,7 @@ describe("the Codex router of a person's messages", () => {
         replySessions.push(acceptingSessionId)
         if (options.repliesLand) throw REPLY_LANDED
         if (options.repliesFail !== undefined) throw options.repliesFail
+        return undefined
       },
       sessionId: options.sessionId ?? (() => "s1"),
       state: userTurnState(stateFile, await readUserTurnState(stateFile)),
@@ -1389,9 +1390,10 @@ test("a resumed Codex Send its recovery pass refuses while its redelivered frame
     reply: async (_delivery, result) => {
       replies.push(result)
       // The first refusal waits on its way; any other reply answers at once.
-      if (replies.length > 1) return
+      if (replies.length > 1) return undefined
       posting.resolve()
       await posted.promise
+      return undefined
     },
     deliver: async () => {
       throw new Error("a refused Send was queued")
@@ -1468,6 +1470,7 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
       }) as unknown as DispatchClient,
     reply: async (_delivery, result) => {
       replies.push(result)
+      return undefined
     },
     deliver: async () => {
       throw new Error("a / Send was queued as a turn")
@@ -1558,6 +1561,7 @@ for (const [failure, error] of [
         accepting.push(acceptingSessionId)
         if (posted.length === 1) throw error
         stored++
+        return undefined
       },
       deliver: async () => {
         throw new Error("a / Send was queued as a turn")
@@ -1643,6 +1647,7 @@ test("a Codex / Send a dead process reserved and never queued is refused by the 
       accepting.push(acceptingSessionId)
       if (posted.length === 1) throw new TypeError("fetch failed")
       stored++
+      return undefined
     },
     deliver: async () => {
       throw new Error("a / Send was queued as a turn")
@@ -1779,9 +1784,10 @@ test("a resumed Codex Send its redelivered frame refuses while a recovery pass c
       }) as unknown as DispatchClient,
     reply: async (_delivery, result) => {
       replies.push(result)
-      if (replies.length > 1) return
+      if (replies.length > 1) return undefined
       posting.resolve()
       await posted.promise
+      return undefined
     },
     deliver: async () => {
       throw new Error("a refused Send was queued")
@@ -1841,9 +1847,10 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
     },
     reply: async (_delivery, result) => {
       replies.push(result)
-      if (replies.length > 1) return
+      if (replies.length > 1) return undefined
       posting.resolve()
       await posted.promise
+      return undefined
     },
     deliver: async () => {
       throw new Error("a refused Send was queued")
@@ -2466,6 +2473,7 @@ test("a heartbeat asks Dispatch nothing of a Send this Codex server queued until
     wasWritten: (id) => stream.hasWritten(id),
     reply: async (_delivery, result) => {
       replies.push(result)
+      return undefined
     },
     ask: async () => {
       throw new Error("a plain Send has no side question")
@@ -2723,6 +2731,7 @@ for (const capability of ["missing", "disabled", "untrusted", "unknown"] as cons
         },
         reply: async (_delivery, result) => {
           replies.push(result)
+          return undefined
         },
         ask: async () => {
           throw new Error("no model")
@@ -2803,6 +2812,7 @@ for (const evidence of ["recorded write", "transcript row"] as const) {
         }) as unknown as DispatchClient,
       reply: async (_delivery, result) => {
         replies.push(result)
+        return undefined
       },
       deliver: async () => {
         throw new Error("a written Send was queued again")
@@ -2876,6 +2886,7 @@ for (const path of [
         wasWritten: (id) => stream.hasWritten(id),
         reply: async (_delivery, result) => {
           replies.push(result)
+          return undefined
         },
         ask: async () => {
           throw new Error("a plain Send has no side question")
@@ -3083,9 +3094,10 @@ test("a Codex Send refused for its hook holds no reservation, and a recovery dur
     reply: async (_target: DeliveryReplyTarget, result: { body?: string; error?: string }) => {
       replies.push(result)
       // The frame's own refusal waits on its way; any other reply answers at once.
-      if (replies.length > 1) return
+      if (replies.length > 1) return undefined
       posting.resolve()
       await posted.promise
+      return undefined
     },
     deliver: async () => {
       throw new Error("a refused Send was queued")
@@ -3661,6 +3673,7 @@ for (const boundary of ["transcript", "capability", "credentials", "accept", "ha
         },
         reply: async () => {
           replies++
+          return undefined
         },
         expect: () => undefined,
         ask: async () => {
@@ -3826,6 +3839,7 @@ test("a refused Codex Send stays consumed after hook enablement and restart; a n
       }) as unknown as DispatchClient,
     reply: async (_target: DeliveryReplyTarget, result: { body?: string; error?: string }) => {
       replies.push(result)
+      return undefined
     },
     expect: () => undefined,
     deliver: async () => {
@@ -3890,6 +3904,7 @@ test("Codex rechecks native admission after a legacy accept and never queues wit
       }) as unknown as DispatchClient,
     reply: async (_delivery, result) => {
       replies.push(result)
+      return undefined
     },
     deliver: async () => {
       throw new Error("a legacy answer bypassed native admission")

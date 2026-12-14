@@ -143,6 +143,7 @@ async function bridge(
   const reply: UserTurnRouterOptions["reply"] = async (delivery, result) => {
     replies.push({ id: delivery.id, ...result })
     await options.replying?.()
+    return undefined
   }
   const stateFile = options.stateFile ?? join(scratch(), "turns.json")
   const recorded = userTurnState(
@@ -2591,6 +2592,7 @@ async function terminalSession(
     replyAttempts.push(`${delivery.id}#${delivery.attempt}`)
     await input.replying?.()
     replies.push({ id: delivery.id, ...result })
+    return undefined
   }
   const router = createUserTurnRouter({
     taken: () => undefined,
@@ -3370,6 +3372,7 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
   const reply: UserTurnRouterOptions["reply"] = async (message, result) => {
     expect(result.error).toMatch(/100 queued messages/)
     refused.push(message.id)
+    return undefined
   }
   const state = userTurnState(join(scratch(), "turns.json"), {
     handled: [],

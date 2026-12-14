@@ -468,7 +468,7 @@ export interface UserTurnRouterOptions {
     target: DeliveryReplyTarget,
     result: DeliveryReplyArgs,
     acceptingSessionId?: string,
-  ) => Promise<DeliveryReplyAnswer | void>
+  ) => Promise<DeliveryReplyAnswer | undefined>
   /**
    * Where a person's own message goes in a Legion pane: the bridge's inbox, which makes it a user
    * turn (`./legion-inbox`), and the row ids it writes a Send's line under (`InboxRows`), as its

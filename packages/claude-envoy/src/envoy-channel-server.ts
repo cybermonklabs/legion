@@ -399,7 +399,7 @@ type ChannelReply = (
   target: DeliveryReplyTarget,
   result: Parameters<UserTurnRouterOptions["reply"]>[1],
   recipient: string,
-) => Promise<DeliveryReplyAnswer | void>
+) => Promise<DeliveryReplyAnswer | undefined>
 
 export interface ChannelDelivery {
   /**

@@ -286,6 +286,7 @@ async function restartedPane(input: {
           reply: async (delivery, result) => {
             replies.push(`${delivery.id}: ${result.error ?? result.body ?? ""}`)
             answered.add(delivery.id)
+            return undefined
           },
           sessionId: () => identity.id,
           session: modSession({

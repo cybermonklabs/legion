@@ -316,6 +316,7 @@ async function harness(input: {
       if (input.repliesFail !== undefined) {
         throw input.repliesFail
       }
+      return undefined
     },
     session,
     sessionId: input.sessionId ?? (() => SESSION),
@@ -664,6 +665,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
               nativeAdmission: { ready: () => true, held: () => false },
               reply: async (_delivery, result) => {
                 posted.push(result.error ?? result.body ?? "")
+                return undefined
               },
               deliver: async (item) => {
                 native.push(item.content)
@@ -2704,6 +2706,7 @@ for (const [dispatchHolds, recovered] of [
         reply: async (_delivery, result) => {
           refusals.push(result.error)
           if (dispatchHolds === "no outcome yet") throw new Error("post lost")
+          return undefined
         },
         routing: () => ({ router: session.nativeRouter, state: session.state }),
         stderr: (line) => session.warnings.push(line),
@@ -2826,6 +2829,7 @@ for (const held of [
         notifier: { notification: async () => "taken" },
         reply: async (_delivery, result) => {
           refusals.push(result.error)
+          return undefined
         },
         routing: () => ({ router: session.nativeRouter, state: session.state }),
         bridgeQueue: true,
@@ -3234,6 +3238,7 @@ for (const answer of ["200", "a lost answer"] as const) {
         },
         reply: async (_delivery, result) => {
           refusals.push(result.error)
+          return undefined
         },
         routing: () => ({ router: session.nativeRouter, state: session.state }),
         bridgeQueue: true,
@@ -3390,6 +3395,7 @@ function paneChannel(
     reply: async (_delivery, result) => {
       posted.push(result.error ?? result.body ?? "")
       await replying?.()
+      return undefined
     },
     routing: () => ({ router: session.nativeRouter, state: session.state }),
     bridgeQueue: true,
@@ -5553,6 +5559,7 @@ for (const evidence of [
       },
       reply: async (_delivery, result) => {
         errors.push(result)
+        return undefined
       },
       routing: () => ({ router: session.nativeRouter, state: session.state }),
       stderr: () => undefined,
@@ -5613,6 +5620,7 @@ test("queue-full admission recovers a saved write whose handled marker was prune
       }) as unknown as DispatchClient,
     reply: async (_delivery, result) => {
       errors.push(result)
+      return undefined
     },
     effortPicked: () => undefined,
     refreshSettings: () => undefined,
@@ -5627,6 +5635,7 @@ test("queue-full admission recovers a saved write whose handled marker was prune
     },
     reply: async (_delivery, result) => {
       errors.push(result)
+      return undefined
     },
     routing: () => ({ router, state }),
     unreadPersonMessages: async () => Array.from({ length: 100 }, (_, i) => `other-${i}`),
@@ -5664,6 +5673,7 @@ test("queue-full admission waits for the owner and reads the reservation an earl
     },
     reply: async (_delivery, result) => {
       errors.push(result)
+      return undefined
     },
     routing: () => ({ router: session.nativeRouter, state: session.state }),
     unreadPersonMessages: async () => Array.from({ length: 100 }, (_, i) => `other-${i}`),
