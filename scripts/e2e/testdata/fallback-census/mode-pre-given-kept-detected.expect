@@ -1,1 +1,1 @@
-FAIL: the census was given the pre-r6 mode, and the head's migrations show kept-fact (a kept-fact head holds *_kept_pull_request_facts.up.sql)
+FAIL: the census was given the pre-r6 mode, and the head's migrations show kept-facts (a kept-facts head holds *_kept_pull_request_facts.up.sql)
