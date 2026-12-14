@@ -333,8 +333,11 @@ func TestEachStatementThatScansExistingRowsRunsWhatItEvaluatesAsItsOwn(t *testin
 // indexes (ATExecAttachPartitionIdx); an ATTACH PARTITION validates the foreign key of the parent
 // that it clones onto the attached table, and an ALTER COLUMN … TYPE validates each foreign key it
 // adds again, on the column's table and on the table that references it (validateForeignKeyConstraint,
-// RI_Initial_Check), which plans the other table of the key; and an ADD FOREIGN KEY that references a
-// partitioned table plans its partitions. For each, a file whose function names a table its temporary
+// RI_Initial_Check), which plans the other table of the key; an ADD FOREIGN KEY that references a
+// partitioned table plans its partitions; and a write to a table with a foreign key runs the key's
+// triggers, whose query plans the other table of the key (RI_FKey_check for a write of the
+// referencing table, ri_restrict for a delete or an update of the referenced table, each through
+// ri_PerformCheck). For each, a file whose function names a table its temporary
 // table holds until the file drops it is refused at the statement, and the rows of another owner's
 // table stay as they were; the same statement over the owner's own function passes.
 func TestAStatementThatFoldsAStoredTextOfAnotherTableIsJudgedAsTheStatementsOwn(t *testing.T) {
@@ -403,13 +406,30 @@ func TestAStatementThatFoldsAStoredTextOfAnotherTableIsJudgedAsTheStatementsOwn(
 			create table public.issues_fk (id int);
 			insert into public.issues_fk values (1);
 			`
-		createIndex      = `create index issues_p_i on public.issues_p (id);`
-		createTrigger    = `create trigger issues_p_t after insert on public.issues_p for each row execute function public.issues_trg();`
-		attachIndex      = `alter index public.issues_p_i attach partition public.issues_c_i;`
-		attachPartition  = `alter table public.issues_p attach partition public.issues_c for values from (minvalue) to (maxvalue);`
-		alterReferencing = `alter table public.issues_fk alter column id type bigint;`
-		alterReferenced  = `alter table public.issues_pk alter column id type bigint;`
-		addForeignKey    = `alter table public.issues_fk add foreign key (id) references public.issues_pk (id);`
+		subPartitionKeyFolds = `create table public.issues_p (id int) partition by range (id);
+			create table public.issues_c partition of public.issues_p for values from (minvalue) to (maxvalue) partition by range ((id + public.issues_imm(0)));
+			`
+		referencedStatisticsFold = `create table public.issues_pk (id int primary key);
+			create statistics issues_pk_stats on (id + public.issues_imm(0)) from public.issues_pk;
+			insert into public.issues_pk values (1), (2);
+			create table public.issues_fk (id int references public.issues_pk (id));
+			`
+		referencingStatisticsFold = `create table public.issues_pk (id int primary key);
+			insert into public.issues_pk values (1), (2);
+			create table public.issues_fk (id int references public.issues_pk (id));
+			create statistics issues_fk_stats on (id + public.issues_imm(0)) from public.issues_fk;
+			insert into public.issues_fk values (1);
+			`
+		insertReferencing = `insert into public.issues_fk values (1);`
+		deleteReferenced  = `delete from public.issues_pk where id = 2;`
+		updateReferenced  = `update public.issues_pk set id = 3 where id = 2;`
+		createIndex       = `create index issues_p_i on public.issues_p (id);`
+		createTrigger     = `create trigger issues_p_t after insert on public.issues_p for each row execute function public.issues_trg();`
+		attachIndex       = `alter index public.issues_p_i attach partition public.issues_c_i;`
+		attachPartition   = `alter table public.issues_p attach partition public.issues_c for values from (minvalue) to (maxvalue);`
+		alterReferencing  = `alter table public.issues_fk alter column id type bigint;`
+		alterReferenced   = `alter table public.issues_pk alter column id type bigint;`
+		addForeignKey     = `alter table public.issues_fk add foreign key (id) references public.issues_pk (id);`
 	)
 	rows := []struct {
 		name, sql string
@@ -431,6 +451,14 @@ func TestAStatementThatFoldsAStoredTextOfAnotherTableIsJudgedAsTheStatementsOwn(
 		{"alter the type of a referenced column whose referencing table's statistics fold the owner's function", touchIssues + referencingFolds + alterReferenced, ""},
 		{"add a foreign key to a partitioned table whose partition's statistics fold a constant call", clearEvents + referencedPartitionFolds + dropTemporary + addForeignKey + makeTemporary, writeRefusal},
 		{"add a foreign key to a partitioned table whose partition's statistics fold the owner's function", touchIssues + referencedPartitionFolds + addForeignKey, ""},
+		{"create an index on a parent whose partition's own partition key folds a constant call", clearEventsOwnPath + subPartitionKeyFolds + dropTemporary + createIndex + makeTemporary, writeRefusal},
+		{"create an index on a parent whose partition's own partition key folds the owner's function", touchIssues + subPartitionKeyFolds + createIndex, ""},
+		{"insert into a referencing table whose referenced table's statistics fold a constant call", clearEvents + referencedStatisticsFold + dropTemporary + insertReferencing + makeTemporary, writeRefusal},
+		{"insert into a referencing table whose referenced table's statistics fold the owner's function", touchIssues + referencedStatisticsFold + insertReferencing, ""},
+		{"delete from a referenced table whose referencing table's statistics fold a constant call", clearEvents + referencingStatisticsFold + dropTemporary + deleteReferenced + makeTemporary, writeRefusal},
+		{"delete from a referenced table whose referencing table's statistics fold the owner's function", touchIssues + referencingStatisticsFold + deleteReferenced, ""},
+		{"update a referenced table whose referencing table's statistics fold a constant call", clearEvents + referencingStatisticsFold + dropTemporary + updateReferenced + makeTemporary, writeRefusal},
+		{"update a referenced table whose referencing table's statistics fold the owner's function", touchIssues + referencingStatisticsFold + updateReferenced, ""},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
