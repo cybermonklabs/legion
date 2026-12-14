@@ -211,7 +211,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 		t.Run(strings.Join(row.keys, ", "), func(t *testing.T) {
 			ctx := context.Background()
 			meter := pgplan.New(t, "claims")
-			tx, err := st.Pool().Begin(ctx)
+			tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 			if err != nil {
 				t.Fatalf("begin transaction: %v", err)
 			}

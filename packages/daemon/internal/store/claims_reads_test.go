@@ -196,14 +196,14 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 			scans(pgplan.Scan{Index: "claims_project", Key: []string{"project"}, Range: "token", Rows: int64(pgplan.ProjectLegion - len(all))}))
 		for _, measured := range statements[0].Measured {
 			var outer struct {
-				NodeType string `json:"Node Type"`
-				Rows     int64  `json:"Actual Rows"`
+				NodeType string  `json:"Node Type"`
+				Rows     float64 `json:"Actual Rows"`
 			}
 			if err := json.Unmarshal(measured.Plan, &outer); err != nil {
 				t.Fatalf("page %d, %s plan: %v", pages, measured.Form, err)
 			}
-			if outer.NodeType != "Limit" || outer.Rows > int64(ClaimsPageLimit+1) {
-				t.Errorf("page %d, %s plan: outer node %q returned %d rows, want a Limit returning at most %d",
+			if outer.NodeType != "Limit" || outer.Rows > float64(ClaimsPageLimit+1) {
+				t.Errorf("page %d, %s plan: outer node %q returned %g rows, want a Limit returning at most %d",
 					pages, measured.Form, outer.NodeType, outer.Rows, ClaimsPageLimit+1)
 			}
 			for _, scan := range pgplan.IndexScans(t, measured.Plan, "claims") {
