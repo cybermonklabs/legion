@@ -364,16 +364,16 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 	if row, stands := enteredRow(st.s, t, step); stands {
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	if step.Phase == Merging && takesMergeAtMove(st.s) {
 		st.takeMerge(t, step, claim, ended)
 		return
 	}
-	entry := highestEntry(st.s.Runs, step.Role) + 1
+	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if step.Role == Reviewer {
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
-	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
 		MovedBack: movedBack, Report: carried, Reason: reason})
 	st.tellEnded(ended)
@@ -387,12 +387,11 @@ func takesMergeAtMove(s State) bool {
 	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase && !s.CloseHeld
 }
 
-// takeMerge takes, at t's move into its merge, the merge GitHub already made: no merger is owed and
-// the merger's task still owed there is withdrawn, t stands in verifying at its merge, the merger's
-// completion is owed only where a run of the merger given its task stands there (the engine's
-// mergedEntry), and the runner takes the merge after the owner is told of the step the move ended.
+// takeMerge takes, at t's move into its merge, the merge GitHub already made: no merger is owed, t
+// stands in verifying at its merge, the merger's completion is owed only where a run of the merger
+// given its task stands there (the engine's mergedEntry), and the runner takes the merge after the
+// owner is told of the step the move ended.
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
-	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 	st.s.MergerOwed = ran && entry.Given
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
@@ -701,6 +700,14 @@ func highestEntry(runs []Run, role string) int64 {
 		}
 	}
 	return high
+}
+
+// roleEntry is the highest entry the record holds for role (Entries), 0 for none.
+func roleEntry(entries []RoleEntry, role string) int64 {
+	if i, found := slices.BinarySearchFunc(entries, role, func(e RoleEntry, role string) int { return cmp.Compare(e.Role, role) }); found {
+		return entries[i].Entry
+	}
+	return 0
 }
 
 func owes(owed []Owed, claim string, run Run) bool {

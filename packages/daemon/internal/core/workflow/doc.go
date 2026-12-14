@@ -105,6 +105,9 @@
 //   - CloseHeld: a link of the issue's set holds its close (workflow's setHolds: an open linked pull
 //     request, a link whose read is owed, or one refused as unserved or unreadable), or this
 //     process's boot has not yet taken the links of the running issues (the engine's awaitsBoot).
+//   - Entries, by Role: the highest entry the record holds for each role, over its runs of every
+//     generation and step and its phases rows (record.RoleEntryRun and record.PhaseRowsEntry, as the
+//     engine's enter reads them), which a generation's clear does not lower.
 //
 // What the review round reads beside these:
 //
@@ -494,12 +497,12 @@
 // the head of the newest review the place's claim read on the task, at any place of its role
 // (Reviews gains it at this place), "" where the row holds only other claims' history; a place with
 // no row gains one only where that names a head or a history. Its role's entry rises to one above
-// the highest that role holds on any run of the issue; a run of the place's role and claim at that
-// entry, given, is kept (its claim OwnArchitect at the retro of a task whose owner does it); a
-// reviewer's start drops every linked pull request's decision; every task still owed for that place
-// and role is mooted as entry superseded; owe_task owes the step's task, carrying the report row now
-// holds and the move's reason, with its open, and Owed keeps it; the move's phase-finished notice
-// follows; and at its retro, T's RetroHeldTold empties, since a new run of the retro begins. An
+// the highest that role holds on any run of the issue or in Entries; a run of the place's role and
+// claim at that entry, given, is kept (its claim OwnArchitect at the retro of a task whose owner does
+// it); a reviewer's start drops every linked pull request's decision; every task still owed for that
+// place and role is mooted as entry superseded; owe_task owes the step's task, carrying the report
+// row now holds and the move's reason, with its open, and Owed keeps it; the move's phase-finished
+// notice follows; and at its retro, T's RetroHeldTold empties, since a new run of the retro begins. An
 // accepting place is the owner's acceptance: it keeps a run of its role and claim with no entry,
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
 // hands the architect the acceptance. A merging place takes a merge already made where PullRequest

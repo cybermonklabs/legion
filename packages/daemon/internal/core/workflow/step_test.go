@@ -635,6 +635,23 @@ func sequences() []sequence {
 			},
 		},
 		{
+			name:    "after a generation clear a role's new entry rises above the highest entry the record holds for it",
+			control: "a new entry rises above the role's runs of the generation alone",
+			start:   with(atTesting(), func(s *State) { s.Entries = []RoleEntry{{Role: Reviewer, Entry: 3}} }),
+			steps: []step{
+				{NewReport(200, testerPass()), with(afterTesterPass(), func(s *State) {
+					s.Entries = []RoleEntry{{Role: Reviewer, Entry: 3}}
+					s.Runs[3].Entry = 4
+					s.Owed[0].Entry = 4
+				}), func() []Effect {
+					owed := reviewerOwed(1)
+					owed[0].Owe.Entry = 4
+					owed[1].Open.Subject = "LEG-7/a/4/reviewer/4"
+					return owed
+				}()},
+			},
+		},
+		{
 			name:    "the same report sent again is already recorded",
 			control: "rule 1 removed: an applied key is judged again",
 			start:   atTesting(),

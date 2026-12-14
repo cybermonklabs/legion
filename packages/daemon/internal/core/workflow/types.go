@@ -93,6 +93,14 @@ type State struct {
 	RoundCap         int64
 	Linked           []PullRequest
 	CloseHeld        bool
+	Entries          []RoleEntry
+}
+
+// RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
+// step and its phases rows, as the engine raises a new entry above it.
+type RoleEntry struct {
+	Role  string
+	Entry int64
 }
 
 type PullRequest struct {
