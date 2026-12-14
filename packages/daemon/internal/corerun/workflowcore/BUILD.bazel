@@ -4,6 +4,7 @@ go_library(
     name = "workflowcore",
     srcs = [
         "carry.go",
+        "completion.go",
         "doc.go",
         "line.go",
         "load.go",

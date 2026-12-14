@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -350,6 +351,10 @@ type Options struct {
 	// SendStaleEntry), in a transaction that holds the fact lock, so that refusal leaves its worker
 	// waiting on no sweep. Nil, a server built with no workflow, queues nothing.
 	StaleEntry StaleEntrySender
+	// Completions is the workflow core's runner, through which the completion route applies a
+	// phase worker's completion (workflowcore.Completion). Nil, a server built with no workflow,
+	// applies the completion through Handlers alone.
+	Completions workflowcore.CompletionRunner
 	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), which the outbox's status rows and the status repair share: sign_off and
 	// close_root hold their issue's lock from their read of Dispatch until their fact commits and
@@ -524,6 +529,8 @@ type server struct {
 	acceptance AcceptanceJudge
 	// staleEntry is Options.StaleEntry, nil for a server built with no workflow.
 	staleEntry StaleEntrySender
+	// completions is Options.Completions, nil for a server built with no workflow.
+	completions workflowcore.CompletionRunner
 	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
 	issueLocks *issuelock.Locks
 	// reviewSubmissions is one lock for each review submission's key (submitReview): a set of its
@@ -638,6 +645,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		acceptanceRetryWait:  cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:           opts.Acceptance,
 		staleEntry:           opts.StaleEntry,
+		completions:          opts.Completions,
 		issueLocks:           cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                opts.Pause,
 		p0BoundConfigured:    opts.P0BoundConfigured,
