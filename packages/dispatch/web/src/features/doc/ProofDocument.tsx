@@ -284,6 +284,10 @@ export interface ProofDocumentProps {
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
   };
+  /** The footers the Inbox moved into blocks of decisions it selected before, by block id: each
+   *  block draws the one it received in place of its own for as long as it is drawn, so a change
+   *  of the selected decision mounts no block's footer again. */
+  keptDecisionFooters?: ReadonlyMap<string, AskBlockFooterHost>;
   /** Only the selected decision belongs to the Inbox open; the other blocks do not. Its early
    *  footer, where one drew, moves into this block instead of mounting another card. */
   selectedDecision?: {
@@ -380,6 +384,7 @@ export function ProofDocument({
   highlightTerm = "",
   insertMenus = false,
   isClosed,
+  keptDecisionFooters,
   owner,
   onAskAnswered,
   onEditorConstructed,
@@ -1620,7 +1625,7 @@ export function ProofDocument({
             <InboxOpenPaintScope key={host.key} threadId={selected?.threadId}>
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
-                footer={selected?.footer}
+                footer={selected?.footer ?? keptDecisionFooters?.get(blockId)}
                 host={host}
                 inBody={false}
                 inboxResult={selected?.threadId}

@@ -4316,6 +4316,332 @@ test("a decision on the column's path to its document scopes its own placed card
   }
 });
 
+/** A decision block's card and its option rows, as elements. */
+interface DrawnDecision {
+  readonly card: Element | null;
+  readonly rows: readonly (Element | null)[];
+}
+
+/** The pane on the first of `decisions`, the decision blocks of one document, each read ready at
+ *  once; `place` waits for the first one's early form and places it under its block. */
+function renderDecisions(
+  decisions: readonly { readonly ask: InboxRow; readonly markdown: string }[]
+) {
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(async (_artifact, blockId) =>
+    readinessOf(
+      { state: "writable" },
+      {},
+      decisions.find(({ ask }) => ask.block_id === blockId)?.markdown
+    )
+  );
+  const asks = mockAskReads(decisions.map(({ ask }) => ask));
+  // Each block's node view, by block id, as the editor drew it.
+  const views = new Map<string, { dom: HTMLElement; destroy(): void }>();
+  const drawAll: (inner: CreateEditor) => CreateEditor = (inner) => async (root, options) => {
+    const handle: EditorHandle = await inner(root, options);
+    const nodeViews = handle.view.props.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    for (const { ask, markdown } of decisions) {
+      views.set(ask.block_id ?? "", construct(askNodeOf(markdown)));
+    }
+    root.replaceChildren(...[...views.values()].map(({ dom }) => dom));
+    return handle;
+  };
+  const first = decisions[0];
+  if (first === undefined) throw new Error("no decision to open");
+  const pane = renderPane({
+    ask: first.ask,
+    createEditor: drawAll,
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(
+        ["asks", "CORE-1"],
+        decisions.map(({ ask }) => ask)
+      );
+    },
+  });
+  const container = pane.view.container;
+  const blockOf = (blockId: string) => {
+    const block = container.querySelector<HTMLElement>(`[data-dispatch-ask-block="${blockId}"]`);
+    if (block === null) throw new Error(`no block ${blockId}`);
+    return block;
+  };
+  const drawnIn = (blockId: string): DrawnDecision => {
+    const block = blockOf(blockId);
+    return {
+      card: block.querySelector("[data-ask-card]"),
+      rows: [...block.querySelectorAll('input[type="radio"]')].map((radio) =>
+        radio.closest("label")
+      ),
+    };
+  };
+  return {
+    ...pane,
+    blockOf,
+    drawnIn,
+    /** How many readers of the ask's thread are mounted: its card's, while it stands. */
+    threadReaders: (askId: string) =>
+      pane.client
+        .getQueryCache()
+        .findAll({ queryKey: ["ask-thread", askId] })
+        .reduce((count, query) => count + query.getObserversCount(), 0),
+    views,
+    /** Whether the block draws the very card and option rows it drew in `drawn`. */
+    keeps: (blockId: string, drawn: DrawnDecision) => {
+      const now = drawnIn(blockId);
+      return (
+        now.card === drawn.card &&
+        now.rows.length === drawn.rows.length &&
+        now.rows.every((row, index) => row === drawn.rows[index])
+      );
+    },
+    place: async () => {
+      await earlyDecision(container);
+      await waitFor(() => expect(pane.runtime.connections).toHaveLength(1));
+      act(() => pane.runtime.sync());
+      await waitFor(() =>
+        expect(container.querySelector(`[data-inbox-placed="${first.ask.id}"]`)).not.toBeNull()
+      );
+      await waitFor(() =>
+        expect(decisions.every(({ ask }) => drawnIn(ask.block_id ?? "").rows.length > 1)).toBe(true)
+      );
+    },
+    restore: () => {
+      pane.view.unmount();
+      readiness.mockRestore();
+      asks.mockRestore();
+    },
+    /** Selects `ask`, and waits for its block to carry the selection. */
+    select: async (ask: InboxRow) => {
+      pane.rerender(ask);
+      await waitFor(() =>
+        expect(blockOf(ask.block_id ?? "").getAttribute("data-inbox-decision")).toBe(ask.id)
+      );
+    },
+  };
+}
+
+const SHIP_IT_DECISION = {
+  ask: decisionAsk({ options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }] }),
+  markdown: SHIP_IT_BLOCK,
+};
+const HOLD_IT_DECISION = {
+  ask: decisionAsk({
+    block_id: "hold_it",
+    id: "ask-hold",
+    options: [{ label: "Wait" }, { label: "Go" }],
+    question: "Hold the rollout?",
+  }),
+  markdown: ":::ask{#hold_it}\nHold the rollout?\n\n- Wait\n- Go\n:::\n",
+};
+const REVIEW_IT_DECISION = {
+  ask: decisionAsk({
+    block_id: "review_it",
+    id: "ask-review",
+    options: [{ label: "Review" }, { label: "Skip" }],
+    question: "Review it first?",
+  }),
+  markdown: ":::ask{#review_it}\nReview it first?\n\n- Review\n- Skip\n:::\n",
+};
+
+// The footer the early form moved into a decision's block stays that block's while the reader
+// selects another decision of the document: as the base keeps each block's own footer, neither
+// block mounts its card or an option row again, and a pick made before Answer stays.
+test("a placed decision's footer stays in its block while another decision of the document is selected, and neither block mounts its card or an option row again", async () => {
+  const ship = SHIP_IT_DECISION.ask;
+  const hold = HOLD_IT_DECISION.ask;
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+  const { blockOf, drawnIn, keeps } = pane;
+  try {
+    await pane.place();
+    await userEvent.setup().click(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" }));
+    const shipIt = drawnIn("ship_it");
+    const holdIt = drawnIn("hold_it");
+    expect(shipIt.card !== null && holdIt.card !== null).toBe(true);
+
+    await pane.select(hold);
+    expect(keeps("ship_it", shipIt)).toBe(true);
+    expect(keeps("hold_it", holdIt)).toBe(true);
+    expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
+    // Left behind, the footer carries nothing of the Inbox's open.
+    expect(blockOf("ship_it").hasAttribute("data-inbox-decision")).toBe(false);
+    expect(
+      blockOf("ship_it").querySelector(
+        '[data-inbox-decision-footer], [data-inbox-placed], [data-inbox-open-body], [elementtiming^="inbox-open:"]'
+      )
+    ).toBeNull();
+
+    await pane.select(ship);
+    await waitFor(() =>
+      expect(blockOf("ship_it").querySelector(`[data-inbox-placed="${ship.id}"]`)).not.toBeNull()
+    );
+    expect(keeps("ship_it", shipIt)).toBe(true);
+    expect(keeps("hold_it", holdIt)).toBe(true);
+    expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
+    expect(blockOf("hold_it").hasAttribute("data-inbox-decision")).toBe(false);
+    // Selected again, the footer is the open's once more.
+    expect(
+      blockOf("ship_it").querySelector(
+        `[data-inbox-decision-footer="${ship.id}"] [data-inbox-open-body]`
+      ) !== null
+    ).toBe(true);
+    expect(pane.view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+  } finally {
+    pane.restore();
+  }
+});
+
+// A decision whose block the built document already draws keeps that block's own card when it is
+// selected, even with its readiness already read on an earlier visit: no early footer moves into a
+// block that draws one.
+test("a decision selected again in its built document keeps its block's own card, though its readiness is already read", async () => {
+  const hold = HOLD_IT_DECISION.ask;
+  const review = REVIEW_IT_DECISION.ask;
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION, REVIEW_IT_DECISION]);
+  const { blockOf, client, drawnIn, keeps } = pane;
+  try {
+    await pane.place();
+    await pane.select(hold);
+    await waitFor(() =>
+      expect(
+        client
+          .getQueryCache()
+          .findAll({ queryKey: ["block-readiness", "artifact-1", "hold_it"] })
+          .some((query) => query.state.data !== undefined)
+      ).toBe(true)
+    );
+    await pane.select(review);
+    const holdIt = drawnIn("hold_it");
+    expect(holdIt.card !== null).toBe(true);
+
+    await pane.select(hold);
+    expect(keeps("hold_it", holdIt)).toBe(true);
+    expect(blockOf("hold_it").querySelector("[data-inbox-decision-footer]")).toBeNull();
+    expect(pane.view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+  } finally {
+    pane.restore();
+  }
+});
+
+// A footer a block keeps goes with that block: once the editor draws the block away, nothing of
+// the footer stays mounted.
+test("a kept decision footer is released once the editor draws its block away", async () => {
+  const ship = SHIP_IT_DECISION.ask;
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+  try {
+    await pane.place();
+    await pane.select(HOLD_IT_DECISION.ask);
+    expect(pane.threadReaders(ship.id)).toBeGreaterThan(0);
+
+    const block = pane.views.get("ship_it");
+    if (block === undefined) throw new Error("no node view for ship_it");
+    act(() => {
+      block.dom.remove();
+      block.destroy();
+    });
+    await waitFor(() => expect(pane.threadReaders(ship.id)).toBe(0));
+  } finally {
+    pane.restore();
+  }
+});
+
+// Every footer the blocks of a document keep goes with that document.
+test("the kept decision footers are released once the column leaves their document", async () => {
+  const ship = SHIP_IT_DECISION.ask;
+  const elsewhere = decisionAsk({
+    block_artifact: { id: "artifact-2", primary: false, slug: "talk-md" },
+    block_id: "elsewhere",
+    id: "ask-elsewhere",
+  });
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+  try {
+    await pane.place();
+    await pane.select(HOLD_IT_DECISION.ask);
+    expect(pane.threadReaders(ship.id)).toBeGreaterThan(0);
+
+    pane.rerender(elsewhere);
+    await waitFor(() => expect(pane.threadReaders(ship.id)).toBe(0));
+  } finally {
+    pane.restore();
+  }
+});
+
+// An answer still out on a kept footer is the block's, as on the base's own card: the reader
+// selecting another decision leaves it out there, and its refusal shows on that block's card.
+test("an answer still out on a kept footer stays out while another decision is selected, and its refusal shows on that block's card", async () => {
+  const ship = SHIP_IT_DECISION.ask;
+  const held = Promise.withResolvers<Ask>();
+  const answer = answerAskAnswers().mockImplementation(() => held.promise);
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+  try {
+    await pane.place();
+    const user = userEvent.setup();
+    const shipBlock = within(pane.blockOf("ship_it"));
+    await user.click(shipBlock.getByRole("radio", { name: "Hold" }));
+    await user.click(shipBlock.getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+    const shipIt = pane.drawnIn("ship_it");
+
+    await pane.select(HOLD_IT_DECISION.ask);
+    expect(pane.keeps("ship_it", shipIt)).toBe(true);
+    await act(async () => {
+      held.reject(new ApiError(400, { error: "Dispatch refused this answer." }));
+      await held.promise.catch(() => {});
+    });
+    const card = pane.drawnIn("ship_it").card;
+    if (!(card instanceof HTMLElement)) throw new Error("the kept footer draws no card");
+    expect((await within(card).findByRole("alert")).textContent).toContain(
+      "Could not save your answer."
+    );
+    expect(within(pane.blockOf("hold_it")).queryByRole("alert")).toBeNull();
+    expect(answer.mock.calls.map(([id]) => id)).toEqual([ship.id]);
+  } finally {
+    pane.restore();
+  }
+});
+
+/** The controls a decision block's card offers, and the items of its More actions menu. */
+async function controlsOf(block: HTMLElement): Promise<readonly string[]> {
+  const controls = ["button", "radio", "checkbox", "textbox", "combobox"].flatMap((role) =>
+    within(block)
+      .queryAllByRole(role)
+      .map((element) => `${role}: ${element.getAttribute("aria-label") ?? element.textContent}`)
+  );
+  await userEvent.setup().click(within(block).getByRole("button", { name: "More actions" }));
+  const menu = await within(globalThis.document.body).findByRole("menu", { name: "More actions" });
+  const items = within(menu)
+    .queryAllByRole("menuitem")
+    .map((item) => `menuitem: ${item.textContent}`);
+  await userEvent.setup().keyboard("{Escape}");
+  return [...controls, ...items];
+}
+
+// A kept footer is the block's own card in all but its instance: it offers the controls and the
+// menu the block draws for the same ask where the Inbox never moved a footer in.
+test("a kept footer offers the controls and the menu its block's own card offers", async () => {
+  const own = renderDecisions([HOLD_IT_DECISION, SHIP_IT_DECISION]);
+  let base: readonly string[];
+  try {
+    await own.place();
+    base = await controlsOf(own.blockOf("ship_it"));
+  } finally {
+    own.restore();
+  }
+  const kept = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+  try {
+    await kept.place();
+    await kept.select(HOLD_IT_DECISION.ask);
+    expect(base.some((control) => control.startsWith("menuitem: "))).toBe(true);
+    expect(await controlsOf(kept.blockOf("ship_it"))).toEqual(base);
+  } finally {
+    kept.restore();
+  }
+});
+
 test("a decision's early question is its own open's result, with its painted text, and a previous decision's question is not", async () => {
   const first = decisionAsk({
     block_id: "hold_it",

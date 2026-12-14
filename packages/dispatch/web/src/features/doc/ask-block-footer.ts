@@ -41,10 +41,11 @@ export interface PlacedAskBlock {
 }
 
 /** A footer drawn elsewhere that the placed card draws in its block in place of its own, told
- *  what the block reads each time the card draws. */
+ *  each time the card draws what the block reads and handed the footer the card would draw
+ *  itself, which the host draws there once the Inbox no longer has the decision selected. */
 export interface AskBlockFooterHost {
   readonly host: ReactNode;
-  readonly onPlaced: (block: PlacedAskBlock) => void;
+  readonly onPlaced: (block: PlacedAskBlock, own: ReactNode) => void;
 }
 
 export function askBlockFooterChoice({

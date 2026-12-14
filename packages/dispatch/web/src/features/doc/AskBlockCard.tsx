@@ -18,8 +18,9 @@ export interface AskBlockCardProps {
   /** The block stands in text no server reads - a comment, ask or message body - so nothing
    *  ever activates it: a malformed one is not told to fix its text to re-activate. */
   detached?: boolean;
-  /** A footer drawn elsewhere and moved into this block (the Inbox's early form of the selected
-   *  decision), which this card draws in place of its own and tells what the block reads now. */
+  /** A footer drawn elsewhere and moved into this block (the Inbox's footer of a decision it
+   *  selected), which this card draws in place of its own, telling it what the block reads now
+   *  and handing it the footer the card would draw itself. */
   footer?: AskBlockFooterHost;
   host: AskBlockHost;
   /** Whether the block stands in a body a reader reads - a comment, an ask or a message - where
@@ -93,33 +94,29 @@ export function AskBlockCard({
     return () => block.removeAttribute("data-inbox-decision");
   }, [host, inboxResult]);
   const onPlaced = moved?.onPlaced;
-  useLayoutEffect(() => {
-    onPlaced?.({ facts, readOnly, rowResolution });
-  });
   const footer = askBlockFooterChoice({ ask, facts, readOnly, rowResolution });
   const header = askBlockHeaderChoice(footer, facts, ask);
+  const own = (
+    <AskBlockFooter
+      ask={ask}
+      choice={footer}
+      detached={detached}
+      facts={facts}
+      inBody={inBody}
+      onAnswered={onAnswered}
+      owner={owner}
+    />
+  );
+  useLayoutEffect(() => {
+    onPlaced?.({ facts, readOnly, rowResolution }, own);
+  });
   return (
     <>
       {createPortal(
         <AskBlockHeaderContent ask={ask} choice={header} facts={facts} owner={owner} />,
         host.header
       )}
-      {createPortal(
-        moved === undefined ? (
-          <AskBlockFooter
-            ask={ask}
-            choice={footer}
-            detached={detached}
-            facts={facts}
-            inBody={inBody}
-            onAnswered={onAnswered}
-            owner={owner}
-          />
-        ) : (
-          moved.host
-        ),
-        host.footer
-      )}
+      {createPortal(moved === undefined ? own : moved.host, host.footer)}
     </>
   );
 }

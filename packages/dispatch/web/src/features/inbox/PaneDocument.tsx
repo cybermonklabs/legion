@@ -24,6 +24,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -46,6 +47,7 @@ import { markdownText } from "../ask-body/ask-text";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskBlockFooter, AskBlockHeaderContent } from "../doc/AskBlockFooter";
 import {
+  type AskBlockFooterHost,
   askBlockFooterChoice,
   askBlockHeaderChoice,
   type PlacedAskBlock,
@@ -579,6 +581,7 @@ function PaneDocument({
   anchoredThread,
   artifact,
   document,
+  keptDecisionFooters,
   onAskAnswered,
   selectedDecision,
   user,
@@ -586,6 +589,7 @@ function PaneDocument({
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
   document: DocumentAtBlock;
+  keptDecisionFooters: ProofDocumentProps["keptDecisionFooters"];
   onAskAnswered?: AskAnswered;
   selectedDecision: ProofDocumentProps["selectedDecision"];
   user: AuthenticatedUser;
@@ -596,6 +600,7 @@ function PaneDocument({
       artifact={artifact}
       highlight={undefined}
       isClosed={document.isClosed}
+      keptDecisionFooters={keptDecisionFooters}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
       onUnavailable={document.onUnavailable}
@@ -784,7 +789,9 @@ function earlyDecisionOf(
  * never delays it; a document already built for another item of it stays. Once the editor draws
  * the block, the thread, or the decision's footer, moves into it with no further press: it is
  * drawn once, through a portal into an element this pane owns, and that element is moved into
- * the block's slot, so React keeps every instance in it.
+ * the block's slot, so React keeps every instance in it. A decision's footer has an element of
+ * its own, so the footer its block received stays in that block, drawn as the block's own, while
+ * the reader selects other decisions or threads of the document.
  */
 function DocumentPaneBody({
   artifactId,
@@ -800,7 +807,7 @@ function DocumentPaneBody({
   paneBody,
   thread,
 }: DocumentPaneProps): ReactNode {
-  const [host] = useState(() => window.document.createElement("div"));
+  const [threadHost] = useState(() => window.document.createElement("div"));
   // The decision's header and question, drawn once into an element of their own, which a retired
   // document's context moves into its block, so the question's painted element is kept.
   const [questionHost] = useState(() => window.document.createElement("div"));
@@ -818,6 +825,33 @@ function DocumentPaneBody({
   const [placedBlock, setPlacedBlock] = useState<
     { readonly block: PlacedAskBlock; readonly item: string } | undefined
   >(undefined);
+  // The selected decision's footer until its block receives it, and the footers the blocks of the
+  // built document received, by ask id, which go with their blocks or with the document.
+  const [earlyFooter, setEarlyFooter] = useState<
+    { readonly footer: DecisionFooter; readonly item: string } | undefined
+  >(undefined);
+  const [kept, setKept] = useState<{
+    readonly artifactId: string | undefined;
+    readonly footers: ReadonlyMap<string, DecisionFooter>;
+  }>({ artifactId: undefined, footers: new Map() });
+  const releaseFooter = useCallback((askId: string, footer: DecisionFooter) => {
+    setKept((current) => {
+      if (current.footers.get(askId) !== footer) return current;
+      const footers = new Map(current.footers);
+      footers.delete(askId);
+      return { artifactId: current.artifactId, footers };
+    });
+  }, []);
+  const keptFooter = decision === undefined ? undefined : kept.footers.get(item);
+  if (decision !== undefined && keptFooter === undefined && earlyFooter?.item !== item) {
+    setEarlyFooter({ footer: createDecisionFooter(item, blockId, releaseFooter), item });
+  }
+  const currentFooter =
+    decision === undefined
+      ? undefined
+      : (keptFooter ?? (earlyFooter?.item === item ? earlyFooter.footer : undefined));
+  // The element the item's own content is drawn in: the thread's, or the decision's footer's.
+  const host = currentFooter?.element ?? threadHost;
   const itemRef = useRef(item);
   itemRef.current = item;
   const theirTurn = useRef<TheirTurn | undefined>(undefined);
@@ -909,16 +943,24 @@ function DocumentPaneBody({
   // facts could not be read opens none either, and shows its fall-back as a failed open.
   const retired = earlyForm?.kind === "ready" && earlyForm.retired;
   const unreadable = earlyForm?.kind === "unreadable";
-  if (decision !== undefined && blockFound === true && earlyItem !== item && lateItem !== item) {
+  // A decision whose block holds the footer it received is neither: that footer stays its block's
+  // whatever its readiness reads now.
+  const fresh = keptFooter === undefined && earlyItem !== item && lateItem !== item;
+  if (decision !== undefined && blockFound === true && fresh) {
     setLateItem(item);
   }
-  if (earlyForm?.kind === "ready" && earlyItem !== item && lateItem !== item) {
+  // A built document draws the block's own card wherever the editor has drawn the block, however
+  // early the readiness answered, so there the early form waits until the whole drawn document
+  // says it holds no such block.
+  if (earlyForm?.kind === "ready" && fresh && (builtFor !== artifactId || blockFound === false)) {
     setEarlyItem(item);
   }
   if ((earlyForm?.kind === "ended" || lateItem === item) && drawnItem !== item) {
     setDrawnItem(item);
   }
-  const movesFooter = decision !== undefined && earlyItem === item && earlyForm?.kind === "ready";
+  const movesFooter =
+    decision !== undefined &&
+    (keptFooter !== undefined || (earlyItem === item && earlyForm?.kind === "ready"));
   const fallsBack = !retired && !unreadable && (failed || (hasThread && blockFound === false));
   // The question's result is drawn once its early form is, or once the column is on the base's
   // path: the form ended, the block placed with its readiness still out, or the card fallen back.
@@ -941,6 +983,9 @@ function DocumentPaneBody({
     user !== undefined &&
     (!hasEarly || drawnItem === item || builtFor === artifactId);
   if (builds && builtFor !== artifactId) setBuiltFor(artifactId);
+  // The footers the blocks received go with the built document whose blocks hold them.
+  const keptFor = builds ? artifactId : undefined;
+  if (kept.artifactId !== keptFor) setKept({ artifactId: keptFor, footers: new Map() });
 
   // The turn is of `item`: the next item's placement holds no turn the reader read in this one.
   useLayoutEffect(() => {
@@ -1034,32 +1079,54 @@ function DocumentPaneBody({
     const turn = theirTurn.current;
     if (placed && column !== null && turn !== undefined) keepTheirTurn(turn, column);
   }, [placed, scroller]);
-  // The placed result is named for the open's profile timeline (`io-recorder`).
+  // The placed result is named for the open's profile timeline (`io-recorder`), on the selected
+  // item's element alone.
   useLayoutEffect(() => {
-    if (placed && !fallsBack) {
-      host.dataset.inboxPlaced = item;
-    } else {
+    if (!placed || fallsBack) return;
+    host.dataset.inboxPlaced = item;
+    return () => {
       delete host.dataset.inboxPlaced;
-    }
+    };
   }, [fallsBack, host, item, placed]);
-  const onPlaced = useCallback((block: PlacedAskBlock) => {
-    setPlacedBlock((current) =>
-      current?.item === itemRef.current && JSON.stringify(current.block) === JSON.stringify(block)
-        ? current
-        : { block, item: itemRef.current }
-    );
-  }, []);
+  // The selected decision's block tells what it reads, and hands over the footer it would draw
+  // itself, which the footer draws once another item is selected; the block has then received
+  // the footer, which stays its block's.
+  const onPlaced = useMemo(
+    () =>
+      currentFooter === undefined
+        ? undefined
+        : (block: PlacedAskBlock, own: ReactNode) => {
+            currentFooter.report(own);
+            setPlacedBlock((current) =>
+              current?.item === item && JSON.stringify(current.block) === JSON.stringify(block)
+                ? current
+                : { block, item }
+            );
+            setKept((current) =>
+              current.footers.get(item) === currentFooter
+                ? current
+                : {
+                    artifactId: current.artifactId,
+                    footers: new Map(current.footers).set(item, currentFooter),
+                  }
+            );
+          },
+    [currentFooter, item]
+  );
 
   const underBlock = placed && !fallsBack;
+  // A footer its block holds stands there from the commit that selects its decision again.
+  const footerInBlock = underBlock || keptFooter !== undefined;
   // Under its block the decision's footer is chosen from what the placed block reads then, over
   // the ask the Inbox read, so a block whose facts changed since its readiness shows the footer
   // the base chooses for them.
-  const decisionBlock =
-    !movesFooter || earlyForm?.kind !== "ready"
-      ? undefined
-      : underBlock && placedBlock?.item === item
-        ? placedBlock.block
-        : earlyForm;
+  const decisionBlock = !movesFooter
+    ? undefined
+    : footerInBlock && placedBlock?.item === item
+      ? placedBlock.block
+      : earlyForm?.kind === "ready"
+        ? earlyForm
+        : undefined;
   const decisionFooter =
     decisionAsk === undefined || decisionBlock === undefined
       ? undefined
@@ -1113,7 +1180,7 @@ function DocumentPaneBody({
     ) {
       return null;
     }
-    if (underBlock) return null;
+    if (footerInBlock) return null;
     return (
       <div data-inbox-pane-body={paneBody} data-inbox-pane-early="">
         <InboxOpenPaintScope threadId={item}>
@@ -1135,6 +1202,33 @@ function DocumentPaneBody({
     thread === undefined
       ? !failed && !unreadable && (builds || decisionFooter === undefined)
       : builds;
+  const selectedFooter =
+    decision === undefined ||
+    decisionAsk === undefined ||
+    decisionFooter === undefined ||
+    decisionBlock === undefined ? undefined : (
+      <AskBlockFooter
+        ask={decisionAsk}
+        choice={decisionFooter}
+        detached={false}
+        facts={decisionBlock.facts}
+        inBody={false}
+        onAnswered={onAskAnswered}
+        owner={decision.owner}
+        sourceRetired={earlyForm?.kind === "ready" && earlyForm.retired}
+      />
+    );
+  // Every decision footer the pane draws: those the blocks received, and the selected decision's
+  // before its block receives it.
+  const decisionFooters = new Map(kept.footers);
+  if (keptFooter === undefined && currentFooter !== undefined && selectedFooter !== undefined) {
+    decisionFooters.set(item, currentFooter);
+  }
+  const keptHosts = new Map(
+    [...kept.footers].flatMap(([askId, footer]) =>
+      askId === item ? [] : [[footer.blockId, footer.host] as const]
+    )
+  );
   const body = (
     <>
       {alone()}
@@ -1168,6 +1262,7 @@ function DocumentPaneBody({
               }
               artifact={artifact}
               document={document}
+              keptDecisionFooters={keptHosts}
               onAskAnswered={onAskAnswered}
               selectedDecision={
                 decision === undefined
@@ -1175,7 +1270,8 @@ function DocumentPaneBody({
                   : {
                       blockId,
                       footer:
-                        decisionFooter === undefined
+                        onPlaced === undefined ||
+                        (keptFooter === undefined && decisionFooter === undefined)
                           ? undefined
                           : { host: <ThreadHost hold={holdUnderBlock} />, onPlaced },
                       threadId: item,
@@ -1197,32 +1293,18 @@ function DocumentPaneBody({
             </DocumentThreadPlacementContext>,
             host
           )
-        : decision !== undefined &&
-            decisionAsk !== undefined &&
-            decisionFooter !== undefined &&
-            decisionBlock !== undefined
-          ? createPortal(
-              <InboxOpenPaintScope threadId={item}>
-                <div data-inbox-decision-footer={item}>
-                  <AskBlockFooter
-                    ask={decisionAsk}
-                    choice={decisionFooter}
-                    detached={false}
-                    facts={decisionBlock.facts}
-                    inBody={false}
-                    onAnswered={onAskAnswered}
-                    owner={decision.owner}
-                    sourceRetired={earlyForm?.kind === "ready" && earlyForm.retired}
-                  />
-                </div>
-              </InboxOpenPaintScope>,
-              host
-            )
-          : null}
+        : null}
+      {[...decisionFooters].map(([askId, footer]) => (
+        <DecisionFooterPortal
+          footer={footer}
+          key={askId}
+          selected={askId === item ? { drawn: selectedFooter, item } : undefined}
+        />
+      ))}
       {decisionHeader !== null &&
       earlyForm?.kind === "ready" &&
       decisionAsk !== undefined &&
-      (!underBlock || retired)
+      (!footerInBlock || retired)
         ? createPortal(
             <InboxOpenPaintScope threadId={item}>
               {decisionHeader}
@@ -1349,6 +1431,80 @@ function ThreadHost({
     if (target.current !== null) return hold(target.current);
   }, [hold]);
   return <div ref={target} />;
+}
+
+/** A decision's footer element, which the pane draws the decision's footer into through a portal
+ *  of its own (`DecisionFooterPortal`): alone in the early form, then in its block's footer slot,
+ *  where it stays once the block has received it. */
+interface DecisionFooter {
+  readonly blockId: string;
+  readonly element: HTMLElement;
+  /** What the block draws in place of its own footer while its decision is not the selected one:
+   *  it holds the element in its slot and hands over the footer it would draw itself. */
+  readonly host: AskBlockFooterHost;
+  /** The footer the block last handed over. */
+  readonly own: () => ReactNode;
+  readonly report: (own: ReactNode) => void;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+/** A decision's footer element, released once the block holding it while another decision is
+ *  selected goes from the document, so the footers kept are those of the decisions it draws. */
+function createDecisionFooter(
+  askId: string,
+  blockId: string,
+  release: (askId: string, footer: DecisionFooter) => void
+): DecisionFooter {
+  const element = window.document.createElement("div");
+  const listeners = new Set<() => void>();
+  let own: ReactNode;
+  const report = (next: ReactNode) => {
+    own = next;
+    for (const listener of listeners) listener();
+  };
+  // A block the editor draws again takes the element into its new slot in the same commit, so
+  // only an element left out of the page has lost its block.
+  const hold = (target: HTMLElement) => {
+    moveThreadHost(element, target);
+    return () =>
+      queueMicrotask(() => {
+        if (!element.isConnected) release(askId, footer);
+      });
+  };
+  const footer: DecisionFooter = {
+    blockId,
+    element,
+    host: { host: <ThreadHost hold={hold} />, onPlaced: (_block, next) => report(next) },
+    own: () => own,
+    report,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  return footer;
+}
+
+/** One decision's footer in its element: the selected decision's as the pane draws it, and any
+ *  other's as its block would draw it itself. Both are one tree, so a change of selection mounts
+ *  none of it again, and only the selected one carries the open's scope and mark. */
+function DecisionFooterPortal({
+  footer,
+  selected,
+}: {
+  footer: DecisionFooter;
+  /** The selected decision, and its footer as the pane draws it where the pane can yet. */
+  selected: { readonly drawn: ReactNode; readonly item: string } | undefined;
+}): ReactNode {
+  const own = useSyncExternalStore(footer.subscribe, footer.own);
+  return createPortal(
+    <InboxOpenPaintScope threadId={selected?.item}>
+      <div data-inbox-decision-footer={selected?.item}>{selected?.drawn ?? own}</div>
+    </InboxOpenPaintScope>,
+    footer.element
+  );
 }
 
 /** The first turn of the thread in `host` that reaches into the column's box, which is the turn
