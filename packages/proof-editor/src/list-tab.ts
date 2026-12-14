@@ -353,7 +353,11 @@ export const listTabPlugin = $prose((ctx) => {
         // `dispatchListKey` the shared one (./shared-undo.ts).
         const itemKey = listItemKeyCommand(view, event, itemType, split);
         if (itemKey !== null) {
-          return itemKey(view.state, (tr) => dispatchListKey(view, closeHistory(tr)), view);
+          return itemKey(
+            view.state,
+            (tr) => dispatchListKey(view, event.key === "Enter" ? closeHistory(tr) : tr),
+            view
+          );
         }
         if (!canHandleTab(view, event)) return false;
         const { state } = view;
