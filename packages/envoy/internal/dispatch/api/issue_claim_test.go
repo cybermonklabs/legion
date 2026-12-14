@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1398,5 +1399,89 @@ func assertLiveHolderKeptItsClaim(
 	}
 	if got := currentHolder(t, handler, key); got != holder {
 		t.Fatalf("the live session keeps the claim: holder = %q", got)
+	}
+}
+
+func TestClaimHolderPreparesTitleButKeepsStoredClaim(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	liveTitle := ""
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sessionID, ok := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		title := liveTitle
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": sessionID, "title": title})
+	}))
+	testcleanup.Add(t, listener.Close)
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, claimWalkBound: pastTheRun})
+	key := claimIssueKey(t, handler, "todo")
+	type refusal struct {
+		Code  string            `json:"code"`
+		Error string            `json:"error"`
+		Claim *model.IssueClaim `json:"claim"`
+	}
+
+	for index, row := range []struct {
+		name, live, origin, shown string
+	}{
+		{name: "a live title with a lone CR", live: "SIDEAAA\rSIDEBBB", origin: "Implementer", shown: "session holder (SIDEAAA\nSIDEBBB)"},
+		{name: "a live title the trim leaves a lone CR in", live: "  SIDEAAA\rSIDEBBB\r", origin: "Implementer", shown: "session holder (SIDEAAA\nSIDEBBB)"},
+		{name: "a stored origin title with a lone CR", origin: "ORIGAAA\rORIGBBB", shown: "session holder (ORIGAAA\nORIGBBB)"},
+		{name: "a lone CR before a CRLF", live: "SIDEAAA\r\r\nSIDEBBB", shown: "session holder (SIDEAAA\n\r\nSIDEBBB)"},
+		{name: "a CRLF", live: "SIDECCC\r\nSIDEDDD", shown: "session holder (SIDECCC\r\nSIDEDDD)"},
+		{name: "an LF", live: "SIDECCC\nSIDEDDD", shown: "session holder (SIDECCC\nSIDEDDD)"},
+		{name: "a literal backslash-r", live: `SIDE\rEEE`, shown: `session holder (SIDE\rEEE)`},
+		{name: "no title", shown: "session holder claimed this issue"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			holder, err := json.Marshal(map[string]any{"kind": "session", "id": "holder", "origin": map[string]any{"session_title": row.origin}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = $2::jsonb, claimed_at = now() where key = $1`, key, string(holder)); err != nil {
+				t.Fatalf("seed the holder's claim: %v", err)
+			}
+			mu.Lock()
+			liveTitle = row.live
+			mu.Unlock()
+			requireRefusal := func(t *testing.T, what string, response *httptest.ResponseRecorder) refusal {
+				t.Helper()
+				got := decodeBody[refusal](t, response)
+				if response.Code != http.StatusConflict || got.Code != "ISSUE_CLAIMED" || !strings.Contains(got.Error, row.shown) || lonecr.HoldsALoneCR(got.Error) {
+					t.Fatalf("%s: status=%d code=%s error=%q, want 409 ISSUE_CLAIMED naming %q", what, response.Code, got.Code, got.Error, row.shown)
+				}
+				if got.Claim == nil || got.Claim.Actor.ID != "holder" || got.Claim.Actor.Origin == nil || got.Claim.Actor.Origin.SessionTitle != row.origin {
+					t.Fatalf("%s carries the claim %+v, want the stored one", what, got.Claim)
+				}
+				return got
+			}
+
+			requireRefusal(t, "a session's claim", bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+				"actor": claimActorBody("claimant", "Second agent"),
+			}))
+			requireRefusal(t, "a session's release", bearerRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", map[string]any{
+				"actor": claimActorBody("claimant", "Second agent"),
+			}))
+			idempotency := fmt.Sprintf("claim-title-%d", index)
+			first := keyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{}, "alice", idempotency)
+			answered := requireRefusal(t, "a person's keyed claim", first)
+			var stored []byte
+			if err := database.Pool.QueryRow(t.Context(), `select response from request_keys where idempotency_key = $1`, idempotency).Scan(&stored); err != nil {
+				t.Fatalf("read the stored answer: %v", err)
+			}
+			var kept refusal
+			if err := json.Unmarshal(stored, &kept); err != nil || kept.Error != answered.Error {
+				t.Fatalf("the stored answer's error = %q (%v), want the one answered", kept.Error, err)
+			}
+			repeat := keyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{}, "alice", idempotency)
+			if !replayed(repeat) || requireRefusal(t, "the replay", repeat).Error != answered.Error {
+				t.Fatalf("the replay is not the stored refusal")
+			}
+		})
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // A broadcast is one human's message to many sessions. It is a grouping over the targeted
@@ -229,7 +230,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	for _, target := range targets {
 		if target.reason != "" {
 			excluded = append(excluded, broadcastExclusion{
-				SessionID: target.sessionID, Title: target.title, Reason: target.reason,
+				SessionID: target.sessionID, Title: lonecr.LoneCRLineFeeds(target.title), Reason: target.reason,
 			})
 			continue
 		}

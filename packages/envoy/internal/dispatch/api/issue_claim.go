@@ -82,7 +82,7 @@ func claimHolder(actor model.Actor, liveTitle string) string {
 	if title == "" {
 		return "session " + lonecr.Diagnostic(actor.ID)
 	}
-	return "session " + lonecr.Diagnostic(actor.ID) + " (" + title + ")"
+	return "session " + lonecr.Diagnostic(actor.ID) + " (" + lonecr.LoneCRLineFeeds(title) + ")"
 }
 
 // claimConflict refuses to take or clear a claim its holder still holds. It carries the claim

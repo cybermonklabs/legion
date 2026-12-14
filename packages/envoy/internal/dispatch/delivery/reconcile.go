@@ -377,21 +377,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 }
 
-// maxLastErrorLength bounds what fail() writes to delivery_settings.last_error: a reconcile pass
-// with many failing items (every rate-limited run in a reconcileWorkflow pass before Rev's
-// probe-driven stop-at-first-rate-limit fix, 197 of 200 requests, each contributing its own
-// error text) could otherwise grow this column without bound. Generous enough to still name
-// several distinct failures, not just one.
-const maxLastErrorLength = 4000
-
-// fail records a reconcile pass's failure reason in delivery_settings.last_error without
-// advancing last_reconcile_at (RecordReconcileError's own contract).
 func (r *Reconcile) fail(ctx context.Context, cause error) {
-	message := cause.Error()
-	if len(message) > maxLastErrorLength {
-		message = message[:maxLastErrorLength] + fmt.Sprintf(" ... (truncated from %d bytes)", len(message))
-	}
-	if err := RecordReconcileError(ctx, r.pool, message); err != nil {
+	if err := RecordReconcileError(ctx, r.pool, cause.Error()); err != nil {
 		slog.Error("dispatch delivery: record reconcile error", "error", err)
 	}
 }

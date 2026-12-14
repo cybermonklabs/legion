@@ -78,6 +78,7 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/lonecr",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",

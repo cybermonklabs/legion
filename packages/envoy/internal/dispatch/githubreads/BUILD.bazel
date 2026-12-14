@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/lonecr",
     ],
 )
 

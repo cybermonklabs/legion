@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // SettingsColumns is the delivery_settings select list ScanSettings reads, in scan order; every
@@ -143,13 +145,29 @@ func RecordReconcileSuccess(ctx context.Context, pool *store.Pool, t time.Time) 
 	return err
 }
 
-// RecordReconcileError records a failed reconcile pass's reason in delivery_settings.last_error,
-// without advancing last_reconcile_at: a missing GitHub App permission, a rate limit, or any
-// other failure is named here so the freshness row (and the API) can show it, rather than the
-// pass silently reporting itself healthy by advancing the timestamp anyway.
+const maxLastErrorLength = 4000
+
+// Failed passes must not appear fresh; callers supply original text to avoid double cuts.
 func RecordReconcileError(ctx context.Context, pool *store.Pool, message string) error {
-	_, err := pool.Exec(ctx, `update delivery_settings set last_error = $1 where singleton`, message)
+	_, err := pool.Exec(ctx, `update delivery_settings set last_error = $1 where singleton`, lonecr.LoneCRLineFeeds(boundedLastError(message)))
 	return err
+}
+
+// Repairing the whole source would move valid legacy cuts when only the omitted suffix is invalid.
+func boundedLastError(message string) string {
+	prefix := message[:min(len(message), maxLastErrorLength)]
+	if text.Storable(prefix) {
+		if len(prefix) == len(message) {
+			return message
+		}
+		return prefix + fmt.Sprintf(" ... (truncated from %d bytes)", len(message))
+	}
+	storable := text.StorableReplacement(message)
+	head, cut := text.HeadBytes(storable, maxLastErrorLength)
+	if !cut {
+		return storable
+	}
+	return head + fmt.Sprintf(" ... (truncated from %d bytes)", len(storable))
 }
 
 // ReconcileProgressThrough reads one step's recorded progress under scope, or a zero time when
