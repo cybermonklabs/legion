@@ -122,7 +122,7 @@ func ownerStepsRealHost(t *testing.T, backend runtime.Backend) {
 	r.waitPhase(phase.Testing)
 	tester := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
 	for _, want := range []string{r.report("implement"), implementer.Session, fmt.Sprintf("implement version %d", written.Version), r.head} {
-		if !strings.Contains(r.testerCall.task, strings.TrimSpace(want)) {
+		if !strings.Contains(r.testerCall.task, want) {
 			t.Fatalf("tester task %q lacks %q", r.testerCall.task, want)
 		}
 	}
