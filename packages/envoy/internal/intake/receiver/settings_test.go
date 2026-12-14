@@ -72,9 +72,10 @@ func TestReceiverSecretFilesAreAuthoritative(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The NATS dial reads its credential through Values.Lookup, and no other setting: each credential
-// row, set alone, reads back as given, and no other row does, neither webhook secret included.
-func TestTheNATSDialSeesOnlyItsCredentialRows(t *testing.T) {
+// Values.Lookup, the environment main hands the NATS dial, gives each credential row and no other
+// setting: each credential row, set alone, reads back as given, and no other row does, neither
+// webhook secret included. cmd/intake-receiver reads what the running program's dial sends.
+func TestValuesLookupGivesOnlyItsCredentialRows(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	secretFile := filepath.Join(dir, "slack-secret")
