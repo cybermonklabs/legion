@@ -188,12 +188,24 @@ type identifierBuiltRequest struct {
 	WToHCompatRules        []identifierCompatibilityRule
 	DeriveETag             func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
 	AfterWarningWrite      func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
+	// AfterBaseWrite runs on B's answer to a control or answered-by form in refusal-build, as
+	// AfterWarningWrite runs on W's answer in warning-build.
+	AfterBaseWrite func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
+	// RefusalTables are tables the head's refusal of a control, answered-by or compat form must leave
+	// unchanged beside ExtraTables. Only that no-effect assertion snapshots them: the inventory
+	// capture and the cross-build comparisons read ExtraTables alone.
+	RefusalTables []string
 	// AfterComparison binds the generated values of one comparison's two answers to each side's own
 	// rows. It runs on B and H, and on W and B under a soft handle (identifierRunSoftly), where a
 	// check that fails leaves values unbound rather than failing the case.
 	AfterComparison     func(t testing.TB, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
 	AfterWToHComparison func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
 	inventoryEffects    *identifierRequestEffectDelta
+}
+
+// refusalSnapshotTables are the tables the head's no-effect assertion snapshots for this request.
+func (r identifierBuiltRequest) refusalSnapshotTables() []string {
+	return append(slices.Clone(r.ExtraTables), r.RefusalTables...)
 }
 
 type identifierCaseEnv struct {
@@ -3608,9 +3620,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							switch spec.Class {
 							case formClassControl, formClassAnsweredBy:
 								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
-								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.refusalSnapshotTables())
 								ans, headWindow, logLines := targetHead.sendBuilt(t, req)
-								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.refusalSnapshotTables())
 								if ans.status != spec.HeadStatus {
 									t.Errorf("%s %s (%s, class=%s): status=%d, want refusal status %d", req.Method, req.Path, form, spec.Class, ans.status, spec.HeadStatus)
 								}
@@ -3687,14 +3699,17 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									} else {
 										assertWarningLogCount(t, "B", id, form, baseLogs, baseReq)
 									}
+									if baseReq.AfterBaseWrite != nil {
+										baseReq.AfterBaseWrite(t, targetBase, ansBase)
+									}
 									h.recordRefusalBuildWToB(t, id, form, baseReq, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks}, targetBase)
 								}
 
 							case formClassCompat:
 								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
-								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.refusalSnapshotTables())
 								ansHead, _, winHead, logLines, headClocks := targetHead.sendBuiltWitnessed(t, req)
-								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.refusalSnapshotTables())
 								if ansHead.status != spec.Compat.Status {
 									t.Errorf("%s %s (%s, compat): status=%d, want %d", req.Method, req.Path, form, ansHead.status, spec.Compat.Status)
 								}

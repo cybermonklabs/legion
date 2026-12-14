@@ -493,7 +493,35 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 	if len(headers) > 0 {
 		req.Headers = headers
 	}
+	if strings.HasSuffix(pattern, "/definitions") {
+		req.RefusalTables = []string{"word_questions"}
+		stored := actRowDefineUseStored(env.Project)
+		req.AfterWarningWrite, req.AfterBaseWrite = stored, stored
+	}
 	return req
+}
+
+// actRowDefineUseStored checks the Define use row of the case's project, the reader word a later
+// Define of the same person shows: an accepted Define records the asked word once
+// (store.RecordDefineUse), and an answer that is no success records none.
+func actRowDefineUseStored(project string) func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+	return func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+		t.Helper()
+		var rows int
+		var words string
+		if err := stack.Pool.QueryRow(context.Background(), `
+			select count(*), coalesce(string_agg(array_to_string(words, ','), ';'), '')
+			from word_questions where source = 'define' and project = $1`, project).Scan(&rows, &words); err != nil {
+			t.Fatalf("%s read the Define use of project %s: %v", stack.Role, project, err)
+		}
+		if ans.status >= 200 && ans.status < 300 {
+			if rows != 1 || words != "transaction" {
+				t.Errorf("%s accepted Define (status %d) recorded %d use rows with words %q in project %s, want one with %q", stack.Role, ans.status, rows, words, project, "transaction")
+			}
+		} else if rows != 0 {
+			t.Errorf("%s refused Define (status %d) recorded %d use rows with words %q in project %s, want none", stack.Role, ans.status, rows, words, project)
+		}
+	}
 }
 
 func actRowBuildMark(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, session string) identifierBuiltRequest {
