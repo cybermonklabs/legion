@@ -493,12 +493,14 @@ jobs:
 
       # The skill-scenario rig's standalone Go files belong to no module: daemon-pane.go and its
       # testdata test run through an overlay in packages/daemon, dispatch-blocks*.go through one
-      # in packages/envoy, and label-features.go with `go run`. Format them here with the daemon.
+      # in packages/envoy, and label-features.go with `go run`; nor does scripts/e2e/lib's
+      # live-rig-grants.go, which live-rig.sh copies into a pinned tree's module and runs there.
+      # Format them here with the daemon.
       # The tools module (tools/), which no other job formats, is formatted here too.
       - name: Check the Go daemon's formatting
         run: |
           pooled_gofmt() {
-            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/*.go packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go tools)
+            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/*.go packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go scripts/e2e/lib/*.go tools)
             if [ -n "$unformatted" ]; then
               echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
               echo "$unformatted"

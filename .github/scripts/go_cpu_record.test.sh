@@ -161,7 +161,8 @@
 # and dropping output events and unrelated packages/tests. It reuses 143658482325's whole
 # `controls/` from the K fixture above. In both skip counter captures' `controls/` trees, the
 # `output` events of a test (a `Test` field) whose text cites a `_test.go` file by a line number
-# are dropped: no case reads a test's own output.
+# are dropped. That cut served only a text check of .github that no longer exists; no case reads
+# a test's own output, so a re-capture may keep them.
 #   46936024858, attempt 1: leg 2 143658482392 (two proxy tests, both protocols, and a cmd/cipher
 #     test); race-api leg 1
 #     143658483116 (as-of message test); race-docs leg 1 143658483115 (one test);
