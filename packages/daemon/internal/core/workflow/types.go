@@ -78,6 +78,9 @@ type State struct {
 	Applied     []Applied
 	Owed        []Owed
 	LastEffect  core.EffectID
+	PlanRoles   []string
+
+	OutOfWorkflow bool
 }
 
 type PullRequest struct {
@@ -89,6 +92,8 @@ type PullRequest struct {
 	Branch              string
 	MergedIntoIssueBase bool
 	WorkingCopy         string
+	ConflictingHead     string
+	MergeForward        MergeForward
 }
 
 type Task struct {
@@ -115,6 +120,8 @@ type Run struct {
 	Entry     int64
 	MovedBack bool
 	Given     bool
+
+	ReviewType bool
 }
 
 type Row struct {
@@ -131,10 +138,11 @@ type Row struct {
 	Session      string
 	Completed    core.Time
 	FailedTasks  []string
-	Decision     string
-	DecisionHead string
+	Decision     ReviewDecision
 	Rating       int64
 	Reason       string
+	ReviewedHead string
+	Reviews      []ReviewRead
 }
 
 type Applied struct {
@@ -269,6 +277,15 @@ const (
 // EffectJudgeClose has the close of the issue judged again; it carries no payload.
 const EffectJudgeClose EffectKind = "judge_close"
 
+const EffectReadMergeState EffectKind = "read_merge_state"
+
+// PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
+// for the engine's Config.ReadMergeState.
+type PullRequestKey struct {
+	Repo   string
+	Number int64
+}
+
 type Effect struct {
 	ID     core.EffectID
 	Kind   EffectKind
@@ -279,6 +296,7 @@ type Effect struct {
 	Close  core.Close
 	Moot   core.Moot
 	Step   StepRecord
+	Read   PullRequestKey
 }
 
 // The results a move ends a run with.
