@@ -103,7 +103,7 @@ func TestTheWaitingLineLeavesOutAnIssueABlockerHolds(t *testing.T) {
 	facts := record.LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow}},
 		Designed:   map[string]time.Time{"LEGION-10": fixedNow.Add(-time.Hour)},
-		Held: map[string][]string{"LEGION-11": {"LEGION-900"}},
+		Held:       map[string][]string{"LEGION-11": {"LEGION-900"}},
 	}
 	var got []string
 	line, _ := record.Waiting(issues, nil, facts)

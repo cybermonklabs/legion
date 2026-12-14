@@ -212,7 +212,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				}
 			}
 			pool := migratedPool(t)
-			cfg := Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}
+			cfg := Config{Project: "ACME", Steps: config.DesignGateOff.Steps()}
 			if name != checkOff {
 				cfg.ProductionCheckRole, cfg.ProductionCheckBound = claim.RoleTester, checkBound
 			}

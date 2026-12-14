@@ -1574,26 +1574,20 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 	r.note("%s's architect gave version 1 of plan.md %s: task %s, steps implementer and tester", issue.key, created.Artifact.ID, stepModelsTask)
 }
 
-// openGate is the person approving issue's spec at version 1 and its architect registering that
-// version (register_gate). That opens the issue's gate. Its plan's first step then starts its
-// implementer.
+// openGate is the person approving issue's spec at version 1 on Dispatch, which an implementation
+// step of its plan waits for. Its plan's first step then starts its implementer.
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	r.t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: r.architectGrant(issue), Issue: issue.key, ArtifactID: issue.spec, Version: 1}, false)
-	if status != http.StatusOK {
-		r.fails("the gate's registration", "register_gate of %s = %d %s, want 200", issue.key, status, body)
-	}
 	var stands string
-	r.await(issue.key+" to leave admitted once its gate opened", stepModelsWait, func() bool {
+	r.await(issue.key+" to leave admitted once a person approved its spec", stepModelsWait, func() bool {
 		stands = string(r.d.state().Issues[issue.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
 	})
 	if stands != string(phase.Implementing) {
-		r.fails("the first step", "%s's gate opened and it stands in %s, want implementing, its plan's first step", issue.key, stands)
+		r.fails("the first step", "%s's spec was approved and it stands in %s, want implementing, its plan's first step", issue.key, stands)
 	}
-	r.note("%s's gate opened: %s stands in %s", issue.key, issue.key, stands)
+	r.note("a person approved %s's spec: %s stands in %s", issue.key, issue.key, stands)
 }
 
 // driveTurns answers what the stand-ins tell the driver until each issue's task is stopped. A step

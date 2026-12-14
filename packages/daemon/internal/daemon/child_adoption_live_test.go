@@ -217,7 +217,7 @@ func (r *childAdoptionLive) seedTrees() {
 		if err := r.admit(ctx, tx, trees...); err != nil {
 			return err
 		}
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.tree, ArtifactID: childAdoptionGate, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
+		if err := r.records.PutApproval(ctx, tx, record.DesignApproval{Issue: r.tree, ArtifactID: childAdoptionGate, ApprovedVersion: &approved}); err != nil {
 			return err
 		}
 		if err := r.records.BaselineAgentTold(ctx, tx, r.tree, record.ToldAgent{}, r.tree, time.Now()); err != nil {

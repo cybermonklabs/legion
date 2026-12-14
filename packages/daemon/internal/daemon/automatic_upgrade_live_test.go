@@ -547,7 +547,7 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 			return err
 		}
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: r.issue, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
+		if err := seedApproved(ctx, tx, records, r.issue, map[record.DesignStep]string{record.DesignStepSpec: artifact}, approved); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{

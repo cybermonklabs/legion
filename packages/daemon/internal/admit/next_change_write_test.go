@@ -73,13 +73,8 @@ func (r *ncwRig) apply(source string, fact intake.Fact) intake.Result {
 // member.
 func (r *ncwRig) approveGate(key string) {
 	r.t.Helper()
-	approved := 1
-	inTx(r.t, r.pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: key, ArtifactID: "artifact-" + key, LatestVersion: 1,
-			ApprovedVersion: &approved}); err != nil {
-			r.t.Fatalf("approve the gate of %s: %v", key, err)
-		}
-	})
+	seedDesign(r.t, r.pool, key, reviewedAt)
+	seedApproval(r.t, r.pool, record.DesignApproval{Issue: key, ArtifactID: "artifact-" + key, ApprovedVersion: new(1)})
 }
 
 // childOnChange is the child on the next change a failed check after its merge started, at
@@ -258,16 +253,16 @@ type ncwStanding struct {
 	phase                  phase.Phase
 	status                 string
 	hold                   *record.Hold
-	gates                  map[record.DesignStep]record.DesignGate
+	gates                  map[record.DesignStep]record.DesignApproval
 }
 
 func (r *ncwRig) standing(key string) ncwStanding {
 	r.t.Helper()
 	got := issue(r.t, r.pool, key)
-	var gates map[record.DesignStep]record.DesignGate
+	var gates map[record.DesignStep]record.DesignApproval
 	inTx(r.t, r.pool, func(tx pgx.Tx) {
 		var err error
-		if gates, err = record.NewStore().GatesOf(context.Background(), tx, key); err != nil {
+		if gates, err = record.NewStore().ApprovalsOf(context.Background(), tx, key); err != nil {
 			r.t.Fatalf("read the gates of %s: %v", key, err)
 		}
 	})

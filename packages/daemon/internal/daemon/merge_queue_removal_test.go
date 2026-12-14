@@ -797,8 +797,8 @@ func (r *dequeueRig) nobodyWoken(t *testing.T, issue dequeueIssue) {
 // retryHeld is the architect's retry of issue's held merging phase (intake.RetryOrEscalate),
 // applied through the engine as the API's route applies it, once the boot's replay of the
 // merger's stored failure (replayTerminal, workflow's claimFailed) has held the phase. The retry
-// puts the issue back in merging and writes the start that relaunches the failed merger, which
-// the issue's closed design gate holds, so the merger's claim stays failed.
+// puts the issue back in merging and writes the start that relaunches the failed merger, which the
+// rig's outbox holds unrun (holdStarts), so the merger's claim stays failed.
 func (r *dequeueRig) retryHeld(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	r.await(t, "the boot's replay of the merger's failure to hold the phase", func() bool {
@@ -879,28 +879,6 @@ func (r *dequeueRig) logged(t *testing.T, msg, issue string) []map[string]any {
 	return slices.DeleteFunc(loggedMessages(t, r.logs.String(), msg), func(entry map[string]any) bool {
 		return entry["issue"] != issue
 	})
-}
-
-// attempts is how many tries the outbox has made of issue's row of kind, 0 for none.
-func (r *dequeueRig) attempts(t *testing.T, issue string, kind record.OutboxKind) int {
-	t.Helper()
-	var attempts int
-	if err := r.pool.QueryRow(context.Background(), `select coalesce(max(attempts), 0) from outbox where issue = $1 and kind = $2`,
-		issue, string(kind)).Scan(&attempts); err != nil {
-		t.Fatalf("read the tries of %s's %s row: %v", issue, kind, err)
-	}
-	return attempts
-}
-
-// lastError is what issue's row of kind last waited on or failed with.
-func (r *dequeueRig) lastError(t *testing.T, issue string, kind record.OutboxKind) string {
-	t.Helper()
-	var last string
-	if err := r.pool.QueryRow(context.Background(), `select coalesce(max(last_error), '') from outbox where issue = $1 and kind = $2`,
-		issue, string(kind)).Scan(&last); err != nil {
-		t.Fatalf("read the last error of %s's %s row: %v", issue, kind, err)
-	}
-	return last
 }
 
 // wakes is how many delivery wakes of its merger the record keeps for issue: the resume

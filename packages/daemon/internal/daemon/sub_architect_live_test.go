@@ -187,7 +187,7 @@ func (r *subArchitectLive) seed() {
 		if err := r.admit(ctx, tx, r.tree); err != nil {
 			return err
 		}
-		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.tree, ArtifactID: subArchitectGate, LatestVersion: 1, ApprovedVersion: &approved})
+		return r.records.PutApproval(ctx, tx, record.DesignApproval{Issue: r.tree, ArtifactID: subArchitectGate, ApprovedVersion: &approved})
 	}); err != nil {
 		t.Fatalf("seed the live tree %s: %v", r.tree, err)
 	}
@@ -695,12 +695,12 @@ func (r *subArchitectLive) catchUpNames(key string, told record.Notice, want ...
 		keys = append(keys, listed.Key)
 	}
 	generation := r.issue(key).Generation
-	if !slices.Equal(keys, want) || told.CatchUp.Generation != generation || len(told.CatchUp.Gates) != 0 {
-		r.t.Fatalf("%s's architect was told a catch-up of %v at generation %d with gates %+v, want %v at %s's generation %d and no gate",
-			key, keys, told.CatchUp.Generation, told.CatchUp.Gates, want, key, generation)
+	if !slices.Equal(keys, want) || told.CatchUp.Generation != generation || len(told.CatchUp.Approvals) != 0 {
+		r.t.Fatalf("%s's architect was told a catch-up of %v at generation %d with approvals %+v, want %v at %s's generation %d and no approval",
+			key, keys, told.CatchUp.Generation, told.CatchUp.Approvals, want, key, generation)
 	}
 	reason, _, _ := strings.Cut(told.Reason, ";")
-	r.note("read back: a catch-up on %s's architect topic, launch %d, generation %d, no gate, issues %v — %s",
+	r.note("read back: a catch-up on %s's architect topic, launch %d, generation %d, no approval, issues %v — %s",
 		key, told.CatchUp.Launch, told.CatchUp.Generation, keys, reason)
 	return told
 }

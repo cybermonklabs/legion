@@ -268,7 +268,7 @@ func (r *retroLive) seedRoot(key, rank string) {
 		}); err != nil {
 			return err
 		}
-		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
+		return r.records.PutApproval(ctx, tx, record.DesignApproval{Issue: key, ArtifactID: "spec-" + key, ApprovedVersion: &approved})
 	}); err != nil {
 		t.Fatalf("seed %s: %v", key, err)
 	}

@@ -35,7 +35,7 @@ const (
 
 // upgradeMarks is the two arms the fill marks told for each root it settles, the third and the
 // first, in the arm order architectWakeMarks reads them.
-var upgradeMarks = []record.ArchitectStallArm{record.ArchitectSlowBeforeGate, record.ArchitectTookNothing}
+var upgradeMarks = []record.ArchitectStallArm{record.ArchitectSlowDesign, record.ArchitectTookNothing}
 
 // applyArchitectUpgrade runs that migration's own SQL over the records the pool holds. The pool
 // carries every migration already, so the fill ran once over an empty record: each case seeds the
@@ -168,9 +168,9 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	}{
 		{id: "upgrade-1", at: fixedNow},
 		{id: "upgrade-2", at: fixedNow.Add(30 * time.Minute)},
-		{id: "upgrade-3", at: fixedNow.Add(insideTheGate)},
-		{id: "upgrade-4", at: fixedNow.Add(pastTheGate)},
-		{id: "upgrade-5", at: fixedNow.Add(pastTheGate + time.Hour)},
+		{id: "upgrade-3", at: fixedNow.Add(insideTheDesign)},
+		{id: "upgrade-4", at: fixedNow.Add(pastTheDesign)},
+		{id: "upgrade-5", at: fixedNow.Add(pastTheDesign + time.Hour)},
 	} {
 		sweepAt(t, pool, admission, pass.id, pass.at)
 	}
@@ -375,16 +375,16 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 			root, readmitted.Generation)
 	}
 
-	sweepAt(t, pool, admission, "readmitted-inside", fixedNow.Add(insideTheGate))
+	sweepAt(t, pool, admission, "readmitted-inside", fixedNow.Add(insideTheDesign))
 	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
 		t.Fatalf("the architect wakes of the re-admitted %s = %q, want none inside its own bound", root, reasons)
 	}
-	sweepAt(t, pool, admission, "readmitted-past", fixedNow.Add(pastTheGate))
+	sweepAt(t, pool, admission, "readmitted-past", fixedNow.Add(pastTheDesign))
 
-	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"the run after the re-admission has stood its own ninety minutes at admitted with no design gate registered")
-	if marks := architectWakeMarks(t, pool, root, 2); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}) {
-		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for its own run", root, marks)
+	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowDesign},
+		"the run after the re-admission has stood its own ninety minutes at admitted with no plan given")
+	if marks := architectWakeMarks(t, pool, root, 2); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectSlowDesign}) {
+		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the design arm once for its own run", root, marks)
 	}
 	if marks := architectWakeMarks(t, pool, root, 1); len(marks) != 2 {
 		t.Fatalf("the arms the run before is marked told for = %v, want the fill's two, left where they are", marks)
@@ -700,7 +700,7 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 			}
 
 			admission := quiet(t, 3)
-			sweepAt(t, pool, admission, "roll-forward", fixedNow.Add(pastTheGate))
+			sweepAt(t, pool, admission, "roll-forward", fixedNow.Add(pastTheDesign))
 
 			for _, root := range []struct {
 				key        string

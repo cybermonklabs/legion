@@ -406,8 +406,10 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // reconcile. The holder each release starts is the implementer, and what it took is its own
 // record: the restart and the retro bring it back to its task, where it keeps the record its first
 // entry wrote and is owed what that record lacks, and the retry, with no record of its own, starts
-// from the issue's. The deployment requires approval of each root's spec, and no reconcile stands
-// queued before the release, so the count is the release's own.
+// from the issue's. The deployment requires approval of each root's spec, so a release whose start
+// is an implementation start waits for the approval seed's read, and that read starts the holder
+// (approvalRead); the retry's start of a run with no plan rows waits for no approval. No reconcile
+// stands queued before the release, so the count is the release's own.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {
@@ -416,8 +418,11 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 		held func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue
 		// release takes key out of held and checks where it then stands.
 		release func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
+		// reads says the start the release owes is an implementation start, which the approval
+		// seed's read of the spec starts.
+		reads bool
 	}{
-		{name: "the restart of a stopped task", held: stoppedWithItsSpecApproved, release: restartsAtStepOne},
+		{name: "the restart of a stopped task", held: stoppedWithItsSpecApproved, release: restartsAtStepOne, reads: true},
 		{
 			name: "the retry of a held phase",
 			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -461,6 +466,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				childLeavesDone(t, pool, engine)
 				assertWalksAt(t, pool, engine, key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 			},
+			reads: true,
 		},
 	} {
 		for _, tc := range []struct {
@@ -484,6 +490,12 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				assertOutboxCount(t, pool, "design_changes", 0)
 
 				release.release(t, pool, engine, root.Key)
+				if release.reads {
+					mustTake(t, "the approval seed's read", applyFacts(t, pool, engine)("release-approval-read",
+						intake.ApprovalRead{Root: root.Key, Generation: root.Generation, Documents: []intake.ApprovalDocument{{
+							Step: record.DesignStepSpec, ArtifactID: gateDoc, ApprovedVersion: 4, Mark: record.EventMark{Seq: 6},
+							Actor: approvalReviewer}}}))
+				}
 
 				assertOutboxCount(t, pool, "design_changes", tc.want)
 			})

@@ -17,10 +17,12 @@ import (
 
 // approvalHolds says whether the start of the step at the place of w's task waits for a person's
 // approval of the tree root's design: the project requires approval (`gates.design` names a step)
-// and the step is of the type implementation. Every other step, the planner's among them, starts
-// before approval, and so does every merge.
+// and w stands at a step of the type implementation. Every other step, the planner's among them,
+// starts before approval, and so do the merge and the retro, which are no steps of the plan: the
+// retro's place answers the task's last implementation step (Walk.stepAt), the work it reports on,
+// which the approval let start long before.
 func (e *Engine) approvalHolds(w Walk) bool {
-	if len(e.cfg.Steps) == 0 {
+	if len(e.cfg.Steps) == 0 || w.Place.Kind != record.PlaceStep {
 		return false
 	}
 	if !w.Stored {

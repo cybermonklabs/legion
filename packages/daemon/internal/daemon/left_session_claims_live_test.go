@@ -358,8 +358,8 @@ func leftClaimsSession(root, name string) string {
 
 // rootInPlanning hands root, which a session created and labelled, to Legion as the person's todo,
 // waits for it to take a slot and for its architect's launch, brings that architect up on session
-// (bringUp), and has the architect register root's primary document as its design, as its tool
-// does, which with the gate off opens the tree and starts its planning. It answers the architect's
+// (bringUp), and has the architect give root a plan whose one task names no steps, as its tool
+// does, which completes the root's design and starts its planning. It answers the architect's
 // claim token.
 func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string) claim.Token {
 	t := r.t
@@ -371,12 +371,13 @@ func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string
 	secret := r.bringUp(lastLaunch(t, r.rt, architect), session)
 	awaitDispatchStatus(t, r.baseURL, root.Key, "in_progress")
 	grant := sessionGrants(t, r.d, session, secret, root.Key)
-	if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: root.Key, ArtifactID: root.PrimaryArtifactID, Version: 1,
+	plan := r.uploadDocument(root.Key, "plan.md", planOf())
+	if status, answer := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: grant(), Issue: root.Key, ArtifactID: plan, Version: 1,
 	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", root.Key, status, answer)
+		t.Fatalf("the architect's register_plan on %s = %d; body %s", root.Key, status, answer)
 	}
-	settled(t, r.d, "start the planning of "+root.Key+" once its architect registered its design", func(s api.State) bool {
+	settled(t, r.d, "start the planning of "+root.Key+" once its architect gave its plan", func(s api.State) bool {
 		return s.Issues[root.Key].Phase == phase.Planning
 	})
 	r.note("%s is in planning with a slot; its architect's claim %s is registered as session %s", root.Key, architect, session)

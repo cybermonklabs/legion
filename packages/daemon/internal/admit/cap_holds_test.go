@@ -87,7 +87,7 @@ func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 1})
+	seedApproval(t, pool, record.DesignApproval{Issue: "LEGION-100", ArtifactID: "artifact-1"})
 	before := slots(t, pool)
 
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-1",
@@ -140,7 +140,7 @@ func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 1, ApprovedVersion: new(1)})
+	seedDesign(t, pool, "LEGION-100", reviewedAt)
 	acceptingRoot(t, pool, "LEGION-100")
 	capMember(t, pool, "LEGION-100", "LEGION-101", phase.Admitted, "todo", "A1")
 	// The second tree, whose row fills the cap and whose close frees it.
@@ -249,7 +249,7 @@ func TestAnIssueSentBackFromItsMergeStandsAtTheFrontOfTheLine(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 1, ApprovedVersion: new(1)})
+	seedDesign(t, pool, "LEGION-100", reviewedAt)
 	acceptingRoot(t, pool, "LEGION-100")
 	// The issue whose work came back, holding no row, and a sibling whose first phase has yet
 	// to start, which ranks ahead of it on the board.

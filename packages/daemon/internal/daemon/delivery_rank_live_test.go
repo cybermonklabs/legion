@@ -328,9 +328,8 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 		}
 		if at == phase.Admitted {
 			approved := 1
-			return records.PutGate(ctx, tx, record.DesignGate{
-				Issue: issue.Key, ArtifactID: issue.PrimaryArtifactID,
-				LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+			return records.PutApproval(ctx, tx, record.DesignApproval{
+				Issue: issue.Key, ArtifactID: issue.PrimaryArtifactID, ApprovedVersion: &approved,
 			})
 		}
 		if at != phase.Accepting {

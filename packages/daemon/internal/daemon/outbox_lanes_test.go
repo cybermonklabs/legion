@@ -236,9 +236,6 @@ func (d *postingDispatch) PutStepExperiment(context.Context, string, string, dis
 func (d *postingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
-	return nil
-}
 
 // postsTo is how many messages were posted on issue.
 func (d *postingDispatch) postsTo(issue string) int {
@@ -330,9 +327,6 @@ func (d *laneBoard) PutStepExperiment(context.Context, string, string, dispatch.
 	return nil
 }
 func (d *laneBoard) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
-func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
-	return nil
-}
 
 // statuses is each status that landed, in order.
 func (d *laneBoard) statuses() []string {

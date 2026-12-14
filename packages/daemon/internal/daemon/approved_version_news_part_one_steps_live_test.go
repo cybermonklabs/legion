@@ -513,7 +513,9 @@ func (r *versionNewsLive) a7() {
 	var last time.Time
 	for _, merger := range mergers {
 		start := merger.awaitPrompt("the merger's start task", mark)
-		last = max(last, start.at)
+		if start.at.After(last) {
+			last = start.at
+		}
 	}
 	time.Sleep(time.Until(last.Add(liveSettle)))
 	for _, merger := range mergers {
@@ -575,7 +577,11 @@ func (r *versionNewsLive) r6() {
 	}
 	r.held("the same approval reached %s, whose task cites the root's design requirement too, at entry %d of its role, naming \"Design\" and versions 1 and 2",
 		citing.name(), r.standingEntry(citing))
-	r.quiet([]*versionNewsClaimant{silent}, mark, max(task.at, childTask.at).Add(liveSettle))
+	seen := task.at
+	if childTask.at.After(seen) {
+		seen = childTask.at
+	}
+	r.quiet([]*versionNewsClaimant{silent}, mark, seen.Add(liveSettle))
 	r.held("%s, whose task cites no block, was sent no task in the window the others' tasks arrived in", silent.name())
 }
 

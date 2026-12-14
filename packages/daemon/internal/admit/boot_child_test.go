@@ -29,7 +29,6 @@ const bootRoot, bootChild, bootGrandchild = "LEGION-1", "LEGION-20", "LEGION-12"
 func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedSlotted(t, pool, bootRoot, "A")
-	approved := 1
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		root, err := records.Issue(ctx, tx, bootRoot)
@@ -39,7 +38,7 @@ func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 		root.Phase, root.LastDispatchSeq = phase.Implementing, 1
 		for _, put := range []error{
 			seedPut(ctx, tx, records, *root),
-			records.PutGate(ctx, tx, record.DesignGate{Issue: bootRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved}),
+			seedDesignIn(ctx, t, tx, bootRoot),
 		} {
 			if put != nil {
 				t.Fatalf("seed the live tree: %v", put)

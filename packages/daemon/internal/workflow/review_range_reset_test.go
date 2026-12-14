@@ -350,7 +350,7 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			seedReviewOf(t, pool, headOne, "green")
 			standsIn(t, pool, phase.Testing, "testing")
 			var logs bytes.Buffer
-			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+			engine := testEngine(config.DesignGateOff, slog.New(slog.NewTextHandler(&logs, nil)))
 			apply := applyFacts(t, pool, engine)
 			if result := apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 				Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1}); result.Refusal != nil {

@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -25,6 +26,31 @@ var reviewedAt = fixedNow.Add(-time.Hour)
 func seedDesign(t *testing.T, pool *pgxpool.Pool, root string, at time.Time) {
 	t.Helper()
 	generation := issue(t, pool, root).Generation
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := putDesign(context.Background(), t, tx, root, generation, at); err != nil {
+			t.Fatalf("give the plan of %s at generation %d: %v", root, generation, err)
+		}
+	})
+}
+
+// seedDesignIn is seedDesign inside a transaction a caller holds, for a fixture that writes the
+// root's own record in that same transaction: it reads the generation the record now holds and
+// gives the plan at reviewedAt.
+func seedDesignIn(ctx context.Context, t *testing.T, tx pgx.Tx, root string) error {
+	t.Helper()
+	stored, err := record.NewStore().Issue(ctx, tx, root)
+	if err != nil {
+		return err
+	}
+	if stored == nil {
+		return fmt.Errorf("give the plan of %s: the record holds no such issue", root)
+	}
+	return putDesign(ctx, t, tx, root, stored.Generation, reviewedAt)
+}
+
+// putDesign writes the plan of root's run at generation, given at at.
+func putDesign(ctx context.Context, t *testing.T, tx pgx.Tx, root string, generation uint64, at time.Time) error {
+	t.Helper()
 	version := record.PlanVersion{Issue: root, Generation: generation, Version: 1, ArtifactID: "plan-" + root, Source: record.PlanSourceOwner,
 		GivenBy: architectClaim(t, root), GivenAt: at}
 	tasks := []record.PlanTask{{Issue: root, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
@@ -35,11 +61,7 @@ func seedDesign(t *testing.T, pool *pgxpool.Pool, root string, at time.Time) {
 		steps[i] = record.PlanStep{Issue: root, Generation: generation, Task: "a", Position: i + 1, Role: role, Type: types[i]}
 	}
 	steps[len(steps)-1].AgentKey = "owner"
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPlan(context.Background(), tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
-			t.Fatalf("give the plan of %s at generation %d: %v", root, generation, err)
-		}
-	})
+	return record.NewStore().PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps))
 }
 
 // seedApproval records approval in the record's cache of Dispatch's approval state

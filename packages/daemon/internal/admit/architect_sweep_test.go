@@ -40,11 +40,9 @@ type architectSweepFixture struct {
 	// lingers records the root as a park left it: a linger deadline ahead of it.
 	lingers bool
 	// carried records a hand-over row at generation, which is what says the root stands in the
-	// run a hand-over carried it into, and gateCarried marks that row as one whose hand-over
-	// brought the old root's design gate (record.HandedOverRoot.GateCarried).
-	carried     bool
-	gateCarried bool
-	// gateOpened registers an approved design gate of the root, which is the root record.AtWork
+	// run a hand-over carried it into.
+	carried bool
+	// designed gives the root the plan its architect gave, which is the root record.AtWork
 	// answers false for and this rule reaches.
 	gateOpened bool
 	// unslotted leaves the root holding none of the cap's slots.
@@ -102,16 +100,12 @@ func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFi
 		records := record.NewStore()
 		if f.carried {
 			if err := records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: f.key,
-				Generation: architectSweepGeneration, GateCarried: f.gateCarried}); err != nil {
+				Generation: architectSweepGeneration}); err != nil {
 				t.Fatalf("record %s as a root a hand-over created: %v", f.key, err)
 			}
 		}
 		if f.gateOpened {
-			version := 1
-			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: f.key, ArtifactID: "artifact-" + f.key,
-				LatestVersion: 1, ApprovedVersion: &version, EverOpened: true}); err != nil {
-				t.Fatalf("record the open design gate of %s: %v", f.key, err)
-			}
+			seedDesignIn(ctx, t, tx, f.key)
 		}
 	})
 	if f.entry != 0 {
@@ -177,8 +171,8 @@ func TestTheArchitectSweepReachesEveryRootWhoseArchitectIsOwedItsEntry(t *testin
 			why:   "its architect is writing the design, which is the whole of the tree's work",
 		},
 		{
-			name: "a root at admitted whose gate has opened", change: func(f *architectSweepFixture) { f.gateOpened = true },
-			label: workflow.ArchitectGateOpenLabel,
+			name: "a root at admitted whose design is complete", change: func(f *architectSweepFixture) { f.gateOpened = true },
+			label: workflow.ArchitectDesignedLabel,
 			why:   "the children do the work after that opening, and the root's own architect is still the role at work here",
 		},
 		{
@@ -596,7 +590,7 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 	const root = "LEGION-100"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	awaitingRoot(t, pool, record.Awaiting{GateVersion: 4, Since: seqMark(10)})
+	awaitingRoot(t, pool, record.Awaiting{Ask: "ask-approval", Since: seqMark(10)})
 	putArchitectRow(t, pool, root, seededEntry, handedBackAt)
 	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
 	markGivenEntry(t, pool, token, seededEntry)
@@ -632,7 +626,7 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 		t.Errorf("the sweep's start of %s = task %q answering %+v, want the resume's own start: no text, and the wait %+v the row keeps",
 			root, starts[0].Task, starts[0].Awaiting, answered)
 	}
-	sent := startText(t, pool, root, config.DesignGateRootIssues, starts[0])
+	sent := startText(t, pool, root, starts[0])
 	t.Logf("the sweep's start of %s, rendered as its send renders it: %q", root, sent)
 	for _, superseded := range []string{revise, "Read the review, and revise", "name the rollback path"} {
 		if strings.Contains(sent, superseded) {
@@ -640,7 +634,7 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 				resumed.Entry, sent, superseded)
 		}
 	}
-	for _, want := range []string{"was approved at version 4 after it", "asks for no revision now", workflow.DesignApprovedWake} {
+	for _, want := range []string{"was approved at version 4 after it", "asks for no revision now"} {
 		if !strings.Contains(sent, want) {
 			t.Errorf("the task sent again for entry %d is %q; it does not say %q, which the resume says of the record as it stands now",
 				resumed.Entry, sent, want)
@@ -654,9 +648,7 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 // still stands in the phase that came with it — the hand-over row names no phase
 // (workflow.ArchitectCarried) — so the task says what holds of a root in its carried phase and
 // of one that has moved on in that same run, and never that the phase it stands in is the one
-// the carry put it in. The gate clause is the hand-over row's own
-// (record.HandedOverRoot.GateCarried): a child handed over from a tree whose root was reopened in
-// its linger comes with no gate.
+// the carry put it in.
 func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

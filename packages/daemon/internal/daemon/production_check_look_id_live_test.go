@@ -367,9 +367,11 @@ type lookIDFixture struct {
 	r *lookIDLive
 	// where names the fixture in the record of the step `id hidden` and in its notes: the step
 	// and the part.
-	where    string
-	root     string
-	rootGate record.DesignGate
+	where string
+	root  string
+	// rootApproval is the approval of the root's primary document the fixture records and the
+	// board shows: the design of a root whose children run.
+	rootApproval record.DesignApproval
 	// issues is each issue of the fixture as Dispatch's board holds it, by key.
 	issues map[string]*lookIDIssue
 	// logged is the running daemon's own log, kept in memory as it is written.
@@ -429,8 +431,8 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	// re-admits the root (the package's test configuration lingers none).
 	f.cfg.Linger = 72 * time.Hour
 	f.serveGitHub(&liveGitHub{sha: lookIDHead, also: map[string]any{}})
-	f.rootGate = openSpecGate(f.root, 1)
-	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, gate: f.rootGate})
+	f.rootApproval = lookIDApproval(f.root, 1)
+	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, approval: f.rootApproval})
 	r.t.Cleanup(board.Close)
 	f.cfg.DispatchURL = board.URL
 	// Registered before the boot, so it runs after the daemon's stop.
@@ -438,19 +440,25 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	return f
 }
 
+// lookIDApproval is the daemon's record of a person's approval of version of the primary document
+// of root, the design of a root whose children run.
+func lookIDApproval(root string, version int) record.DesignApproval {
+	return record.DesignApproval{Issue: root, Step: record.DesignStepSpec, ArtifactID: "spec-" + root, ApprovedVersion: &version}
+}
+
 // lookIDDispatch serves the root's approved spec and returns not found for artifact reviews.
-// The design gate reads the approval, and design news records the reviews as unreadable.
+// The approval seed's read takes the approval, and design news records the reviews as unreadable.
 // The embedded board serves the other routes.
 type lookIDDispatch struct {
 	*liveDispatch
-	gate record.DesignGate
+	approval record.DesignApproval
 }
 
 func (b lookIDDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/artifacts/"+b.gate.ArtifactID {
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/artifacts/"+b.approval.ArtifactID {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"approval":{"state":"approved","version":%d,"latest_version":%d}}`,
-			*b.gate.ApprovedVersion, b.gate.LatestVersion)
+		_, _ = fmt.Fprintf(w, `{"approval":{"state":"approved","version":%d,"latest_version":%d,"by":{"kind":"user","id":%q}}}`,
+			*b.approval.ApprovedVersion, *b.approval.ApprovedVersion, liveApprover)
 		return
 	}
 	if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/api/v1/artifacts/") && strings.HasSuffix(req.URL.Path, "/reviews") {
@@ -508,8 +516,8 @@ func (f *lookIDFixture) leaveStreamEmpty() {
 // seedRoot records the root as api/handoff_check_route_test.go's fixture holds it: handed to
 // Legion, in accepting, holding its tree's admission slot, its lifecycle open under the workflow,
 // and on Dispatch's board. A root in accepting had its spec approved before its children ran, so
-// its design gate stands open (openSpecGate): a child set back to todo under it waits at admitted
-// for that gate and for a slot alone before its new run starts (record.Waiting).
+// the daemon records that approval (lookIDApproval): a child set back to todo under it waits at
+// admitted for a slot alone before its new run starts (record.Waiting).
 func (f *lookIDFixture) seedRoot(ctx context.Context, tx pgx.Tx) error {
 	if _, err := seedIssueAt(ctx, tx, f.records, record.Issue{
 		Key: f.root, Repo: liveRepo, DefaultBranch: lookIDBranch, GitHubRepo: liveRepo, Tree: f.root, Project: f.cfg.Project,
@@ -518,7 +526,7 @@ func (f *lookIDFixture) seedRoot(ctx context.Context, tx pgx.Tx) error {
 	}, phase.Accepting); err != nil {
 		return err
 	}
-	if err := f.records.PutGate(ctx, tx, f.rootGate); err != nil {
+	if err := f.records.PutApproval(ctx, tx, f.rootApproval); err != nil {
 		return err
 	}
 	return f.admit(ctx, tx, f.root)

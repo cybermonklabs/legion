@@ -23,12 +23,7 @@ import (
 func seedOpenTree(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	seedSlotted(t, pool, root, "A")
-	approved := 1
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: root, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
-			t.Fatalf("seed gate: %v", err)
-		}
-	})
+	seedDesign(t, pool, root, reviewedAt)
 }
 
 // queuedRoot is a root recorded waiting for a slot that never ran: its own tree, admitted at

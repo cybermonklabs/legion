@@ -141,8 +141,8 @@ func (p *liveIssueProof) seedGatedRoot(head string) {
 	p.seedImplementing(head)
 	approved := 1
 	p.write("the root's approved design gate", func(tx pgx.Tx) error {
-		return p.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: p.key, ArtifactID: "spec-" + p.key, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+		return p.records.PutApproval(ctx, tx, record.DesignApproval{
+			Issue: p.key, ArtifactID: "spec-" + p.key, ApprovedVersion: &approved,
 		})
 	})
 	p.board.approve("spec-"+p.key, approved, 1)

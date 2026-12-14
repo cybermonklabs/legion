@@ -2,12 +2,10 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -330,4 +328,3 @@ func TestACatchUpDeliveredAfterAnApprovalNamesNoChangesRequestTheApprovalFollowe
 		})
 	}
 }
-

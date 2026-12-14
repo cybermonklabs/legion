@@ -1117,7 +1117,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 		if _, err := seedIssueAt(ctx, tx, records, rootIssue, rootIssue.Phase); err != nil {
 			return err
 		}
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
+		if err := seedApproved(ctx, tx, records, root, map[record.DesignStep]string{record.DesignStepSpec: artifact}, approved); err != nil {
 			return err
 		}
 		if err := proof.admit(ctx, tx, root); err != nil {
@@ -1982,7 +1982,7 @@ func (l *roleProfileLeg) rolePaths(c *roleProfileClaim, composer *prompts.Compos
 // repository's sentence left off, which runs after it).
 func (l *roleProfileLeg) addressingPrefix(c *roleProfileClaim) string {
 	if c.role == claim.RoleController {
-		return DesignGateFragment(l.cfg.Gates.Steps())
+		return ApprovalStepsFragment(l.cfg.Gates.Steps())
 	}
 	architect, err := claim.NewToken(l.ptoken, c.tree, claim.RoleArchitect)
 	if err != nil {

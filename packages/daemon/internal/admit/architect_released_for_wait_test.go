@@ -42,9 +42,9 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 			t.Fatalf("%s carries no mark of a release for a wait, want the moment its row was taken away", root)
 		}
 		starts := architectSweepStarts(t, pool, root)
-		if len(starts) != 1 || starts[0].entry != seededEntry || !strings.Contains(starts[0].task, workflow.ArchitectGateOpenLabel) {
+		if len(starts) != 1 || starts[0].entry != seededEntry || !strings.Contains(starts[0].task, workflow.ArchitectDesignedLabel) {
 			t.Fatalf("the architect starts of %s = %+v, want one of entry %d whose task is labelled %q: the architect of a root at admitted is the role at work there, with the row or without it",
-				root, starts, seededEntry, workflow.ArchitectGateOpenLabel)
+				root, starts, seededEntry, workflow.ArchitectDesignedLabel)
 		}
 
 		applySweep(t, pool, admission, "the-wait-stands")
@@ -65,8 +65,7 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		fixture := architectWakeRoot(root)
 		fixture.state, fixture.task = supervise.StateFailed, false
 		seedArchitectWakeRoot(t, pool, fixture)
-		seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1,
-			ApprovedVersion: new(1), EverOpened: true})
+		seedDesign(t, pool, root, reviewedAt)
 		seedMirror(t, pool, root, "in_progress")
 		seedMirrorChild(t, pool, child, "backlog", root)
 

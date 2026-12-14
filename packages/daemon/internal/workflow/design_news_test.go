@@ -296,7 +296,7 @@ func TestNewsOfAnItemWhoseReviewHistoryCouldNotBeReadSaysSoAndNotAFirstApproval(
 	}
 
 	first := firstApprovalHolderNews().Items[0]
-	summary := RenderNews(News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: newsGates(),
+	summary := RenderNews(News{Audience: record.AudienceArchitect, Tree: newsTree,
 		Members: []NewsMember{
 			{Issue: "LEGION-217", Phase: phase.Testing, Role: claim.RoleTester, State: NewsSentNow, Items: []NewsChange{unreadBaselineChanges()}},
 			{Issue: "LEGION-213", Phase: phase.Planning, Role: claim.RolePlanner, State: NewsSentNow, Items: []NewsChange{first}},
@@ -337,8 +337,8 @@ func TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer(t *testing.T
 }
 
 // A stale plan is the planner's own work wherever its task places its step, so a planner's news
-// ends with the planner's own answer: a stale plan is revised in place and its plan review run
-// again, and a current one gets a comment. No move back is named.
+// ends with the planner's own act: a stale plan is revised in place and its plan review run
+// again. No move back is named.
 func TestNewsToAPlannerEndsWithThePlannersAnswer(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(plannerHolderNews())
@@ -348,7 +348,7 @@ func TestNewsToAPlannerEndsWithThePlannersAnswer(t *testing.T) {
 		t.Errorf("the planner's closing rule still says planning has no earlier phase, false for a planner after the implementer: %q", rule)
 	}
 	for _, want := range []string{"read each named section and check at the new version", "A stale plan is your own work wherever your task places your step",
-		"revise `plan.md` in place to match the new version of the design", "run the plan review again", "`dispatch comment` on LEGION-218"} {
+		"revise `plan.md` in place to match the new version of the design", "run the plan review again", "otherwise go on as you were"} {
 		if !strings.Contains(rule, want) {
 			t.Errorf("the planner's closing rule %q does not say %q", rule, want)
 		}
@@ -373,7 +373,7 @@ func TestAHoldersNewsNamesTheTreeTheIssueAndThePhaseItHolds(t *testing.T) {
 		{"LEGION-218", phase.Planning, "planning"},
 	} {
 		text := RenderNews(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: tc.issue, Phase: tc.held,
-			Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(4)}})
+			Items: []NewsChange{specChanges(4)}})
 		header := firstLine(text)
 		if strings.HasPrefix(header, "- ") {
 			t.Fatalf("the news to %s's %s holder opens with an item, want the line over its list:\n%s", tc.issue, tc.named, text)
@@ -403,7 +403,7 @@ func TestOnlyThePlannersNewsNamesThePlanDocument(t *testing.T) {
 		{phase.Accepting, false},
 	} {
 		text := RenderNews(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-218", Phase: tc.held,
-			Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(4)}})
+			Items: []NewsChange{specChanges(4)}})
 		rule := lastParagraph(text)
 		if named := slices.Contains(newsValues(rule), "plan.md"); named != tc.planner {
 			t.Errorf("the closing paragraph of the news to the %s holder names plan.md: %t, want %t: %q", tc.held, named, tc.planner, rule)
@@ -411,44 +411,34 @@ func TestOnlyThePlannersNewsNamesThePlanDocument(t *testing.T) {
 	}
 }
 
-// A version whose only difference is ask blocks, owed only for its opening, tells the holder
-// the gate opened and that nothing its issue holds changed since the version its phase took: no
-// change list, no command and no rule, since nothing asks for an answer.
-func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
+// A version whose only difference is ask blocks tells the holder that nothing its issue holds
+// changed since the version its phase took, with no change list and no command.
+func TestADecisionOnlyVersionSaysNothingChanged(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(decisionOnlyHolderNews())
 	t.Logf("the news of an ask-only version:\n%s", text)
-	if first := firstParagraph(text); first != gateOpenedMessage(newsTree, record.DesignStepSpec, "artifact-spec", 5, 5, nil) {
-		t.Fatalf("the news opens %q, want the opened gate sentence of the spec's version 5 (artifact-spec) first", first)
-	}
 	if !strings.Contains(text, "Nothing your issue holds changed since version 4, which your phase took.") {
 		t.Fatalf("the news does not say that nothing the issue holds changed since version 4:\n%s", text)
 	}
-	for _, unwanted := range []string{"Sections:", "Requirements:", "doc-read", "request_backward_move", "dispatch comment"} {
+	for _, unwanted := range []string{"Sections:", "Requirements:", "doc-read"} {
 		if strings.Contains(text, unwanted) {
 			t.Errorf("the news of an ask-only version says %q:\n%s", unwanted, text)
 		}
 	}
 }
 
-// A version that holds the same text as the one before it, owed only for its opening, tells the
-// holder the gate opened, that nothing its issue holds changed since the version its phase took,
-// and why: the new version holds the same text. It names no change list, empty or not, no ask
-// blocks, which did not change either, and no command and no rule, since nothing asks for an
-// answer.
-func TestAnUnchangedVersionOwedTheOpeningSaysItHoldsTheSameText(t *testing.T) {
+// A version that holds the same text as the one before it tells the holder that nothing its issue
+// holds changed since the version its phase took, and why: the new version holds the same text. It
+// names no change list, empty or not, no ask blocks, which did not change either, and no command.
+func TestAnUnchangedVersionSaysItHoldsTheSameText(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(unchangedHolderNews())
 	t.Logf("the news of an unchanged version:\n%s", text)
-	if first := firstParagraph(text); first != gateOpenedMessage(newsTree, record.DesignStepSpec, "artifact-spec", 5, 5, nil) {
-		t.Fatalf("the news opens %q, want the opened gate sentence of the spec's version 5 (artifact-spec) first", first)
-	}
 	if want := "Nothing your issue holds changed since version 4, which your phase took. " +
 		"Version 5 of its spec document (artifact-spec) holds the same text as version 4."; !strings.Contains(text, want) {
 		t.Fatalf("the news does not say %q:\n%s", want, text)
 	}
-	for _, unwanted := range []string{"Sections:", "Requirements:", "Dispatch named no", "ask blocks", "doc-read", "request_backward_move",
-		"dispatch comment"} {
+	for _, unwanted := range []string{"Sections:", "Requirements:", "Dispatch named no", "ask blocks", "doc-read"} {
 		if strings.Contains(text, unwanted) {
 			t.Errorf("the news of an unchanged version says %q:\n%s", unwanted, text)
 		}
@@ -465,7 +455,7 @@ func TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm(t *testing.T) {
 	unchangedChecks := NewsChange{Step: record.DesignStepCriteria, Changes: record.DesignChanges{
 		VersionPair: record.VersionPair{ArtifactID: "artifact-checks", From: 2, To: 3}, State: record.DesignChangesRead, Unchanged: true}}
 	holder := RenderNews(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: newsTree, Phase: phase.Implementing,
-		Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(3), unchangedChecks}})
+		Items: []NewsChange{specChanges(3), unchangedChecks}})
 	t.Logf("the holder's news:\n%s", holder)
 	if item, want := newsItem(t, holder, "Nothing your issue holds changed since version 2"), "- Nothing your issue holds changed since version 2, "+
 		"which your phase took. Version 3 of its criteria document (artifact-checks) holds the same text as version 2."; item != want {
@@ -475,7 +465,7 @@ func TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm(t *testing.T) {
 		t.Errorf("the holder's item of the changed spec = %q, want its change list", spec)
 	}
 
-	summary := RenderNews(News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: newsGates(),
+	summary := RenderNews(News{Audience: record.AudienceArchitect, Tree: newsTree,
 		Items: []NewsChange{unchangedChanges()},
 		Members: []NewsMember{
 			{Issue: "LEGION-209", Phase: phase.Implementing, Role: claim.RoleImplementer, State: NewsSentNow, Items: []NewsChange{specChanges(3)}},
@@ -489,8 +479,8 @@ func TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm(t *testing.T) {
 	if changed := newsItem(t, summary, "The spec document (artifact-spec): version 5, since version 3."); !strings.Contains(changed, "Sections:") {
 		t.Errorf("the summary's entry of the changed pair = %q, want its change list", changed)
 	}
-	if line, want := newsLine(t, summary, "- LEGION-212, in reviewing: "), "- LEGION-212, in reviewing: told nothing: the approved version "+
-		"holds the same text as the one it took, apart from ask blocks."; line != want {
+	if line, want := newsLine(t, summary, "- LEGION-212, in reviewing: "), "- LEGION-212, in reviewing: told nothing: nothing its work serves "+
+		"changed, since the approved version differs from the one it took only in ask blocks or in blocks its tasks do not cite."; line != want {
 		t.Errorf("the summary's line of the member owed nothing else = %q, want %q", line, want)
 	}
 	for name, text := range map[string]string{"holder's news": holder, "summary": summary} {
@@ -509,7 +499,6 @@ func TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm(t *testing.T) {
 func TestNewsNamesEachRunOfTheTextOutsideTheSectionsWhereItStands(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: newsTree, Phase: phase.Reviewing,
-		Steps: newsSteps, Gates: newsGates(),
 		Items: []NewsChange{{Step: record.DesignStepSpec, Changes: record.DesignChanges{
 			VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 3, To: 5}, State: record.DesignChangesRead,
 			Sections: []record.SectionChange{
@@ -545,7 +534,7 @@ func TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason(t *testing.T)
 		"- LEGION-208, in awaiting_person: ": "told nothing while it waits on a person",
 		"- LEGION-209, in implementing: ":    "owed version 5 of the spec document, since version 3, which its phase last took; a task tells its implementer now.",
 		"- LEGION-210, in testing: ":         "owed version 5 of the spec document, since version 4, which its phase last took; the next start of its tester carries it.",
-		"- LEGION-212, in reviewing: ":       "told nothing: the approved version holds the same text as the one it took, apart from ask blocks.",
+		"- LEGION-212, in reviewing: ":       "told nothing: nothing its work serves changed",
 		"- LEGION-213, in planning: ":        "told nothing: its phase already took the approved version.",
 		"- LEGION-214, in admitted: ":        "told nothing: it has not started, and its first phase starts from the approved version.",
 		"- LEGION-215, in held: ":            "told nothing while it is held: the release that moves it back into a phase carries what it is owed then.",
@@ -573,7 +562,7 @@ func TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason(t *testing.T)
 	}
 }
 
-// The root architect's summary (record.AudienceArchitect), where no opening is owed, is two lists,
+// The root architect's summary (record.AudienceArchitect) is two lists,
 // each under a header line naming the tree: the pairs of versions it tells of, each pair once in
 // the order distinctPairs gives (the architect's own spec and Verification document pairs, then
 // the spec pair only its members took), and then every member of the tree, in the order the send
@@ -625,15 +614,11 @@ func TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers(t *testing.T) {
 // A member whose pull request has merged takes no new work, so the summary hands the architect
 // the duty that follows: the work goes to an issue of the tree whose pull request is still open,
 // or to a person. A change to the checks alone still reaches the architect of a merged root, which
-// owes no member anything, and names why each other member is told nothing. Its opening names the
-// approval that opened the gate, the Verification document's, which Dispatch recorded last.
+// owes no member anything, and names why each other member is told nothing.
 func TestTheSummaryGivesTheArchitectTheDutyOfAMergedMember(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(mergedRootSummaryNews())
 	t.Logf("the summary of a merged root:\n%s", text)
-	if first := firstParagraph(text); first != gateOpenedMessage(newsTree, record.DesignStepCriteria, "artifact-checks", 3, 3, nil) {
-		t.Fatalf("the summary owed the opening opens %q, want the opened gate sentence of the criteria's version 3 (artifact-checks) first", first)
-	}
 	merged := newsLine(t, text, "- LEGION-208, in merging: ")
 	for _, want := range []string{"its pull request has merged", "never moves back",
 		"Give the new work to an issue of this tree whose pull request is still open, or `dispatch ask` the person."} {
@@ -666,20 +651,19 @@ func TestTheSummaryNamesAnAcceptingMemberTheArchitectAnswersItself(t *testing.T)
 	}
 }
 
-// A summary sent after a later version closed the gate again tells the architect that a member
-// its news was owed to is told nothing yet, and why: no task carries that news and no start will
-// while the gate is closed, so no line says a task or a start carries it.
-func TestTheSummarySentAfterTheGateClosedAgainTellsAnOwedMemberNothingYet(t *testing.T) {
+// A summary of a member standing in a phase no role works now tells the architect that the member
+// is told nothing yet, and why: the next start of that phase carries what it is owed, so no line
+// says a task or a start carries it now.
+func TestTheSummaryOfAMemberWithNoWorkerTellsItNothingYet(t *testing.T) {
 	t.Parallel()
-	text := RenderNews(closedSummaryNews())
+	text := RenderNews(noWorkerSummaryNews())
 	line := newsLine(t, text, "- LEGION-209, in implementing: ")
-	if want := "told nothing yet: the gate closed again before this was sent; what it is owed goes once a person approves " +
-		"the version now with its reviewer."; !strings.HasSuffix(line, want) {
+	if want := "told nothing yet: no role works its phase now, and the next start of that phase carries what it is owed."; !strings.HasSuffix(line, want) {
 		t.Errorf("the member's line %q does not say %q", line, want)
 	}
-	for _, never := range []string{"the next start of", "a task tells"} {
+	for _, never := range []string{"the next start of its", "a task tells"} {
 		if strings.Contains(text, never) {
-			t.Errorf("the summary sent after the gate closed says %q:\n%s", never, text)
+			t.Errorf("the summary of a member with no worker says %q:\n%s", never, text)
 		}
 	}
 }

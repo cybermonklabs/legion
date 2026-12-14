@@ -38,14 +38,9 @@ func TestAnIssueBeneathAnAcceptedAncestorIsHeldThoughTheParentBetweenThemIsDone(
 	// here only to say what the chain holds.
 	_ = record.Issue{Key: between, Tree: root, Parent: &parentOfChild, Phase: phase.Done}
 
-	approved := 1
 	facts := record.LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{root: {Tree: root, Authority: treelifecycle.AuthorityWorkflow}},
-		Gates: map[string]record.TreeGate{
-			root: {Rows: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {Issue: root, Step: record.DesignStepSpec,
-				LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-				ApprovedMark: record.EventMark{Seq: 3, At: fixedNow.Add(-time.Hour)}}}},
-		},
+		Designed:   map[string]time.Time{root: fixedNow.Add(-time.Hour)},
 	}
 
 	line, _ := record.Waiting(issues, nil, facts)

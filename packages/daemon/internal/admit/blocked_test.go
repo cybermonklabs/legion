@@ -729,11 +729,7 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, root, "A")
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: root, ArtifactID: "artifact-208", LatestVersion: 2}); err != nil {
-			t.Fatalf("seed the root's gate: %v", err)
-		}
-	})
+	seedDesign(t, pool, root, reviewedAt)
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved", intake.DispatchArtifact{
 		Key: root, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: alice}, admission.engine, admission); err != nil {
 		t.Fatalf("approve the root's design: %v", err)
@@ -786,11 +782,7 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 	seedMirror(t, pool, waiting, "todo", blocker)
 	seedMirror(t, pool, child, "todo", blocker)
 	seedMirror(t, pool, blocker, "in_progress")
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: slotted, ArtifactID: "artifact-208", LatestVersion: 2}); err != nil {
-			t.Fatalf("seed the slotted root's gate: %v", err)
-		}
-	})
+	seedDesign(t, pool, slotted, reviewedAt)
 	held := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}, {Issue: waiting, BlockedBy: []string{blocker}}}
 	assertBlocked := func(when string, want []record.BlockedIssue) {
 		t.Helper()

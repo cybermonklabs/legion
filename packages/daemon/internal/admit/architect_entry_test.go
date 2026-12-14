@@ -136,7 +136,7 @@ func assertResumeStart(t *testing.T, pool *pgxpool.Pool, root string, entry int6
 		t.Fatalf("%s's resume start = entry %d carrying %q answering %+v, want entry %d carrying no text and answering %+v: "+
 			"its task is rendered at its send from the wait it answers", root, start.Entry, start.Task, start.Awaiting, entry, waiting)
 	}
-	if sent := startText(t, pool, root, config.DesignGateRootIssues, start); sent != task {
+	if sent := startText(t, pool, root, start); sent != task {
 		t.Fatalf("%s's resume start rendered as its send renders it = %q, want the %q its row keeps: the two are written in one transaction "+
 			"from one record", root, sent, task)
 	}
@@ -269,16 +269,13 @@ func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
 	root := record.Issue{
 		Key: "LEGION-100", Tree: "LEGION-100", Project: testProject, Title: "root", Phase: phase.AwaitingPerson,
 		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Awaiting: &record.Awaiting{GateVersion: 3, Artifact: "artifact-root"},
+		GitHubRepo: "acme/widgets", Awaiting: &record.Awaiting{Ask: "ask-approval"},
 	}
 	putIssue(t, pool, root)
 	seedLifecycle(t, pool, root.Key)
 	takeSlot(t, pool, root.Key)
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
-			t.Fatalf("seed the closed gate: %v", err)
-		}
 		// The row the start that began this wait left: the architect stands on entry 2.
 		if err := records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect,
 			Claim: architectToken(t, root.Key), Entry: 2, EntryTask: "Register your spec.", EntryRaisedAt: handedBackAt}); err != nil {
@@ -294,7 +291,7 @@ func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
 	}
 	row := raisedArchitectRow(t, pool, root.Key, 3)
 	answeredAt := fixedNow
-	answered := record.Awaiting{GateVersion: 3, Artifact: "artifact-root", AnsweredAt: &answeredAt,
+	answered := record.Awaiting{Ask: "ask-approval", AnsweredAt: &answeredAt,
 		AnsweredBy: record.AnsweredByApproval, AnsweredDetail: "version 3",
 		AnsweredDocument: &record.AnsweredDocument{Version: 3, Artifact: "artifact-root", Step: record.DesignStepSpec}}
 	if !sameWait(row.EntryAwaiting, answered) {

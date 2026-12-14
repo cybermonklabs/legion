@@ -315,15 +315,13 @@ func (r *sessionsRun) seed() {
 			if !gated || member.spec == "" {
 				continue
 			}
-			// The opening the architect's row is checked against is read before the gate row is
-			// written, so the probe meets a tree whose gate has never opened.
-			path, err := toldAtFirstOpening(ctx, tx, engine, issues[i], member.spec)
+			// The read the architect's row is checked against is applied before the approval is
+			// recorded, so the probe meets a tree no approval of whose documents the daemon holds.
+			path, err := toldAtFirstApproval(ctx, tx, engine, issues[i], member.spec)
 			if err != nil {
 				return err
 			}
-			if err := r.records.PutGate(ctx, tx, record.DesignGate{
-				Issue: member.key, Step: record.DesignStepSpec, ArtifactID: member.spec, LatestVersion: 1, ApprovedVersion: &one, EverOpened: true,
-			}); err != nil {
+			if err := seedApproved(ctx, tx, r.records, member.key, map[record.DesignStep]string{record.DesignStepSpec: member.spec}, one); err != nil {
 				return err
 			}
 			differs, err := seedArchitectTold(ctx, tx, member.key, path)
@@ -384,25 +382,22 @@ func (r *sessionsRun) seed() {
 				"the seed took them off the outbox", member.key, strings.Join(taken, ", "))
 		}
 		if gated && member.spec != "" {
-			r.note("%s's architect took %s at its tree's first opening, in a row written by hand and the same as the row that opening writes",
+			r.note("%s's architect took %s at its tree's first approval, in a row written by hand and the same as the row that approval writes",
 				member.key, sessionsArchitectTook)
 		}
 	}
 }
 
-// sessionsArchitectTook is what the architect's row of the told record holds of a root whose
-// deployment gates spec once its gate opened at version 1 of the spec: that version, as the row
-// prints it.
+// sessionsArchitectTook is what the architect's row of the told record holds of a root whose project
+// requires approval once a person approved version 1 of its spec: that version, as the row prints
+// it.
 const sessionsArchitectTook = `{"spec": 1}`
 
 // seedArchitectTold writes the architect's row of the told record of root by hand, as its tree's
-// first opening leaves it, and answers how it differs from path, the row that opening writes
-// (toldAtFirstOpening), "" where it does not. The opening takes the row's baseline at the version
-// it approves (workflow's putGateTold), so the approval of version 1 that Dispatch carries is news
-// to nobody. It settles no opening on the row: a tree whose root holds no gate row has no step
-// closed by a row of its own, so its standing gate reads open before the opening as after it, and
-// no opened message goes (tellGateMoved). The seed writes the gate open without that opening, so
-// the start path writes no such row here.
+// first approval leaves it, and answers how it differs from path, the row that approval writes
+// (toldAtFirstApproval), "" where it does not. The first approval of a document fills the row at the
+// version it approves (workflow's architectTookFirst), so the approval of version 1 the seed records
+// is news to nobody.
 func seedArchitectTold(ctx context.Context, tx pgx.Tx, root string, path versionNewsTold) (string, error) {
 	differs, err := seedToldRow(ctx, tx, root, "architect", sessionsArchitectTook, "the architect's told row of "+root, path)
 	if err != nil {
@@ -411,27 +406,26 @@ func seedArchitectTold(ctx context.Context, tx pgx.Tx, root string, path version
 	if len(differs) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("the architect's row of the told record of %s: %s, where the start path writes the row at its tree's first opening, "+
+	return fmt.Sprintf("the architect's row of the told record of %s: %s, where the start path writes the row at its tree's first approval, "+
 		"at version 1 of its spec", root, strings.Join(differs, ", ")), nil
 }
 
-// toldAtFirstOpening is the architect's row of the told record the daemon writes for root at its
-// tree's first opening, read in a savepoint of tx that is rolled back once the row is read
-// (toldInSavepoint). It is read while root holds no gate row, so the tree has never opened. In the
-// savepoint the architect's registration of spec at version 1 is applied as the daemon applies it
-// (workflow.Engine.Apply), carrying the person's approval of that version as register_gate reads it
-// from Dispatch (intake.GateRegistered): that registration opens the gate, which writes the row. It
-// is applied in a fact of its own, settled in the savepoint, as intake's settle applies a fact
-// (workflow.Engine.OpenFact, workflow.Engine.SettleFact).
-func toldAtFirstOpening(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, root record.Issue, spec string) (versionNewsTold, error) {
-	return toldInSavepoint(ctx, tx, "the architect's told row of "+root.Key+" at its first opening", func(probe pgx.Tx) (versionNewsTold, error) {
+// toldAtFirstApproval is the architect's row of the told record the daemon writes for root at the
+// first approval of its spec, read in a savepoint of tx that is rolled back once the row is read
+// (toldInSavepoint). It is read while the daemon holds no approval of root, so no document of the
+// tree has been approved. In the savepoint the approval seed's read of Dispatch is applied as the
+// daemon applies it (workflow.Engine.Apply of intake.ApprovalRead), showing a person's approval of
+// version 1 of spec, which fills the row. It is applied in a fact of its own, settled in the
+// savepoint, as intake's settle applies a fact (workflow.Engine.OpenFact, workflow.Engine.SettleFact).
+func toldAtFirstApproval(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, root record.Issue, spec string) (versionNewsTold, error) {
+	return toldInSavepoint(ctx, tx, "the architect's told row of "+root.Key+" at its first approval", func(probe pgx.Tx) (versionNewsTold, error) {
 		fact := engine.OpenFact(ctx)
-		if _, err := engine.Apply(fact, probe, intake.GateRegistered{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: spec,
-			Version: 1, DispatchVersion: 1, ApprovedVersion: 1}); err != nil {
-			return versionNewsTold{}, fmt.Errorf("register version 1 of the spec of %s, approved: %w", root.Key, err)
+		if _, err := engine.Apply(fact, probe, intake.ApprovalRead{Root: root.Key, Generation: root.Generation,
+			Documents: []intake.ApprovalDocument{{Step: record.DesignStepSpec, ArtifactID: spec, ApprovedVersion: 1}}}); err != nil {
+			return versionNewsTold{}, fmt.Errorf("apply the read of the approval of version 1 of the spec of %s: %w", root.Key, err)
 		}
 		if err := engine.SettleFact(fact, probe); err != nil {
-			return versionNewsTold{}, fmt.Errorf("settle the registration of version 1 of the spec of %s: %w", root.Key, err)
+			return versionNewsTold{}, fmt.Errorf("settle the read of the approval of version 1 of the spec of %s: %w", root.Key, err)
 		}
 		return heldTold(ctx, probe, root.Key, "architect")
 	})

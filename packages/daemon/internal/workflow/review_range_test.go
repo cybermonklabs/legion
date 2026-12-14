@@ -79,7 +79,7 @@ func TestADecidingReviewRecordsTheCommitItRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := applyFacts(t, pool, testEngine(config.DesignGateOff, nil))
 	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
@@ -174,7 +174,7 @@ func TestAReviewThatDecidesNothingRecordsNoCommit(t *testing.T) {
 			if tc.outsideReviewing {
 				standsIn(t, pool, phase.Testing, "testing")
 			}
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply := applyFacts(t, pool, testEngine(config.DesignGateOff, nil))
 			apply("review", tc.review(t, pool, 1, headOne, reviewTestedAt))
 			row := reviewerRow(t, pool)
 			if row.Decision != nil && row.Decision.State != "" {
@@ -199,7 +199,7 @@ func TestAReviewThatDecidesNothingKeepsTheCommitAnEarlierReviewRecorded(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(config.DesignGateOff, nil)
 			apply := applyFacts(t, pool, engine)
 			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
@@ -233,7 +233,7 @@ func TestAPersonsReviewDoesNotMoveTheReviewersCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := applyFacts(t, pool, testEngine(config.DesignGateOff, nil))
 	apply("reviewer-requests-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	backToReviewing(t, apply, 2)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
@@ -279,7 +279,7 @@ func TestAPersonsReviewThatQuotesTheReviewersFooterDoesNotMoveItsCommit(t *testi
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(config.DesignGateOff, nil)
 	apply := applyFacts(t, pool, engine)
 	apply("reviewer-requests-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {

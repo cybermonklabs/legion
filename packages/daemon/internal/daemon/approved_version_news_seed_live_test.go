@@ -205,10 +205,14 @@ func (r *versionNewsLive) seed() {
 	}
 }
 
-// seedTree records tree's members and starts each claim the fixture names on them through the
-// daemon's start path (startRoles), in tx, and answers how each holder row written by hand differs
-// from the row that path writes (seedHolderRow), one entry for each row that differs. Each member's
-// holder row is written before its own start, whose raise leaves a row already there as it stands.
+// seedTree records tree's members, gives each the plan its owner gave (seedPlan), and starts each
+// claim the fixture names on them through the daemon's start path (startRoles), in tx, and answers
+// how each holder row written by hand differs from the row that path writes (seedHolderRow), one
+// entry for each row that differs. Each member is recorded at admitted, where a run with its plan
+// still to start stands, and then in its own phase, so the plan's one task stands at the step that
+// runs as that phase (recordtest.SeedAt). A member the fixture gives no plan (versionNewsNoPlan) is
+// a root whose own first phase has not started. Each member's holder row is written before its own
+// start, whose raise leaves a row already there as it stands.
 func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, tree *versionNewsTree, told bool, number *int64) ([]string, error) {
 	issues := make([]record.Issue, len(tree.members))
 	for i, member := range tree.members {
@@ -227,8 +231,22 @@ func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workf
 			issue.Parent = &parent
 		}
 		issues[i] = issue
-		if _, err := seedIssueAt(ctx, tx, r.records, issue, seededPhase(member.phase, member.roles)); err != nil {
+		if _, err := seedIssueAt(ctx, tx, r.records, issue, phase.Admitted); err != nil {
 			return nil, err
+		}
+		if member.task != versionNewsNoPlan {
+			giver, err := claim.NewToken(r.project, tree.root().key, claim.RoleArchitect)
+			if err != nil {
+				return nil, err
+			}
+			if err := seedPlan(ctx, tx, r.records, issue, giver, tree.plan, versionNewsPlanSteps, tree.serves(member)); err != nil {
+				return nil, err
+			}
+		}
+		if at := seededPhase(member.phase, member.roles); at != phase.Admitted {
+			if _, err := seedIssueAt(ctx, tx, r.records, issue, at); err != nil {
+				return nil, err
+			}
 		}
 		if member.phase != phase.Admitted {
 			*number++
@@ -407,14 +425,14 @@ func seedToldRow(ctx context.Context, tx pgx.Tx, issue, audience, versions, what
 	return seeded.differences(path), nil
 }
 
-// seedHolderRow writes member's holder row of the told record by hand, at version 1 of each
-// document tree registers (toldVersions), and answers how it differs from the row the daemon's
-// start path writes for the same holder, "" where it does not. member's own start comes after it
+// seedHolderRow writes member's holder row of the told record by hand, at version 1 of each design
+// document of its tree (toldVersions), and answers how it differs from the row the daemon's start
+// path writes for the same holder, "" where it does not. member's own start comes after it
 // (seedTree), and its raise leaves a row already there as it stands.
 //
 // The start path's row is read in a savepoint rolled back once the row is read
-// (toldByStartPath), because the state it is written for cannot be seeded: the tree's gate
-// approved at version 1 of each of those documents, which each step opens itself after the boot.
+// (toldByStartPath), because the state it is written for cannot be seeded: the tree's documents
+// approved at version 1, which each step's own approval records after the boot.
 func (r *versionNewsLive) seedHolderRow(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, tree *versionNewsTree, root, member record.Issue) (string, error) {
 	path, err := r.toldByStartPath(ctx, tx, engine, tree, root, member)
 	if err != nil {
@@ -427,46 +445,44 @@ func (r *versionNewsLive) seedHolderRow(ctx context.Context, tx pgx.Tx, engine *
 	if len(differs) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("tree %s, the holder row of %s: %s, where the start path writes the row for a holder while its tree's gate stands "+
+	return fmt.Sprintf("tree %s, the holder row of %s: %s, where the start path writes the row for a holder while its tree's documents stand "+
 		"approved at version 1", tree.name, member.Key, strings.Join(differs, ", ")), nil
 }
 
-// toldByStartPath is the holder row the daemon's start path writes for member while tree's gate
-// stands approved at version 1 of each document tree registers, read in a savepoint of tx that is
-// rolled back once the row is read (toldInSavepoint), so nothing of it stays. In the savepoint it
-// writes the gate rows a person's approval of each of those versions leaves on root, then raises a
-// worker's entry on member (workflow's Engine.enter, through Engine.StartPromotedWorker), which
-// writes the row from the gate as it stands. The worker is the planner, the holder of every
-// issue's first working phase: its raise writes the row, and each later holder of the issue
-// inherits it.
+// toldByStartPath is the holder row the daemon's start path writes for member while every design
+// document of tree stands approved at version 1, read in a savepoint of tx that is rolled back once
+// the row is read (toldInSavepoint), so nothing of it stays. In the savepoint it records the
+// approval of each of those documents on root (seedApproved), then raises a worker's entry on
+// member (workflow's Engine.enter, through Engine.StartPromotedWorker), which writes the row from
+// the approvals as they stand. The worker is the implementer, the first step of every member's
+// plan: its raise writes the row, and each later holder of the issue inherits it.
 func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, tree *versionNewsTree, root, member record.Issue) (versionNewsTold, error) {
 	return toldInSavepoint(ctx, tx, "the start path's holder row of "+member.Key, func(probe pgx.Tx) (versionNewsTold, error) {
-		approved := 1
+		documents := map[record.DesignStep]string{}
 		for _, step := range tree.steps() {
-			artifact := tree.spec
+			documents[step] = tree.spec
 			if step == record.DesignStepCriteria {
-				artifact = tree.verification
-			}
-			if err := r.records.PutGate(ctx, probe, record.DesignGate{Issue: root.Key, Step: step, ArtifactID: artifact, LatestVersion: 1,
-				ApprovedVersion: &approved}); err != nil {
-				return versionNewsTold{}, err
+				documents[step] = tree.verification
 			}
 		}
-		planning := member
-		planning.Phase = phase.Planning
-		if _, err := seedIssueAt(ctx, probe, r.records, planning, phase.Planning); err != nil {
-			return versionNewsTold{}, fmt.Errorf("stand %s at planning for the planner's start: %w", member.Key, err)
+		if err := seedApproved(ctx, probe, r.records, root.Key, documents, 1); err != nil {
+			return versionNewsTold{}, err
+		}
+		implementing := member
+		implementing.Phase = phase.Implementing
+		if _, err := seedIssueAt(ctx, probe, r.records, implementing, phase.Implementing); err != nil {
+			return versionNewsTold{}, fmt.Errorf("stand %s at implementing for the implementer's start: %w", member.Key, err)
 		}
 		fact := engine.OpenFact(ctx)
-		s, err := engine.PromotedScope(fact, probe, planning, claim.RolePlanner)
+		s, err := engine.PromotedScope(fact, probe, implementing, claim.RoleImplementer)
 		if err != nil {
-			return versionNewsTold{}, fmt.Errorf("read the scope the planner of %s starts on: %w", member.Key, err)
+			return versionNewsTold{}, fmt.Errorf("read the scope the implementer of %s starts on: %w", member.Key, err)
 		}
-		if _, err := engine.StartPromotedWorker(fact, probe, s, claim.RolePlanner, false, nil); err != nil {
-			return versionNewsTold{}, fmt.Errorf("raise the planner's entry on %s: %w", member.Key, err)
+		if _, err := engine.StartPromotedWorker(fact, probe, s, claim.RoleImplementer, false, nil); err != nil {
+			return versionNewsTold{}, fmt.Errorf("raise the implementer's entry on %s: %w", member.Key, err)
 		}
 		if err := engine.SettleFact(fact, probe); err != nil {
-			return versionNewsTold{}, fmt.Errorf("settle the fact that raised the planner's entry on %s: %w", member.Key, err)
+			return versionNewsTold{}, fmt.Errorf("settle the fact that raised the implementer's entry on %s: %w", member.Key, err)
 		}
 		return heldTold(ctx, probe, member.Key, "holder")
 	})
