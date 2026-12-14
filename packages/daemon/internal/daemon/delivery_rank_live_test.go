@@ -41,6 +41,10 @@ type deliveryRankProof struct {
 	root, broker, legion, baseRoot, baseLegion, baseDispatch string
 	baseStandin, baseContract, seedRepo, seedSHA             string
 	daemonLog, dispatchLog                                   io.Writer
+
+	// rankLines is what the running step made that writes or carries the delivery-rank lines
+	// (rankLineRegistry), which checkRankLines reads after the step.
+	rankLines *rankLineRegistry
 }
 
 type rankStep struct {
@@ -101,6 +105,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-release-read-stale", false, true, func(p *deliveryRankProof) { p.releaseRead("stale") }},
 		{"c-release-read-clear", false, true, func(p *deliveryRankProof) { p.releaseRead("clear") }},
 		{"c-release-read-no-list", false, true, func(p *deliveryRankProof) { p.releaseRead("no-list") }},
+		{"c-decision-lines", false, false, (*deliveryRankProof).rankDecisionLines},
 	}
 	if filter := os.Getenv("DELIVERY_RANK_STEPS"); filter != "" {
 		picks := strings.Split(filter, ",")
@@ -125,7 +130,9 @@ func TestDeliveryRankLive(t *testing.T) {
 		ok := t.Run(step.name, func(t *testing.T) {
 			run := p
 			run.liveProof = liveProof{t: t}
+			run.rankLines = newRankLineRegistry(t)
 			run.step(step.name, func() { step.run(&run) })
+			run.step(step.name+": the rank lines", run.checkRankLines)
 		})
 		if !ok {
 			t.Fatalf("FAIL %s: see the step's assertions and the daemon and Dispatch logs", step.name)
@@ -181,6 +188,7 @@ func (b *rankBoardRig) project(letter, setting string, cap int) *rankProject {
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
 	r := &rankProject{personHandoverRig: &personHandoverRig{t: t, baseURL: b.server.base, cfg: cfg, pool: pool, logs: &syncBuffer{}, github: admissionIssuesGitHub(t), architects: map[string]rigArchitect{}, daemonLog: b.daemonLog}, board: b}
+	b.rankLines.addProject(r)
 	if setting == rankBoard {
 		r.setOrder(setting)
 	}
