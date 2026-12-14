@@ -1685,8 +1685,9 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 				if uAns.status != http.StatusOK || uAns.header.Get("Preference-Applied") != wbRecipientPreference || !bytes.HasSuffix(uAns.body, []byte{'\n'}) {
 					t.Errorf("unkeyed 204 (%s) envelope mismatch: status=%d pref=%q trailingLF=%t", pref, uAns.status, uAns.header.Get("Preference-Applied"), bytes.HasSuffix(uAns.body, []byte{'\n'}))
 				}
-				var env map[string]any
-				if err := json.Unmarshal(uAns.body, &env); err != nil || env["value"] != nil {
+				decoded, err := decodeStrictJSON(uAns.body)
+				env, ok := decoded.(map[string]any)
+				if err != nil || !ok || env["value"] != nil {
 					t.Errorf("unkeyed 204 (%s) expected {value:null,write_recipients:...}: err=%v", pref, err)
 				} else if err := validateWriteRecipientsSchema(env["write_recipients"]); err != nil {
 					t.Errorf("unkeyed 204 (%s) invalid write_recipients: %v", pref, err)
