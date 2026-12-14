@@ -164,7 +164,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		pool, admission, binding, _ := setup(t, false, true)
 		signOffForKeptSlot(t, pool, admission, work)
 		standsIn(t, pool, work, phase.Retro, "the approved member queued its retro start")
-		pwApplied(t, pool, admission, "dispatch", "park-tree", status(pathsRoot, "backlog", 2))
+		pwApplied(t, pool, admission, "dispatch", "park-tree", status(pathsRoot, "icebox", 2))
 		assertLiveApproval(t, pool, work, binding)
 		assertSlots(t, pool, []record.Slot{{Issue: competitor, Index: 0, AdmittedAt: fixedNow}})
 		// Parking drops the original start with the member's suspended claims. Queue a
@@ -188,7 +188,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 	t.Run("a leave followed by a rerun", func(t *testing.T) {
 		t.Run("park and rerun a root", func(t *testing.T) {
 			pool, admission, _, _ := setup(t, false, false)
-			pwApplied(t, pool, admission, "dispatch", "park-approved-issue", status(work, "backlog", 2))
+			pwApplied(t, pool, admission, "dispatch", "park-approved-issue", status(work, "icebox", 2))
 			standsIn(t, pool, work, phase.Done, "the issue left the workflow")
 			assertEndedApproval(t, pool, work, "the issue left, before the rerun clears its generation")
 			pwApplied(t, pool, admission, "dispatch", "rerun-approved-issue", status(work, "todo", 3))
@@ -213,7 +213,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 				standsIn(t, pool, work, phase.Merging, "the approved member is ready to merge")
 				assertBindingEndsStart(t, pool, work, phase.Merging, true)
 				if tc.lingers {
-					pwApplied(t, pool, admission, "dispatch", "park-tree-before-merge", status(pathsRoot, "backlog", 2))
+					pwApplied(t, pool, admission, "dispatch", "park-tree-before-merge", status(pathsRoot, "icebox", 2))
 				}
 				assertLiveApproval(t, pool, work, binding)
 				pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{
@@ -298,7 +298,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			assertLiveApproval(t, pool, work, binding)
 			assertSlots(t, pool, []record.Slot{{Issue: competitor, Index: 0, AdmittedAt: fixedNow}})
 			assertBindingEndsStart(t, pool, competitor, phase.Implementing, true)
-			pwApplied(t, pool, admission, "dispatch", "competitor-leaves", status(competitor, "backlog", 2))
+			pwApplied(t, pool, admission, "dispatch", "competitor-leaves", status(competitor, "icebox", 2))
 			assertSlots(t, pool, []record.Slot{{Issue: work, Index: 0, AdmittedAt: fixedNow}})
 			runBranchRows(t, pool, work)
 			assertBindingEndsStart(t, pool, work, phase.Retro, true)

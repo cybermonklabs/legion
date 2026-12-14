@@ -294,8 +294,8 @@ func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
 	runningTree(t, pool, false)
 	takeSlot(t, pool, rmImplementing)
 	pause := pauseTestProject(t, pool, fixedNow)
-	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	apply(t, pool, admission, "root-icebox", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "icebox", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 	tree := map[string]bool{}
 	for _, slot := range slots(t, pool) {
 		if slot.Issue == rmRoot || slices.Contains(rmMembers, slot.Issue) {
