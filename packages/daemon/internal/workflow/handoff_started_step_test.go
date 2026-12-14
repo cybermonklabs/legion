@@ -26,7 +26,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 			seedAt(t, pool, issue, issue.Phase)
 			token := seedPhaseWorker(t, pool, issue.Key, claim.RoleTester, "")
 			// The tester's run of its step raised entry 1 with its task, the durable start
-			// (ranUnreported), but where the case names no entry or no task.
+			// (the workflow core's ranUnreported), but where the case names no entry or no task.
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token})
 			switch which {
 			case "no entry":

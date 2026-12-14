@@ -3,7 +3,7 @@ package workflow
 // Two tasks of one plan stand at step at one time, each at a step of its own role the deployment
 // defines, and a merge forward of one task's pull request reaches that task's step alone: the ask's
 // hold and its landed message go to that task's agent (mergeForward, mergeForwardLanded), the
-// completion fence tells that agent alone to wait (mergedForwardRefusal), and the ready of a launch
+// completion fence tells that agent alone to wait (the workflow core's mergedForwardRefusal), and the ready of a launch
 // holds that agent again, and no agent of the other task (holdSentWorker). The worker of a place
 // is selected from the task's stored run (record.Issue.RunWorkerAt with the pull request's task);
 // the other task's step runs first in task id order.
