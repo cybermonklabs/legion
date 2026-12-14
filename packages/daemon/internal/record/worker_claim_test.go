@@ -293,14 +293,6 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 			claimOf:   func(p OutboxPayload) claim.Token { return p.(ControllerNotice).Claim },
 			roundTrip: ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: keyed, Reason: reason},
 		},
-		{
-			name:      "a phase-ended message",
-			kind:      OutboxKindPhaseEnded,
-			named:     `{"role":"tester","from":"testing","to":"awaiting_children","reason":"` + children + `","claim":"` + string(keyed) + `"}`,
-			unnamed:   `{"role":"tester","from":"testing","to":"awaiting_children","reason":"` + children + `"}`,
-			claimOf:   func(p OutboxPayload) claim.Token { return p.(PhaseEnded).Claim },
-			roundTrip: PhaseEnded{Role: claim.RoleTester, Claim: keyed, From: phase.Testing, To: phase.AwaitingChildren, Reason: children},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			named, err := DecodeOutboxPayload(OutboxRow{ID: 1, Issue: "LEGION-208", Kind: tc.kind, Payload: json.RawMessage(tc.named)})
@@ -360,10 +352,6 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 		}},
 		{"the controller's provider-errors notice", func(named claim.Token) OutboxPayload {
 			return ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: named, Reason: "6 turns in a row ended in a provider error"}
-		}},
-		{"a phase-ended message", func(named claim.Token) OutboxPayload {
-			return PhaseEnded{Role: claim.RoleTester, Claim: named, From: phase.Testing, To: phase.AwaitingChildren,
-				Reason: "these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

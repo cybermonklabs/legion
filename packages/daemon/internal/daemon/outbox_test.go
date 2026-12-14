@@ -1224,7 +1224,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		recipient store.NoReaderRecipient
 	}{
 		{"a hook prompt", record.OutboxKindHookPrompt, queueHookPrompt, ""},
-		{"a phase-ended message", record.OutboxKindPhaseEnded, queuePhaseEnded, ""},
 		{"the review round cap's prompt", record.OutboxKindCapPrompt, queueCapPrompt, ""},
 		{"an architect's notice", record.OutboxKindNotice, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 			return queueNotice(t, listener, supervise.StateWorking, "ses_live")
@@ -1545,16 +1544,6 @@ func queueHookPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, s
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
 }
 
-// queuePhaseEnded queues the phase-ended message of a tester whose testing phase the admission pass
-// ended (endedByTheWait), as phase_ended_test.go queues it, and answers the runner, the row's id and
-// the tester's topic.
-func queuePhaseEnded(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, _, pool := hookRunner(t, listener.publisher)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
-}
-
 // queueCapPrompt queues the review round cap's prompt to LEGION-208's reviewer, the row
 // cap_prompt_test.go's move writes for each agent of the task, on a runner over the issue in
 // reviewing as that test makes one, and answers the runner, the row's id and the reviewer's topic.
@@ -1791,9 +1780,8 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		// The merger's message that its pull request left the queue, and a merge forward's message.
 		record.OutboxKindMergeQueueRemoval: true,
 		record.OutboxKindMergeForward:      true,
-		// The kept messages to one worker: a hook's words, the end of its phase and a review cap.
+		// The kept messages to one worker: a hook's words and a review cap.
 		record.OutboxKindHookPrompt: true,
-		record.OutboxKindPhaseEnded: true,
 		record.OutboxKindCapPrompt:  true,
 		// A message to one claim's role, and an update round's ask to a role in the issue's pod.
 		record.OutboxKindRoleMessage: true,

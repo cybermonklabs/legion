@@ -5,12 +5,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // acceptPhase moves the root of the status harness's tree into at, the phase that makes it an
@@ -50,29 +47,5 @@ func personsBacklog(t *testing.T, h *harness, handlers []intake.Handler, statuse
 	if got := recordedChild(t, h, key); got == nil || got.Phase != phase.Done || got.Status != "backlog" || got.LastDispatchSeq != shown.LastSeq {
 		t.Fatalf("%s after a person's backlog = %#v, want it out of the workflow at phase done, status backlog, at the write's sequence %d",
 			key, got, shown.LastSeq)
-	}
-}
-
-// The ancestor record.AcceptedAncestorOf finds over the tree is the nearest issue above the child
-// in retro or merging, found by walking past a parent that is already done.
-func TestTheAcceptedAncestorIsFoundByWalkingThePartlyDoneChain(t *testing.T) {
-	h, _, _ := statusHarness(t)
-	acceptPhase(t, h, statusRoot, phase.Merging)
-	acceptPhase(t, h, statusChild, phase.Done)
-	parent := statusChild
-	h.recordIssue(record.Issue{Key: "LEGION-300", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: statusRoot, Parent: &parent, Project: testDispatchProject, Title: "grandchild", Phase: phase.Admitted,
-		Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 7})
-
-	var ancestor string
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		ancestor, err = record.AcceptedAncestorOf(context.Background(), record.NewStore(), tx, statusRoot, "LEGION-300", "")
-		return err
-	}); err != nil {
-		t.Fatalf("read the accepted ancestor: %v", err)
-	}
-	if ancestor != statusRoot {
-		t.Fatalf("the accepted ancestor of the grandchild = %q, want %s", ancestor, statusRoot)
 	}
 }

@@ -25,8 +25,7 @@ import (
 // heldChildHarness is the daemon's own handler chain (the mirror, the engine, admission) behind
 // the architect's routes, as statusHarness builds it, over the tree this proof needs: the root
 // LEGION-208 stands in retro, its own reviewed head accepted, and its child LEGION-209 is the
-// labelled issue a person moved to todo there, which the daemon records at admitted and holds
-// (record.HeldUnderAccepted).
+// labelled issue a person moved to todo there, which the daemon records at admitted.
 func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)

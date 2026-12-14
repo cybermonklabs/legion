@@ -709,7 +709,8 @@ type Admission struct {
 	// (record.Issue.ReleasedForWaitAt, admit.releaseSlotsForWaits). It stands in `waiting` and
 	// `blocked`, unlike a parked issue, which stands in none of the three lists. Not every wait
 	// releases a slot. In particular, under the daemon's rule a wait in accepting, retro or
-	// merging gives no slot back (blockers.waitsOf).
+	// merging gives no slot back, save a wait in accepting on the open children the sign-off waits
+	// for (blockers.waitsOf).
 	Active []string `json:"active"`
 	// Waiting is the admission line. Dispatch's decision orders the bands and the new starts
 	// in each band. Within a band, returned work comes first, oldest first. Without a current

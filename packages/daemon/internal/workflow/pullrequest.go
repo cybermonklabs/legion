@@ -1284,9 +1284,8 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 		return nil, err
 	}
 	// Choose the row from the whole issue entering verifying with no hold, as storeEnteredWait
-	// reads it after the move's write. In merging it is still accepted (record.Accepted), which
-	// hides an admitted descendant (record.HeldUnderAccepted) that must count on entry into verifying.
-	// Read from this entry's time, so no read made before the merge counts (D4).
+	// reads it after the move's write. Read from this entry's time, so no read made before the
+	// merge counts (D4).
 	entering := s.issue
 	entering.Phase, entering.Hold = phase.Verifying, nil
 	chosen, err := e.closeWaitFrom(ctx, tx, entering, now)

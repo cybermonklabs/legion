@@ -1114,8 +1114,8 @@ export function createLegionTool(deps: {
         "parent evidence: it defines the tester, reviewer and integration-only implementation routes, and who independently " +
         "decides the checks. It also covers a parent that already merged and each check's current placement rules. " +
         "For issues beneath it still in the workflow, follow these steps. " +
-        "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
-        "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
+        "Run each one to done, then sign off again; while you wait, a parent whose plan has one task stays in accepting and " +
+        "gives its admission slot back so its children can start. In a plan of several tasks a child binds no task and holds no sign-off. " +
         "A child closes from its merge and its checks. You write no status on a child, and the daemon sets such a write back. " +
         "To cancel, defer or redistribute a child, ask the controller (escalate) or a person. " +
         "Hold the acceptance until each such child closes or the controller or a person moves it. " +

@@ -587,14 +587,17 @@ var strandedStates = []EnumeratedValue{
 // issue at step is served as implementing (shaping.go's withoutDeploymentRoles). The list is
 // written out value by value, sorted by value, as waitAnswers is.
 //
-// A removed value needs no serving-down, which is why no row below records `awaiting_merge` at
-// any contract. This table records each value's arrival (`Since`) and nothing else, and the one
-// question it answers is whether this daemon emits a value an older reader's enumeration does
-// not carry. A value's absence from a body is not observable: a reader below 86 whose own enum
-// still names `awaiting_merge` refuses nothing for never meeting it, as it refuses nothing for
-// an `omitempty` key no issue carries. So a value leaves this list the day the enumeration of
-// this daemon's own contract drops it, and every other value's row stays where it is. The list
-// stays literal for that reason: `integrating` and `unrecorded` are no phase.Phase constant.
+// A value removed before the frozen records began (contract-shapes.json, written first at contract
+// 193) needs no serving-down, which is why no row below records `awaiting_merge` at any contract.
+// This table records each value's arrival (`Since`) and nothing else, and the one question it
+// answers is whether this daemon emits a value an older reader's enumeration does not carry. A
+// value's absence from a body is not observable: a reader below 86 whose own enum still names
+// `awaiting_merge` refuses nothing for never meeting it, as it refuses nothing for an `omitempty`
+// key no issue carries. A value removed since stays in its list: each contract's record holds it,
+// TestTheRecordSetIsOneRecordPerAnswerPerContract holds this table to those records, and a frozen
+// record changes only with a `Correction:` paragraph (.github/scripts/check-daemon-api-contract.sh,
+// rule 6), as `decisions` stays in designSteps and `accepted_ancestor` in heldReasons. The list
+// stays literal: `integrating` and `unrecorded` are no phase.Phase constant.
 var phases = []EnumeratedValue{
 	{Value: "accepting", Since: ServingFloor},
 	{Value: "admitted", Since: ServingFloor},
@@ -681,7 +684,10 @@ var lineKinds = []EnumeratedValue{
 // reading record.HeldReasons, because a word added to the ladder later arrives at its own
 // contract.
 var heldReasons = []EnumeratedValue{
-	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
+	// The daemon writes `accepted_ancestor` no longer: the hold it named is deleted. It stays for
+	// the reason a value removed since the frozen records began stays (phases says why): 31 of
+	// those records hold it, and LEGION_HELD_REASONS still parses it.
+	{Value: "accepted_ancestor", Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
 	{Value: string(record.HeldAtWork), Since: heldContract},
 	{Value: string(record.HeldChildrenBeforeRetro), Since: OwnerPlanContract},

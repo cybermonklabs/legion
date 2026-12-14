@@ -52,8 +52,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		reach func(t *testing.T)
 	}{
 		{"Engine.suspend names the second claim of a role in a suspend row", suspendReachesSecondClaim},
-		{"the retire_task of the admission pass names the second claim that works the step", retireTaskReachesSecondClaim},
-		{"queuedReadmission keeps the re-admission of the second claim's held start", queuedReadmissionReachesSecondClaim},
 		{"step_stop names the second claim that works the stopped step", stepStopReachesSecondClaim},
 		{"lookStart names the second claim that works the check's step in its start row", lookStartReachesSecondClaim},
 		{"retireLook names the second claim that works the check's step in its retire_look row", lookRetirementReachesSecondClaim},
@@ -198,78 +196,6 @@ func suspendReachesSecondClaim(t *testing.T) {
 	}
 	if !rowNamesClaim(t, pool, issue.Key, "suspend", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: Engine.suspend must reach every claim of the role", issue.Key, second)
-	}
-}
-
-// retireTaskReachesSecondClaim seeds a root in implementing with an open Dispatch child, whose
-// implementer step's open run a numbered agent works, and checks that the
-// admission pass's stop (StopForChildren) enqueues a retire_task row naming that claim. A read
-// narrowed to the role's own token would name it in no row, and the numbered agent would run on.
-func retireTaskReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRootOf(t, pool, "LEGION-208", phase.Implementing)
-	second := walkSecondAgent(t, root.Key, claim.RoleImplementer)
-	seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 1, second)
-	seedEntry(t, pool, root.Key, claim.RoleImplementer, record.RunEntry{Entry: 1}, stepClock)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, root.Key)
-		if err != nil {
-			return err
-		}
-		moved, err := engine.StopForChildren(ctx, tx, *issue, []record.OpenChild{{Key: "LEGION-209", Status: "todo"}}, nil)
-		if err == nil && !moved {
-			t.Fatalf("the stop left %s in %s, want it moved to awaiting_children", root.Key, issue.Phase)
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("the stop of %s for LEGION-209: %v", root.Key, err)
-	}
-	if !rowNamesClaim(t, pool, root.Key, "retire_task", second) {
-		t.Fatalf("no retire_task row of %s names the second claim %s: the stop must name the claim that works the step", root.Key, second)
-	}
-}
-
-// queuedReadmissionReachesSecondClaim seeds a root in implementing whose implementer step a
-// numbered agent works (its open run names the implementer-2 claim), with that claim's start of
-// implementing queued under a person's re-admission and naming its own claim, as started and
-// StartPromotedWorker queue it, and an open Dispatch child. The admission pass's stop
-// (StopForChildren) holds the start, and the hold keeps its re-admission (queuedReadmission) for
-// the return's start. A read of the queued start by the role's own token matches no row of the
-// second claim, so the hold would keep no re-admission, and the return's start of the numbered
-// agent would wait out the hour of its failed launches.
-func queuedReadmissionReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRootOf(t, pool, "LEGION-208", phase.Implementing)
-	second := walkSecondAgent(t, root.Key, claim.RoleImplementer)
-	seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 1, second)
-	seedEntry(t, pool, root.Key, claim.RoleImplementer, record.RunEntry{Entry: 1}, stepClock)
-	readmission := record.Readmission{Issue: root.Key, Seq: 7}
-	seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer, Claim: second,
-		Generation: root.GenerationOf("start", claim.RoleImplementer), Phase: phase.Implementing, Entry: 1, Task: "implement",
-		Readmission: &readmission})
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, root.Key)
-		if err != nil {
-			return err
-		}
-		moved, err := engine.StopForChildren(ctx, tx, *issue, []record.OpenChild{{Key: "LEGION-209", Status: "todo"}}, nil)
-		if err == nil && !moved {
-			t.Fatalf("the stop left %s in %s, want it moved to awaiting_children", root.Key, issue.Phase)
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("the stop of %s for LEGION-209: %v", root.Key, err)
-	}
-	held := storedIssue(t, pool, root.Key)
-	if held.ChildrenWait == nil || held.ChildrenWait.Readmission == nil || *held.ChildrenWait.Readmission != readmission {
-		t.Fatalf("%s's hold for its children = %+v, want it keeping the re-admission %+v of the queued start of the second claim %s: "+
-			"the stop must read the start of the claim that works the step", root.Key, held.ChildrenWait, readmission, second)
 	}
 }
 

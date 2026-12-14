@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -256,23 +257,33 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 	})
 }
 
-// A pass that moves a started parent into awaiting_children for its open Dispatch child
-// (childrenWaits) frees the parent's slot on that same pass, by the release of an issue whose
-// phase keeps none (releaseSlots), and its record line gives that slot taken back for the
-// children wait: the parent waits on its open children, and stands past no review.
-func TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait(t *testing.T) {
+// A move of a started parent into awaiting_children for its open Dispatch child, here the
+// tester's fail, frees the parent's slot on the pass of that move's fact, by the release of an
+// issue whose phase keeps none (releaseSlots), and its record line gives that slot taken back for
+// the children wait: the parent waits on its open children, and stands past no review.
+func TestAMoveIntoAwaitingChildrenTakesTheParentsSlotBackForTheChildrenWait(t *testing.T) {
 	t.Parallel()
 	const parent, child = "ACME-13", "ACME-14"
 	pool := migratedPool(t)
 	var logged bytes.Buffer
 	admission := ruledAdmission(t, 1, record.MainRule, slog.New(slog.NewJSONHandler(&logged, nil)))
-	seedSlottedInPhase(t, pool, acmeProject, parent, "a", phase.Implementing, nil)
+	seedSlottedInPhase(t, pool, acmeProject, parent, "a", phase.Testing, nil)
+	seedPullRequest(t, pool, parent, 42, record.PullRequestOpen)
 	openChild(t, pool, child, parent)
+	project, err := claim.ProjectToken(acmeProject)
+	if err != nil {
+		t.Fatalf("project token of %s: %v", acmeProject, err)
+	}
+	tester, err := claim.NewToken(project, parent, claim.RoleTester)
+	if err != nil {
+		t.Fatalf("claim token of the tester of %s: %v", parent, err)
+	}
 
-	tickThrough(t, pool, admission, "the pass")
+	applyThrough(t, pool, admission, "api", "the tester's fail", intake.HandoffComplete{Generation: 1, Issue: parent, Role: claim.RoleTester,
+		Claim: tester, Summary: "a check failed", Verdict: "fail", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1})
 
 	if got := issue(t, pool, parent).Phase; got != phase.AwaitingChildren {
-		t.Fatalf("%s after the pass = %s, want awaiting_children: its open child %s holds it", parent, got, child)
+		t.Fatalf("%s after the tester's fail = %s, want awaiting_children: its open child %s holds the start of implementing", parent, got, child)
 	}
 	want := []passRecord{{Slots: 0, Cap: 1, Taken: []record.SlotTaken{{Issue: parent, Reason: record.TakenChildrenWait}}}}
 	if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) {

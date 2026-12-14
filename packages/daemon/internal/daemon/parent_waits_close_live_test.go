@@ -390,14 +390,14 @@ func (r *parentWaitsCloseLive) noParentEffects(mark int64) {
 		if err := rows.Scan(&id, &kind, &payload); err != nil {
 			r.t.Fatalf("read a durable parent effect: %v", err)
 		}
-		forbidden := kind == record.OutboxKindPhaseEnded
+		forbidden := false
 		switch kind {
 		case record.OutboxKindSupervise:
 			var request record.SuperviseRequest
 			if err := json.Unmarshal(payload, &request); err != nil {
 				r.t.Fatal(err)
 			}
-			forbidden = request.Op == "retire_task" || request.Op == "issue_close" || request.Op == "tree_close" ||
+			forbidden = request.Op == "issue_close" || request.Op == "tree_close" ||
 				request.Op == "suspend" || request.Op == "step_stop" || request.Op == "start" && request.Role == claim.RoleImplementer
 		case record.OutboxKindNotice:
 			var notice record.Notice

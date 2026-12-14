@@ -685,7 +685,7 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, false, fixedNow); err != nil {
 			return err
 		}
 		return admission.SettleFact(ctx, tx)
@@ -769,7 +769,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 		if err != nil {
 			return err
 		}
-		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, false, fixedNow); err != nil {
 			return err
 		}
 		return admission.SettleFact(ctx, tx)

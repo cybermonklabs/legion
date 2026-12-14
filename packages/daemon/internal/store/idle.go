@@ -24,8 +24,7 @@ type builtSQL string
 
 // idleWaitingKinds are the outbox kinds that reach a role's own session, which is what "a task, a
 // notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
-// task it carries, a stop), an architect's notice, the message that tells a parent's worker the
-// admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
+// task it carries, a stop), an architect's notice, the words a hook fired on a move
 // back puts in front of a role (record.HookPrompt), the review round cap's prompt to an agent of a
 // task (record.CapPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
@@ -49,7 +48,7 @@ type builtSQL string
 // role message's row waits for a session to hold its role until its hour ends (the daemon's
 // keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for that wait only while
 // its claim is one this pod answers (idleWaitingRow).
-var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
+var idleWaitingKinds = []string{"supervise", "notice", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
 	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
@@ -120,9 +119,9 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // (`outbox.payload->>'claim'`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on its
 // agent's step when the cap was reached, which can be another role's claim, as the planner's can
 // work the implementer's step. A later change of the role's run does not move it, and the pause's
-// read of the row names the same claim (record's pauseHeldClaim). For a hook prompt and a
-// phase-ended message it is the claim the daemon's executor delivers it to (record.ClaimOrOwn):
-// the claim the row names (record.HookPrompt.Claim, record.PhaseEnded.Claim), which a writer
+// read of the row names the same claim (record's pauseHeldClaim). For a hook prompt it is the
+// claim the daemon's executor delivers it to (record.ClaimOrOwn): the claim the row names
+// (record.HookPrompt.Claim), which a writer
 // names wherever it is not the role's own token, else the role's own claim, whose token names the
 // role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
 // that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
@@ -134,7 +133,7 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // Another project's operator spawn can make a claim of the issue under that project's token,
 // which this pod does not answer, so such a claim holds no pod. The idle rule leaves such a row out
 // (idleWaitingRow).
-const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt', 'phase_ended') and not exists (select 1 from claims c
+const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
 		and c.token = coalesce(outbox.payload->>'claim',
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))

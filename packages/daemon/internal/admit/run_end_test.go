@@ -383,14 +383,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
 				}
 			}}},
-		"ControllerTick": {
-			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
-			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
-			// moves it to awaiting_children, which runs no step (dispatch://INFRA-3320 R9).
-			{name: "an open child stops a member in the middle of its phase", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
-				spMirror(t, pool, "LEGION-777", "todo", planning, 1)
-			}, source: "controller", fact: intake.ControllerTick{}, leaves: planning},
-		},
+		"ControllerTick": {{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}}},
 	}
 	kinds := appliedFactKinds(t)
 	for _, kind := range kinds {

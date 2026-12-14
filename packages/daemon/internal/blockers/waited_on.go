@@ -30,10 +30,10 @@ const ReadFanout = 25
 // for nothing, as promotion admits it whatever its links say and nothing consults the answer
 // (Exempt), and the keys come out in that judgement's own order, by the issue waiting on them.
 // Then come the open children of every other started parent (record.LineFacts.StartedParentWaits),
-// which the admission pass moves into awaiting_children or leaves where it stands from the same
-// judgement, and of every parent held before its retro (record.RetroHolds.Open, in
-// record.LineFacts.RetroHolds), whose retro the admission pass starts once none of them is open
-// (admit's childrenWaits). Both kinds of parent are sorted together by key, and each parent's open
+// whose next start, or sign-off in accepting, the same judgement holds, and of every parent held
+// before its retro (record.RetroHolds.Open, in record.LineFacts.RetroHolds), whose retro the
+// admission pass starts once none of them is open (admit's childrenWaits). Both kinds of parent
+// are sorted together by key, and each parent's open
 // children are added in that order, a key already added keeping the place it took first.
 //
 // An open child is in the set because the tick's re-read is what writes its row of the copy
@@ -48,8 +48,8 @@ const ReadFanout = 25
 // awaiting_children, and every parent held before its retro, which an open Dispatch child holds
 // as well: the keys of record.LineFacts.RetroHolds, which holds an entry for each such parent
 // (record.RetroHeldParents) whatever holds it. A child filed under such an issue is in no mirror
-// row until a read of Dispatch shows it, and the admission pass holds the issue's next start,
-// stops the phase under way, or holds its retro, the moment the mirror does, so the tick reads the
+// row until a read of Dispatch shows it, and the admission pass holds the issue's next start or
+// its retro the moment the mirror does, so the tick reads the
 // children of each of them whatever the number of keys (ReadPlan). parents also holds every issue
 // whose own first phase the children-first rule can hold (record.ChildrenFirstCandidates), whose
 // children that rule reads too, and comes out sorted.

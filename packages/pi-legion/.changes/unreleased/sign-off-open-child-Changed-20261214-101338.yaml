@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `sign_off` description no longer says the admission pass moves a parent to
+  `awaiting_children` while an issue beneath it is in the workflow: a parent of one task stays in
+  accepting and gives its slot back until its children are done, and in a plan of several tasks a
+  child holds no task's sign-off.
+time: 2026-12-14T10:13:38Z
+custom:
+    Issue: sign-off-open-child

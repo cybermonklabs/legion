@@ -171,8 +171,8 @@ or merged and stands in `verifying`, and its pull request then builds on a base 
 carries their merges.
 
 The rule holds after the first phase too. A child filed under an issue whose phases have started
-holds its next phase, and the daemon stops a phase that is under way and tells its worker to push
-what it has and stop. The issue then waits in `awaiting_children`: it holds no admission slot,
+holds its next phase. A phase already under way goes on: its worker finishes it, and the start that
+follows it waits. The issue then waits in `awaiting_children`: it holds no admission slot,
 Dispatch shows it `in_progress`, and no role of it works: the architect's `sign_off`,
 `request_backward_move` and `stop_task` on it are refused (`WAITING_ON_CHILDREN`). Once no child
 under it is open, it goes back by itself to the phase it held, a held test, review or acceptance
@@ -194,9 +194,12 @@ Independent evidence must still satisfy each check's current placement rules.
 A default-tip run names that actual commit, not a different final PR head required by a `before_merge` check.
 Other-repository proof also needs the architect's assessment of freshness since the needed children closed and of any required deployment.
 The daemon also refuses a parent's acceptance while an issue beneath it is still in the workflow
-and not in `verifying`. An issue's close waits for every issue beneath it in the workflow, one in
-`verifying` included ([the close](#the-close)). A child's own architect starts with the child's
-first phase, so a child it files stops the child's phase in this way.
+and not in `verifying`, or while a child under it is open; in a plan of several tasks a child binds
+no task, so neither holds a task's acceptance. A parent of one task held in `accepting` this way
+gives its admission slot back while it waits, so its child can start. An issue's close waits for
+every issue beneath it in the workflow, one in `verifying` included ([the close](#the-close)). A
+child's own architect starts with the child's first phase, so a child it files holds the child's
+next phase in this way.
 
 ## Phase workers
 
