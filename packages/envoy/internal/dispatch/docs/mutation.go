@@ -37,6 +37,9 @@ type versionWrite struct {
 	authors          []model.Actor
 	capture          *authorCapture
 	docUpdateVersion *int64
+	// entry is how the version's Markdown enters the store, which its producer row records
+	// (producerOf): each writer of a version through writeVersionTx names its own.
+	entry Entry
 	// settled is who introduced each credited block of the document as the settlement writing the
 	// version read it (askBlockSources), which the version's typed nodes take their authors from
 	// (typedSources); nil for a version no settlement writes.
@@ -1152,6 +1155,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
 	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	// An upload of what the document already holds writes no tree, and the version its caller
+	// writes still stores this build's rendering of the tree it accepted (Ledger.RenderStampOf).
+	if unchanged {
+		ledgerFrom(ctx).acceptedUnchanged(artifactID, canonical)
+	}
 	return canonical, nil
 }
 
@@ -2010,7 +2018,7 @@ func (s *Service) JoinWrite(ctx context.Context, artifactID string) error {
 // (RetireDocument), read under the owner's lock the version write takes, is given no version: the
 // write is refused with a RetiredDocumentError (retiredWriteRefusal).
 func (s *Service) SnapshotVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
-	return s.snapshotVersion(ctx, artifactID, actor, false, decisionStepCases{})
+	return s.snapshotVersion(ctx, artifactID, actor, false, decisionStepCases{}, EntryNative)
 }
 
 // SettleVersion is SnapshotVersion written as the document's settlement writes its version
@@ -2048,15 +2056,17 @@ func (s *Service) SnapshotVersion(ctx context.Context, artifactID string, actor 
 // stamp, the ask blocks' repairs and the document's pending-settlement row, with the editor a
 // closed issue keeps past it (clearSettlementPending).
 func (s *Service) SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
-	return s.snapshotVersion(ctx, artifactID, actor, true, decisionStepCases{})
+	return s.snapshotVersion(ctx, artifactID, actor, true, decisionStepCases{}, EntrySettlement)
 }
 
 // snapshotVersion is SnapshotVersion, and SettleVersion where settles is set. steps names the
 // phases of the decisions step whose own write the version is (versionWrite.steps): the step's own
 // version write passes them (issueRestore.writeVersion), and every other caller the zero value.
+// entry is how the version's Markdown enters the store, which its producer row records: native
+// for SnapshotVersion, settlement for SettleVersion and decision_restore for the step's own write.
 // Where it writes no version, because the latest version holds the live document, it answers the
 // rendering of the live document it compared with that version (VersionResult.held).
-func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool, steps decisionStepCases) (VersionResult, error) {
+func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool, steps decisionStepCases, entry Entry) (VersionResult, error) {
 	ctx = commentMarkOperation(ctx)
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -2120,6 +2130,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		authors:          actorSlice(capture.authors),
 		capture:          &capture,
 		docUpdateVersion: rendered.head,
+		entry:            entry,
 		steps:            steps, // kept for one release: decisions-step
 		closedIssue:      closedIssue,
 		settlement:       settles,
@@ -2763,6 +2774,7 @@ func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, 
 		authors:          actorSlice(capture.authors),
 		capture:          &capture,
 		docUpdateVersion: rendered.head,
+		entry:            EntryNative,
 	})
 	if err != nil {
 		return VersionResult{}, err
@@ -3178,13 +3190,14 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 
 // latestVersionRow is a document's latest version as a write reads it to decide whether to write
 // the next: the version, its stored markdown, the update its write recorded (doc_update_version),
-// and the renderer version that wrote that markdown (renderer_version), nil where no write
-// stamped one.
+// the renderer version that wrote that markdown (renderer_version), nil where no write stamped
+// one, and its producer row (ProducerProfile), the zero ProducerProfile where it has none.
 type latestVersionRow struct {
 	model.Version
 	markdown         string
 	docUpdateVersion int64
 	rendererVersion  *int
+	producer         ProducerProfile
 }
 
 // holds reports whether the version holds rendering, the document as this build renders it, by
@@ -3198,9 +3211,10 @@ func (v latestVersionRow) holds(rendering string) bool {
 }
 
 // latestVersion is artifactID's latest version as tx sees it: the last one this transaction has
-// queued and not yet written, when it has one (writeVersionTx), else the stored one. A queued
-// version carries the renderer version its row stores, nil where its write stored no render stamp
-// (queueVersionInsert), so it reads as that row will once written.
+// queued and not yet written, when it has one (writeVersionTx), else the stored one with its
+// producer row. A queued version carries the renderer version and the producer its rows store,
+// nil and the zero ProducerProfile where its write stored neither (queueVersionInsert), so it
+// reads as those rows will once written.
 func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVersionRow, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if pending, queued := ledger.latest[artifactID]; queued {
@@ -3209,15 +3223,21 @@ func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVer
 	}
 	var version latestVersionRow
 	var authors []byte
+	var producer producerColumns
 	if err := tx.QueryRow(ctx, `
-		select v.number, v.named, v.summary, v.authors, v.created_at, `+model.VersionSize+`, v.markdown, v.doc_update_version, v.renderer_version
-		from artifact_versions v where v.artifact_id = $1
+		select v.number, v.named, v.summary, v.authors, v.created_at, `+model.VersionSize+`, v.markdown, v.doc_update_version, v.renderer_version,
+			`+producerColumnList+`
+		from artifact_versions v `+producerJoin+`
+		where v.artifact_id = $1
 		order by v.number desc limit 1
-	`, artifactID).Scan(&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt, &version.Size, &version.markdown, &version.docUpdateVersion, &version.rendererVersion); err != nil {
+	`, artifactID).Scan(append([]any{&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt, &version.Size, &version.markdown, &version.docUpdateVersion, &version.rendererVersion}, producer.targets()...)...); err != nil {
 		return version, fmt.Errorf("read latest document version: %w", err)
 	}
 	if err := json.Unmarshal(authors, &version.Authors); err != nil {
 		return version, fmt.Errorf("decode latest document version authors: %w", err)
+	}
+	if profile := producer.profile(); profile != nil {
+		version.producer = *profile
 	}
 	return version, nil
 }
@@ -3308,7 +3328,8 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 
 	// What the version's markdown was rendered from, so a text read of a document still standing
 	// there serves it rather than rendering the document again (storedText).
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree))
+	stamp := renderStampOf(s.logger, artifactID, tree)
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, stamp, producerOf(stamp, spec.entry))
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -3381,7 +3402,13 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 // the version as it will stand, so the reads that follow in this transaction take it from there
 // rather than from a table that holds the row only once the write phase has run (latestVersion,
 // PendingVersionMarkdown).
-func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp) (model.Version, error) {
+//
+// producer is the context the caller holds of what produced markdown, which the insert stores
+// beside the version (versionInsert), bound to the bytes it stores: its MarkdownSHA256 is set here,
+// whatever the caller gave. The zero ProducerProfile, a write holding no tree of its own
+// rendering, stores no producer row. A ledger that runs its writes at once (joinAtOnce) writes
+// both rows here, so the next statement of its transaction reads them.
+func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, producer ProducerProfile) (model.Version, error) {
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {
 		return model.Version{}, err
@@ -3392,7 +3419,10 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	} else if cursor, err = transactionHead(ctx, tx, artifactID); err != nil {
 		return model.Version{}, err
 	}
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp)
+	if producer.recorded() {
+		producer.MarkdownSHA256 = sha256.Sum256([]byte(markdown))
+	}
+	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, producer)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -3400,7 +3430,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 		return model.Version{}, err
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.queuedVersion(artifactID, latestVersionRow{Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer})
+		ledger.queuedVersion(artifactID, latestVersionRow{Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer, producer: producer})
 	}
 	return version, nil
 }
@@ -3410,21 +3440,41 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 // what the markdown was rendered from, stored with the head this insert meets, so a text read of
 // a document still standing there serves the stored markdown rather than rendering the document
 // again (storedText): the head and the transaction standing at it are read in the insert itself,
-// which the write phase runs after the appends this transaction queued before it.
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp) (model.Version, WriteStep, error) {
+// which the write phase runs after the appends this transaction queued before it. The version's
+// producer row, where producer records one, is inserted by the same statement, so no snapshot
+// holds the version without it.
+func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, producer ProducerProfile) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
+	}
+	if witness := producer.Witness; witness != nil && witness.Renderer != producer.Renderer {
+		return model.Version{}, nil, fmt.Errorf("write document version: its rendering witness is renderer %d's, not its producer's, renderer %d", witness.Renderer, producer.Renderer)
 	}
 	size := len(markdown)
 	version := model.Version{Number: number, Named: named, Summary: summary, CreatedAt: createdAt, Size: &size}
 	if err := json.Unmarshal(encodedAuthors, &version.Authors); err != nil {
 		return model.Version{}, nil, fmt.Errorf("decode document version authors: %w", err)
 	}
-	return version, execStep("write document version", RenderStampHead+`
-		insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, doc_update_version, created_at, `+RenderStampColumns+`)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, `+RenderStampValues+`, $9, $10)
-	`, artifactID, number, markdown, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer), nil
+	insert := `
+		insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, doc_update_version, created_at, ` + RenderStampColumns + `)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, ` + RenderStampValues + `, $9, $10)`
+	args := []any{artifactID, number, markdown, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer}
+	if !producer.recorded() {
+		return version, execStep("write document version", RenderStampHead+insert, args...), nil
+	}
+	var witnessRenderer, witnessLength *int
+	var witnessSHA256 []byte
+	if witness := producer.Witness; witness != nil {
+		witnessRenderer, witnessLength, witnessSHA256 = &witness.ComparedRenderer, &witness.Length, witness.SHA256[:]
+	}
+	return version, execStep("write document version", RenderStampHead+`, written as (`+insert+`
+		returning artifact_id, number
+	)
+	insert into artifact_version_producer_profiles
+		(artifact_id, version, renderer, entry, markdown_sha256, witness_renderer, witness_length, witness_sha256)
+	select artifact_id, number, $11::integer, $12::text, $13::bytea, $14::integer, $15::integer, $16::bytea from written
+	`, append(args, producer.Renderer, string(producer.Entry), producer.MarkdownSHA256[:], witnessRenderer, witnessLength, witnessSHA256)...), nil
 }
 
 // versionSlot numbers and dates the next version of artifactID tx writes: through the ledger tx's

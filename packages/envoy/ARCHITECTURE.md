@@ -70,6 +70,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- `internal/dispatch/docs` owns a document version's producer context: the renderer revision that rendered its Markdown, how the Markdown entered the store and the digest of the stored bytes (`docs.ProducerProfile`, table `artifact_version_producer_profiles`).
+  Its one version insert writes the context in the statement that inserts the version, and a reader of a stored version reads its leading U+FEFF through `docs.StoredProducerProfile`, never from the columns.
+  The rule itself is `pmdoc.StoredMarkMode`, since `refs`, which `docs` imports, reads stored versions too.
+
 - `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).

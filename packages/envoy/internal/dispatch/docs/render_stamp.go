@@ -16,10 +16,13 @@ import (
 // insert itself (RenderStampHead, RenderStampValues), so it is the head that insert's own appends
 // left.
 //
-// Both are nil together: for a write holding no tree of the markdown it stores - an upload whose
-// replacement changed nothing writes no tree - and for a tree holding a value no token encodes.
-// The row then carries no token and no renderer version, and every read of it renders the
-// document, as a read of a version written before the stamp existed does.
+// The two are known apart. Renderer is nil, and the row stores no renderer version, for a write
+// holding no tree of the markdown it stores; it is never 0. Token is nil then too, where the
+// write's tree holds a value no token encodes, and where an upload that changed nothing stores
+// this build's rendering of a tree it accepted and did not write (Ledger.RenderStampOf): the
+// writer that rendered the markdown is still known, and no other tree's token stands in for the
+// one it cannot name. A row with no token serves no stored text read (storedText), which renders
+// the document, as a read of a version written before the stamp existed does.
 type RenderStamp struct {
 	Token    *string
 	Renderer *int
@@ -47,20 +50,21 @@ const RenderStampValues = `(select version from head),
 			where u.artifact_id = $1 and u.version = (select version from head))`
 
 // renderStampOf is the stamp a version write of tree stores: the tree's document token and this
-// build's renderer version. A nil tree, or one holding a value no token encodes (nodeToken), is
-// the empty stamp, which stores neither and reads as an unstamped version does; the warning of
-// such a tree goes to logger, the writing service's (logTo).
+// build's renderer version. A nil tree is the empty stamp, which stores neither and reads as an
+// unstamped version does. A tree holding a value no token encodes (nodeToken) keeps this build's
+// renderer version and stores no token; the warning of such a tree goes to logger, the writing
+// service's (logTo).
 func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
 	}
+	renderer := pmdoc.RendererVersion
 	token, err := nodeToken(tree)
 	if err != nil {
-		logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
+		logTo(logger).Warn("dispatch: a document version stored no document token, only its renderer: its tree has no document token",
 			"artifact", artifactID, "error", err)
-		return RenderStamp{}
+		return RenderStamp{Renderer: &renderer}
 	}
-	renderer := pmdoc.RendererVersion
 	return RenderStamp{Token: &token, Renderer: &renderer}
 }
 
@@ -70,13 +74,19 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 // and an issue's first spec (api/issue_create.go). It stamps the tree this transaction's write of
 // artifactID left, and only where that tree is what markdown was rendered from, as
 // IndexDocumentReferences shares the write's rendering only where it is the version's markdown.
+// An upload that changed nothing left no tree (ReplaceText), and its markdown is this build's
+// rendering of the tree it accepted, which renders as the live tree does: it takes this build's
+// renderer version and no token, since the accepted tree is not the live one a token would name.
 // Any other markdown takes the empty stamp.
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
-	rendered := l.writtenRendering(artifactID)
-	if rendered.tree == nil || rendered.markdown != markdown {
-		return RenderStamp{}
+	if rendered := l.writtenRendering(artifactID); rendered.tree != nil && rendered.markdown == markdown {
+		return renderStampOf(l.logger(), artifactID, rendered.tree)
 	}
-	return renderStampOf(l.logger(), artifactID, rendered.tree)
+	if accepted, held := l.unchangedRendering(artifactID); held && accepted == markdown {
+		renderer := pmdoc.RendererVersion
+		return RenderStamp{Renderer: &renderer}
+	}
+	return RenderStamp{}
 }
 
 // storedVersionSQL reads, for the room $1 names, everything a stored text read weighs, in one
