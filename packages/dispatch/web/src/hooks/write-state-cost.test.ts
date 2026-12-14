@@ -20,6 +20,14 @@ import { useKeyedWrite } from "../features/writes/useKeyedWrite";
 import { plainWrite, type Write, type Writes, writesOf } from "../features/writes/write-store";
 import { useSending } from "./useSending";
 
+// What holding writes and reading pending writes cost the mutation cache, and what one change of
+// the app's write store (`features/writes/write-store.ts`) costs the store's readers. The holders
+// are the app's own write hooks, each written as a surface writes it: options built inline, so each
+// render hands the hook a new options object, new functions and a new `mutationKey` array of the
+// same hash. The readers are the app's own: its reader of pending writes (`useSending`), the
+// reader of held comment edits each thread card has (`useHeldSendsUnder`), and each session's
+// reader of its held sends (`useHeldSendsTo`).
+//
 // The file imports only modules that a build whose readers search the whole cache
 // (`MutationCache.findAll`) has too, so it measures such a build unchanged: the index those
 // readers read through instead (`api/pending-writes.ts`) is loaded where the build has one
@@ -110,6 +118,8 @@ function MixedHolders({ rig }: { rig: HolderRig }): ReactNode {
   ];
 }
 
+/** A reader of holder `index`'s pending writes, its key written inline as a surface writes it;
+ *  it puts what it reads in `readings`. */
 function PendingReader({ index, readings }: { index: number; readings: boolean[] }): null {
   readings[index] = useSending(holderKey(index)).sending;
   return null;
@@ -329,6 +339,7 @@ async function costOfSettle(holders: number, pendingWrites: PendingWrites): Prom
 
 const total = ({ findAll, index }: Reads): number => findAll + index;
 
+/** `reads` as the rows print them: each part, then their sum. */
 function describeReads(reads: Reads): string {
   return `${reads.findAll} by findAll + ${reads.index} through the index = ${total(reads)}`;
 }

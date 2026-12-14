@@ -294,15 +294,15 @@ func requireOpenedAsk(ctx context.Context, tx pgx.Tx, eventType, askID string) e
 // its owner's bookkeeping that the broker's insert writes, and the display trees s.publish stores
 // for its texts. So a browser test makes an event of a type no single write of the harness makes.
 //
-// It refuses a type outside the list (400 EVENT_TYPE_INPUT), two owners, an owner the type's
-// writers never append it on (any owner of a type with none, a project of a message event), no
-// owner on a type that always takes one, or an ownerless payload the broker's rule files under no
-// key, a message not addressed to a session among them (400 EVENT_OWNER_INPUT, with the broker's
-// reason, events.EventOwnerKey), a payload its type's contract does not read (400
-// EVENT_PAYLOAD_INPUT, naming the first place it fails), an ask event whose id is no uuid, or,
-// but for ask.opened, names an ask no event of the log opens (400 EVENT_PAYLOAD_INPUT:
-// publishedAskID, requireOpenedAsk), and an issue or a project no row holds (404
-// ISSUE_NOT_FOUND, PROJECT_NOT_FOUND). The event is the caller's, or the
+// It refuses a type outside the list or one with no owner rule (400 EVENT_TYPE_INPUT), two owners,
+// an owner the type's writers never append it on (any owner of a type with none, a project of a
+// message event), no owner on a type that always takes one, or an ownerless payload the broker's
+// rule files under no key, a message not addressed to a session among them (400
+// EVENT_OWNER_INPUT, with the broker's reason, events.EventOwnerKey), a payload its type's
+// contract does not read (400 EVENT_PAYLOAD_INPUT, naming the first place it fails), an ask event
+// whose id is no uuid, or, but for ask.opened, names an ask no event of the log opens (400
+// EVENT_PAYLOAD_INPUT: publishedAskID, requireOpenedAsk), and an issue or a project no row holds
+// (404 ISSUE_NOT_FOUND, PROJECT_NOT_FOUND). The event is the caller's, or the
 // session the body's actor names for a bearer that proves none (recordedActor), as e2e/api.ts sends
 // an agent's call. It writes once, on the process the call reached: each process's event stream
 // relay reads the event out of the shared log and carries it to its own sockets. Test-only: mounted
