@@ -407,6 +407,8 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
+        "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
 

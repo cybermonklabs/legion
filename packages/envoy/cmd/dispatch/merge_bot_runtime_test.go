@@ -70,8 +70,16 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-push":               runtimeInactiveFault("push", false),
 	"inactive-ci":                 runtimeInactiveFault("ci", false),
 	"exact-hides-prefix":          {"tree", "two-candidates", "server", []runtimeMutation{{runtimeBot + "tree_check.go", `if c.Verdict != TreeTestedTree && hasPrefix {`, `if c.Verdict != TreeTestedTree && hasPrefix && !hasExact {`}}},
-	"attempt-start-moved":         {"red", "attempt-one", "server", []runtimeMutation{{runtimeBot + "mergebotgithub/staging_reads.go", "owner, name, run, attempt)", "owner, name, run, 2)"}}},
-	"recovery-stops-ci":           {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if err := b.Writes.StartCI(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String()); err != nil {", "if err := error(nil); err != nil {"}}},
+	// The workflow at the head stops declaring an input the bot sends: GitHub refuses that
+	// dispatch (review finding N2's class), so the stand-in must too.
+	"workflow-drops-staging-input": {"dispatch-ci", "success", "workflow", []runtimeMutation{{".github/workflows/ci.yaml", "      merge-bot-staging:\n        description: Test the merge bot's staged group from migration-base.", "      merge-bot-staging-renamed:\n        description: Test the merge bot's staged group from migration-base."}}},
+	// A dispatch-mode bot that stages in print mode sends the seeded push's CI dispatch.
+	"inactive-dispatch-ci-writer": {"inactive", "", "server", []runtimeMutation{
+		{runtimeBot + "bot.go", "if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || mode == ModeLand || b.CIMode == \"dispatch\") && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
+		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand {", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand && b.CIMode != \"dispatch\" {"},
+	}},
+	"attempt-start-moved": {"red", "attempt-one", "server", []runtimeMutation{{runtimeBot + "mergebotgithub/staging_reads.go", "owner, name, run, attempt)", "owner, name, run, 2)"}}},
+	"recovery-stops-ci":   {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if err := b.Writes.StartCI(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String()); err != nil {", "if err := error(nil); err != nil {"}}},
 }
 
 func runtimeInactiveFault(action string, journalled bool) runtimeControl {
@@ -187,6 +195,13 @@ func runtimeDispatchCI(t *testing.T) {
 			}
 			h.assert("staging-dispatch-payload", "c-staging-runtime", nil, found, s.Pushes)
 			h.assert("started-run-aggregate", "c-staging-runtime", nil, foundJob, tc.conclusion)
+			refused := []runtimeHTTP{}
+			for _, request := range h.recorder.all() {
+				if request.Method == "POST" && strings.HasSuffix(request.URL, "/actions/workflows/ci.yaml/dispatches") && request.Status != http.StatusOK && request.Status != http.StatusNoContent {
+					refused = append(refused, request)
+				}
+			}
+			h.assert("dispatch-inputs-declared", "c-staging-runtime", []string{"workflow-drops-staging-input"}, len(refused) == 0, refused)
 		})
 	}
 }
@@ -535,9 +550,13 @@ func runtimeRefs(t *testing.T) {
 }
 
 func runtimeInactive(t *testing.T) {
-	for _, mode := range []string{"off", "print"} {
-		t.Run(mode, func(t *testing.T) {
-			h := startMergeBotRuntime(t, mode, runtimeScenario{Name: "inactive-" + mode, Failure: "one"}, false)
+	for _, tc := range []struct {
+		name, mode string
+		dispatch   bool
+	}{{"off", "off", false}, {"print", "print", false}, {"off-dispatch-ci", "off", true}, {"print-dispatch-ci", "print", true}} {
+		mode := tc.mode
+		t.Run(tc.name, func(t *testing.T) {
+			h := startMergeBotRuntime(t, mode, runtimeScenario{Name: "inactive-" + tc.name, Failure: "one", DispatchCI: tc.dispatch}, false)
 			request, err := http.NewRequest(http.MethodPost, h.githubURL+runtimeRepoPath+"/check-runs", strings.NewReader(`{"name":"visibility-control","head_sha":"control","status":"completed","conclusion":"success"}`))
 			if err != nil {
 				t.Fatal(err)
@@ -563,6 +582,15 @@ func runtimeInactive(t *testing.T) {
 				testwait.Until(t, "the print bot to process its ready group", func() (withOutput[string], bool) {
 					group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
 					return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && found && len(group.Members) == 3
+				})
+				// The step that recorded the group goes on to its outcome and staging parts, where a
+				// dispatch-mode writer would act. The bot's steps run one at a time, and its ticker
+				// starts another within mergebot.StepInterval, which needs that step finished, so
+				// writes are counted only after the step interval and a margin have passed.
+				recorded := time.Now()
+				testwait.Until(t, "one bot step interval after the group record", func() (time.Duration, bool) {
+					waited := time.Since(recorded)
+					return waited, waited >= mergebot.StepInterval+5*time.Second
 				})
 			}
 			if *mergeBotRuntimeControl == "inactive-journalled-enqueue" {
@@ -600,7 +628,10 @@ func runtimeInactive(t *testing.T) {
 }
 
 func runtimeTree(t *testing.T) {
-	for _, name := range []string{"same", "different", "earlier", "restart", "duplicates", "two-candidates"} {
+	// dispatch-different is "different" in dispatch CI mode, the shipping route: the final merge
+	// group's CI starts through the staging route's dispatch, which the stand-in admits only with
+	// the inputs main's ci.yaml declares (review findings B1 and N2).
+	for _, name := range []string{"same", "different", "dispatch-different", "earlier", "restart", "duplicates", "two-candidates"} {
 		if !runtimeSelect(t, "tree", name) {
 			continue
 		}
@@ -609,7 +640,8 @@ func runtimeTree(t *testing.T) {
 			if name == "two-candidates" {
 				initial = 2
 			}
-			h := startMergeBotRuntime(t, "land", runtimeScenario{Name: name, HoldCI: name == "different" || name == "duplicates", Members: initial}, true)
+			different := name == "different" || name == "dispatch-different"
+			h := startMergeBotRuntime(t, "land", runtimeScenario{Name: name, HoldCI: different || name == "duplicates", Members: initial}, true)
 			s := h.awaitStaging("tested staging", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			if name == "two-candidates" {
 				h.mu.Lock()
@@ -624,7 +656,7 @@ func runtimeTree(t *testing.T) {
 				})
 				s = h.awaitStaging("the larger tested staging", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			}
-			groups := h.makeMergeGroups(name == "different" || name == "restart" || name == "duplicates")
+			groups := h.makeMergeGroups(different || name == "restart" || name == "duplicates")
 			h.assert("tree-fixture-is-tested", "c-tree", nil, s.Verdict == mergebot.StagingPassed, s.Verdict)
 			if name == "restart" {
 				h.mu.Lock()
@@ -679,12 +711,16 @@ func runtimeTree(t *testing.T) {
 			if name == "two-candidates" {
 				target = groups[1].Group
 			}
-			if name == "different" || name == "duplicates" {
+			if different || name == "duplicates" {
 				first := h.awaitCheck(target, func(c runtimeCheck) bool {
 					return c.Name == "merge-bot" && (c.Status == "in_progress" || c.Status == "completed")
 				})
 				h.assert("different-tree-starts-pending", "c-tree", []string{"different-tree"}, first.Status == "in_progress" && first.Conclusion == "", first)
-				testwait.Until(t, "the pending check's CI dispatch", func() (int, bool) { h.mu.Lock(); defer h.mu.Unlock(); return h.dispatches, h.dispatches > 0 })
+				testwait.Until(t, "the pending check's CI dispatch", func() (int, bool) {
+					h.mu.Lock()
+					defer h.mu.Unlock()
+					return h.treeDispatches, h.treeDispatches > 0
+				})
 				if name == "duplicates" {
 					h.mu.Lock()
 					duplicate := first
@@ -706,7 +742,7 @@ func runtimeTree(t *testing.T) {
 				}
 				h.mu.Lock()
 				pending := slices.Clone(h.checks)
-				sends := h.dispatches
+				sends := h.treeDispatches
 				h.ciComplete = true
 				for id, r := range h.runs {
 					if r.Event == "workflow_dispatch" && id != 900 {
@@ -731,13 +767,32 @@ func runtimeTree(t *testing.T) {
 			}
 			h.assert("merge-group-conclusion", "c-tree", runtimeCaseControls("tree", name), check.Conclusion == want, check)
 			h.mu.Lock()
-			sends := h.dispatches
+			sends := h.treeDispatches
 			h.mu.Unlock()
 			wantSends := 0
-			if name == "different" || name == "restart" || name == "duplicates" {
+			if different || name == "restart" || name == "duplicates" {
 				wantSends = 1
 			}
 			h.assert("exact-ci-dispatch-count", "c-tree", runtimeCaseControls("tree", name), sends == wantSends, sends)
+			if name == "dispatch-different" {
+				var dispatchIntent string
+				if err := h.database.Pool.QueryRow(t.Context(), `select id::text from merge_bot_tree_checks where repo=$1 and kind='merge_group' and head_sha=$2`, runtimeRepo, target).Scan(&dispatchIntent); err != nil {
+					t.Fatal(err)
+				}
+				routed := false
+				for _, r := range h.recorder.all() {
+					var body struct {
+						Ref    string            `json:"ref"`
+						Inputs map[string]string `json:"inputs"`
+					}
+					if r.Method == "POST" && strings.HasSuffix(r.URL, "/actions/workflows/ci.yaml/dispatches") && json.Unmarshal([]byte(r.Body), &body) == nil &&
+						strings.Contains(body.Ref, "gh-readonly-queue/main/pr-") && r.Status == http.StatusOK &&
+						len(body.Inputs) == 3 && body.Inputs["merge-bot-staging"] == "true" && body.Inputs["migration-base"] == h.base && body.Inputs["merge-bot-intent"] == dispatchIntent {
+						routed = true
+					}
+				}
+				h.assert("dispatch-tree-ci-uses-the-staging-route", "c-tree", nil, routed, h.recorder.all())
+			}
 			headReads, badHeads := 0, []string{}
 			for _, r := range h.recorder.all() {
 				if strings.Contains(r.URL, "/pulls/") {

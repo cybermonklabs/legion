@@ -1,0 +1,14 @@
+{
+  "about": "The workflow_dispatch inputs that .github/workflows/ci.yaml declares in staging CI mode's CI: cybermonklabs/legion#9174's graph CI, plus the merge-bot-intent input that build-plan task 7 adds on top of it. Staging CI mode is not used until the graph-CI move, so the runtime stand-in refuses any other input for staging-CI-mode cases, as GitHub refuses an undeclared input. Dispatch CI mode, the shipping route, reads main's own ci.yaml at the head instead.",
+  "graph_ci": {
+    "pull_request": 9174,
+    "branch": "legion/INFRA-7804.cut",
+    "commit": "43c2ad234ca6abc9da4c0b0af2fc3056103b324a",
+    "inputs": ["job", "fresh", "migration-base", "two-builds-previous", "round-trips"]
+  },
+  "task_7_adds": {
+    "branch": "INFRA-7964/preserve/staging-ci",
+    "commit": "131e84c0577a182d740c35de253beca30a05d612",
+    "inputs": ["merge-bot-intent"]
+  }
+}

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"gopkg.in/yaml.v3"
 )
 
 var mergeBotRuntimeControl = flag.String("control", "", "plant one merge-bot runtime fault (see assertions.json)")
@@ -109,6 +110,7 @@ type runtimeScenario struct {
 	Members                   int
 	MissingPrivate            int
 	Stacked                   bool
+	DispatchCI                bool // dispatch CI mode for a scenario whose name does not say it
 }
 type mergeBotRuntime struct {
 	t                                                                      *testing.T
@@ -133,6 +135,8 @@ type mergeBotRuntime struct {
 	queue                                                                  []runtimeQueueEntry
 	nextCheck                                                              int64
 	dispatches                                                             int
+	treeDispatches                                                         int // accepted dispatches on a merge group's ref
+	declared                                                               map[string]bool
 	accepted                                                               chan struct{}
 	release                                                                chan struct{}
 	once                                                                   sync.Once
@@ -219,6 +223,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		t.Fatal(err)
 	}
 	t.Logf("runtime traces: %s (fast=%t)", h.trace, fast)
+	h.declared = h.declaredDispatchInputs()
 	t.Cleanup(func() {
 		for i, p := range h.processes {
 			runtimeWrite(t, filepath.Join(h.trace, fmt.Sprintf("dispatch-%d.log", i)), []byte(p.Output.String()))
@@ -391,6 +396,12 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	if intended, err := st.IntendPush(t.Context(), runtimeRepo, id, 0, 0, mergebot.StagingPush{N: 1, Ref: "automation/merge-bot/" + id.String() + "/1", Reason: mergebot.PushFirst}); err != nil || !intended {
 		t.Fatalf("seed inactive push: %t %v", intended, err)
 	}
+	// In dispatch CI mode the next write a live bot owes is the sent push's CI dispatch.
+	if h.dispatchCI() {
+		if sent, err := st.MarkPushSent(t.Context(), runtimeRepo, id, 1); err != nil || !sent {
+			t.Fatalf("seed inactive sent push: %t %v", sent, err)
+		}
+	}
 	for i, state := range []string{"post_intended", "ci_intended"} {
 		_, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_tree_checks
 			(repo,id,kind,head_sha,head_ref,base_sha,verdict,state,check_run)
@@ -405,7 +416,7 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h"}
 	env["GOMAXPROCS"] = "4"
-	if strings.HasPrefix(h.scenario.Name, "dispatch-") {
+	if h.dispatchCI() {
 		env["DISPATCH_MERGE_BOT_CI"] = "dispatch"
 	}
 	if !h.scenario.NoRetrySetting {
@@ -414,6 +425,73 @@ func (h *mergeBotRuntime) startServer() {
 	h.process = startDispatchProcessWith(h.t, h.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: h.nats, SigningKey: "merge-bot-runtime-signing-key", Binary: h.binary, Env: env})
 	h.processes = append(h.processes, h.process)
 	h.process.waitHealthy(h.t)
+}
+
+// dispatchCI is whether the scenario runs the bot in dispatch CI mode, the shipping route.
+func (h *mergeBotRuntime) dispatchCI() bool {
+	return h.scenario.DispatchCI || strings.HasPrefix(h.scenario.Name, "dispatch-")
+}
+
+// declaredDispatchInputs is the set of workflow_dispatch inputs the stand-in admits, the inputs
+// .github/workflows/ci.yaml declares, since GitHub refuses a dispatch with any other. In dispatch
+// CI mode that is main's own ci.yaml at the head, with a "workflow" control's mutation applied.
+// Staging CI mode is not used before the graph-CI move, so its cases read the inputs of the CI
+// it will run with: testdata/merge-bot-runtime/ci-9174-staging-ci-131e84c0-dispatch-inputs.json.
+func (h *mergeBotRuntime) declaredDispatchInputs() map[string]bool {
+	t := h.t
+	declared := map[string]bool{}
+	if !h.dispatchCI() {
+		b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/ci-9174-staging-ci-131e84c0-dispatch-inputs.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fixture struct {
+			GraphCI   struct{ Inputs []string } `json:"graph_ci"`
+			Task7Adds struct{ Inputs []string } `json:"task_7_adds"`
+		}
+		if err := json.Unmarshal(b, &fixture); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range append(fixture.GraphCI.Inputs, fixture.Task7Adds.Inputs...) {
+			declared[name] = true
+		}
+		if len(fixture.GraphCI.Inputs) == 0 {
+			t.Fatal("the #9174 dispatch-inputs fixture declares no graph CI input")
+		}
+		return declared
+	}
+	path := ".github/workflows/ci.yaml"
+	b, err := os.ReadFile(filepath.Join(h.root, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	if control, ok := runtimeControls[*mergeBotRuntimeControl]; ok && control.Component == "workflow" {
+		for _, m := range control.Mutations {
+			if m.File != path || strings.Count(text, m.Old) != 1 {
+				t.Fatalf("control %s: %q is not one anchor of %s", *mergeBotRuntimeControl, m.Old, m.File)
+			}
+			text = strings.Replace(text, m.Old, m.New, 1)
+		}
+		runtimeWrite(t, filepath.Join(h.trace, "mutated-ci.yaml"), []byte(text))
+	}
+	var workflow struct {
+		On struct {
+			WorkflowDispatch struct {
+				Inputs map[string]yaml.Node `yaml:"inputs"`
+			} `yaml:"workflow_dispatch"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal([]byte(text), &workflow); err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	for name := range workflow.On.WorkflowDispatch.Inputs {
+		declared[name] = true
+	}
+	if len(declared) == 0 {
+		t.Fatalf("%s declares no workflow_dispatch input: the stand-in would refuse every dispatch", path)
+	}
+	return declared
 }
 func (h *mergeBotRuntime) publishPull(p runtimePull) {
 	h.publishPullAction(p, "opened")
@@ -603,10 +681,10 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				continue
 			}
 		}
-		if run.Event == "workflow_dispatch" && strings.HasPrefix(h.scenario.Name, "dispatch-") && h.scenario.Failure != "" && name == "ci-ok (dispatch)" {
+		if run.Event == "workflow_dispatch" && h.dispatchCI() && h.scenario.Failure != "" && name == "ci-ok (dispatch)" {
 			conclusion = "failure"
 		}
-		if run.Event == "workflow_dispatch" && !h.ciComplete {
+		if run.Event == "workflow_dispatch" && !h.ciComplete && strings.Contains(run.Branch, "gh-readonly-queue/") {
 			status, conclusion = "in_progress", ""
 		}
 		if run.Event == "push" {
@@ -791,14 +869,31 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			Inputs map[string]string `json:"inputs"`
 		}
 		_ = json.Unmarshal(body, &dispatch)
+		// GitHub refuses a dispatch whose inputs the workflow does not declare, and starts no run.
+		var undeclared []string
+		for name := range dispatch.Inputs {
+			if !h.declared[name] {
+				undeclared = append(undeclared, name)
+			}
+		}
+		if len(undeclared) > 0 {
+			slices.Sort(undeclared)
+			names, _ := json.Marshal(undeclared)
+			b, _ := json.Marshal(map[string]string{"message": "Unexpected inputs provided: " + string(names), "documentation_url": "https://docs.github.com/rest/actions/workflows#create-a-workflow-dispatch-event", "status": "422"})
+			return http.StatusUnprocessableEntity, b
+		}
 		h.dispatches++
+		mergeGroup := strings.Contains(dispatch.Ref, "gh-readonly-queue/")
+		if mergeGroup {
+			h.treeDispatches++
+		}
 		sha := ""
 		for _, q := range h.queue {
 			if strings.Contains(dispatch.Ref, fmt.Sprintf("/pr-%d-", q.Number)) {
 				sha = q.Group
 			}
 		}
-		if dispatch.Inputs["merge-bot-staging"] == "true" {
+		if dispatch.Inputs["merge-bot-staging"] == "true" && !mergeGroup {
 			command := exec.Command("git", "--git-dir="+h.bare, "rev-parse", "refs/heads/"+strings.TrimPrefix(dispatch.Ref, "refs/heads/"))
 			command.Env = h.origin.Environment()
 			b, err := command.Output()
@@ -812,7 +907,8 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		if dispatch.Inputs["merge-bot-staging"] == "true" && h.scenario.Failure != "" {
 			conclusion = "failure"
 		}
-		if !h.ciComplete {
+		// HoldCI holds a merge group's CI, not a dispatch-mode staging's.
+		if !h.ciComplete && mergeGroup {
 			status, conclusion = "in_progress", ""
 		}
 		h.runs[id] = runtimeRun{ID: id, SHA: sha, Branch: strings.TrimPrefix(dispatch.Ref, "refs/heads/"), Event: "workflow_dispatch", Title: "merge-bot check " + dispatch.Inputs["merge-bot-intent"], Status: status, Conclusion: conclusion, Attempt: 1}

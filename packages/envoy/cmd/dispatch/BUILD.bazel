@@ -250,6 +250,7 @@ go_test(
         "merge_bot_retry_test.go",
         "merge_bot_runtime_control_anchors_test.go",
         "merge_bot_runtime_harness_test.go",
+        "merge_bot_runtime_inputs_test.go",
         "merge_bot_runtime_jobs_test.go",
         "merge_bot_runtime_test.go",
         "merge_bot_sizes_test.go",
@@ -382,6 +383,8 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//:go_work",  # keep
+        # merge_bot_runtime_harness_test.go's GitHub stand-in reads the dispatch inputs it declares.
+        "//:.github/workflows/ci.yaml",  # keep
         "//packages/cipher-client:tree",  # keep
         # openapi_document_e2e_test.go compares the hooked server's document with the one the
         # committed /api/v2 entries assemble to (openapifiles.Read).
@@ -543,6 +546,7 @@ go_test(
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
