@@ -236,7 +236,7 @@ func TestARestartBetweenEventsKeepsEveryOwedTask(t *testing.T) {
 	}
 	delivered := r.apply(workflowcore.DeliveredKey(owe.ID), workflow.NewDelivered(0, owe.ID))
 	closed := []workflow.Effect{{ID: 5, Kind: workflow.EffectClose, Close: core.Close{Kind: workflow.ObligationStep,
-		Subject: "LEGION-208/default/2/implementer/1", Episode: int64(owe.ID), Outcome: workflow.OutcomeDelivered}}}
+		Subject: "LEGION-208/default/2/implementer/1", Episode: int64(owe.ID), Outcome: core.Delivered}}}
 	if !reflect.DeepEqual(delivered.Effects, closed) {
 		t.Fatalf("the delivery emitted %+v, want %+v", delivered.Effects, closed)
 	}
@@ -259,7 +259,7 @@ func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 		Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement", Version: 1, Session: "ses-implementer"}
 	got := r.apply(implemented.Key, workflow.NewReport(0, implemented))
 	closed := []workflow.Effect{{ID: 5, Kind: workflow.EffectClose, Close: core.Close{Kind: workflow.ObligationStep,
-		Subject: "LEGION-208/default/2/implementer/1", Episode: int64(owe.ID), Outcome: workflow.OutcomeAdvanced}}}
+		Subject: "LEGION-208/default/2/implementer/1", Episode: int64(owe.ID), Outcome: core.Advanced}}}
 	if !reflect.DeepEqual(got.Effects, closed) {
 		t.Fatalf("the implementer's report emitted %+v, want %+v", got.Effects, closed)
 	}
