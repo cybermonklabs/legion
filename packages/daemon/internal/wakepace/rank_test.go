@@ -91,7 +91,7 @@ func TestAPlacePastItsBoundIsLetOutOutsideTheRate(t *testing.T) {
 	log.join(p, Second, "other 2")
 	by := turnAt(1).Add(interval / 2)
 
-	bounded.LetOutBy(by)
+	bounded.LetOutBy(by, clock.Now())
 
 	if got := bounded.Estimate(); !got.Equal(by) {
 		t.Fatalf("the bounded place estimates %s, want its bound %s: the turns ahead of it come later", got, by)
@@ -120,14 +120,37 @@ func TestABoundThatHasComeLetsThePlaceOutAtOnce(t *testing.T) {
 	pl := p.Join(Second, ahead)
 	clock.advance(interval / 2)
 
-	pl.LetOutBy(clock.Now().Add(-time.Minute))
+	pl.LetOutBy(clock.Now().Add(-time.Minute), clock.Now())
 
 	let, out := pl.Bind(func(Let) { t.Error("the release of a place let out before its bind was called") })
 	if !out || !let.Overdue || !let.At.Equal(clock.Now()) {
 		t.Fatalf("Bind after a bound that had come = %+v, %t; want the place let out overdue at %s", let, out, clock.Now())
 	}
-	pl.LetOutBy(clock.Now().Add(time.Minute))
+	pl.LetOutBy(clock.Now().Add(time.Minute), clock.Now())
 	if again, _ := pl.Let(); again != let {
 		t.Fatalf("a second bound changed the let-out to %+v, want %+v", again, let)
+	}
+}
+
+// A bound judges whether its moment has come by its caller's reading of the clock, and a bound that
+// has come lets the place out at that reading: the pacer reads its own clock only at a Join and at a
+// turn, which is what a caller that counts its joins by the reads relies on. A bound that read the
+// pacer's clock would count as a join there.
+func TestABoundTakesItsCallersNowAndReadsNoClockOfItsOwn(t *testing.T) {
+	clock := newPaceClock()
+	reads := 0
+	p := NewPacer(New(rate, 1, nil), func() time.Time { reads++; return clock.Now() }, clock.At)
+	p.Join(Second, Rank{})
+	waiting, overdue := p.Join(Second, Rank{}), p.Join(Second, Rank{})
+	joins, caller := reads, clock.Now().Add(time.Second)
+
+	waiting.LetOutBy(caller.Add(time.Minute), caller)
+	overdue.LetOutBy(caller.Add(-time.Minute), caller)
+
+	if reads != joins {
+		t.Fatalf("the two bounds read the pacer's clock %d times, want none", reads-joins)
+	}
+	if let, out := overdue.Let(); !out || !let.Overdue || !let.At.Equal(caller) {
+		t.Fatalf("the place whose bound had come is %+v, %t; want it let out overdue at its caller's now %s", let, out, caller)
 	}
 }
