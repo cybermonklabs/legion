@@ -1053,10 +1053,12 @@ func TestAParentChangeKeepsItsOwnPassAfterTheWorkflowKeepsStatus(t *testing.T) {
 	}
 }
 
-// A queued root a person moves under a live tree joins that tree in the event that moved it, and
-// the move back a moment later, well within one rest, leaves it a member of the tree it joined, as
-// the per-fact pass decided before passes were owed: the adoption is the move's own transaction's
-// (recordObservation, adoptQueuedRoots), never a later pass's over the record the move back left.
+// A queued root a person moves under a live tree joins that tree in the event that moved it
+// (recordObservation, adoptQueuedRoots), never in a later pass. The move back a moment later, well
+// within one rest, shows it todo, labelled and with no parent, so admission takes it out of the
+// tree it joined as a root of its own (treerule.ObserveChild), naming that tree as the one it left:
+// only a record the move's own transaction adopted can carry that name, since a record no
+// transaction adopted is still a queued root of its own when the move back reaches it.
 func TestAQueuedRootMovedUnderALiveTreeAndBackWithinOneRestKeepsTheFirstEventsAdoption(t *testing.T) {
 	t.Parallel()
 	const tree, child = "LEGION-168", "LEGION-214"
@@ -1074,8 +1076,8 @@ func TestAQueuedRootMovedUnderALiveTreeAndBackWithinOneRestKeepsTheFirstEventsAd
 		Status: "todo", Title: child, Rank: "B", HandedOver: handed}, admission.engine, admission)
 	settleAdmission(t, pool, admission)
 
-	if got := issue(t, pool, child); got.Tree != tree || got.Parent != nil {
-		t.Fatalf("after the move back %s = %#v, want it still in the tree of %s with no parent recorded", child, got, tree)
+	if got := issue(t, pool, child); got.Tree != child || got.Parent != nil || got.HandedOverFrom != tree {
+		t.Fatalf("after the move back %s = %#v, want a root of its own with no parent recorded, carried from the tree of %s", child, got, tree)
 	}
 }
 
