@@ -1,1 +1,0 @@
-drop table delivery_rank_project_revisions;
