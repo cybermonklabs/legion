@@ -14,10 +14,11 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 Its `document` subtest checks service-description links on HTTP answers, compares the served OpenAPI document with the server's route index, and checks both content codings and conditional requests.
 Its `introspection` subtest identifies each credential on a control route, reads the public document with each credential, and holds the limited-token refusal statuses, codes and results or approve lists to the base, whether or not the base already lists its caller-introspection routes.
 Its `index-docs` subtest reads the head's `/api/v2` guide name and compares the complete `/api/v1` JSON with the base.
-Changed scopes must replace a base set holding `person` with the route's scopes in the checkout's committed `packages/contracts/schemas/dispatch-openapi.json`, without `person` and keeping every other base scope.
-Changed descriptions must match that committed operation and belong to a route whose base scopes held `person` or whose base description named `person` as a scope or as creation authority.
-The one other admitted change is on a route whose base declares no scope and that `openapi_index_description_test.go` lists with the scope its personal-token fallback reads: its description may insert ` holding the <scope> scope` after `a personal token`, naming that listed scope and changing nothing else.
-Methods, paths, authentication classes and every other field must stay equal.
+The expectations are written in `openapi_index_description_test.go`, never read from the generated document.
+A route whose base scopes hold `person` must hold exactly the scope `openAPIIndexScopes` lists for it, the root's table as the route-table test holds it, and every other route keeps the base's scopes.
+A changed description must be the base's changed only by its route's listed substitution: `person scope` named as the route's mapped scope (its `openAPIIndexScopes` or `openAPIHandlerScopes` entry), the rewrites `openAPIDescriptionRewrites` lists whole, or the insertion of ` holding the <scope> scope` after `a personal token` on a route `openAPIFallbackScopes` lists.
+Any other edit fails, and so do changed methods, paths, authentication classes and every other field.
+`TestTheRouteIndexComparisonAdmitsOnlyTheListedChanges` runs these rules without a server, with an unrelated description edit and a removed scope among the edits they refuse.
 When the base answers `404 NO_ROUTE` for `GET /api/v2/openapi`, the test also checks the base's old `/api/v2` guide name and absence of the service-description links.
 When the base already serves the document route, the test logs that fact and does not check those old answers.
 

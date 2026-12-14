@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -783,111 +782,11 @@ func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 	compareOpenAPILiveIndexes(t, v1, before)
 }
 
-var openAPILivePersonPermission = regexp.MustCompile("\\b(person[`'\"]? scopes?|scopes? [`'\"]?person|person[`'\"]? or [`'\"]?issue-create)\\b")
-
-// compareOpenAPILiveIndexes validates scope and permission-description changes against the
-// committed document before requiring every remaining field, including unknown metadata, to match.
+// compareOpenAPILiveIndexes holds the head's GET /api/v1 to the base's under the listed scope
+// and description changes alone (compareRouteIndexes).
 func compareOpenAPILiveIndexes(t *testing.T, head, base serviceDescReply) {
 	t.Helper()
-	path, err := committedOpenAPIPath(api.OpenAPIDocumentPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	committed, err := openapifiles.Read(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document struct {
-		Paths map[string]map[string]struct {
-			Description string   `json:"description"`
-			Scopes      []string `json:"x-oauth-scopes"`
-		} `json:"paths"`
-	}
-	if err := json.Unmarshal(committed, &document); err != nil {
-		t.Fatalf("decode committed v1 document: %v", err)
-	}
-	decode := func(answer serviceDescReply) map[string]any {
-		t.Helper()
-		var body map[string]any
-		decoder := json.NewDecoder(bytes.NewReader(answer.body))
-		decoder.UseNumber()
-		if err := decoder.Decode(&body); err != nil || body == nil {
-			t.Fatalf("%s: decode route index object: %v", answer.request, err)
-		}
-		if err := decoder.Decode(new(any)); err != io.EOF {
-			t.Fatalf("%s: trailing JSON or bytes in route index: %v", answer.request, err)
-		}
-		return body
-	}
-	current, before := decode(head), decode(base)
-	routes, currentOK := current["routes"].([]any)
-	oldRoutes, baseOK := before["routes"].([]any)
-	if !currentOK || !baseOK || len(routes) == 0 || len(routes) != len(oldRoutes) {
-		t.Fatalf("head and base GET /api/v1 list %d and %d routes, want equal nonempty inventories", len(routes), len(oldRoutes))
-	}
-	scopes := func(route map[string]any) []any {
-		t.Helper()
-		raw, present := route["scopes"]
-		if !present {
-			return nil
-		}
-		words, ok := raw.([]any)
-		if !ok {
-			t.Fatalf("%v %v: scopes is not an array: %v", route["method"], route["path"], raw)
-		}
-		for index, word := range words {
-			if _, ok := word.(string); !ok {
-				t.Fatalf("%v %v: scope %d is not a string: %v", route["method"], route["path"], index, word)
-			}
-		}
-		return words
-	}
-	for index, raw := range routes {
-		route, routeOK := raw.(map[string]any)
-		old, oldOK := oldRoutes[index].(map[string]any)
-		if !routeOK || !oldOK {
-			t.Fatalf("head or base GET /api/v1 route %d is not an object", index)
-		}
-		method, _ := route["method"].(string)
-		path, _ := route["path"].(string)
-		if method == "" || path == "" || method != old["method"] || path != old["path"] {
-			t.Fatalf("head and base GET /api/v1 route %d differ in method or path: %v %v, %v %v",
-				index, route["method"], route["path"], old["method"], old["path"])
-		}
-		operation, found := document.Paths[path][strings.ToLower(method)]
-		if !found {
-			t.Fatalf("%s %s is absent from the committed v1 document", method, path)
-		}
-		got, was := scopes(route), scopes(old)
-		if !slices.EqualFunc(got, operation.Scopes, func(word any, want string) bool { return word == want }) || slices.Contains(got, "person") {
-			t.Fatalf("%s %s: head scopes = %q, want committed scopes %q without person", method, path, got, operation.Scopes)
-		}
-		heldPerson := slices.Contains(was, "person")
-		if !reflect.DeepEqual(route["scopes"], old["scopes"]) {
-			if !heldPerson {
-				t.Fatalf("%s %s: scopes changed from %q without a base person scope", method, path, was)
-			}
-			for _, word := range was {
-				if word != "person" && !slices.Contains(got, word) {
-					t.Fatalf("%s %s: scope change dropped base scope %q", method, path, word)
-				}
-			}
-			route["scopes"] = old["scopes"]
-		}
-		if !reflect.DeepEqual(route["description"], old["description"]) {
-			description, _ := old["description"].(string)
-			headDescription, _ := route["description"].(string)
-			fallback := len(was) == 0 && openAPIFallbackScopeNamed(method, path, description, headDescription)
-			if !heldPerson && !openAPILivePersonPermission.MatchString(description) && !fallback {
-				t.Fatalf("%s %s: description changed without a base person scope, a permission description or the route's listed fallback scope", method, path)
-			}
-			if operation.Description == "" || route["description"] != operation.Description {
-				t.Fatalf("%s %s: head description differs from the committed operation", method, path)
-			}
-			route["description"] = old["description"]
-		}
-	}
-	if !reflect.DeepEqual(current, before) {
-		t.Errorf("head and base GET /api/v1 differ beyond approved scopes and permission descriptions\nhead: %#v\nbase: %#v", current, before)
+	if err := compareRouteIndexes(head.body, base.body); err != nil {
+		t.Fatalf("%s against the base's %s: %v", head.request, base.request, err)
 	}
 }
