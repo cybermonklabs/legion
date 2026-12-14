@@ -1790,10 +1790,12 @@ services_postgres=$work/services/postgres-url
 # start_listener serves the Envoy listener on a port the kernel chose, held from that choice until
 # the listener serves on it (lib/rig.sh's start_held), on the NATS nats_url names, and sets
 # envoy_port. It keeps a role publish that names no source session for the role's next holder
-# (ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1): the label's launch keeps each notice as the daemon
-# publishes one, naming none, before the claim's session holds its role, so an owner's card names
-# the sender `agent` with no reply hint, as the daemon's does, and a controller reads a notice back
-# as the daemon's only when it names none (rig_launch_test.go, rigLaunch).
+# (ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1): a controller's launch keeps its tick as the daemon
+# publishes a controller notice, naming none, before the controller holds its role, and a
+# controller reads a notice back as the daemon's only when it names none (rig_launch_test.go,
+# rigLaunch). An owner-cases owner's catch-up is not kept: the rig publishes it live once the owner
+# holds its role (owner-cases.sh owner_cases_publish_notice), so the owner's card carries no
+# kept_at, as a head daemon's does.
 start_listener() {
   ENVOY_API_TOKEN="$(<"$S/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1 \

@@ -143,6 +143,37 @@ func TestRigLaunch(t *testing.T) {
 		}
 	})
 
+	// A launch told to skip the publish (rigLaunchComposing's skipPublish, which the environment's
+	// RIG_TEXTS_SKIP_PUBLISH sets) composes and records the notice in the answer, as the default
+	// does, but sends the listener nothing: the rig publishes it later, once the owner's session
+	// holds its role, so the card reaches the owner live with no kept_at (rig.sh's
+	// owner_cases_session). The control: the same request with skipPublish false publishes it.
+	t.Run("a launch told to skip the publish records the notice but sends nothing", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			skip  bool
+			sends int
+		}{{"skipPublish", true, 0}, {"control: it publishes", false, 1}} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				listener := newLaunchListener(t)
+				got := rigLaunchComposing(t, rigOwnLaunch(t, listener.URL), tc.skip)
+				token, err := claim.NewToken("rig", "RIG-1", claim.RoleArchitect)
+				if err != nil {
+					t.Fatal(err)
+				}
+				topic := notify.RoleTopicPrefix + string(token)
+				if len(got.Published) != 1 || got.Published[0].Topic != topic || got.Published[0].Key != record.OutboxKey(17) {
+					t.Errorf("the answer records %+v, want one publish on %s under row 17's key whether or not it was sent", got.Published, topic)
+				}
+				if published := listener.publishes(); len(published) != tc.sends {
+					t.Errorf("the listener received %+v, want %d publish(es)", published, tc.sends)
+				}
+			})
+		}
+	})
+
 	t.Run("a controller's launch", func(t *testing.T) {
 		t.Parallel()
 		listener := newLaunchListener(t)
@@ -528,18 +559,37 @@ func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 //   - the claim's gh files (ghconfig.WriteBundle, under runtime.GHConfigDir), its launch secret's
 //     file, and the pane's variables (tmux.PaneVariables), with the rig's boot token file and the
 //     PATH workerbin.Path makes;
-//   - each notice published to the claim's role topic as its outbox executor publishes it, using
-//     the row's role-specific payload and key: an architect's notice as the notice executor
-//     publishes it, and a controller's as outbox.controllerNotice publishes it, marked
-//     (markedNotice). Neither names a source session, as the daemon's publish names none
-//     (notify.HTTPPublisher): the owner's card then names the sender `agent` and offers no reply
-//     hint, as the daemon's does, and a controller reads a daemon's notice back by its key only
-//     when the notice names no source session (pi-envoy's controllerInbound). The rig asks the
-//     listener to keep the notice because the launch comes after the publish, where the daemon
-//     publishes only to a session that holds the role (deliverNotice, controllerNotice); the rig's
+//   - each notice composed into the answer's Published and, unless the launch is told to skip the
+//     publish, published to the claim's role topic as its outbox executor publishes it, using the
+//     row's role-specific payload and key: an architect's notice as the notice executor publishes
+//     it, and a controller's as outbox.controllerNotice publishes it, marked (markedNotice).
+//     Neither names a source session, as the daemon's publish names none (notify.HTTPPublisher):
+//     the owner's card then names the sender `agent` and offers no reply hint, as the daemon's
+//     does, and a controller reads a daemon's notice back by its key only when the notice names no
+//     source session (pi-envoy's controllerInbound). The default publish asks the listener to keep
+//     the notice (keep: true), because the launch comes before the session holds its role: the
 //     listener keeps a role publish that names no source session (rig.sh's start_listener,
-//     ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1).
+//     ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1) and hands it to the role's next holder with a
+//     kept_at, where the daemon publishes only to a session that already holds the role
+//     (deliverNotice, controllerNotice) and its card carries none. So a launch told to skip the
+//     publish (RIG_TEXTS_SKIP_PUBLISH=1, rigSkipPublishVar) composes and records the notice but
+//     sends nothing, leaving the rig to publish it once the session holds its role, as an
+//     owner-cases run does (rig.sh's owner_cases_session), so the owner's card reaches it live with
+//     no kept_at, as a head daemon's catch-up does.
 func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
+	t.Helper()
+	return rigLaunchComposing(t, req, os.Getenv(rigSkipPublishVar) == "1")
+}
+
+// rigSkipPublishVar, set to "1", tells the label's launch to compose and record its notices
+// without publishing them, so the rig publishes them itself once the session holds its role
+// (rig.sh's owner_cases_session). Unset, the launch publishes each notice kept, as a controller's
+// and an owner-walk's launch needs.
+const rigSkipPublishVar = "RIG_TEXTS_SKIP_PUBLISH"
+
+// rigLaunchComposing is rigLaunch with skipPublish given rather than read from the environment, so
+// a test can set it without t.Setenv under this parallel test.
+func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) rigLaunchAnswer {
 	t.Helper()
 	ctx := context.Background()
 	project, err := claim.ProjectToken(req.Project)
@@ -681,8 +731,10 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 			t.Fatalf("notice row %d holds %+v, want a notice of kind %s", queued.Row, decoded, queued.Kind)
 		}
 		topic, message := notify.RoleTopicPrefix+string(token), noticeSummary(kind, queued.Issue)
-		if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key); err != nil {
-			t.Fatalf("publish notice row %d: %v", queued.Row, err)
+		if !skipPublish {
+			if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key); err != nil {
+				t.Fatalf("publish notice row %d: %v", queued.Row, err)
+			}
 		}
 		publish := rigLaunchPublish{Topic: topic, Message: message, Key: key}
 		if retained != nil {

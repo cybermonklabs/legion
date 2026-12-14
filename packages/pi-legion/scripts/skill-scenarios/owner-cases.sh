@@ -363,6 +363,13 @@ owner_cases_session() {
     fi
     # shellcheck disable=SC2034 # rpc.sh's launch_rpc reads it
     rpc_part_done=(bun "$here/acts-made.ts" "$SKILL_SCENARIOS_REPLAY_RUN" "$kase" ${part_log:+"$part_log"})
+    # The owner's catch-up, published once the owner holds its architect role
+    # (owner_cases_publish_notice): the launch recorded it but sent nothing (owner_cases_launch's
+    # RIG_TEXTS_SKIP_PUBLISH), so it reaches the owner live with no kept_at, as a head daemon's wake
+    # does, rather than kept and forwarded when the owner claims its role. launch_rpc runs it in the
+    # background and reaps it (rpc_notice_publish).
+    # shellcheck disable=SC2034 # rpc.sh's launch_rpc reads it
+    rpc_notice_publish=(owner_cases_publish_notice "$texts/launch-answer.json" "$texts/launch-request.json" "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}")
   fi
   route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
   rpc_cwd=$checkout rpc_session=$SKILL_SCENARIOS_REPLAY_SESSION_ID rpc_sessions=${question:+${question%/*}/sessions}
@@ -448,8 +455,14 @@ owner_cases_task() {
 # LEGION_CLAIM_FIRST_TURN_BOUND_MS copy owner_launch's body, the jq that adds them put into its
 # pipe and a sub-owner's read of its agent put after the label's launch, and a change to one body
 # is made in both.
+# RIG_TEXTS_SKIP_PUBLISH tells the label's launch to compose and record the owner's catch-up
+# without publishing it (rig_launch_test.go's rigSkipPublishVar), so the rig publishes it live once
+# the owner holds its role (owner_cases_session's rpc_notice_publish, owner_cases_publish_notice),
+# as a head daemon's wake does, rather than kept before the pane. A sub-owner's and a question
+# turn's launch carry no notice, so the flag changes nothing for them.
 owner_cases_launch() {
   local roles=${SKILL_SCENARIOS_REPLAY_ROLES:-} sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-}
+  local -x RIG_TEXTS_SKIP_PUBLISH=1
   if [ -z "$roles" ] && [ -z "$sub" ]; then
     owner_launch "$@"
     return
@@ -469,6 +482,47 @@ owner_cases_launch() {
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
   [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
     echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS" >>"$R/pane.env"
+}
+
+# owner_cases_publish_notice ANSWER REQUEST BOUND publishes the owner's catch-up on its role topic
+# once the owner's session holds the architect role, as a head daemon's wake publishes a catch-up:
+# keep false and naming no source session, retried until a live holder takes it (HTTP 200). The
+# owner's launch composed and recorded the notice but sent nothing (owner_cases_launch's
+# RIG_TEXTS_SKIP_PUBLISH), so this is its one publish, and the owner's card reaches it live with no
+# kept_at, unlike a kept copy the listener forwards when the owner claims its role. launch_rpc runs
+# it in the background after the stand-in's claims/ready and reaps it (rpc_notice_publish). It takes
+# the topic, message and key from ANSWER's one publish and the payload, compact, from REQUEST's one
+# notice (the bytes task.txt records), publishes to the batch's listener with its token
+# (service_value), and retries a 404 (no live holder yet, the owner not having claimed its role)
+# every two seconds up to BOUND seconds; any other answer fails the run.
+owner_cases_publish_notice() {
+  local answer=$1 request=$2 bound=$3
+  local url token_file topic message key body route status deadline
+  url=$(service_value ENVOY_URL)
+  token_file=$(service_value ENVOY_TOKEN_FILE)
+  topic=$(jq -er '.published[0].topic' "$answer") &&
+    message=$(jq -er '.published[0].message' "$answer") &&
+    key=$(jq -er '.published[0].key' "$answer") ||
+    fail "the owner's launch answer $answer holds no publish to take its catch-up's topic, message and key from"
+  body=$(jq -c --arg topic "$topic" --arg message "$message" --arg key "$key" \
+    '{topic: $topic, keep: false, handoff: false, message: $message, dedupe_key: $key,
+      payload: (.notices[0].payload | tojson)}' "$request") ||
+    fail "the owner's launch request $request holds no notice to publish"
+  route=$url/v1/messages/publish
+  deadline=$((SECONDS + bound))
+  while :; do
+    status=$(printf 'Authorization: Bearer %s' "$(<"$token_file")" |
+      curl -sS -o /dev/null -w '%{http_code}' -H @- -H 'Content-Type: application/json' \
+        --data-binary "$body" "$route" 2>/dev/null) || status=000
+    case $status in
+    200) return 0 ;;
+    404 | 000) ;; # no live holder yet, or a request that did not answer: the owner has not claimed its role
+    *) fail "the owner's catch-up publish to $topic answered HTTP $status" ;;
+    esac
+    [ "$SECONDS" -lt "$deadline" ] ||
+      fail "the owner's catch-up was not taken by a live holder within ${bound}s: the owner never claimed its architect role"
+    sleep 2
+  done
 }
 
 # owner_cases_cell LABEL CASE COUNT prints the line of the owner-cases run case CASE under LABEL:

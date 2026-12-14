@@ -1967,6 +1967,117 @@ describe("owner_cases_session", () => {
   });
 });
 
+describe("owner_cases_publish_notice", () => {
+  const CATCH_UP = {
+    kind: "catch-up",
+    catch_up: { generation: 2, launch: 1, gates: [], issues: [{ key: "INFRA-5535" }] },
+  };
+  const TOPIC = "notifications.role.legion-infra-infra-5535-architect";
+  const MESSAGE = "catch-up on INFRA-5535";
+  const KEY = "legion-outbox:4";
+
+  /** owner_cases_publish_notice with curl stubbed to answer `misses` publishes 404 (no live holder
+   *  yet) before 200, or every one 404 when `misses` is Infinity, with BOUND seconds. No HTTP server
+   *  runs beside the blocked bash call: the stub records each publish's Authorization header and body
+   *  and prints the status. Returns the run and each recorded publish. */
+  function publish(misses: number, bound: number) {
+    const R = realpathSync(fresh("publish"));
+    const answer = path.join(R, "launch-answer.json");
+    writeFileSync(
+      answer,
+      JSON.stringify({
+        systemPromptFile: "/x",
+        env: {},
+        published: [{ topic: TOPIC, message: MESSAGE, key: KEY }],
+      })
+    );
+    const request = path.join(R, "launch-request.json");
+    writeFileSync(
+      request,
+      JSON.stringify({
+        notices: [{ issue: "INFRA-5535", kind: "catch-up", row: 4, payload: CATCH_UP }],
+      })
+    );
+    const tokenFile = path.join(R, "envoy-token");
+    writeFileSync(tokenFile, "rig-envoy-token\n");
+    const services = path.join(R, "services-env");
+    writeFileSync(services, `ENVOY_URL=http://127.0.0.1:1\nENVOY_TOKEN_FILE=${tokenFile}\n`);
+    const curlDir = path.join(R, "curl");
+    mkdirSync(curlDir);
+    const result = bash(
+      [
+        "set -uo pipefail",
+        defs("fail", "service_value", "owner_cases_publish_notice"),
+        "services_env=$1 curl_dir=$2 curl_misses=$3",
+        'printf 0 >"$curl_dir/n"',
+        // curl as the helper calls it (-H @- reads the Authorization header from stdin,
+        // --data-binary the body, -o /dev/null -w '%{http_code}' prints the status alone).
+        "curl() {",
+        '  local body="" auth; auth=$(cat)',
+        "  while [ $# -gt 0 ]; do case $1 in --data-binary) body=$2; shift 2 ;; *) shift ;; esac; done",
+        '  printf "%s\\n" "$auth" >>"$curl_dir/auth"',
+        '  printf "%s\\n" "$body" >>"$curl_dir/bodies"',
+        '  local n; n=$(($(cat "$curl_dir/n") + 1)); printf "%s" "$n" >"$curl_dir/n"',
+        '  if [ "$n" -gt "$curl_misses" ]; then printf 200; else printf 404; fi',
+        "}",
+        'owner_cases_publish_notice "$4" "$5" "$6"',
+      ].join("\n"),
+      [
+        services,
+        curlDir,
+        misses === Number.POSITIVE_INFINITY ? "999999" : String(misses),
+        answer,
+        request,
+        String(bound),
+      ]
+    );
+    const bodiesFile = path.join(curlDir, "bodies");
+    const authFile = path.join(curlDir, "auth");
+    const auths = (existsSync(authFile) ? readFileSync(authFile, "utf8") : "")
+      .split("\n")
+      .filter(Boolean);
+    const bodies = (existsSync(bodiesFile) ? readFileSync(bodiesFile, "utf8") : "")
+      .split("\n")
+      .filter(Boolean)
+      .map((b) => JSON.parse(b) as Record<string, unknown>);
+    return { result, auths, bodies };
+  }
+
+  // Catches: the owner's catch-up kept before the pane, whose card carries a kept_at the head
+  // daemon's does not. The publish names no source session (from: agent, #9514 F7) and keep false,
+  // so the listener delivers it to the live holder (200) rather than keeping it, and the rig retries
+  // until the owner claims its role. The control: a listener that answers 404 forever.
+  test("publishes the catch-up keep: false, naming no source session, retried until a live holder takes it", () => {
+    const { result, auths, bodies } = publish(1, 30);
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(bodies.length).toBe(2); // one 404 while the owner has no role yet, then the 200
+    expect(auths).toEqual([
+      "Authorization: Bearer rig-envoy-token",
+      "Authorization: Bearer rig-envoy-token",
+    ]);
+    for (const body of bodies) {
+      expect(body).not.toHaveProperty("source");
+      expect(body).not.toHaveProperty("source_session");
+      const { payload, ...rest } = body;
+      expect(rest).toEqual({
+        topic: TOPIC,
+        keep: false,
+        handoff: false,
+        message: MESSAGE,
+        dedupe_key: KEY,
+      });
+      expect(JSON.parse(payload as string)).toEqual(CATCH_UP);
+    }
+  });
+
+  test("fails the run when no live holder takes the catch-up within the bound", () => {
+    const { result, bodies } = publish(Number.POSITIVE_INFINITY, 1);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("the owner never claimed its architect role");
+    expect(bodies.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
 // Catches: an owner's session that writes its daemon, model and Oh My Pi logs into its run's
 // writable tree, which store_scored_run prunes of those logs and scored-job.sh's rig_error_tails
 // does not read, so a failed run keeps none of them; a sub-owner's whose logs leave its own
