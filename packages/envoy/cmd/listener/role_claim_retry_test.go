@@ -76,6 +76,7 @@ func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig
 	}
 	waitForRegistry(t, outside)
 	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
 	return &roleClaimRetryRig{
 		t:        t,
 		relay:    relay,

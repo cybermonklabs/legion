@@ -65,11 +65,10 @@ func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, obse
 // harness its caller opened (newListenerDeliveryHarnessWith), and that harness's client.
 //
 // Its routes' bounds and its consumer calls' bounds are held (holdRouteBounds): a registration's
-// 3.5 s budget (sendRequestBudget) and each consumer call's bound would otherwise run on the
-// machine's clock, and the rows on this rig and the rigs built on it (the relay, edge, known-session
-// and sweep rigs) assert what the routes do, not how soon. A row that asserts one of those bounds
-// puts a clock of its own in rig.deps.clock and rig.deps.consumers.clock. On the machine's clock a
-// loaded runner once outlasted a registration's budget and failed a relay row
+// 3.5 s budget (sendRequestBudget) and each consumer call's bound would otherwise be armed on the
+// machine's clock, and the rows on this rig and the rigs built on it (the relay, edge,
+// known-session and sweep rigs) assert what the routes do, not how soon. A row that asserts one of
+// those bounds puts a clock of its own in rig.deps.clock and rig.deps.consumers.clock
 // (TestTheSessionConsumerRigsRegistrationOutlastsAStallPastItsBudget).
 func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarness, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption) *sessionConsumerRig {
 	t.Helper()
@@ -100,11 +99,10 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 
 // A registration on the session-consumer rig that the machine stalls past its budget is answered
 // 200 and leaves the session its consumer, since the rig holds its routes' bounds
-// (newSessionConsumerRigOnHarness). On the machine's clock the stall is the 503 that failed
-// TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer in CI run 49245854189: a
-// loaded runner held a registration past the route's budget (sendRequestBudget) between its
-// consumer call and its row write. The stall falls in the same place (afterRegisterFilter), and
-// the budget is a tenth of a second, so the stall that outlasts it costs the row as little.
+// (newSessionConsumerRigOnHarness). The stall falls between the registration's consumer call and
+// its row write (afterRegisterFilter), and on the machine's clock it ends the budget there, which
+// answers 503. The budget is a tenth of a second, so the stall that outlasts it costs the row as
+// little.
 func TestTheSessionConsumerRigsRegistrationOutlastsAStallPastItsBudget(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_rig_stalled_past_budget"

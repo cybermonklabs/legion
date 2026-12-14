@@ -822,7 +822,9 @@ func answeredKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	t.Helper()
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t))
 	registry, sessions := answeredSessionStores(t)
-	return holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})), client
+	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
+	return deps, client
 }
 
 // subscribeWakes subscribes to the wake topic the Legion daemons read, before anything that

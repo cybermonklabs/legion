@@ -1012,7 +1012,7 @@ func TestSendHandler_AcceptsHumanSource(t *testing.T) {
 // deregister sessions that were never in consumer delivery, so the deps carry no session
 // delivery and the route deletes no consumer: a nil sessionDelivery answers nothing
 // (sessionDelivery.deleteConsumer), as it does on a listener whose session-consumer connection
-// never opened. Its route's budget is held (holdRouteBounds), as every route rig's is.
+// never opened.
 func deregisterHandler(sessions *session.SessionRegistry) http.HandlerFunc {
 	return deleteSessionHandler(holdRouteBounds(&listenerDeps{sessions: sessions}), logging.New("test"))
 }
