@@ -941,8 +941,8 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 			// per-run failure joined into one string.
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				blocked = true
-				return fmt.Errorf("%d of %d %s runs attempted before a rate limit stopped the rest: %s: %w",
-					len(failures), attempted, kind, strings.Join(failures, "; "), limited)
+				return githubapp.PreparedError(fmt.Errorf("%d of %d %s runs attempted before a rate limit stopped the rest: %s: %w",
+					len(failures), attempted, kind, strings.Join(failures, "; "), limited))
 			}
 		}
 		if windowFailed {
@@ -958,7 +958,7 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 		return nil
 	}
 
-	if listErr := ListWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit); listErr != nil {
+	if listErr := listWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit, reconciledView(workflowPath)); listErr != nil {
 		return fmt.Errorf("list %s workflow runs: %w", kind, listErr)
 	}
 	if len(failures) > 0 {
@@ -974,7 +974,9 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 // concluded, its jobs. A run whose jobs listing already carries a jobs-unfetchable mark
 // (jobsUnfetchable, reconcileWorkflow's own bulk ListUnfetchableRunIDs read, from an earlier
 // pass's permanent 404) is skipped rather than re-fetched: the same treatment
-// completePartialPullRequest gives an already-unfetchable pull request.
+// completePartialPullRequest gives an already-unfetchable pull request. A failure of the jobs
+// listing, the jobs-unfetchable reason included, shows GitHub's text prepared
+// (githubapp.PreparedError), as do the client's notes of it.
 func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull string, kind DeliveryRunKind, production Production, run FetchedRun, jobsUnfetchable map[int64]bool) error {
 	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, kind, run)); err != nil {
 		return fmt.Errorf("upsert run: %w", err)
@@ -985,15 +987,16 @@ func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull stri
 	if jobsUnfetchable[run.RunID] {
 		return nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID)
+	fetchedJobs, err := ListWorkflowRunJobs(githubreads.WithView(ctx, githubapp.PreparedError), r.clock, r.github, owner, repo, run.RunID)
 	if err != nil {
+		shown := githubapp.PreparedError(err)
 		if errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, err.Error()); markErr != nil {
+			if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, shown.Error()); markErr != nil {
 				slog.Warn("dispatch delivery: mark run jobs unfetchable", "repo", repoFull, "run_id", run.RunID, "error", markErr)
 			}
 			return nil
 		}
-		return fmt.Errorf("list jobs: %w", err)
+		return fmt.Errorf("list jobs: %w", shown)
 	}
 	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
 	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, jobs, JobsComplete(jobs))

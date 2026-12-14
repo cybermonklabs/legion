@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Dispatch's refusals, log lines and newly recorded diagnostics no longer print an identifier
+  that holds a lone carriage return: such a value shows as `a value that holds a lone carriage
+  return`, a request or workflow path as `a path that holds a lone carriage return`, and an
+  approval request's question as `a question that holds a lone carriage return`. A refusal an
+  `Idempotency-Key` stored under an earlier build is delivered again with the same words, its
+  status, code, headers and other members as stored and its stored answer unchanged; a `claim`,
+  `state`, `changed[].issue` or readable `deleted_by` member stays exactly as stored. Delivery
+  reconciliation shows a failed request on a workflow path holding a lone carriage return as `GET`
+  and those words with only its status or response limit, and GitHub's text in its other failures,
+  the jobs-unfetchable reason included, with each lone carriage return as a line feed. Stored
+  identifiers, request-key rows and every read keep their exact bytes.
+time: 2026-12-14T03:00:00Z
+custom:
+    Issue: LINUX-3242

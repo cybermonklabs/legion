@@ -6922,6 +6922,13 @@ Removals of legacy lone-CR values are refused too, including an unfollow or a se
 A refused write leaves stored state unchanged; the remedy for a whole-set write is to send the set again without the legacy value.
 A new write takes an identifier with no lone CR, which is a distinct identifier and keeps no ownership of the old one: a post written under the old spelling can no longer be edited under it, and a follower row stored with an interior CR stays because no route can name it without its CR.
 
+A refusal, a log line or a recorded diagnostic that prints an identifier shows one that holds a lone carriage return as the words `a value that holds a lone carriage return` (`lonecr.Diagnostic`, `internal/lonecr`), and a request path or a workflow path that holds one as `a path that holds a lone carriage return`.
+An `APPROVAL_WAITS_ON_HUMAN` refusal whose question holds a lone carriage return shows the whole question as `a question that holds a lone carriage return`.
+A `SPEC_FORM` finding's `document`, `node`, `where` and `detail` show a lone-CR document name as the same words, and its excerpt and other free text stay as they are.
+A refusal that an `Idempotency-Key` stored under an earlier build, which printed such an identifier raw, is delivered again with the same substitution where its route, code and text are one of the refusal templates that print an identifier (`replayedRefusal`, `internal/dispatch/api/lone_cr_replay.go`): its status, code, headers and every other member stay as stored, and the stored answer is not rewritten.
+The members that return a record the caller can read (`claim`, `state`, `changed[].issue`, and a `deleted_by` the caller can read) stay exactly as stored.
+Delivery reconciliation shows a failed request on a workflow path that holds a lone carriage return as `GET` and the path words with only its status or response limit, and GitHub's text in its other failures, the jobs-unfetchable reason included, with each lone carriage return shown as a line feed; every other caller of the GitHub client keeps the client's own error text.
+
 Recovery from the enforcement release uses the input-pinned and actually exercised signed warning-stage release `R`, or a migration-preserving forward build at `T`, never an unconditional downgrade to an earlier build whose schema misses later migrations.
 The bounded `auth.CallerLog` limiter (at most 10,000 callers, sweeping expired entries once a window and logging an unremembered caller on each request while full) still serves the previous-shared-token warning line unchanged.
 
