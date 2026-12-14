@@ -1,5 +1,5 @@
 kind: Fixed
-body: A retired claim’s boot-token turn outcome, previously an uncoded 409 or 403, now returns 409 CLAIM_RETIRED; its recorded session’s owed read returns owes false.
+body: A retired claim’s boot-token turn outcome returns 409 CLAIM_RETIRED also after the daemon drops its machine, where it returned 403 Invalid boot token; the Claude bridge no longer logs that answer as a refused report; the owed read from a retired claim’s recorded session returns owes false instead of 403.
 time: 2026-12-11T14:56:51.878456625Z
 custom:
     Issue: pr8975

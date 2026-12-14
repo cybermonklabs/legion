@@ -103,6 +103,7 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 				if _, err := intake.ApplyFact(ctx, pool, "dispatch", fmt.Sprintf("event-%d", i), prepared, mirror, engine, admission); err != nil {
 					t.Fatalf("apply fact %d (%T): %v", i, fact, err)
 				}
+				settleOwedPasses(t, pool, mirror, engine, admission)
 			}
 
 			var handovers int

@@ -63,7 +63,10 @@ func TestRetiredClaimOwesNothingToItsSession(t *testing.T) {
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", otherProject, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 }
 
-func TestRetiredBootOutcomeNamesRetirementWithOrWithoutMachine(t *testing.T) {
+// The boot-token outcome of a retired claim the daemon still holds is
+// TestBootOutcomeOfAnInMemoryRetiredClaimNamesTheRetirement; this is the claim after its machine
+// has left memory.
+func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(boot, "ses_implementer")
@@ -74,13 +77,11 @@ func TestRetiredBootOutcomeNamesRetirementWithOrWithoutMachine(t *testing.T) {
 	if err := machine.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
 		t.Fatalf("retire claim: %v", err)
 	}
-	request := claim.TurnOutcomeRequest{BootToken: boot, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}
-	recorder, _ := h.turnOutcome(request)
-	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
 	h.supervisor.mu.Lock()
 	delete(h.supervisor.machines, token)
 	h.supervisor.mu.Unlock()
-	recorder, _ = h.turnOutcome(request)
+	request := claim.TurnOutcomeRequest{BootToken: boot, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}
+	recorder, _ := h.turnOutcome(request)
 	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
 	request.BootToken = "not a boot token"
 	recorder, _ = h.turnOutcome(request)
