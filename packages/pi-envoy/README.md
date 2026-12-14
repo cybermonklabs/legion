@@ -1116,11 +1116,12 @@ pi-envoy still writes the record, and the gate mints nothing.
 So every gated write that does reach the CLI, one outside the literal form or a subagent's literal one, is refused where the session set `OMP_ASKGATE=block`.
 At the warn default, such a write posts with a warning and an `unmarked` entry.
 
-**Where the gate binds.** AskGate binds only in a session whose switch is on (below) and that has Dispatch, judged at load from
-the session's own envoy.json and the variables over it (`DISPATCH_URL` and the other Dispatch
-variables), with a checkout's `.envoy/envoy.json` able to turn it on and never off: a checkout that
-names its own server and token gives the session a Dispatch, and one that turns off the Dispatch of
-its own directory leaves the gate bound, since a later command can still pass that with
+**Where the gate binds.** AskGate binds only in a session whose switch is on (below) and that has
+Dispatch, judged at load from the session's own envoy.json and the variables over it
+(`DISPATCH_URL` and the other Dispatch variables). A checkout's `.envoy/envoy.json` can give the
+session a Dispatch, and so bind the gate, but cannot unbind it: a checkout that names its own
+server and token gives the session a Dispatch, and one that turns off the Dispatch of its own
+directory leaves the gate bound, since a later command can still pass that with
 `DISPATCH_URL`. A session or a pod with no Dispatch has no write to review, so it gets no gate, no
 record and no refusal. The test runs once, at load: a session that turns Dispatch on afterwards has
 no gate until it is started again.

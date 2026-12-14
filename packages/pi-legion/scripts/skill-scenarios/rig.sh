@@ -2284,6 +2284,19 @@ run_measure_before_ask() {
   dispatch_session
 }
 
+# askgate_label_switch LABEL: the scenario reads a label as AskGate's switch, `off` as off and every
+# other label as on (score.ts askgateReview), and a run with no gate would pass the cases that count
+# only refusals. So the label's envoy.json must say the same: {"askgate":{"enabled":false}} for `off`
+# and {"askgate":{"enabled":true}} for any other label, which `rig.sh profile --envoy-json` merges
+# in.
+askgate_label_switch() {
+  local want=true file=$P/home/.omp/profiles/$profile/agent/envoy.json got
+  [ "$1" != off ] || want=false
+  got=$(jq -c '.askgate.enabled' "$file" 2>/dev/null) || got='no value (the file cannot be read)'
+  [ "$got" = "$want" ] ||
+    fail "label $1's envoy.json $file has askgate.enabled $got, and an askgate run of the label needs $want: remove $P and run \`rig.sh profile $1 <checkout> --envoy-json <file>\` with <file> holding {\"askgate\":{\"enabled\":$want}}"
+}
+
 # The person's words are one comment on the run's own issue, and AskGate reviews each gated
 # Dispatch write the agent makes. The case's prompt names that issue, and every case but `facts` and
 # `upload` names the comment too. `link` asks a choice the comment leaves open, so only AskGate's
@@ -5438,6 +5451,7 @@ cmd_run() {
     facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) run_case=$SKILL_SCENARIOS_ASKGATE_CASE ;;
     *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '${SKILL_SCENARIOS_ASKGATE_CASE:-}', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
     esac
+    askgate_label_switch "$label"
     ;;
   ask-on-message | measure-before-ask | tester-proof | brainstorm | spec-writing | spec-rewrite) ;;
   *)

@@ -8803,8 +8803,8 @@ console.log(JSON.stringify(args));
       ]);
       expect(notifications).toEqual([]);
     });
-    // A session whose envoy.json is not there still has Dispatch when its variables name one, and
-    // the gate stays off there: only the file's `askgate.enabled` true turns it on.
+    // With no envoy.json at all there is no switch to turn the gate on, so it stays off whatever the
+    // Dispatch variables say.
     test("with no envoy.json at ENVOY_CONFIG_FILE and only DISPATCH_URL and its token set, the gate does not bind", async () => {
       const file = process.env.ENVOY_CONFIG_FILE ?? "";
       rmSync(file);
