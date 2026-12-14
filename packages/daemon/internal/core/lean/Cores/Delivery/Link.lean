@@ -1,10 +1,14 @@
 import Cores.Delivery.Codec
+import Cores.Delivery.Step
 
 /-!
 # `Delivery.Link`: the exports Go's `internal/core/delivery/leancopy` links
 
 `roundtrip` answers the round trip that the Go test runs over every type of the core: decode, mark
-(`Codec.Mark`), encode. The type numbers are the order of `leancopy`'s `types`.
+(`Codec.Mark`), encode. The type numbers are the order of `leancopy`'s `Types`.
+
+`load` decodes the limits and a state, which the handle keeps between events; `step` applies one
+encoded event and answers the next state with the effects the step emitted.
 -/
 
 namespace Delivery.Link
@@ -62,7 +66,33 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 45 => marked Fail b
   | 46 => marked WaitEnded b
   | 47 => marked Effect b
-  | 48 => marked (List Effect) b
+  | 48 => marked WorkPoint b
+  | 49 => marked (List Effect) b
   | _ => none
+
+/-- A state of the copy between events: the core's limits and its state. -/
+structure Held where
+  limits : Limits
+  state : State
+
+/-- `cores_delivery_load`: the limits and the state, encoded one after the other. -/
+@[export cores_delivery_load]
+def load (b : ByteArray) : Option Held :=
+  match Wire.get (α := Limits) b.data.toList with
+  | some (limits, rest) =>
+    match Wire.get (α := State) rest with
+    | some (state, []) => some ⟨limits, state⟩
+    | _ => none
+  | none => none
+
+/-- `cores_delivery_step`: one encoded event applied to the held state; the bytes are the next
+state and the effects it emitted. -/
+@[export cores_delivery_step]
+def step (h : Held) (b : ByteArray) : Option (Held × ByteArray) :=
+  match decode (α := Event) b with
+  | none => none
+  | some e =>
+    let (s, out) := Delivery.step h.limits h.state e
+    some (⟨h.limits, s⟩, ⟨(Wire.put s (Wire.put out [])).toArray⟩)
 
 end Delivery.Link

@@ -22,7 +22,7 @@ var Types = []any{
 	delivery.Down{}, delivery.AgentFacts{}, delivery.Event{}, delivery.TaskInvocation{}, delivery.Prepare{},
 	delivery.Prompt{}, delivery.AgentLaunch{}, delivery.Compact{}, delivery.Publish{}, delivery.TaskEnded{},
 	delivery.NoticeCarried{}, delivery.Need{}, delivery.ReplaceAsked{}, delivery.Fail{}, delivery.WaitEnded{},
-	delivery.Effect{}, []delivery.Effect(nil),
+	delivery.Effect{}, delivery.WorkPoint{}, []delivery.Effect(nil),
 }
 
 // The Lean reader takes only UTF-8, so every string is one of these.

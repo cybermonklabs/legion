@@ -1,0 +1,62 @@
+{
+  "id": "step-delivery",
+  "protocol": "the daemon's delivery of tasks and notices, internal/core/delivery",
+  "owner": "dispatch://INFRA-6532",
+  "limit": "5m",
+  "paths": [
+    "packages/daemon/internal/core/delivery/**",
+    "packages/daemon/internal/core/lean/Cores/Delivery/**",
+    "packages/daemon/internal/core/core.go",
+    "packages/daemon/internal/core/lean/Cores/Core.lean",
+    "packages/daemon/internal/core/lean/Cores/Codec.lean",
+    "packages/daemon/internal/core/leancodec/**",
+    "packages/daemon/internal/core/leanlink/**"
+  ],
+  "lean": {
+    "modules": ["Cores.Delivery.Codec", "Cores.Delivery.Step", "Cores.Delivery.Link"],
+    "archive": "Cores.Delivery.Link"
+  },
+  "go": {
+    "packages": ["./internal/core/delivery", "./internal/core/delivery/leancopy"],
+    "fuzz": {
+      "package": "./internal/core/delivery",
+      "target": "FuzzStepAgreesWithLean"
+    }
+  },
+  "theorems": [
+    {
+      "name": "Delivery.state_decode_encode",
+      "test": "TestLean_state_decode_encode",
+      "says": "a state the Go wrote decodes in the copy as the same state"
+    },
+    {
+      "name": "Delivery.event_decode_encode",
+      "test": "TestLean_event_decode_encode",
+      "says": "an event the Go wrote decodes in the copy as the same event"
+    },
+    {
+      "name": "Delivery.effects_decode_encode",
+      "test": "TestLean_effects_decode_encode",
+      "says": "the effect list the copy wrote decodes in the Go as the same list"
+    },
+    {
+      "name": "Delivery.limits_decode_encode",
+      "test": "TestLean_limits_decode_encode",
+      "says": "the limits the Go wrote decode in the copy as the same limits"
+    }
+  ],
+  "faults": [
+    {
+      "kind": "go",
+      "name": "a send held while another claim of the issue is in a turn (L14)",
+      "test": "TestStepAgreesWithLean_PlantedFault",
+      "says": "the comparison names the first event at which the faulted step and the copy differ, and the unchanged step passes in the same run"
+    },
+    {
+      "kind": "go",
+      "name": "a writer and a reader of Task that swap ID and Agent",
+      "test": "TestCodecAgreesWithLean_PlantedFault",
+      "says": "the round trip's marks tell a Go codec that agrees with itself from the copy"
+    }
+  ]
+}
