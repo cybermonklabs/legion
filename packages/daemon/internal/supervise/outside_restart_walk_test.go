@@ -1027,9 +1027,8 @@ func (w *outsideWalk) replay() {
 // relaunch is the close's relaunch: its turn, where it still waits for one, and its ready, at
 // which the task is sent once, and nothing to a claim that held none (invariant 4). A relaunch
 // charged no death waits in the second queue, where on the daemon that read the end the wake
-// queueAhead parked waits ahead of it, and that wake's turn's jitter puts the relaunch's turn
-// past the moment its view names: the clock moves on to that turn as the pacer gives it
-// (advanceToTurn).
+// queueAhead parked waits ahead of it: the clock moves on to the relaunch's turn as the pacer
+// gives it (advanceToTurn).
 func (w *outsideWalk) relaunch() {
 	h := w.h
 	if c := h.claim(); c.Generation == w.generation && c.State != StateSuspended {

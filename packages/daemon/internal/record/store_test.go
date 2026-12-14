@@ -2469,8 +2469,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	dropped := make(chan error, 1)
 	go func() {
 		dropped <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.DropCatchUps(ctx, tx, "LEGION-1")
-			return err
+			return records.DropCatchUps(ctx, tx, "LEGION-1")
 		})
 	}()
 	returned := false
@@ -2569,7 +2568,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	}
 
 	// The adoption then drops the root's catch-ups, and both commit.
-	if _, err := records.DropCatchUps(ctx, txAdopt, "LEGION-1"); err != nil {
+	if err := records.DropCatchUps(ctx, txAdopt, "LEGION-1"); err != nil {
 		t.Fatalf("drop the catch-ups of LEGION-1 while a lane finishes one: %v; want no wait on the finishing row", err)
 	}
 	must(t, txAdopt.Commit(ctx))
@@ -2632,8 +2631,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	txDrop, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = txDrop.Rollback(ctx) }()
-	_, err = records.DropCatchUps(ctx, txDrop, "LEGION-1")
-	must(t, err)
+	must(t, records.DropCatchUps(ctx, txDrop, "LEGION-1"))
 
 	// The lane's claim of the copy, which must wait for the drop and take nothing.
 	claimed := make(chan error, 1)
@@ -2821,8 +2819,7 @@ func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
 			keeps, claimedBy := tc.queue(r)
 
 			inTx(t, st, func(tx pgx.Tx) {
-				_, err := records.DropCatchUps(ctx, tx, "LEGION-1")
-				must(t, err)
+				must(t, records.DropCatchUps(ctx, tx, "LEGION-1"))
 			})
 
 			var left []int64

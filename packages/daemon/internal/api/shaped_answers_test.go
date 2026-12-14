@@ -1484,7 +1484,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
 	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
-	recorded := DaemonAPIVersion() - 1
+	recorded := PluginFloor() - 1
 	h.makeStale(t, token, session, current.Secret, recorded)
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
@@ -1511,7 +1511,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 // claim stored ready, idle or working, and every claim of a daemon that can relaunch nothing is
 // served on the contract its registration recorded.
 func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
-	recorded := DaemonAPIVersion() - 1
+	recorded := PluginFloor() - 1
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
 	for _, tc := range []struct {

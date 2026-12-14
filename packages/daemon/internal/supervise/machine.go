@@ -1674,9 +1674,13 @@ type Deps struct {
 	// records that the daemon has none.
 	ClaimActivity func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
 	// PluginContract is the daemon's own plugin contract number (api.DaemonAPIVersion; supervise
-	// cannot import api), compared against each claim's recorded PluginContract to decide whether a
-	// registration or a restored claim is stale.
+	// cannot import api): the contract a stale-plugin relaunch is made for, and the one a
+	// registration names beside its own when it is refused.
 	PluginContract int
+	// PluginFloor is the oldest plugin contract this daemon still serves (api.PluginFloor): a
+	// claim whose recorded contract is at or above it, and not above PluginContract, is served as
+	// it is, and one outside that range is stale (ServesPlugin).
+	PluginFloor int
 	// PluginRelaunchable is whether this daemon can relaunch a stale process onto a plugin at all:
 	// true under tmux always (the pane resumes on the host's own plugin, which the boot gate holds
 	// to this daemon's contract), and under Kubernetes iff a plugin pair to install is known. False
@@ -1913,10 +1917,14 @@ func (d Deps) check() error {
 		{"Limits.PromptRetires", d.Limits.PromptRetires},
 		{"Timeouts.RegistrationIntervals", d.Timeouts.RegistrationIntervals},
 		{"PluginContract", d.PluginContract},
+		{"PluginFloor", d.PluginFloor},
 	} {
 		if bound.value < 1 {
 			return fmt.Errorf("supervise: %s must be at least 1, got %d", bound.name, bound.value)
 		}
+	}
+	if d.PluginFloor > d.PluginContract {
+		return fmt.Errorf("supervise: PluginFloor %d is above PluginContract %d, which would serve no plugin", d.PluginFloor, d.PluginContract)
 	}
 	for _, wait := range []struct {
 		name  string
@@ -4005,8 +4013,8 @@ func StoredClaim(c Claim) Claim {
 // pacing holds over it, if any: a fresh value each time, since the view is read without mu. The
 // wake is published with its kind and its place (publishedView.place), and no moment: its moment
 // is read from the pacer when the view is read (publishedView.due), since a let-out, a join, a
-// mark or a leave elsewhere in the queues moves it, and each turn's jitter moves every place
-// behind that turn, so a moment read at the publish would name a turn that has since moved. A
+// mark or a leave elsewhere in the queues moves it, so a moment read at the publish would name a
+// turn that has since moved. A
 // launch the project pause's gate holds is no such wake: it has no moment to run and waits in no
 // pacing (wake.pause), so it is published as none. Nor is a launch waiting for its issue pod's
 // start (wake.park): it has no moment either, and the daemon's state does not show that wait
@@ -7943,9 +7951,10 @@ func HoldsCapability(state ClaimState) bool {
 
 // RelaunchesWithoutATask is whether the stale-plugin lane relaunches the stale claim c without
 // waiting for a task, for a daemon process that began at started (Deps.Started). It holds for
-// two claims. The project controller's, at once in every state: its pod holds no issue
-// workspace, so it has no turn to wait out, and a live controller claim is the daemon's own,
-// since a daemon under `controller: operator` retires one at boot (internal/daemon's
+// two claims. The project controller's in every state: it takes no task the relaunch could ride
+// on, so it is relaunched where it is found out of a turn and at the end of a turn it is in
+// (refreshPlugin), and a live controller claim is the daemon's own, since a daemon under
+// `controller: operator` retires one at boot (internal/daemon's
 // stopLaunchedController). And a claim in a turn, at that turn's end, where the turn began
 // before started or carries a confirmed pending task: a turn in flight at a boot on a new
 // contract, or a task's turn. A turn a message or a catch-up started after started is no such

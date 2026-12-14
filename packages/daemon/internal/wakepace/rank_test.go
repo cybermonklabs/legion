@@ -139,7 +139,7 @@ func TestABoundThatHasComeLetsThePlaceOutAtOnce(t *testing.T) {
 func TestABoundTakesItsCallersNowAndReadsNoClockOfItsOwn(t *testing.T) {
 	clock := newPaceClock()
 	reads := 0
-	p := NewPacer(New(rate, 1, nil), func() time.Time { reads++; return clock.Now() }, clock.At)
+	p := NewPacer(New(rate, 1), func() time.Time { reads++; return clock.Now() }, clock.At)
 	p.Join(Second, Rank{})
 	waiting, overdue := p.Join(Second, Rank{}), p.Join(Second, Rank{})
 	joins, caller := reads, clock.Now().Add(time.Second)

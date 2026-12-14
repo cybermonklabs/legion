@@ -50,7 +50,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -152,7 +151,6 @@ type workflowRuntime struct {
 	// then — the outbox's boot sweep finds every row written before it ran. The engine's read of a
 	// step's agent reaches the supervisor through it too (stepAgent), and reads nothing before.
 	outboxWake atomic.Pointer[outbox]
-	catchUps   *catchUpPacing
 	// totalsClock is the clock of each read of an agent's totals before a fact (readTotals):
 	// plan.totalsClock, which run sets before any fact applies. nil, in a runtime a test builds by
 	// hand, is the wall clock.
@@ -828,12 +826,6 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 // hookPrompts are the words boot read for every hook whose `prompt_file` names a file, by hook
 // name (readBoot): the engine is given each hook's words, never a path.
 //
-// pacer is the daemon's one wake pacer as the engine's catch-ups reach it (run builds it, before
-// this and before supervision, whose launches wait in the same two queues): the catch-up a start
-// writes in place of a launch joins its second queue (workflow's claimReady, catchUpPacing), and
-// nil while the operator paces nothing, which is the engine's reading of the pacing off — the
-// catch-up is then due at once, as it always was.
-//
 // release is the build the daemon's Dispatch client names itself by (dispatch.Release); empty names
 // none.
 //
@@ -850,7 +842,7 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 //
 // acts is the acts boot chose for this host's workspaces (plan.paneActs), which the outbox makes
 // its workspace acts through and through which the backfill reads the shared clones.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -946,9 +938,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// change the live records asks the refresher to read them again at its commit (wakeLive). The
 	// record store is kept beside the scoped records for the switch that turns its state events on
 	// (publishRecordStates).
-	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
 	w.recordStore = record.NewStore()
-	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps}
+	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log}
 	w.pool = st.Pool()
 	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
 	// The engine reads and writes the pod tables of the idle release through the store's own
@@ -963,14 +954,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
-	// The one wake the engine causes is the catch-up a start writes in place of a launch
-	// (workflow's claimReady), and it is paced with the launches it stands among, in the one
-	// pacer run built for both lanes. A deployment that paces nothing gives the engine no hold at
-	// all, which is the pacing off: the engine then writes that catch-up due at once, as it
-	// always did.
-	if pacer != nil {
-		engineCfg.HoldCatchUp = w.catchUps.hold
-	}
 	engineCfg.MessageMarked = w.messageMarked
 	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	// The engine stamps its deadlines on the daemon's one clock, which the machines and this
@@ -2932,11 +2915,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 
 // attach gives the workflow what only supervision has: the outbox, built on its supervisor and
 // its runtime, and the deployment's budget limits, which a failed claim's fact carries to the
-// workflow engine (applyTerminal). The pace a paced catch-up's wake line names is the
-// supervisor's own (supervise.WakePace, the rate and the burst the machines are held to), which
-// the outbox reads through that supervisor where it writes the line (wakeRan); the pacer both
-// lanes wait in — the workflow's catch-up through its catchUpPacing, the machines at their gate —
-// was built before either of them (run). The outbox's merge-queue read uses this runtime's
+// workflow engine (applyTerminal). The outbox's merge-queue read uses this runtime's
 // head-bound read and mergeability callback. Its conflict confirm follows an open newer head,
 // prepares the whole answer, records a merged answer, or applies its mergeability
 // (readPullRequest, followHead, readMergeabilityAnswer, applyMergeabilityAnswer). Both rows wait
@@ -2977,7 +2956,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	if w.engine != nil {
 		w.outbox.deployment = w.engine.Deployment()
 	}
-	w.outbox.catchUps = w.catchUps
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)

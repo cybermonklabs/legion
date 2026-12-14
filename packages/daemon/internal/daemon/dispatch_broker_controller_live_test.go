@@ -51,7 +51,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Cleanup(st.Close)
 		tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 		w, err := openWorkflow(ctx, cfg, st, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{})
+			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), "", time.Now, nil, nil, ownActs{})
 		if err != nil {
 			t.Fatalf("open the workflow: %v", err)
 		}

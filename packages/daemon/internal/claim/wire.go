@@ -456,19 +456,21 @@ func staleContract(got, want int, remedy string) Refusal {
 }
 
 // StalePluginRegistration refuses a registration whose plugin speaks a contract this daemon does
-// not: the daemon has recorded it and relaunches the process onto the current plugin now, so the
-// plugin's exit on this 409 costs the claim nothing when the relaunch is its first for this
-// contract, and is the charge itself when it is not (a plugin or an image the relaunch put the
-// process on is itself behind this daemon). The sentence also says what happens to a session that
-// does not register: its calls are served until the daemon's next task to it relaunches it.
+// not serve, below its floor or above its own: the daemon has recorded it and relaunches the
+// process onto the current plugin now, so the plugin's exit on this 409 costs the claim nothing
+// when the relaunch is its first for this contract, and is the charge itself when it is not (a
+// plugin or an image the relaunch put the process on is itself behind this daemon). The sentence
+// also says what happens to a session that does not register: its calls are served until the
+// daemon's next task to it relaunches it.
 func StalePluginRegistration(got, want int) Refusal {
 	return staleContract(got, want, "the daemon relaunches this process onto the current plugin now; "+
-		"a session on another plugin contract that does not register again is served until the daemon's next task to it, which relaunches it")
+		"a session on a plugin contract below this daemon's floor that does not register again is served until the daemon's next task to it, which relaunches it")
 }
 
 // StalePluginContract refuses a call from a claim whose plugin speaks a contract this daemon does
-// not while the claim's relaunch onto the current plugin is under way: a claim that is registered
-// and not yet ready, and the daemon-launched controller, which the daemon relaunches at once.
+// not serve while the claim's relaunch onto the current plugin is under way: a claim that is
+// registered and not yet ready, and the daemon-launched controller out of a turn, which the daemon
+// relaunches at once.
 func StalePluginContract(got, want int) Refusal {
 	return staleContract(got, want, "the daemon is relaunching this process onto the current plugin")
 }
