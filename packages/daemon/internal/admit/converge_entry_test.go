@@ -103,13 +103,6 @@ func convergeRows() []convergeRow {
 			why: "this row changes the claim's state alone, to the one a stop leaves: starting the phase again would hand the operator back the worker they stopped",
 		},
 		{
-			name: "a claim an operator suspended", root: "LEGION-924", key: "LEGION-925", stands: phase.Testing,
-			flipRoot: "LEGION-926", flipKey: "LEGION-927",
-			flip:    func(r *convergeRow) { r.suspendedBy, r.started = supervise.SuspendedByDaemon, true },
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByOperator, given: seededEntry - 1,
-			why: "this row changes suspended_by alone, from the daemon to the operator: a suspension that holds for the operator is woken by no start the daemon queues (supervise's RuleHolds), so only their own resume starts it",
-		},
-		{
 			name: "a released claim level with its entry", root: "LEGION-930", key: "LEGION-931", stands: phase.Testing,
 			flipRoot: "LEGION-932", flipKey: "LEGION-933", flip: func(r *convergeRow) { r.given, r.started = seededEntry-1, true },
 			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, given: seededEntry,

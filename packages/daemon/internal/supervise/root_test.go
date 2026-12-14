@@ -196,17 +196,15 @@ func TestTreeCloseReleasesALiveRoot(t *testing.T) {
 // Nothing else retires the tree's root (N-v2-4): a retired root leaves the orphan sweep's known
 // set, and under a sandbox the sweep would then delete its Sandbox and the root issue's volume with
 // it, its workspace and sessions included. A stop that is not the tree's close — the operator's — is
-// refused in every state and changes nothing. The refusal is ErrRootStop, whatever the state, and
-// says what stops the root's process where one runs: suspend, once its agent has registered. What
-// ends a tree no workflow issue backs is the operator's close, so its refusal names that too; a
-// workflow issue's tree ends when its linger expires, and its refusal does not.
+// refused in every state and changes nothing. The refusal is ErrRootStop, whatever the state. What
+// ends a tree no workflow issue backs is the operator's close, so its refusal names that; a
+// workflow issue's tree ends when its linger expires, and where its root's process runs, its
+// refusal names the backlog move that stops the issue's work.
 func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
 	const (
-		refused   = "stop refused: the tree's root claim ends only when its tree closes; "
-		closeIt   = "; no workflow issue backs its tree, so legion claims close ends it"
-		suspendIt = refused + "suspend it to stop its process" + closeIt
-		booting   = refused + "suspend it to stop its process once its agent has registered" + closeIt
-		nothing   = refused + "no process of this claim is running" + closeIt
+		refused = "stop refused: the tree's root claim ends only when its tree closes"
+		closeIt = refused + "; no workflow issue backs its tree, so legion claims close ends it"
+		nothing = refused + "; no process of this claim is running; no workflow issue backs its tree, so legion claims close ends it"
 	)
 	wantRefused := func(t *testing.T, h *harness, state ClaimState, want string) {
 		t.Helper()
@@ -226,8 +224,8 @@ func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
 	}
 	for state, want := range map[ClaimState]string{
 		StateQueued: nothing, StateSuspended: nothing,
-		StateLaunching: booting, StateShimConnected: booting,
-		StateRegistered: suspendIt, StateReady: suspendIt, StateWorking: suspendIt, StateIdle: suspendIt,
+		StateLaunching: closeIt, StateShimConnected: closeIt,
+		StateRegistered: closeIt, StateReady: closeIt, StateWorking: closeIt, StateIdle: closeIt,
 	} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
@@ -260,7 +258,7 @@ func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
 		}
 		h.start(root)
 		h.reach(StateReady)
-		wantRefused(t, h, StateReady, refused+"suspend it to stop its process")
+		wantRefused(t, h, StateReady, refused+"; move its issue to backlog in Dispatch to stop its work")
 	})
 	// The read that picks the refusal's last clause can fail. That failure is the stop's, the
 	// request the operator made, and it changes nothing; no close was asked for.

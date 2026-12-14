@@ -70,15 +70,6 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			sandbox: true, want: IdleHoldUnownedClaimLive,
 		},
 		{
-			name: "a claim is suspended by an operator",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByOperator
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedSuspensionHolds,
-		},
-		{
 			name: "the issue's Sandbox is gone", view: unownedIssue(), sandbox: false,
 			want: IdleHoldUnownedSandboxGone,
 		},

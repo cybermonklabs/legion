@@ -718,7 +718,7 @@ func releasedClaim(t *testing.T, st *Store, role claim.Role) {
 	if err := st.PutClaim(context.Background(), supervise.Claim{
 		Token: claim.Token("legion-legion-legion-208-" + string(role)), Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: role, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
+		SuspendedBy: supervise.SuspendedByReleased}); err != nil {
 		t.Fatalf("seed the released %s: %v", role, err)
 	}
 }
@@ -1129,7 +1129,7 @@ func TestAClaimTheReleaseSuspendedThatSomethingResumedOvertakesIt(t *testing.T) 
 		want  ReleaseAct
 		cause ReleaseCause
 	}{
-		{name: "still released", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, want: ReleaseActs},
+		{name: "still released", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, want: ReleaseActs},
 		{name: "resumed by rule, ready again", state: supervise.StateReady, want: ReleaseCancel, cause: ReleaseCauseOvertaken},
 		{name: "resumed by rule, idle again", state: supervise.StateIdle, want: ReleaseCancel, cause: ReleaseCauseOvertaken},
 		// A close, a linger or an operator that took the claim over re-stamps the source: that

@@ -1005,7 +1005,7 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 			holds     bool
 		}{
 			{name: "an idle claim", state: supervise.StateIdle, holds: true},
-			{name: "a claim an idle release suspended", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, holds: true},
+			{name: "a claim an idle release suspended", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, holds: true},
 			{name: "no claim", unclaimed: true},
 			{name: "a claim the daemon suspended", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
 			{name: "a failed claim", state: supervise.StateFailed},
@@ -1458,7 +1458,7 @@ func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRu
 		by    supervise.SuspendSource
 		holds bool
 	}{
-		{name: "the tester's claim an idle release suspended", by: supervise.SuspendedByDaemon, holds: true},
+		{name: "the tester's claim an idle release suspended", by: supervise.SuspendedByReleased, holds: true},
 		{name: "the tester's claim the daemon suspended", by: supervise.SuspendedByDaemon},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

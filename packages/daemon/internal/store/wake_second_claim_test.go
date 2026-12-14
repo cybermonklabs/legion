@@ -66,7 +66,7 @@ func TestADeliveryWakeOfANumberedAgentReadsTheRoleFromItsCaller(t *testing.T) {
 	}
 	if err := st.PutClaim(ctx, supervise.Claim{Token: numbered, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
+		SuspendedBy: supervise.SuspendedByReleased}); err != nil {
 		t.Fatalf("seed the released numbered agent: %v", err)
 	}
 	wake, err := st.TakeDeliveryWake(ctx, "legion", rootIssue, numbered, claim.RoleImplementer, 1, time.Now().UTC(), 0)

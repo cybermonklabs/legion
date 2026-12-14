@@ -2,9 +2,7 @@ package workflow
 
 import (
 	"testing"
-	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -26,7 +24,7 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 				base.Root.LingerUntil = &idleNow
 			}
 			for _, name := range []string{"idle", "active-look", "paused-active-look", "pause-held-active-look", "active-role", "paused", "operator-pause-hold",
-				"operator-holds-another-role", "controller-holds-another-role", "retro-with-operator-hold", "unreported", "background", "unpushed", "delivery"} {
+				"unreported", "background", "unpushed", "delivery"} {
 				t.Run(name, func(t *testing.T) {
 					view := base
 					view.Claims = append([]pods.IdleClaim(nil), base.Claims...)
@@ -49,21 +47,6 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 						view.CheckLookOpen, view.PauseHeld, want = true, true, IdleHoldPauseHeld
 						if at != "verifying" {
 							want = IdleHoldTreeNotLive
-						}
-					case "operator-holds-another-role", "controller-holds-another-role", "retro-with-operator-hold":
-						// Another role is under a suspension that holds. Only the open check
-						// keeps a done or lingering issue's pod eligible, unless a retro also
-						// uses it. A retro's pod, like a verifying issue's, uses the ordinary
-						// rule without the checker-only suspension hold.
-						by := supervise.SuspendedByOperator
-						if name == "controller-holds-another-role" {
-							by = supervise.SuspendedByController
-						}
-						view.Claims = append(view.Claims, pods.IdleClaim{Token: "legion-legion-legion-209-architect", Role: claim.RoleArchitect,
-							State: supervise.StateSuspended, SuspendedBy: by, UpdatedAt: idleNow.Add(-40 * time.Minute)})
-						view.RetroHolds = name == "retro-with-operator-hold"
-						if at != "verifying" && !view.RetroHolds {
-							want = IdleHoldUnownedSuspensionHolds
 						}
 					case "active-role":
 						other := view.Claims[0]

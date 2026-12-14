@@ -78,14 +78,18 @@ func (c *operatorCall) bound(ctx context.Context) (context.Context, context.Canc
 	return context.WithDeadline(ctx, c.until)
 }
 
-// newOperatorCall gives cmd the three flags every operator command takes; tokenUsage is how
-// --operator-token-file reads in its help.
+// newOperatorCall gives cmd the flags every operator command takes; tokenUsage is how
+// --operator-token-file reads in its help, and "" gives a command that sends no bearer no such flag.
 func newOperatorCall(cmd *cobra.Command, tokenUsage string, stdout, stderr io.Writer) *operatorCall {
 	flags := cmd.Flags()
+	tokenFile := new(string)
+	if tokenUsage != "" {
+		tokenFile = flags.String("operator-token-file", "", tokenUsage)
+	}
 	return &operatorCall{
 		cmd:        cmd,
 		flags:      flags,
-		tokenFile:  flags.String("operator-token-file", "", tokenUsage),
+		tokenFile:  tokenFile,
 		configPath: flags.String("config", "", "path to legion.yaml (default "+defaultConfigPath+")"),
 		port:       flags.Int("port", 0, "port to reach, overriding the configured one"),
 		stdout:     stdout,

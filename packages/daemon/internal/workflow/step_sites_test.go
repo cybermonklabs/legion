@@ -759,7 +759,7 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 // with the run it tells and the task of the acceptance. The root's architect keeps its two acts on
 // the child in accepting: its sign_off is taken, and so is its request_backward_move. This holds
 // for each state of the child's own claim: it holds its role, it failed, it has no claim, and the
-// operator suspended it.
+// daemon suspended it.
 //
 // The control: Engine.startAgent's phase.Accepting case answering the tree's architect, in place of
 // record.OwnerClaim(issue), makes the record name the root's architect in the last three cases.
@@ -780,7 +780,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 		{name: "the child's own architect holds its role", state: supervise.StateIdle},
 		{name: "the child's own architect failed", state: supervise.StateFailed},
 		{name: "the child's own architect has no claim"},
-		{name: "the operator suspended the child's own architect", state: supervise.StateSuspended, by: supervise.SuspendedByOperator},
+		{name: "the daemon suspended the child's own architect", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -694,7 +694,7 @@ func TestTheResumeNamesTheOperatorsSpawnsItsPauseStoppedOwingALaunch(t *testing.
 		}
 		return PauseStopClaim{Claim: token, Tree: issue, Issue: issue, Role: claim.RoleArchitect, Generation: 1}
 	}
-	suspended, released := supervise.StateSuspended, supervise.SuspendedByDaemon
+	suspended, released := supervise.StateSuspended, supervise.SuspendedByReleased
 	stopped := func(pause Pause, stop PauseStopClaim, at time.Time, owed bool) {
 		t.Helper()
 		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -27,7 +27,7 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	if err := st.PutClaim(context.Background(), supervise.Claim{
 		Token: claim.Token("legion-legion-legion-208-" + string(role)), Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
+		SuspendedBy: supervise.SuspendedByReleased}); err != nil {
 		t.Fatalf("seed the released %s: %v", role, err)
 	}
 }
@@ -389,7 +389,7 @@ func TestAPausedCancelArmsTheBackstopOfAWorkerServingTheRunItsStartServes(t *tes
 			if err := st.PutClaim(ctx, supervise.Claim{
 				Token: token, Project: "legion", Tree: rootIssue,
 				Issue: rootIssue, Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: root.GenerationOf("start", role),
-				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
+				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}); err != nil {
 				t.Fatalf("seed the released %s: %v", role, err)
 			}
 			markRelease(t, st, 18, 20, 22, 0, role)
@@ -618,7 +618,7 @@ func TestACancelOfAReleaseOfAnotherProjectsIssueReadsThisProjectsPause(t *testin
 		}
 		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: otherIssue, Issue: otherIssue,
 			Role: role, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-			SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
+			SuspendedBy: supervise.SuspendedByReleased}); err != nil {
 			t.Fatalf("seed the released %s of %s: %v", role, otherIssue, err)
 		}
 		if err := st.ReleaseSuspendedClaim(ctx, "legion", otherIssue, token, otherBoundary); err != nil {

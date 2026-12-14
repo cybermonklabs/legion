@@ -4187,24 +4187,23 @@ func (m *Machine) end(ctx context.Context, cause string) error {
 	return m.retire(ctx, cause, releaseMade)
 }
 
-// rootStopRefusal is ErrRootStop with what stops the root's process in state instead: a suspension,
-// which takes a registered agent, and nothing where no process runs. A tree no workflow issue backs
-// (closable) ends by the operator's close, which the refusal names; a workflow issue's tree ends
-// when its linger expires.
+// rootStopRefusal is ErrRootStop with what ends the root's work in state instead. A tree no workflow
+// issue backs (closable) ends by the operator's close, which the refusal names. A workflow issue's
+// tree ends when its linger expires, and while its root's process runs, a move of the issue to
+// backlog stops its work.
 func rootStopRefusal(state ClaimState, closable bool) error {
-	var err error
+	err := ErrRootStop
+	if slices.Contains(processless, state) {
+		err = fmt.Errorf("%w; %s", err, noProcess)
+	}
 	switch {
-	case slices.Contains(processless, state):
-		err = fmt.Errorf("%w; %s", ErrRootStop, noProcess)
-	case slices.Contains(booting, state):
-		err = fmt.Errorf("%w; suspend it to stop its process once its agent has registered", ErrRootStop)
-	default:
-		err = fmt.Errorf("%w; suspend it to stop its process", ErrRootStop)
-	}
-	if closable {
+	case closable:
 		return fmt.Errorf("%w; no workflow issue backs its tree, so legion claims close ends it", err)
+	case slices.Contains(processless, state):
+		return err
+	default:
+		return fmt.Errorf("%w; move its issue to backlog in Dispatch to stop its work", err)
 	}
-	return err
 }
 
 func deliverLater(m *Machine, ctx context.Context, ev Event) error {

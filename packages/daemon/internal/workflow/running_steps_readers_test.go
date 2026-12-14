@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // twoRunningTasks writes key's plan at generation of three tasks, each with the steps `implementer
@@ -261,26 +260,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			if got, want := unpromptedPhaseWorker(s.issue, s.root, s.gate, s.role, step.Phase, s.run), slices.Contains(reached, role); got != want {
 				t.Errorf("the %s, up between turns with no task, is named the unprompted worker of a running step %t, want %t", role, got, want)
 			}
-		}
-	})
-
-	t.Run("the stranded claim", func(t *testing.T) {
-		issue := strandedIssue(key, key, phase.Implementing)
-		issue.Running = stored.Running
-		var claims []supervise.Claim
-		saved := map[claim.Token]supervise.Claim{}
-		for _, role := range roles {
-			c := strandedClaim(t, key, key, role, supervise.StateFailed)
-			claims = append(claims, c)
-			saved[c.Token] = c
-		}
-		s := &strandedStore{issues: []record.Issue{issue}, slots: slotsOf(key), claims: saved}
-		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims, nil, strandedNow)
-		if err != nil {
-			t.Fatalf("Stranded: %v", err)
-		}
-		if want := claims[:2]; !slices.Equal(names(got), names(want)) {
-			t.Fatalf("stranded = %v, want %v: each running step's failed claim once", names(got), names(want))
 		}
 	})
 

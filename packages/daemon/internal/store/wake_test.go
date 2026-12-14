@@ -30,7 +30,7 @@ func seedReleasedPod(t *testing.T, store *Store, session string) {
 	openRunningTree(t, store)
 	c := supervise.Claim{Token: releasedToken, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, Session: session,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, PluginContract: 47}
+		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, PluginContract: 47}
 	if err := store.PutClaim(context.Background(), c); err != nil {
 		t.Fatalf("seed the released claim: %v", err)
 	}

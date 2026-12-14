@@ -132,7 +132,7 @@ var allSuspendSources = []SuspendSource{
 // SuspendSources is every source a suspended claim can record, in the order they are declared:
 // the one list a test outside this package walks to cover each source. They are the values the
 // store's check constraint allows beside the empty source of a claim that is not suspended
-// (internal/store/migrations/20261214085249_suspension_removed.up.sql). It is a copy,
+// (internal/store/migrations/20261214120400_suspension_removed.up.sql). It is a copy,
 // so no caller changes the package's own list.
 func SuspendSources() []SuspendSource {
 	return slices.Clone(allSuspendSources)
