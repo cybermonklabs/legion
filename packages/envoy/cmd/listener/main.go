@@ -1664,8 +1664,8 @@ func main() {
 	}
 	registerListGauges(met, &v1Deps)
 	// The copied buckets this listener last found missing (missing_buckets.go), which /healthz
-	// names and this gauge counts: no listener creates one, so it stays above 0 until the operator
-	// recreates the bucket.
+	// names and this gauge counts: no listener creates one, so it stays above 0 until
+	// `envoy-infra buckets create` makes the bucket.
 	missing := &missingBuckets{}
 	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
 

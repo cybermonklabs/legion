@@ -3897,7 +3897,7 @@ dropped another deployment's overlapping stream subject), `<N>-durable-refused` 
 refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
 `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
-holds until the operator recreates it with [`envoy-infra buckets`](#envoy-infra-buckets)).
+holds until the operator creates it with [`envoy-infra buckets create`](#envoy-infra-buckets)).
 For `envoy_known_sessions`, a WARN is logged once per start:
 `listener KV bucket is missing; the listener serves without it ...` if it is lost while the
 listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
@@ -4908,8 +4908,7 @@ named bucket first, and changes no bucket that is there, so it can run again:
   nats.go reads no version as a server too old for a bucket. A connection that drops during a
   create, and is reconnecting when the create reads the version again (before it sends anything,
   and after the account's JetStream info, where nats.go reads it for the stream's discard policy),
-  refuses the run the same way, where it used to print nats.go's error for a server too old for a
-  bucket, or create that bucket with a discard policy of old. Each of those reads is before every
+  refuses the run the same way. Each of those reads is before every
   send of that call, so the line names the bucket it did not create. It says the bucket **may have
   been created** instead when a `STREAM.CREATE` of this create did go out and its answer was never
   read: a create the server leaves unanswered is sent again, and the send after it can end at its

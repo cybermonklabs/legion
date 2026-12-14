@@ -18,8 +18,9 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 # (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
 
-# The command builds in the workspace of packages/envoy/infra/go.work, which binds the envoy module
-# beside it, as the envoy-infra release builds it (.github/workflows/release-envoy-infra.yaml). The
+# The command builds in module mode: the context holds no go.work, so packages/envoy/infra/go.mod's
+# replace of github.com/sjawhar/envoy with ../ binds the envoy module beside it, where the envoy-infra
+# release builds in the repository's root go.work (.github/workflows/release-envoy-infra.yaml). The
 # whole of both modules' Go sources is copied, not the packages the command imports today, so a new
 # import of the command finds its Go sources here. Only those: the ignore file passes Go sources and
 # module files alone, so a package of either module the command imports that reads a file through
