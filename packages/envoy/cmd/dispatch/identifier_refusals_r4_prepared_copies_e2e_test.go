@@ -1391,8 +1391,11 @@ func r4PreparedHistoryReadLines() map[string]string {
 }
 
 // r4PreparedHistoryOutboxLines are the lines a reader's outbox logs about one event it publishes
-// (outbox/batch.go, outbox/publisher.go). The batch line is left out: which events one batch takes
-// follows the timing of the reader's own writes beside B's stored events.
+// (outbox/batch.go, outbox/publisher.go). The batch line its publishing loop writes (outbox/lease.go
+// "dispatch outbox: sent batch") is no covered producer's: R4's list names the outbox's holder
+// diagnostic and log paths, its expiry-notice and fallback-copy refusals and its destination
+// refusals, and its historical publication snapshots, so that line stays in H's leak scan
+// (r4PreparedHistorical) and out of the comparison.
 var r4PreparedHistoryOutboxLines = map[string]string{
 	"outbox-stand-in":         "dispatch outbox: a stand-in went out with the payload left out",
 	"outbox-stand-in-refused": "dispatch outbox: the stand-in was refused too",
@@ -1722,6 +1725,14 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" written by a B reader and by H", fmt.Sprintf("tables=%d", len(hObs.Tables)))
 		bToH := r4ComparisonConfig{TablePermissions: r4PreparedPublishedSeqBindings(bObs, hObs, bSeqs, hSeqs)}
 		r4PreparedCompare(t, "historical/"+name+"/writes", nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
+	}
+	if name == "publication" {
+		var tokens []identifierSideTokenPair
+		for _, variant := range fixture.variants {
+			tokens = append(tokens, r4NativeLoneCRTokens("title", variant.title)...)
+		}
+		r4NativeAssertNoLeakOnH(t, "historical/publication/outbox-batch", nil, nil,
+			fixture.reader.Process.logLines(`msg="dispatch outbox: sent batch"`), tokens, nil)
 	}
 	r4PreparedAssertHistoricalStorage(t, fixture)
 	r4PreparedAssertHistoricalStorage(t, baseFixture)

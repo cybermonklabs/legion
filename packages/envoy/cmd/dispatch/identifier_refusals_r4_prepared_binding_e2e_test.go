@@ -637,6 +637,50 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 			})
 		}
 	})
+	t.Run("anchor-line-names-a-block-of-its-document", func(t *testing.T) {
+		// The anchor line (api/anchors.go) names a document and one of its blocks; each side's
+		// block is the one of its own document that holds the quoted text.
+		type side struct{ artifact, block, otherBlock string }
+		bSide := side{"a1111111-1111-4111-8111-111111111111", "b1111111-1111-4111-8111-111111111111", "b1111111-1111-4111-8111-11111111111f"}
+		hSide := side{"a2222222-2222-4222-8222-222222222222", "b2222222-2222-4222-8222-222222222222", "b2222222-2222-4222-8222-22222222222f"}
+		at := leftTime.Add(time.Second)
+		line := func(artifact, block string) string {
+			return fmt.Sprintf(`time=%s level=WARN msg="dispatch: answer a comment or ask read without its anchor's block position" artifact=%s block=%s anchor_block_error=DOC_SERVICE_UNAVAILABLE error="document service unavailable"`,
+				at.Format(time.RFC3339Nano), artifact, block)
+		}
+		observe := func(role string, s side, logged string) *r4Observation {
+			obs := r4PreparedNewObservation(role)
+			obs.Window = identifierTimeWindow{Start: leftTime, End: leftTime.Add(time.Minute)}
+			r4PreparedObserveLog(obs, "anchor-position", []string{logged})
+			r4PreparedSourceCatalog{
+				"artifacts": {{"id": s.artifact, "issue_key": "R4AT-1", "name": "spec", "slug": "spec"}},
+				"document_blocks": {
+					{"artifact_id": s.artifact, "block_id": s.block, "text_sha256": "quoted-sum"},
+					{"artifact_id": s.artifact, "block_id": s.otherBlock, "text_sha256": "other-sum"},
+				},
+			}.observeLogs(obs)
+			t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+			return obs
+		}
+		result := compare(observe("B anchor line", bSide, line(bSide.artifact, bSide.block)), observe("H anchor line", hSide, line(hSide.artifact, hSide.block)))
+		if !result.Equal || !slices.ContainsFunc(result.Bindings, func(record identifierBindingRecord) bool {
+			return record.Path == "log:anchor-position[0].block" && record.Kind == "id-bijection"
+		}) {
+			t.Fatalf("each side's block of its own document did not bind: equal=%t differences=%v", result.Equal, result.Differences)
+		}
+		for name, logged := range map[string]string{
+			"block-of-other-text":    line(hSide.artifact, hSide.otherBlock),
+			"the-other-sides-block":  line(hSide.artifact, bSide.block),
+			"block-of-no-document":   line("a3333333-3333-4333-8333-333333333333", hSide.block),
+			"document-of-other-side": line(bSide.artifact, hSide.block),
+		} {
+			t.Run(name, func(t *testing.T) {
+				if compare(observe("B anchor line "+name, bSide, line(bSide.artifact, bSide.block)), observe("H anchor line "+name, hSide, logged)).Equal {
+					t.Fatal("an anchor line naming another block than its counterpart's compared equal")
+				}
+			})
+		}
+	})
 	t.Run("act-token-named-by-its-mint", func(t *testing.T) {
 		// Each stack mints a person and a read credential under one owner, and a later stack on
 		// the same database mints another person credential; an answer's act.token_id names the
@@ -1184,12 +1228,19 @@ func (catalog r4PreparedSourceCatalog) scalar(key string, value any, resource r4
 	case "mark_id":
 		table, column, row = "comments", "id", catalog.find("comments", map[string]any{"id": value})
 	case "block_id":
-		// An anchor's block is the block of the anchor's document its quote stands in.
-		if table != "comments" || row == nil {
+		// An anchor's block is the block of the anchor's document its quote stands in; a block a
+		// log line names beside its document is that document's.
+		var artifact any
+		switch {
+		case table == "comments" && row != nil:
+			anchor, _ := row["anchor"].(map[string]any)
+			artifact = anchor["artifact_id"]
+		case table == "artifacts" && row != nil:
+			artifact = row["id"]
+		default:
 			return r4PreparedSource{}, false
 		}
-		anchor, _ := row["anchor"].(map[string]any)
-		table, column, row = "document_blocks", "block_id", catalog.find("document_blocks", map[string]any{"artifact_id": anchor["artifact_id"], "block_id": value})
+		table, column, row = "document_blocks", "block_id", catalog.find("document_blocks", map[string]any{"artifact_id": artifact, "block_id": value})
 	case "made_at_value":
 		if table == "component_facts" {
 			column = "made_at"
@@ -1349,23 +1400,28 @@ func r4PreparedObserveSources(t *testing.T, obs *r4Observation, stack *r4Prepare
 // r4PreparedLogKeys names the member a log attribute reads as where a producer logs a generated id
 // under a name of its own: the broadcast delivery and delivery sweep lines (api/broadcasts.go,
 // api/delivery_sweep.go) name a message's and a comment's id message and comment, and the anchor
-// line (api/anchors.go) names its document's id artifact.
-var r4PreparedLogKeys = map[string]string{"message": "message_id", "comment": "comment_id", "artifact": "artifact_id"}
+// line (api/anchors.go) names its document's id artifact and that document's block's id block.
+var r4PreparedLogKeys = map[string]string{"message": "message_id", "comment": "comment_id", "artifact": "artifact_id", "block": "block_id"}
 
 // observeLogs gives each attribute of obs's log lines that names a row of catalog that row's
-// source, as a member of an answer takes it.
+// source, as a member of an answer takes it. A line that names a document reads its other
+// attributes as that document's, as a block of it.
 func (catalog r4PreparedSourceCatalog) observeLogs(obs *r4Observation) {
 	for stream, entries := range obs.Logs {
 		for index, entry := range entries {
+			resource := r4PreparedResource{}
+			if document := catalog.find("artifacts", map[string]any{"id": entry.Attrs["artifact"]}); entry.Attrs["artifact"] != nil && document != nil {
+				resource = r4PreparedResource{"artifacts", document}
+			}
 			for attr, value := range entry.Attrs {
 				path := fmt.Sprintf("log:%s[%d].%s", stream, index, attr)
 				key := attr
 				if member, renamed := r4PreparedLogKeys[attr]; renamed {
 					key = member
 				}
-				if source, ok := catalog.scalar(key, value, r4PreparedResource{}); ok {
+				if source, ok := catalog.scalar(key, value, resource); ok {
 					r4PreparedRememberSource(obs, path, source)
-				} else if source, ok := catalog.diagnostic(value, r4PreparedResource{}); ok {
+				} else if source, ok := catalog.diagnostic(value, resource); ok {
 					r4PreparedRememberSource(obs, path, source)
 				}
 			}
