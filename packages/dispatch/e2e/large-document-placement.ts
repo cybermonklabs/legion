@@ -11,7 +11,7 @@ export type PlacementSummary = PlacementReading & {
   unfinished: readonly PlacementToken[];
 };
 
-function emptyParts(): PlacementParts {
+export function emptyParts(): PlacementParts {
   return { observer: 0, read: 0, publication: 0, cards: 0, sizes: 0 };
 }
 

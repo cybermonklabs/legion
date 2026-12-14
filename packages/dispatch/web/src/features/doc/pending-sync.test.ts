@@ -27,7 +27,7 @@ import { waitFor } from "@testing-library/react";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
 
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { loadDocumentTransport } from "./connection";
+import { createPendingReports, loadDocumentTransport } from "./connection";
 import { createEditor } from "./editor";
 import { createPendingWaiter } from "./pending-waiter";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
@@ -364,17 +364,19 @@ test("a count taken before a row was written is never reported, and answers no w
   // The wait the dropped report would have answered - with none pending, while the row it is
   // waiting for was still being written - is answered by nothing this run reported.
   const waiter = createPendingWaiter();
+  const reports = createPendingReports();
+  waiter.follow(artifact, reports);
   let answered = false;
   void waiter.whenSent(artifact, 60_000).then(() => {
     answered = true;
   });
-  for (const state of states) waiter.report(artifact, state);
+  for (const state of states) reports.report(state);
   await Promise.resolve();
   await Promise.resolve();
   expect(answered).toBe(false);
 
   // The report that comes once the server has taken that row does answer it, so the wait was
   // waiting for the one thing the dropped report could not say.
-  waiter.report(artifact, { count: 0, readOnly: false, rebuiltAt: undefined, stored: true });
+  reports.report({ count: 0, readOnly: false, rebuiltAt: undefined, stored: true });
   await waitFor(() => expect(answered).toBe(true));
 });

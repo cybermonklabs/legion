@@ -24,8 +24,6 @@ interface Wait {
  * reaches here counts every row this tab has written.
  */
 export interface PendingWaiter {
-  /** Takes the pending report `state` of the document `artifactId`. */
-  report(artifactId: string, state: PendingState): void;
   /**
    * Takes each pending report `reports` publishes as a report of the document `artifactId`, until
    * the function this answers is called. The store's clearing at each admission is no report.
@@ -44,21 +42,21 @@ export interface PendingWaiter {
 
 export function createPendingWaiter(): PendingWaiter {
   const waiting = new Set<Wait>();
-  const waiter: PendingWaiter = {
-    report(artifactId, state) {
-      // The count is every tab's, and a read-only admission cannot send the rows it holds:
-      // neither is this page's to make go, so a wait on one of them ends at its bound.
-      if (state.count !== 0 || state.readOnly) return;
-      // A wait only ever drops itself, which Set iteration already allows, and none adds one: no
-      // copy of the set is needed on a callback every edit fires.
-      for (const wait of waiting) {
-        if (wait.artifactId === artifactId) wait.answer();
-      }
-    },
+  const report = (artifactId: string, state: PendingState) => {
+    // The count is every tab's, and a read-only admission cannot send the rows it holds:
+    // neither is this page's to make go, so a wait on one of them ends at its bound.
+    if (state.count !== 0 || state.readOnly) return;
+    // A wait only ever drops itself, which Set iteration already allows, and none adds one: no
+    // copy of the set is needed on a callback every edit fires.
+    for (const wait of waiting) {
+      if (wait.artifactId === artifactId) wait.answer();
+    }
+  };
+  return {
     follow: (artifactId, reports) =>
       reports.subscribe(() => {
         const state = reports.read();
-        if (state !== undefined) waiter.report(artifactId, state);
+        if (state !== undefined) report(artifactId, state);
       }),
     whenSent: (artifactId, timeoutMs) =>
       new Promise<void>((resolve) => {
@@ -77,5 +75,4 @@ export function createPendingWaiter(): PendingWaiter {
         waiting.add(wait);
       }),
   };
-  return waiter;
 }

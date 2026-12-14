@@ -29,13 +29,16 @@
 //   closed and opened, a picture that loads, a block with a picture that an agent's edit inserts
 //   and whose picture then loads, a paragraph turned into a heading, the caret moving into one
 //   open decision and then into another, a font face the row adds at runtime arriving, and in the
-//   long document a diagram the worker redraws. After each event the page's reports settle, a
-//   full read must differ from the one before the event (the event moved a place), and the last
-//   report must equal a full read made then. The short documents stay at the editor's minimum
+//   long document a diagram the worker redraws. After each event the page's reports settle, the
+//   editor's box settles, and the reports settle again; then a full read must differ from the
+//   one before the event (the event moved a place), and the last report must equal a full read
+//   made in the same task. The short documents stay at the editor's minimum
 //   height through every event, which the row asserts, so their events reach the reader with no
 //   root resize; the caret's second move keeps the root's height too, which the row also asserts.
 //   The pictures' answers and the face's file are held until their steps, so each load is an
-//   event of its own.
+//   event of its own. So are the decisions' asks, whose answer cards arrive a few frames after
+//   the page's reports went quiet, while the row is settling the editor's box: the last report
+//   and the full read are read in one task so that nothing lands between them.
 //
 // The file is a wall-clock file (`clockSpecNames` in `e2e/configurations.ts`), so it runs in
 // `chromium-alone` alone, the one engine with the CDP profiler, which a command names with its
@@ -518,6 +521,43 @@ async function heldPicture(page: Page, issueKey: string, slug: string) {
   return { release: resolve };
 }
 
+/** The issue's asks, from which the page draws each decision's answer card (`GET
+ *  /api/v1/issues/<key>/asks`, `ownerAsksQueryOptions`), held until `release` and then handed on
+ *  `QUIET_FRAMES + 1` frames later: after the page's reports went quiet, so the cards draw while
+ *  the row settles the editor's box. A request the page makes after `release` goes on at once.
+ *  `requested` counts the reads held. */
+async function heldAsks(page: Page, issueKey: string) {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  let requested = 0;
+  let released = false;
+  await page.route(
+    (url) => url.pathname === `/api/v1/issues/${issueKey}/asks`,
+    async (route) => {
+      if (released || route.request().method() !== "GET") {
+        await route.continue();
+        return;
+      }
+      requested += 1;
+      await promise;
+      await page.evaluate(async (frames) => {
+        for (let frame = 0; frame < frames; frame += 1) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          requestAnimationFrame(() => setTimeout(resolve, 0));
+          await promise;
+        }
+      }, QUIET_FRAMES + 1);
+      await route.continue();
+    }
+  );
+  return {
+    release: () => {
+      released = true;
+      resolve();
+    },
+    requested: () => requested,
+  };
+}
+
 /** How many places a full read after an event has that differ from the one before it: a place
  *  added, removed, or with another top. */
 function movedPlaces(
@@ -661,7 +701,7 @@ for (const { label, viewport } of WIDTHS) {
     test.use({ viewport });
     for (const [shape, document] of Object.entries(DOCUMENTS)) {
       for (const seed of SEEDS) {
-        // SLOW(>=2s): up to nine events, each waiting for the page's reports to settle.
+        // SLOW(>=2s): up to eleven events, each waiting for the reports and the box to settle.
         test(`placements equal a full read after each seeded step, ${shape} at ${label} (seed ${seed})`, async ({
           page,
         }) => {
@@ -676,6 +716,7 @@ for (const { label, viewport } of WIDTHS) {
           });
           const loads = await heldPicture(page, issue.key, "p1-png");
           const inserted = await heldPicture(page, issue.key, "p2-png");
+          const asks = has("Between the decisions") ? await heldAsks(page, issue.key) : undefined;
           const font = Promise.withResolvers<void>();
           const fontRequested = Promise.withResolvers<void>();
           if (shape === "font") {
@@ -801,6 +842,13 @@ for (const { label, viewport } of WIDTHS) {
                 "true"
               );
             },
+            "each decision's ask arrives after the page's reports went quiet": async () => {
+              if (asks === undefined) throw new Error("the document holds no decision");
+              await expect
+                .poll(asks.requested, { message: "the page asked for the issue's asks" })
+                .toBeGreaterThan(0);
+              asks.release();
+            },
             "the worker redraws a diagram": async () => {
               const drawn = editor.getByRole("img", {
                 exact: true,
@@ -844,6 +892,8 @@ for (const { label, viewport } of WIDTHS) {
             "the inserted block's picture loads": has("Peer anchor words"),
             "the caret moves into the first decision": has("Between the decisions"),
             "the caret moves into the second decision": has("Between the decisions"),
+            "each decision's ask arrives after the page's reports went quiet":
+              has("Between the decisions"),
             "the worker redraws a diagram": shape === "long",
             "the page's font arrives": shape === "font",
           };
@@ -857,6 +907,11 @@ for (const { label, viewport } of WIDTHS) {
             [
               "an agent's edit inserts a block with a picture",
               "the inserted block's picture loads",
+            ],
+            // The caret moves into decisions whose answer cards are drawn.
+            [
+              "each decision's ask arrives after the page's reports went quiet",
+              "the caret moves into the first decision",
             ],
           ] as const) {
             const a = order.indexOf(needs);
@@ -876,9 +931,15 @@ for (const { label, viewport } of WIDTHS) {
             const rootBefore = await height();
             await every[name]();
             await reportsSettled(page);
-            const after = await read("fresh");
             const rootAfter = await height();
-            const differ = differences(await read("places"), after);
+            await reportsSettled(page);
+            // One task reads both, so no change can land between the last report and the read.
+            const { after, places } = await page.evaluate(() => {
+              const checks = (window as unknown as CheckWindow).placementChecks;
+              return { after: checks.fresh(), places: checks.places() };
+            });
+            if (after === null || places === null) throw new Error("no report yet");
+            const differ = differences(places, after);
             const moved = movedPlaces(before, after);
             console.log(
               `placements: ${shape} ${label} seed=${seed} step ${index + 1} ${name}: root ${rootBefore} -> ${rootAfter} (minimum ${minimum}), ${moved} places moved, ${differ.length} differ${differ.length > 0 ? `: ${differ.slice(0, 4).join("; ")}` : ""}`

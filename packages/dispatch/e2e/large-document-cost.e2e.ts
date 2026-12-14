@@ -33,6 +33,7 @@ import {
 } from "./api";
 import { connectedDot } from "./editor";
 import {
+  emptyParts,
   type PlacementReading,
   type PlacementSummary,
   summarizePlacementWork,
@@ -111,14 +112,9 @@ const PLACEMENT_TRACE_CATEGORIES = [
 /** The user-timing mark a traced phase sets as it starts, which places its intervals, read on
  *  `performance.now()`'s clock, on the trace's clock. */
 const PLACEMENT_TRACE_MARK = "large-document-placement-phase";
-/** The collector's parts, in the order the row prints them. */
-const PLACEMENT_PARTS = [
-  "observer",
-  "read",
-  "publication",
-  "cards",
-  "sizes",
-] as const satisfies readonly PlacementPart[];
+/** The collector's parts, in the order the row prints them: the keys of `emptyParts`, whose
+ *  return type holds every part, so a part added later is printed too. */
+const PLACEMENT_PARTS = Object.keys(emptyParts()) as readonly PlacementPart[];
 const SERVER_DONE_TIMEOUT_MS = 240_000;
 const EDITOR = 'article[aria-label="Document"] [data-write-path="live"] [role="textbox"]';
 const FLOOR_ROOT = "#floor";

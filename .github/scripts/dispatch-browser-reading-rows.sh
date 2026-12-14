@@ -309,25 +309,22 @@ fi
 # selection the legs read must have run on exactly one of them. The counts below cannot see a row
 # no leg ran - it is missing from the legs' count and from the merged report alike - nor a file
 # two legs ran, which both count twice. packages/dispatch/e2e/tools/leg-rows.ts says why and
-# prints one line per fault, naming the rows and legs. The shard job's legs read one selection,
-# and an alone project's `alone-<project>-shard-<n>` legs another, so each is a call of its own;
-# an unsharded alone leg writes no list. They run before the counts so both readings print, and
-# the step fails on either: each way out below carries its status.
+# prints one line per fault, naming the rows and legs. The shard job's `shard-<n>` legs read one
+# selection, and an alone project's `alone-<project>-shard-<n>` legs another, so each call takes
+# the legs that share what comes before their `shard-<n>`; the shard job's, with nothing there,
+# sort first. An unsharded alone leg writes no list. The calls run before the counts so both
+# readings print, and the step fails on either: each way out below carries its status.
 lists=0
-mapfile -t shard_legs < <(grep -E '^shard-[0-9]+$' <<< "$legs" || true)
-if [ "${#shard_legs[@]}" -gt 0 ]; then
-  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${shard_legs[@]}" || lists=$?
-fi
-mapfile -t alone_shard_legs < <(grep -E '^alone-.+-shard-[0-9]+$' <<< "$legs" || true)
-mapfile -t alone_projects < <(
-  for leg in "${alone_shard_legs[@]}"; do echo "${leg%-shard-*}"; done | sort -u
+mapfile -t sharded_legs < <(grep -E '^(alone-.+-)?shard-[0-9]+$' <<< "$legs" || true)
+mapfile -t selections < <(
+  for leg in "${sharded_legs[@]}"; do echo "${leg%shard-*}"; done | sort -u
 )
-for project in "${alone_projects[@]}"; do
-  project_legs=()
-  for leg in "${alone_shard_legs[@]}"; do
-    if [ "${leg%-shard-*}" = "$project" ]; then project_legs+=("$leg"); fi
+for selection in "${selections[@]}"; do
+  selection_legs=()
+  for leg in "${sharded_legs[@]}"; do
+    if [ "${leg%shard-*}" = "$selection" ]; then selection_legs+=("$leg"); fi
   done
-  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${project_legs[@]}" || lists=$?
+  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${selection_legs[@]}" || lists=$?
 done
 # Every owed blob arrived.
 case "$report_state" in

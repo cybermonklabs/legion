@@ -1,7 +1,7 @@
 /** Whether the legs of a sharded run ran each row of their selection exactly once: the check the
- *  merge job of .github/workflows/dispatch-browser.yaml makes over the row lists each shard leg
- *  writes (`e2e/shard-reporter.ts`), and the one `e2e/__tests__/shard-split.test.ts` makes over
- *  its listings.
+ *  merge job of .github/workflows/dispatch-browser.yaml makes over the row lists each leg writes
+ *  (`e2e/shard-reporter.ts` for a shard leg, `e2e/leg-rows-reporter.ts` for a sharded alone leg),
+ *  and the one `e2e/__tests__/shard-split.test.ts` makes over its listings.
  *
  * Why it is needed beside the merge job's count. That job compares the rows the legs printed with
  * the rows the merged report holds, and both count only what the legs ran: a file that no leg
@@ -11,7 +11,7 @@
  * it is the selection itself, which every leg reads whole before it keeps its own part
  * (`preprocess`), against the rows each leg was given to run (`onBegin`).
  *
- * A row is any string that names it the same way in both lists: the reporter writes
+ * A row is any string that names it the same way in both lists: both reporters write
  * `JSON.stringify([project, file, ...titles])`, one a line. Nothing here imports Playwright.
  */
 
@@ -27,7 +27,7 @@ const shownAtMost = 10;
 
 /** A row's name in a leg's lists: its project, its file and its titles, from a Playwright
  *  `TestCase.titlePath()` (whose first entry is the root's empty title), as one JSON line. One
- *  spelling for both lists, which the reporter writes and the merge job reads. */
+ *  spelling for both lists, which both reporters write and the merge job reads. */
 export function rowId(titlePath: readonly string[]): string {
   return JSON.stringify(titlePath.slice(1));
 }
@@ -52,15 +52,17 @@ function named(entries: readonly string[]): string {
 
 /** Every fault of the legs' lists, each a sentence naming the rows and legs it is about; none
  *  when every leg read the same selection and each of its rows ran on exactly one leg. `show`
- *  turns a row into what a reader reads. No legs at all is a fault: a check that read nothing has
- *  not passed. */
+ *  turns a row into what a reader reads. No legs at all is a fault, and so are legs whose
+ *  selection holds no row: a check that read nothing has not passed. */
 export function legRowFaults(
   legs: readonly LegRows[],
   show: (row: string) => string = (row) => row
 ): string[] {
-  if (legs.length === 0)
-    return ["no shard leg's row lists were read, so no row can be said to have run"];
+  if (legs.length === 0) return ["no leg's row lists were read, so no row can be said to have run"];
   const faults: string[] = [];
+  if (legs.every((leg) => leg.selection.length === 0)) {
+    faults.push("the legs' selection holds no row, so no row can be said to have run");
+  }
   const [first] = legs as [LegRows, ...LegRows[]];
   const selection = new Set(first.selection);
   for (const leg of legs.slice(1)) {

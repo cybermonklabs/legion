@@ -6,7 +6,7 @@ import {
 } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, renderHook, waitFor } from "@testing-library/react";
-import { Profiler, type ReactNode, useEffect } from "react";
+import { Profiler, type ReactNode } from "react";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -16,7 +16,6 @@ import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";
 import type { ConnectDocument } from "./connection";
 import type { EditorHandle } from "./editor";
-import { createPendingWaiter } from "./pending-waiter";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { type LiveEditorOptions, useLiveDocument } from "./useLiveDocument";
@@ -62,7 +61,6 @@ function fixture() {
   const client = new QueryClient({
     defaultOptions: { queries: { gcTime: Infinity, retry: false, staleTime: Infinity } },
   });
-  const waiter = createPendingWaiter();
   const onConstructed = mock((_editor: Pick<EditorHandle, "view">) => {});
   const unbind = mock(() => {});
   const onBuilt = mock((_editor: EditorHandle, _connection: DocumentConnection) => unbind);
@@ -74,8 +72,8 @@ function fixture() {
   );
   const render = (artifactId = ID) =>
     renderHook(
-      (artifactId: string) => {
-        const live = useLiveDocument({
+      (artifactId: string) =>
+        useLiveDocument({
           access,
           artifactId,
           root: rootRef,
@@ -83,10 +81,7 @@ function fixture() {
           onConstructed,
           onBuilt,
           onTorndown,
-        });
-        useEffect(() => waiter.follow(artifactId, live.pending), [artifactId, live.pending]);
-        return live;
-      },
+        }),
       { initialProps: artifactId, wrapper: underRuntime }
     );
   return {
@@ -100,7 +95,6 @@ function fixture() {
     render,
     root,
     unbind,
-    waiter,
   };
 }
 
@@ -407,14 +401,9 @@ test("H15: losing and recovering the socket keeps the editor and pending edits r
   const initial = { count: 1, readOnly: false, rebuiltAt: undefined, stored: true };
   act(() => f.fake.pending(initial));
   expect(result.current.pending.read()).toEqual(initial);
-  const sent = mock(() => {});
-  void f.waiter.whenSent(ID, 60_000).then(sent);
-  await flush();
-  expect(sent).not.toHaveBeenCalled();
   const drained = { ...initial, count: 0 };
   await act(async () => f.fake.pending(drained));
   expect(result.current.pending.read()).toEqual(drained);
-  expect(sent).toHaveBeenCalledTimes(1);
   act(() => f.fake.status("connected"));
   expect(result.current).toMatchObject({ phase: "built", connection: "connected", editor });
 });
