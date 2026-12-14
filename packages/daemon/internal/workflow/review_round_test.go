@@ -272,8 +272,8 @@ func commitNamed(row record.PhaseRow) string {
 // reviewRoundTwoNaming is LEGION-208 in its second review round, after the reviewer requested
 // changes at headOne in its first, its reviewer's row holding headOne, or no commit where noCommit
 // says so: a round whose deciding review recorded none, as a person's review or the reviewer's own
-// with no entry leaves it, stands in for that by taking the commit off the row before round 2
-// enters.
+// with no entry leaves it, stands in for that by taking the commit and the reviewer's history of
+// it (record.PhaseRow.Reviews) off the row before round 2 enters.
 func reviewRoundTwoNaming(t *testing.T, noCommit bool) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	if !noCommit {
@@ -281,7 +281,7 @@ func reviewRoundTwoNaming(t *testing.T, noCommit bool) (*pgxpool.Pool, *Engine, 
 	}
 	pool, engine, apply := reviewRoundOne(t)
 	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-	if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '' where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
+	if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
 		t.Fatalf("take the commit off the reviewer's row: %v", err)
 	}
 	backToReviewing(t, apply, 2)

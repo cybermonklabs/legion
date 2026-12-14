@@ -748,9 +748,9 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 }
 
 // The negative control of the commit a later round is told: the commit round 2 names comes from
-// the record of the first review and from nothing else. With the stored commit taken off the
-// reviewer's row after round 1's review, round 2's task names none; with it left, the same lines
-// name it, so the control can fail.
+// the record of the first review and from nothing else. With the stored commit and the reviewer's
+// history of it (record.PhaseRow.Reviews) taken off the reviewer's row after round 1's review,
+// round 2's task names none; with them left, the same lines name it, so the control can fail.
 func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -765,7 +765,7 @@ func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
 			first := reviewerEntry(t, pool)
 			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			if tc.removed {
-				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '' where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
+				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
 					t.Fatalf("remove the reviewed commit: %v", err)
 				}
 			}
