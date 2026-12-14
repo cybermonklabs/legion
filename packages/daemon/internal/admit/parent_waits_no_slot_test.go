@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -356,7 +357,7 @@ func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
 	if back.Phase != to || back.ChildrenWait != nil {
 		t.Fatalf("the parent after its child is done = phase %s, held start %+v; want %s with nothing held", back.Phase, back.ChildrenWait, to)
 	}
-	role := record.TodaysRole(to)
+	role := recordtest.LineRole(to)
 	starts := pwWorkerStarts(t, pool, spParent)
 	if role == claim.RoleArchitect {
 		if len(starts) != 0 {
@@ -1096,7 +1097,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			if got := issue(t, pool, spParent); got.Phase != round.at {
 				t.Fatalf("the parent before %s = phase %s, want %s", round.what, got.Phase, round.at)
 			}
-			pnAsksNoForwardMerge(t, round.what, pnWorkerStart(t, pool, spParent, record.TodaysRole(round.at)).Task)
+			pnAsksNoForwardMerge(t, round.what, pnWorkerStart(t, pool, spParent, recordtest.LineRole(round.at)).Task)
 		}
 	})
 

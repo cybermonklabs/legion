@@ -19,7 +19,7 @@ func sameClaimLeft(a, b *ClaimLeft) bool {
 
 // issues.claim_left is the outcome of the newest claim release that judged the issue's holder and
 // left its claim (ClaimLeft), and RecordClaimLeft, the release's own statement, is its one writer:
-// PutIssue names the column in neither its insert nor its update, as it does members_owed. Every
+// PutStanding names the column in neither its insert nor its update, as it does members_owed. Every
 // site that records the issue writes a copy it read before its own fact, and the release runs on a
 // lane of its own, so a copy read before the release wrote its entry would write that entry away,
 // and a copy carrying an older entry would write the older one back. A nil entry clears it, and a
@@ -36,7 +36,7 @@ func TestPutIssueKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 	first := issueFixture(key)
 	first.ClaimLeft = &ClaimLeft{Reason: ClaimLeftUnread, At: left.At.Add(-time.Hour)}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, first))
+		must(t, writeIssue(ctx, tx, records, first))
 	})
 	stale := read()
 	if stale.ClaimLeft != nil {
@@ -52,7 +52,7 @@ func TestPutIssueKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 
 	stale.Title = "Persist every workflow fact, renamed"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, *stale))
+		must(t, writeIssue(ctx, tx, records, *stale))
 	})
 	got := read()
 	if got.Title != stale.Title {
@@ -65,7 +65,7 @@ func TestPutIssueKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 	carrying := *got
 	carrying.ClaimLeft = &ClaimLeft{Reason: ClaimLeftRefused, At: left.At.Add(time.Hour)}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, carrying))
+		must(t, writeIssue(ctx, tx, records, carrying))
 	})
 	if got := read().ClaimLeft; !sameClaimLeft(got, &left) {
 		t.Fatalf("PutIssue of a copy carrying another entry left claimLeft %+v, want the entry RecordClaimLeft wrote, %+v", got, left)

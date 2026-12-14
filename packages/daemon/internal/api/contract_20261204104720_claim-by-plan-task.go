@@ -8,22 +8,20 @@ package api
 // runs several tasks, each step of a role is its own task's agent, the agent the plan names for
 // that step, and the issue and the role no longer say which agent a request means.
 //
-// On an issue whose plan holds several tasks, a request that names a `planTask` reaches the agent
-// the plan names for that task's step of its role, and one that names none reaches the agent of
-// the one running step of its role; where two or more running steps are its role's and it names
-// neither a `planTask` nor (at the agent door) a `claim`, it is refused `409` naming those tasks
-// and records nothing: the spawn with its sentence alone (`spawn refused: the implementer works a
-// step of each of tasks a, b of <KEY> ...`), the agent door with the code `TASK_REQUIRED`. A
-// `planTask` that is no task of the plan, or whose task has no step of the role (the plan names
-// none for it and the issue runs none of the role's on it), is refused `409` the same way, naming
-// the plan's tasks or the tasks that have a step of the role, and records nothing: the spawn with
-// its sentence alone (`spawn refused: planTask bb is no task of the plan of <KEY> ...`), the agent
-// door with the code `PLAN_TASK_NOT_OF_ROLE`, a `claim` in the body or not; it never reads the
-// role's phases row, which names whichever task's agent completed last. A request on an issue
-// whose plan holds one task reaches the agent of that task's step of the role, whatever `planTask`
-// names, and one on an issue with no plan rows, or of several tasks where no running step of the
-// role selects a task, reaches the role's current worker, the claim the role's phases row names
-// (`workerToken`), as before.
+// A request that names no `planTask` reaches the claim of the one open run of its role
+// (workerToken), and the role's own claim where no open run is its role's; where two or more open
+// runs are its role's and it names neither a `planTask` nor (at the agent door) a `claim`, it is
+// refused `409` naming those tasks and records nothing: the spawn with its sentence alone
+// (`spawn refused: the implementer works a step of each of tasks a, b of <KEY> ...`), the agent
+// door with the code `TASK_REQUIRED`. A request that names a `planTask` reaches the agent of that
+// task's step of its role, whatever the plan's count of tasks. A `planTask` on an issue with no
+// registered plan, one that is no task of the plan, or one whose task has no step of the role (the
+// plan names none for it and the issue runs none of the role's on it), is refused `409` the same
+// way, naming the plan's tasks or the tasks that have a step of the role, and records nothing: the
+// spawn with its sentence alone (`spawn refused: planTask bb is no task of the plan of <KEY> ...`),
+// the agent door with the code `PLAN_TASK_NOT_OF_ROLE`, a `claim` in the body or not
+// (planTaskOfRole). Neither reads the role's phases row, which names whichever task's agent
+// completed last.
 //
 // A request with no `planTask` is byte for byte the request of the release before (`omitempty`),
 // so a caller built before this entry speaks to this daemon as it always has while at most one

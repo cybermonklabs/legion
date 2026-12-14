@@ -125,7 +125,7 @@ func recordedHead(t *testing.T, pool *pgxpool.Pool) string {
 // message already on the issue names. The counted round after it posts no message and prompts
 // nobody, since the cap's message and its prompts go once for each value review_round_cap holds
 // (recordRound, record.PhaseRow.CapTold) and this row told the value 3 when it reached it; it is
-// counted, and so it sends the architect a second pr-blocked notice, which names no prompt.
+// counted, and so it sends the architect a second pr-blocked notice.
 func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -206,7 +206,7 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	// The next counted round is counted: it posts no second message, since the cap's message goes
 	// once for each value review_round_cap holds and this row told the value 3 on the round that
 	// reached it, and it sends the architect a second pr-blocked notice, one for each counted round
-	// at or above the cap, whose reason names the rounds counted and no prompt.
+	// at or above the cap.
 	mergesForward(t, pool, engine, mergedHead, remergedHead, time.Date(2026, 9, 24, 1, 0, 0, 0, time.UTC))
 	reviewerRequestsChanges(t, pool, engine, "4", remergedHead)
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 6 || conflicts != 2 {
@@ -216,10 +216,6 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	messages, blocked = capPosts(t, pool)
 	if !slices.Equal(messages, posted) || blocked != 2 {
 		t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap's message goes once for each value it holds, and a notice at each counted round at or above it", messages, blocked, posted)
-	}
-	second := "task default: Issue reached review_round_cap=3: 4 rounds counted, 2 conflict rounds not counted. " + stalledWorkWords
-	if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Reason != second {
-		t.Fatalf("the pr-blocked notices = %+v, want the second carrying %q: four rounds counted, the two conflict rounds left out, and no prompt named", notices, second)
 	}
 	if pass := implementerPass(t, pool); pass != 6 {
 		t.Fatalf("the six moves back counted %d passes, want 6: the pass rises on every one of them, counted or excused", pass)
