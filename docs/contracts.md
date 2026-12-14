@@ -433,6 +433,7 @@ The `integer bounds and null lists` rows of `packages/contracts/scripts/contract
 ## The change census
 
 A pull request that adds a refusal, makes a field required, removes or renames a field, or changes a signature at a process or package boundary carries the `## Contract change census` of `.github/pull_request_template.md`: each register entry it changes, the search commands run at its head with the hits of each, each hit's disposition, and the rollout.
+A change to a shared contract names the contract's owner and every consumer, and updates each consumer's spec and checks in the same change.
 Held by review, which re-runs those commands at the head and reads a disposition for every hit (`packages/daemon/internal/prompts/roles/core/reviewer.md`).
 
 ## Agreeing a change with each reader's owner
