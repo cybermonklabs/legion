@@ -51,7 +51,7 @@ import { htmlSlashPositions } from "./html-slash.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
 import { type FieldAnswer, mainRefusals, mixedBuild } from "./main-refusals.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
-import { renderingOverLimit } from "./rendering-limit.ts";
+import { renderingOverLimit, STORE_LIMIT } from "./rendering-limit.ts";
 import { serve } from "./serve.ts";
 import { snippetFence } from "./snippet-fence.ts";
 import { tableRowLine } from "./table-row-line.ts";
@@ -154,8 +154,9 @@ interface ControlledDocsRecord {
   rebuild_markdown?: Fact;
   approval_carry?: Fact;
 }
-/** Facts a class finds its texts by (html-slash.ts), not a caller's answer: never compared. */
-const CLASS_FACTS = new Set(["html_ranges"]);
+/** Facts a class finds its texts by (html-slash.ts, LITERAL_DISPLAY), not a caller's answer:
+ *  never compared. */
+const CLASS_FACTS = new Set(["html_ranges", "display_blocks_alone"]);
 interface Input {
   id: string;
   source: string;
@@ -543,6 +544,65 @@ function spelling(reference: string, candidate: string): string {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Named classes of kind (c): a difference a caller sees, recognized on the two answers.
+
+/** A tree the base's writer of a client-built tree (RenderBuiltTree) refuses as past the document
+ *  bound, and the candidate writes within that bound. */
+const FITTING_WRITE =
+  "refusal ErrRenderTooLarge became none: the candidate's writing fits the document bound";
+
+/** A display read the base made by reading each top-level block alone after its whole read refused
+ *  a block, where the candidate draws the whole text literal: the engine rereads spans only where
+ *  its whole read meets a misplaced typed block or a refused link definition, and the server draws
+ *  any other refusal as the text's literal lines (engine_display.go, readForDisplay). */
+const LITERAL_DISPLAY =
+  "display: the whole text drawn literal where the base read its blocks alone";
+
+/** The built-tree write's answers (write:built_tree): FITTING_WRITE where the base refuses with
+ *  ErrRenderTooLarge and the candidate writes, its writing `written` within the document bound. */
+function compareBuiltTree(reference?: Fact, candidate?: Fact, written?: string): Outcome {
+  if (
+    reference?.refusal?.classes?.includes("ErrRenderTooLarge") &&
+    candidate !== undefined &&
+    candidate.refusal === undefined &&
+    candidate.unsupported === undefined &&
+    written !== undefined &&
+    Buffer.byteLength(written, "utf8") <= STORE_LIMIT
+  ) {
+    return { kind: "c", class: FITTING_WRITE };
+  }
+  return compareFacts(reference, candidate);
+}
+
+/** The tree the server draws a text it cannot read as (engine_display.go, literalDocument): the
+ *  text with line feeds alone, U+FFFD for each U+0000 and no leading byte order mark, a paragraph
+ *  for each part between blank lines, its lines joined by hard breaks. */
+function literalDisplay(markdown: string): JSONNode {
+  const text = markdown
+    .replace(/\r\n?/g, "\n")
+    .replaceAll("\0", "\uFFFD")
+    .replace(/^\uFEFF/, "");
+  const content: JSONNode[] = [];
+  let lines: string[] = [];
+  for (const line of [...text.split("\n"), ""]) {
+    if (line.replace(/[ \t]/g, "") !== "") {
+      lines.push(line);
+      continue;
+    }
+    if (lines.length === 0) continue;
+    content.push({
+      type: "paragraph",
+      content: lines.flatMap((each, index): JSONNode[] => [
+        ...(index > 0 ? [{ type: "hardbreak", attrs: { isInline: false } }] : []),
+        { type: "text", text: each },
+      ]),
+    });
+    lines = [];
+  }
+  return { type: "doc", content: content.length > 0 ? content : [{ type: "paragraph" }] };
+}
+
+// ---------------------------------------------------------------------------------------------
 // The comparison of one input.
 
 /** A refusal's class. In a counts-only report it is the refusal's kind alone (closed.ts,
@@ -568,11 +628,14 @@ function compareRefusals(reference: Refusal, candidate: Refusal): Outcome {
   };
 }
 
+/** `blocksAlone` is whether the base's display read that answers `reference` read the text's
+ *  blocks alone (LITERAL_DISPLAY). */
 function compareReads(
   input: Input,
   reference?: Read,
   candidate?: Read,
-  writeCheck?: string
+  writeCheck?: string,
+  blocksAlone = false
 ): Outcome {
   if (!reference) return { uncompared: "the base gives no answer" };
   if (!candidate) return { uncompared: `the ${stage === 1 ? "engine" : "head"} gives no answer` };
@@ -592,6 +655,7 @@ function compareReads(
     };
   }
   if (candidate.refusal) {
+    if (blocksAlone) return { kind: "c", class: LITERAL_DISPLAY };
     return {
       kind: "c",
       class: `the candidate refuses (${refusalClass(candidate.refusal)}), the base reads`,
@@ -601,6 +665,13 @@ function compareReads(
   const right = canonical(candidate.tree as JSONNode);
   const shape = treeDifference(left, right);
   if (shape === undefined) return EQUAL;
+  if (
+    blocksAlone &&
+    input.md !== undefined &&
+    stableJSON(right) === stableJSON(canonical(literalDisplay(input.md)))
+  ) {
+    return { kind: "c", class: LITERAL_DISPLAY };
+  }
   if (rule) return { kind: "b", class: rule };
   return { kind: "c", class: shape };
 }
@@ -649,7 +720,12 @@ function differingPath(left: unknown, right: unknown): string[] {
 }
 
 /** The display JSON (pmdoc's DisplayJSON) against the engine's display read of the same mode. */
-function compareDisplayJSON(input: Input, reference?: Fact, candidate?: Read): Outcome {
+function compareDisplayJSON(
+  input: Input,
+  reference: Fact | undefined,
+  candidate: Read | undefined,
+  blocksAlone: boolean
+): Outcome {
   if (!reference) return { uncompared: "the base gives no answer" };
   const tree = reference.value as JSONNode | null;
   if (tree === null || tree === undefined) {
@@ -657,11 +733,16 @@ function compareDisplayJSON(input: Input, reference?: Fact, candidate?: Read): O
       ? { kind: "c", class: "the base writes no display JSON" }
       : EQUAL;
   }
-  return compareReads(input, { tree }, candidate);
+  return compareReads(input, { tree }, candidate, undefined, blocksAlone);
 }
 
 /** Two revisions' display JSON (stage 2): the trees, and then their encoding. */
-function compareDisplayJSONs(input: Input, reference?: Fact, candidate?: Fact): Outcome {
+function compareDisplayJSONs(
+  input: Input,
+  reference: Fact | undefined,
+  candidate: Fact | undefined,
+  blocksAlone: boolean
+): Outcome {
   if (!reference) return { uncompared: "the base gives no answer" };
   if (!candidate) return { uncompared: "the head gives no answer" };
   const left = reference.value as JSONNode | null | undefined;
@@ -670,7 +751,7 @@ function compareDisplayJSONs(input: Input, reference?: Fact, candidate?: Fact): 
     if (!left && !right) return EQUAL;
     return { kind: "c", class: `the ${left ? "candidate" : "base"} writes no display JSON` };
   }
-  const trees = compareReads(input, { tree: left }, { tree: right });
+  const trees = compareReads(input, { tree: left }, { tree: right }, undefined, blocksAlone);
   if (!("equal" in trees)) return trees;
   return stableJSON(left) === stableJSON(right)
     ? EQUAL
@@ -789,6 +870,10 @@ function compareWrites(written: JSONNode | undefined, reference?: Write, candida
   for (const name of [...names].sort()) {
     let left = reference.facts?.[name];
     let right = candidate.facts?.[name];
+    if (name === "built_tree") {
+      outcomes.push([`write:${name}`, compareBuiltTree(left, right, candidate.markdown)]);
+      continue;
+    }
     if (
       stage === 1 &&
       name === "offsets" &&
@@ -859,13 +944,21 @@ function compareRecord(
     ...Object.keys(reference.reads ?? {}),
     ...Object.keys(candidate.reads ?? {}),
   ]);
+  const alone = reference.facts?.display_blocks_alone?.value as Record<string, boolean> | undefined;
+  const blocksAlone = (mode: string) => alone?.[mode] === true;
   for (const name of [...readNames].sort()) {
     const writeCheck = name.startsWith("written")
       ? writeCheckRule(reference, candidate)
       : undefined;
     outcomes.push([
       `read:${name}`,
-      compareReads(input, reference.reads?.[name], candidate.reads?.[name], writeCheck),
+      compareReads(
+        input,
+        reference.reads?.[name],
+        candidate.reads?.[name],
+        writeCheck,
+        name.startsWith("display_") && blocksAlone(name.slice("display_".length))
+      ),
     ]);
   }
   const factNames = new Set(
@@ -879,14 +972,24 @@ function compareRecord(
       const mode = name.slice("display_json_".length);
       outcomes.push([
         field,
-        compareDisplayJSON(input, reference.facts?.[name], candidate.reads?.[`display_${mode}`]),
+        compareDisplayJSON(
+          input,
+          reference.facts?.[name],
+          candidate.reads?.[`display_${mode}`],
+          blocksAlone(mode)
+        ),
       ]);
     } else if (stage === 1 && !candidate.facts?.[name]) {
       outcomes.push([field, { uncompared: "the engine gives no such fact" }]);
     } else if (name.startsWith("display_json_")) {
       outcomes.push([
         field,
-        compareDisplayJSONs(input, reference.facts?.[name], candidate.facts?.[name]),
+        compareDisplayJSONs(
+          input,
+          reference.facts?.[name],
+          candidate.facts?.[name],
+          blocksAlone(name.slice("display_json_".length))
+        ),
       ]);
     } else {
       outcomes.push([field, compareFacts(reference.facts?.[name], candidate.facts?.[name])]);

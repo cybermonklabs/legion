@@ -51,6 +51,29 @@ export function requiredTrees(): { name: string; tree: JSONNode }[] {
       });
     }
   }
+  // 38 one-letter code spans, every other one strong, before a span of 200,000 backticks: main's
+  // writer of a built tree sizes every fence by the long span and refuses the tree as past the
+  // document bound, where the engine writes it in 200,193 bytes.
+  const code = (text: string, strong: boolean): JSONNode => ({
+    type: "text",
+    text,
+    marks: strong ? [{ type: "inlineCode" }, { type: "strong" }] : [{ type: "inlineCode" }],
+  });
+  rows.push({
+    name: "code-spans-before-200000-backticks",
+    tree: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            ...Array.from({ length: 38 }, (_, index) => code("a", index % 2 === 0)),
+            code("`".repeat(200_000), false),
+          ],
+        },
+      ],
+    },
+  });
   return rows;
 }
 
@@ -141,5 +164,12 @@ export const REQUIRED_TEXTS = [
   {
     name: "check-subject-program-nonempty-control",
     md: 'Checks\n\n:::check{#c-first surface="cli" run="go test ./first" when="before_merge" subject="production" program="dispatch"}\nThe first check passes.\n:::\n\n:::check{#c-second surface="api" run="go test ./second" when="before_merge"}\nThe second check passes.\n:::\n',
+  },
+  // A fenced code block main refuses, its language decoding, so main's display reads each block
+  // alone; then an autolink inside 100 nested strong, which main counts as 100 inline marks and the
+  // engine as 101, so the engine refuses the whole text and the server draws it literal.
+  {
+    name: "refused-fence-then-autolink-in-100-strong",
+    md: `\`\`\`a&amp;\n\`\`\`\n\n${"**".repeat(100)}<https://x.y>${"**".repeat(100)}\n`,
   },
 ];

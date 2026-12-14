@@ -24,6 +24,7 @@ import {
 } from "./engine.ts";
 import { htmlRanges } from "./html-slash.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
+import { STORE_LIMIT } from "./rendering-limit.ts";
 import { serve } from "./serve.ts";
 
 const { values } = parseArgs({
@@ -136,6 +137,19 @@ function writeOf(tree: JSONNode): Write {
     read_back: readOf(back, answer.markdown),
     rewrites_same: again !== undefined && "markdown" in again && again.markdown === answer.markdown,
   };
+}
+
+/** The writing of a tree input, with the answer of the write of a tree a client built
+ *  (built_tree, pmdoc's RenderBuiltTree): the engine's writing, held to the document bound. */
+function treeWriteOf(tree: JSONNode): Write {
+  const written = writeOf(tree);
+  if (written.markdown === undefined) return written;
+  const bytes = Buffer.byteLength(written.markdown, "utf8");
+  const builtTree =
+    bytes <= STORE_LIMIT
+      ? { value: true }
+      : { refusal: { message: `the tree writes ${bytes} bytes, past the document bound` } };
+  return { ...written, facts: { ...written.facts, built_tree: builtTree } };
 }
 
 /** A write's refusal of `doc`, whose writing is `written`, where it reads back as another tree,
@@ -254,7 +268,7 @@ function dumpFile(input: string, output: string) {
   for (const record of records<Input>(input)) {
     out.write(
       record.md === undefined
-        ? { id: record.id, source: record.source, write: writeOf(record.tree as JSONNode) }
+        ? { id: record.id, source: record.source, write: treeWriteOf(record.tree as JSONNode) }
         : textRecord(record, record.md)
     );
   }

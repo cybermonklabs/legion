@@ -15,7 +15,8 @@ For a text, the run compares:
 - the source facts each caller uses: `source_starts` (`ParseWithSourceStarts`), `outline` (`RenderingOutline`), `version_source` (`VersionSource`), `question_blocks`, `decision_card`, `tasks` (`CountTasksMarkdown`), `leading_block_marker`, `leading_task_checkbox`, `measure` (`MeasureDocument`), `display_json_<mode>` (`DisplayJSON`), `display_exact` (`DisplayExact`, which sets a priority's `description_tree_exact` and decides whether a writer's editor may take the markdown; at stage 1, whether the engine's strict read answers a tree), `written_rendering`, and the reference index's and excerpts' `code_ranges` (`text.CodeRanges`), `mentions` (`mentions.Mentions`) and `head_refs` (`mentions.HeadRefs` at 24, 80 and 280 characters);
 - the writing of the tree `parse` reads, where both sides read the text as one tree: the Markdown bytes (`Render`), each identified block's offsets and written attributes (`RenderWithBlockOffsets`), the layout (`RenderWithLayout`) and the tree the bytes read back as.
 
-For a tree, it compares the writing alone: the bytes, the offsets, the layout and the read-back.
+For a tree, it compares the writing alone: the bytes, the offsets, the layout and the read-back, and `built_tree`, whether the write of a tree a client built (`RenderBuiltTree`, which refuses a writing past the document bound of 1,048,576 bytes) writes the tree or refuses it.
+No stored text reaches that write, so only a tree input answers it.
 At stage 1 each side's offsets index its own writing, so offsets are compared only where the two writings are the same bytes (otherwise they are uncompared, and the byte difference is `write:markdown`'s); there the id, type and span of each block type `pmdoc`'s writer identifies are compared, and a list item the engine also identifies is left to the stage-2 comparison of `pmdoc`'s own offsets (`write-offsets.test.ts`).
 
 A refusal is compared by its sentinel errors (`errors.Is` on each exported `Err…` of the revision) at stage 2, and as a refusal against a reading at stage 1, where the engine has no sentinels.
@@ -32,6 +33,7 @@ At stage 1, each `pmdoc` entry point is answered by the engine read its caller m
 | `ReadForDisplay` `DisplayLatest` | read-only read, misplaced typed blocks drawn as literal source, soft breaks `space`, raw HTML refused, no ids minted, block HTML's terminal line feeds trimmed |
 | `ReadForDisplay` `DisplayBody` | read-only read, misplaced typed blocks drawn as literal source, soft breaks `space`, raw HTML as text, no ids minted |
 | `Render` and its variants | write, after stripping the marks `Render` does not write (Proof and Dispatch anchors) |
+| `RenderBuiltTree` | the same write, refused where its bytes pass the document bound |
 
 The display rows are `DISPLAY_POLICIES` in `engine.ts`.
 `bash scripts/engine-parity/display-policies.test.sh --head <dir>` builds the head's Go dump and compares each mode's host and headless readings independently with the server's own `ReadForDisplay` readings.
@@ -63,6 +65,10 @@ Each field of each input is equal, uncompared, or a difference of one kind:
   - R2: the base's read-back holds U+FFFD where the tree holds none and the candidate keeps the text;
   - the write's read-back check (`written`, `written_replacement`): the base refuses a text because its writing misreads it, and the candidate's writing reads back under one of the writer rules.
 - **(c)** every other difference, in text, marks, attributes, node structure, ids, source facts, refusals or bytes, in a class named by its field and the shape of the difference: the first place two trees differ (`node paragraph≠code_block`, `marks -strong`, `attrs list_item.spread`, `text`), which side refuses, or for bytes whose read-backs are equal the kinds of their differing places (`spelling, read-backs equal: literal/reference` is the engine writing a character where the base writes its reference).
+  Two of its classes are named for what a caller sees, each recognized on the two answers, never on the Markdown alone:
+  - `refusal ErrRenderTooLarge became none: the candidate's writing fits the document bound`: `write:built_tree`, where the base refuses a tree with `ErrRenderTooLarge` and the candidate writes it, its writing within the document bound;
+  - `display: the whole text drawn literal where the base read its blocks alone`: a display read (`read:display_<mode>`, `fact:display_json_<mode>`) the base made by reading each top-level block alone after its whole read refused a block, which the base's class fact `display_blocks_alone` records (`api/display_blocks_alone_test.go`, never compared), where the candidate refuses the read (at stage 1, since the server draws a refused display read as the text's literal lines) or draws the whole text as its literal lines.
+    The engine rereads a text's blocks only where its whole read meets a misplaced typed block or a refused link definition.
 
 A byte difference that is not of kind (a) is counted apart, as **pending spelling** (`spelling under the pending kind (a) rule: <shape>`), only where all of these hold, until the rule that would make it kind (a) is approved:
 
@@ -99,6 +105,7 @@ Every input is answered by that revision, not by a replacement expectation.
 | U+FEFF before an underscore run, with a control; the five closing-`pre` list spellings, as browser and rendered bytes where they differ | set `inventories` | `required-inputs.ts` |
 | The eight paired span rows of `pmdoc/testdata/display-html-provenance.json`, and a closed and an opening-alone span of each `data-proof` kind and of `data-dispatch="ask"` | set `inventories` | `required-inputs.ts` |
 | Check blocks with quoted or bare empty `program`, with and without `subject`, and absent/nonempty controls | set `inventories` | `required-inputs.ts` |
+| The named kind (c) classes: 38 one-letter code spans before a span of 200,000 backticks, a tree `main`'s writer of a built tree refuses as past the document bound; a refused fenced code block, then an autolink in 100 nested strong, a text `main`'s display reads a block at a time and the engine refuses whole | set `inventories` | `required-inputs.ts` |
 | Browser-writer → Go-reader refusals | set `inventories` | `fixtures/projection-read-errors.jsonl` |
 | Unquoted-slash HTML values: every reader row, and every tree of both rollout sets with its seed Markdown as a separate text, as the shared file holds them at the head | set `inventories` | `fixtures/html-unquoted-slash-reader-rows.json`; `packages/proof-editor/tests/fixtures/html-unquoted-slash-trees.json` (`slash-inputs.ts`) |
 | Document-edit operations | set `operations`; `run.sh` | `OPERATIONS` in `collect-inputs.ts`; `run.sh` also applies `fixtures/html-replacement.jsonl` for the `<br>` class |
@@ -285,6 +292,7 @@ A failed statement prints its SQLSTATE alone.
   | `fact field Headings.Start` | the field of a source fact that changed, from the fact types' own field names |
   | `spelling escape/literal`, `spelling +empty-link` | the kinds of a writing's differing places, for bytes whose read-backs are equal: an escape, a reference or a character as it is, or an empty link `[]()` the writer adds or drops |
   | `rule R3`, `rule R2 U+FFFD`, `rule R7` | the requirement of a kind (b) rule |
+  | `refusal ErrRenderTooLarge→none, writing within the document bound`, `display drawn whole as literal text where the base read its blocks alone` | the two named classes of kind (c), one row a field; a stored text never reaches `write:built_tree`, so the first counts nothing here |
   | `text changed`, `value changed`, `tree changed`, `bytes changed, read-backs changed`, `encoding changed, trees equal`, `no display JSON at the base`, `writing refused at the candidate` and the other fixed labels of `closed.ts` | what their words say |
   | `other` | anything else |
 
@@ -460,3 +468,4 @@ Run N against the unpatched head, N against the patched head, and the unpatched 
 - `html-paragraph.ts`: the tag-alone paragraph class; `table-row-line.ts`: the table-row line class; `main-refusals.ts`: the main-refusal classes and the mixed-build count; `mixed-inputs.ts`: the mixed build's inputs; `data-proof.ts`: the `data-proof` and `data-dispatch` tag classes; `closing-tag-item.ts`: the closing-tag list item class; `snippet-fence.ts`: the snippet-fence class; `rendering-limit.ts`: the 1 MiB rendering class.
 - `fixtures/projection-read-errors.jsonl`: the inherited browser-writer → Go-reader refusal rows; `projection-refusals.ts`: their per-row writer, read-back and reader answers.
 - `html-slash.ts`, `html-slash.test.ts`: the unquoted-slash class and its counts; `api/html_ranges_test.go`: its native source ranges; `slash-inputs.ts`: its constructed inputs (the shared set file and `fixtures/html-unquoted-slash-reader-rows.json`); `slash-callers.sh`, `slash-rows.ts`, `callers/web/browser-callers.ts`: each revision's final caller answers on those inputs.
+- `api/built_tree_test.go`: the write of a built tree; `api/display_blocks_alone_test.go`: the class fact of a display read a block at a time; `named-classes.test.ts`: the two named classes of kind (c) and their controls.
