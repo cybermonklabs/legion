@@ -310,11 +310,12 @@ func (r *parentWaitsCloseLive) assertClosedTodoReading(seq int64) {
 // assertTodoHolds has the parent's worker complete its phase (finishPhase) while the child's newer
 // todo, at observed, is in the mirror alone and the child's record is still closed at recorded, and
 // requires that todo to hold the parent's next start. The route applies the completion before it
-// answers, so the parent's work is read at once.
+// answers, so the parent's phase is read at once; admission gives the slot back in a pass of its
+// own after that commit, which heldOn waits for.
 func (r *parentWaitsCloseLive) assertTodoHolds(what string, recorded, observed int64) {
 	r.t.Helper()
 	r.finishPhase()
-	if work := r.parentWork(); work.phase != phase.AwaitingChildren || work.slot != -1 {
+	if work := r.parentWork(); work.phase != phase.AwaitingChildren {
 		r.t.Fatalf("%s: %+v", what, work)
 	}
 	child, mirror := r.childAndMirror(r.child)
