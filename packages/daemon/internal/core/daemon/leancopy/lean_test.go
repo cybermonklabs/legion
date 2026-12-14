@@ -10,7 +10,7 @@ import (
 
 var proofs = leanlink.NewTheorems("../../lean", "Cores.Daemon.TableProofs",
 	"Daemon.obligation_created", "Daemon.obligation_kept", "Daemon.outage_item_holds", "Daemon.deadline_met",
-	"Daemon.owner_told_at_check", "Daemon.effects_emitted",
+	"Daemon.owner_told_at_check", "Daemon.effects_emitted", "Daemon.notice_discharge", "Daemon.notice_carried_ends",
 )
 
 func TestLean_obligation_created(t *testing.T)  { proofs.Check(t, "Daemon.obligation_created") }
@@ -19,6 +19,8 @@ func TestLean_outage_item_holds(t *testing.T)   { proofs.Check(t, "Daemon.outage
 func TestLean_deadline_met(t *testing.T)        { proofs.Check(t, "Daemon.deadline_met") }
 func TestLean_owner_told_at_check(t *testing.T) { proofs.Check(t, "Daemon.owner_told_at_check") }
 func TestLean_effects_emitted(t *testing.T)     { proofs.Check(t, "Daemon.effects_emitted") }
+func TestLean_notice_discharge(t *testing.T)    { proofs.Check(t, "Daemon.notice_discharge") }
+func TestLean_notice_carried_ends(t *testing.T) { proofs.Check(t, "Daemon.notice_carried_ends") }
 
 var witnesses = leanlink.NewTheorems("../../lean", "Cores.Daemon.TableWitnesses",
 	"Daemon.Witness.everyPoint_reached", "Daemon.Witness.wakeAtWorkPoint_tells_no_one",
@@ -73,6 +75,8 @@ var (
 	_ = fault("DropControllerNotice", "drop_controller_notice_breaks_effects_emitted")
 	_ = fault("DropOutageJoin", "drop_outage_join_breaks_effects_emitted")
 	_ = fault("IgnoreBadMoot", "ignore_bad_moot_breaks_obligation_kept")
+	_ = fault("NoticeDischarge", "close_breaks_notice_discharge")
+	_ = fault("NoticeDischarge", "publish_breaks_notice_discharge")
 )
 
 func checkFault(t *testing.T, theorem string) {
@@ -151,4 +155,12 @@ func TestLean_drop_outage_join_breaks_effects_emitted(t *testing.T) {
 
 func TestLean_ignore_bad_moot_breaks_obligation_kept(t *testing.T) {
 	checkFault(t, "ignore_bad_moot_breaks_obligation_kept")
+}
+
+func TestLean_close_breaks_notice_discharge(t *testing.T) {
+	checkFault(t, "close_breaks_notice_discharge")
+}
+
+func TestLean_publish_breaks_notice_discharge(t *testing.T) {
+	checkFault(t, "publish_breaks_notice_discharge")
 }

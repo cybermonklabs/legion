@@ -39,6 +39,8 @@ structure ID where
   episode : Int64
 deriving DecidableEq, Repr, Inhabited
 
+def noticeKind : String := "notice"
+
 /-- `withdrawing`: whether a Moot's By is one of the shared leaf's withdrawals (`core.Withdrawal`). -/
 def withdrawing (by_ : Withdrawal) : Bool :=
   by_ = TaskStopped || by_ = EntrySuperseded || by_ = TaskWithdrawn || by_ = NoLongerWanted ||
@@ -195,9 +197,11 @@ def closeID (c : Core.Close) : ID := ⟨c.kind, c.subject, c.episode⟩
 def mootID (m : Core.Moot) : ID := ⟨m.kind, m.subject, m.episode⟩
 
 def stepClose (t : Table) (c : Core.Close) : Table × List TableEffect :=
-  match find? (closeID c) t.entries with
-  | some _ => prune t (closeID c)
-  | none => stepUnheld t (closeID c)
+  if c.kind = noticeKind then emit t [] { kind := "refuse_close", ref := closeID c }
+  else
+    match find? (closeID c) t.entries with
+    | some _ => prune t (closeID c)
+    | none => stepUnheld t (closeID c)
 
 /-- A Moot by no withdrawing event is refused and changes nothing; one by a withdrawing event ends
 its entry, or with none is late or refused as a Close is. -/
@@ -210,7 +214,7 @@ def stepMoot (t : Table) (m : Core.Moot) : Table × List TableEffect :=
 
 def stepCarried (t : Table) (id : ID) : Table × List TableEffect :=
   match find? id t.entries with
-  | some e => if e.ownerTold || e.controllerTold then prune t id else (t, [])
+  | some e => if id.kind = noticeKind || e.ownerTold || e.controllerTold then prune t id else (t, [])
   | none => (t, [])
 
 /-- The outage item a joining entry takes: the open one, else the next, never 0. -/
