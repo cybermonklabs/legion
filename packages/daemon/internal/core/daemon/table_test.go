@@ -34,7 +34,7 @@ func deliver(id ID) core.Open {
 func opening(id ID) TableEvent { return OpenEvent(opened, deliver(id)) }
 
 func closing(at core.Time, id ID, outcome string) TableEvent {
-	return CloseEvent(at, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, Outcome: outcome})
+	return CloseEvent(at, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, Outcome: core.Outcome(outcome)})
 }
 
 func mooting(at core.Time, id ID, by core.Withdrawal) TableEvent {

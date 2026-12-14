@@ -91,7 +91,7 @@ func genEvent(r *rand.Rand, t daemon.Table, at *core.Time) daemon.TableEvent {
 	case 4, 5:
 		id, _ := genRef(r, t)
 		return daemon.CloseEvent(*at, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
-			Outcome: pick(r, genOutcomes)})
+			Outcome: core.Outcome(pick(r, genOutcomes))})
 	case 6, 7:
 		id, _ := genRef(r, t)
 		return daemon.MootEvent(*at, core.Moot{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, By: pick(r, genBys)})

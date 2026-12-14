@@ -575,7 +575,7 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 					}
 					continue
 				case workflow.EffectClose:
-					id, name = daemon.ID{Kind: f.Close.Kind, Subject: f.Close.Subject, Episode: f.Close.Episode}, "close "+f.Close.Outcome
+					id, name = daemon.ID{Kind: f.Close.Kind, Subject: f.Close.Subject, Episode: f.Close.Episode}, "close "+string(f.Close.Outcome)
 				case workflow.EffectMoot:
 					id, name = daemon.ID{Kind: f.Moot.Kind, Subject: f.Moot.Subject, Episode: f.Moot.Episode}, "moot "+string(f.Moot.By)
 				default:
