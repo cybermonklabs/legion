@@ -871,6 +871,30 @@ func TestActionsTokenIsHeldToTheResultsRoute(t *testing.T) {
 	}
 }
 
+// TestTheActionsTokenRefusalNamesOnlyTheAPIV1Routes: the 403 RESULTS_ONLY_TOKEN a GitHub Actions
+// token is answered names the /api/v1 results write it may call and no /api/v2 route, since
+// Dispatch takes such a token on /api/v1 alone, while a broker's results token refused on the
+// same route is told both versions' results writes.
+func TestTheActionsTokenRefusalNamesOnlyTheAPIV1Routes(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	actions := agentRequest(t, rig.handler, http.MethodGet, "/api/v1/whoami", nil,
+		rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath)))
+	refusal := decodeBody[refusalAnswer](t, actions)
+	if actions.Code != http.StatusForbidden || refusal.Code != "RESULTS_ONLY_TOKEN" {
+		t.Fatalf("GET /api/v1/whoami with a GitHub Actions token: status=%d body=%s, want 403 RESULTS_ONLY_TOKEN", actions.Code, actions.Body.String())
+	}
+	if !strings.Contains(refusal.Error, "(POST /api/v1/projects/{key}/results)") || strings.Contains(refusal.Error, "/api/v2") {
+		t.Errorf("a GitHub Actions token is refused with %q, want the /api/v1 results write and no /api/v2 route", refusal.Error)
+	}
+	broker := rig.serve(rig.caller.presenting(t, http.MethodGet, "/api/v1/whoami", rig.token(nil), nil))
+	brokerRefusal := decodeBody[refusalAnswer](t, broker)
+	if broker.Code != http.StatusForbidden || brokerRefusal.Code != "RESULTS_ONLY_TOKEN" ||
+		!strings.Contains(brokerRefusal.Error, "on /api/v2: POST /api/v2/projects/{key}/spec-check-results") {
+		t.Errorf("GET /api/v1/whoami with a broker's results token: status=%d body=%s, want 403 RESULTS_ONLY_TOKEN naming the /api/v2 results write", broker.Code, broker.Body.String())
+	}
+}
+
 // TestActionsTokenRejectsMalformedClaims: a GitHub Actions token whose issuer, signature, audience
 // and expiry Dispatch takes, but one claim of whose run is not in the form GitHub writes it
 // (actionsRunOf), is refused 401 ACTIONS_TOKEN_INVALID, naming the claim and never quoting its

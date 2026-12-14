@@ -87,11 +87,12 @@ func applyResultsPolicy(table []apiRoute, list []string) []string {
 	return nil
 }
 
-// resultsOnlyRefusalFor is the message of a 403 RESULTS_ONLY_TOKEN the route check answers
-// (refuseLimitedToken, server.resultsRefusal): the results list in words, the /api/v1 routes it
-// names and the /api/v2 routes each has as its successor, each version's sorted by name, followed
-// by caller-introspection routes. It reads the stamped rows, so it names exactly the routes
-// the running server serves the token.
+// resultsOnlyRefusalFor is the message of a 403 RESULTS_ONLY_TOKEN the route check answers a
+// broker's results token (refuseLimitedToken, server.resultsRefusal): the results list in words,
+// the /api/v1 routes it names and the /api/v2 routes each has as its successor, each version's
+// sorted by name, followed by caller-introspection routes. It reads the stamped rows, so it names
+// exactly the routes the running server serves that token. A CI job's own GitHub Actions token,
+// which Dispatch takes on /api/v1 alone, is answered actionsTokenRefusalFor's message instead.
 func resultsOnlyRefusalFor(routes []apiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
@@ -111,6 +112,35 @@ func resultsOnlyRefusalFor(routes []apiRoute) string {
 		strings.Join(v1, ", ") + "; on /api/v2: " + strings.Join(v2, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
+// actionsTokenRefusalFor is the message of a 403 RESULTS_ONLY_TOKEN the route check answers a CI
+// job's own GitHub Actions token (refuseLimitedToken, server.actionsTokenRefusal): the /api/v1
+// routes the results list names, sorted by name, followed by the /api/v1 caller-introspection
+// routes. Dispatch takes such a token only on a /api/v1 request (credentialOf), so a /api/v2 route,
+// a results write's successor or GET /api/v2/openapi, is none it may call, and the message names
+// none.
+func actionsTokenRefusalFor(routes []apiRoute) string {
+	var listed, introspection []string
+	for _, route := range routes {
+		if route.Version != apiV1 {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		switch {
+		case route.ResultsScope:
+			listed = append(listed, name)
+		case route.CallerIntrospection:
+			introspection = append(introspection, name)
+		}
+	}
+	slices.Sort(listed)
+	refusal := "this request's credential is a results token, which may call only the routes Dispatch's results list names (" +
+		strings.Join(listed, ", ") + ")"
+	if len(introspection) > 0 {
+		refusal += " and the caller-introspection routes (" + strings.Join(introspection, ", ") + ")"
+	}
+	return refusal + ": nothing ran"
+}
+
 // gateResultsScope is the credential check of a /api/v2 route the results list names
 // (apiRoute.ResultsScope): a request with no credential is answered 401, one whose path names a
 // project that does not exist 404 PROJECT_NOT_FOUND, and one whose credential is no results token
@@ -119,8 +149,8 @@ func resultsOnlyRefusalFor(routes []apiRoute) string {
 // not write a result is never handed another request's answer under its Idempotency-Key, claims
 // no key, and is told it may not write rather than that its JSON is malformed. A results token of
 // another project's path has already been answered 403 PROJECT_SCOPE by the project check outside
-// it (withinProjectScope). Every other row is returned unwrapped: /api/v1 keeps its check inside
-// its handler, where it has always been.
+// it (withinProjectScope). Every other row is returned unwrapped: /api/v1 answers its own check
+// inside its handler (recordSpecCheckResult).
 //
 // The project it reads is the path's {key}, the project a ResultsScope row's write belongs to
 // (projectPathProject, which such a row names as its ProjectOf). A row whose path names none

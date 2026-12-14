@@ -1114,6 +1114,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// results list was compiled the same way (applyResultsPolicy, results_policy.go).
 	s.approveRefusal = approveOnlyRefusalFor(routes)
 	s.resultsRefusal = resultsOnlyRefusalFor(routes)
+	s.actionsTokenRefusal = actionsTokenRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(routes, version)
 		if err != nil {
@@ -2108,9 +2109,10 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
-// reads, and the results and approve refusals' messages are the routes each list names, in words
+// and the results and approve refusals' messages are the routes each list names, in words
 // (server.resultsRefusal and server.approveRefusal, which each name both versions' routes),
-// followed by the mounted caller-introspection routes.
+// followed by the mounted caller-introspection routes. A GitHub Actions token is told the
+// /api/v1 routes alone (server.actionsTokenRefusal), the only version Dispatch takes it on.
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
 	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
@@ -2129,6 +2131,10 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			return
 		}
 		if !route.ResultsScope && resultsOnlyRequest(r) {
+			if actionsTokenRequest(r) {
+				writeError(w, r, apicode.ResultsOnlyToken, s.actionsTokenRefusal)
+				return
+			}
 			writeError(w, r, apicode.ResultsOnlyToken, s.resultsRefusal)
 			return
 		}
@@ -2180,6 +2186,14 @@ func writeCredentialNeedsBrowser(w http.ResponseWriter, r *http.Request) {
 func resultsOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ResultsOnly
+}
+
+// actionsTokenRequest reports whether the limited-token gate resolved r's caller to a CI job's
+// own GitHub Actions token (model.Credential.Actions, resolveLimitableBearer), which Dispatch
+// takes on /api/v1 alone (credentialOf).
+func actionsTokenRequest(r *http.Request) bool {
+	credential := resolvedCredential(r.Context())
+	return credential != nil && credential.Actions != nil
 }
 
 // callerIntrospectionRefusalSuffix is the end of both limited-token messages: the
