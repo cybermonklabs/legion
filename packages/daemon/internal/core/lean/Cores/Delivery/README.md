@@ -62,19 +62,20 @@ its holds maps to a theorem here, to another core's copy, or to the decision tha
 | --- | --- | --- |
 | `send_not_held_by_other_claim` (L14) | `SendProofs.lean` | `Faults/L14.lean` (`refutes`, with `valid` on the unchanged copy) |
 | `delivery_opens_shaped`: every Open is a deliver obligation under the deliver or start bound, or a notice obligation under the notice bound, with no `until`, and the Opens name the next episodes one after another | `C5Proofs.lean` | `Faults/OpenUnderNoticeBound.lean` |
-| `delivery_close_at_outcome`: a Close only at a work outcome (a turn of the task started; a turn showed the notice), of an obligation the core held | `C5Proofs.lean` | `Faults/CloseAtWithdrawal.lean` |
+| `delivery_close_at_outcome`: a Close only at a work outcome of an obligation the core held | `C5Proofs.lean` | `Faults/CloseAtWithdrawal.lean` |
 | `delivery_moot_at_withdrawing`: a Moot only at a withdrawing event (`task_withdrawn`, `notice_withdrawn`, a block, an empty render), by its `core.Withdrawal` word, of an obligation the core held | `C5Proofs.lean` | `Faults/MootAtDown.lean` |
 | `delivery_carried_only_at_show`: `notice_carried` only for a recipient's report that a turn showed the notice | `C5Proofs.lean` | `Faults/CarriedAtAcceptance.lean` (the L19 rule: Envoy's acceptance counted as told) |
 | `delivery_work_point_keeps`: at a work point no Close and no Moot, and every obligation stays held | `C5Proofs.lean` | `Faults/CloseAtWorkPoint.lean` |
 | `delivery_opens_at_trigger`: a qualifying `task_ready` opens its deliver obligation first, under the deliver bound when the agent's session is up and the start bound when not; a new non-telling `notice_ready` opens its notice obligation first; a telling or repeated `notice_ready` opens no notice obligation | `C5Triggers.lean` | `Faults/OpenNoTaskReady.lean` (a task owed only once sent) |
 | `delivery_show_carries`: a show of the sent attempt by its recipient's launch emits `notice_carried`, whether or not Envoy has answered the publish | `C5Triggers.lean` | `Faults/ShowNeedsAcceptance.lean` (the rule before 4b10405e) |
+| `delivery_carried_matches_attempt`: a carried notice was held and matches the shown attempt, recipient and launch | `C5Triggers.lean` | `Faults/ShownWrongAttempt.lean` |
 
 The first five C5 theorems rest on one lemma, `step_ext`: the step from any state under any `Limits` only
 appends effects, each allowed at its event given what the state held, the Opens naming the next
-episodes, and every obligation the state held is kept by its key or ended by a Close or Moot that
-names it. Each function of the copy has its lemma, from the primitives up through every row of
+episodes, and every obligation the state held is kept by its key or ended by a Close, Moot or notice
+carriage. Each function of the copy has its lemma, from the primitives up through every row of
 `apply`, the expiry, the dispatch, `tellWork` and `updateAlarm`. Each fault module refutes its
-theorem on a concrete sequence by `decide +kernel`, and its `valid` shows the unchanged copy keeping
+theorem on a concrete case by `decide +kernel`, and its `valid` shows the unchanged copy keeping
 the theorem at the same event, in the same build. The composed step's instance of these lemmas is
 `Cores/Daemon/DeliveryC5.lean`.
 
@@ -85,7 +86,7 @@ What `send_not_held_by_other_claim` does not show: it constrains the state after
 | Row | Where it stands |
 | --- | --- |
 | L14, a task held behind another claim's turn or report | The rule is gone from the Go (`infra-3570/agents-w1`, `9b74e457`). `send_not_held_by_other_claim` (`SendProofs.lean`) holds for every state and `Limits`: after every step, an agent that may be sent to and holds a ready task has a send under way. Its rule fault `Faults/L14.lean` puts `adoptionHeld` back (a send held while another agent is in a turn or reports a background job) and refutes it on the witness sequence, while `valid` shows the unchanged copy sending there. The Go planted fault `TestStepAgreesWithLean_PlantedFault` still runs. |
-| L19, a notice whose obligation leaves the state with no outcome | Comes with p-messages (t-lean-messages). |
+| L19, a notice whose obligation leaves the state with no outcome | A matching `notice_shown` emits `notice_carried`; the carriage comparison tests the removed obligation and effect. |
 | L32, a relaunched worker that stood ready with no task | Not reproduced: no record of the old Go reproducing it. |
 | L33, a delivery sent again after its confirmation | Reproduced on the old Go: the two tests of `c76a5b369ee9` (`TestAResultThatConfirmsTheTaskWhileItsResendAdoptsLeavesThatPromptUnsent`, `TestAnEarlierPromptsResultWhileTheResendAdoptsLeavesThatPromptUnsent`) fail at `dcea789ac993`, the commit before the fix. |
 | L34, a turn's end line that named a task a correction took back | Reproduced on the old Go: the three tests of `dcea789ac993` fail at `d5fbe6ea0b30`. |

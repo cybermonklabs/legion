@@ -164,6 +164,15 @@ def CarriedOnlyAtShow (f : StepFn) : Prop :=
       e.kind = EventNoticeShown ∧ x.noticeCarried.notice = e.noticeShown.notice ∧
         x.noticeCarried.agent = e.noticeShown.agent ∧ x.noticeCarried.launch = e.noticeShown.launch
 
+def CarriedMatchesAttempt (f : StepFn) : Prop :=
+  ∀ l s e x, x ∈ (f l s e).2 → x.kind = EffectNoticeCarried →
+    e.kind = EventNoticeShown ∧
+    (∃ n, s.notices.find? (·.id == e.noticeShown.notice) = some n ∧
+      n.phase ≠ NoticeWaiting ∧ n.attempt.n = e.noticeShown.attempt ∧
+      n.attempt.recipient = e.noticeShown.agent ∧ n.attempt.launch = e.noticeShown.launch) ∧
+    x.noticeCarried.notice = e.noticeShown.notice ∧
+    x.noticeCarried.agent = e.noticeShown.agent ∧ x.noticeCarried.launch = e.noticeShown.launch
+
 /-- `delivery_show_carries`: a `notice_shown` of the attempt that a notice's recipient was sent,
 by that recipient's launch, emits `notice_carried` for it, whatever phase past waiting the notice
 is in (an accepted or a still publishing attempt). -/

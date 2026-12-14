@@ -722,7 +722,7 @@ theorem St.noticeWithdrawn_ext (w : Withdrawn) (hO : ∀ o ∈ st.s.owed, o ∈ 
         allowed_moot _ rfl ?_ ⟨o, hO o (by simpa using ho), rfl, rfl, rfl⟩, Or.inr (Or.inl ⟨rfl, rfl⟩)⟩
       exact Or.inr (Or.inl ⟨hp.1, hk, hp.2.trans (St.noticeOf_id _ hn), rfl⟩)
 
-theorem St.noticeShown_ext (ev : NoticeShown) (hO : ∀ o ∈ st.s.owed, o ∈ O)
+theorem St.noticeShown_ext (ev : NoticeShown)
     (he : e.kind = EventNoticeShown ∧ ev = e.noticeShown) : Ext (Allowed O e) st (st.noticeShown ev) := by
   obtain ⟨hk, rfl⟩ := he
   unfold St.noticeShown
@@ -732,9 +732,12 @@ theorem St.noticeShown_ext (ev : NoticeShown) (hO : ∀ o ∈ st.s.owed, o ∈ O
     dsimp only
     split
     · exact Ext.refl _
-    · refine Ext.trans (St.unneed_ext _ _) ?_
+    · refine Ext.trans (St.unneed_ext st n) ?_
       refine Ext.trans ?_ (St.removeNotice_ext _ _)
       let t := st.unneed n
+      have ht : (st.unneed n).s.owed = st.s.owed := by
+        unfold St.unneed
+        split <;> rfl
       let x := noticeCarriedEffect ⟨n.id, e.noticeShown.agent, e.noticeShown.launch⟩
       refine ⟨[{ x with id := t.s.lastEffect + 1 }], rfl, ?_, ?_, ?_, ?_⟩
       · intro y hy
@@ -745,11 +748,11 @@ theorem St.noticeShown_ext (ev : NoticeShown) (hO : ∀ o ∈ st.s.owed, o ∈ O
           St.emit_eq, St.setOwed_eq]
       · intro o ho
         have ho' : o ∈ removeFirst (noticeWait n.id) t.s.owed := by
-          simpa [St.emit_eq, St.setOwed_eq] using ho
+          simpa only [t, St.emit_eq, St.setOwed_eq, ht] using ho
         exact Or.inl ⟨o, mem_removeFirst_subset _ _ _ ho', rfl⟩
       · intro o ho
         rcases mem_removeFirst_or_match (noticeWait n.id) t.s.owed o ho with ho' | hm
-        · exact Or.inl ⟨o, by simpa [St.emit_eq, St.setOwed_eq] using ho', rfl⟩
+        · exact Or.inl ⟨o, by simpa only [t, St.emit_eq, St.setOwed_eq, ht] using ho', rfl⟩
         · simp only [noticeWait, Bool.and_eq_true, beq_iff_eq] at hm
           exact Or.inr ⟨_, List.mem_singleton_self _, Or.inr (Or.inr ⟨rfl, hm.1, hm.2.symm⟩)⟩
 
@@ -864,7 +867,7 @@ theorem St.apply_ext (hO : ∀ o ∈ st.s.owed, o ∈ O) : Ext (Allowed O e) st 
         | exact St.promptResult_ext _ _ hO hk
         | exact St.lateRefusal_ext _ _
         | exact St.turnOutcome_ext _ _
-        | exact St.noticeShown_ext _ _ hO ⟨hk, rfl⟩
+        | exact St.noticeShown_ext _ _ ⟨hk, rfl⟩
         | exact St.rendered_ext _ _ hO ⟨hk, rfl⟩
         | exact St.prepared_ext _ _ hk
         | exact St.promptAnswer_ext _ _ hO hk

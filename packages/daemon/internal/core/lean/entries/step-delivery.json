@@ -28,6 +28,7 @@
       "Cores.Delivery.Faults.CloseAtWorkPoint",
       "Cores.Delivery.C5Triggers",
       "Cores.Delivery.Faults.OpenNoTaskReady",
+      "Cores.Delivery.Faults.ShownWrongAttempt",
       "Cores.Delivery.Faults.ShowNeedsAcceptance"
     ],
     "archive": "Cores.Delivery.Link"
@@ -205,6 +206,16 @@
       "refutes": "Delivery.delivery_show_carries",
       "witness": "Delivery.Faults.ShowNeedsAcceptance.refutes",
       "test": "TestLean_show_needs_acceptance_breaks_delivery_show_carries"
+    },
+    {
+      "id": "shown-wrong-attempt",
+      "kind": "lean",
+      "module": "Cores.Delivery.Faults.ShownWrongAttempt",
+      "refutes": "Delivery.delivery_carried_matches_attempt",
+      "witness": "Delivery.Faults.ShownWrongAttempt.refutes",
+      "test": "TestLean_wrong_attempt_breaks_delivery_carried_matches_attempt",
+      "valid": "Delivery.Faults.ShownWrongAttempt.valid",
+      "valid_test": "TestLean_wrong_attempt_breaks_delivery_carried_matches_attempt"
     },
     {
       "kind": "go",

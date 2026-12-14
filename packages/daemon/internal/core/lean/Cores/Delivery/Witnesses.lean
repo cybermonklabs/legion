@@ -90,11 +90,14 @@ theorem otherBusy_ready :
 
 /-- An arbitrary state with two matching notice rows tests that carriage removes only the first. -/
 def duplicateNoticeState : St :=
-  ⟨defaults, { (default : State) with
-    notices := [{ (default : Notice) with id := "N1", phase := NoticeAccepted,
-      attempt := ⟨1, worker, 1, 0, 0⟩ }],
-    owed := [⟨KindNotice, "N1", 1, ""⟩, ⟨KindNotice, "N1", 2, ""⟩,
-      ⟨KindNotice, "N2", 3, ""⟩] }, []⟩
+  ⟨defaults,
+    { (default : State) with
+      notices := [{ (default : Notice) with
+        id := "N1"
+        phase := NoticeAccepted
+        attempt := ⟨1, worker, 1, 0, 0⟩ }]
+      owed := [⟨KindNotice, "N1", 1, ""⟩, ⟨KindNotice, "N1", 2, ""⟩,
+        ⟨KindNotice, "N2", 3, ""⟩] }, []⟩
 
 set_option maxRecDepth 100000 in
 /-- The old keep-or-Close-or-Moot invariant is false: the first row disappears and carriage,
@@ -109,7 +112,8 @@ theorem shown_removes_first_and_reports_carriage :
 set_option maxRecDepth 100000 in
 /-- The same counterexample at the public step boundary, including dispatch and alarm handling. -/
 theorem shown_step_removes_first_and_reports_carriage :
-    let ev : Event := { (default : Event) with kind := EventNoticeShown,
+    let ev : Event := { (default : Event) with
+      kind := EventNoticeShown
       noticeShown := ⟨worker, 1, "N1", 1⟩ }
     let r := step defaults duplicateNoticeState.s ev
     r.1.owed = [⟨KindNotice, "N1", 2, ""⟩, ⟨KindNotice, "N2", 3, ""⟩] ∧
@@ -117,7 +121,9 @@ theorem shown_step_removes_first_and_reports_carriage :
     r.2.map (·.noticeCarried) = [⟨"N1", worker, 1⟩] := by
   decide +kernel
 
-/-- info: 'Delivery.Witness.shown_step_removes_first_and_reports_carriage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Delivery.Witness.shown_step_removes_first_and_reports_carriage' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
 #guard_msgs in #print axioms shown_step_removes_first_and_reports_carriage
 
 /-- info: 'Delivery.Witness.shown_removes_first_and_reports_carriage' depends on axioms: [propext, Classical.choice, Quot.sound] -/

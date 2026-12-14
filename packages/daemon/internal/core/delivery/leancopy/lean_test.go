@@ -131,6 +131,7 @@ func TestLean_delivery_carried_matches_attempt(t *testing.T) {
 var (
 	openNoTaskReady     = c5Fault("OpenNoTaskReady")
 	showNeedsAcceptance = c5Fault("ShowNeedsAcceptance")
+	shownWrongAttempt   = c5Fault("ShownWrongAttempt")
 )
 
 func TestLean_no_open_at_task_ready_breaks_delivery_opens_at_trigger(t *testing.T) {
@@ -141,4 +142,9 @@ func TestLean_no_open_at_task_ready_breaks_delivery_opens_at_trigger(t *testing.
 func TestLean_show_needs_acceptance_breaks_delivery_show_carries(t *testing.T) {
 	showNeedsAcceptance.Check(t, showNeedsAcceptance.Names[0])
 	showNeedsAcceptance.Check(t, showNeedsAcceptance.Names[1])
+}
+
+func TestLean_wrong_attempt_breaks_delivery_carried_matches_attempt(t *testing.T) {
+	shownWrongAttempt.Check(t, shownWrongAttempt.Names[0])
+	shownWrongAttempt.Check(t, shownWrongAttempt.Names[1])
 }
