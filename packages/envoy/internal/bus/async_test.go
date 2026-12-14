@@ -144,6 +144,59 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 	}
 }
 
+// A window's send names an envelope under a Legion daemon outbox key as a publish does
+// (bus.MsgIDKey): sent again with the same content it is stored once, and an envelope with other
+// content under the same key is stored beside it.
+func TestAWindowStoresADaemonOutboxEnvelopeOncePerContent(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const topic = "notifications.legion.window.worker"
+	envelope := func(eventID, payload string) contracts.Envelope {
+		return contracts.Envelope{
+			EventID:        eventID,
+			Source:         "agent",
+			SourceEventID:  eventID,
+			Topic:          topic,
+			DedupeKey:      "legion-outbox:1",
+			IssuedAt:       contracts.NowMillis(),
+			PayloadSummary: "implementer on LEGION-1",
+			Payload:        payload,
+			TraceID:        "trace",
+		}
+	}
+	const launched, released = `{"kind":"launched"}`, `{"kind":"released"}`
+	window := client.WindowUntil(nil)
+	for _, item := range []contracts.Envelope{envelope("first", launched), envelope("again", launched), envelope("other", released)} {
+		if err := testwait.Receive(t, "the send of "+item.EventID+" to be answered", window.PublishAsync(item)); err != nil {
+			t.Fatalf("the send of %s answered %v, want accepted", item.EventID, err)
+		}
+	}
+	var stored []string
+	for seq := uint64(1); ; {
+		message, err := client.NextStoredMessage(testwait.Context(t), topic, seq)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read %s from sequence %d: %v", topic, seq, err)
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(message.Data, &item); err != nil {
+			t.Fatalf("decode stream message %d: %v", message.Sequence, err)
+		}
+		stored = append(stored, item.EventID)
+		seq = message.Sequence + 1
+	}
+	if fmt.Sprint(stored) != "[first other]" {
+		t.Fatalf("the stream holds %v on %s, want the first envelope and the one with other content", stored, topic)
+	}
+}
+
 // A window whose connection is lost sends nothing more, and says so before it returns: its answer
 // is in the channel at once, ErrUnavailable, which a caller tells apart from a failure of the
 // envelope itself.

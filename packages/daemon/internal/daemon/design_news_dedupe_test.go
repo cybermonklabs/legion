@@ -3,13 +3,13 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -31,14 +31,12 @@ import (
 // lose is set, the agent takes the prompt and its answer is lost on the way back to the daemon.
 type shimConn struct {
 	*fake.Conn
-	dedupe   shimwire.Dedupe
-	requests atomic.Int64
-	lose     atomic.Bool
+	dedupe shimwire.Dedupe
+	lose   atomic.Bool
 }
 
-func (s *shimConn) Prompt(ctx context.Context, deliveryID, message string) error {
-	request := fmt.Sprintf("request-%d", s.requests.Add(1))
-	forward, replies := s.dedupe.DaemonFrame(shimwire.Prompt{ID: request, DeliveryID: deliveryID, Message: message})
+func (s *shimConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	forward, replies := s.dedupe.DaemonFrame(shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message})
 	if !forward {
 		for _, reply := range replies {
 			if answer, ok := reply.(shimwire.Response); ok && answer.Success {
@@ -47,8 +45,8 @@ func (s *shimConn) Prompt(ctx context.Context, deliveryID, message string) error
 		}
 		return errors.New("the shim holds the send until the agent answers the first one")
 	}
-	err := s.Conn.Prompt(ctx, deliveryID, message)
-	s.dedupe.AgentFrame(shimwire.Response{ID: request, Command: shimwire.TypePrompt, Success: err == nil})
+	err := s.Conn.Prompt(ctx, send, message)
+	s.dedupe.AgentFrame(shimwire.Response{ID: send.ID, Command: shimwire.TypePrompt, Success: err == nil})
 	if err == nil && s.lose.Load() {
 		return errors.New("the connection closed before the agent's answer came back")
 	}

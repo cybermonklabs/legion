@@ -312,7 +312,7 @@ import (
 )
 
 func plantedShape(ctx context.Context, conn runtime.Conn) bool {
-	err := conn.Prompt(ctx, "delivery", "task")
+	err := conn.Prompt(ctx, runtime.NewSend("delivery"), "task")
 	return err != nil && strings.HasPrefix(err.Error(), "Agent is")
 }
 `},
@@ -409,10 +409,14 @@ func (c *Conn) plantedShape(ctx context.Context) bool {
 `},
 	{name: "== of a prompt send's err.Error() through the stream's Prompt in stream", path: streamPath, source: `package stream
 
-import "context"
+import (
+	"context"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
 
 func plantedShape(ctx context.Context, c *Conn) bool {
-	err := c.Prompt(ctx, "delivery", "task")
+	err := c.Prompt(ctx, runtime.NewSend("delivery"), "task")
 	return err != nil && err.Error() == "Agent is busy"
 }
 `},
@@ -424,7 +428,7 @@ import (
 )
 
 func plantedShape(ctx context.Context, conn Conn) bool {
-	err := conn.Prompt(ctx, "delivery", "task")
+	err := conn.Prompt(ctx, NewSend("delivery"), "task")
 	return err != nil && strings.Contains(err.Error(), "Agent is")
 }
 `},
@@ -527,7 +531,7 @@ import (
 )
 
 func plantedShape(ctx context.Context, conn runtime.Conn, c Claim, refusal StreamLateRefusal) string {
-	err := conn.Prompt(ctx, "delivery", "task")
+	err := conn.Prompt(ctx, runtime.NewSend("delivery"), "task")
 	if err == nil || !errors.Is(err, runtime.ErrPromptRefused) || c.LastRefusal() == "" {
 		return ""
 	}

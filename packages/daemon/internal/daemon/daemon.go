@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -81,10 +82,12 @@ const (
 	// connect_timeout in the DSN, pgxpool bounds a connection it opens at two minutes, so without
 	// this bound a connection the database takes and never answers would hold the attempt that long.
 	storeOpenAttempt = 10 * time.Second
-	// catchUpAttemptBound bounds one attempt of the boot's catch-up of the roots that run or wait on
-	// a person. Each root has bootTimeout of its own and the roots finished survive a retry.
-	// This bound is no budget for the work, only the end of an attempt that would otherwise never
-	// return; catchUpAttempt classifies that end.
+	// catchUpAttemptBound bounds one attempt of each of the boot's catch-ups, of the roots that run
+	// or wait on a person and of check states. Each root, and each page of an issue's log the
+	// catch-up of check states reads, has bootTimeout of its own, and what finished survives a
+	// retry, so this bound is no budget for the work, only the end of an attempt that would
+	// otherwise never return. catchUpAttempt and checkStatesAttempt classify that end for each
+	// catch-up (catchUpAttemptOf).
 	catchUpAttemptBound = time.Hour
 	// stopBudget bounds how long the daemon's stop waits for its own work, from the moment the stop
 	// begins (supervision.halt: at the signal, at serve's end, or when supervision fails to start,
@@ -185,13 +188,13 @@ func stalePluginReadBound() time.Duration { return programbound.Of(&bootTimeout)
 func stalePluginBootBound() time.Duration { return programbound.Of(&bootTimeout) }
 
 // storeOpenRetry is the wait between two attempts to open the store whose error the next attempt
-// can clear (store.OpenRetryable): 1 s doubling to 16 s, ten attempts. The waits are 1, 2, 4, 8
-// and five times 16 s, 95 s in all, so with each attempt at its limit (storeOpenAttempt) the start
-// refuses at most 3 min 15 s after its first attempt, naming the last error. The numbers are a
+// can clear (fault.StoreOpen). Ten attempts with fault.Backoff wait 255 s in all, so with
+// each attempt at its limit (storeOpenAttempt) the start refuses at most 5 min 55 s after
+// its first attempt, naming the last error. The numbers are a
 // choice, not a measurement: no production start has met a connection error on this path, and
 // the bound is longer than the 60 s the Cloud SQL proxy sidecar's startup probe lets a restarted
 // proxy take, and shorter than the 14-minute progress deadline of the daemon's Deployment.
-var storeOpenRetry = bootprobe.Retry{Initial: time.Second, Max: 16 * time.Second, Attempts: 10}
+var storeOpenRetry = bootprobe.Retry{Initial: fault.Backoff(0), Max: fault.BackoffMost, Attempts: 10}
 
 // storeOpenLongest is the longest the store's attempts take under retry: every attempt at its
 // limit (storeOpenAttempt), and every wait between two of them as bootprobe.Run waits it
@@ -258,6 +261,12 @@ type overrides struct {
 	// zero is the production catchUpRetryDelay. A whole-daemon test whose Dispatch stand-in refuses
 	// the catch-up's reads shortens it, so each of its boots does not wait out two seconds a read.
 	catchUpRetry time.Duration
+	// catchUpRootTimeout bounds each attempt of a boot catch-up of one root, or of one page of an
+	// issue's event log the catch-up of check states reads (workflowRuntime.catchUpRootTimeout);
+	// zero is the production bootTimeout. A whole-daemon test whose Dispatch stand-in holds such a
+	// read until its deadline passes, as a page Dispatch does not serve in time, shortens it, so
+	// each hold costs its boot seconds rather than bootTimeout's 30 s.
+	catchUpRootTimeout time.Duration
 	// catchUpAttemptBound bounds one boot catch-up attempt; zero is the production
 	// catchUpAttemptBound. A whole-daemon test shortens it to observe the readiness retry without
 	// waiting an hour.
@@ -291,8 +300,7 @@ type overrides struct {
 	// none. With the Agent Sandbox runtime, the probe is always the real one.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
-	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
-	// milliseconds rather than 95 s.
+	// storeOpenRetry. A test of the ten attempts shortens the waits between them to milliseconds.
 	storeOpenRetry *bootprobe.Retry
 	// storeTracer sees each statement the boot's store sends (store.OpenTraced); nil is none, as in
 	// production. A test that holds the daemon to the claims reads it makes sets it.
@@ -605,7 +613,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 
 	// The store opens on ctx, outside the budget the cluster check spent: a connection error the
-	// next attempt can clear (store.OpenRetryable) is tried again within storeOpenRetry, each
+	// next attempt can clear (fault.StoreOpen) is tried again within storeOpenRetry, each
 	// attempt bounded by storeOpenAttempt, and a stop ends the attempts at once. The steps after
 	// the open get a budget of their own.
 	openRetry := storeOpenRetry
@@ -616,12 +624,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
 	var st *store.Store
+	var openFault *fault.Error
 	err = bootprobe.Run(store.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
 			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
+			openFault = fault.Postgres(fault.StoreOpen, err)
 			return err
-		}, storeOpenAttempt, store.OpenRetryable))
+		}, storeOpenAttempt, func(error) bool { return openFault.Class == fault.Transient }))
 	if err != nil {
 		if st != nil {
 			// The stop came as the attempt that opened the store returned.
@@ -630,6 +640,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped before it opened its store", "project", cfg.Project)
 			return nil
+		}
+		if openFault != nil {
+			log.Error("daemon: could not open the store", "boundary", openFault.Boundary,
+				"class", openFault.Class.String(), "code", openFault.Code, "error", err)
+			return fmt.Errorf("%w [%s]", err, openFault.Label())
 		}
 		return err
 	}
@@ -766,7 +781,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if o.owedPasses != nil {
 			o.owedPasses(workflow.owedPasses)
 		}
-		workflow.catchUpRetryDelay = o.catchUpRetry
+		workflow.catchUpRetryDelay, workflow.catchUpRootTimeout = o.catchUpRetry, o.catchUpRootTimeout
 		workflow.controllerTicks = o.controllerTicks
 		// The reads of the agents' totals before a fact that can start or end a step run on their
 		// own clock, and a test's seams see them and each confirmation of a task. Nothing applies a
@@ -839,6 +854,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
 		publishClaimStates(st, workflow, runID)
+		st.PublishWorkerEvents(workflow.queueWorkerEvent)
+		plan.workerEvent = workflow.enqueueWorkerEvent
+		plan.workerRelease = cmp.Or(o.release, "(devel)")
 		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", schemaVersion)
 		// From here on, a claim write that changes a role holder queues its issue's publication in
 		// its own transaction, and one that moves a claim off a session it recorded queues the
@@ -1005,7 +1023,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// what it still refuses loud. reconcile's own Postgres transaction is judged by neither: a
 		// design choice, not an inability to tell its failures apart from NATS's or Dispatch's — the
 		// start judges a Postgres it cannot reach earlier, where it opens the store: it tries again
-		// a connection error the next attempt can clear and refuses the rest (store.OpenRetryable,
+		// a connection error the next attempt can clear and refuses the rest (fault.StoreOpen,
 		// TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets,
 		// TestRunExitsAtOnceWhenPostgresRefusesThePassword,
 		// TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword).
@@ -1062,6 +1080,24 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			}
 			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", readinessRetry, log,
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
+		}
+		// The catch-up of check states is a probe of its own after it: it reads the event log of
+		// every issue the workflow records that is not done and does not linger, after the issue's
+		// cursor, a page at a time, and applies the check.state_changed events it finds
+		// (catchUpCheckStates), so the daemon holds a state Dispatch published while it was down. It
+		// bounds each page by bootTimeout and keeps across retries how far it read each issue, so a
+		// retry reads on from the page it stopped at. checkStatesAttempt classifies the attempt's own
+		// bound, as catchUpAttempt does the roots' one. It runs before the durable consumers start, as
+		// the roots' catch-up does: they exist from before the listing, so a state event Dispatch
+		// publishes while this reads is theirs to deliver after it, and an event both apply changes
+		// nothing the second time.
+		if err == nil {
+			bound := o.catchUpAttemptBound
+			if bound == 0 {
+				bound = catchUpAttemptBound
+			}
+			err = bootprobe.Run(probing, "catch up the check states the daemon missed", readinessRetry, log,
+				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
 		}
 		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
 		// own (repairCutoverMergers): after the listing's reconcile,
@@ -1869,6 +1905,8 @@ type plan struct {
 	taskConfirmed func(c supervise.Claim)
 	// launchStarted records actual process starts and their step-run boundaries; nil without a workflow.
 	launchStarted func(c supervise.Claim) bool
+	workerEvent   func(context.Context, supervise.WorkerEvent) error
+	workerRelease string
 	// sessionLost and sessionStoreFault tell the workflow that a claim forgot its recorded session
 	// and why, and that a start could not reach the session store at all; nil without a
 	// workflow, where neither is reported to anyone.
@@ -3302,6 +3340,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Conns:                     listener,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		WorkerEvent:               p.workerEvent,
+		WorkerRelease:             p.workerRelease,
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,

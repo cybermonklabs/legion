@@ -2,7 +2,7 @@ name: CI job envoy-go-build
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-build` and its stable OpenAPI proof job.
 # ci.yaml's job of the same id calls this file and keeps `needs: changes` and the `if:` that
-# decides whether the call runs; the envoy-go-build job's own `if:` skips it on a pull request.
+# decides whether the call runs.
 # The proof job's own `if:` permits evaluation after a producer failure.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
@@ -12,8 +12,9 @@ name: CI job envoy-go-build
 # Merge groups request the full required eligible population; native fallbacks run whole.
 #
 # envoy's Go build, vet, format, generated-code and migration checks, and the package tests that
-# need no database: held on pull requests, run in the merge group and on the daily run. Its
-# script tests are envoy-go-checks', which a pull request runs when Bazel reaches them.
+# need no database: run on a pull request when Bazel reaches them, in the merge group and on the
+# daily run. Its script tests are envoy-go-checks', which a pull request runs when Bazel reaches
+# them.
 #
 # Four of the job's commands run through .github/scripts/harness-pool.sh, beside its Bazel steps:
 # the pack of the release's listener archives, the Go format check, the pmdoc differential and the
@@ -52,6 +53,11 @@ on:
         required: false
       LEGION_CACHE_WRITER_ROLE:
         required: false
+      dispatch_results:
+        description: >-
+          ci.yaml's DISPATCH_RESULTS, the config of .github/actions/dispatch-results (its README.md),
+          which reports this job's results of the spec checks to Dispatch.
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -82,7 +88,6 @@ env:
 jobs:
   envoy-go-build:
     name: envoy-go-build-share
-    if: github.event_name != 'pull_request'
     # ubuntu-24.04, the runner release-envoy-listener.yaml builds the release's listener archives
     # on. The pack step below builds those archives as the release does, with no CGO_ENABLED, and
     # Go turns cgo on for a native build where gcc is present and off for a cross build: on this
@@ -296,6 +301,8 @@ jobs:
       # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
       # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator
       # scripts.
+      # The steps of .github/actions/dispatch-results run in internal/dispatch/api's
+      # TestTheResultsActionWritesTheChecksOfItsCheckRunsJob, in envoy-go-race-api, not here.
       - name: Run the reached envoy-go-build tests with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null
         uses: ./.github/actions/bazel-test
@@ -393,6 +400,16 @@ jobs:
         uses: ./.github/actions/harness-times-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          report: |
+            ${{ runner.temp }}/go-test-events/*.jsonl
+            ${{ runner.temp }}/go-test-reused/*.jsonl
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

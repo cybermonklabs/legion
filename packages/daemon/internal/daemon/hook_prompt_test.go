@@ -175,10 +175,11 @@ func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *tes
 func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
-	row.ID, row.CreatedAt = 61, time.Now()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now()))
+	row.CreatedAt = time.Now()
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now}
+	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
 		name string
@@ -512,7 +513,7 @@ const (
 	parkedTurn = 2 * time.Hour
 	// parkFound is how far ahead of the wall clock the runner's clock reads at the row's attempt
 	// that finds the park: past the backoff the first attempt set, which is never above 64 s
-	// (record.RetryBackoff).
+	// (fault.Backoff).
 	parkFound = 2 * time.Minute
 )
 

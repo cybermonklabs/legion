@@ -201,8 +201,19 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 ) error {
 	// The same pair the publish went out as (Notice.Published): the notice as it was sent and the
 	// dedupe key it was sent under, derived here rather than passed in, so no caller can hand this
-	// answer one notice's text under another's key.
+	// answer one notice's text under another's key. A later attempt of the row sent the notice its
+	// first attempt composed (firstPublish), not the one its payload states, so that is the one a
+	// copy queued from this answer carries.
 	notice, key := payload.Published(row.ID)
+	if first := row.FirstPublish; first != nil {
+		// Into a value of its own: a decode onto the notice above would leave every field the kept
+		// bytes do not name as the row's payload states it.
+		var sent record.Notice
+		if err := json.Unmarshal([]byte(first.Payload), &sent); err != nil {
+			return fmt.Errorf("read the notice outbox row %d sent first: %w", row.ID, err)
+		}
+		notice, key = sent, first.DedupeKey
+	}
 	var notDelivered notify.ErrNotDelivered
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
@@ -743,7 +754,7 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 // prompted (supervise.SaidReady), having booted or taken its Envoy role back. A boot's ready comes
 // before the name — the session claims its role at its first turn — so a notice this releases, and
 // the catch-up that same ready writes, can still be refused no_holder and wait the outbox's own
-// backoff (record.RetryBackoff, one second doubling to a cap of 64) until the name is taken. What
+// backoff (fault.Backoff, one second doubling to a cap of 64) until the name is taken. What
 // the release ends is the wait for the architect, not the wait for the role. That covers a copy
 // waiting out its re-send delay, whichever session it failed on (a Go relaunch resumes the
 // claim's session file, so the relaunched agent registers the very session id the stopped one

@@ -78,6 +78,22 @@ func (p probe) args(cli string) []string {
 	return []string{"--dir", ".dispatch/spec", "--job", job, "--report", p.report, "--project", "ACME", "--dispatch-cli", cli}
 }
 
+// checkRunArgs is args with --job given as the check run named checkRun of a job that ran the
+// workflow file at workflow: --check-run-name and --workflow.
+func (p probe) checkRunArgs(cli, checkRun, workflow string) []string {
+	return []string{"--dir", ".dispatch/spec", "--check-run-name", checkRun, "--workflow", workflow, "--report", p.report, "--project", "ACME", "--dispatch-cli", cli}
+}
+
+// legsWorkflow is the path of a workflow file in a new temporary directory whose matrix job is
+// named by an expression, go-checks (leg ${{ matrix.leg }}), so the check run of its leg 2 is
+// "go-checks (leg 2)", a run of job, beside a job lint with no matrix.
+func legsWorkflow(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ci-job-go-checks.yaml")
+	writeFile(t, path, "jobs:\n  go-checks-legs:\n    name: go-checks (leg ${{ matrix.leg }})\n    strategy:\n      matrix:\n        leg: [1, 2]\n  lint:\n    runs-on: ubuntu-24.04\n")
+	return path
+}
+
 // output is what the test pkg/test wrote in the report.
 func (p probe) output(t *testing.T, pkg, test string) string {
 	t.Helper()

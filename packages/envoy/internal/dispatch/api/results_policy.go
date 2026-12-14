@@ -22,8 +22,9 @@ package api
 //   - the credential, on a /api/v2 route the list names, between the project check and the body
 //     (gateResultsScope): no credential is 401, a project that does not exist 404
 //     PROJECT_NOT_FOUND, and a credential that is no results token 403 RESULTS_SCOPE_REQUIRED,
-//     each before the body is read and before the keyed layer. /api/v1 keeps that check inside
-//     its handler, where it has always been, so its answers do not move.
+//     each before the body is read and before the keyed layer. /api/v1 answers the same code
+//     from inside its handler (recordSpecCheckResult), which also takes a CI job's own GitHub
+//     Actions token.
 
 import (
 	"net/http"

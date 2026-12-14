@@ -407,6 +407,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/checkrunjob:__pkg__",
     ],
 )
 
@@ -577,6 +578,7 @@ filegroup(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//tools/bazelci/configurations:__pkg__",
     ],
 )
@@ -634,8 +636,7 @@ filegroup(
 )
 
 # Every spec file, which envoy-go-build's spec-check step judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one),
-# and whose program checks rule 19 (m) of check-workflow-files.sh reads.
+# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
 # keep
 filegroup(
     name = "dispatch_spec",
@@ -645,7 +646,6 @@ filegroup(
     ),
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -730,6 +730,7 @@ filegroup(
         "//packages/daemon/internal/envlisting:all_files",
         "//packages/daemon/internal/execfile:all_files",
         "//packages/daemon/internal/experiment:all_files",
+        "//packages/daemon/internal/fault:all_files",
         "//packages/daemon/internal/fixtureenv:all_files",
         "//packages/daemon/internal/fixturegit:all_files",
         "//packages/daemon/internal/fleetalert:all_files",
@@ -821,7 +822,6 @@ filegroup(
         "//packages/daemon/internal/textcheck:all_files",
         "//packages/daemon/internal/textcheck/claimwalk:all_files",
         "//packages/daemon/internal/timewords:all_files",
-        "//packages/daemon/internal/tlsalert:all_files",
         "//packages/daemon/internal/treelifecycle:all_files",
         "//packages/daemon/internal/volumestat:all_files",
         "//packages/daemon/internal/wait:all_files",
@@ -835,6 +835,7 @@ filegroup(
         "//packages/envoy-client:all_files",
         "//packages/envoy/agentloop:all_files",
         "//packages/envoy/awsbody:all_files",
+        "//packages/envoy/cicase:all_files",
         "//packages/envoy/cievidence:all_files",
         "//packages/envoy/cievidence/kvask:all_files",
         "//packages/envoy/cipheraddr:all_files",
@@ -1001,6 +1002,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:all_files",
         "//packages/envoy/internal/dispatch/benchtime:all_files",
         "//packages/envoy/internal/dispatch/bytelru:all_files",
+        "//packages/envoy/internal/dispatch/checkrunjob:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
         "//packages/envoy/internal/dispatch/cireconcile:all_files",
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",
@@ -1187,8 +1189,6 @@ filegroup(
         "//packages/envoy/internal/testtmp:all_files",
         "//packages/envoy/internal/testwait:all_files",
         "//packages/envoy/internal/textcheck:all_files",
-        "//packages/envoy/internal/tlsalert:all_files",
-        "//packages/envoy/internal/tlsalert/tlsalerttest:all_files",
         "//packages/envoy/internal/topology:all_files",
         "//packages/envoy/internal/topology/realhub:all_files",
         "//packages/envoy/internal/verify:all_files",
@@ -1232,6 +1232,8 @@ filegroup(
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/testwait:all_files",
+        "//packages/envoy/tlsalert:all_files",
+        "//packages/envoy/tlsalert/tlsalerttest:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
         "//packages/envoy/topology:all_files",

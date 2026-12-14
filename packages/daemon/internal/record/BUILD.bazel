@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "record",
@@ -8,6 +8,7 @@ go_library(
         "admission_rank.go",
         "agents.go",
         "branch_refusals.go",
+        "check_states.go",
         "children_first.go",
         "close_wait.go",
         "close_wait_document.go",
@@ -35,6 +36,7 @@ go_library(
         "observed.go",
         "outbox.go",
         "outbox_cap_prompt.go",
+        "outbox_worker_event.go",
         "owning_architect.go",
         "p0_start.go",
         "parked_decision.go",
@@ -104,6 +106,7 @@ go_test(
         "branch_from_test.go",
         "branch_refusals_test.go",
         "branch_started_test.go",
+        "check_states_test.go",
         "child_in_backlog_elsewhere_test.go",
         "children_close_echo_test.go",
         "children_wait_test.go",
@@ -158,6 +161,7 @@ go_test(
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
+        "outbox_first_publish_test.go",
         "outbox_lifecycle_index_test.go",
         "outbox_pause_index_test.go",
         "outbox_production_profile_test.go",
@@ -233,6 +237,8 @@ go_test(
         "waiting_line_parts_test.go",
         "waiting_line_priority_test.go",
         "worker_claim_test.go",
+        "worker_event_test.go",
+        "worker_order_test.go",
         "workspace_no_reader_test.go",
     ],
     data = [
@@ -274,5 +280,17 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# The check-states job's plain unit (daemon-go/check-states): the store test a check names that
+# job for, under one name at every head. record_test runs it too.
+# keep
+go_test_part(
+    name = "record_check_states_test",
+    of = "record_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead"]),
     ],
 )
