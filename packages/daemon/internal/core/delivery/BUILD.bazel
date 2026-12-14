@@ -29,6 +29,7 @@ go_test(
         "relaunch_id_test.go",
         "requeues_test.go",
         "roundtrip_lean_test.go",
+        "stalls_lean_test.go",
         "step_lean_test.go",
         "step_test.go",
         "turns_test.go",
